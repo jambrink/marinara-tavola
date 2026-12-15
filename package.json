@@ -1,0 +1,33 @@
+{
+  "name": "marinara-tavola",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Tavola package for Marinara Engine Home.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "prettier --check . && tsc --noEmit && node scripts/check-boundaries.mjs",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit",
+    "icons": "node scripts/make-icons.mjs",
+    "test": "node --test tests/core.test.mjs tests/client.test.mjs tests/build.test.mjs tests/evaluate.test.mjs",
+    "test:host": "node --test tests/host.test.mjs",
+    "build": "node scripts/build.mjs",
+    "catalog": "node scripts/build.mjs --catalog-only",
+    "release:prepare": "node scripts/release-prepare.mjs",
+    "test:platform": "node scripts/platform/run-platform.mjs",
+    "evaluate:model": "node scripts/evaluate-model.mjs",
+    "evaluate:rescore": "node scripts/evaluate-rescore.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.0",
+    "prettier": "3.10.3",
+    "typescript": "7.0.2"
+  }
+}

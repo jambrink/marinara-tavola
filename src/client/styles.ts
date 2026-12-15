@@ -1,0 +1,117 @@
+export const STYLES = `
+  :host { display: block; color: inherit; font: inherit; height: auto !important; min-height: 100% !important; }
+  .tavola { padding: 16px; display: grid; gap: 16px; max-width: 960px; }
+  .tavola, .tavola * { box-sizing: border-box; }
+  .tavola h1, .tavola h2, .tavola h3, .tavola p { margin: 0; }
+  .tavola h1 { font-size: 1.35rem; font-weight: 600; }
+  .tavola h2 { font-size: 1.15rem; font-weight: 600; }
+  .tavola h3 { font-size: 1rem; font-weight: 600; }
+  .tavola code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  .tavola-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .tavola-stack, .tavola-result-stack { display: grid; gap: 16px; }
+  .tavola-section { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--border, rgba(127, 127, 127, 0.35)); }
+  .tavola-form { display: grid; gap: 12px; }
+  .tavola-field { display: grid; gap: 4px; }
+  .tavola-field label, .tavola-fieldset legend, .tavola-label { font-weight: 600; }
+  .tavola-fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .tavola-fieldset legend { padding: 0; }
+  .tavola input:not([type="radio"]):not([type="checkbox"]), .tavola textarea, .tavola select {
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.5));
+    background: var(--background, transparent);
+    color: inherit;
+    font: inherit;
+  }
+  .tavola textarea { min-height: 88px; resize: vertical; }
+  .tavola button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 14px;
+    border-radius: 6px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.5));
+    background: var(--secondary, transparent);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .tavola button.tavola-primary {
+    background: var(--primary, #1d4ed8);
+    color: var(--primary-foreground, #ffffff);
+    border-color: var(--primary, #1d4ed8);
+  }
+  .tavola button:disabled { opacity: 0.65; cursor: not-allowed; }
+  .tavola button:focus-visible, .tavola input:focus-visible, .tavola textarea:focus-visible, .tavola select:focus-visible {
+    outline: 2px solid var(--primary, #1d4ed8);
+    outline-offset: 2px;
+  }
+  .tavola-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .tavola-radio-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tavola-radio {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.5));
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .tavola-radio input { width: 20px; height: 20px; margin: 0; accent-color: var(--primary, #1d4ed8); }
+  .tavola-notice {
+    padding: 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.5));
+    display: grid;
+    gap: 8px;
+  }
+  .tavola-error-box, .tavola-conflict { border-color: var(--destructive, #b42318); }
+  .tavola-error-title { font-weight: 600; color: var(--destructive, #b42318); }
+  .tavola-error-text { color: var(--destructive, #b42318); overflow-wrap: anywhere; }
+  .tavola-issue-list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 4px; }
+  .tavola-muted { color: var(--muted-foreground, #6b7280); }
+  .tavola-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .tavola-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+  }
+  .tavola-row-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  .tavola-beats { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 10px; }
+  .tavola-beats li p { margin-top: 4px; overflow-wrap: anywhere; }
+  .tavola-choice-list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 6px; }
+  .tavola-result-stack section { display: grid; gap: 8px; }
+  .tavola-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 8px 16px;
+    margin: 0;
+  }
+  .tavola-metrics dt { font-weight: 600; }
+  .tavola-metrics dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+  .tavola-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  @media (forced-colors: active) {
+    .tavola button, .tavola input, .tavola textarea, .tavola select, .tavola-notice, .tavola-row, .tavola-radio {
+      border: 1px solid ButtonText;
+    }
+    .tavola button.tavola-primary { background: Highlight; color: HighlightText; border-color: Highlight; }
+  }
+`;

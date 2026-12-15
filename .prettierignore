@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.scratch/
+reports/
+package-lock.json
+assets/
+*.log
+*.png

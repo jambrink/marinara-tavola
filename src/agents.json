@@ -1,0 +1,18 @@
+[
+  {
+    "id": "tavola",
+    "name": "Tavola",
+    "description": "A model-led tabletop campaign workspace in its own Home tab.",
+    "author": "Tavola contributors",
+    "phase": "pre_generation",
+    "enabledByDefault": false,
+    "category": "misc",
+    "runtimeDisabled": true,
+    "libraryHidden": true,
+    "modeAllowlist": ["conversation", "roleplay", "game"],
+    "defaultTools": [],
+    "defaultSettings": {},
+    "defaultPromptTemplate": "",
+    "execution": "feature"
+  }
+]

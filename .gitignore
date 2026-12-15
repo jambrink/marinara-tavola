@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+.scratch/
+reports/
+*.log
+*.pem
+*.crt
+*.key
+*.cer
+*.pfx

@@ -1,0 +1,60 @@
+import type {
+  CapabilityRouteApp,
+  CapabilityRouteHandler,
+  CapabilityRouteReply,
+  CapabilityRouteRequest,
+} from "./host-types.ts";
+import type { RouteResult, TavolaService } from "./service.ts";
+
+function send(reply: CapabilityRouteReply, result: RouteResult) {
+  reply.code(result.status);
+  reply.send(result.body);
+}
+
+export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaService) {
+  const wrap =
+    (
+      handler: (request: CapabilityRouteRequest) => Promise<RouteResult> | RouteResult,
+    ): CapabilityRouteHandler =>
+    async (request, reply) => {
+      try {
+        const result = await handler(request);
+        send(reply, result);
+      } catch (error) {
+        service.reportInternalError(error);
+        send(reply, {
+          status: 500,
+          body: { error: "internal", message: "The request failed." },
+        });
+      }
+    };
+
+  app.get(
+    "/campaigns",
+    wrap(() => service.handleListCampaigns()),
+  );
+  app.post(
+    "/campaigns",
+    wrap((request) => service.handleCreateCampaign(request.body)),
+  );
+  app.get(
+    "/campaigns/:id",
+    wrap((request) => service.handleGetCampaign(request.params?.id)),
+  );
+  app.patch(
+    "/campaigns/:id",
+    wrap((request) => service.handlePatchCampaign(request.params?.id, request.body)),
+  );
+  app.post(
+    "/campaigns/:id/probes",
+    wrap((request) => service.handleStartProbe(request.params?.id, request.body)),
+  );
+  app.get(
+    "/probes/:jobId",
+    wrap((request) => service.handleGetProbe(request.params?.jobId)),
+  );
+  app.post(
+    "/probes/:jobId/cancel",
+    wrap((request) => service.handleCancelProbe(request.params?.jobId)),
+  );
+}
