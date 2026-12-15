@@ -1580,7 +1580,7 @@ test("publication re-read failure keeps the Turn and leaves inflight for recover
   assert.equal(started.status, 202);
   const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
   assert.equal(settled.body.status, "failed");
-  assert.equal(settled.body.error.code, "publication_failed");
+  assert.equal(settled.body.error.code, "publication_unverified");
   assert.ok(host.documents.peek(started.body.turnId), "Turn is kept when Progress cannot be verified");
   const during = host.documents.peek(progressId).data;
   assert.equal(during.inflight.requestId, "req-reread-fail");
@@ -1642,7 +1642,7 @@ test("a durable committed Progress node wins over a failed publication job on re
   const { jobId, turnId } = started.body;
   const settled = await waitForOpeningJob(host.invoke, jobId);
   assert.equal(settled.body.status, "failed");
-  assert.equal(settled.body.error.code, "publication_failed");
+  assert.equal(settled.body.error.code, "publication_unverified");
   assert.equal(host.models.calls.chatComplete, 1);
 
   const progressAfterWrite = host.documents.peek(progressId).data;

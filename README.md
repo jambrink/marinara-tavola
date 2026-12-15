@@ -6,19 +6,20 @@ This repository contains the package source, build scripts, and tests. The build
 
 ## Current scope
 
-Tavola is in Milestone 2, Checkpoint 1. The Home tab provides:
+Tavola is in Milestone 2, Checkpoint 2. The Home tab provides:
 
-- a campaign list with an honest state label, the latest recap, and Resume setup or Continue. The states are Draft, Active, Opening in progress, Stored data is not valid, and Newer version, read only.
+- a campaign list with an honest state label, the latest recap, the last activity time, and Resume setup or Continue. The states are Draft, Active, Turn in progress, Stored data is not valid, and Newer version, read only.
 - a campaign setup screen for a new or draft campaign. It shows all text fields, the Engine connection picker, revision-checked saves with a visible conflict notice, and Start campaign.
-- an opening screen. It shows real elapsed time, Cancel while the job runs, Finishing while the job commits, then all beats in order, the recap, read-only choices, and persistent notices. Failure, cancel, and interruption keep the setup and offer Retry and Change connection.
+- a Play screen. It shows the stored beats of the head Turn in order, the action text for act turns, the recap, persistent notices, and choices as buttons. A choice button fills the composer for review and does not send. The composer sends Say or Do actions. A correction turn shows Records corrected, the recap, and no beats. The screen shows real elapsed time, Cancel while the job runs, and Finishing while the job commits. Failure, cancel, and interruption keep the composer text and offer Retry with a fresh request ID.
+- a Campaign view with Play, People, Quests, World, and Facts tabs. People, Quests, World, and Facts show the public head Turn snapshot. The Show plans button loads hidden plans for the current head and is hidden by default. Each record has a Correct disclosure with native fields, an explicit Save correction button, and no model call. A head conflict marks the draft stale and requires the user to re-open Correct for the new head.
 
-The client creates the opening request ID before the POST and stores it with the job ID in session storage. A reload rejoins a live job or replays the same request ID. The stored request ID is discarded after a terminal result. Draft text stays in session storage across navigation and reloads. Polling stops while the page is hidden, resumes when the page becomes visible, and retries transient errors with bounded backoff.
+The client creates an opening or act request ID before the POST and stores it with the job ID in session storage. A reload rejoins a live job or replays the same request ID. The stored request ID is discarded after a terminal result. The composer text and correction drafts stay in session storage per campaign. Polling stops while the page is hidden, resumes when the page becomes visible, and retries transient errors with bounded backoff.
 
 The Model proof panel is removed from normal Play. The probe routes remain for `npm run evaluate:model`. The probe start route accepts an optional `mode`: `opening` (the default) or `turn`. The opening mode uses an empty world. The turn mode includes a fixed in-memory proof scene in the prompt and validates references to its short record IDs. The proof scene has two NPCs, one active quest, one pressure, two facts, and a scene. It is not stored in campaign documents. Pressure creation is valid only in opening mode.
 
 The response contract refers to existing records by their short IDs, to records created in the same response with `new:npc:0`, `new:quest:0`, or `new:pressure:0`, and to the player with the token `player` in a fact `about` value or in scene `present`. Unknown non-protected fields are dropped with a notice, and an operation that tries to set a protected field is rejected. The prompt lists the exact allowed fields for each operation.
 
-Maps, travel, tactical combat, player actions (Say, Do, and Try), dice checks, corrections, history, branching, backup, and display settings are not part of this checkpoint.
+Maps, travel, tactical combat, Try actions, dice checks, Roll, Back off, history, branching, save points, backup, import, and display settings are not part of this checkpoint.
 
 ## Requirements
 
@@ -178,11 +179,12 @@ The script records these steps with timings in `platform-results.json`:
 8. Uninstall removes the Tavola routes and keeps the Campaign documents. Reinstall and restart restore access to the same campaigns and revisions.
 9. The M1 upgrade step downloads the published 0.1.0 artifact from its GitHub Release URL, verifies its pinned SHA-256 and byte count, and installs it through the local catalog and Engine install API. The step creates an M1 Campaign and sets its real saved scripted-provider Connection through the 0.1.0 routes, updates to the current build through the install API, checks lazy schema version 2 migration and no-write reads, performs the first Connection-only mutation, and commits an opening on the migrated campaign. See "M1 Campaign upgrade" below.
 10. The required scripted opening provider proof. It creates campaigns through Setup, starts openings through the real host provider facade, reloads and rejoins, checks the committed Turn and world snapshot through the API, replays the request before and after an Engine restart, and checks cancellation, failure, and screenshots. See "Scripted opening provider" below.
-11. A GitHub Release URL check covers the catalog URL, the ZIP URL, redirect rules, content types, size caps, and derived sidecar URLs. See "GitHub Release URLs" below.
-12. A release asset interception check serves the release-prepared catalog and ZIP at the exact planned GitHub URLs, including a 302 to a local release-assets host path with `application/octet-stream`. It forwards `TAVOLA_RELEASE_OWNER`, `TAVOLA_RELEASE_REPO`, and `TAVOLA_RELEASE_BRANCH` when set. This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.
-13. A secret scan of the platform evidence directory and repository files checks for the per-run Basic Auth credentials and the scripted provider key.
+11. The scripted turns proof. It opens a scripted campaign through the UI, checks that a choice fills the composer without sending, commits two Acts (Say then Do) and checks the stored Turns and snapshots, checks Show plans and response redaction, saves a UI correction with no model call, checks request replay, mismatch, and head conflict before and after an Engine restart, reloads the page, and captures desktop and 390px screenshots of Play after each Act, People with plans and correction open, World, Facts, and Campaigns. See "Scripted turns, corrections, and replay" below.
+12. A GitHub Release URL check covers the catalog URL, the ZIP URL, redirect rules, content types, size caps, and derived sidecar URLs. See "GitHub Release URLs" below.
+13. A release asset interception check serves the release-prepared catalog and ZIP at the exact planned GitHub URLs, including a 302 to a local release-assets host path with `application/octet-stream`. It forwards `TAVOLA_RELEASE_OWNER`, `TAVOLA_RELEASE_REPO`, and `TAVOLA_RELEASE_BRANCH` when set. This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.
+14. A secret scan of the platform evidence directory and repository files checks for the per-run Basic Auth credentials and the scripted provider key.
 
-The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, archive sha256, platform-built ZIP sha256, the working tree `dist` hash check, step results and timings, the installed official package id and version, the M1 upgrade assertions, and scripted provider call counts and scenario results. It does not contain credentials, prompt text, or model prose.
+The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, archive sha256, platform-built ZIP sha256, the working tree `dist` hash check, step results and timings, the installed official package id and version, the M1 upgrade assertions, scripted provider call counts and scenario results, and the scripted turns, correction, and replay assertions. It does not contain credentials, prompt text, or model prose.
 
 ### Environment overrides
 
@@ -245,6 +247,17 @@ The proof step does these checks through the real browser UI and the Tavola API:
 - It captures unobscured desktop and 390px screenshots of Campaigns, Setup, and the committed Play view. Each screenshot uses the same visibility and hit-test check helper as the other browser steps.
 
 The opening scenario also serves the opening on the migrated M1 Campaign in step 9. The scripted opening step itself uses the delay and invalid scenarios and checks that its provider call counts match the expected scenario calls.
+
+### Scripted turns, corrections, and replay
+
+Step 11 uses a second campaign with the same saved scripted Connection. The provider picks a canned response from the last scripted marker in the prompt, so a marker in the composer action text selects the Act response even when recent turns repeat an earlier marker.
+
+- Act 1 (Say): a choice button fills the composer and sends nothing. The Act 1 response updates `npc:1` and `quest:1`, creates `npc:4` and `quest:2` with `new:npc:0` references and a `pressure:1` link, adds `fact:3`, and changes the scene. It also has recoverable mistakes that become persisted notices: an invalid beat expression, an unknown optional reference, an unknown update target, and a pressure create that is rejected outside the opening. Rejected operations are absent and do not consume counters. Story point 2, parent the opening Turn, and a new `rngKey` equal to the Progress node `versionKey`.
+- Act 2 (Do): closes `fact:1` and moves `quest:2` from offered to active. Story point 3, parent Act 1.
+- The People view hides plans until Show plans. Normal list, detail, turn, and job responses contain no plan, key, counter, or operation fields. A UI correction edits an NPC summary and a plan want field, saves with no provider call, inherits the Act 2 `rngKey` and story point, has `model` null, changes only the edited fields, and moves the head.
+- Replaying Act 1's request ID returns the committed Turn with no provider call. Different action text with the same ID returns 409 `request_mismatch`. A stale `expectedHeadRequestId` returns 409 `head_conflict`. The same replay after an Engine restart returns the same Turn with no provider call.
+- After the restart and a page reload, Play shows the correction Turn, the Campaign tabs show the corrected data, and Campaigns shows Active with the Act 2 recap.
+- The proof records that Turn-document list calls are not directly observable in the pinned Engine and are covered by host tests. Screenshots cover desktop and 390px Play after Act 1, Play after Act 2, People with plans and correction open, World, Facts, and Campaigns.
 
 ### Capacity, output limits, and provider gaps
 

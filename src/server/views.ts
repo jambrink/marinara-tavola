@@ -1,6 +1,8 @@
 import type { Notice } from "../core/notices.ts";
+import type { ActActionKind } from "../core/limits.ts";
+import type { CorrectionRecordKind } from "../core/correction.ts";
 import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
-import type { TurnDocument, TurnModelUsage } from "../core/turn.ts";
+import type { TurnDocument, TurnKind, TurnModelUsage } from "../core/turn.ts";
 import type {
   WorldFact,
   WorldNpc,
@@ -78,22 +80,61 @@ export interface PublicWorldSnapshot {
   scene: PublicSceneView;
 }
 
+export interface TurnActionView {
+  kind: ActActionKind;
+  text: string;
+}
+
+export interface TurnCorrectionEditView {
+  kind: CorrectionRecordKind;
+  id?: string;
+  fields: string[];
+}
+
+export interface TurnCorrectionView {
+  edits: TurnCorrectionEditView[];
+}
+
 export interface TurnView {
   id: string;
   campaignId: string;
-  parentId: null;
-  kind: "opening";
+  parentId: string | null;
+  kind: TurnKind;
   requestId: string;
   requestHash: string;
   storyPoint: number;
   rulesVersion: number;
   createdAt: string;
+  action: TurnActionView | null;
+  correction: TurnCorrectionView | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
   notices: Notice[];
   stateAfter: PublicWorldSnapshot;
-  model: TurnModelView;
+  model: TurnModelView | null;
+}
+
+export interface TurnPlansView {
+  npcs: Array<{ id: string; want?: string; nextAction?: string }>;
+  pressures: Array<{ id: string; goal: string; nextMove: string; consequence: string }>;
+}
+
+// Explicit Show plans projection. Only the dedicated plans route uses it.
+export function plansView(turn: TurnDocument): TurnPlansView {
+  return {
+    npcs: turn.stateAfter.npcs.map((npc) => ({
+      id: npc.id,
+      ...(npc.want !== undefined ? { want: npc.want } : {}),
+      ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),
+    })),
+    pressures: turn.stateAfter.pressures.map((pressure) => ({
+      id: pressure.id,
+      goal: pressure.goal,
+      nextMove: pressure.nextMove,
+      consequence: pressure.consequence,
+    })),
+  };
 }
 
 function publicNpcView(npc: WorldNpc): PublicNpcView {
@@ -165,6 +206,20 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
 }
 
 export function turnView(turn: TurnDocument): TurnView {
+  const action: TurnActionView | null =
+    turn.kind === "act" && turn.request.kind === "act"
+      ? { kind: turn.request.action.kind, text: turn.request.action.text }
+      : null;
+  const correction: TurnCorrectionView | null =
+    turn.kind === "correction" && turn.request.kind === "correction"
+      ? {
+          edits: turn.request.edits.map((edit) => ({
+            kind: edit.kind,
+            ...(edit.kind === "scene" ? {} : { id: edit.id }),
+            fields: Object.keys(edit.changes),
+          })),
+        }
+      : null;
   return {
     id: turn.id,
     campaignId: turn.campaignId,
@@ -175,19 +230,23 @@ export function turnView(turn: TurnDocument): TurnView {
     storyPoint: turn.storyPoint,
     rulesVersion: turn.rulesVersion,
     createdAt: turn.createdAt,
+    action,
+    correction,
     beats: turn.response.beats.map((beat) => ({ ...beat })),
     recap: turn.response.recap,
     choices: turn.response.choices.map((choice) => ({ ...choice })),
     notices: turn.notices.map((notice) => ({ ...notice })),
     stateAfter: publicSnapshotView(turn.stateAfter),
-    model: {
-      modelName: turn.model.modelName,
-      providerImplementation: turn.model.providerImplementation,
-      usage: { ...turn.model.usage },
-      latencyMs: turn.model.latencyMs,
-      finishReason: turn.model.finishReason,
-      repairAttempted: turn.model.repairAttempted,
-      repairSucceeded: turn.model.repairSucceeded,
-    },
+    model: turn.model
+      ? {
+          modelName: turn.model.modelName,
+          providerImplementation: turn.model.providerImplementation,
+          usage: { ...turn.model.usage },
+          latencyMs: turn.model.latencyMs,
+          finishReason: turn.model.finishReason,
+          repairAttempted: turn.model.repairAttempted,
+          repairSucceeded: turn.model.repairSucceeded,
+        }
+      : null,
   };
 }

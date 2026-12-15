@@ -11,7 +11,11 @@ export const SCRIPTED_MARKERS = Object.freeze({
   opening: "[tavola-scripted:opening]",
   delay: "[tavola-scripted:delay]",
   invalid: "[tavola-scripted:invalid]",
+  act1: "[tavola-scripted:act1]",
+  act2: "[tavola-scripted:act2]",
 });
+
+const SCRIPTED_SCENARIOS = new Set(["opening", "delay", "invalid", "act1", "act2"]);
 
 const VALID_OPENING_RESPONSE = {
   beats: [
@@ -138,12 +142,150 @@ const VALID_OPENING_RESPONSE = {
   },
 };
 
+// Act 1 mixes accepted changes with recoverable mistakes:
+// - update npc:1 and quest:1
+// - create new:npc:0 (index 0) and new:quest:0, with the quest giver and
+//   involved list referencing new:npc:0 and the quest linked to pressure:1
+// - update unknown npc:99 (rejected)
+// - add fact:3
+// - attempt a pressure create (opening only, rejected)
+// - an invalid beat expression (dropped)
+// - an unknown optional npc:99 in quest involved (dropped)
+// - change the scene
+const VALID_ACT1_RESPONSE = {
+  beats: [
+    {
+      kind: "narration",
+      text: "Nerissa lifts the lantern and turns toward the stair.",
+      expression: 12,
+    },
+    {
+      kind: "dialogue",
+      speaker: "Nerissa Vale",
+      text: "I saw the tower door open at midnight. A hooded lantern went up, and no one came down.",
+    },
+    {
+      kind: "dialogue",
+      speaker: "Sister Halden",
+      text: "Then the lock chain is the next place to look.",
+    },
+  ],
+  recap:
+    "Nerissa describes the hooded lantern, and Sister Halden offers to guide the player to the lock chain.",
+  choices: [
+    { kind: "say", text: "Ask Sister Halden why the lock chain matters." },
+    { kind: "do", text: "Walk to the lock house and inspect the chain." },
+  ],
+  changes: {
+    npcs: [
+      {
+        op: "create",
+        ref: "new:npc:0",
+        name: "Sister Halden",
+        role: "Tower Keeper",
+        summary: "Watches the lantern tower door and keeps its spare key.",
+        want: "Keep the tower door sealed until dawn.",
+        nextAction: "Check the lock chain at the tower foot.",
+      },
+      {
+        op: "update",
+        id: "npc:1",
+        changes: {
+          summary: "Keeps the harbor log and saw a hooded lantern climb the tower.",
+          nextAction: "Hold the lantern at the tower stair.",
+        },
+      },
+      {
+        op: "update",
+        id: "npc:99",
+        changes: { summary: "This target does not exist." },
+      },
+    ],
+    quests: [
+      {
+        op: "create",
+        ref: "new:quest:0",
+        title: "Inspect the Lock Chain",
+        kind: "side",
+        objective: "Check the lock chain at the foot of the lantern tower.",
+        stakes: "The tower door stays open to the smugglers.",
+        giver: "new:npc:0",
+        involved: ["new:npc:0", "npc:99"],
+        pressureId: "pressure:1",
+      },
+      {
+        op: "update",
+        id: "quest:1",
+        changes: {
+          objective: "Reach the lantern tower stair and speak with its keeper before dusk.",
+        },
+      },
+    ],
+    facts: [
+      {
+        op: "add",
+        text: "Sister Halden keeps the spare key to the lantern tower door.",
+        kind: "possession",
+        about: "npc:1",
+      },
+    ],
+    pressures: [
+      {
+        op: "create",
+        ref: "new:pressure:0",
+        name: "The Smugglers' Lantern",
+        goal: "Unload the contraband unseen.",
+        nextMove: "Signal the ferry with a red lamp.",
+        sign: "A red lamp flickers under the quay.",
+        consequence: "The contraband reaches the market before dawn.",
+      },
+    ],
+    scene: {
+      location: "The Lantern Tower stair",
+      present: ["npc:1", "new:npc:0", "player"],
+    },
+  },
+};
+
+// Act 2 closes an earlier fact and moves the side quest from offered to active.
+const VALID_ACT2_RESPONSE = {
+  beats: [
+    { kind: "narration", text: "The lock chain hangs slack against the wet stone." },
+    {
+      kind: "dialogue",
+      speaker: "Sister Halden",
+      text: "The ferry rope is tied to this chain. Cut one and the tower bell rings.",
+    },
+  ],
+  recap:
+    "At the lock chain, Sister Halden explains the bell alarm, and the harbor key proves the first tower clue is settled.",
+  choices: [
+    { kind: "do", text: "Follow the chain back to the ferry rope." },
+    { kind: "say", text: "Ask Nerissa to watch the tower window." },
+  ],
+  changes: {
+    npcs: [],
+    quests: [{ op: "update", id: "quest:2", changes: { status: "active" } }],
+    facts: [{ op: "close", id: "fact:1" }],
+    pressures: [],
+  },
+};
+
 const INVALID_RESPONSES = [
   JSON.stringify({ beats: [], recap: "", choices: [], changes: {} }),
   JSON.stringify({ error: "invalid scripted opening" }),
 ];
 
-const VALID_OPENING_TEXT = JSON.stringify(VALID_OPENING_RESPONSE);
+const RESPONSE_TEXT_BY_SCENARIO = {
+  opening: JSON.stringify(VALID_OPENING_RESPONSE),
+  act1: JSON.stringify(VALID_ACT1_RESPONSE),
+  act2: JSON.stringify(VALID_ACT2_RESPONSE),
+};
+
+export const SCRIPTED_RESPONSES = Object.freeze({
+  act1: VALID_ACT1_RESPONSE,
+  act2: VALID_ACT2_RESPONSE,
+});
 
 function messageText(content) {
   if (typeof content === "string") return content;
@@ -155,13 +297,18 @@ function messageText(content) {
   return "";
 }
 
+// The prompt puts the campaign premise first and the current player action
+// later. Recent turns can repeat an earlier action marker, so the last marker
+// in the joined prompt selects the scenario.
 function scenarioForMessages(messages) {
   const joined = Array.isArray(messages)
     ? messages.map((message) => messageText(message?.content)).join("\n")
     : "";
-  if (joined.includes(SCRIPTED_MARKERS.invalid)) return "invalid";
-  if (joined.includes(SCRIPTED_MARKERS.delay)) return "delay";
-  if (joined.includes(SCRIPTED_MARKERS.opening)) return "opening";
+  const matches = [...joined.matchAll(/\[tavola-scripted:([a-z0-9-]+)\]/gu)];
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const name = matches[index]?.[1];
+    if (name && SCRIPTED_SCENARIOS.has(name)) return name;
+  }
   return "opening";
 }
 
@@ -311,12 +458,13 @@ export async function startScriptedProvider(options = {}) {
     if (scenario === "delay") {
       const outcome = await waitForDelay(response, call);
       if (outcome === "aborted") return;
-      const sent = sendJson(response, 200, completionBody(VALID_OPENING_TEXT, call.id));
+      const sent = sendJson(response, 200, completionBody(RESPONSE_TEXT_BY_SCENARIO.opening, call.id));
       finishCall(call, sent ? "completed" : "aborted");
       return;
     }
 
-    const sent = sendJson(response, 200, completionBody(VALID_OPENING_TEXT, call.id));
+    const content = RESPONSE_TEXT_BY_SCENARIO[scenario] ?? RESPONSE_TEXT_BY_SCENARIO.opening;
+    const sent = sendJson(response, 200, completionBody(content, call.id));
     finishCall(call, sent ? "completed" : "aborted");
   }
 

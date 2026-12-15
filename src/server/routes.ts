@@ -49,6 +49,18 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     "/campaigns/:id/opening",
     wrap((request) => service.handleStartOpening(request.params?.id, request.body)),
   );
+  app.post(
+    "/campaigns/:id/turns",
+    wrap((request) => service.handleStartAct(request.params?.id, request.body)),
+  );
+  app.post(
+    "/campaigns/:id/corrections",
+    wrap((request) => service.handleStartCorrection(request.params?.id, request.body)),
+  );
+  app.get(
+    "/campaigns/:id/plans",
+    wrap((request) => service.handleGetPlans(request.params?.id)),
+  );
   app.get(
     "/campaigns/:id/turns/:turnId",
     wrap((request) => service.handleGetTurn(request.params?.id, request.params?.turnId)),

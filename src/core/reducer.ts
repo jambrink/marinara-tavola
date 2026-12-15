@@ -1,0 +1,623 @@
+import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
+import { RNG_KEY_PATTERN } from "./limits.ts";
+import { boundNotices, makeNotice, type Notice } from "./notices.ts";
+import { PLAYER_REF } from "./proof-scene.ts";
+import type {
+  ExistingRecords,
+  ProbeResponse,
+  ValidatedChanges,
+  ValidatedFactAdd,
+  ValidatedFactClose,
+  ValidatedNpcCreate,
+  ValidatedNpcUpdate,
+  ValidatedPressureCreate,
+  ValidatedPressureUpdate,
+  ValidatedQuestCreate,
+  ValidatedQuestUpdate,
+  ValidatedSceneChange,
+} from "./response.ts";
+import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
+import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
+import { fitSnapshotToBudget, recordIdsIn } from "./budget.ts";
+import {
+  WORLD_SCHEMA_VERSION,
+  validateWorldSnapshot,
+  type WorldCounters,
+  type WorldFact,
+  type WorldNpc,
+  type WorldPressure,
+  type WorldQuest,
+  type WorldSnapshot,
+} from "./world.ts";
+
+export interface ReduceSnapshotOptions {
+  kind: "opening" | "act";
+  rngKey: string;
+  parent: WorldSnapshot;
+  storyPoint?: number;
+  rulesVersion?: number;
+  notices?: readonly Notice[];
+}
+
+export interface ReduceSnapshotSuccess {
+  ok: true;
+  snapshot: WorldSnapshot;
+  operations: ValidatedChanges;
+  notices: Notice[];
+  reducerIssues: ValidationIssue[];
+}
+
+export interface ReduceSnapshotFailure {
+  ok: false;
+  code:
+    "invalid_input" | "incomplete_opening" | "response_failed" | "snapshot_over_cap" | "snapshot_over_budget";
+  failureCodes: string[];
+  notices: Notice[];
+  issues: ValidationIssue[];
+  reducerIssues: ValidationIssue[];
+}
+
+export type ReduceSnapshotResult = ReduceSnapshotSuccess | ReduceSnapshotFailure;
+
+// Whole-snapshot capacity failures describe the stored campaign state, not the
+// quality of the model output. A repair call cannot make the state fit, so
+// callers must not spend one on them.
+export function isStateCapacityFailure(failure: ReduceSnapshotFailure): boolean {
+  return failure.code === "snapshot_over_budget" || failure.code === "snapshot_over_cap";
+}
+
+const OPENING_FAILURE_PATHS: Record<string, string> = {
+  zero_valid_beats: "beats",
+  no_npc: "changes.npcs",
+  no_main_quest: "changes.quests",
+  no_active_pressure: "changes.pressures",
+  no_scene_location: "changes.scene",
+  pressure_cadence_exhausted: "changes.pressures",
+  incomplete_opening: "changes",
+  incomplete_response: "changes",
+};
+
+export function failurePathForCode(code: string): string {
+  return OPENING_FAILURE_PATHS[code] ?? "changes";
+}
+
+export function existingFromSnapshot(snapshot: WorldSnapshot): ExistingRecords {
+  return {
+    npcs: Object.fromEntries(snapshot.npcs.map((entry) => [entry.id, { status: entry.status }])),
+    quests: Object.fromEntries(snapshot.quests.map((entry) => [entry.id, { status: entry.status }])),
+    pressures: Object.fromEntries(snapshot.pressures.map((entry) => [entry.id, { status: entry.status }])),
+    facts: Object.fromEntries(snapshot.facts.map((entry) => [entry.id, { status: entry.status }])),
+  };
+}
+
+// Reads the pressure links of any pending check or move. The fields are null
+// in schema 1, but the guard is already wired for later checkpoints.
+export function pendingPressureIds(snapshot: WorldSnapshot): Set<string> {
+  const ids = new Set<string>();
+  const record = snapshot as unknown as Record<string, unknown>;
+  for (const key of ["pendingCheck", "pendingMove"]) {
+    const value = record[key];
+    if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+    const pressureId = (value as Record<string, unknown>).pressureId;
+    if (typeof pressureId === "string" && pressureId.length > 0) ids.add(pressureId);
+  }
+  return ids;
+}
+
+function remap(idMap: Map<string, string>, value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return idMap.get(value) ?? value;
+}
+
+export function reduceSnapshotResponse(
+  response: ProbeResponse,
+  options: ReduceSnapshotOptions,
+): ReduceSnapshotResult {
+  const rulesVersion = options.rulesVersion ?? RULES_VERSION;
+  const rules = rulesForVersion(rulesVersion);
+  const parent = options.parent;
+  const storyPoint = options.storyPoint ?? (options.kind === "opening" ? 1 : (parent?.storyPoint ?? 0) + 1);
+  const inputIssues: ValidationIssue[] = [];
+  if (typeof options.rngKey !== "string" || !RNG_KEY_PATTERN.test(options.rngKey)) {
+    inputIssues.push(issue("rngKey", "rngKey.invalid", "Rng key must be 32 lowercase hex characters."));
+  }
+  if (!Number.isInteger(storyPoint) || storyPoint < 1) {
+    inputIssues.push(issue("storyPoint", "storyPoint.invalid", "Story point must be a positive integer."));
+  } else if (options.kind === "opening" && storyPoint !== 1) {
+    inputIssues.push(issue("storyPoint", "storyPoint.invalid", "An opening story point must be 1."));
+  } else if (
+    options.kind === "act" &&
+    (typeof parent?.storyPoint !== "number" || storyPoint !== parent.storyPoint + 1)
+  ) {
+    inputIssues.push(
+      issue(
+        "storyPoint",
+        "storyPoint.invalid",
+        "An act story point must be the parent story point plus one.",
+      ),
+    );
+  }
+  if (!rules || rulesVersion !== RULES_VERSION) {
+    inputIssues.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
+  }
+  if (!isPlainObject(parent) || parent.schemaVersion !== WORLD_SCHEMA_VERSION) {
+    inputIssues.push(issue("parent", "parent.invalid", "Parent snapshot must be schema version 1."));
+  }
+  const notices: Notice[] = [...(options.notices ?? [])];
+  if (inputIssues.length > 0 || !rules) {
+    return {
+      ok: false,
+      code: "invalid_input",
+      failureCodes: inputIssues.map((entry) => entry.code),
+      notices: boundNotices(notices),
+      issues: inputIssues,
+      reducerIssues: [],
+    };
+  }
+
+  const counters: WorldCounters = { ...parent.counters };
+  const npcs: WorldNpc[] = parent.npcs.map((entry) => ({ ...entry }));
+  const quests: WorldQuest[] = parent.quests.map((entry) => ({
+    ...entry,
+    involvedIds: [...entry.involvedIds],
+  }));
+  const pressures: WorldPressure[] = parent.pressures.map((entry) => ({
+    ...entry,
+    clock: { ...entry.clock },
+  }));
+  const facts: WorldFact[] = parent.facts.map((entry) => ({ ...entry }));
+  let scene = { location: parent.scene.location, presentIds: [...parent.scene.presentIds] };
+
+  const idMap = new Map<string, string>();
+  const operations: ValidatedChanges = { npcs: [], quests: [], facts: [], pressures: [] };
+  const reducerIssues: ValidationIssue[] = [];
+  const pendingPressures = pendingPressureIds(parent);
+  const reject = (path: string, code: string, message: string) => {
+    notices.push(makeNotice("operation_rejected", path, message));
+    reducerIssues.push(issue(path, code, message));
+  };
+  const dropOptionalLink = (path: string) => {
+    notices.push(makeNotice("optional_ref_dropped", path, "An unknown optional reference was removed."));
+    reducerIssues.push(issue(path, "optional_ref_unknown", "An unknown optional reference was removed."));
+  };
+  const openQuestCount = () =>
+    quests.filter((entry) => entry.status === "offered" || entry.status === "active").length;
+  const unresolvedPressureCount = () =>
+    pressures.filter((entry) => entry.status === "active" || entry.status === "dormant").length;
+  const activeFactCount = () => facts.filter((entry) => entry.status === "active").length;
+
+  // NPCs first.
+  for (const [index, op] of response.changes.npcs.entries()) {
+    const path = `changes.npcs[${index}]`;
+    if (op.op === "create") {
+      if (npcs.length >= rules.caps.npcs) {
+        reject(path, "operation_rejected", "The NPC record cap was reached.");
+        continue;
+      }
+      counters.npc += 1;
+      const id = `npc:${counters.npc}`;
+      idMap.set(op.id, id);
+      const created: ValidatedNpcCreate = {
+        op: "create",
+        id,
+        name: op.name,
+        ...(op.role !== undefined ? { role: op.role } : {}),
+        ...(op.summary !== undefined ? { summary: op.summary } : {}),
+        ...(op.appearance !== undefined ? { appearance: op.appearance } : {}),
+        ...(op.speech !== undefined ? { speech: op.speech } : {}),
+        ...(op.want !== undefined ? { want: op.want } : {}),
+        ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
+        ...(op.status !== undefined ? { status: op.status } : {}),
+      };
+      operations.npcs.push(created);
+      npcs.push({
+        id,
+        name: op.name,
+        ...(op.role !== undefined ? { role: op.role } : {}),
+        ...(op.summary !== undefined ? { summary: op.summary } : {}),
+        ...(op.appearance !== undefined ? { appearance: op.appearance } : {}),
+        ...(op.speech !== undefined ? { speech: op.speech } : {}),
+        ...(op.want !== undefined ? { want: op.want } : {}),
+        ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
+        status: op.status ?? "active",
+      });
+    } else {
+      const target = remap(idMap, op.id) as string;
+      const record = npcs.find((entry) => entry.id === target);
+      if (!record) {
+        reject(path, "operation_rejected", "An NPC update target was not found.");
+        continue;
+      }
+      const updated: ValidatedNpcUpdate = { op: "update", id: target, changes: { ...op.changes } };
+      for (const [key, value] of Object.entries(op.changes)) {
+        if (value === undefined) continue;
+        (record as unknown as Record<string, unknown>)[key] = value;
+      }
+      operations.npcs.push(updated);
+    }
+  }
+
+  // Pressures second.
+  let acceptedPressureCount = 0;
+  for (const [index, op] of response.changes.pressures.entries()) {
+    const path = `changes.pressures[${index}]`;
+    if (op.op === "create") {
+      if (options.kind !== "opening") {
+        reject(path, "pressure.opening_only", "Pressure creation is allowed only in the opening response.");
+        continue;
+      }
+      if (unresolvedPressureCount() >= rules.caps.pressures) {
+        reject(path, "operation_rejected", "The unresolved pressure cap was reached.");
+        continue;
+      }
+      const cadence = rules.pressureCadence[acceptedPressureCount];
+      if (cadence === undefined) {
+        return {
+          ok: false,
+          code: "snapshot_over_cap",
+          failureCodes: ["pressure_cadence_exhausted"],
+          notices: boundNotices(notices),
+          issues: [
+            issue("changes.pressures", "pressure.cadence", "No cadence is available for this pressure."),
+          ],
+          reducerIssues,
+        };
+      }
+      acceptedPressureCount += 1;
+      counters.pressure += 1;
+      const id = `pressure:${counters.pressure}`;
+      idMap.set(op.id, id);
+      const actor = remap(idMap, op.actor);
+      const actorExists = actor !== undefined && npcs.some((entry) => entry.id === actor) ? actor : undefined;
+      if (op.actor !== undefined && actorExists === undefined) {
+        dropOptionalLink(`${path}.actor`);
+      }
+      const created: ValidatedPressureCreate = {
+        op: "create",
+        id,
+        name: op.name,
+        goal: op.goal,
+        nextMove: op.nextMove,
+        sign: op.sign,
+        consequence: op.consequence,
+        ...(actorExists !== undefined ? { actor: actorExists } : {}),
+      };
+      operations.pressures.push(created);
+      pressures.push({
+        id,
+        name: op.name,
+        goal: op.goal,
+        nextMove: op.nextMove,
+        sign: op.sign,
+        consequence: op.consequence,
+        ...(actorExists !== undefined ? { actorId: actorExists } : {}),
+        status: "active",
+        clock: { segments: rules.clockSegments, filled: 0 },
+        cadence,
+      });
+    } else {
+      const target = remap(idMap, op.id) as string;
+      const record = pressures.find((entry) => entry.id === target);
+      if (!record) {
+        reject(path, "operation_rejected", "A pressure update target was not found.");
+        continue;
+      }
+      const nextStatus = op.changes.status;
+      if (nextStatus !== undefined) {
+        if (!isAllowedPressureTransition(record.status, nextStatus)) {
+          reject(`${path}.changes.status`, "invalid_transition", "This pressure status change is not valid.");
+          continue;
+        }
+        const wasUnresolved = record.status === "active" || record.status === "dormant";
+        const willBeUnresolved = nextStatus === "active" || nextStatus === "dormant";
+        if (!wasUnresolved && willBeUnresolved && unresolvedPressureCount() >= rules.caps.pressures) {
+          reject(`${path}.changes.status`, "operation_rejected", "The unresolved pressure cap was reached.");
+          continue;
+        }
+        if (
+          nextStatus !== record.status &&
+          (nextStatus === "resolved" || nextStatus === "dormant") &&
+          pendingPressures.has(target)
+        ) {
+          reject(
+            `${path}.changes.status`,
+            "invalid_transition",
+            "A pressure with a pending move or check cannot be resolved or made dormant.",
+          );
+          continue;
+        }
+      }
+      const updated: ValidatedPressureUpdate = { op: "update", id: target, changes: { ...op.changes } };
+      for (const [key, value] of Object.entries(op.changes)) {
+        if (value === undefined) continue;
+        if (key === "status") record.status = value as WorldPressure["status"];
+        else (record as unknown as Record<string, unknown>)[key] = value;
+      }
+      operations.pressures.push(updated);
+    }
+  }
+
+  // Quests third.
+  for (const [index, op] of response.changes.quests.entries()) {
+    const path = `changes.quests[${index}]`;
+    if (op.op === "create") {
+      if (openQuestCount() >= rules.caps.openQuests) {
+        reject(path, "operation_rejected", "The open quest cap was reached.");
+        continue;
+      }
+      counters.quest += 1;
+      const id = `quest:${counters.quest}`;
+      idMap.set(op.id, id);
+      let giver = remap(idMap, op.giver);
+      if (op.giver !== undefined) {
+        if (giver === undefined || !npcs.some((entry) => entry.id === giver)) {
+          dropOptionalLink(`${path}.giver`);
+          giver = undefined;
+        }
+      }
+      let involved: string[] | undefined;
+      if (op.involved !== undefined) {
+        involved = [];
+        op.involved.forEach((entry, entryIndex) => {
+          const target = remap(idMap, entry) ?? entry;
+          if (npcs.some((npc) => npc.id === target)) {
+            involved?.push(target);
+          } else {
+            dropOptionalLink(`${path}.involved[${entryIndex}]`);
+          }
+        });
+        if (involved.length > 8) involved = involved.slice(0, 8);
+      }
+      let pressureId = remap(idMap, op.pressureId);
+      if (op.pressureId !== undefined) {
+        if (pressureId === undefined || !pressures.some((entry) => entry.id === pressureId)) {
+          dropOptionalLink(`${path}.pressureId`);
+          pressureId = undefined;
+        }
+      }
+      const status = op.kind === "main" ? "active" : "offered";
+      const created: ValidatedQuestCreate = {
+        op: "create",
+        id,
+        title: op.title,
+        kind: op.kind,
+        objective: op.objective,
+        ...(op.stakes !== undefined ? { stakes: op.stakes } : {}),
+        ...(giver !== undefined ? { giver } : {}),
+        ...(involved !== undefined ? { involved } : {}),
+        ...(pressureId !== undefined ? { pressureId } : {}),
+      };
+      operations.quests.push(created);
+      quests.push({
+        id,
+        title: op.title,
+        kind: op.kind,
+        status,
+        objective: op.objective,
+        ...(op.stakes !== undefined ? { stakes: op.stakes } : {}),
+        ...(giver !== undefined ? { giverId: giver } : {}),
+        involvedIds: involved ?? [],
+        ...(pressureId !== undefined ? { pressureId } : {}),
+      });
+    } else {
+      const target = remap(idMap, op.id) as string;
+      const record = quests.find((entry) => entry.id === target);
+      if (!record) {
+        reject(path, "operation_rejected", "A quest update target was not found.");
+        continue;
+      }
+      const nextStatus = op.changes.status;
+      if (nextStatus !== undefined) {
+        if (!isAllowedQuestTransition(record.status, nextStatus)) {
+          reject(`${path}.changes.status`, "invalid_transition", "This quest status change is not valid.");
+          continue;
+        }
+        const wasOpen = record.status === "offered" || record.status === "active";
+        const willBeOpen = nextStatus === "offered" || nextStatus === "active";
+        if (!wasOpen && willBeOpen && openQuestCount() >= rules.caps.openQuests) {
+          reject(`${path}.changes.status`, "operation_rejected", "The open quest cap was reached.");
+          continue;
+        }
+      }
+      const changes: ValidatedQuestUpdate["changes"] = { ...op.changes };
+      if (changes.pressureId !== undefined) {
+        const mapped = idMap.get(changes.pressureId) ?? changes.pressureId;
+        if (pressures.some((entry) => entry.id === mapped)) {
+          changes.pressureId = mapped;
+        } else {
+          delete changes.pressureId;
+          dropOptionalLink(`${path}.changes.pressureId`);
+        }
+      }
+      if (Object.keys(changes).length === 0) {
+        reject(path, "operation.empty", "An update needs at least one supported field.");
+        continue;
+      }
+      const updated: ValidatedQuestUpdate = { op: "update", id: target, changes };
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === undefined) continue;
+        (record as unknown as Record<string, unknown>)[key] = value;
+      }
+      operations.quests.push(updated);
+    }
+  }
+
+  // Facts fourth.
+  for (const [index, op] of response.changes.facts.entries()) {
+    const path = `changes.facts[${index}]`;
+    if (op.op === "close") {
+      const target = remap(idMap, op.id) ?? op.id;
+      const record = facts.find((entry) => entry.id === target);
+      if (!record) {
+        reject(path, "operation_rejected", "A fact close target was not found.");
+        continue;
+      }
+      if (record.status !== "active") {
+        reject(`${path}.id`, "invalid_transition", "Only an active fact can be closed.");
+        continue;
+      }
+      record.status = "closed";
+      operations.facts.push({ op: "close", id: target });
+      continue;
+    }
+    if (activeFactCount() >= rules.caps.activeFacts) {
+      reject(path, "operation_rejected", "The active fact cap was reached.");
+      continue;
+    }
+    counters.fact += 1;
+    const id = `fact:${counters.fact}`;
+    idMap.set(op.id, id);
+    let about = remap(idMap, op.about);
+    if (op.about !== undefined && about !== PLAYER_REF) {
+      const exists =
+        about !== undefined &&
+        (npcs.some((entry) => entry.id === about) ||
+          quests.some((entry) => entry.id === about) ||
+          pressures.some((entry) => entry.id === about) ||
+          facts.some((entry) => entry.id === about));
+      if (!exists) {
+        dropOptionalLink(`${path}.about`);
+        about = undefined;
+      }
+    }
+    const created: ValidatedFactAdd = {
+      op: "add",
+      id,
+      text: op.text,
+      ...(op.kind !== undefined ? { kind: op.kind } : {}),
+      ...(about !== undefined ? { about } : {}),
+    };
+    operations.facts.push(created);
+    facts.push({
+      id,
+      text: op.text,
+      ...(op.kind !== undefined ? { kind: op.kind } : {}),
+      ...(about !== undefined ? { aboutId: about } : {}),
+      status: "active",
+    });
+  }
+
+  // Scene last.
+  if (response.changes.scene) {
+    let present: string[] | undefined;
+    if (response.changes.scene.present !== undefined) {
+      present = [];
+      response.changes.scene.present.forEach((entry, entryIndex) => {
+        const target = remap(idMap, entry) ?? entry;
+        if (target === PLAYER_REF || npcs.some((npc) => npc.id === target)) {
+          present?.push(target);
+        } else {
+          dropOptionalLink(`changes.scene.present[${entryIndex}]`);
+        }
+      });
+      if (present.length > 12) present = present.slice(0, 12);
+    }
+    const sceneOp: ValidatedSceneChange = {
+      location: response.changes.scene.location,
+      ...(present !== undefined ? { present } : {}),
+    };
+    operations.scene = sceneOp;
+    // An omitted present list keeps the parent's presence. Only an explicitly
+    // supplied list (including an empty one) replaces it.
+    scene = {
+      location: response.changes.scene.location,
+      presentIds: present ?? [...parent.scene.presentIds],
+    };
+  }
+
+  if (options.kind === "opening") {
+    const failureCodes: string[] = [];
+    if (response.beats.length === 0) failureCodes.push("zero_valid_beats");
+    if (npcs.length === 0) failureCodes.push("no_npc");
+    const hasMainQuest = quests.some(
+      (entry) => entry.kind === "main" && !["resolved", "failed", "abandoned"].includes(entry.status),
+    );
+    if (!hasMainQuest) failureCodes.push("no_main_quest");
+    const activePressureCount = pressures.filter((entry) => entry.status === "active").length;
+    if (activePressureCount === 0) failureCodes.push("no_active_pressure");
+    if (scene.location.trim().length === 0) failureCodes.push("no_scene_location");
+    if (failureCodes.length > 0) {
+      return {
+        ok: false,
+        code: "incomplete_opening",
+        failureCodes,
+        notices: boundNotices(notices),
+        issues: [],
+        reducerIssues,
+      };
+    }
+    if (activePressureCount === 1) {
+      notices.push(
+        makeNotice(
+          "opening_single_pressure",
+          "changes.pressures",
+          "The opening has one active pressure. Two or three are recommended.",
+        ),
+      );
+    }
+  } else if (response.beats.length === 0) {
+    return {
+      ok: false,
+      code: "response_failed",
+      failureCodes: ["zero_valid_beats"],
+      notices: boundNotices(notices),
+      issues: [],
+      reducerIssues,
+    };
+  }
+
+  const candidate: WorldSnapshot = {
+    schemaVersion: WORLD_SCHEMA_VERSION,
+    rulesVersion,
+    storyPoint,
+    rngKey: options.rngKey,
+    counters,
+    npcs,
+    quests,
+    pressures,
+    facts,
+    scene,
+    pendingCheck: parent.pendingCheck,
+    pendingMove: parent.pendingMove,
+    carriedEvents: [...parent.carriedEvents],
+    causeLog: [...parent.causeLog],
+  };
+
+  const validation = validateWorldSnapshot(candidate, { enforceBudget: false });
+  if (!validation.ok) {
+    const capFailure = validation.errors.some((entry) => entry.code.endsWith(".cap"));
+    return {
+      ok: false,
+      code: capFailure ? "snapshot_over_cap" : "invalid_input",
+      failureCodes: validation.errors.map((entry) => entry.code),
+      notices: boundNotices(notices),
+      issues: validation.errors,
+      reducerIssues,
+    };
+  }
+  // Records this Turn wrote must survive trimming, or the Turn's operations
+  // would point at ids that the stored snapshot no longer has.
+  const fitted = fitSnapshotToBudget(
+    validation.value,
+    rules.budgets.snapshotCharacters,
+    recordIdsIn(operations),
+  );
+  if (!fitted.ok) {
+    return {
+      ok: false,
+      code: "snapshot_over_budget",
+      failureCodes: ["snapshot.too_large"],
+      notices: boundNotices(notices),
+      issues: [issue("", "snapshot.too_large", "The snapshot exceeds the character budget.")],
+      reducerIssues,
+    };
+  }
+
+  return {
+    ok: true,
+    snapshot: fitted.snapshot,
+    operations,
+    notices: boundNotices(notices),
+    reducerIssues,
+  };
+}

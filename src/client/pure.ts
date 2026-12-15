@@ -1,5 +1,8 @@
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
+import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
+import { FACT_KINDS, PROBE_LIMITS, type ActActionKind, type ChoiceKind } from "../core/limits.ts";
+import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
 
 export const POLL_INTERVAL_MS = 1000;
 export const POLL_BACKOFF_MS = Object.freeze([1000, 2000, 5000]);
@@ -177,6 +180,18 @@ export function openingStorageKey(campaignId: string): string {
   return `${SESSION_KEY_PREFIX}opening:${campaignId}`;
 }
 
+export function actStorageKey(campaignId: string): string {
+  return `${SESSION_KEY_PREFIX}act:${campaignId}`;
+}
+
+export function composerStorageKey(campaignId: string): string {
+  return `${SESSION_KEY_PREFIX}composer:${campaignId}`;
+}
+
+export function correctionDraftsStorageKey(campaignId: string): string {
+  return `${SESSION_KEY_PREFIX}corrections:${campaignId}`;
+}
+
 export function activeRouteStorageKey(): string {
   return `${SESSION_KEY_PREFIX}route`;
 }
@@ -271,11 +286,167 @@ export function generateRequestId(source?: RandomSource): string {
   throw new Error("A secure random source is not available.");
 }
 
+export interface ComposerDraftState {
+  kind: ActActionKind;
+  text: string;
+}
+
+export function emptyComposerDraft(): ComposerDraftState {
+  return { kind: "say", text: "" };
+}
+
+export function serializeComposerDraft(state: ComposerDraftState): string {
+  const kind: ActActionKind = state.kind === "do" ? "do" : "say";
+  const text = typeof state.text === "string" ? state.text.slice(0, PROBE_LIMITS.actionTextMax) : "";
+  return JSON.stringify({ kind, text });
+}
+
+export function parseStoredComposer(raw: string | null): ComposerDraftState | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  const kind: ActActionKind = parsed.kind === "do" ? "do" : "say";
+  const text = typeof parsed.text === "string" ? parsed.text.slice(0, PROBE_LIMITS.actionTextMax) : "";
+  return { kind, text };
+}
+
+export interface ComposerFill {
+  kind: ActActionKind;
+  text: string;
+  tryUnsupported: boolean;
+}
+
+// Choice buttons fill the composer for review. They never send a request.
+// Try is not available in this checkpoint, so a Try choice fills as Do.
+export function applyChoiceToComposer(choice: { kind: ChoiceKind | string; text: string }): ComposerFill {
+  const text = (typeof choice.text === "string" ? choice.text : "").slice(0, PROBE_LIMITS.actionTextMax);
+  if (choice.kind === "say") return { kind: "say", text, tryUnsupported: false };
+  if (choice.kind === "do") return { kind: "do", text, tryUnsupported: false };
+  return { kind: "do", text, tryUnsupported: true };
+}
+
+export function choiceKindLabel(kind: string): string {
+  if (kind === "say") return "Say";
+  if (kind === "do") return "Do";
+  if (kind === "try") return "Try (fills as Do)";
+  return kind;
+}
+
+export interface ActAction {
+  kind: ActActionKind;
+  text: string;
+}
+
+export interface ActStorageState {
+  requestId: string | null;
+  jobId: string | null;
+  expectedHeadRequestId: string | null;
+  action: ActAction | null;
+}
+
+export const EMPTY_ACT_STATE: Readonly<ActStorageState> = Object.freeze({
+  requestId: null,
+  jobId: null,
+  expectedHeadRequestId: null,
+  action: null,
+});
+
+export function isEmptyActState(state: ActStorageState): boolean {
+  return (
+    state.requestId === null &&
+    state.jobId === null &&
+    state.expectedHeadRequestId === null &&
+    state.action === null
+  );
+}
+
+function parseActAction(raw: unknown): ActAction | null {
+  if (!isRecord(raw)) return null;
+  if (raw.kind !== "say" && raw.kind !== "do") return null;
+  if (typeof raw.text !== "string") return null;
+  const text = raw.text.trim();
+  if (text.length === 0 || text.length > PROBE_LIMITS.actionTextMax) return null;
+  return { kind: raw.kind, text };
+}
+
+export function serializeActState(state: ActStorageState): string {
+  const action = parseActAction(state.action ?? null);
+  return JSON.stringify({
+    requestId: isValidRequestId(state.requestId) ? state.requestId : null,
+    jobId: parseStoredJobId(state.jobId),
+    expectedHeadRequestId: isValidRequestId(state.expectedHeadRequestId) ? state.expectedHeadRequestId : null,
+    action,
+  });
+}
+
+export function parseStoredActState(raw: string | null): ActStorageState {
+  if (!raw) return { ...EMPTY_ACT_STATE };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ...EMPTY_ACT_STATE };
+  }
+  if (!isRecord(parsed)) return { ...EMPTY_ACT_STATE };
+  return {
+    requestId: isValidRequestId(parsed.requestId) ? parsed.requestId : null,
+    jobId: parseStoredJobId(typeof parsed.jobId === "string" ? parsed.jobId : null),
+    expectedHeadRequestId: isValidRequestId(parsed.expectedHeadRequestId)
+      ? parsed.expectedHeadRequestId
+      : null,
+    action: parseActAction(parsed.action),
+  };
+}
+
 export type OpeningStartPayload =
   | { kind: "job"; jobId: string; requestId: string | null; turnId: string | null }
   | { kind: "committed"; turnId: string }
-  | { kind: "failed"; jobId: string | null; requestId: string | null; message: string }
-  | { kind: "cancelled"; jobId: string | null; requestId: string | null; message: string };
+  | {
+      kind: "failed";
+      jobId: string | null;
+      requestId: string | null;
+      message: string;
+      code: string | null;
+    }
+  | {
+      kind: "cancelled";
+      jobId: string | null;
+      requestId: string | null;
+      message: string;
+      code: string | null;
+    };
+
+export const UNVERIFIED_JOB_CODE = "publication_unverified";
+export const STATE_OVER_BUDGET_CODE = "state_over_budget";
+
+// A job whose publication outcome is unknown. It is not a definite failure.
+export function isUnverifiedJobCode(code: string | null | undefined): boolean {
+  return code === UNVERIFIED_JOB_CODE;
+}
+
+// "confirm" keeps the stored request id and offers a check with the same id.
+// "fail" is a definite failure that clears the stored request.
+export function decideTerminalFailure(code: string | null): { action: "confirm" } | { action: "fail" } {
+  return isUnverifiedJobCode(code) ? { action: "confirm" } : { action: "fail" };
+}
+
+// A short title for failure codes that need a specific explanation. Null means
+// the caller uses its generic title.
+export function jobFailureTitle(code: string | null | undefined): string | null {
+  if (code === STATE_OVER_BUDGET_CODE) return "The campaign state is full";
+  if (code === UNVERIFIED_JOB_CODE) return "The result is not confirmed yet";
+  return null;
+}
+
+function errorCodeOf(body: Record<string, unknown>): string | null {
+  const error = isRecord(body.error) ? body.error : null;
+  return error && typeof error.code === "string" ? error.code.slice(0, 80) : null;
+}
 
 function openingErrorMessage(body: Record<string, unknown>, fallback: string): string {
   const error = isRecord(body.error) ? body.error : null;
@@ -285,7 +456,7 @@ function openingErrorMessage(body: Record<string, unknown>, fallback: string): s
   return fallback;
 }
 
-export function parseOpeningStartPayload(body: unknown): OpeningStartPayload | null {
+function parseTurnStartPayload(body: unknown, noun: "opening" | "turn"): OpeningStartPayload | null {
   if (!isRecord(body)) return null;
   const status = typeof body.status === "string" ? body.status : null;
   if (status === "committed") {
@@ -296,9 +467,9 @@ export function parseOpeningStartPayload(body: unknown): OpeningStartPayload | n
     const requestId = isValidRequestId(body.requestId) ? body.requestId : null;
     const message = openingErrorMessage(
       body,
-      status === "cancelled" ? "The opening was cancelled." : "The opening failed.",
+      status === "cancelled" ? `The ${noun} was cancelled.` : `The ${noun} failed.`,
     );
-    return { kind: status, jobId, requestId, message };
+    return { kind: status, jobId, requestId, message, code: errorCodeOf(body) };
   }
   if (status === null) {
     const jobId = parseStoredJobId(typeof body.jobId === "string" ? body.jobId : null);
@@ -313,13 +484,22 @@ export function parseOpeningStartPayload(body: unknown): OpeningStartPayload | n
   return null;
 }
 
+export function parseOpeningStartPayload(body: unknown): OpeningStartPayload | null {
+  return parseTurnStartPayload(body, "opening");
+}
+
+export function parseActStartPayload(body: unknown): OpeningStartPayload | null {
+  return parseTurnStartPayload(body, "turn");
+}
+
 export type OpeningStartDecision =
   | { action: "poll"; jobId: string; requestId: string | null }
   | { action: "committed"; turnId: string }
-  | { action: "terminal"; status: "failed" | "cancelled"; message: string }
+  | { action: "terminal"; status: "failed" | "cancelled"; message: string; code: string | null }
   | { action: "interrupted"; message: string }
   | { action: "rejoin"; jobId: string }
   | { action: "not_draft" }
+  | { action: "turn_lost"; message: string }
   | { action: "error"; error: MappedError; clearRequestId: boolean };
 
 export function decideOpeningStartPayload(payload: OpeningStartPayload): OpeningStartDecision {
@@ -327,7 +507,7 @@ export function decideOpeningStartPayload(payload: OpeningStartPayload): Opening
     return { action: "poll", jobId: payload.jobId, requestId: payload.requestId };
   }
   if (payload.kind === "committed") return { action: "committed", turnId: payload.turnId };
-  return { action: "terminal", status: payload.kind, message: payload.message };
+  return { action: "terminal", status: payload.kind, message: payload.message, code: payload.code };
 }
 
 export type MappedErrorKind =
@@ -342,10 +522,16 @@ export type MappedErrorKind =
   | "request"
   | "interrupted"
   | "request_mismatch"
+  | "head_conflict"
+  | "over_budget"
+  | "no_opening"
+  | "unsupported_action"
   | "not_draft"
   | "not_ready"
   | "unsupported"
-  | "connection_unavailable";
+  | "connection_unavailable"
+  | "turn_lost"
+  | "unverified";
 
 export interface ServerIssue {
   path: string;
@@ -437,7 +623,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
     return {
       ...base,
       kind: "job_running",
-      message: "An opening is already running for this campaign.",
+      message: "A turn is already running for this campaign.",
     };
   }
   if (status === 409 && code === "connection_unavailable") {
@@ -453,7 +639,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
     return {
       ...base,
       kind: "interrupted",
-      message: serverMessage ?? "This opening was interrupted before it finished. Start a new opening.",
+      message: serverMessage ?? "This request was interrupted before it finished. Start again.",
     };
   }
   if (status === 409 && code === "request_mismatch") {
@@ -461,6 +647,27 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       ...base,
       kind: "request_mismatch",
       message: serverMessage ?? "This request id was used for a different request. Start again.",
+    };
+  }
+  if (status === 409 && code === "head_conflict") {
+    return {
+      ...base,
+      kind: "head_conflict",
+      message: "The story moved. The campaign head changed.",
+    };
+  }
+  if (status === 409 && code === "over_budget") {
+    return {
+      ...base,
+      kind: "over_budget",
+      message: serverMessage ?? "The correction would exceed the stored document limit.",
+    };
+  }
+  if (status === 409 && code === "no_opening") {
+    return {
+      ...base,
+      kind: "no_opening",
+      message: serverMessage ?? "Start the opening before playing a turn.",
     };
   }
   if (status === 409 && code === "not_draft") {
@@ -484,11 +691,33 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       message: serverMessage ?? "This campaign uses a newer schema version. It is read only.",
     };
   }
+  if (status === 409 && code === "turn_lost") {
+    return {
+      ...base,
+      kind: "turn_lost",
+      message: serverMessage ?? "The stored turn for this request was lost.",
+    };
+  }
+  if (status === 503 && code === "publication_unverified") {
+    return {
+      ...base,
+      kind: "unverified",
+      message:
+        "The result is not known yet. Save again to check it. The same request is reused, so the correction is not applied twice.",
+    };
+  }
   if (status === 400 && code === "invalid_input") {
     return {
       ...base,
       kind: "validation",
       message: issues.length > 0 ? "Check the form fields." : (serverMessage ?? "Some fields are not valid."),
+    };
+  }
+  if (status === 400 && code === "unsupported_action") {
+    return {
+      ...base,
+      kind: "unsupported_action",
+      message: serverMessage ?? "Try actions are not available yet.",
     };
   }
   if (status === 400 && code === "connection_missing") {
@@ -528,7 +757,14 @@ export function mapApiError(status: number, body: unknown, network = false): Map
   return { ...base, kind: "request", message: serverMessage ?? "The request failed." };
 }
 
+// A correction whose outcome is unknown keeps its pending request id, so the
+// next Save replays the same request. A network failure does the same.
+export function keepsPendingCorrectionRequest(error: MappedError): boolean {
+  return error.kind === "unverified" || error.kind === "network";
+}
+
 export function decideOpeningStartError(error: MappedError): OpeningStartDecision {
+  if (error.kind === "turn_lost") return { action: "turn_lost", message: error.message };
   if (error.kind === "interrupted") return { action: "interrupted", message: error.message };
   if (error.kind === "job_running") {
     return error.jobId
@@ -538,6 +774,149 @@ export function decideOpeningStartError(error: MappedError): OpeningStartDecisio
   if (error.kind === "not_draft") return { action: "not_draft" };
   if (error.kind === "request_mismatch") return { action: "error", error, clearRequestId: true };
   return { action: "error", error, clearRequestId: false };
+}
+
+export type ActStartDecision =
+  | { action: "poll"; jobId: string; requestId: string | null }
+  | { action: "committed"; turnId: string }
+  | {
+      action: "terminal";
+      status: "failed" | "cancelled";
+      message: string;
+      code: string | null;
+      clearStored: boolean;
+      freshRequestId: boolean;
+    }
+  | { action: "interrupted"; message: string; clearStored: true; freshRequestId: true }
+  | { action: "turn_lost"; message: string; clearStored: true; freshRequestId: true }
+  | { action: "rejoin"; jobId: string }
+  | { action: "head_conflict"; message: string; clearStored: true; freshRequestId: true }
+  | { action: "error"; error: MappedError; clearStored: boolean; freshRequestId: boolean };
+
+export function decideActStartPayload(payload: OpeningStartPayload): ActStartDecision {
+  if (payload.kind === "job") {
+    return { action: "poll", jobId: payload.jobId, requestId: payload.requestId };
+  }
+  if (payload.kind === "committed") return { action: "committed", turnId: payload.turnId };
+  // An unverified job keeps the stored request id, so the player can check it again.
+  const clear = decideTerminalFailure(payload.code).action === "fail";
+  return {
+    action: "terminal",
+    status: payload.kind,
+    message: payload.message,
+    code: payload.code,
+    clearStored: clear,
+    freshRequestId: clear,
+  };
+}
+
+const ACT_FRESH_ERROR_KINDS: ReadonlySet<MappedErrorKind> = new Set([
+  "validation",
+  "request_mismatch",
+  "no_opening",
+  "unsupported_action",
+  "over_budget",
+  "not_ready",
+  "not_found",
+]);
+
+export function decideActStartError(error: MappedError): ActStartDecision {
+  if (error.kind === "turn_lost") {
+    return { action: "turn_lost", message: error.message, clearStored: true, freshRequestId: true };
+  }
+  if (error.kind === "interrupted") {
+    return { action: "interrupted", message: error.message, clearStored: true, freshRequestId: true };
+  }
+  if (error.kind === "job_running") {
+    if (error.jobId) return { action: "rejoin", jobId: error.jobId };
+    return { action: "error", error, clearStored: false, freshRequestId: false };
+  }
+  if (error.kind === "head_conflict") {
+    return {
+      action: "head_conflict",
+      message: "The story moved. Your draft is kept. Review it and send again.",
+      clearStored: true,
+      freshRequestId: true,
+    };
+  }
+  if (error.kind === "unsupported") {
+    return { action: "error", error, clearStored: true, freshRequestId: false };
+  }
+  const fresh = ACT_FRESH_ERROR_KINDS.has(error.kind);
+  return {
+    action: "error",
+    error,
+    clearStored: fresh,
+    freshRequestId: fresh,
+  };
+}
+
+export type ActEntryDecision =
+  | { action: "poll"; jobId: string; requestId: string | null }
+  | {
+      action: "replay";
+      requestId: string;
+      expectedHeadRequestId: string;
+      actAction: ActAction;
+    }
+  | { action: "show_head" }
+  | { action: "read_only"; state: "invalid" | "unsupported" };
+
+export function decideActEntry(input: {
+  state: string;
+  inflightJobId: string | null;
+  stored: ActStorageState;
+}): ActEntryDecision {
+  if (input.state === "invalid" || input.state === "unsupported") {
+    return { action: "read_only", state: input.state };
+  }
+  const { stored } = input;
+  if (stored.jobId) return { action: "poll", jobId: stored.jobId, requestId: stored.requestId };
+  if (stored.requestId && stored.expectedHeadRequestId && stored.action) {
+    if (input.inflightJobId) {
+      return { action: "poll", jobId: input.inflightJobId, requestId: stored.requestId };
+    }
+    return {
+      action: "replay",
+      requestId: stored.requestId,
+      expectedHeadRequestId: stored.expectedHeadRequestId,
+      actAction: stored.action,
+    };
+  }
+  return { action: "show_head" };
+}
+
+export type ActJobGoneDecision =
+  | { action: "rejoin"; jobId: string }
+  | {
+      action: "replay";
+      requestId: string;
+      expectedHeadRequestId: string;
+      actAction: ActAction;
+    }
+  | { action: "lost" };
+
+export function decideActJobGone(input: {
+  headRequestId: string | null;
+  inflightJobId: string | null;
+  stored: ActStorageState;
+}): ActJobGoneDecision {
+  if (input.inflightJobId) return { action: "rejoin", jobId: input.inflightJobId };
+  const { stored } = input;
+  if (
+    stored.requestId &&
+    stored.expectedHeadRequestId &&
+    stored.action &&
+    input.headRequestId !== stored.expectedHeadRequestId
+  ) {
+    return {
+      action: "replay",
+      requestId: stored.requestId,
+      expectedHeadRequestId: stored.expectedHeadRequestId,
+      actAction: stored.action,
+    };
+  }
+  return { action: "lost" };
 }
 
 export interface OpeningEntryInput {
@@ -658,10 +1037,499 @@ export type CampaignState = (typeof CAMPAIGN_STATES)[number];
 export function campaignStateLabel(state: string): string {
   if (state === "draft") return "Draft";
   if (state === "active") return "Active";
-  if (state === "running") return "Opening in progress";
+  if (state === "running") return "Turn in progress";
   if (state === "invalid") return "Stored data is not valid";
   if (state === "unsupported") return "Newer version, read only";
   return "Unknown";
+}
+
+export interface HeadTied {
+  headTurnId: string | null;
+}
+
+export function plansForHead<T extends HeadTied>(plans: T | null, headTurnId: string | null): T | null {
+  if (!plans || headTurnId === null) return null;
+  return plans.headTurnId === headTurnId ? plans : null;
+}
+
+export function formatPressureClock(clock: { filled: number; segments: number }): string {
+  const segments = Number.isFinite(clock.segments) ? Math.max(0, Math.floor(clock.segments)) : 0;
+  const filled = Number.isFinite(clock.filled)
+    ? Math.min(segments, Math.max(0, Math.floor(clock.filled)))
+    : 0;
+  return `Clock ${filled} of ${segments}`;
+}
+
+export const CORRECTION_RECORD_KINDS = ["npc", "quest", "pressure", "fact", "scene"] as const;
+export type CorrectionRecordKind = (typeof CORRECTION_RECORD_KINDS)[number];
+
+export type CorrectionControl = "text" | "textarea" | "select" | "list";
+export type CorrectionOptionSource =
+  "questStatus" | "pressureStatus" | "factStatus" | "factKind" | "giver" | "pressureId";
+
+export interface CorrectionFieldDescriptor {
+  field: string;
+  label: string;
+  control: CorrectionControl;
+  optional?: boolean;
+  plan?: boolean;
+  maxLength?: number;
+  rows?: number;
+  optionSource?: CorrectionOptionSource;
+}
+
+const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
+  { field: "name", label: "Name", control: "text", maxLength: PROBE_LIMITS.nameMax },
+  { field: "role", label: "Role", control: "text", optional: true, maxLength: PROBE_LIMITS.roleMax },
+  {
+    field: "summary",
+    label: "Summary",
+    control: "textarea",
+    optional: true,
+    rows: 3,
+    maxLength: PROBE_LIMITS.summaryMax,
+  },
+  {
+    field: "appearance",
+    label: "Appearance",
+    control: "textarea",
+    optional: true,
+    rows: 3,
+    maxLength: PROBE_LIMITS.appearanceMax,
+  },
+  {
+    field: "speech",
+    label: "Speech",
+    control: "textarea",
+    optional: true,
+    rows: 2,
+    maxLength: PROBE_LIMITS.speechMax,
+  },
+  { field: "status", label: "Status", control: "text", maxLength: PROBE_LIMITS.statusMax },
+  {
+    field: "want",
+    label: "Want",
+    control: "textarea",
+    optional: true,
+    plan: true,
+    rows: 2,
+    maxLength: PROBE_LIMITS.wantMax,
+  },
+  {
+    field: "nextAction",
+    label: "Next action",
+    control: "textarea",
+    optional: true,
+    plan: true,
+    rows: 2,
+    maxLength: PROBE_LIMITS.nextActionMax,
+  },
+];
+
+const QUEST_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
+  { field: "title", label: "Title", control: "text", maxLength: PROBE_LIMITS.questTitleMax },
+  {
+    field: "objective",
+    label: "Objective",
+    control: "textarea",
+    rows: 3,
+    maxLength: PROBE_LIMITS.objectiveMax,
+  },
+  {
+    field: "stakes",
+    label: "Stakes",
+    control: "textarea",
+    optional: true,
+    rows: 2,
+    maxLength: PROBE_LIMITS.stakesMax,
+  },
+  {
+    field: "status",
+    label: "Status",
+    control: "select",
+    optionSource: "questStatus",
+  },
+  { field: "giver", label: "Giver", control: "select", optional: true, optionSource: "giver" },
+  { field: "involved", label: "Involved NPC IDs (comma separated)", control: "list" },
+  {
+    field: "pressureId",
+    label: "Linked pressure",
+    control: "select",
+    optional: true,
+    optionSource: "pressureId",
+  },
+];
+
+const PRESSURE_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
+  { field: "name", label: "Name", control: "text", maxLength: PROBE_LIMITS.nameMax },
+  { field: "sign", label: "Sign", control: "text", maxLength: PROBE_LIMITS.signMax },
+  {
+    field: "status",
+    label: "Status",
+    control: "select",
+    optionSource: "pressureStatus",
+  },
+  {
+    field: "goal",
+    label: "Goal",
+    control: "textarea",
+    plan: true,
+    rows: 2,
+    maxLength: PROBE_LIMITS.goalMax,
+  },
+  {
+    field: "nextMove",
+    label: "Next move",
+    control: "textarea",
+    plan: true,
+    rows: 2,
+    maxLength: PROBE_LIMITS.nextMoveMax,
+  },
+  {
+    field: "consequence",
+    label: "Consequence",
+    control: "textarea",
+    plan: true,
+    rows: 2,
+    maxLength: PROBE_LIMITS.consequenceMax,
+  },
+];
+
+const FACT_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
+  { field: "text", label: "Text", control: "textarea", rows: 2, maxLength: PROBE_LIMITS.factTextMax },
+  {
+    field: "kind",
+    label: "Kind",
+    control: "select",
+    optional: true,
+    optionSource: "factKind",
+  },
+  {
+    field: "status",
+    label: "Status",
+    control: "select",
+    optionSource: "factStatus",
+  },
+];
+
+const SCENE_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
+  {
+    field: "location",
+    label: "Location",
+    control: "text",
+    maxLength: PROBE_LIMITS.sceneLocationMax,
+  },
+  {
+    field: "presentIds",
+    label: "Present IDs (comma separated, include player for the player)",
+    control: "list",
+  },
+];
+
+const CORRECTION_FIELD_TABLE: Readonly<Record<CorrectionRecordKind, readonly CorrectionFieldDescriptor[]>> =
+  Object.freeze({
+    npc: NPC_CORRECTION_FIELDS,
+    quest: QUEST_CORRECTION_FIELDS,
+    pressure: PRESSURE_CORRECTION_FIELDS,
+    fact: FACT_CORRECTION_FIELDS,
+    scene: SCENE_CORRECTION_FIELDS,
+  });
+
+export function correctionFields(
+  kind: CorrectionRecordKind,
+  options: { showPlans?: boolean } = {},
+): CorrectionFieldDescriptor[] {
+  const showPlans = options.showPlans === true;
+  return CORRECTION_FIELD_TABLE[kind]
+    .filter((descriptor) => showPlans || descriptor.plan !== true)
+    .map((descriptor) => ({ ...descriptor }));
+}
+
+export function correctionStatusOptions(kind: CorrectionRecordKind, currentStatus: string): string[] {
+  const options: string[] = [];
+  const add = (value: string) => {
+    if (!options.includes(value)) options.push(value);
+  };
+  if (kind === "quest") {
+    add(currentStatus);
+    const allowed = QUEST_STATUS_TRANSITIONS[currentStatus as keyof typeof QUEST_STATUS_TRANSITIONS];
+    if (allowed) for (const value of allowed) add(value);
+    return options;
+  }
+  if (kind === "pressure") {
+    add(currentStatus);
+    const allowed = PRESSURE_STATUS_TRANSITIONS[currentStatus as keyof typeof PRESSURE_STATUS_TRANSITIONS];
+    if (allowed) for (const value of allowed) add(value);
+    return options;
+  }
+  if (kind === "fact") {
+    if (currentStatus === "active") return ["active", "closed"];
+    if (currentStatus === "closed") return ["closed"];
+    return [currentStatus];
+  }
+  return [currentStatus];
+}
+
+export function correctionFactKindOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: "", label: "None" },
+    ...FACT_KINDS.map((kind) => ({ value: kind as string, label: kind })),
+  ];
+}
+
+export interface CorrectionDraft {
+  headTurnId: string;
+  headRequestId: string;
+  kind: CorrectionRecordKind;
+  id: string;
+  values: Record<string, string>;
+}
+
+export function correctionDraftKey(headTurnId: string, kind: CorrectionRecordKind, id: string): string {
+  return `${headTurnId}|${kind}|${id}`;
+}
+
+export function getCorrectionDraft(
+  drafts: Record<string, CorrectionDraft>,
+  headTurnId: string,
+  kind: CorrectionRecordKind,
+  id: string,
+): CorrectionDraft | null {
+  const key = correctionDraftKey(headTurnId, kind, id);
+  const draft = drafts[key];
+  if (!draft) return null;
+  if (draft.headTurnId !== headTurnId || draft.kind !== kind || draft.id !== id) return null;
+  return draft;
+}
+
+export function correctionPlanFields(kind: CorrectionRecordKind): string[] {
+  return CORRECTION_FIELD_TABLE[kind]
+    .filter((descriptor) => descriptor.plan === true)
+    .map((descriptor) => descriptor.field);
+}
+
+// Records one field change. A draft stores only the fields that differ from the
+// base values, so a value the user never touched is never stored. Returns null
+// when no field differs, which removes the draft.
+export function applyCorrectionFieldChange(
+  previous: CorrectionDraft | null,
+  target: { headTurnId: string; headRequestId: string; kind: CorrectionRecordKind; id: string },
+  baseValues: Record<string, string>,
+  field: string,
+  value: string,
+): CorrectionDraft | null {
+  const values: Record<string, string> = previous ? { ...previous.values } : {};
+  if (value === (baseValues[field] ?? "")) {
+    delete values[field];
+  } else {
+    values[field] = value;
+  }
+  if (Object.keys(values).length === 0) return null;
+  return {
+    headTurnId: target.headTurnId,
+    headRequestId: previous ? previous.headRequestId : target.headRequestId,
+    kind: target.kind,
+    id: target.id,
+    values,
+  };
+}
+
+// Drops plan fields from a draft. The draft stays, possibly with no values, so a
+// stale notice is still shown after its plan edits are gone.
+export function withoutPlanFields(draft: CorrectionDraft): CorrectionDraft {
+  const plan = new Set(correctionPlanFields(draft.kind));
+  const values: Record<string, string> = {};
+  for (const [field, value] of Object.entries(draft.values)) {
+    if (!plan.has(field)) values[field] = value;
+  }
+  return { ...draft, values };
+}
+
+// Plan edits are kept in the draft but cannot be saved until plans are shown,
+// so the user can see what would be dropped.
+export function correctionSaveBlockReason(
+  kind: CorrectionRecordKind,
+  draft: CorrectionDraft | null,
+  showPlans: boolean,
+): string | null {
+  if (showPlans || !draft) return null;
+  const plan = correctionPlanFields(kind);
+  const hasPlanEdit = Object.keys(draft.values).some((field) => plan.includes(field));
+  return hasPlanEdit ? "Show plans to review plan edits before saving." : null;
+}
+
+export interface CorrectionDraftRow {
+  field: string;
+  label: string;
+  value: string;
+}
+
+// Rows for a stale draft. Plan rows appear only while plans are visible.
+export function staleDraftRows(
+  kind: CorrectionRecordKind,
+  draft: CorrectionDraft,
+  showPlans: boolean,
+): CorrectionDraftRow[] {
+  return correctionFields(kind, { showPlans })
+    .filter((descriptor) => Object.prototype.hasOwnProperty.call(draft.values, descriptor.field))
+    .map((descriptor) => {
+      const value = draft.values[descriptor.field] ?? "";
+      return { field: descriptor.field, label: descriptor.label, value: value === "" ? "(empty)" : value };
+    });
+}
+
+// A job is foreign when it belongs to another request than the one this tab
+// stored. Its ids must never be written into this tab's stored request.
+export function isForeignJob(storedRequestId: string | null, jobRequestId: string | null): boolean {
+  return storedRequestId !== null && jobRequestId !== null && storedRequestId !== jobRequestId;
+}
+
+function isCorrectionKind(value: unknown): value is CorrectionRecordKind {
+  return typeof value === "string" && (CORRECTION_RECORD_KINDS as readonly string[]).includes(value);
+}
+
+export function parseCorrectionDrafts(raw: string | null): Record<string, CorrectionDraft> {
+  const result: Record<string, CorrectionDraft> = {};
+  if (!raw) return result;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return result;
+  }
+  if (!isRecord(parsed)) return result;
+  for (const entry of Object.values(parsed)) {
+    if (!isRecord(entry)) continue;
+    if (typeof entry.headTurnId !== "string" || entry.headTurnId.length === 0) continue;
+    if (typeof entry.headRequestId !== "string" || entry.headRequestId.length === 0) continue;
+    if (!isCorrectionKind(entry.kind)) continue;
+    if (typeof entry.id !== "string") continue;
+    if (!isRecord(entry.values)) continue;
+    const values: Record<string, string> = {};
+    let valid = true;
+    for (const [field, value] of Object.entries(entry.values)) {
+      if (typeof value !== "string") {
+        valid = false;
+        break;
+      }
+      values[field] = value;
+    }
+    if (!valid) continue;
+    const kind = entry.kind;
+    const id = entry.id;
+    const key = correctionDraftKey(entry.headTurnId, kind, id);
+    result[key] = {
+      headTurnId: entry.headTurnId,
+      headRequestId: entry.headRequestId,
+      kind,
+      id,
+      values,
+    };
+  }
+  return result;
+}
+
+export function serializeCorrectionDrafts(drafts: Record<string, CorrectionDraft>): string {
+  const clean: Record<string, CorrectionDraft> = {};
+  for (const draft of Object.values(drafts)) {
+    const key = correctionDraftKey(draft.headTurnId, draft.kind, draft.id);
+    clean[key] = draft;
+  }
+  return JSON.stringify(clean);
+}
+
+export function parseCorrectionIdList(value: string): string[] {
+  return value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function sameList(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+// Builds one correction edit from the base snapshot values and the draft text
+// values. Unchanged fields are omitted. Clearing an optional field sends null.
+// Returns null when no field changed, so the caller sends no request.
+export function buildCorrectionEdit(
+  kind: CorrectionRecordKind,
+  id: string,
+  baseValues: Record<string, string>,
+  draftValues: Record<string, string>,
+  options: { showPlans?: boolean } = {},
+): CorrectionEdit | null {
+  const fields = correctionFields(kind, { showPlans: options.showPlans === true });
+  const changes: Record<string, unknown> = {};
+  for (const descriptor of fields) {
+    const field = descriptor.field;
+    const base = baseValues[field] ?? "";
+    const rawDraft = draftValues[field];
+    const draft = rawDraft === undefined ? base : rawDraft;
+    if (descriptor.control === "list") {
+      const baseList = parseCorrectionIdList(base);
+      const draftList = parseCorrectionIdList(draft);
+      if (!sameList(baseList, draftList)) changes[field] = draftList;
+      continue;
+    }
+    if (descriptor.control === "select" && descriptor.optional === true) {
+      if (draft === base) continue;
+      if (draft.trim() === "") {
+        if (base !== "") changes[field] = null;
+        continue;
+      }
+      changes[field] = draft;
+      continue;
+    }
+    if (descriptor.control === "select") {
+      if (draft !== base) changes[field] = draft;
+      continue;
+    }
+    if (draft === base) continue;
+    if (descriptor.optional === true) {
+      if (draft.trim() === "") {
+        if (base !== "") changes[field] = null;
+        continue;
+      }
+      changes[field] = draft;
+      continue;
+    }
+    changes[field] = draft;
+  }
+  if (Object.keys(changes).length === 0) return null;
+  if (kind === "scene") return { kind: "scene", changes } as unknown as CorrectionEdit;
+  return { kind, id, changes } as unknown as CorrectionEdit;
+}
+
+export interface PendingCorrectionSave {
+  requestId: string;
+  payloadKey: string;
+}
+
+export function nextCorrectionRequestId(
+  pending: PendingCorrectionSave | null,
+  payloadKey: string,
+  createId: () => string,
+): { requestId: string; pending: PendingCorrectionSave; reused: boolean } {
+  if (pending && pending.payloadKey === payloadKey && isValidRequestId(pending.requestId)) {
+    return { requestId: pending.requestId, pending, reused: true };
+  }
+  const requestId = createId();
+  if (!isValidRequestId(requestId)) throw new Error("A secure random source is not available.");
+  return { requestId, pending: { requestId, payloadKey }, reused: false };
+}
+
+export function correctionRecordKey(kind: CorrectionRecordKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
+export function correctionRecordTestId(kind: CorrectionRecordKind, id: string): string {
+  if (kind === "scene") return "scene";
+  return id.replace(/:/gu, "-");
 }
 
 export interface CampaignRowAction {

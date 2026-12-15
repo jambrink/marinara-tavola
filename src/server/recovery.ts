@@ -54,7 +54,7 @@ async function transformProgress(
 
   if (working.inflight) {
     const inflight = working.inflight;
-    const liveJobId = jobs.liveOpeningJob(campaign.id, inflight.requestId);
+    const liveJobId = jobs.liveTurnJob(campaign.id, inflight.requestId);
     if (!liveJobId) {
       const alreadyIndexed = working.nodes.some((node) => node.turnId === inflight.turnId);
       if (!alreadyIndexed) {

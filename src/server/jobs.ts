@@ -2,9 +2,10 @@ import type { ProbeResponse } from "../core/probe.ts";
 import { ProbeError, type ProbeMetrics } from "./probe-runner.ts";
 
 export type ProbeJobStatus = "running" | "succeeded" | "failed" | "cancelled";
-export type OpeningJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
-export type JobKind = "probe" | "opening";
-export type JobStatus = ProbeJobStatus | OpeningJobStatus;
+export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
+export type TurnJobKind = "opening" | "act";
+export type JobKind = "probe" | TurnJobKind;
+export type JobStatus = ProbeJobStatus | TurnJobStatus;
 
 export interface ProbeJobError {
   code: string;
@@ -47,17 +48,18 @@ export interface CreateJobInput {
   execute: ExecuteProbe;
 }
 
-export interface ExecuteOpening {
+export interface ExecuteTurnJob {
   (signal: AbortSignal): Promise<void>;
 }
 
-export interface CreateOpeningJobInput {
+export interface CreateTurnJobInput {
   jobId: string;
   campaignId: string;
   requestId: string;
   requestHash: string;
   turnId: string;
-  execute: ExecuteOpening;
+  kind: TurnJobKind;
+  execute: ExecuteTurnJob;
 }
 
 export type CreateJobResult =
@@ -65,14 +67,24 @@ export type CreateJobResult =
   | { ok: false; code: "job_running"; activeJobId: string }
   | { ok: false; code: "too_many_jobs" };
 
-export interface OpeningJobLookup {
+export interface TurnJobLookup {
   jobId: string;
   requestId: string;
   requestHash: string;
-  status: OpeningJobStatus;
+  status: TurnJobStatus;
   turnId: string | null;
   committedTurnId: string | null;
   error?: ProbeJobError;
+}
+
+function isTurnJobKind(kind: JobKind): kind is TurnJobKind {
+  return kind === "opening" || kind === "act";
+}
+
+function cancelMessageFor(kind: JobKind): string {
+  if (kind === "probe") return "The probe was cancelled.";
+  if (kind === "opening") return "The opening was cancelled.";
+  return "The act was cancelled.";
 }
 
 interface InternalJob {
@@ -155,11 +167,11 @@ export class ProbeJobManager {
     return null;
   }
 
-  liveOpeningJob(campaignId: string, requestId: string): string | null {
+  liveTurnJob(campaignId: string, requestId: string): string | null {
     this.prune();
     for (const job of this.jobs.values()) {
       if (
-        job.kind === "opening" &&
+        isTurnJobKind(job.kind) &&
         job.campaignId === campaignId &&
         job.requestId === requestId &&
         this.isActive(job)
@@ -170,15 +182,15 @@ export class ProbeJobManager {
     return null;
   }
 
-  findOpeningJobByRequest(campaignId: string, requestId: string): OpeningJobLookup | null {
+  findTurnJobByRequest(campaignId: string, requestId: string): TurnJobLookup | null {
     this.prune();
     for (const job of this.jobs.values()) {
-      if (job.kind === "opening" && job.campaignId === campaignId && job.requestId === requestId) {
+      if (isTurnJobKind(job.kind) && job.campaignId === campaignId && job.requestId === requestId) {
         return {
           jobId: job.jobId,
           requestId,
           requestHash: job.requestHash ?? "",
-          status: job.status as OpeningJobStatus,
+          status: job.status as TurnJobStatus,
           turnId: job.plannedTurnId,
           committedTurnId: job.committedTurnId,
           ...(job.error ? { error: boundError(job.error) } : {}),
@@ -250,7 +262,7 @@ export class ProbeJobManager {
     return { ok: true, jobId: input.jobId, promise };
   }
 
-  createOpening(input: CreateOpeningJobInput): CreateJobResult {
+  createTurnJob(input: CreateTurnJobInput): CreateJobResult {
     const rejected = this.prepareCreate(input.campaignId, input.jobId);
     if (rejected) return rejected;
     const controller = new AbortController();
@@ -260,7 +272,7 @@ export class ProbeJobManager {
       campaignId: input.campaignId,
       requestId: input.requestId,
       requestHash: input.requestHash,
-      kind: "opening",
+      kind: input.kind,
       status: "running",
       startedAt: new Date(startedMs).toISOString(),
       startedMs,
@@ -277,7 +289,7 @@ export class ProbeJobManager {
       .then(() => {
         if (this.isActive(job)) {
           job.status = "failed";
-          job.error = { code: "internal", message: "The opening job did not finish." };
+          job.error = { code: "internal", message: `The ${job.kind} job did not finish.` };
           this.finish(job);
         }
       })
@@ -288,7 +300,7 @@ export class ProbeJobManager {
           job.error = { code: error.code, message: error.message };
         } else {
           job.status = "failed";
-          job.error = { code: "internal", message: "The opening failed." };
+          job.error = { code: "internal", message: `The ${job.kind} failed.` };
         }
         this.finish(job);
       });
@@ -298,14 +310,14 @@ export class ProbeJobManager {
 
   beginCommitting(jobId: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job || job.kind !== "opening" || job.status !== "running") return false;
+    if (!job || !isTurnJobKind(job.kind) || job.status !== "running") return false;
     job.status = "committing";
     return true;
   }
 
   markCommitted(jobId: string, turnId: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job || job.kind !== "opening" || job.status !== "committing") return false;
+    if (!job || !isTurnJobKind(job.kind) || job.status !== "committing") return false;
     job.status = "committed";
     job.committedTurnId = turnId;
     job.plannedTurnId = turnId;
@@ -351,7 +363,7 @@ export class ProbeJobManager {
       status: job.status,
       startedAt: job.startedAt,
       elapsedMs: Math.max(0, end - job.startedMs),
-      ...(job.kind === "opening" && job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),
+      ...(isTurnJobKind(job.kind) && job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),
       ...(bounded ? { error: bounded } : {}),
     };
   }
@@ -382,7 +394,7 @@ export class ProbeJobManager {
       job.status = "cancelled";
       job.error = {
         code: "cancelled",
-        message: job.kind === "probe" ? "The probe was cancelled." : "The opening was cancelled.",
+        message: cancelMessageFor(job.kind),
       };
       this.finish(job);
       if (job.kind === "probe" && job.metrics && job.finishedMs !== null) {
@@ -400,7 +412,7 @@ export class ProbeJobManager {
         job.status = "cancelled";
         job.error = {
           code: "cancelled",
-          message: job.kind === "probe" ? "The probe was cancelled." : "The opening was cancelled.",
+          message: cancelMessageFor(job.kind),
         };
         this.finish(job);
       }

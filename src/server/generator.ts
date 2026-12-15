@@ -51,8 +51,17 @@ export const PROVIDER_ERROR_MESSAGE = "The language model provider did not compl
 export const PROVIDER_DECLINED_ERROR_MESSAGE = "The language model provider declined the request.";
 export const SEMANTIC_INVALID_ERROR_MESSAGE = "The model response was not usable after semantic validation.";
 
+export const STATE_OVER_BUDGET_ERROR_MESSAGE =
+  "The campaign state is too large or full to record this turn. Close or remove older records and try again.";
+
 export type ProbeErrorCode =
-  "cancelled" | "capacity" | "format_invalid" | "provider_error" | "provider_declined" | "semantic_invalid";
+  | "cancelled"
+  | "capacity"
+  | "format_invalid"
+  | "provider_error"
+  | "provider_declined"
+  | "semantic_invalid"
+  | "state_over_budget";
 
 export interface ProbeMetrics {
   latencyMs: number;
@@ -139,7 +148,8 @@ export function createInitialMetrics(
 }
 
 export interface GeneratorAttemptFailure {
-  failure: "format" | "response_semantic";
+  // "state_capacity" is not repairable: the stored state, not the output, is too large.
+  failure: "format" | "response_semantic" | "state_capacity";
   formatErrors: ValidationIssue[];
   semanticErrors: ValidationIssue[];
   repairIssues: ValidationIssue[];
@@ -337,6 +347,13 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       metrics.strictCompliantFinal = metrics.semanticViolationCount === 0;
       return { result: evaluation.value, metrics: snapshot() };
     }
+    if (evaluation.failure === "state_capacity") {
+      // The stored state cannot take this response. A repair call would not change that.
+      metrics.schemaValidFirstPass = true;
+      applySemanticMetrics(evaluation.semanticErrors);
+      metrics.strictCompliantFirstPass = false;
+      return fail("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
+    }
     if (evaluation.failure === "format") {
       metrics.schemaValidFirstPass = false;
       metrics.strictCompliantFirstPass = false;
@@ -372,6 +389,10 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     metrics.repairSucceeded = false;
     if (repairEvaluation.failure === "format") {
       return fail("format_invalid", FORMAT_ERROR_MESSAGE);
+    }
+    if (repairEvaluation.failure === "state_capacity") {
+      applySemanticMetrics(repairEvaluation.semanticErrors);
+      return fail("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
     }
     applySemanticMetrics(repairEvaluation.semanticErrors);
     metrics.finalUsable = false;

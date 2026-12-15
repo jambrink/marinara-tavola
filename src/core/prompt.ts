@@ -1,7 +1,9 @@
 import type { Campaign } from "./campaign.ts";
 import type { ValidationIssue } from "./issues.ts";
-import type { ProbeAction } from "./response.ts";
+import type { ActActionKind } from "./limits.ts";
+import type { ProbeAction, ValidatedBeat } from "./response.ts";
 import { PLAYER_REF, PROOF_SCENE, type ProbeMode } from "./proof-scene.ts";
+import type { WorldSnapshot } from "./world.ts";
 
 export interface PromptMessage {
   role: "system" | "user" | "assistant";
@@ -20,6 +22,8 @@ export const GM_CONTRACT_TEXT = [
   "Put choices only in the top-level choices array with kind and text. Never put a check inside a choice. Put a check only in the top-level check field.",
   "For a Try action, include one valid top-level check. Say and Do actions do not need a check.",
   "Use pressure nextMove for a pressure's next action. Use NPC nextAction for an NPC's intended action.",
+  "Use exact record ids from Current records in updates and references. Only code allocates new record ids.",
+  "Close an active fact with op close and its exact fact id. Closed facts cannot be reopened.",
   "Only the listed fields are allowed. Unknown fields are dropped. Protected fields reject their operation. Never supply persistent record ids, dice results, clocks, cadences, or seeds.",
   "Normally write 4 to 8 beats and 2 to 4 choices. These are targets, not hard limits.",
 ].join("\n");
@@ -39,9 +43,12 @@ export const RESPONSE_SCHEMA_TEXT = [
   "    ],",
   '    "quests": [',
   '      { "op": "create", "ref": "new:quest:0", "title": string, "kind": "main|side|personal", "objective": string, "stakes"?: string, "giver"?: "npc id", "involved"?: ["npc id"], "pressureId"?: "pressure id" },',
-  '      { "op": "update", "id": "quest id", "changes": { "title"?: string, "objective"?: string, "stakes"?: string, "status"?: "offered|active|resolved|failed|abandoned" } }',
+  '      { "op": "update", "id": "quest id", "changes": { "title"?: string, "objective"?: string, "stakes"?: string, "status"?: "offered|active|resolved|failed|abandoned", "pressureId"?: "pressure id" } }',
   "    ],",
-  '    "facts": [ { "op": "add", "text": string, "kind"?: "promise|debt|injury|condition|possession|revelation|other", "about"?: "record id or player" } ],',
+  '    "facts": [',
+  '      { "op": "add", "text": string, "kind"?: "promise|debt|injury|condition|possession|revelation|other", "about"?: "record id or player" },',
+  '      { "op": "close", "id": "fact id" }',
+  "    ],",
   '    "pressures": [',
   '      { "op": "create", "ref": "new:pressure:0", "name": string, "goal": string, "nextMove": string, "sign": string, "consequence": string, "actor"?: "npc id" },',
   '      { "op": "update", "id": "pressure id", "changes": { "goal"?: string, "nextMove"?: string, "sign"?: string, "consequence"?: string, "status"?: "active|resolved|dormant" } }',
@@ -203,4 +210,269 @@ export function buildRepairMessages(input: {
 
 export function formatErrorsSummary(errors: ValidationIssue[]): string {
   return errors.map((entry) => `${entry.path || "(root)"}:${entry.code}`).join(",");
+}
+
+// Ordinary act prompt. The caller passes only already-loaded data: campaign
+// setup, the parent snapshot, path recaps, and recent turn summaries. The
+// builder never needs a Turn list.
+
+export const ACT_INSTRUCTION = [
+  "Continue the story from the current state for the player action.",
+  "Use exact ids from Current records in every update and reference. Only code allocates new record ids.",
+  "Do not create pressures outside the opening response.",
+  "Close an active fact with op close and its exact fact id when the story resolves it.",
+  "Use nextMove for a pressure's next action and nextAction for an NPC's intended action.",
+  "Use response-local references new:npc:N and new:quest:N only for records created in this same response.",
+  `Use ${PLAYER_REF} only in a fact about value or in scene present.`,
+  "Normally write 4 to 8 beats and 2 to 4 choices. These are targets, not hard limits.",
+].join("\n");
+
+export interface ActPromptRecap {
+  storyPoint: number;
+  recap: string;
+}
+
+export interface ActPromptTurn {
+  storyPoint: number;
+  action: { kind: ActActionKind; text: string } | null;
+  beats: readonly ValidatedBeat[];
+}
+
+export interface ActPromptInput {
+  campaign: Campaign;
+  snapshot: WorldSnapshot;
+  pathRecaps: readonly ActPromptRecap[];
+  recentTurns: readonly ActPromptTurn[];
+  action: { kind: ActActionKind; text: string };
+}
+
+export interface ActPromptCut {
+  recapsDropped: number;
+  recentTurnsDropped: number;
+  inactiveNpcsStubbed: number;
+  inactiveNpcsRemoved: number;
+}
+
+export type ActPromptFitResult =
+  | {
+      ok: true;
+      messages: PromptMessage[];
+      characters: number;
+      cut: ActPromptCut;
+    }
+  | {
+      ok: false;
+      code: "prompt_capacity";
+      characters: number;
+      maxCharacters: number;
+      cut: ActPromptCut;
+    };
+
+type InactiveNpcMode = "full" | "stub" | "omit";
+
+interface ActPromptView {
+  recaps: readonly ActPromptRecap[];
+  recentTurns: readonly ActPromptTurn[];
+  inactiveNpcMode: InactiveNpcMode;
+}
+
+function actionKindLabel(kind: ActActionKind | "try"): string {
+  return kind === "say" ? "Say" : kind === "do" ? "Do" : "Try";
+}
+
+function snapshotRecordsSection(snapshot: WorldSnapshot, inactiveNpcMode: InactiveNpcMode): string {
+  const lines = ["Current records (use these exact short ids in updates and references):"];
+  for (const npc of snapshot.npcs) {
+    if (npc.status === "active") {
+      lines.push(
+        `- NPC ${npc.id} (${npc.status}): name ${npc.name}${npc.role !== undefined ? ` | role ${npc.role}` : ""}${npc.summary !== undefined ? ` | summary ${npc.summary}` : ""}${npc.appearance !== undefined ? ` | appearance ${npc.appearance}` : ""}${npc.speech !== undefined ? ` | speech ${npc.speech}` : ""}${npc.want !== undefined ? ` | want ${npc.want}` : ""}${npc.nextAction !== undefined ? ` | nextAction ${npc.nextAction}` : ""}`,
+      );
+      continue;
+    }
+    if (inactiveNpcMode === "omit") continue;
+    if (inactiveNpcMode === "stub") {
+      lines.push(`- NPC ${npc.id} (${npc.status}): name ${npc.name}`);
+      continue;
+    }
+    lines.push(
+      `- NPC ${npc.id} (${npc.status}): name ${npc.name}${npc.role !== undefined ? ` | role ${npc.role}` : ""}${npc.summary !== undefined ? ` | summary ${npc.summary}` : ""}${npc.appearance !== undefined ? ` | appearance ${npc.appearance}` : ""}${npc.speech !== undefined ? ` | speech ${npc.speech}` : ""}${npc.want !== undefined ? ` | want ${npc.want}` : ""}${npc.nextAction !== undefined ? ` | nextAction ${npc.nextAction}` : ""}`,
+    );
+  }
+  for (const quest of snapshot.quests) {
+    lines.push(
+      `- Quest ${quest.id} (${quest.status}, ${quest.kind}): title ${quest.title} | objective ${quest.objective}${quest.stakes !== undefined ? ` | stakes ${quest.stakes}` : ""}${quest.giverId !== undefined ? ` | giver ${quest.giverId}` : ""} | involved ${quest.involvedIds.join(",")}${quest.pressureId !== undefined ? ` | pressureId ${quest.pressureId}` : ""}`,
+    );
+  }
+  for (const pressure of snapshot.pressures) {
+    lines.push(
+      `- Pressure ${pressure.id} (${pressure.status}, clock ${pressure.clock.filled}/${pressure.clock.segments}): name ${pressure.name} | goal ${pressure.goal} | nextMove ${pressure.nextMove} | sign ${pressure.sign} | consequence ${pressure.consequence}${pressure.actorId !== undefined ? ` | actor ${pressure.actorId}` : ""}`,
+    );
+  }
+  for (const fact of snapshot.facts) {
+    lines.push(
+      `- Fact ${fact.id} (${fact.status}): text ${fact.text}${fact.kind !== undefined ? ` | kind ${fact.kind}` : ""}${fact.aboutId !== undefined ? ` | about ${fact.aboutId}` : ""}`,
+    );
+  }
+  lines.push(`- Scene: location ${snapshot.scene.location} | present ${snapshot.scene.presentIds.join(",")}`);
+  return lines.join("\n");
+}
+
+function recapsSection(recaps: readonly ActPromptRecap[]): string {
+  if (recaps.length === 0) return "";
+  const lines = ["Earlier recaps:"];
+  for (const entry of recaps) {
+    lines.push(`- Story point ${entry.storyPoint}: ${entry.recap}`);
+  }
+  return lines.join("\n");
+}
+
+function recentTurnsSection(turns: readonly ActPromptTurn[]): string {
+  if (turns.length === 0) return "";
+  const lines = ["Recent turns:"];
+  for (const turn of turns) {
+    if (turn.action === null) {
+      lines.push(`- Story point ${turn.storyPoint} (Opening): Opening scene`);
+    } else {
+      lines.push(
+        `- Story point ${turn.storyPoint} (${actionKindLabel(turn.action.kind)}): ${turn.action.text}`,
+      );
+    }
+    for (const beat of turn.beats) {
+      const speaker = beat.speaker !== undefined ? ` (${beat.speaker})` : "";
+      lines.push(`  ${beat.kind}${speaker}: ${beat.text}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function actActionSection(action: { kind: ActActionKind; text: string }): string {
+  return [`Player action (${actionKindLabel(action.kind)}):`, action.text].join("\n");
+}
+
+function sortRecaps(recaps: readonly ActPromptRecap[]): ActPromptRecap[] {
+  return [...recaps].sort((left, right) => left.storyPoint - right.storyPoint);
+}
+
+function sortRecentTurns(turns: readonly ActPromptTurn[]): ActPromptTurn[] {
+  return [...turns].sort((left, right) => left.storyPoint - right.storyPoint);
+}
+
+function renderActMessages(input: ActPromptInput, view: ActPromptView): PromptMessage[] {
+  const sections = [
+    campaignSection(input.campaign),
+    recapsSection(view.recaps),
+    recentTurnsSection(view.recentTurns),
+    snapshotRecordsSection(input.snapshot, view.inactiveNpcMode),
+    actActionSection(input.action),
+    ACT_INSTRUCTION,
+  ].filter((entry) => entry.length > 0);
+  return [
+    { role: "system", content: GM_CONTRACT_TEXT },
+    { role: "system", content: RESPONSE_SCHEMA_TEXT },
+    { role: "user", content: sections.join("\n\n") },
+  ];
+}
+
+function messagesCharacters(messages: readonly PromptMessage[]): number {
+  return messages.reduce((total, message) => total + message.content.length, 0);
+}
+
+export function buildActMessages(input: ActPromptInput): PromptMessage[] {
+  return renderActMessages(input, {
+    recaps: sortRecaps(input.pathRecaps),
+    recentTurns: sortRecentTurns(input.recentTurns),
+    inactiveNpcMode: "full",
+  });
+}
+
+interface ActRepairExtra {
+  previousOutput: string;
+  formatErrors: ValidationIssue[];
+}
+
+function fitActPrompt(
+  input: ActPromptInput,
+  maxCharacters: number,
+  repair?: ActRepairExtra,
+): ActPromptFitResult {
+  const recaps = sortRecaps(input.pathRecaps);
+  const recentTurns = sortRecentTurns(input.recentTurns);
+  const cut: ActPromptCut = {
+    recapsDropped: 0,
+    recentTurnsDropped: 0,
+    inactiveNpcsStubbed: 0,
+    inactiveNpcsRemoved: 0,
+  };
+  let inactiveNpcMode: InactiveNpcMode = "full";
+  const inactiveNpcCount = input.snapshot.npcs.filter((entry) => entry.status !== "active").length;
+  const build = () => {
+    const base = renderActMessages(input, {
+      recaps: recaps.slice(cut.recapsDropped),
+      recentTurns: recentTurns.slice(cut.recentTurnsDropped),
+      inactiveNpcMode,
+    });
+    return repair ? [...base, repairTurn(input.campaign, repair.previousOutput, repair.formatErrors)] : base;
+  };
+  let messages = build();
+  let characters = messagesCharacters(messages);
+
+  while (characters > maxCharacters && cut.recapsDropped < recaps.length) {
+    cut.recapsDropped += 1;
+    messages = build();
+    characters = messagesCharacters(messages);
+  }
+  while (characters > maxCharacters && cut.recentTurnsDropped < recentTurns.length) {
+    cut.recentTurnsDropped += 1;
+    messages = build();
+    characters = messagesCharacters(messages);
+  }
+  if (characters > maxCharacters && inactiveNpcMode === "full" && inactiveNpcCount > 0) {
+    inactiveNpcMode = "stub";
+    cut.inactiveNpcsStubbed = inactiveNpcCount;
+    messages = build();
+    characters = messagesCharacters(messages);
+  }
+  if (characters > maxCharacters && inactiveNpcMode === "stub" && inactiveNpcCount > 0) {
+    inactiveNpcMode = "omit";
+    cut.inactiveNpcsRemoved = inactiveNpcCount;
+    messages = build();
+    characters = messagesCharacters(messages);
+  }
+  if (characters > maxCharacters) {
+    return {
+      ok: false,
+      code: "prompt_capacity",
+      characters,
+      maxCharacters,
+      cut,
+    };
+  }
+  return { ok: true, messages, characters, cut };
+}
+
+// Cut order: older recaps first (oldest first), then the recent-turn window
+// (oldest first), then inactive NPC detail. Contract, schema, campaign setup,
+// current action, scene, and active records are never cut. If the prompt still
+// does not fit, the caller receives a prompt_capacity failure.
+export function fitActMessages(input: ActPromptInput, maxCharacters: number): ActPromptFitResult {
+  return fitActPrompt(input, maxCharacters);
+}
+
+// Fits the repair prompt with the same cut order and the same never-cut
+// guarantees, including the repair message and previous output in the budget.
+export function fitActRepairMessages(
+  input: ActPromptInput,
+  options: { maxCharacters: number; previousOutput: string; formatErrors: ValidationIssue[] },
+): ActPromptFitResult {
+  return fitActPrompt(input, options.maxCharacters, {
+    previousOutput: options.previousOutput,
+    formatErrors: options.formatErrors,
+  });
+}
+
+export function buildActRepairMessages(
+  input: ActPromptInput & { previousOutput: string; formatErrors: ValidationIssue[] },
+): PromptMessage[] {
+  const base = buildActMessages(input);
+  return [...base, repairTurn(input.campaign, input.previousOutput, input.formatErrors)];
 }

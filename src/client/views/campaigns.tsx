@@ -101,7 +101,9 @@ export function CampaignsView({
                       {campaign.latestRecap}
                     </span>
                   ) : null}
-                  <span className="tavola-muted">Updated {formatUpdatedAt(campaign.updatedAt, locale)}</span>
+                  <span className="tavola-muted" data-testid="campaign-last-activity">
+                    Last activity {formatUpdatedAt(campaign.lastActivityAt ?? campaign.updatedAt, locale)}
+                  </span>
                 </div>
                 {action ? (
                   <button

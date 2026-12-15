@@ -23,7 +23,9 @@ import {
   clientError,
   decideOpeningStartError,
   decideOpeningStartPayload,
+  decideTerminalFailure,
   emptyCampaignDraft,
+  jobFailureTitle,
   generateRequestId,
   newCampaignDraftStorageKey,
   openingStorageKey,
@@ -276,8 +278,16 @@ export function SetupView({
       return;
     }
     if (decision.action === "terminal") {
+      if (decideTerminalFailure(decision.code).action === "confirm") {
+        // Keep the stored request and hand off to Play, which offers Check again.
+        announce("The result is not confirmed yet. Check again in Play.");
+        onEnterPlay(campaignId);
+        return;
+      }
       clearOpening(campaignId);
-      const title = decision.status === "cancelled" ? "The opening was cancelled" : "The opening failed";
+      const title =
+        jobFailureTitle(decision.code) ??
+        (decision.status === "cancelled" ? "The opening was cancelled" : "The opening failed");
       setErrorBox({ title, error: clientError(decision.message) });
       announce(`The opening did not start. ${clipText(decision.message)}`);
       return;
@@ -301,6 +311,13 @@ export function SetupView({
       clearOpening(campaignId);
       announce("This campaign already has a committed opening.");
       onEnterPlay(campaignId);
+      return;
+    }
+    if (decision.action === "turn_lost") {
+      // Terminal: drop the stored request. Setup does not replay it.
+      clearOpening(campaignId);
+      setErrorBox({ title: "The opening was lost", error: clientError(decision.message) });
+      announce("The opening was lost. Its turn could not be loaded.");
       return;
     }
     if (decision.clearRequestId) clearOpening(campaignId);

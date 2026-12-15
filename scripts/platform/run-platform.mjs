@@ -8,7 +8,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as browserProof from "./browser-proof.mjs";
 import { M1_ARTIFACT_BYTES, M1_ARTIFACT_SHA256, resolveM1Fixture } from "./m1-fixture.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
-import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, startScriptedProvider } from "./scripted-provider.mjs";
+import {
+  SCRIPTED_MARKERS,
+  SCRIPTED_MODEL_ID,
+  SCRIPTED_RESPONSES,
+  startScriptedProvider,
+} from "./scripted-provider.mjs";
 import { DEFAULT_RELEASE_BRANCH, DEFAULT_RELEASE_OWNER, DEFAULT_RELEASE_REPO } from "../lib/release.mjs";
 import {
   apiFetch,
@@ -75,6 +80,11 @@ const PROOF_STEPS = [
       "Scripted OpenAI-compatible provider: durable opening, reload rejoin, replay, restart, cancel, failure, and screenshots",
   },
   {
+    id: "scripted_turns",
+    title:
+      "Scripted provider: two Acts, correction, Show plans, request identity, restart persistence, and screenshots",
+  },
+  {
     id: "github_release_urls",
     title: "GitHub Release URL acceptance for catalog, artifact, and derived URLs",
   },
@@ -116,7 +126,7 @@ function pushSectionStatus(lines, heading, step, results) {
 
 function summaryMarkdown(results) {
   const lines = [];
-  lines.push("# Tavola Milestone 2 Checkpoint 1: stock-Engine platform proof", "");
+  lines.push("# Tavola Milestone 2 Checkpoint 2: stock-Engine platform proof", "");
   lines.push(`Date: ${results.generatedAt.slice(0, 10)}`, "");
   lines.push(`Status: ${results.status}`, "");
   lines.push(
@@ -141,7 +151,7 @@ function summaryMarkdown(results) {
     "- Ran a local CONNECT proxy for Engine outbound HTTPS with `NODE_USE_ENV_PROXY=1` and `HTTPS_PROXY`. The proxy sends `example.com:443` to the local HTTPS server and tunnels all other hosts to the internet, so mirrored official artifacts come from their real upstream URLs.",
     "- `example.com` resolves to public addresses because the Engine refuses a hostname that resolves to no address before its environment proxy can handle it.",
     "- Ran the isolated stock Engine checkout at the pinned commit with a fresh `DATA_DIR`, bound to `0.0.0.0` on a free port.",
-    "- Ran a small loopback OpenAI-compatible scripted provider for the durable opening proof and pointed one real saved Engine Connection at it. The provider makes no external network calls.",
+    "- Ran a small loopback OpenAI-compatible scripted provider for the durable opening and act proof and pointed real saved Engine Connections at it. The provider selects canned responses from the last scripted marker in the prompt and makes no external network calls.",
     "",
   );
   const stepsById = new Map(results.steps.map((step) => [step.id, step]));
@@ -218,7 +228,7 @@ function summaryMarkdown(results) {
   }
   const githubStep = stepsById.get("github_release_urls");
   if (
-    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 11)", githubStep, results) &&
+    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 12)", githubStep, results) &&
     results.githubRelease
   ) {
     lines.push(
@@ -287,7 +297,7 @@ function summaryMarkdown(results) {
     if (details.scriptedProvider) {
       const summary = details.scriptedProvider;
       lines.push(
-        `- Provider calls: ${summary.totalCalls}. Opening scenario: ${summary.byScenario?.opening?.calls ?? 0} calls. Delay scenario: ${summary.byScenario?.delay?.calls ?? 0} calls (${summary.byScenario?.delay?.completed ?? 0} completed, ${summary.byScenario?.delay?.aborted ?? 0} disconnected on cancel). Invalid scenario: ${summary.byScenario?.invalid?.calls ?? 0} calls.`,
+        `- Provider calls through step 10: ${summary.totalCalls}. Opening scenario: ${summary.byScenario?.opening?.calls ?? 0} calls. Delay scenario: ${summary.byScenario?.delay?.calls ?? 0} calls (${summary.byScenario?.delay?.completed ?? 0} completed, ${summary.byScenario?.delay?.aborted ?? 0} disconnected on cancel). Invalid scenario: ${summary.byScenario?.invalid?.calls ?? 0} calls.`,
       );
     }
     if (details.opening) {
@@ -311,6 +321,72 @@ function summaryMarkdown(results) {
     if (details.failure) {
       lines.push(
         `- Failure scenario: invalid-then-invalid made ${details.failure.providerCalls} provider calls, the job failed, no Turn was written, and the setup text and Connection stayed. Retry and Change connection were visible.`,
+      );
+    }
+    lines.push("");
+  }
+  const scriptedTurnsStep = stepsById.get("scripted_turns");
+  if (
+    pushSectionStatus(
+      lines,
+      "## Scripted turns, corrections, and replay (step 11)",
+      scriptedTurnsStep,
+      results,
+    )
+  ) {
+    const details = scriptedTurnsStep.details ?? {};
+    lines.push(
+      `- Campaign ${details.campaignId} opened through the real Home UI with the saved scripted Connection. The provider chose each canned response from the last scripted marker in the prompt.`,
+    );
+    if (details.act1) {
+      const a = details.act1;
+      lines.push(
+        `- Act 1 (Say) used the UI composer after a choice button filled the composer without sending (provider calls unchanged, no turn request, head unchanged). Request ${a.requestId} committed Turn ${a.turnId} with story point ${a.storyPoint}, parent ${a.parentId}, and a new rngKey equal to its Progress node versionKey and different from the opening key. Counters ${JSON.stringify(a.counters)}, NPCs ${a.npcIds.join(", ")}, quests ${a.questIds.join(", ")}, facts ${a.factIds.join(", ")}, pressures ${a.pressureIds.join(", ")}. Rejected operations are absent and did not consume counters. Persisted notices: ${a.notices.map((entry) => `${entry.code}@${entry.path}`).join(", ")}. The UI showed ${a.ui.beatsCount} beats, the action line, and ${a.ui.noticesCount} notices.`,
+      );
+    }
+    if (details.act2) {
+      const a = details.act2;
+      lines.push(
+        `- Act 2 (Do) committed Turn ${a.turnId} (request ${a.requestId}) with story point ${a.storyPoint}, parent ${a.parentId}, and a new rngKey. Counters ${JSON.stringify(a.counters)}. Closed facts ${a.closedFactIds.join(", ") || "none"}; quest statuses ${a.questStatuses.join(", ")}. The UI showed ${a.ui.beatsCount} beats and the Do action line.`,
+      );
+    }
+    if (details.plans) {
+      const p = details.plans;
+      lines.push(
+        `- People hid plans before Show plans (plans route calls before: ${p.plansRouteCallsBeforeShow}, after: ${p.plansRouteCallsAfterShow}). The normal list, detail, turn, and job responses (${p.hiddenKeysScan.responses} responses) contained no ${p.hiddenKeysScan.keys.join(", ")} key. Show plans revealed NPC want and nextAction in the People view. The browser proof inspects NPC plans only; the pressure plan projection (goal, nextMove, consequence) is covered by the host test "public projections redact plans and the Show plans route reveals only the head snapshot plans" in tests/turns-host.test.mjs.`,
+      );
+    }
+    if (details.correction) {
+      const c = details.correction;
+      lines.push(
+        `- UI correction ${c.turnId} edited ${c.edits.join(", ")} with zero provider calls during the correction. It inherited the Act 2 rngKey and story point ${c.storyPoint}, has model null, changed only the edited fields, and moved the head. After reload the People view showed the corrected summary and want.`,
+      );
+    }
+    if (details.identity) {
+      const i = details.identity;
+      lines.push(
+        `- Request identity: replaying Act 1's request ID returned HTTP ${i.replayStatus} with Turn ${i.act1TurnId} and no provider call. The same request ID with different action text returned HTTP ${i.mismatchStatus} ${i.mismatchError}. A stale expectedHeadRequestId returned HTTP ${i.staleHeadStatus} ${i.staleHeadError}. After an Engine restart (new bootId: ${i.restartBootIdChanged}), the same Act 1 replay returned HTTP ${i.replayAfterRestartStatus} with the same Turn and no provider call.`,
+      );
+    }
+    if (details.persistence) {
+      const p = details.persistence;
+      lines.push(
+        `- After the restart and a page reload, Play showed the correction head "${p.correctionHeading}" with edits ${p.correctionEdits.join("; ")} and the Act 2 recap. Campaign tabs kept the corrected People row, the updated quests, the scene and three pressures on World, and the closed fact on Facts. Campaigns showed ${p.campaignsRow.label} with the same latest recap.`,
+      );
+    }
+    if (details.turnDocumentListCalls) {
+      lines.push(
+        `- Zero Turn-document list calls: ${details.turnDocumentListCalls.verifiedByHarness ? "verified by the harness" : "not directly observable in the pinned Engine; covered by host tests"}. ${details.turnDocumentListCalls.reason} ${details.turnDocumentListCalls.coveredByHostTests.join("; ")}.`,
+      );
+    }
+    if (details.providerCalls) {
+      const p = details.providerCalls;
+      lines.push(
+        `- Scripted provider calls through step 11: ${p.totalCalls} total (${Object.entries(
+          p.byScenario ?? {},
+        )
+          .map(([name, entry]) => `${name}: ${entry.calls}`)
+          .join(", ")}).`,
       );
     }
     lines.push("");
@@ -590,6 +666,24 @@ async function main() {
       return Object.values(value).some((entry) => hasKeyDeep(entry, key));
     }
     return false;
+  }
+
+  function findKeysDeep(value, keys, path = "") {
+    const found = [];
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => {
+        found.push(...findKeysDeep(entry, keys, `${path}[${index}]`));
+      });
+      return found;
+    }
+    if (value && typeof value === "object") {
+      for (const [key, entry] of Object.entries(value)) {
+        const next = path ? `${path}.${key}` : key;
+        if (keys.includes(key)) found.push(next);
+        found.push(...findKeysDeep(entry, keys, next));
+      }
+    }
+    return found;
   }
 
   const storedDocumentsDir = path.join(workDir, "data", "storage", "tables", "capability_documents");
@@ -3071,6 +3165,1150 @@ async function main() {
             retryVisible: failRetryVisible,
             changeConnectionVisible: failChangeVisible,
           },
+          screenshotChecks,
+          screenshots,
+        };
+      },
+    );
+
+    await runStep(
+      "scripted_turns",
+      "Scripted provider: two Acts, correction, Show plans, request identity, restart persistence, and screenshots",
+      async () => {
+        const page = browserState.page;
+        assert.ok(page, "browser page is open");
+        const element = page.locator("marinara-capability-tavola").first();
+        const connection = await ensureScriptedProviderAndConnection();
+        const connectionId = connection.id;
+        const connectionDisplayName = connection.displayName;
+
+        const screenshotChecks = [];
+        const screenshots = [];
+        const capture = async (name, selector, options = {}) => {
+          const check = await browserProof.captureTavolaScreenshot(
+            page,
+            path.join(evidenceDir, name),
+            selector,
+            options,
+          );
+          screenshotChecks.push({ name, selector, ...check });
+          screenshots.push(name);
+          return check;
+        };
+        const setNarrow = async () => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await delay(400);
+          await browserProof.closeMobileSidebar(page);
+        };
+        const setWide = async () => {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await delay(300);
+        };
+        await setWide();
+
+        const pageRequests = [];
+        const onPageRequest = (request) => {
+          try {
+            const url = new URL(request.url());
+            if (url.protocol === "http:" || url.protocol === "https:") {
+              pageRequests.push({ method: request.method(), path: url.pathname });
+            }
+          } catch {
+            // Ignore non-HTTP requests.
+          }
+        };
+        page.on("request", onPageRequest);
+        const turnsPathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u;
+        const plansPathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/plans$/u;
+        const countPageRequests = (method, pattern) =>
+          pageRequests.filter((entry) => entry.method === method && pattern.test(entry.path)).length;
+
+        await browserProof.reloadTavola(page);
+        await browserProof.waitForTavolaScreen(page);
+        await browserProof.backToCampaigns(page);
+        await browserProof.newCampaignViaUi(page);
+
+        const campaignTitle = "The Lantern Tower Replay";
+        const campaignPremise = `A fogbound harbor wakes beneath a dark lantern tower. ${SCRIPTED_MARKERS.opening}`;
+        await browserProof.fillSetupFields(page, {
+          title: campaignTitle,
+          premise: campaignPremise,
+          tone: "tense and hopeful",
+          writingDirections: "Keep the harbor details clear and end on a hook.",
+          playerName: "Mara",
+          playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
+          contentSetting: "Stormbound harbor mystery",
+          contentLimits: "No graphic injury.",
+        });
+        const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
+        assert.equal(picked.connectionText, connectionId, "scripted turns Connection selected");
+        const started = await browserProof.startCampaignViaUi(page);
+        const campaignId = started.createBody.campaign.id;
+        const openingTurnId = started.openingBody.turnId;
+        const openingRequestId = started.openingBody.requestId;
+        const openingJobId = started.openingBody.jobId;
+        assert.match(campaignId, /^tavola:campaign:/u, "scripted turns campaign id");
+        assert.ok(
+          typeof openingTurnId === "string" && openingTurnId.length > 0,
+          "scripted turns opening turn id",
+        );
+        assert.ok(
+          typeof openingRequestId === "string" && openingRequestId.length > 0,
+          "scripted turns opening request id",
+        );
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="choice-0"]').waitFor({ state: "visible", timeout: 30_000 });
+
+        const readCampaignDetail = async () => {
+          const response = await apiFetch(
+            engineBase,
+            `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+          );
+          assert.equal(response.status, 200, `scripted turns detail status: ${response.status}`);
+          return response.json;
+        };
+        const waitForDetail = async (predicate, label, timeoutMs = 25_000) => {
+          const deadline = Date.now() + timeoutMs;
+          let last = null;
+          while (Date.now() < deadline) {
+            last = await readCampaignDetail();
+            if (predicate(last)) return last;
+            await delay(200);
+          }
+          throw new Error(
+            `Campaign detail did not reach ${label}; head ${last?.progress?.headTurnId}, nodes ${last?.progress?.nodeCount}`,
+          );
+        };
+        const readStoredTurn = async (turnId, label) => {
+          let row = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("turn", turnId);
+              return Boolean(row);
+            },
+            10_000,
+            `${label}: stored turn was not found on disk`,
+          );
+          return parseStoredData(row);
+        };
+        const readStoredProgress = async (label) => {
+          const progressId = campaignId.replace("tavola:campaign:", "tavola:progress:");
+          let row = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("progress", progressId);
+              return Boolean(row);
+            },
+            10_000,
+            `${label}: stored progress was not found on disk`,
+          );
+          return parseStoredData(row);
+        };
+
+        const openingDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === openingTurnId &&
+            detail.headTurn?.id === openingTurnId &&
+            detail.progress?.inflightJobId === null,
+          "opening head",
+        );
+        assert.equal(openingDetail.state, "active", "scripted turns campaign active after opening");
+        const openingStored = await readStoredTurn(openingTurnId, "scripted turns opening");
+        assert.equal(openingStored.storyPoint, 1, "opening story point");
+        assert.deepEqual(openingStored.stateAfter.counters, { npc: 3, quest: 1, pressure: 3, fact: 2 });
+
+        // Act 1: a choice fills the composer and never sends.
+        const providerCallsBeforeChoice = scriptedProvider.totalCalls();
+        const turnRequestsBeforeChoice = countPageRequests("POST", turnsPathPattern);
+        await browserProof.clickChoiceButton(page, 0);
+        await delay(600);
+        const composerAfterChoice = await browserProof.composerState(page);
+        assert.equal(composerAfterChoice.sayChecked, true, "choice filled the Say action type");
+        assert.equal(composerAfterChoice.doChecked, false, "choice did not select Do");
+        assert.equal(
+          composerAfterChoice.text,
+          "Ask Nerissa what she saw at the tower.",
+          "choice filled the composer text",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          providerCallsBeforeChoice,
+          "choice fill made no provider call",
+        );
+        assert.equal(
+          countPageRequests("POST", turnsPathPattern),
+          turnRequestsBeforeChoice,
+          "choice fill sent no turn request",
+        );
+        const detailAfterChoice = await readCampaignDetail();
+        assert.equal(detailAfterChoice.progress?.headTurnId, openingTurnId, "choice fill kept the head");
+        assert.equal(detailAfterChoice.progress?.nodeCount, 1, "choice fill wrote no node");
+        assert.equal(detailAfterChoice.progress?.inflightJobId, null, "choice fill started no job");
+
+        const act1ActionText = `Ask Nerissa what she saw at the tower. ${SCRIPTED_MARKERS.act1}`;
+        const act1Ui = await browserProof.sendActViaUi(page, { kind: "say", text: act1ActionText });
+        const act1TurnId = act1Ui.body.turnId;
+        const act1JobId = act1Ui.body.jobId;
+        const act1RequestId = act1Ui.body.requestId;
+        assert.equal(act1Ui.requestBody?.requestId, act1RequestId, "Act 1 UI request id");
+        assert.equal(
+          act1Ui.requestBody?.expectedHeadRequestId,
+          openingRequestId,
+          "Act 1 expected head is the opening request id",
+        );
+        assert.deepEqual(
+          act1Ui.requestBody?.action,
+          { kind: "say", text: act1ActionText },
+          "Act 1 UI action payload",
+        );
+        await browserProof.waitForPlayAction(page, act1ActionText, 40_000);
+        await element.locator('[data-testid="beats"]').waitFor({ state: "visible", timeout: 15_000 });
+        const act1Detail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === act1TurnId &&
+            detail.progress?.headRequestId === act1RequestId &&
+            detail.progress?.inflightJobId === null,
+          "Act 1 head",
+        );
+        assert.equal(act1Detail.progress.nodeCount, 2, "Act 1 created the second Progress node");
+        assert.equal(act1Detail.headTurn?.kind, "act", "Act 1 head kind");
+        assert.equal(act1Detail.headTurn?.storyPoint, 2, "Act 1 head story point");
+        assert.deepEqual(act1Detail.headTurn?.action, { kind: "say", text: act1ActionText });
+
+        const act1BeatTexts = await element.locator('[data-testid="beats"] li').allTextContents();
+        assert.equal(act1BeatTexts.length, 3, "Act 1 UI beat count");
+        for (const beat of SCRIPTED_RESPONSES.act1.beats) {
+          assert.ok(
+            act1BeatTexts.some((text) => text.includes(beat.text)),
+            `Act 1 UI shows beat: ${beat.text}`,
+          );
+        }
+        const act1ActionLine = (
+          (await element.locator('[data-testid="turn-action"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(act1ActionLine, `You say: ${act1ActionText}`, "Act 1 UI action line");
+        const act1NoticeTexts = await element.locator('[data-testid="notice"]').allTextContents();
+        for (const expectedNotice of [
+          "An invalid optional expression was removed.",
+          "An unknown optional reference was removed.",
+          "Pressure creation is allowed only in the opening response.",
+          "An update with an unknown target was rejected.",
+        ]) {
+          assert.ok(
+            act1NoticeTexts.some((text) => text.includes(expectedNotice)),
+            `Act 1 UI notice: ${expectedNotice}`,
+          );
+        }
+
+        const act1TurnResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(act1TurnId)}`,
+        );
+        assert.equal(act1TurnResponse.status, 200, "Act 1 GET turn status");
+        const act1TurnView = act1TurnResponse.json?.turn;
+        assert.equal(act1TurnView?.kind, "act");
+        assert.equal(act1TurnView?.storyPoint, 2);
+        assert.equal(act1TurnView?.parentId, openingTurnId);
+        assert.deepEqual(act1TurnView?.action, { kind: "say", text: act1ActionText });
+
+        const act1Stored = await readStoredTurn(act1TurnId, "Act 1");
+        const act1Snapshot = act1Stored.stateAfter;
+        const openingRngKey = openingStored.stateAfter.rngKey;
+        assert.match(act1Snapshot.rngKey ?? "", /^[0-9a-f]{32}$/u, "Act 1 rngKey is 32 hex characters");
+        assert.notEqual(act1Snapshot.rngKey, openingRngKey, "Act 1 rngKey differs from the opening key");
+        assert.equal(act1Stored.storyPoint, 2, "Act 1 stored story point");
+        assert.equal(act1Stored.parentId, openingTurnId, "Act 1 parent is the opening turn");
+        assert.equal(act1Stored.kind, "act", "Act 1 stored kind");
+        assert.equal(act1Stored.model?.modelName, SCRIPTED_MODEL_ID, "Act 1 model name");
+        assert.equal(act1Stored.model?.repairAttempted, false, "Act 1 recoverable mistakes did not repair");
+        const progressAfterAct1 = await readStoredProgress("Act 1");
+        assert.equal(progressAfterAct1.headTurnId, act1TurnId, "Progress head after Act 1");
+        assert.equal(progressAfterAct1.nodes.length, 2, "Progress node count after Act 1");
+        const act1Node = progressAfterAct1.nodes.find((node) => node.turnId === act1TurnId);
+        assert.ok(act1Node, "Act 1 Progress node");
+        assert.equal(act1Node.versionKey, act1Snapshot.rngKey, "Act 1 node versionKey equals rngKey");
+        assert.equal(act1Node.parentId, openingTurnId, "Act 1 node parent");
+        assert.equal(act1Node.storyPoint, 2, "Act 1 node story point");
+        assert.equal(progressAfterAct1.inflight, null, "Progress inflight cleared after Act 1");
+        assert.deepEqual(
+          act1Snapshot.counters,
+          { npc: 4, quest: 2, pressure: 3, fact: 3 },
+          "Act 1 counters consume only accepted creates",
+        );
+        assert.deepEqual(
+          act1Snapshot.npcs.map((entry) => entry.id),
+          ["npc:1", "npc:2", "npc:3", "npc:4"],
+          "Act 1 NPC ids",
+        );
+        assert.equal(act1Snapshot.npcs[3].name, "Sister Halden", "Act 1 new NPC name");
+        assert.equal(
+          act1Snapshot.npcs[0].summary,
+          "Keeps the harbor log and saw a hooded lantern climb the tower.",
+          "Act 1 existing NPC summary updated",
+        );
+        assert.equal(
+          act1Snapshot.npcs[0].nextAction,
+          "Hold the lantern at the tower stair.",
+          "Act 1 existing NPC nextAction updated",
+        );
+        assert.equal(act1Snapshot.quests.length, 2, "Act 1 quest count");
+        assert.equal(
+          act1Snapshot.quests[0].objective,
+          "Reach the lantern tower stair and speak with its keeper before dusk.",
+          "Act 1 existing quest objective updated",
+        );
+        assert.equal(act1Snapshot.quests[1].id, "quest:2", "Act 1 new quest id");
+        assert.equal(act1Snapshot.quests[1].title, "Inspect the Lock Chain", "Act 1 new quest title");
+        assert.equal(act1Snapshot.quests[1].kind, "side", "Act 1 new quest kind");
+        assert.equal(act1Snapshot.quests[1].status, "offered", "Act 1 new quest starts offered");
+        assert.equal(act1Snapshot.quests[1].giverId, "npc:4", "Act 1 new quest giver resolves new:npc:0");
+        assert.deepEqual(
+          act1Snapshot.quests[1].involvedIds,
+          ["npc:4"],
+          "Act 1 new quest involved keeps new:npc:0 and drops the unknown ref",
+        );
+        assert.equal(act1Snapshot.quests[1].pressureId, "pressure:1", "Act 1 new quest links pressure:1");
+        assert.equal(act1Snapshot.facts.length, 3, "Act 1 fact count");
+        assert.equal(act1Snapshot.facts[2].id, "fact:3", "Act 1 new fact id");
+        assert.equal(
+          act1Snapshot.facts[2].text,
+          "Sister Halden keeps the spare key to the lantern tower door.",
+          "Act 1 new fact text",
+        );
+        assert.equal(act1Snapshot.facts[2].aboutId, "npc:1", "Act 1 new fact about");
+        assert.deepEqual(
+          act1Snapshot.pressures.map((entry) => entry.id),
+          ["pressure:1", "pressure:2", "pressure:3"],
+          "Act 1 rejected pressure create is absent",
+        );
+        assert.deepEqual(
+          act1Snapshot.scene,
+          { location: "The Lantern Tower stair", presentIds: ["npc:1", "npc:4", "player"] },
+          "Act 1 scene change",
+        );
+        assert.equal(
+          act1Snapshot.npcs.some((entry) => entry.id === "npc:5"),
+          false,
+          "Act 1 rejected update did not create a record",
+        );
+        assert.equal(
+          act1Snapshot.quests.some((entry) => entry.id === "quest:3"),
+          false,
+          "Act 1 has no extra quest",
+        );
+        assert.equal(
+          act1Snapshot.facts.some((entry) => entry.id === "fact:4"),
+          false,
+          "Act 1 has no extra fact",
+        );
+        const act1NoticeSummary = (act1Stored.notices ?? []).map((entry) => ({
+          code: entry.code,
+          path: entry.path,
+        }));
+        for (const expectedNotice of [
+          { code: "expression_dropped", path: "beats[0].expression" },
+          { code: "optional_ref_dropped", path: "changes.quests[0].involved[1]" },
+          { code: "operation_rejected", path: "changes.npcs[2]" },
+          { code: "operation_rejected", path: "changes.pressures[0]" },
+        ]) {
+          assert.ok(
+            act1NoticeSummary.some(
+              (entry) => entry.code === expectedNotice.code && entry.path === expectedNotice.path,
+            ),
+            `Act 1 stored notice ${expectedNotice.code}@${expectedNotice.path}`,
+          );
+        }
+        const providerCallsAfterAct1 = scriptedProvider.totalCalls();
+        const act1Calls = scriptedProvider.callsForScenario("act1");
+        assert.equal(act1Calls.length, 1, "Act 1 made one provider call");
+        assert.equal(act1Calls[0].outcome, "completed", "Act 1 provider call completed");
+
+        await capture("platform-m2-play-act1-wide.png", '[data-testid="play-turn"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="beats"]'],
+        });
+        await setNarrow();
+        await capture("platform-m2-play-act1-390.png", '[data-testid="beats"]', { block: "center" });
+        await setWide();
+
+        // Act 2: Do action with a fact close and a quest status transition.
+        const act2ActionText = `Check the lock chain with Sister Halden. ${SCRIPTED_MARKERS.act2}`;
+        const act2Ui = await browserProof.sendActViaUi(page, { kind: "do", text: act2ActionText });
+        const act2TurnId = act2Ui.body.turnId;
+        const act2JobId = act2Ui.body.jobId;
+        const act2RequestId = act2Ui.body.requestId;
+        assert.equal(act2Ui.requestBody?.requestId, act2RequestId, "Act 2 UI request id");
+        assert.equal(act2Ui.requestBody?.expectedHeadRequestId, act1RequestId, "Act 2 expected head");
+        assert.deepEqual(act2Ui.requestBody?.action, { kind: "do", text: act2ActionText });
+        await browserProof.waitForPlayAction(page, act2ActionText, 40_000);
+        await element.locator('[data-testid="beats"]').waitFor({ state: "visible", timeout: 15_000 });
+        const act2Detail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === act2TurnId &&
+            detail.progress?.headRequestId === act2RequestId &&
+            detail.progress?.inflightJobId === null,
+          "Act 2 head",
+        );
+        assert.equal(act2Detail.progress.nodeCount, 3, "Act 2 created the third Progress node");
+        assert.equal(act2Detail.headTurn?.kind, "act", "Act 2 head kind");
+        assert.equal(act2Detail.headTurn?.storyPoint, 3, "Act 2 head story point");
+        const act2BeatTexts = await element.locator('[data-testid="beats"] li').allTextContents();
+        assert.equal(act2BeatTexts.length, 2, "Act 2 UI beat count");
+        for (const beat of SCRIPTED_RESPONSES.act2.beats) {
+          assert.ok(
+            act2BeatTexts.some((text) => text.includes(beat.text)),
+            `Act 2 UI shows beat: ${beat.text}`,
+          );
+        }
+        const act2ActionLine = (
+          (await element.locator('[data-testid="turn-action"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(act2ActionLine, `You do: ${act2ActionText}`, "Act 2 UI action line");
+        assert.equal(await element.locator('[data-testid="notice"]').count(), 0, "Act 2 UI has no notices");
+        const act2TurnResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(act2TurnId)}`,
+        );
+        assert.equal(act2TurnResponse.status, 200, "Act 2 GET turn status");
+        const act2TurnView = act2TurnResponse.json?.turn;
+        assert.equal(act2TurnView?.kind, "act");
+        assert.equal(act2TurnView?.storyPoint, 3);
+        assert.equal(act2TurnView?.parentId, act1TurnId);
+        assert.deepEqual(act2TurnView?.action, { kind: "do", text: act2ActionText });
+        const act2Stored = await readStoredTurn(act2TurnId, "Act 2");
+        const act2Snapshot = act2Stored.stateAfter;
+        assert.equal(act2Stored.storyPoint, 3, "Act 2 stored story point");
+        assert.equal(act2Stored.parentId, act1TurnId, "Act 2 parent is Act 1");
+        assert.equal(act2Stored.kind, "act", "Act 2 stored kind");
+        assert.equal(act2Stored.model?.modelName, SCRIPTED_MODEL_ID, "Act 2 model name");
+        assert.equal(act2Stored.model?.repairAttempted, false, "Act 2 did not repair");
+        assert.match(act2Snapshot.rngKey ?? "", /^[0-9a-f]{32}$/u, "Act 2 rngKey is 32 hex");
+        assert.notEqual(act2Snapshot.rngKey, act1Snapshot.rngKey, "Act 2 rngKey differs from Act 1");
+        const progressAfterAct2 = await readStoredProgress("Act 2");
+        assert.equal(progressAfterAct2.headTurnId, act2TurnId, "Progress head after Act 2");
+        assert.equal(progressAfterAct2.nodes.length, 3, "Progress node count after Act 2");
+        const act2Node = progressAfterAct2.nodes.find((node) => node.turnId === act2TurnId);
+        assert.ok(act2Node, "Act 2 Progress node");
+        assert.equal(act2Node.versionKey, act2Snapshot.rngKey, "Act 2 node versionKey equals rngKey");
+        assert.equal(act2Node.parentId, act1TurnId, "Act 2 node parent");
+        assert.equal(act2Node.storyPoint, 3, "Act 2 node story point");
+        assert.equal(progressAfterAct2.inflight, null, "Progress inflight cleared after Act 2");
+        assert.deepEqual(
+          act2Snapshot.counters,
+          { npc: 4, quest: 2, pressure: 3, fact: 3 },
+          "Act 2 counters unchanged",
+        );
+        assert.deepEqual(
+          act2Snapshot.npcs.map((entry) => entry.id),
+          ["npc:1", "npc:2", "npc:3", "npc:4"],
+          "Act 2 NPC ids unchanged",
+        );
+        assert.equal(
+          act2Snapshot.quests[0].objective,
+          "Reach the lantern tower stair and speak with its keeper before dusk.",
+          "Act 2 keeps the Act 1 quest objective",
+        );
+        assert.equal(act2Snapshot.quests[1].status, "active", "Act 2 moves quest:2 to active");
+        assert.equal(act2Snapshot.facts[0].id, "fact:1", "First fact is still fact:1");
+        assert.equal(act2Snapshot.facts[0].status, "closed", "Act 2 closes fact:1");
+        assert.equal(act2Snapshot.facts[1].status, "active", "Act 2 keeps fact:2 active");
+        assert.equal(act2Snapshot.facts[2].status, "active", "Act 2 keeps fact:3 active");
+        assert.deepEqual(
+          act2Snapshot.scene,
+          { location: "The Lantern Tower stair", presentIds: ["npc:1", "npc:4", "player"] },
+          "Act 2 keeps the Act 1 scene",
+        );
+        assert.deepEqual(act2Stored.notices ?? [], [], "Act 2 has no stored notices");
+        const act2Calls = scriptedProvider.callsForScenario("act2");
+        assert.equal(act2Calls.length, 1, "Act 2 made one provider call");
+        assert.equal(act2Calls[0].outcome, "completed", "Act 2 provider call completed");
+
+        await capture("platform-m2-play-act2-wide.png", '[data-testid="play-turn"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="beats"]'],
+        });
+        await setNarrow();
+        await capture("platform-m2-play-act2-390.png", '[data-testid="beats"]', { block: "center" });
+        await setWide();
+
+        // Campaign People: plans stay hidden until Show plans, and normal API
+        // responses never carry plan, key, counter, or operation fields.
+        await browserProof.openCampaignTab(page, "people");
+        const plansCallsBeforeShow = countPageRequests("GET", plansPathPattern);
+        assert.equal(plansCallsBeforeShow, 0, "plans route not called before Show plans");
+        assert.equal(await element.locator('[data-testid="npc-plan"]').count(), 0, "plans hidden by default");
+        assert.equal(
+          await element.locator('[data-testid="correction-field-npc-1-want"]').count(),
+          0,
+          "plan field hidden before Show plans",
+        );
+        const peopleTextBefore = await element.locator('[data-testid="campaign-people"]').innerText();
+        assert.equal(
+          peopleTextBefore.includes("Find out why the tower light failed."),
+          false,
+          "want value absent before Show plans",
+        );
+        assert.equal(
+          peopleTextBefore.includes("Keep the tower door sealed until dawn."),
+          false,
+          "new NPC want absent before Show plans",
+        );
+        assert.equal(
+          await element.locator('[data-testid="show-plans"]').getAttribute("aria-pressed"),
+          "false",
+          "Show plans starts unpressed",
+        );
+
+        const hiddenKeys = [
+          "want",
+          "nextAction",
+          "goal",
+          "nextMove",
+          "consequence",
+          "rngKey",
+          "seed",
+          "operations",
+          "counters",
+        ];
+        const hiddenKeyResponses = [
+          ["list", await apiFetch(engineBase, "/api/tavola/campaigns")],
+          ["detail", await apiFetch(engineBase, `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`)],
+          [
+            "act1 turn",
+            await apiFetch(
+              engineBase,
+              `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(act1TurnId)}`,
+            ),
+          ],
+          [
+            "act2 turn",
+            await apiFetch(
+              engineBase,
+              `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(act2TurnId)}`,
+            ),
+          ],
+          ["act1 job", await apiFetch(engineBase, `/api/tavola/jobs/${encodeURIComponent(act1JobId)}`)],
+          ["act2 job", await apiFetch(engineBase, `/api/tavola/jobs/${encodeURIComponent(act2JobId)}`)],
+        ];
+        const hiddenKeyFindings = [];
+        for (const [label, response] of hiddenKeyResponses) {
+          assert.equal(response.status, 200, `${label} response status: ${response.status}`);
+          const found = findKeysDeep(response.json, hiddenKeys);
+          assert.deepEqual(found, [], `${label} response has no hidden keys`);
+          assert.equal(response.text.includes('"rngKey"'), false, `${label} response text has no rngKey`);
+          assert.equal(response.text.includes('"seed"'), false, `${label} response text has no seed`);
+          hiddenKeyFindings.push({ label, foundPaths: found });
+        }
+
+        const showPlansButton = element.locator('[data-testid="show-plans"]');
+        await showPlansButton.click();
+        await element
+          .locator('[data-testid="npc-plan"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(
+          await showPlansButton.getAttribute("aria-pressed"),
+          "true",
+          "Show plans is pressed after click",
+        );
+        assert.equal(((await showPlansButton.textContent()) ?? "").trim(), "Hide plans");
+        const plansCallsAfterShow = countPageRequests("GET", plansPathPattern);
+        assert.equal(plansCallsAfterShow, 1, "Show plans called the plans route once");
+        assert.equal(
+          await element.locator('[data-testid="correction-field-npc-1-want"]').count(),
+          1,
+          "plan field appears after Show plans",
+        );
+        const npc1PlanText = (
+          (await element
+            .locator('[data-testid="npc-record"][data-record-id="npc:1"] [data-testid="npc-plan"]')
+            .textContent()) ?? ""
+        ).trim();
+        assert.ok(npc1PlanText.includes("Find out why the tower light failed."), "npc:1 plan shows want");
+        assert.ok(
+          npc1PlanText.includes("Hold the lantern at the tower stair."),
+          "npc:1 plan shows the Act 1 nextAction",
+        );
+        const npc4PlanText = (
+          (await element
+            .locator('[data-testid="npc-record"][data-record-id="npc:4"] [data-testid="npc-plan"]')
+            .textContent()) ?? ""
+        ).trim();
+        assert.ok(npc4PlanText.includes("Keep the tower door sealed until dawn."), "npc:4 plan want");
+        assert.ok(npc4PlanText.includes("Check the lock chain at the tower foot."), "npc:4 plan nextAction");
+
+        const npc1Details = element.locator('[data-testid="correction-details-npc-1"]');
+        await npc1Details.locator("summary").click();
+        const summaryField = element.locator('[data-testid="correction-field-npc-1-summary"]');
+        await summaryField.waitFor({ state: "visible", timeout: 10_000 });
+        const wantField = element.locator('[data-testid="correction-field-npc-1-want"]');
+        await wantField.waitFor({ state: "visible", timeout: 10_000 });
+        const editedSummary = "Keeps the harbor log, saw the hooded lantern, and now trusts the player.";
+        const editedWant = "Protect the harbor ledger until the tower is lit.";
+        await summaryField.fill(editedSummary);
+        await wantField.fill(editedWant);
+
+        await capture(
+          "platform-m2-people-plans-wide.png",
+          '[data-testid="npc-record"][data-record-id="npc:1"]',
+          {
+            block: "start",
+            mustBeVisible: ['[data-testid="npc-plan"]', '[data-testid="correction-details-npc-1"]'],
+          },
+        );
+        await setNarrow();
+        await capture(
+          "platform-m2-people-plans-390.png",
+          '[data-testid="npc-record"][data-record-id="npc:1"]',
+          {
+            block: "start",
+            mustBeVisible: ['[data-testid="npc-plan"]', '[data-testid="correction-details-npc-1"]'],
+          },
+        );
+        await setWide();
+
+        // Save the correction through the UI. No model call is allowed.
+        const callsBeforeCorrection = scriptedProvider.totalCalls();
+        const scenarioCallsBeforeCorrection = {
+          opening: scriptedProvider.callsForScenario("opening").length,
+          act1: scriptedProvider.callsForScenario("act1").length,
+          act2: scriptedProvider.callsForScenario("act2").length,
+        };
+        const correctionResponsePromise = page.waitForResponse(
+          (candidate) => {
+            const pathname = new URL(candidate.url()).pathname;
+            return (
+              candidate.request().method() === "POST" &&
+              /^\/api\/tavola\/campaigns\/[^/]+\/corrections$/u.test(pathname)
+            );
+          },
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="correction-save-npc-1"]').click();
+        const correctionResponse = await correctionResponsePromise;
+        const correctionBody = await correctionResponse.json();
+        const correctionRequestBody = correctionResponse.request().postDataJSON();
+        assert.equal(
+          correctionResponse.status(),
+          200,
+          `UI correction status: ${correctionResponse.status()} ${JSON.stringify(correctionBody)}`,
+        );
+        assert.equal(correctionBody?.status, "committed", "UI correction committed");
+        const correctionTurnId = correctionBody.turnId;
+        const correctionRequestId = correctionRequestBody?.requestId;
+        assert.ok(typeof correctionTurnId === "string" && correctionTurnId.length > 0, "correction turn id");
+        assert.ok(
+          typeof correctionRequestId === "string" && correctionRequestId.length > 0,
+          "correction request id",
+        );
+        assert.equal(
+          correctionRequestBody?.expectedHeadRequestId,
+          act2RequestId,
+          "correction expected head is Act 2",
+        );
+        assert.deepEqual(
+          correctionRequestBody?.edits,
+          [{ kind: "npc", id: "npc:1", changes: { summary: editedSummary, want: editedWant } }],
+          "correction payload sends only the two changed fields",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          callsBeforeCorrection,
+          "correction made no provider call",
+        );
+        assert.equal(
+          scriptedProvider.callsForScenario("opening").length,
+          scenarioCallsBeforeCorrection.opening,
+          "opening calls unchanged",
+        );
+        assert.equal(
+          scriptedProvider.callsForScenario("act1").length,
+          scenarioCallsBeforeCorrection.act1,
+          "act1 calls unchanged",
+        );
+        assert.equal(
+          scriptedProvider.callsForScenario("act2").length,
+          scenarioCallsBeforeCorrection.act2,
+          "act2 calls unchanged",
+        );
+        const correctionDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === correctionTurnId &&
+            detail.headTurn?.id === correctionTurnId &&
+            detail.progress?.headRequestId === correctionRequestId,
+          "correction head",
+        );
+        assert.equal(correctionDetail.progress.nodeCount, 4, "correction added the fourth Progress node");
+        assert.equal(correctionDetail.state, "active", "campaign stays active after correction");
+        await waitForCondition(
+          async () => {
+            const card = element.locator('[data-testid="npc-record"][data-record-id="npc:1"]');
+            if ((await card.count()) === 0) return false;
+            const text = (await card.first().textContent()) ?? "";
+            return text.includes(editedSummary);
+          },
+          10_000,
+          "People showed the corrected summary after save",
+        );
+        const correctionTurnResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(correctionTurnId)}`,
+        );
+        assert.equal(correctionTurnResponse.status, 200, "correction GET turn status");
+        const correctionTurnView = correctionTurnResponse.json?.turn;
+        assert.equal(correctionTurnView?.kind, "correction");
+        assert.equal(correctionTurnView?.storyPoint, 3);
+        assert.equal(correctionTurnView?.model, null, "correction model is null");
+        assert.equal(correctionTurnView?.action, null, "correction has no action");
+        assert.equal(correctionTurnView?.parentId, act2TurnId);
+        assert.deepEqual(correctionTurnView?.beats, []);
+        assert.deepEqual(correctionTurnView?.choices, []);
+        assert.equal(
+          correctionTurnView?.recap,
+          act2Stored.response.recap,
+          "correction inherits the Act 2 recap",
+        );
+        assert.deepEqual(correctionTurnView?.correction, {
+          edits: [{ kind: "npc", id: "npc:1", fields: ["summary", "want"] }],
+        });
+        assert.ok(
+          (correctionTurnView?.notices ?? []).some((entry) => entry.code === "correction_applied"),
+          "correction notice present",
+        );
+        assert.equal(
+          findKeysDeep(correctionTurnView, hiddenKeys).length,
+          0,
+          "correction turn view hides internal keys",
+        );
+        const correctionStored = await readStoredTurn(correctionTurnId, "correction");
+        const correctionSnapshot = correctionStored.stateAfter;
+        assert.equal(correctionStored.kind, "correction", "stored correction kind");
+        assert.equal(correctionStored.parentId, act2TurnId, "stored correction parent");
+        assert.equal(correctionStored.storyPoint, 3, "stored correction story point");
+        assert.equal(correctionStored.model, null, "stored correction model null");
+        assert.equal(correctionSnapshot.rngKey, act2Snapshot.rngKey, "correction inherits Act 2 rngKey");
+        assert.equal(correctionSnapshot.storyPoint, 3, "correction snapshot story point");
+        assert.deepEqual(correctionSnapshot.counters, act2Snapshot.counters, "correction counters unchanged");
+        const expectedCorrectionSnapshot = JSON.parse(JSON.stringify(act2Snapshot));
+        const expectedNpc1 = expectedCorrectionSnapshot.npcs.find((entry) => entry.id === "npc:1");
+        expectedNpc1.summary = editedSummary;
+        expectedNpc1.want = editedWant;
+        assert.deepEqual(
+          correctionSnapshot,
+          expectedCorrectionSnapshot,
+          "correction snapshot changed only the edited fields",
+        );
+        const progressAfterCorrection = await readStoredProgress("correction");
+        assert.equal(progressAfterCorrection.headTurnId, correctionTurnId, "Progress head after correction");
+        assert.equal(progressAfterCorrection.nodes.length, 4, "Progress node count after correction");
+        const correctionNode = progressAfterCorrection.nodes.find((node) => node.turnId === correctionTurnId);
+        assert.ok(correctionNode, "correction Progress node");
+        assert.equal(correctionNode.kind, "correction", "correction node kind");
+        assert.equal(correctionNode.parentId, act2TurnId, "correction node parent");
+        assert.equal(correctionNode.versionKey, act2Snapshot.rngKey, "correction node versionKey");
+        assert.equal(correctionNode.storyPoint, 3, "correction node story point");
+        assert.equal(correctionNode.requestId, correctionRequestId, "correction node request id");
+        assert.equal(progressAfterCorrection.inflight, null, "Progress inflight cleared after correction");
+
+        // Request identity via the API.
+        const callsAfterCorrection = scriptedProvider.totalCalls();
+        const replayAct1 = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns`,
+          { method: "POST", body: act1Ui.requestBody },
+        );
+        assert.equal(replayAct1.status, 200, `Act 1 replay status: ${replayAct1.status}`);
+        assert.deepEqual(replayAct1.json, { status: "committed", turnId: act1TurnId });
+        const replayProviderCallsUnchanged = scriptedProvider.totalCalls() === callsAfterCorrection;
+        assert.equal(replayProviderCallsUnchanged, true, "Act 1 replay made no provider call");
+        const mismatch = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns`,
+          {
+            method: "POST",
+            body: {
+              ...act1Ui.requestBody,
+              action: { kind: "say", text: "A different action with the committed request id." },
+            },
+          },
+        );
+        assert.equal(mismatch.status, 409, `mismatch status: ${mismatch.status}`);
+        assert.equal(mismatch.json?.error, "request_mismatch", "mismatch error code");
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          callsAfterCorrection,
+          "request mismatch made no provider call",
+        );
+        const staleHeadRequestId = randomCredential(8, "stale-head-");
+        const staleHead = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns`,
+          {
+            method: "POST",
+            body: {
+              requestId: staleHeadRequestId,
+              expectedHeadRequestId: act1RequestId,
+              action: { kind: "do", text: "Walk to the tower with a stale head id." },
+            },
+          },
+        );
+        assert.equal(staleHead.status, 409, `stale head status: ${staleHead.status}`);
+        assert.equal(staleHead.json?.error, "head_conflict", "stale head error code");
+        assert.equal(staleHead.json?.headTurnId, correctionTurnId, "stale head reports correction head");
+        assert.equal(
+          staleHead.json?.headRequestId,
+          correctionRequestId,
+          "stale head reports correction head request id",
+        );
+        assert.equal(scriptedProvider.totalCalls(), callsAfterCorrection, "stale head made no provider call");
+        const detailAfterReplays = await readCampaignDetail();
+        assert.equal(detailAfterReplays.progress.headTurnId, correctionTurnId, "head stayed on correction");
+        assert.equal(detailAfterReplays.progress.nodeCount, 4, "replays added no Progress node");
+
+        const restart = await restartEngine(engineBase, engineProcess);
+        assert.equal(restart.bootIdChanged, true, "Engine restart after correction changed bootId");
+        delete restart.bootIdBefore;
+        delete restart.bootIdAfter;
+        const replayAfterRestart = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns`,
+          { method: "POST", body: act1Ui.requestBody },
+        );
+        assert.equal(
+          replayAfterRestart.status,
+          200,
+          `post-restart replay status: ${replayAfterRestart.status}`,
+        );
+        assert.deepEqual(replayAfterRestart.json, { status: "committed", turnId: act1TurnId });
+        const replayAfterRestartProviderCallsUnchanged =
+          scriptedProvider.totalCalls() === callsAfterCorrection;
+        assert.equal(
+          replayAfterRestartProviderCallsUnchanged,
+          true,
+          "post-restart replay made no provider call",
+        );
+        const detailAfterRestart = await readCampaignDetail();
+        assert.equal(detailAfterRestart.state, "active", "campaign active after restart");
+        assert.equal(
+          detailAfterRestart.progress.headTurnId,
+          correctionTurnId,
+          "correction head persisted across restart",
+        );
+        assert.equal(detailAfterRestart.progress.nodeCount, 4, "node count persisted across restart");
+
+        // Reload the page and check the correction head, campaign tabs, and list.
+        await browserProof.reloadTavola(page);
+        const reloadedScreen = await browserProof.waitForTavolaScreen(page);
+        assert.equal(reloadedScreen.screen, "play", "reload restored the Play screen");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 30_000 });
+        const correctionHeadLocator = element.locator('[data-testid="correction-turn"]');
+        await correctionHeadLocator.waitFor({ state: "visible", timeout: 15_000 });
+        const correctionHeading = ((await correctionHeadLocator.locator("h3").textContent()) ?? "").trim();
+        assert.equal(correctionHeading, "Records corrected", "correction head heading");
+        const correctionEditTexts = await element
+          .locator('[data-testid="correction-edits"] li')
+          .allTextContents();
+        assert.equal(correctionEditTexts.length, 1, "correction head lists one edit");
+        assert.ok(
+          correctionEditTexts[0].includes("npc npc:1") && correctionEditTexts[0].includes("summary, want"),
+          `correction head edit text: ${correctionEditTexts[0]}`,
+        );
+        assert.equal(await element.locator('[data-testid="beats"]').count(), 0, "correction shows no beats");
+        assert.equal(
+          await element.locator('[data-testid="turn-action"]').count(),
+          0,
+          "correction shows no action line",
+        );
+        const reloadedRecap = (
+          (await element.locator('[data-testid="play-recap"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(reloadedRecap, act2Stored.response.recap, "reloaded Play shows the Act 2 recap");
+
+        await browserProof.openCampaignTab(page, "people");
+        const peopleAfterReloadText = await element.locator('[data-testid="campaign-people"]').innerText();
+        assert.ok(
+          peopleAfterReloadText.includes(editedSummary),
+          "People shows the corrected summary after reload",
+        );
+        assert.equal(
+          peopleAfterReloadText.includes(editedWant),
+          false,
+          "People keeps plan values hidden until Show plans after reload",
+        );
+        await element.locator('[data-testid="show-plans"]').click();
+        await element
+          .locator('[data-testid="npc-plan"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const planAfterReloadText = (
+          (await element
+            .locator('[data-testid="npc-record"][data-record-id="npc:1"] [data-testid="npc-plan"]')
+            .textContent()) ?? ""
+        ).trim();
+        assert.ok(
+          planAfterReloadText.includes(editedWant),
+          "People plan shows the corrected want after reload",
+        );
+        await element.locator('[data-testid="show-plans"]').click();
+        await waitForCondition(
+          async () => (await element.locator('[data-testid="npc-plan"]').count()) === 0,
+          10_000,
+          "Hide plans removed plan blocks after reload",
+        );
+
+        await browserProof.openCampaignTab(page, "quests");
+        const questsText = await element.locator('[data-testid="campaign-quests"]').innerText();
+        assert.ok(
+          questsText.includes("Reach the lantern tower stair and speak with its keeper before dusk."),
+          "Quests keeps the Act 1 objective after reload",
+        );
+        const quest2Text = await element
+          .locator('[data-testid="quest-record"][data-record-id="quest:2"]')
+          .innerText();
+        assert.ok(quest2Text.includes("Inspect the Lock Chain"), "Quests keeps the Act 1 quest after reload");
+        assert.ok(quest2Text.includes("active"), "Quests keeps the Act 2 quest status after reload");
+        assert.ok(
+          quest2Text.includes("Sister Halden (npc:4)"),
+          "Quests keeps the resolved giver after reload",
+        );
+
+        await browserProof.openCampaignTab(page, "world");
+        const worldText = await element.locator('[data-testid="campaign-world"]').innerText();
+        assert.ok(worldText.includes("The Lantern Tower stair"), "World keeps the Act 1 scene after reload");
+        assert.equal(
+          await element.locator('[data-testid="pressure-record"]').count(),
+          3,
+          "World pressure count",
+        );
+        assert.equal(
+          await element.locator('[data-testid="pressure-record"][data-record-id="pressure:4"]').count(),
+          0,
+          "World has no rejected pressure:4",
+        );
+        await capture("platform-m2-world-wide.png", '[data-testid="campaign-world"]', {
+          block: "start",
+          mustBeVisible: ['[data-testid="scene-record"]'],
+        });
+        await setNarrow();
+        await capture("platform-m2-world-390.png", '[data-testid="campaign-world"]', {
+          block: "start",
+          mustBeVisible: ['[data-testid="scene-record"]'],
+        });
+        await setWide();
+
+        await browserProof.openCampaignTab(page, "facts");
+        const factsText = await element.locator('[data-testid="campaign-facts"]').innerText();
+        assert.ok(
+          factsText.includes("Sister Halden keeps the spare key to the lantern tower door."),
+          "Facts keeps the Act 1 fact after reload",
+        );
+        assert.equal(await element.locator('[data-testid="fact-record"]').count(), 2, "Facts active count");
+        const closedFactsText = await element.locator('[data-testid="closed-facts"]').textContent();
+        assert.ok(closedFactsText.includes("Closed facts (1)"), "Facts shows one closed fact");
+        assert.ok(
+          closedFactsText.includes("Nerissa saw a dim hooded lantern in the dark tower window."),
+          "Facts shows the closed Act 2 fact",
+        );
+        await capture("platform-m2-facts-wide.png", '[data-testid="campaign-facts"]', {
+          block: "start",
+          mustBeVisible: ['[data-testid="active-facts-list"]'],
+        });
+        await setNarrow();
+        await capture("platform-m2-facts-390.png", '[data-testid="campaign-facts"]', {
+          block: "start",
+          mustBeVisible: ['[data-testid="active-facts-list"]'],
+        });
+        await setWide();
+
+        await browserProof.backToCampaigns(page);
+        const campaignRow = element.locator(`[data-testid="campaign-row"][data-campaign-id="${campaignId}"]`);
+        await campaignRow.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(await campaignRow.getAttribute("data-state"), "active", "Campaigns row state active");
+        const campaignRowLabel = (
+          (await campaignRow.locator('[data-testid="campaign-state"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(campaignRowLabel, "Active", "Campaigns row label Active");
+        const campaignRowRecap = (
+          (await campaignRow.locator('[data-testid="campaign-recap"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(campaignRowRecap, act2Stored.response.recap, "Campaigns row shows the latest recap");
+        const campaignRowActivity = (
+          (await campaignRow.locator('[data-testid="campaign-last-activity"]').textContent()) ?? ""
+        ).trim();
+        assert.ok(campaignRowActivity.length > 0, "Campaigns row shows last activity");
+        const campaignRowSelector = `[data-testid="campaign-row"][data-campaign-id="${campaignId}"]`;
+        await capture("platform-m2-campaigns-wide.png", campaignRowSelector, { block: "center" });
+        await setNarrow();
+        await capture("platform-m2-campaigns-390.png", campaignRowSelector, { block: "center" });
+        await setWide();
+
+        page.off("request", onPageRequest);
+        const providerSummary = scriptedProvider.summary();
+        return {
+          summary:
+            "Through the real Home UI and the saved scripted Connection, a choice filled the composer without sending, Act 1 committed with updates, creates, rejected operations, and persisted notices, Act 2 closed a fact and changed a quest status, Show plans revealed NPC plans only on demand while normal responses hid them, a UI correction edited an NPC field and a plan field with no model call, request replay and mismatch behaved deterministically before and after an Engine restart, and reload kept the correction head and corrected tabs. The browser proof inspects NPC plans only; the pressure plan projection is covered by the named host test in tests/turns-host.test.mjs.",
+          connection: {
+            id: connectionId,
+            displayName: connectionDisplayName,
+            model: SCRIPTED_MODEL_ID,
+          },
+          campaignId,
+          campaignTitle,
+          opening: {
+            turnId: openingTurnId,
+            requestId: openingRequestId,
+            jobId: openingJobId,
+          },
+          act1: {
+            turnId: act1TurnId,
+            requestId: act1RequestId,
+            jobId: act1JobId,
+            actionText: act1ActionText,
+            storyPoint: act1Stored.storyPoint,
+            parentId: act1Stored.parentId,
+            rngKeyChangedFromOpening: act1Snapshot.rngKey !== openingRngKey,
+            rngKeyMatchesNodeVersionKey: act1Node.versionKey === act1Snapshot.rngKey,
+            counters: act1Snapshot.counters,
+            npcIds: act1Snapshot.npcs.map((entry) => entry.id),
+            newNpcId: act1Snapshot.npcs[3].id,
+            questIds: act1Snapshot.quests.map((entry) => entry.id),
+            newQuestId: act1Snapshot.quests[1].id,
+            newQuestGiverId: act1Snapshot.quests[1].giverId,
+            newQuestPressureId: act1Snapshot.quests[1].pressureId,
+            factIds: act1Snapshot.facts.map((entry) => entry.id),
+            newFactId: act1Snapshot.facts[2].id,
+            pressureIds: act1Snapshot.pressures.map((entry) => entry.id),
+            scene: act1Snapshot.scene,
+            rejectedOpsAbsent: true,
+            countersNotConsumedByRejectedOps: true,
+            notices: (act1Stored.notices ?? []).map((entry) => ({
+              code: entry.code,
+              path: entry.path,
+              message: entry.message,
+            })),
+            model: {
+              modelName: act1Stored.model?.modelName,
+              repairAttempted: act1Stored.model?.repairAttempted,
+            },
+            ui: {
+              choiceFill: {
+                kind: composerAfterChoice.sayChecked ? "say" : "do",
+                text: composerAfterChoice.text,
+                providerCallsUnchanged: true,
+                turnRequestsUnchanged: true,
+                headUnchanged: true,
+              },
+              beatsCount: act1BeatTexts.length,
+              actionLineShown: true,
+              noticesCount: act1NoticeTexts.length,
+            },
+          },
+          act2: {
+            turnId: act2TurnId,
+            requestId: act2RequestId,
+            jobId: act2JobId,
+            actionText: act2ActionText,
+            storyPoint: act2Stored.storyPoint,
+            parentId: act2Stored.parentId,
+            rngKeyChangedFromAct1: act2Snapshot.rngKey !== act1Snapshot.rngKey,
+            rngKeyMatchesNodeVersionKey: act2Node.versionKey === act2Snapshot.rngKey,
+            counters: act2Snapshot.counters,
+            closedFactIds: act2Snapshot.facts
+              .filter((entry) => entry.status === "closed")
+              .map((entry) => entry.id),
+            questStatuses: act2Snapshot.quests.map((entry) => `${entry.id}:${entry.status}`),
+            scene: act2Snapshot.scene,
+            ui: {
+              beatsCount: act2BeatTexts.length,
+              actionLineShown: true,
+              noticesCount: 0,
+            },
+          },
+          plans: {
+            plansRouteCallsBeforeShow: plansCallsBeforeShow,
+            plansRouteCallsAfterShow: plansCallsAfterShow,
+            hiddenKeysScan: {
+              responses: hiddenKeyResponses.length,
+              keys: hiddenKeys,
+              foundPaths: hiddenKeyFindings.flatMap((entry) => entry.foundPaths),
+              scanned: hiddenKeyFindings.map((entry) => entry.label),
+            },
+            revealed: {
+              npc1Want: "Find out why the tower light failed.",
+              npc1NextAction: "Hold the lantern at the tower stair.",
+              npc4Want: "Keep the tower door sealed until dawn.",
+            },
+            pressurePlanCoverage: {
+              browserAsserted: false,
+              coveredByHostTest:
+                "tests/turns-host.test.mjs: public projections redact plans and the Show plans route reveals only the head snapshot plans",
+              hostTestAsserts: ["goal", "nextMove", "consequence"],
+            },
+          },
+          correction: {
+            turnId: correctionTurnId,
+            requestId: correctionRequestId,
+            edits: ["npc npc:1 summary", "npc npc:1 want"],
+            editedSummary,
+            editedWant,
+            storyPoint: correctionStored.storyPoint,
+            modelNull: correctionStored.model === null,
+            inheritedRngKey: correctionSnapshot.rngKey === act2Snapshot.rngKey,
+            onlyEditedFieldsChanged: true,
+            providerCallsDuringCorrection: scriptedProvider.totalCalls() - callsBeforeCorrection,
+            headMoved: true,
+            nodeCount: progressAfterCorrection.nodes.length,
+          },
+          identity: {
+            act1TurnId,
+            replayStatus: replayAct1.status,
+            replayBody: replayAct1.json,
+            replayProviderCallsUnchanged,
+            mismatchStatus: mismatch.status,
+            mismatchError: mismatch.json?.error,
+            staleHeadStatus: staleHead.status,
+            staleHeadError: staleHead.json?.error,
+            staleHeadTurnId: staleHead.json?.headTurnId,
+            staleHeadRequestId: staleHead.json?.headRequestId,
+            restartBootIdChanged: restart.bootIdChanged,
+            replayAfterRestartStatus: replayAfterRestart.status,
+            replayAfterRestartBody: replayAfterRestart.json,
+            replayAfterRestartProviderCallsUnchanged,
+          },
+          persistence: {
+            reloadedScreen: reloadedScreen.screen,
+            playShowsCorrection: true,
+            correctionHeading,
+            correctionEdits: correctionEditTexts.map((entry) => entry.trim()),
+            recapMatchesAct2: reloadedRecap === act2Stored.response.recap,
+            tabs: {
+              peopleSummaryCorrected: true,
+              peoplePlanCorrected: true,
+              questsObjectivePersisted: true,
+              questsStatusPersisted: true,
+              worldScenePersisted: true,
+              worldPressureCount: 3,
+              factsActiveCount: 2,
+              factsClosedCount: 1,
+            },
+            campaignsRow: {
+              state: "active",
+              label: campaignRowLabel,
+              recapMatchesAct2: campaignRowRecap === act2Stored.response.recap,
+              lastActivity: campaignRowActivity,
+            },
+          },
+          turnDocumentListCalls: {
+            verifiedByHarness: false,
+            reason:
+              "The pinned Engine does not log document-store list calls, and its file-backed document store reads rows in memory, so the harness cannot count Turn list calls from logs or disk.",
+            coveredByHostTests: [
+              "tests/turns-host.test.mjs: turn host routes never list turn documents",
+              "tests/turns-host.test.mjs: act prompt includes only the current path and never lists Turn documents",
+            ],
+          },
+          providerCalls: providerSummary,
           screenshotChecks,
           screenshots,
         };

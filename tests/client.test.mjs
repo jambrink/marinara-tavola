@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  actStorageKey,
   activeRouteStorageKey,
+  applyChoiceToComposer,
+  buildCorrectionEdit,
   CAMPAIGN_FIELD_LIMITS,
   CAMPAIGN_TEXT_FIELDS,
   campaignDraftStorageKey,
@@ -10,38 +13,71 @@ import {
   campaignStateLabel,
   campaignToDraft,
   changedCampaignFields,
+  choiceKindLabel,
   clipText,
   clientError,
+  composerStorageKey,
+  correctionDraftKey,
+  correctionDraftsStorageKey,
+  correctionFactKindOptions,
+  correctionFields,
+  correctionStatusOptions,
+  decideActEntry,
+  decideActJobGone,
+  decideActStartError,
+  decideActStartPayload,
   decideJobGone,
   decideOpeningEntry,
   decideOpeningStartError,
   decideOpeningStartPayload,
   elapsedMsForJob,
   emptyCampaignFields,
+  emptyComposerDraft,
   formatElapsedTime,
   formatIssue,
+  formatPressureClock,
   formatUpdatedAt,
   generateRequestId,
+  getCorrectionDraft,
   isActiveJobStatus,
+  isEmptyActState,
   isEmptyOpeningState,
   isTerminalJobStatus,
   isValidRequestId,
   mapApiError,
   newCampaignDraftStorageKey,
+  nextCorrectionRequestId,
   nextPollDelayMs,
   openingStorageKey,
+  parseActStartPayload,
+  parseCorrectionDrafts,
   parseOpeningStartPayload,
+  parseStoredActState,
   parseStoredCampaignDraft,
+  parseStoredComposer,
   parseStoredJobId,
   parseStoredOpeningState,
   parseStoredRoute,
+  plansForHead,
   POLL_BACKOFF_MS,
   pollDelayMs,
+  serializeActState,
   serializeCampaignDraft,
+  serializeComposerDraft,
+  serializeCorrectionDrafts,
   serializeOpeningState,
   serializeStoredRoute,
   shouldSchedulePoll,
 } from "../src/client/pure.ts";
+import {
+  applyCorrectionFieldChange,
+  correctionSaveBlockReason,
+  isForeignJob,
+  keepsPendingCorrectionRequest,
+  staleDraftRows,
+  withoutPlanFields,
+} from "../src/client/pure.ts";
+import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../src/core/transitions.ts";
 
 const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
@@ -79,7 +115,20 @@ test("API errors map auth, network, conflict, opening, validation, and bounded m
   const running = mapApiError(409, { error: "job_running", jobId: "job-1" });
   assert.equal(running.kind, "job_running");
   assert.equal(running.jobId, "job-1");
-  assert.match(running.message, /opening/);
+  assert.match(running.message, /turn/);
+
+  const headConflict = mapApiError(409, { error: "head_conflict" });
+  assert.equal(headConflict.kind, "head_conflict");
+  assert.match(headConflict.message, /story moved/i);
+
+  const overBudget = mapApiError(409, { error: "over_budget" });
+  assert.equal(overBudget.kind, "over_budget");
+
+  const noOpening = mapApiError(409, { error: "no_opening" });
+  assert.equal(noOpening.kind, "no_opening");
+
+  const unsupportedAction = mapApiError(400, { error: "unsupported_action" });
+  assert.equal(unsupportedAction.kind, "unsupported_action");
 
   const interrupted = mapApiError(409, { error: "interrupted" });
   assert.equal(interrupted.kind, "interrupted");
@@ -152,7 +201,7 @@ test("server issues format as literal field messages", () => {
 test("campaign state labels and row actions are honest", () => {
   assert.equal(campaignStateLabel("draft"), "Draft");
   assert.equal(campaignStateLabel("active"), "Active");
-  assert.equal(campaignStateLabel("running"), "Opening in progress");
+  assert.equal(campaignStateLabel("running"), "Turn in progress");
   assert.equal(campaignStateLabel("invalid"), "Stored data is not valid");
   assert.equal(campaignStateLabel("unsupported"), "Newer version, read only");
   assert.equal(campaignStateLabel("other"), "Unknown");
@@ -167,6 +216,9 @@ test("campaign state labels and row actions are honest", () => {
 test("storage keys are scoped and validated", () => {
   assert.notEqual(campaignDraftStorageKey(CAMPAIGN_ID), campaignDraftStorageKey(OTHER_CAMPAIGN_ID));
   assert.notEqual(campaignDraftStorageKey(CAMPAIGN_ID), openingStorageKey(CAMPAIGN_ID));
+  assert.notEqual(openingStorageKey(CAMPAIGN_ID), actStorageKey(CAMPAIGN_ID));
+  assert.notEqual(actStorageKey(CAMPAIGN_ID), composerStorageKey(CAMPAIGN_ID));
+  assert.notEqual(correctionDraftsStorageKey(CAMPAIGN_ID), correctionDraftsStorageKey(OTHER_CAMPAIGN_ID));
   assert.notEqual(newCampaignDraftStorageKey(), campaignDraftStorageKey(CAMPAIGN_ID));
   assert.equal(activeRouteStorageKey(), activeRouteStorageKey());
 
@@ -294,6 +346,7 @@ test("opening start payloads parse and map to replay decisions", () => {
       jobId: "job-1",
       requestId: REQUEST_ID,
       message: "The model failed.",
+      code: "provider_error",
     },
   );
   assert.deepEqual(parseOpeningStartPayload({ status: "cancelled", jobId: "job-1", requestId: REQUEST_ID }), {
@@ -301,6 +354,7 @@ test("opening start payloads parse and map to replay decisions", () => {
     jobId: "job-1",
     requestId: REQUEST_ID,
     message: "The opening was cancelled.",
+    code: null,
   });
   assert.equal(parseOpeningStartPayload(null), null);
   assert.equal(parseOpeningStartPayload({ status: "committed", turnId: "bad" }), null);
@@ -315,8 +369,14 @@ test("opening start payloads parse and map to replay decisions", () => {
     turnId: TURN_ID,
   });
   assert.deepEqual(
-    decideOpeningStartPayload({ kind: "failed", jobId: "job-1", requestId: REQUEST_ID, message: "Boom" }),
-    { action: "terminal", status: "failed", message: "Boom" },
+    decideOpeningStartPayload({
+      kind: "failed",
+      jobId: "job-1",
+      requestId: REQUEST_ID,
+      message: "Boom",
+      code: null,
+    }),
+    { action: "terminal", status: "failed", message: "Boom", code: null },
   );
   assert.deepEqual(
     decideOpeningStartPayload({
@@ -324,8 +384,9 @@ test("opening start payloads parse and map to replay decisions", () => {
       jobId: "job-1",
       requestId: REQUEST_ID,
       message: "Stopped",
+      code: null,
     }),
-    { action: "terminal", status: "cancelled", message: "Stopped" },
+    { action: "terminal", status: "cancelled", message: "Stopped", code: null },
   );
 
   const interrupted = decideOpeningStartError(mapApiError(409, { error: "interrupted" }));
@@ -502,4 +563,633 @@ test("display formatting keeps text bounded", () => {
   assert.equal(clipText("  a   b  "), "a b");
   assert.ok(clipText("x".repeat(500)).length <= 300);
   assert.equal(clientError("x".repeat(500)).message.length, 300);
+});
+
+test("choices fill the composer and never send; Try fills as Do", () => {
+  assert.deepEqual(applyChoiceToComposer({ kind: "say", text: "Hello there." }), {
+    kind: "say",
+    text: "Hello there.",
+    tryUnsupported: false,
+  });
+  assert.deepEqual(applyChoiceToComposer({ kind: "do", text: "Open the door." }), {
+    kind: "do",
+    text: "Open the door.",
+    tryUnsupported: false,
+  });
+  assert.deepEqual(applyChoiceToComposer({ kind: "try", text: "Leap the gap." }), {
+    kind: "do",
+    text: "Leap the gap.",
+    tryUnsupported: true,
+  });
+  assert.equal(choiceKindLabel("say"), "Say");
+  assert.equal(choiceKindLabel("do"), "Do");
+  assert.equal(choiceKindLabel("try"), "Try (fills as Do)");
+  assert.equal(applyChoiceToComposer({ kind: "say", text: "x".repeat(3000) }).text.length, 2000);
+});
+
+test("composer drafts serialize, clamp, and parse invalid input", () => {
+  const stored = parseStoredComposer(serializeComposerDraft({ kind: "do", text: "x".repeat(2500) }));
+  assert.equal(stored?.kind, "do");
+  assert.equal(stored?.text.length, 2000);
+  assert.deepEqual(parseStoredComposer(serializeComposerDraft(emptyComposerDraft())), {
+    kind: "say",
+    text: "",
+  });
+  assert.equal(parseStoredComposer(null), null);
+  assert.equal(parseStoredComposer("{"), null);
+  assert.deepEqual(parseStoredComposer(JSON.stringify({ kind: "try", text: 3 })), {
+    kind: "say",
+    text: "",
+  });
+});
+
+test("act storage serializes and rejects invalid input", () => {
+  const state = {
+    requestId: REQUEST_ID,
+    jobId: "job-1",
+    expectedHeadRequestId: REQUEST_ID,
+    action: { kind: "do", text: "Pull the lever." },
+  };
+  assert.deepEqual(parseStoredActState(serializeActState(state)), state);
+  assert.equal(isEmptyActState(parseStoredActState(null)), true);
+  assert.equal(isEmptyActState(state), false);
+  assert.deepEqual(parseStoredActState("{"), {
+    requestId: null,
+    jobId: null,
+    expectedHeadRequestId: null,
+    action: null,
+  });
+  assert.deepEqual(
+    parseStoredActState(
+      JSON.stringify({
+        requestId: "bad id",
+        jobId: "bad job",
+        expectedHeadRequestId: 3,
+        action: { kind: "try", text: "nope" },
+      }),
+    ),
+    { requestId: null, jobId: null, expectedHeadRequestId: null, action: null },
+  );
+  const blankAction = parseStoredActState(
+    JSON.stringify({
+      requestId: REQUEST_ID,
+      jobId: null,
+      expectedHeadRequestId: REQUEST_ID,
+      action: { kind: "say", text: "   " },
+    }),
+  );
+  assert.equal(blankAction.action, null);
+  assert.equal(blankAction.requestId, REQUEST_ID);
+});
+
+test("act start, rejoin, and replay decisions cover conflicts and retries", () => {
+  const headRequestId = REQUEST_ID;
+  const action = { kind: "say", text: "I ask about the bell." };
+
+  assert.deepEqual(parseActStartPayload({ jobId: "job-1", turnId: TURN_ID, requestId: REQUEST_ID }), {
+    kind: "job",
+    jobId: "job-1",
+    requestId: REQUEST_ID,
+    turnId: TURN_ID,
+  });
+  assert.deepEqual(parseActStartPayload({ status: "committed", turnId: TURN_ID }), {
+    kind: "committed",
+    turnId: TURN_ID,
+  });
+  assert.deepEqual(
+    parseActStartPayload({
+      status: "failed",
+      jobId: "job-1",
+      requestId: REQUEST_ID,
+      error: { code: "provider_error", message: "The model failed." },
+    }),
+    {
+      kind: "failed",
+      jobId: "job-1",
+      requestId: REQUEST_ID,
+      message: "The model failed.",
+      code: "provider_error",
+    },
+  );
+  assert.equal(
+    parseActStartPayload({ status: "cancelled", jobId: "job-1", requestId: REQUEST_ID })?.message,
+    "The turn was cancelled.",
+  );
+
+  const jobDecision = decideActStartPayload({
+    kind: "job",
+    jobId: "job-1",
+    requestId: REQUEST_ID,
+    turnId: TURN_ID,
+  });
+  assert.deepEqual(jobDecision, { action: "poll", jobId: "job-1", requestId: REQUEST_ID });
+
+  const failedDecision = decideActStartPayload({
+    kind: "failed",
+    jobId: "job-1",
+    requestId: REQUEST_ID,
+    message: "Boom",
+    code: null,
+  });
+  assert.deepEqual(failedDecision, {
+    action: "terminal",
+    status: "failed",
+    message: "Boom",
+    code: null,
+    clearStored: true,
+    freshRequestId: true,
+  });
+
+  assert.deepEqual(decideActStartPayload({ kind: "committed", turnId: TURN_ID }), {
+    action: "committed",
+    turnId: TURN_ID,
+  });
+
+  const interrupted = decideActStartError(mapApiError(409, { error: "interrupted" }));
+  assert.equal(interrupted.action, "interrupted");
+  assert.equal(interrupted.clearStored, true);
+  assert.equal(interrupted.freshRequestId, true);
+
+  const headConflict = decideActStartError(mapApiError(409, { error: "head_conflict" }));
+  assert.equal(headConflict.action, "head_conflict");
+  assert.equal(headConflict.clearStored, true);
+  assert.equal(headConflict.freshRequestId, true);
+
+  const mismatch = decideActStartError(mapApiError(409, { error: "request_mismatch" }));
+  assert.equal(mismatch.action, "error");
+  assert.equal(mismatch.clearStored, true);
+  assert.equal(mismatch.freshRequestId, true);
+
+  const rejoin = decideActStartError(mapApiError(409, { error: "job_running", jobId: "job-9" }));
+  assert.deepEqual(rejoin, { action: "rejoin", jobId: "job-9" });
+
+  const runningWithoutJob = decideActStartError(mapApiError(409, { error: "job_running" }));
+  assert.equal(runningWithoutJob.action, "error");
+  assert.equal(runningWithoutJob.clearStored, false);
+  assert.equal(runningWithoutJob.freshRequestId, false);
+
+  const network = decideActStartError(mapApiError(0, null, true));
+  assert.equal(network.action, "error");
+  assert.equal(network.clearStored, false);
+
+  const validation = decideActStartError(
+    mapApiError(400, {
+      error: "invalid_input",
+      issues: [{ path: "action.text", code: "action.text.required" }],
+    }),
+  );
+  assert.equal(validation.action, "error");
+  assert.equal(validation.clearStored, true);
+  assert.equal(validation.freshRequestId, true);
+
+  const storedReplay = {
+    requestId: REQUEST_ID,
+    jobId: null,
+    expectedHeadRequestId: headRequestId,
+    action,
+  };
+  assert.deepEqual(decideActEntry({ state: "active", inflightJobId: null, stored: storedReplay }), {
+    action: "replay",
+    requestId: REQUEST_ID,
+    expectedHeadRequestId: headRequestId,
+    actAction: action,
+  });
+  assert.deepEqual(decideActEntry({ state: "active", inflightJobId: "job-live", stored: storedReplay }), {
+    action: "poll",
+    jobId: "job-live",
+    requestId: REQUEST_ID,
+  });
+  assert.deepEqual(
+    decideActEntry({
+      state: "active",
+      inflightJobId: null,
+      stored: { ...storedReplay, jobId: "job-stored" },
+    }),
+    { action: "poll", jobId: "job-stored", requestId: REQUEST_ID },
+  );
+  assert.deepEqual(
+    decideActEntry({
+      state: "active",
+      inflightJobId: null,
+      stored: { requestId: null, jobId: null, expectedHeadRequestId: null, action: null },
+    }),
+    { action: "show_head" },
+  );
+  assert.deepEqual(
+    decideActEntry({
+      state: "unsupported",
+      inflightJobId: null,
+      stored: storedReplay,
+    }),
+    { action: "read_only", state: "unsupported" },
+  );
+
+  assert.deepEqual(decideActJobGone({ headRequestId, inflightJobId: "job-live", stored: storedReplay }), {
+    action: "rejoin",
+    jobId: "job-live",
+  });
+  assert.deepEqual(
+    decideActJobGone({
+      headRequestId: "new-head-request",
+      inflightJobId: null,
+      stored: storedReplay,
+    }),
+    {
+      action: "replay",
+      requestId: REQUEST_ID,
+      expectedHeadRequestId: headRequestId,
+      actAction: action,
+    },
+  );
+  assert.deepEqual(decideActJobGone({ headRequestId, inflightJobId: null, stored: storedReplay }), {
+    action: "lost",
+  });
+});
+
+test("correction field descriptors and status options match core transitions", () => {
+  assert.deepEqual(correctionStatusOptions("quest", "offered"), [
+    "offered",
+    ...QUEST_STATUS_TRANSITIONS.offered,
+  ]);
+  assert.deepEqual(correctionStatusOptions("quest", "active"), [
+    "active",
+    ...QUEST_STATUS_TRANSITIONS.active,
+  ]);
+  assert.deepEqual(correctionStatusOptions("quest", "resolved"), ["resolved"]);
+  assert.deepEqual(correctionStatusOptions("quest", "failed"), ["failed"]);
+  assert.deepEqual(correctionStatusOptions("pressure", "active"), [
+    "active",
+    ...PRESSURE_STATUS_TRANSITIONS.active,
+  ]);
+  assert.deepEqual(correctionStatusOptions("pressure", "dormant"), [
+    "dormant",
+    ...PRESSURE_STATUS_TRANSITIONS.dormant,
+  ]);
+  assert.deepEqual(correctionStatusOptions("pressure", "resolved"), ["resolved"]);
+  assert.deepEqual(correctionStatusOptions("pressure", "triggered"), ["triggered"]);
+  assert.deepEqual(correctionStatusOptions("fact", "active"), ["active", "closed"]);
+  assert.deepEqual(correctionStatusOptions("fact", "closed"), ["closed"]);
+  const factKinds = correctionFactKindOptions();
+  assert.deepEqual(factKinds[0], { value: "", label: "None" });
+  assert.ok(factKinds.some((entry) => entry.value === "promise"));
+
+  const defaultPressureFields = correctionFields("pressure");
+  assert.equal(
+    defaultPressureFields.some((descriptor) => descriptor.plan === true),
+    false,
+  );
+  const planPressureFields = correctionFields("pressure", { showPlans: true });
+  assert.ok(planPressureFields.some((descriptor) => descriptor.field === "goal"));
+  assert.ok(planPressureFields.some((descriptor) => descriptor.field === "consequence"));
+});
+
+test("correction drafts are isolated by head turn and record", () => {
+  const draft = {
+    headTurnId: "tavola:turn:old",
+    headRequestId: REQUEST_ID,
+    kind: "npc",
+    id: "npc:1",
+    values: { name: "Mira Vale", status: "Calm" },
+  };
+  const map = { [correctionDraftKey("tavola:turn:old", "npc", "npc:1")]: draft };
+  assert.equal(getCorrectionDraft(map, "tavola:turn:old", "npc", "npc:1")?.values.name, "Mira Vale");
+  assert.equal(getCorrectionDraft(map, "tavola:turn:new", "npc", "npc:1"), null);
+  assert.equal(getCorrectionDraft(map, "tavola:turn:old", "npc", "npc:2"), null);
+  assert.equal(getCorrectionDraft(map, "tavola:turn:old", "fact", "npc:1"), null);
+
+  const parsed = parseCorrectionDrafts(serializeCorrectionDrafts(map));
+  assert.equal(getCorrectionDraft(parsed, "tavola:turn:old", "npc", "npc:1")?.values.name, "Mira Vale");
+  assert.equal(getCorrectionDraft(parsed, "tavola:turn:new", "npc", "npc:1"), null);
+  assert.deepEqual(Object.keys(parseCorrectionDrafts("not json")), []);
+  assert.deepEqual(
+    Object.keys(
+      parseCorrectionDrafts(
+        JSON.stringify({
+          bad: {
+            headTurnId: "t",
+            headRequestId: "r",
+            kind: "npc",
+            id: "npc:1",
+            values: { name: 4 },
+          },
+        }),
+      ),
+    ),
+    [],
+  );
+});
+
+test("correction edit builder sends changed fields only and clears with null", () => {
+  const baseNpc = {
+    name: "Mira",
+    role: "Ferry pilot",
+    summary: "",
+    appearance: "",
+    speech: "",
+    status: "Calm",
+  };
+  assert.equal(buildCorrectionEdit("npc", "npc:1", baseNpc, { ...baseNpc }), null);
+  assert.equal(buildCorrectionEdit("npc", "npc:1", baseNpc, {}), null);
+  assert.deepEqual(buildCorrectionEdit("npc", "npc:1", baseNpc, { ...baseNpc, role: "" }), {
+    kind: "npc",
+    id: "npc:1",
+    changes: { role: null },
+  });
+  assert.deepEqual(
+    buildCorrectionEdit("npc", "npc:1", baseNpc, {
+      ...baseNpc,
+      name: "Mira Vale",
+      summary: "Knows the river.",
+    }),
+    { kind: "npc", id: "npc:1", changes: { name: "Mira Vale", summary: "Knows the river." } },
+  );
+
+  const baseNpcWithPlan = {
+    ...baseNpc,
+    want: "Find the ferry key.",
+    nextAction: "Ask the lockkeeper.",
+  };
+  assert.equal(
+    buildCorrectionEdit("npc", "npc:1", baseNpcWithPlan, {
+      ...baseNpcWithPlan,
+      want: "Leave the city.",
+    }),
+    null,
+  );
+  assert.deepEqual(
+    buildCorrectionEdit(
+      "npc",
+      "npc:1",
+      baseNpcWithPlan,
+      { ...baseNpcWithPlan, want: "Leave the city." },
+      { showPlans: true },
+    ),
+    { kind: "npc", id: "npc:1", changes: { want: "Leave the city." } },
+  );
+
+  const baseQuest = {
+    title: "Find the bell",
+    objective: "Climb the tower.",
+    stakes: "",
+    status: "active",
+    giver: "",
+    involved: "npc:1, npc:2",
+    pressureId: "",
+  };
+  assert.deepEqual(
+    buildCorrectionEdit("quest", "quest:1", baseQuest, {
+      ...baseQuest,
+      stakes: "The tide floods the district.",
+      status: "resolved",
+      involved: "npc:1, npc:3",
+    }),
+    {
+      kind: "quest",
+      id: "quest:1",
+      changes: {
+        stakes: "The tide floods the district.",
+        status: "resolved",
+        involved: ["npc:1", "npc:3"],
+      },
+    },
+  );
+
+  const baseFact = { text: "The bell rang at noon.", kind: "promise", status: "active" };
+  assert.deepEqual(
+    buildCorrectionEdit("fact", "fact:1", baseFact, {
+      ...baseFact,
+      kind: "",
+      status: "closed",
+    }),
+    { kind: "fact", id: "fact:1", changes: { kind: null, status: "closed" } },
+  );
+
+  assert.deepEqual(
+    buildCorrectionEdit(
+      "scene",
+      "",
+      { location: "Dock", presentIds: "player, npc:1" },
+      { location: "Tower", presentIds: "player, npc:1, npc:2" },
+    ),
+    {
+      kind: "scene",
+      changes: { location: "Tower", presentIds: ["player", "npc:1", "npc:2"] },
+    },
+  );
+  assert.equal(
+    buildCorrectionEdit(
+      "scene",
+      "",
+      { location: "Dock", presentIds: "player, npc:1" },
+      { location: "Dock", presentIds: "player,npc:1" },
+    ),
+    null,
+  );
+});
+
+test("correction save reuses a request id only for an identical payload", () => {
+  const key = JSON.stringify({ expectedHeadRequestId: REQUEST_ID, edits: [] });
+  let counter = 0;
+  const createId = () => {
+    counter += 1;
+    return `req-${counter}`;
+  };
+  const first = nextCorrectionRequestId(null, key, createId);
+  assert.equal(first.reused, false);
+  assert.equal(first.requestId, "req-1");
+  const retry = nextCorrectionRequestId(first.pending, key, createId);
+  assert.equal(retry.reused, true);
+  assert.equal(retry.requestId, "req-1");
+  assert.equal(counter, 1);
+  const changed = nextCorrectionRequestId(first.pending, `${key}-changed`, createId);
+  assert.equal(changed.reused, false);
+  assert.equal(changed.requestId, "req-2");
+  assert.equal(counter, 2);
+});
+
+test("plans projections are discarded when the head turn changes", () => {
+  const plans = {
+    headTurnId: "tavola:turn:one",
+    headRequestId: REQUEST_ID,
+    npcs: [{ id: "npc:1", want: "Hide the ledger." }],
+    pressures: [{ id: "pressure:1", goal: "Flood", nextMove: "Rise", consequence: "Docks close" }],
+  };
+  assert.equal(plansForHead(plans, "tavola:turn:one"), plans);
+  assert.equal(plansForHead(plans, "tavola:turn:two"), null);
+  assert.equal(plansForHead(plans, null), null);
+  assert.equal(plansForHead(null, "tavola:turn:one"), null);
+});
+
+const PRESSURE_TARGET = {
+  headTurnId: "tavola:turn:00000000-0000-4000-8000-000000000010",
+  headRequestId: "req-head",
+  kind: "pressure",
+  id: "pressure:1",
+};
+const PRESSURE_BASE = {
+  name: "Tide",
+  sign: "Water seeps",
+  status: "active",
+  goal: "HIDDEN_GOAL",
+  nextMove: "HIDDEN_MOVE",
+  consequence: "HIDDEN_CONSEQUENCE",
+};
+
+test("correction drafts store only the fields the user changed, never seeded plan values", () => {
+  const first = applyCorrectionFieldChange(null, PRESSURE_TARGET, PRESSURE_BASE, "name", "Tide gate");
+  assert.deepEqual(first.values, { name: "Tide gate" });
+  assert.equal(first.headRequestId, "req-head");
+  const second = applyCorrectionFieldChange(first, PRESSURE_TARGET, PRESSURE_BASE, "goal", "New goal");
+  assert.deepEqual(second.values, { name: "Tide gate", goal: "New goal" });
+  // Typing the base value back removes the field from the draft.
+  const reverted = applyCorrectionFieldChange(second, PRESSURE_TARGET, PRESSURE_BASE, "name", "Tide");
+  assert.deepEqual(reverted.values, { goal: "New goal" });
+  // A draft with no changed field is removed entirely.
+  assert.equal(
+    applyCorrectionFieldChange(reverted, PRESSURE_TARGET, PRESSURE_BASE, "goal", "HIDDEN_GOAL"),
+    null,
+  );
+  const stored = JSON.stringify(second);
+  assert.equal(stored.includes("HIDDEN_MOVE"), false);
+  assert.equal(stored.includes("HIDDEN_CONSEQUENCE"), false);
+});
+
+test("plan edits block save while plans are hidden and stale rows show plan values only when plans are visible", () => {
+  const draft = {
+    ...PRESSURE_TARGET,
+    values: { name: "Tide gate", goal: "Edited goal" },
+  };
+  assert.equal(
+    correctionSaveBlockReason("pressure", draft, false),
+    "Show plans to review plan edits before saving.",
+  );
+  assert.equal(correctionSaveBlockReason("pressure", draft, true), null);
+  assert.equal(correctionSaveBlockReason("pressure", { ...draft, values: { name: "x" } }, false), null);
+  assert.equal(correctionSaveBlockReason("pressure", null, false), null);
+
+  assert.deepEqual(
+    staleDraftRows("pressure", draft, false).map((row) => row.field),
+    ["name"],
+  );
+  assert.deepEqual(
+    staleDraftRows("pressure", draft, true).map((row) => [row.field, row.value]),
+    [
+      ["name", "Tide gate"],
+      ["goal", "Edited goal"],
+    ],
+  );
+});
+
+test("stale drafts drop plan fields when plans are hidden or the head changes", () => {
+  const draft = { ...PRESSURE_TARGET, values: { name: "Tide gate", goal: "Edited goal" } };
+  const stripped = withoutPlanFields(draft);
+  assert.deepEqual(stripped.values, { name: "Tide gate" });
+  assert.deepEqual(
+    staleDraftRows("pressure", stripped, true).map((row) => row.field),
+    ["name"],
+  );
+  // A plan-only stale draft stays with no rows, so the stale notice still shows.
+  const planOnly = withoutPlanFields({ ...draft, values: { goal: "Edited goal" } });
+  assert.deepEqual(planOnly.values, {});
+  assert.deepEqual(staleDraftRows("pressure", planOnly, true), []);
+});
+
+test("a job from another request is foreign only when both request ids are known and differ", () => {
+  assert.equal(isForeignJob("req-mine", "req-other"), true);
+  assert.equal(isForeignJob("req-mine", "req-mine"), false);
+  assert.equal(isForeignJob(null, "req-other"), false);
+  assert.equal(isForeignJob("req-mine", null), false);
+});
+
+test("an unknown correction result keeps its request id, and turn_lost is a terminal start decision", () => {
+  const unverified = mapApiError(503, {
+    error: "publication_unverified",
+    retry: "same_request_id",
+    message: "server text",
+  });
+  assert.equal(unverified.kind, "unverified");
+  assert.equal(keepsPendingCorrectionRequest(unverified), true);
+  assert.equal(keepsPendingCorrectionRequest(mapApiError(0, {}, true)), true);
+  assert.equal(keepsPendingCorrectionRequest(mapApiError(409, { error: "conflict" })), false);
+  assert.equal(keepsPendingCorrectionRequest(mapApiError(409, { error: "interrupted" })), false);
+  assert.equal(keepsPendingCorrectionRequest(mapApiError(500, {})), false);
+
+  const lost = mapApiError(409, { error: "turn_lost" });
+  assert.equal(lost.kind, "turn_lost");
+  assert.deepEqual(decideOpeningStartError(lost), { action: "turn_lost", message: lost.message });
+  assert.deepEqual(decideActStartError(lost), {
+    action: "turn_lost",
+    message: lost.message,
+    clearStored: true,
+    freshRequestId: true,
+  });
+});
+
+import {
+  decideTerminalFailure,
+  isUnverifiedJobCode,
+  jobFailureTitle,
+  UNVERIFIED_JOB_CODE,
+} from "../src/client/pure.ts";
+
+test("an unverified job is confirmed with its stored request id, not reported as a definite failure", () => {
+  const body = {
+    status: "failed",
+    jobId: "job-1",
+    requestId: "req-open",
+    error: { code: "publication_unverified", message: "server text" },
+  };
+  assert.equal(isUnverifiedJobCode(UNVERIFIED_JOB_CODE), true);
+  const actPayload = parseActStartPayload(body);
+  assert.equal(actPayload.kind, "failed");
+  assert.equal(actPayload.code, UNVERIFIED_JOB_CODE);
+  const actDecision = decideActStartPayload(actPayload);
+  assert.equal(actDecision.action, "terminal");
+  assert.equal(actDecision.clearStored, false);
+  assert.equal(actDecision.freshRequestId, false);
+  assert.deepEqual(decideTerminalFailure(actDecision.code), { action: "confirm" });
+
+  const openingDecision = decideOpeningStartPayload(parseOpeningStartPayload(body));
+  assert.equal(openingDecision.action, "terminal");
+  assert.deepEqual(decideTerminalFailure(openingDecision.code), { action: "confirm" });
+});
+
+test("definite failures and capacity failures clear the request and are not confirmed", () => {
+  for (const code of ["publication_failed", "state_over_budget", "semantic_invalid", null]) {
+    assert.deepEqual(decideTerminalFailure(code), { action: "fail" }, String(code));
+  }
+  const capacity = decideActStartPayload({
+    kind: "failed",
+    jobId: "job-1",
+    requestId: "req-open",
+    message: "The campaign state is too large.",
+    code: "state_over_budget",
+  });
+  assert.equal(capacity.action, "terminal");
+  assert.equal(capacity.clearStored, true);
+  assert.equal(capacity.freshRequestId, true);
+});
+
+test("job failure codes map to titles the player can act on", () => {
+  assert.equal(jobFailureTitle("state_over_budget"), "The campaign state is full");
+  assert.equal(jobFailureTitle("publication_unverified"), "The result is not confirmed yet");
+  assert.equal(jobFailureTitle("publication_failed"), null);
+  assert.equal(jobFailureTitle(null), null);
+});
+
+test("a check that replays as interrupted leads to a normal retry with a fresh request id", () => {
+  const interrupted = mapApiError(409, { error: "interrupted" });
+  assert.deepEqual(decideActStartError(interrupted), {
+    action: "interrupted",
+    message: interrupted.message,
+    clearStored: true,
+    freshRequestId: true,
+  });
+});
+
+test("pressure clocks format as plain text", () => {
+  assert.equal(formatPressureClock({ filled: 1, segments: 4 }), "Clock 1 of 4");
+  assert.equal(formatPressureClock({ filled: 0, segments: 4 }), "Clock 0 of 4");
+  assert.equal(formatPressureClock({ filled: 9, segments: 4 }), "Clock 4 of 4");
+  assert.equal(formatPressureClock({ filled: Number.NaN, segments: 4 }), "Clock 0 of 4");
 });

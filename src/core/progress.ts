@@ -1,6 +1,7 @@
 import { isPlainObject, issue, isIntegerInRange, unknownKeys, type ValidationIssue } from "./issues.ts";
 import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
 import { PROBE_LIMITS, RNG_KEY_PATTERN, SAFE_REQUEST_ID_PATTERN, SHA256_HEX_PATTERN } from "./limits.ts";
+import { TURN_KINDS, type TurnKind } from "./turn.ts";
 
 export const PROGRESS_SCHEMA_VERSION = 1 as const;
 export const PROGRESS_DOCUMENT_KIND = "progress";
@@ -13,7 +14,7 @@ export const PROGRESS_LIMITS = Object.freeze({
 export interface ProgressNode {
   turnId: string;
   parentId: string | null;
-  kind: "opening";
+  kind: TurnKind;
   requestId: string;
   requestHash: string;
   versionKey: string;
@@ -29,8 +30,8 @@ export interface ProgressInflight {
   requestId: string;
   requestHash: string;
   turnId: string;
-  kind: "opening";
-  parentId: null;
+  kind: TurnKind;
+  parentId: string | null;
   guardHeadTurnId: string | null;
   regenerateTargetId: null;
   startedAt: string;
@@ -158,12 +159,20 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           issue(`${path}.parentId`, "parentId.invalid", "Parent id must be null or a turn id."),
         );
       }
-      if (raw.kind !== "opening") {
-        recordErrors.push(issue(`${path}.kind`, "kind.invalid", "Node kind must be opening."));
+      if (typeof raw.kind !== "string" || !(TURN_KINDS as readonly string[]).includes(raw.kind)) {
+        recordErrors.push(issue(`${path}.kind`, "kind.invalid", "Node kind is not valid."));
       }
       if (raw.kind === "opening" && raw.parentId !== null) {
         recordErrors.push(
           issue(`${path}.parentId`, "parentId.root", "An opening node must have a null parent."),
+        );
+      }
+      if (
+        (raw.kind === "act" || raw.kind === "correction") &&
+        (raw.parentId === null || !isValidTurnId(raw.parentId))
+      ) {
+        recordErrors.push(
+          issue(`${path}.parentId`, "parentId.invalid", "A non-opening node needs a parent turn id."),
         );
       }
       checkRequestId(raw.requestId, `${path}.requestId`, recordErrors);
@@ -198,7 +207,7 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
         nodes.push({
           turnId: raw.turnId as string,
           parentId: raw.parentId as string | null,
-          kind: "opening",
+          kind: raw.kind as TurnKind,
           requestId: raw.requestId as string,
           requestHash: raw.requestHash as string,
           versionKey: raw.versionKey as string,
@@ -239,12 +248,25 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
       if (!isValidTurnId(raw.turnId)) {
         recordErrors.push(issue("inflight.turnId", "turnId.invalid", "Turn id is not valid."));
       }
-      if (raw.kind !== "opening") {
-        recordErrors.push(issue("inflight.kind", "kind.invalid", "Inflight kind must be opening."));
+      if (typeof raw.kind !== "string" || !(TURN_KINDS as readonly string[]).includes(raw.kind)) {
+        recordErrors.push(issue("inflight.kind", "kind.invalid", "Inflight kind is not valid."));
       }
-      if (raw.parentId !== null) {
+      if (raw.kind === "opening") {
+        if (raw.parentId !== null) {
+          recordErrors.push(
+            issue("inflight.parentId", "parentId.root", "Opening inflight parent must be null."),
+          );
+        }
+      } else if (
+        (raw.kind === "act" || raw.kind === "correction") &&
+        (raw.parentId === null || !isValidTurnId(raw.parentId))
+      ) {
         recordErrors.push(
-          issue("inflight.parentId", "parentId.root", "Opening inflight parent must be null."),
+          issue(
+            "inflight.parentId",
+            "parentId.invalid",
+            "A non-opening inflight marker needs a parent turn id.",
+          ),
         );
       }
       if (raw.guardHeadTurnId !== null && !isValidTurnId(raw.guardHeadTurnId)) {
@@ -271,8 +293,8 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           requestId: raw.requestId as string,
           requestHash: raw.requestHash as string,
           turnId: raw.turnId as string,
-          kind: "opening",
-          parentId: null,
+          kind: raw.kind as TurnKind,
+          parentId: raw.parentId as string | null,
           guardHeadTurnId: raw.guardHeadTurnId as string | null,
           regenerateTargetId: null,
           startedAt: raw.startedAt as string,

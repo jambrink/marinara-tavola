@@ -1,6 +1,7 @@
 import { isPlainObject, isIntegerInRange, issue, unknownKeys, type ValidationIssue } from "./issues.ts";
 import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
 import {
+  ACT_ACTION_KINDS,
   BEAT_KINDS,
   CHOICE_KINDS,
   FACT_KINDS,
@@ -16,6 +17,7 @@ import {
   RECORD_ID_PATTERN,
   SAFE_REQUEST_ID_PATTERN,
   SHA256_HEX_PATTERN,
+  type ActActionKind,
   type BeatKind,
   type ChoiceKind,
   type FactKind,
@@ -27,19 +29,40 @@ import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
 import { PLAYER_REF } from "./proof-scene.ts";
 import type { ValidatedBeat, ValidatedChanges, ValidatedChoice } from "./response.ts";
 import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
-import { canonicalJsonLength } from "./canonical.ts";
+import { canonicalJson, canonicalJsonLength } from "./canonical.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
+import { canonicalizeCorrectionEdits, type CorrectionEdit } from "./correction.ts";
 
 export const TURN_SCHEMA_VERSION = 1 as const;
 export const TURN_DOCUMENT_KIND = "turn";
+export const TURN_KINDS = ["opening", "act", "correction"] as const;
+export type TurnKind = (typeof TURN_KINDS)[number];
 
-export interface TurnRequestTuple {
+export interface TurnOpeningRequestTuple {
   kind: "opening";
   parentRequestId: null;
   expectedHeadRequestId: null;
   regenerateTargetRequestId: null;
-  action: null | { kind: ChoiceKind; text: string };
+  action: null;
 }
+
+export interface TurnActRequestTuple {
+  kind: "act";
+  parentRequestId: string;
+  expectedHeadRequestId: string;
+  regenerateTargetRequestId: null;
+  action: { kind: ActActionKind; text: string };
+}
+
+export interface TurnCorrectionRequestTuple {
+  kind: "correction";
+  parentRequestId: string;
+  expectedHeadRequestId: string;
+  regenerateTargetRequestId: null;
+  edits: CorrectionEdit[];
+}
+
+export type TurnRequestTuple = TurnOpeningRequestTuple | TurnActRequestTuple | TurnCorrectionRequestTuple;
 
 export interface TurnResponse {
   beats: ValidatedBeat[];
@@ -67,8 +90,8 @@ export interface TurnDocument {
   schemaVersion: typeof TURN_SCHEMA_VERSION;
   id: string;
   campaignId: string;
-  parentId: null;
-  kind: "opening";
+  parentId: string | null;
+  kind: TurnKind;
   requestId: string;
   requestHash: string;
   request: TurnRequestTuple;
@@ -77,7 +100,8 @@ export interface TurnDocument {
   response: TurnResponse;
   operations: ValidatedChanges;
   notices: Notice[];
-  model: TurnModelInfo;
+  // Corrections make no model call and store a null model block.
+  model: TurnModelInfo | null;
   stateAfter: WorldSnapshot;
   createdAt: string;
 }
@@ -103,12 +127,19 @@ const TURN_KEYS = [
   "stateAfter",
   "createdAt",
 ] as const;
-const REQUEST_KEYS = [
+const ACT_REQUEST_KEYS = [
   "kind",
   "parentRequestId",
   "expectedHeadRequestId",
   "regenerateTargetRequestId",
   "action",
+] as const;
+const CORRECTION_REQUEST_KEYS = [
+  "kind",
+  "parentRequestId",
+  "expectedHeadRequestId",
+  "regenerateTargetRequestId",
+  "edits",
 ] as const;
 const RESPONSE_KEYS = ["beats", "recap", "choices"] as const;
 const BEAT_KEYS = ["kind", "speaker", "text", "expression"] as const;
@@ -162,18 +193,23 @@ function checkOptionalString(value: unknown, path: string, max: number, errors: 
   checkString(value, path, max, errors, false, min);
 }
 
-function checkResponse(input: unknown, errors: ValidationIssue[]): TurnResponse | null {
+function checkResponse(
+  input: unknown,
+  errors: ValidationIssue[],
+  kind: TurnKind | null,
+): TurnResponse | null {
   if (!isPlainObject(input)) {
     errors.push(issue("response", "response.type", "Response must be an object."));
     return null;
   }
   errors.push(...unknownKeys(input, RESPONSE_KEYS, "response"));
   const beats: ValidatedBeat[] = [];
+  const minBeats = kind === "correction" ? 0 : 1;
   if (!Array.isArray(input.beats)) {
     errors.push(issue("response.beats", "beats.type", "Beats must be an array."));
   } else {
-    if (input.beats.length < 1 || input.beats.length > PROBE_LIMITS.beatsMax) {
-      errors.push(issue("response.beats", "beats.count", "A response needs 1 to 24 beats."));
+    if (input.beats.length < minBeats || input.beats.length > PROBE_LIMITS.beatsMax) {
+      errors.push(issue("response.beats", "beats.count", `A response needs ${minBeats} to 24 beats.`));
     }
     input.beats.forEach((raw, index) => {
       const path = `response.beats[${index}]`;
@@ -559,7 +595,7 @@ function checkOps(
       if (!isPlainObject(changes)) {
         recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
       } else {
-        const changeKeys = ["title", "objective", "stakes", "status"];
+        const changeKeys = ["title", "objective", "stakes", "status", "pressureId"];
         recordErrors.push(...unknownKeys(changes, changeKeys, `${path}.changes`));
         let fieldCount = 0;
         if (changes.title !== undefined) {
@@ -595,6 +631,20 @@ function checkOps(
             fieldCount += 1;
           }
         }
+        if (changes.pressureId !== undefined) {
+          if (typeof changes.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(changes.pressureId)) {
+            recordErrors.push(
+              issue(`${path}.changes.pressureId`, "ref.invalid", "Pressure id is not valid."),
+            );
+          } else if (snapshot && !pressureExists(changes.pressureId)) {
+            recordErrors.push(
+              issue(`${path}.changes.pressureId`, "id.unknown", "Pressure is not in the snapshot."),
+            );
+          } else {
+            built.pressureId = changes.pressureId;
+            fieldCount += 1;
+          }
+        }
         if (fieldCount === 0)
           recordErrors.push(issue(`${path}.changes`, "empty", "An update needs a field."));
       }
@@ -618,8 +668,19 @@ function checkOps(
       errors.push(issue(path, "type", "Expected an operation object."));
       return;
     }
+    if (raw.op === "close") {
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, ["op", "id"], path);
+      if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.invalid", "Fact id is not valid."));
+      } else if (snapshot && !factIds.has(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.unknown", "Fact id is not in the snapshot."));
+      }
+      if (recordErrors.length === 0) facts.push({ op: "close", id: raw.id as string });
+      errors.push(...recordErrors);
+      return;
+    }
     const recordErrors: ValidationIssue[] = unknownKeys(raw, ["op", "id", "text", "kind", "about"], path);
-    if (raw.op !== "add") recordErrors.push(issue(`${path}.op`, "enum", "Expected add."));
+    if (raw.op !== "add") recordErrors.push(issue(`${path}.op`, "enum", "Expected add or close."));
     if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
       recordErrors.push(issue(`${path}.id`, "id.invalid", "Fact id is not valid."));
     } else if (snapshot && !factIds.has(raw.id)) {
@@ -788,40 +849,14 @@ function checkModel(input: unknown, errors: ValidationIssue[]): TurnModelInfo | 
   };
 }
 
-export function validateTurnDocument(input: unknown): TurnValidationResult {
-  if (!isPlainObject(input)) {
-    return { ok: false, errors: [issue("", "turn.type", "Turn must be an object.")] };
-  }
-  const errors: ValidationIssue[] = unknownKeys(input, TURN_KEYS, "");
-  if (input.schemaVersion !== TURN_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
-  }
-  if (!isValidTurnId(input.id)) {
-    errors.push(issue("id", "id.invalid", "Turn id must start with tavola:turn: and hold a UUID."));
-  }
-  if (!isValidCampaignDocumentId(input.campaignId)) {
-    errors.push(issue("campaignId", "campaignId.invalid", "Campaign id is not valid."));
-  }
-  if (input.parentId !== null) {
-    errors.push(issue("parentId", "parentId.invalid", "Opening parent id must be null."));
-  }
-  if (input.kind !== "opening") {
-    errors.push(issue("kind", "kind.invalid", "Turn kind must be opening."));
-  }
-  if (typeof input.requestId !== "string" || !SAFE_REQUEST_ID_PATTERN.test(input.requestId)) {
-    errors.push(issue("requestId", "requestId.invalid", "Request id is not valid."));
-  }
-  if (typeof input.requestHash !== "string" || !SHA256_HEX_PATTERN.test(input.requestHash)) {
-    errors.push(issue("requestHash", "requestHash.invalid", "Request hash is not valid."));
-  }
-  let request: TurnRequestTuple | null = null;
-  if (!isPlainObject(input.request)) {
+function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequestTuple | null {
+  if (!isPlainObject(raw)) {
     errors.push(issue("request", "request.type", "Request tuple must be an object."));
-  } else {
-    const raw = input.request;
-    const requestErrors: ValidationIssue[] = unknownKeys(raw, REQUEST_KEYS, "request");
-    if (raw.kind !== "opening")
-      requestErrors.push(issue("request.kind", "request.kind", "Request kind must be opening."));
+    return null;
+  }
+  const rawKind = raw.kind;
+  if (rawKind === "opening") {
+    const requestErrors = unknownKeys(raw, ACT_REQUEST_KEYS, "request");
     if (raw.parentRequestId !== null) {
       requestErrors.push(
         issue("request.parentRequestId", "request.parentRequestId", "Parent request must be null."),
@@ -845,37 +880,158 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
         ),
       );
     }
-    let action: TurnRequestTuple["action"] = null;
     if (raw.action !== null) {
-      if (!isPlainObject(raw.action)) {
+      requestErrors.push(
+        issue("request.action", "request.action.invalid", "An opening request action must be null."),
+      );
+    }
+    errors.push(...requestErrors);
+    if (requestErrors.length > 0) return null;
+    return {
+      kind: "opening",
+      parentRequestId: null,
+      expectedHeadRequestId: null,
+      regenerateTargetRequestId: null,
+      action: null,
+    };
+  }
+  if (rawKind === "act" || rawKind === "correction") {
+    const requestErrors =
+      rawKind === "act"
+        ? unknownKeys(raw, ACT_REQUEST_KEYS, "request")
+        : unknownKeys(raw, CORRECTION_REQUEST_KEYS, "request");
+    for (const key of ["parentRequestId", "expectedHeadRequestId"] as const) {
+      const value = raw[key];
+      if (typeof value !== "string" || !SAFE_REQUEST_ID_PATTERN.test(value)) {
         requestErrors.push(
-          issue("request.action", "request.action.type", "Action must be null or an object."),
+          issue(`request.${key}`, `request.${key}.invalid`, "A request reference id is not valid."),
         );
+      }
+    }
+    if (raw.regenerateTargetRequestId !== null) {
+      requestErrors.push(
+        issue(
+          "request.regenerateTargetRequestId",
+          "request.regenerateTargetRequestId",
+          "Regenerate target must be null.",
+        ),
+      );
+    }
+    if (rawKind === "act") {
+      let action: { kind: ActActionKind; text: string } | undefined;
+      if (!isPlainObject(raw.action)) {
+        requestErrors.push(issue("request.action", "request.action.type", "Action must be an object."));
       } else {
-        const actionErrors: ValidationIssue[] = unknownKeys(raw.action, ["kind", "text"], "request.action");
-        if (typeof raw.action.kind !== "string" || !CHOICE_KINDS.includes(raw.action.kind as ChoiceKind)) {
+        const actionErrors = unknownKeys(raw.action, ["kind", "text"], "request.action");
+        if (
+          typeof raw.action.kind !== "string" ||
+          !ACT_ACTION_KINDS.includes(raw.action.kind as ActActionKind)
+        ) {
           actionErrors.push(issue("request.action.kind", "request.action.kind", "Action kind is not valid."));
         }
         checkString(raw.action.text, "request.action.text", PROBE_LIMITS.actionTextMax, actionErrors);
         requestErrors.push(...actionErrors);
         if (actionErrors.length === 0) {
-          action = { kind: raw.action.kind as ChoiceKind, text: raw.action.text as string };
+          action = {
+            kind: raw.action.kind as ActActionKind,
+            text: raw.action.text as string,
+          };
         }
       }
-    }
-    errors.push(...requestErrors);
-    if (requestErrors.length === 0) {
-      request = {
-        kind: "opening",
-        parentRequestId: null,
-        expectedHeadRequestId: null,
+      errors.push(...requestErrors);
+      if (requestErrors.length > 0 || !action) return null;
+      return {
+        kind: "act",
+        parentRequestId: raw.parentRequestId as string,
+        expectedHeadRequestId: raw.expectedHeadRequestId as string,
         regenerateTargetRequestId: null,
         action,
       };
     }
+    const parsedEdits = canonicalizeCorrectionEdits(raw.edits);
+    let edits: CorrectionEdit[] | null = null;
+    if (!parsedEdits.ok) {
+      for (const entry of parsedEdits.errors) {
+        requestErrors.push({
+          ...entry,
+          path: entry.path ? `request.${entry.path}` : "request.edits",
+        });
+      }
+    } else {
+      if (canonicalJson(parsedEdits.edits) !== canonicalJson(raw.edits)) {
+        requestErrors.push(
+          issue(
+            "request.edits",
+            "correction.non_canonical",
+            "Correction edits must be stored in canonical order.",
+          ),
+        );
+      } else {
+        edits = parsedEdits.edits;
+      }
+    }
+    errors.push(...requestErrors);
+    if (requestErrors.length > 0 || !edits) return null;
+    return {
+      kind: "correction",
+      parentRequestId: raw.parentRequestId as string,
+      expectedHeadRequestId: raw.expectedHeadRequestId as string,
+      regenerateTargetRequestId: null,
+      edits,
+    };
   }
-  if (input.storyPoint !== 1) {
+  errors.push(issue("request.kind", "request.kind", "Request kind is not valid."));
+  return null;
+}
+
+export function validateTurnDocument(input: unknown): TurnValidationResult {
+  if (!isPlainObject(input)) {
+    return { ok: false, errors: [issue("", "turn.type", "Turn must be an object.")] };
+  }
+  const errors: ValidationIssue[] = unknownKeys(input, TURN_KEYS, "");
+  if (input.schemaVersion !== TURN_SCHEMA_VERSION) {
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+  }
+  if (!isValidTurnId(input.id)) {
+    errors.push(issue("id", "id.invalid", "Turn id must start with tavola:turn: and hold a UUID."));
+  }
+  if (!isValidCampaignDocumentId(input.campaignId)) {
+    errors.push(issue("campaignId", "campaignId.invalid", "Campaign id is not valid."));
+  }
+  const kind =
+    typeof input.kind === "string" && (TURN_KINDS as readonly string[]).includes(input.kind)
+      ? (input.kind as TurnKind)
+      : null;
+  if (kind === null) {
+    errors.push(issue("kind", "kind.invalid", "Turn kind is not valid."));
+  }
+  if (kind === "opening") {
+    if (input.parentId !== null) {
+      errors.push(issue("parentId", "parentId.root", "An opening parent id must be null."));
+    }
+  } else if (kind === "act" || kind === "correction") {
+    if (!isValidTurnId(input.parentId)) {
+      errors.push(issue("parentId", "parentId.invalid", "A non-opening turn needs a parent turn id."));
+    }
+  } else if (input.parentId !== null && !isValidTurnId(input.parentId)) {
+    errors.push(issue("parentId", "parentId.invalid", "Parent id must be null or a turn id."));
+  }
+  if (typeof input.requestId !== "string" || !SAFE_REQUEST_ID_PATTERN.test(input.requestId)) {
+    errors.push(issue("requestId", "requestId.invalid", "Request id is not valid."));
+  }
+  if (typeof input.requestHash !== "string" || !SHA256_HEX_PATTERN.test(input.requestHash)) {
+    errors.push(issue("requestHash", "requestHash.invalid", "Request hash is not valid."));
+  }
+  const request = parseRequestTuple(input.request, errors);
+  if (kind !== null && request !== null && request.kind !== kind) {
+    errors.push(issue("request.kind", "request.kind", "Request kind must match the turn kind."));
+  }
+  if (!isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
+    errors.push(issue("storyPoint", "storyPoint.invalid", "Story point must be positive."));
+  } else if (kind === "opening" && input.storyPoint !== 1) {
     errors.push(issue("storyPoint", "storyPoint.invalid", "Opening story point must be 1."));
+  } else if (kind === "act" && input.storyPoint < 2) {
+    errors.push(issue("storyPoint", "storyPoint.invalid", "An act story point must be at least 2."));
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
   if (!rules || input.rulesVersion !== RULES_VERSION) {
@@ -885,9 +1041,11 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     errors.push(issue("createdAt", "timestamp.invalid", "Timestamp must be an ISO date string."));
   }
 
-  const response = checkResponse(input.response, errors);
+  const response = checkResponse(input.response, errors, kind);
   let snapshot: WorldSnapshot | null = null;
-  const snapshotValidation = validateWorldSnapshot(input.stateAfter);
+  const snapshotValidation = validateWorldSnapshot(input.stateAfter, {
+    enforceBudget: kind !== "correction",
+  });
   if (!snapshotValidation.ok) {
     for (const entry of snapshotValidation.errors) {
       errors.push({ ...entry, path: entry.path ? `stateAfter.${entry.path}` : "stateAfter" });
@@ -921,21 +1079,36 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
       }
     });
   }
-  const model = checkModel(input.model, errors);
-  if (errors.length > 0 || !request || !response || !snapshot || !operations || !model) {
+  let model: TurnModelInfo | null = null;
+  if (kind === "correction") {
+    if (input.model !== null) {
+      errors.push(issue("model", "model.invalid", "A correction turn must have a null model block."));
+    }
+  } else {
+    model = checkModel(input.model, errors);
+  }
+  if (
+    errors.length > 0 ||
+    !kind ||
+    !request ||
+    !response ||
+    !snapshot ||
+    !operations ||
+    (kind !== "correction" && !model)
+  ) {
     return { ok: false, errors };
   }
   const turn: TurnDocument = {
     schemaVersion: TURN_SCHEMA_VERSION,
     id: input.id as string,
     campaignId: input.campaignId as string,
-    parentId: null,
-    kind: "opening",
+    parentId: input.parentId as string | null,
+    kind,
     requestId: input.requestId as string,
     requestHash: input.requestHash as string,
     request,
-    storyPoint: 1,
-    rulesVersion: 1,
+    storyPoint: input.storyPoint as number,
+    rulesVersion: input.rulesVersion as number,
     response,
     operations,
     notices,

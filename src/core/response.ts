@@ -22,6 +22,7 @@ import { PLAYER_REF } from "./proof-scene.ts";
 import { classifyRefShape } from "./ref-shape.ts";
 import { semanticEffectForIssue } from "./semantic-effects.ts";
 import { truncateCodePoints } from "./canonical.ts";
+import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 
 export interface ProbeAction {
   kind: ChoiceKind;
@@ -104,6 +105,7 @@ export interface ValidatedQuestUpdate {
     objective?: string;
     stakes?: string;
     status?: QuestStatus;
+    pressureId?: string;
   };
 }
 
@@ -113,6 +115,11 @@ export interface ValidatedFactAdd {
   text: string;
   kind?: FactKind;
   about?: string;
+}
+
+export interface ValidatedFactClose {
+  op: "close";
+  id: string;
 }
 
 export interface ValidatedPressureCreate {
@@ -146,7 +153,7 @@ export interface ValidatedSceneChange {
 export interface ValidatedChanges {
   npcs: Array<ValidatedNpcCreate | ValidatedNpcUpdate>;
   quests: Array<ValidatedQuestCreate | ValidatedQuestUpdate>;
-  facts: ValidatedFactAdd[];
+  facts: Array<ValidatedFactAdd | ValidatedFactClose>;
   pressures: Array<ValidatedPressureCreate | ValidatedPressureUpdate>;
   scene?: ValidatedSceneChange;
 }
@@ -174,6 +181,9 @@ export interface ProbeValidationContext {
   opening: boolean;
   existing?: ExistingRecords;
   actionKind?: ChoiceKind;
+  // An ordinary campaign act response. Until checks arrive, checks and move
+  // acknowledgements are dropped with a notice instead of failing the turn.
+  act?: boolean;
 }
 
 export type ProbeValidationResult =
@@ -205,19 +215,7 @@ const LOCAL_REF_PATTERNS: Record<"npc" | "quest" | "pressure", RegExp> = {
   pressure: /^new:pressure:(?:0|[1-9]\d{0,5})$/u,
 };
 
-const QUEST_TRANSITIONS: Record<QuestStatus, readonly QuestStatus[]> = {
-  offered: ["active", "abandoned"],
-  active: ["resolved", "failed", "abandoned"],
-  resolved: [],
-  failed: [],
-  abandoned: [],
-};
-
-const PRESSURE_TRANSITIONS: Record<PressureStatus, readonly PressureStatus[]> = {
-  active: ["resolved", "dormant"],
-  dormant: ["active"],
-  resolved: [],
-};
+// Status transition tables live in transitions.ts.
 
 export function assignRecordId(kind: RecordKind, probeId: string, opIndex: number): string {
   if (!RECORD_ID_TOKEN.test(probeId)) {
@@ -285,6 +283,11 @@ interface RawFactAdd {
   about?: string;
 }
 
+interface RawFactClose {
+  op: "close";
+  id: string;
+}
+
 interface RawPressureCreate {
   op: "create";
   ref: string;
@@ -316,7 +319,7 @@ interface RawProbeResponse {
   changes: {
     npcs: Array<RawNpcCreate | RawNpcUpdate>;
     quests: Array<RawQuestCreate | RawQuestUpdate>;
-    facts: RawFactAdd[];
+    facts: Array<RawFactAdd | RawFactClose>;
     pressures: Array<RawPressureCreate | RawPressureUpdate>;
     scene?: RawScene;
   };
@@ -372,9 +375,10 @@ const QUEST_CREATE_KEYS = [
   "involved",
   "pressureId",
 ] as const;
-const QUEST_CHANGE_KEYS = ["title", "objective", "stakes", "status"] as const;
+const QUEST_CHANGE_KEYS = ["title", "objective", "stakes", "status", "pressureId"] as const;
 const QUEST_UPDATE_KEYS = ["op", "id", "changes"] as const;
 const FACT_ADD_KEYS = ["op", "text", "kind", "about"] as const;
+const FACT_CLOSE_KEYS = ["op", "id"] as const;
 const PRESSURE_CREATE_KEYS = [
   "op",
   "ref",
@@ -512,6 +516,7 @@ function parseOpShape(
   | RawQuestCreate
   | RawQuestUpdate
   | RawFactAdd
+  | RawFactClose
   | RawPressureCreate
   | RawPressureUpdate
   | undefined {
@@ -607,27 +612,35 @@ function parseOpShape(
       if (stakes !== undefined) built.stakes = stakes;
       const status = ctx.optionalEnum(changes, "status", QUEST_STATUSES, `${path}.changes`);
       if (status !== undefined) built.status = status;
+      const pressureId = ctx.optionalString(changes, "pressureId", `${path}.changes`);
+      if (pressureId !== undefined) built.pressureId = pressureId;
       return { op, id, changes: built };
     }
     ctx.fail(`${path}.op`, "enum", "Expected create or update.");
     return undefined;
   }
   if (kind === "facts") {
-    if (op !== "add") {
-      ctx.fail(`${path}.op`, "enum", "Expected add.");
-      return undefined;
+    if (op === "add") {
+      ctx.scanFields(raw, FACT_ADD_KEYS, path, true);
+      const text = ctx.requiredString(raw, "text", path);
+      const factKind = ctx.optionalEnum(raw, "kind", FACT_KINDS, path);
+      const about = ctx.optionalString(raw, "about", path);
+      if (text === undefined) return undefined;
+      return {
+        op,
+        text,
+        ...(factKind !== undefined ? { kind: factKind } : {}),
+        ...(about !== undefined ? { about } : {}),
+      };
     }
-    ctx.scanFields(raw, FACT_ADD_KEYS, path, true);
-    const text = ctx.requiredString(raw, "text", path);
-    const factKind = ctx.optionalEnum(raw, "kind", FACT_KINDS, path);
-    const about = ctx.optionalString(raw, "about", path);
-    if (text === undefined) return undefined;
-    return {
-      op,
-      text,
-      ...(factKind !== undefined ? { kind: factKind } : {}),
-      ...(about !== undefined ? { about } : {}),
-    };
+    if (op === "close") {
+      ctx.scanFields(raw, FACT_CLOSE_KEYS, path, true);
+      const id = ctx.requiredString(raw, "id", path);
+      if (id === undefined) return undefined;
+      return { op, id };
+    }
+    ctx.fail(`${path}.op`, "enum", "Expected add or close.");
+    return undefined;
   }
   if (op === "create") {
     ctx.scanFields(raw, PRESSURE_CREATE_KEYS, path, true);
@@ -693,9 +706,10 @@ function stripCheckExtras(
 
 function parseProbeShape(
   input: unknown,
-  opening: boolean,
+  options: { opening: boolean; act?: boolean },
 ): { raw: RawProbeResponse; ctx: ShapeContext } | { errors: ValidationIssue[]; ctx: ShapeContext } {
   const ctx = new ShapeContext();
+  const opening = options.opening;
   if (!isPlainObject(input)) {
     ctx.fail("", "type", "Response must be a JSON object.");
     return { errors: ctx.errors, ctx };
@@ -768,6 +782,9 @@ function parseProbeShape(
     if (opening) {
       ctx.recover("check", "check.opening_dropped", "An opening response cannot offer a check.");
       ctx.notify("opening_check_dropped", "check", "An opening response cannot offer a check.");
+    } else if (options.act) {
+      ctx.recover("check", "check.act_dropped", "A check was removed on this turn.");
+      ctx.notify("act_check_dropped", "check", "A check was removed on this turn.");
     } else if (!isPlainObject(input.check)) {
       ctx.recover("check", "check.invalid", "An invalid check was removed.");
       ctx.notify("check_dropped", "check", "An invalid check was removed.");
@@ -788,6 +805,9 @@ function parseProbeShape(
         "moveAck",
         "An opening response cannot acknowledge a world move.",
       );
+    } else if (options.act) {
+      ctx.recover("moveAck", "moveAck.act_dropped", "A world move acknowledgement was removed.");
+      ctx.notify("act_move_ack_dropped", "moveAck", "A world move acknowledgement was removed.");
     } else if (!isPlainObject(input.moveAck)) {
       ctx.recover("moveAck", "moveAck.invalid", "An invalid move acknowledgement was removed.");
       ctx.notify("move_ack_dropped", "moveAck", "An invalid move acknowledgement was removed.");
@@ -822,7 +842,7 @@ function parseProbeShape(
       });
       if (kind === "npcs") changes.npcs = parsed as Array<RawNpcCreate | RawNpcUpdate>;
       if (kind === "quests") changes.quests = parsed as Array<RawQuestCreate | RawQuestUpdate>;
-      if (kind === "facts") changes.facts = parsed as RawFactAdd[];
+      if (kind === "facts") changes.facts = parsed as Array<RawFactAdd | RawFactClose>;
       if (kind === "pressures") changes.pressures = parsed as Array<RawPressureCreate | RawPressureUpdate>;
     }
     if (Object.prototype.hasOwnProperty.call(input.changes, "scene") && input.changes.scene !== undefined) {
@@ -912,7 +932,7 @@ function hasProtectedAt(soft: ValidationIssue[], prefix: string): boolean {
 }
 
 function resolveRequiredRef(
-  kind: "npc" | "quest" | "pressure",
+  kind: "npc" | "quest" | "pressure" | "fact",
   rawRef: string,
   path: string,
   stores: Record<RecordKind, KindStore>,
@@ -924,7 +944,8 @@ function resolveRequiredRef(
   }
   if (rawRef.startsWith("new:")) {
     const resolved = stores[kind].localRefs.get(rawRef);
-    if (!resolved || !LOCAL_REF_PATTERNS[kind].test(rawRef)) {
+    const pattern = kind === "fact" ? undefined : LOCAL_REF_PATTERNS[kind];
+    if (!resolved || !pattern || !pattern.test(rawRef)) {
       errors.push(
         refIssue(path, "local_ref_unknown", "The response-local reference does not exist.", rawRef),
       );
@@ -1463,8 +1484,8 @@ function validateSemantics(
       if (rawStatus !== undefined && typeof rawStatus === "string") {
         const status = rawStatus as PressureStatus;
         const record = stores.pressure.records.get(resolved);
-        const current = (record?.status ?? "active") as PressureStatus;
-        if (status !== current && !PRESSURE_TRANSITIONS[current]?.includes(status)) {
+        const current = record?.status ?? "active";
+        if (!isAllowedPressureTransition(current, status)) {
           errors.push(
             issue(
               `${path}.changes.status`,
@@ -1567,9 +1588,7 @@ function validateSemantics(
       }
       const id = assignRecordId("quest", context.probeId, currentIndex);
       stores.quest.localRefs.set(op.ref, id);
-      stores.quest.records.set(id, {
-        status: context.opening && op.kind === "main" ? "active" : "offered",
-      });
+      stores.quest.records.set(id, { status: op.kind === "main" ? "active" : "offered" });
       validatedChanges.quests.push({
         op: "create",
         id,
@@ -1642,9 +1661,9 @@ function validateSemantics(
       }
       if (op.changes.status !== undefined && typeof op.changes.status === "string") {
         const record = stores.quest.records.get(resolved);
-        const current = (record?.status ?? "offered") as QuestStatus;
+        const current = record?.status ?? "offered";
         const next = op.changes.status as QuestStatus;
-        if (next !== current && !QUEST_TRANSITIONS[current]?.includes(next)) {
+        if (!isAllowedQuestTransition(current, next)) {
           errors.push(
             issue(`${path}.changes.status`, "invalid_transition", "This quest status change is not valid."),
           );
@@ -1652,6 +1671,20 @@ function validateSemantics(
         }
         built.status = next;
         fieldCount += 1;
+      }
+      if (op.changes.pressureId !== undefined && typeof op.changes.pressureId === "string") {
+        const pressureId = resolveOptionalRef(
+          "pressure",
+          op.changes.pressureId,
+          `${path}.changes.pressureId`,
+          stores,
+          errors,
+          notices,
+        );
+        if (pressureId !== undefined) {
+          built.pressureId = pressureId;
+          fieldCount += 1;
+        }
       }
       if (fieldCount === 0) {
         errors.push(
@@ -1683,6 +1716,22 @@ function validateSemantics(
     budget -= 1;
     if (hasProtectedAt(shape.soft, path)) {
       rejectOperation(path, "An operation with a protected field was rejected.");
+      continue;
+    }
+    if (op.op === "close") {
+      const resolved = resolveRequiredRef("fact", op.id, `${path}.id`, stores, errors);
+      if (!resolved) {
+        rejectOperation(path, "A fact close with an unknown target was rejected.");
+        continue;
+      }
+      const record = stores.fact.records.get(resolved);
+      if ((record?.status ?? "active") !== "active") {
+        errors.push(issue(`${path}.id`, "invalid_transition", "Only an active fact can be closed."));
+        rejectOperation(path, "A fact that is not active cannot be closed.");
+        continue;
+      }
+      stores.fact.records.set(resolved, { status: "closed" });
+      validatedChanges.facts.push({ op: "close", id: resolved });
       continue;
     }
     let valid = true;
@@ -1832,7 +1881,7 @@ export function validateModelResponse(
   input: unknown,
   context: ProbeValidationContext,
 ): ProbeValidationResult {
-  const shape = parseProbeShape(input, context.opening);
+  const shape = parseProbeShape(input, { opening: context.opening, act: context.act === true });
   if ("errors" in shape) {
     return {
       ok: false,

@@ -1,0 +1,304 @@
+import { canonicalJsonLength } from "./canonical.ts";
+import { RULES_V1, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
+import { validateWorldSnapshot, type WorldFact, type WorldQuest, type WorldSnapshot } from "./world.ts";
+
+// Minimal placeholder text for trimmed closed records. Ids are always kept so
+// other records and references stay valid.
+export const CLOSED_FACT_STUB_TEXT = "Closed fact.";
+export const CLOSED_QUEST_STUB_TITLE = "Closed quest.";
+export const CLOSED_QUEST_STUB_OBJECTIVE = "Closed quest.";
+
+export interface SnapshotBudgetFailure {
+  ok: false;
+  code: "snapshot_over_budget";
+  length: number;
+  maxCharacters: number;
+}
+
+export interface SnapshotBudgetSuccess {
+  ok: true;
+  snapshot: WorldSnapshot;
+  trimmed: boolean;
+  length: number;
+}
+
+export type SnapshotBudgetResult = SnapshotBudgetSuccess | SnapshotBudgetFailure;
+
+export interface TurnBudgetSuccess {
+  ok: true;
+  length: number;
+}
+
+export interface TurnBudgetFailure {
+  ok: false;
+  code: "turn_over_budget" | "turn.serialization";
+  length: number | null;
+  maxCharacters: number;
+}
+
+export type TurnBudgetResult = TurnBudgetSuccess | TurnBudgetFailure;
+
+function rulesBudget(rulesVersion: number): RulesTable {
+  return rulesForVersion(rulesVersion) ?? RULES_V1;
+}
+
+export function snapshotBudgetCharacters(rulesVersion: number = RULES_VERSION): number {
+  return rulesBudget(rulesVersion).budgets.snapshotCharacters;
+}
+
+export function turnBudgetCharacters(rulesVersion: number = RULES_VERSION): number {
+  return rulesBudget(rulesVersion).budgets.turnCharacters;
+}
+
+export function canonicalSnapshotLength(snapshot: unknown): number | null {
+  return canonicalJsonLength(snapshot);
+}
+
+function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
+  return {
+    schemaVersion: snapshot.schemaVersion,
+    rulesVersion: snapshot.rulesVersion,
+    storyPoint: snapshot.storyPoint,
+    rngKey: snapshot.rngKey,
+    counters: { ...snapshot.counters },
+    npcs: snapshot.npcs.map((entry) => ({ ...entry })),
+    quests: snapshot.quests.map((entry) => ({ ...entry, involvedIds: [...entry.involvedIds] })),
+    pressures: snapshot.pressures.map((entry) => ({ ...entry, clock: { ...entry.clock } })),
+    facts: snapshot.facts.map((entry) => ({ ...entry })),
+    scene: { location: snapshot.scene.location, presentIds: [...snapshot.scene.presentIds] },
+    pendingCheck: snapshot.pendingCheck,
+    pendingMove: snapshot.pendingMove,
+    carriedEvents: [...snapshot.carriedEvents],
+    causeLog: [...snapshot.causeLog],
+  };
+}
+
+function closedFactStub(fact: WorldFact): WorldFact {
+  return { id: fact.id, text: CLOSED_FACT_STUB_TEXT, status: "closed" };
+}
+
+function closedQuestStub(quest: WorldQuest): WorldQuest {
+  return {
+    id: quest.id,
+    title: CLOSED_QUEST_STUB_TITLE,
+    kind: quest.kind,
+    status: quest.status,
+    objective: CLOSED_QUEST_STUB_OBJECTIVE,
+    involvedIds: [],
+  };
+}
+
+function isClosedQuest(quest: WorldQuest): boolean {
+  return quest.status === "resolved" || quest.status === "failed" || quest.status === "abandoned";
+}
+
+const RECORD_ID_PATTERN = /^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u;
+
+// Collects every record id string found anywhere in a value. This is
+// deliberately conservative: a matching string in free text also protects that
+// record from trimming, which can only keep more data, never less.
+export function recordIdsIn(value: unknown, into: Set<string> = new Set<string>()): Set<string> {
+  if (typeof value === "string") {
+    if (RECORD_ID_PATTERN.test(value)) into.add(value);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) recordIdsIn(entry, into);
+  } else if (value !== null && typeof value === "object") {
+    for (const entry of Object.values(value)) recordIdsIn(entry, into);
+  }
+  return into;
+}
+
+// Every record id that some record in the snapshot points at. A closed record
+// in this set is never removed, so references stay valid.
+export function referencedRecordIds(snapshot: WorldSnapshot): Set<string> {
+  const ids = new Set<string>();
+  for (const quest of snapshot.quests) {
+    if (quest.giverId !== undefined) ids.add(quest.giverId);
+    for (const entry of quest.involvedIds) ids.add(entry);
+    if (quest.pressureId !== undefined) ids.add(quest.pressureId);
+  }
+  for (const pressure of snapshot.pressures) {
+    if (pressure.actorId !== undefined) ids.add(pressure.actorId);
+  }
+  for (const fact of snapshot.facts) {
+    if (fact.aboutId !== undefined) ids.add(fact.aboutId);
+  }
+  for (const entry of snapshot.scene.presentIds) ids.add(entry);
+  return ids;
+}
+
+// Deterministic trimming, in order:
+// 1. Remove old cause-log entries from the start of the list.
+// 2. Replace closed facts (in array order) and then closed quests (resolved,
+//    failed, or abandoned, in array order) with minimal stubs that keep ids.
+// 3. Remove closed quest records (oldest first) when no remaining record
+//    references them.
+// Active records and carried events are never trimmed. Records in
+// protectedIds are never stubbed or removed, so the Turn that edited them keeps
+// its own text and its operations keep resolving. If the snapshot still does
+// not fit, the result is snapshot_over_budget.
+export function fitSnapshotToBudget(
+  snapshot: WorldSnapshot,
+  maxCharacters: number = snapshotBudgetCharacters(snapshot.rulesVersion),
+  protectedIds: ReadonlySet<string> = new Set<string>(),
+): SnapshotBudgetResult {
+  const initialLength = canonicalJsonLength(snapshot);
+  if (initialLength === null) {
+    return { ok: false, code: "snapshot_over_budget", length: 0, maxCharacters };
+  }
+  if (initialLength <= maxCharacters) {
+    return { ok: true, snapshot, trimmed: false, length: initialLength };
+  }
+  const working = cloneSnapshot(snapshot);
+  let length = initialLength;
+
+  while (length > maxCharacters && working.causeLog.length > 0) {
+    working.causeLog = working.causeLog.slice(1);
+    length = canonicalJsonLength(working) ?? Number.POSITIVE_INFINITY;
+  }
+
+  if (length > maxCharacters) {
+    for (let index = 0; index < working.facts.length && length > maxCharacters; index += 1) {
+      const fact = working.facts[index];
+      if (!fact || fact.status !== "closed" || protectedIds.has(fact.id)) continue;
+      working.facts[index] = closedFactStub(fact);
+      length = canonicalJsonLength(working) ?? Number.POSITIVE_INFINITY;
+    }
+    for (let index = 0; index < working.quests.length && length > maxCharacters; index += 1) {
+      const quest = working.quests[index];
+      if (!quest || !isClosedQuest(quest) || protectedIds.has(quest.id)) continue;
+      working.quests[index] = closedQuestStub(quest);
+      length = canonicalJsonLength(working) ?? Number.POSITIVE_INFINITY;
+    }
+  }
+
+  if (length > maxCharacters) {
+    // Quests never reference other quests, so a removal cannot change this set.
+    // Any record that still points at a quest is in the set and blocks removal.
+    const referenced = referencedRecordIds(working);
+    let index = 0;
+    while (length > maxCharacters && index < working.quests.length) {
+      const quest = working.quests[index];
+      if (quest && isClosedQuest(quest) && !referenced.has(quest.id) && !protectedIds.has(quest.id)) {
+        working.quests.splice(index, 1);
+        length = canonicalJsonLength(working) ?? Number.POSITIVE_INFINITY;
+        continue;
+      }
+      index += 1;
+    }
+  }
+
+  if (length > maxCharacters) {
+    return { ok: false, code: "snapshot_over_budget", length, maxCharacters };
+  }
+  const validation = validateWorldSnapshot(working, { enforceBudget: false });
+  if (!validation.ok) {
+    return { ok: false, code: "snapshot_over_budget", length, maxCharacters };
+  }
+  const finalLength = canonicalJsonLength(validation.value);
+  if (finalLength === null || finalLength > maxCharacters) {
+    return {
+      ok: false,
+      code: "snapshot_over_budget",
+      length: finalLength ?? length,
+      maxCharacters,
+    };
+  }
+  return { ok: true, snapshot: validation.value, trimmed: true, length: finalLength };
+}
+
+// Candidate Turn document size check against the rules Turn character budget.
+export function checkTurnDocumentBudget(
+  turn: unknown,
+  rulesVersion: number = RULES_VERSION,
+): TurnBudgetResult {
+  const maxCharacters = turnBudgetCharacters(rulesVersion);
+  const length = canonicalJsonLength(turn);
+  if (length === null) {
+    return { ok: false, code: "turn.serialization", length: null, maxCharacters };
+  }
+  if (length > maxCharacters) {
+    return { ok: false, code: "turn_over_budget", length, maxCharacters };
+  }
+  return { ok: true, length };
+}
+
+export interface CorrectionCommitBudgetInput {
+  turn: unknown;
+  snapshot: WorldSnapshot;
+  parentSnapshot: WorldSnapshot | null;
+  onlyClosesRecords: boolean;
+  rulesVersion?: number;
+}
+
+export type CorrectionCommitBudgetResult =
+  | {
+      ok: true;
+      snapshotLength: number;
+      turnLength: number;
+      usedClosingException: boolean;
+    }
+  | {
+      ok: false;
+      code: "snapshot_over_budget" | "turn_over_budget" | "turn.serialization";
+      snapshotLength: number | null;
+      turnLength: number | null;
+      maxSnapshotCharacters: number;
+      maxTurnCharacters: number;
+    };
+
+// A correction that only closes records may commit when its snapshot is no
+// larger than its parent's snapshot and its Turn is within the Turn budget,
+// even when the snapshot exceeds the normal snapshot budget.
+export function checkCorrectionCommitBudget(
+  input: CorrectionCommitBudgetInput,
+): CorrectionCommitBudgetResult {
+  const rulesVersion = input.rulesVersion ?? input.snapshot.rulesVersion ?? RULES_VERSION;
+  const rules = rulesBudget(rulesVersion);
+  const maxSnapshotCharacters = rules.budgets.snapshotCharacters;
+  const maxTurnCharacters = rules.budgets.turnCharacters;
+  const snapshotLength = canonicalJsonLength(input.snapshot);
+  const turnLength = canonicalJsonLength(input.turn);
+  if (snapshotLength === null || turnLength === null) {
+    return {
+      ok: false,
+      code: snapshotLength === null ? "snapshot_over_budget" : "turn.serialization",
+      snapshotLength,
+      turnLength,
+      maxSnapshotCharacters,
+      maxTurnCharacters,
+    };
+  }
+  const parentLength = input.parentSnapshot ? canonicalJsonLength(input.parentSnapshot) : null;
+  const closingException =
+    input.onlyClosesRecords &&
+    parentLength !== null &&
+    snapshotLength <= parentLength &&
+    snapshotLength > maxSnapshotCharacters;
+  if (snapshotLength > maxSnapshotCharacters && !closingException) {
+    return {
+      ok: false,
+      code: "snapshot_over_budget",
+      snapshotLength,
+      turnLength,
+      maxSnapshotCharacters,
+      maxTurnCharacters,
+    };
+  }
+  if (turnLength > maxTurnCharacters) {
+    return {
+      ok: false,
+      code: "turn_over_budget",
+      snapshotLength,
+      turnLength,
+      maxSnapshotCharacters,
+      maxTurnCharacters,
+    };
+  }
+  return {
+    ok: true,
+    snapshotLength,
+    turnLength,
+    usedClosingException: closingException,
+  };
+}

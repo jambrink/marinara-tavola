@@ -1,0 +1,711 @@
+import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
+import {
+  FACT_ID_PATTERN,
+  FACT_KINDS,
+  NPC_ID_PATTERN,
+  PRESSURE_ID_PATTERN,
+  PRESSURE_STATUSES,
+  PROBE_LIMITS,
+  PROTECTED_FIELDS,
+  QUEST_ID_PATTERN,
+  QUEST_STATUSES,
+  type FactKind,
+  type PressureStatus,
+  type QuestStatus,
+} from "./limits.ts";
+import { PLAYER_REF } from "./proof-scene.ts";
+import { pendingPressureIds } from "./reducer.ts";
+import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
+import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
+
+// Player corrections use one typed edit per record:
+//   { kind: "npc" | "quest" | "pressure" | "fact", id, changes: { field: value } }
+//   { kind: "scene", changes: { location?, presentIds? } }
+// Edits are validated as a whole. One invalid field rejects the correction.
+// Valid edits are canonicalized by sorting edits (kind order, then id) and by
+// sorting the field keys inside each changes object, so the request hash is
+// stable for the same player intent.
+
+export const CORRECTION_RECORD_KINDS = ["npc", "quest", "pressure", "fact", "scene"] as const;
+export type CorrectionRecordKind = (typeof CORRECTION_RECORD_KINDS)[number];
+
+export const CORRECTION_KIND_ORDER: readonly CorrectionRecordKind[] = [
+  "npc",
+  "quest",
+  "pressure",
+  "fact",
+  "scene",
+];
+
+// Snapshot-level fields that a correction can never edit, in addition to the
+// shared protected field names.
+export const CORRECTION_PROTECTED_FIELDS: ReadonlySet<string> = new Set([
+  ...PROTECTED_FIELDS,
+  "counters",
+  "pendingCheck",
+  "pendingMove",
+  "carriedEvents",
+  "causeLog",
+  "schemaVersion",
+  "rulesVersion",
+]);
+
+export interface NpcCorrectionChanges {
+  name?: string;
+  role?: string | null;
+  summary?: string | null;
+  appearance?: string | null;
+  speech?: string | null;
+  want?: string | null;
+  nextAction?: string | null;
+  status?: string;
+}
+
+export interface QuestCorrectionChanges {
+  title?: string;
+  objective?: string;
+  stakes?: string | null;
+  status?: QuestStatus;
+  giver?: string | null;
+  involved?: string[];
+  pressureId?: string | null;
+}
+
+export interface PressureCorrectionChanges {
+  name?: string;
+  sign?: string;
+  goal?: string;
+  nextMove?: string;
+  consequence?: string;
+  status?: PressureStatus;
+}
+
+export interface FactCorrectionChanges {
+  text?: string;
+  kind?: FactKind | null;
+  status?: "closed";
+}
+
+export interface SceneCorrectionChanges {
+  location?: string;
+  presentIds?: string[];
+}
+
+export interface NpcCorrectionEdit {
+  kind: "npc";
+  id: string;
+  changes: NpcCorrectionChanges;
+}
+
+export interface QuestCorrectionEdit {
+  kind: "quest";
+  id: string;
+  changes: QuestCorrectionChanges;
+}
+
+export interface PressureCorrectionEdit {
+  kind: "pressure";
+  id: string;
+  changes: PressureCorrectionChanges;
+}
+
+export interface FactCorrectionEdit {
+  kind: "fact";
+  id: string;
+  changes: FactCorrectionChanges;
+}
+
+export interface SceneCorrectionEdit {
+  kind: "scene";
+  changes: SceneCorrectionChanges;
+}
+
+export type CorrectionEdit =
+  NpcCorrectionEdit | QuestCorrectionEdit | PressureCorrectionEdit | FactCorrectionEdit | SceneCorrectionEdit;
+
+export type CorrectionEditsResult =
+  { ok: true; edits: CorrectionEdit[] } | { ok: false; errors: ValidationIssue[] };
+
+export type CorrectionApplyResult =
+  | {
+      ok: true;
+      snapshot: WorldSnapshot;
+      edits: CorrectionEdit[];
+      onlyClosesRecords: boolean;
+    }
+  | { ok: false; errors: ValidationIssue[] };
+
+const NPC_FIELDS = [
+  "appearance",
+  "name",
+  "nextAction",
+  "role",
+  "speech",
+  "status",
+  "summary",
+  "want",
+] as const;
+const QUEST_FIELDS = ["giver", "involved", "objective", "pressureId", "stakes", "status", "title"] as const;
+const PRESSURE_FIELDS = ["consequence", "goal", "name", "nextMove", "sign", "status"] as const;
+const FACT_FIELDS = ["kind", "status", "text"] as const;
+const SCENE_FIELDS = ["location", "presentIds"] as const;
+
+const KIND_FIELDS: Record<CorrectionRecordKind, readonly string[]> = {
+  npc: NPC_FIELDS,
+  quest: QUEST_FIELDS,
+  pressure: PRESSURE_FIELDS,
+  fact: FACT_FIELDS,
+  scene: SCENE_FIELDS,
+};
+
+function checkText(value: unknown, path: string, max: number, errors: ValidationIssue[]): string | undefined {
+  if (typeof value !== "string") {
+    errors.push(issue(path, "type", "Expected a string."));
+    return undefined;
+  }
+  if (value.trim().length === 0) {
+    errors.push(issue(path, "required", "The value must not be empty."));
+    return undefined;
+  }
+  if (value.length > max) {
+    errors.push(issue(path, "too_long", "The value is too long."));
+    return undefined;
+  }
+  return value;
+}
+
+function checkOptionalText(
+  value: unknown,
+  path: string,
+  max: number,
+  errors: ValidationIssue[],
+): string | null | undefined {
+  if (value === null) return null;
+  return checkText(value, path, max, errors);
+}
+
+function checkEnum<T extends string>(
+  value: unknown,
+  path: string,
+  allowed: readonly T[],
+  errors: ValidationIssue[],
+  message = "The value is not valid.",
+): T | undefined {
+  if (typeof value !== "string" || !allowed.includes(value as T)) {
+    errors.push(issue(path, "enum", message));
+    return undefined;
+  }
+  return value as T;
+}
+
+function checkIdPattern(
+  value: unknown,
+  path: string,
+  pattern: RegExp,
+  errors: ValidationIssue[],
+): string | undefined {
+  if (typeof value !== "string" || !pattern.test(value)) {
+    errors.push(issue(path, "id.invalid", "The record id is not valid."));
+    return undefined;
+  }
+  return value;
+}
+
+function validateFields(
+  kind: CorrectionRecordKind,
+  rawChanges: Record<string, unknown>,
+  path: string,
+  snapshot: WorldSnapshot | null,
+  recordId: string | undefined,
+  errors: ValidationIssue[],
+): Record<string, unknown> | undefined {
+  const allowedFields = KIND_FIELDS[kind];
+  let fieldCount = 0;
+  for (const key of Object.keys(rawChanges)) {
+    if (allowedFields.includes(key)) continue;
+    const fieldPath = `${path}.changes.${key}`;
+    if (CORRECTION_PROTECTED_FIELDS.has(key)) {
+      errors.push(issue(fieldPath, "protected_field", "This field cannot be edited."));
+    } else {
+      errors.push(issue(fieldPath, "unknown_field", "This field is not allowed for this record."));
+    }
+  }
+  const built: Record<string, unknown> = {};
+  const recordPath = `${path}.changes`;
+  const targetRecord = recordId;
+  const npc = snapshot && targetRecord ? snapshot.npcs.find((entry) => entry.id === targetRecord) : null;
+  const quest = snapshot && targetRecord ? snapshot.quests.find((entry) => entry.id === targetRecord) : null;
+  const pressure =
+    snapshot && targetRecord ? snapshot.pressures.find((entry) => entry.id === targetRecord) : null;
+  const fact = snapshot && targetRecord ? snapshot.facts.find((entry) => entry.id === targetRecord) : null;
+  const pendingPressures = snapshot ? pendingPressureIds(snapshot) : new Set<string>();
+
+  if (kind === "npc") {
+    if ("name" in rawChanges) {
+      fieldCount += 1;
+      const value = checkText(rawChanges.name, `${recordPath}.name`, PROBE_LIMITS.nameMax, errors);
+      if (value !== undefined) built.name = value;
+    }
+    for (const [key, max] of [
+      ["role", PROBE_LIMITS.roleMax],
+      ["summary", PROBE_LIMITS.summaryMax],
+      ["appearance", PROBE_LIMITS.appearanceMax],
+      ["speech", PROBE_LIMITS.speechMax],
+      ["want", PROBE_LIMITS.wantMax],
+      ["nextAction", PROBE_LIMITS.nextActionMax],
+    ] as const) {
+      if (!(key in rawChanges)) continue;
+      fieldCount += 1;
+      const value = checkOptionalText(rawChanges[key], `${recordPath}.${key}`, max, errors);
+      if (value !== undefined) built[key] = value;
+    }
+    if ("status" in rawChanges) {
+      fieldCount += 1;
+      const value = checkText(rawChanges.status, `${recordPath}.status`, PROBE_LIMITS.statusMax, errors);
+      if (value !== undefined) built.status = value;
+    }
+  } else if (kind === "quest") {
+    if ("title" in rawChanges) {
+      fieldCount += 1;
+      const value = checkText(rawChanges.title, `${recordPath}.title`, PROBE_LIMITS.questTitleMax, errors);
+      if (value !== undefined) built.title = value;
+    }
+    if ("objective" in rawChanges) {
+      fieldCount += 1;
+      const value = checkText(
+        rawChanges.objective,
+        `${recordPath}.objective`,
+        PROBE_LIMITS.objectiveMax,
+        errors,
+      );
+      if (value !== undefined) built.objective = value;
+    }
+    if ("stakes" in rawChanges) {
+      fieldCount += 1;
+      const value = checkOptionalText(
+        rawChanges.stakes,
+        `${recordPath}.stakes`,
+        PROBE_LIMITS.stakesMax,
+        errors,
+      );
+      if (value !== undefined) built.stakes = value;
+    }
+    if ("status" in rawChanges) {
+      fieldCount += 1;
+      const value = checkEnum(rawChanges.status, `${recordPath}.status`, QUEST_STATUSES, errors);
+      if (value !== undefined) {
+        if (quest && !isAllowedQuestTransition(quest.status, value)) {
+          errors.push(
+            issue(`${recordPath}.status`, "invalid_transition", "This quest status change is not valid."),
+          );
+        } else {
+          built.status = value;
+        }
+      }
+    }
+    if ("giver" in rawChanges) {
+      fieldCount += 1;
+      const value = rawChanges.giver;
+      if (value === null) {
+        built.giver = null;
+      } else {
+        const giver = checkIdPattern(value, `${recordPath}.giver`, NPC_ID_PATTERN, errors);
+        if (giver !== undefined) {
+          if (snapshot && !snapshot.npcs.some((entry) => entry.id === giver)) {
+            errors.push(issue(`${recordPath}.giver`, "record_unknown", "The giver NPC does not exist."));
+          } else {
+            built.giver = giver;
+          }
+        }
+      }
+    }
+    if ("involved" in rawChanges) {
+      fieldCount += 1;
+      const raw = rawChanges.involved;
+      if (!Array.isArray(raw)) {
+        errors.push(issue(`${recordPath}.involved`, "type", "Expected an array of NPC ids."));
+      } else if (raw.length > PROBE_LIMITS.involvedMax) {
+        errors.push(issue(`${recordPath}.involved`, "too_long", "A quest can involve at most 8 NPCs."));
+      } else {
+        const list: string[] = [];
+        let valid = true;
+        raw.forEach((entry, index) => {
+          const entryPath = `${recordPath}.involved[${index}]`;
+          const id = checkIdPattern(entry, entryPath, NPC_ID_PATTERN, errors);
+          if (id === undefined) {
+            valid = false;
+            return;
+          }
+          if (snapshot && !snapshot.npcs.some((npcEntry) => npcEntry.id === id)) {
+            errors.push(issue(entryPath, "record_unknown", "The involved NPC does not exist."));
+            valid = false;
+            return;
+          }
+          list.push(id);
+        });
+        if (valid) built.involved = list;
+      }
+    }
+    if ("pressureId" in rawChanges) {
+      fieldCount += 1;
+      const value = rawChanges.pressureId;
+      if (value === null) {
+        built.pressureId = null;
+      } else {
+        const id = checkIdPattern(value, `${recordPath}.pressureId`, PRESSURE_ID_PATTERN, errors);
+        if (id !== undefined) {
+          if (snapshot && !snapshot.pressures.some((entry) => entry.id === id)) {
+            errors.push(issue(`${recordPath}.pressureId`, "record_unknown", "The pressure does not exist."));
+          } else {
+            built.pressureId = id;
+          }
+        }
+      }
+    }
+  } else if (kind === "pressure") {
+    for (const [key, max] of [
+      ["name", PROBE_LIMITS.nameMax],
+      ["sign", PROBE_LIMITS.signMax],
+      ["goal", PROBE_LIMITS.goalMax],
+      ["nextMove", PROBE_LIMITS.nextMoveMax],
+      ["consequence", PROBE_LIMITS.consequenceMax],
+    ] as const) {
+      if (!(key in rawChanges)) continue;
+      fieldCount += 1;
+      const value = checkText(rawChanges[key], `${recordPath}.${key}`, max, errors);
+      if (value !== undefined) built[key] = value;
+    }
+    if ("status" in rawChanges) {
+      fieldCount += 1;
+      const value = checkEnum(rawChanges.status, `${recordPath}.status`, PRESSURE_STATUSES, errors);
+      if (value !== undefined) {
+        if (pressure && !isAllowedPressureTransition(pressure.status, value)) {
+          errors.push(
+            issue(`${recordPath}.status`, "invalid_transition", "This pressure status change is not valid."),
+          );
+        } else if (
+          pressure &&
+          value !== pressure.status &&
+          (value === "resolved" || value === "dormant") &&
+          pendingPressures.has(pressure.id)
+        ) {
+          errors.push(
+            issue(
+              `${recordPath}.status`,
+              "invalid_transition",
+              "A pressure with a pending move or check cannot be resolved or made dormant.",
+            ),
+          );
+        } else {
+          built.status = value;
+        }
+      }
+    }
+  } else if (kind === "fact") {
+    if ("text" in rawChanges) {
+      fieldCount += 1;
+      const value = checkText(rawChanges.text, `${recordPath}.text`, PROBE_LIMITS.factTextMax, errors);
+      if (value !== undefined) built.text = value;
+    }
+    if ("kind" in rawChanges) {
+      fieldCount += 1;
+      if (rawChanges.kind === null) {
+        built.kind = null;
+      } else {
+        const value = checkEnum(rawChanges.kind, `${recordPath}.kind`, FACT_KINDS, errors);
+        if (value !== undefined) built.kind = value;
+      }
+    }
+    if ("status" in rawChanges) {
+      fieldCount += 1;
+      if (rawChanges.status !== "closed") {
+        errors.push(issue(`${recordPath}.status`, "enum", "A correction can only close a fact."));
+      } else if (fact && fact.status !== "active") {
+        errors.push(
+          issue(`${recordPath}.status`, "invalid_transition", "Only an active fact can be closed."),
+        );
+      } else {
+        built.status = "closed";
+      }
+    }
+  } else if (kind === "scene") {
+    if ("location" in rawChanges) {
+      fieldCount += 1;
+      const value = checkText(
+        rawChanges.location,
+        `${recordPath}.location`,
+        PROBE_LIMITS.sceneLocationMax,
+        errors,
+      );
+      if (value !== undefined) built.location = value;
+    }
+    if ("presentIds" in rawChanges) {
+      fieldCount += 1;
+      const raw = rawChanges.presentIds;
+      if (!Array.isArray(raw)) {
+        errors.push(issue(`${recordPath}.presentIds`, "type", "Expected an array of NPC ids or player."));
+      } else if (raw.length > PROBE_LIMITS.scenePresentMax) {
+        errors.push(issue(`${recordPath}.presentIds`, "too_long", "A scene can list at most 12 entries."));
+      } else {
+        const list: string[] = [];
+        let valid = true;
+        raw.forEach((entry, index) => {
+          const entryPath = `${recordPath}.presentIds[${index}]`;
+          if (entry === PLAYER_REF) {
+            list.push(PLAYER_REF);
+            return;
+          }
+          const id = checkIdPattern(entry, entryPath, NPC_ID_PATTERN, errors);
+          if (id === undefined) {
+            valid = false;
+            return;
+          }
+          if (snapshot && !snapshot.npcs.some((npcEntry) => npcEntry.id === id)) {
+            errors.push(issue(entryPath, "record_unknown", "The present NPC does not exist."));
+            valid = false;
+            return;
+          }
+          list.push(id);
+        });
+        if (valid) built.presentIds = list;
+      }
+    }
+  }
+
+  if (fieldCount === 0) {
+    errors.push(issue(recordPath, "correction.empty_changes", "A correction edit needs at least one field."));
+  }
+  return built;
+}
+
+function parseEdits(input: unknown, snapshot: WorldSnapshot | null): CorrectionEditsResult {
+  const errors: ValidationIssue[] = [];
+  if (!Array.isArray(input)) {
+    return {
+      ok: false,
+      errors: [issue("edits", "type", "Correction edits must be an array.")],
+    };
+  }
+  if (input.length === 0) {
+    return {
+      ok: false,
+      errors: [issue("edits", "correction.empty_edits", "A correction needs at least one edit.")],
+    };
+  }
+  const seen = new Set<string>();
+  const parsed: CorrectionEdit[] = [];
+  input.forEach((raw, index) => {
+    const path = `edits[${index}]`;
+    if (!isPlainObject(raw)) {
+      errors.push(issue(path, "type", "A correction edit must be an object."));
+      return;
+    }
+    const kindRaw = raw.kind;
+    if (typeof kindRaw !== "string" || !(CORRECTION_RECORD_KINDS as readonly string[]).includes(kindRaw)) {
+      errors.push(issue(`${path}.kind`, "correction.kind", "Correction kind is not valid."));
+      return;
+    }
+    const kind = kindRaw as CorrectionRecordKind;
+    const allowedKeys = kind === "scene" ? ["kind", "changes"] : ["kind", "id", "changes"];
+    for (const key of Object.keys(raw)) {
+      if (allowedKeys.includes(key)) continue;
+      const fieldPath = `${path}.${key}`;
+      if (CORRECTION_PROTECTED_FIELDS.has(key)) {
+        errors.push(issue(fieldPath, "protected_field", "This field cannot be edited."));
+      } else {
+        errors.push(issue(fieldPath, "unknown_field", "This field is not allowed on a correction edit."));
+      }
+    }
+    let id: string | undefined;
+    if (kind !== "scene") {
+      const pattern =
+        kind === "npc"
+          ? NPC_ID_PATTERN
+          : kind === "quest"
+            ? QUEST_ID_PATTERN
+            : kind === "pressure"
+              ? PRESSURE_ID_PATTERN
+              : FACT_ID_PATTERN;
+      id = checkIdPattern(raw.id, `${path}.id`, pattern, errors);
+      if (id !== undefined) {
+        const key = `${kind}:${id}`;
+        if (seen.has(key)) {
+          errors.push(issue(`${path}.id`, "duplicate_edit", "A record can be edited only once."));
+        }
+        seen.add(key);
+        if (snapshot) {
+          const exists =
+            kind === "npc"
+              ? snapshot.npcs.some((entry) => entry.id === id)
+              : kind === "quest"
+                ? snapshot.quests.some((entry) => entry.id === id)
+                : kind === "pressure"
+                  ? snapshot.pressures.some((entry) => entry.id === id)
+                  : snapshot.facts.some((entry) => entry.id === id);
+          if (!exists) {
+            errors.push(issue(`${path}.id`, "record_unknown", "The record does not exist in the snapshot."));
+          }
+        }
+      }
+    } else if (seen.has("scene:")) {
+      errors.push(issue(`${path}.kind`, "duplicate_edit", "Scene can be edited only once."));
+    } else {
+      seen.add("scene:");
+    }
+    if (!isPlainObject(raw.changes)) {
+      errors.push(issue(`${path}.changes`, "type", "Changes must be an object."));
+      return;
+    }
+    const built = validateFields(kind, raw.changes, path, snapshot, id, errors);
+    if (!built) return;
+    if (kind === "scene") {
+      parsed.push({ kind: "scene", changes: built as SceneCorrectionChanges });
+    } else if (id !== undefined) {
+      parsed.push({ kind, id, changes: built } as CorrectionEdit);
+    }
+  });
+  if (errors.length > 0) return { ok: false, errors };
+  parsed.sort((left, right) => {
+    const leftOrder = CORRECTION_KIND_ORDER.indexOf(left.kind);
+    const rightOrder = CORRECTION_KIND_ORDER.indexOf(right.kind);
+    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+    const leftId = left.kind === "scene" ? "" : left.id;
+    const rightId = right.kind === "scene" ? "" : right.id;
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+  });
+  // Rebuild each changes object with sorted keys to normalize stored edits.
+  const normalized = parsed.map((edit) => {
+    const sortedChanges: Record<string, unknown> = {};
+    for (const key of Object.keys(edit.changes).sort()) {
+      sortedChanges[key] = (edit.changes as Record<string, unknown>)[key];
+    }
+    return { ...edit, changes: sortedChanges } as CorrectionEdit;
+  });
+  return { ok: true, edits: normalized };
+}
+
+// Structural validation only. The Turn validator and request tuple builder use
+// this path; snapshot-dependent checks (record existence, status transitions,
+// pending pressure guards) require validateCorrectionEdits with a snapshot.
+export function canonicalizeCorrectionEdits(input: unknown): CorrectionEditsResult {
+  return parseEdits(input, null);
+}
+
+export function validateCorrectionEdits(input: unknown, snapshot: WorldSnapshot): CorrectionEditsResult {
+  return parseEdits(input, snapshot);
+}
+
+// A correction only closes records when every edit changes one status field to
+// a closing value: fact closed, quest resolved/failed/abandoned, or pressure
+// resolved. Any other field edit or record kind returns false.
+export function correctionOnlyClosesRecords(edits: readonly CorrectionEdit[]): boolean {
+  if (edits.length === 0) return false;
+  for (const edit of edits) {
+    if (edit.kind === "npc" || edit.kind === "scene") return false;
+    const keys = Object.keys(edit.changes);
+    if (keys.length !== 1 || keys[0] !== "status") return false;
+    if (edit.kind === "fact" && edit.changes.status !== "closed") return false;
+    if (edit.kind === "quest" && !["resolved", "failed", "abandoned"].includes(edit.changes.status ?? "")) {
+      return false;
+    }
+    if (edit.kind === "pressure" && edit.changes.status !== "resolved") return false;
+  }
+  return true;
+}
+
+export function applyValidatedCorrection(
+  parent: WorldSnapshot,
+  edits: readonly CorrectionEdit[],
+): WorldSnapshot {
+  const npcs = parent.npcs.map((entry) => ({ ...entry }));
+  const quests = parent.quests.map((entry) => ({ ...entry, involvedIds: [...entry.involvedIds] }));
+  const pressures = parent.pressures.map((entry) => ({ ...entry, clock: { ...entry.clock } }));
+  const facts = parent.facts.map((entry) => ({ ...entry }));
+  const scene = { location: parent.scene.location, presentIds: [...parent.scene.presentIds] };
+  for (const edit of edits) {
+    if (edit.kind === "npc") {
+      const record = npcs.find((entry) => entry.id === edit.id);
+      if (!record) continue;
+      const target = record as unknown as Record<string, unknown>;
+      for (const key of NPC_FIELDS) {
+        if (!(key in edit.changes)) continue;
+        const value = (edit.changes as Record<string, unknown>)[key];
+        if (value === null) delete target[key];
+        else target[key] = value;
+      }
+    } else if (edit.kind === "quest") {
+      const record = quests.find((entry) => entry.id === edit.id);
+      if (!record) continue;
+      const changes = edit.changes;
+      if (changes.title !== undefined) record.title = changes.title;
+      if (changes.objective !== undefined) record.objective = changes.objective;
+      if (changes.status !== undefined) record.status = changes.status;
+      if ("stakes" in changes) {
+        if (changes.stakes === null || changes.stakes === undefined) delete record.stakes;
+        else record.stakes = changes.stakes;
+      }
+      if ("giver" in changes) {
+        if (changes.giver === null || changes.giver === undefined) delete record.giverId;
+        else record.giverId = changes.giver;
+      }
+      if (changes.involved !== undefined) record.involvedIds = [...changes.involved];
+      if ("pressureId" in changes) {
+        if (changes.pressureId === null || changes.pressureId === undefined) delete record.pressureId;
+        else record.pressureId = changes.pressureId;
+      }
+    } else if (edit.kind === "pressure") {
+      const record = pressures.find((entry) => entry.id === edit.id);
+      if (!record) continue;
+      const changes = edit.changes;
+      if (changes.name !== undefined) record.name = changes.name;
+      if (changes.sign !== undefined) record.sign = changes.sign;
+      if (changes.goal !== undefined) record.goal = changes.goal;
+      if (changes.nextMove !== undefined) record.nextMove = changes.nextMove;
+      if (changes.consequence !== undefined) record.consequence = changes.consequence;
+      if (changes.status !== undefined) record.status = changes.status;
+    } else if (edit.kind === "fact") {
+      const record = facts.find((entry) => entry.id === edit.id);
+      if (!record) continue;
+      const changes = edit.changes;
+      if (changes.text !== undefined) record.text = changes.text;
+      if ("kind" in changes) {
+        if (changes.kind === null || changes.kind === undefined) delete record.kind;
+        else record.kind = changes.kind;
+      }
+      if (changes.status !== undefined) record.status = "closed";
+    } else if (edit.kind === "scene") {
+      if (edit.changes.location !== undefined) scene.location = edit.changes.location;
+      if (edit.changes.presentIds !== undefined) scene.presentIds = [...edit.changes.presentIds];
+    }
+  }
+  return {
+    schemaVersion: parent.schemaVersion,
+    rulesVersion: parent.rulesVersion,
+    storyPoint: parent.storyPoint,
+    rngKey: parent.rngKey,
+    counters: { ...parent.counters },
+    npcs,
+    quests,
+    pressures,
+    facts,
+    scene,
+    pendingCheck: parent.pendingCheck,
+    pendingMove: parent.pendingMove,
+    carriedEvents: [...parent.carriedEvents],
+    causeLog: [...parent.causeLog],
+  };
+}
+
+export function applyCorrection(parent: WorldSnapshot, input: unknown): CorrectionApplyResult {
+  const parsed = validateCorrectionEdits(input, parent);
+  if (!parsed.ok) return parsed;
+  const candidate = applyValidatedCorrection(parent, parsed.edits);
+  const validation = validateWorldSnapshot(candidate, { enforceBudget: false });
+  if (!validation.ok) return { ok: false, errors: validation.errors };
+  return {
+    ok: true,
+    snapshot: validation.value,
+    edits: parsed.edits,
+    onlyClosesRecords: correctionOnlyClosesRecords(parsed.edits),
+  };
+}

@@ -1,8 +1,11 @@
+import type { CorrectionEdit } from "../core/correction.ts";
+import type { ActActionKind, FactKind, PressureStatus, QuestKind, QuestStatus } from "../core/limits.ts";
 import type { Notice } from "../core/notices.ts";
 import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
 import {
   clientError,
   mapApiError,
+  parseActStartPayload,
   parseOpeningStartPayload,
   type CampaignFieldsShape,
   type CampaignState,
@@ -72,6 +75,7 @@ export interface CampaignSummary {
   state: CampaignState;
   latestRecap: string | null;
   updatedAt: string;
+  lastActivityAt?: string;
   revision: number;
 }
 
@@ -103,21 +107,151 @@ export interface CampaignWriteResponse {
 
 export interface ProgressSummary {
   headTurnId: string | null;
+  headRequestId: string | null;
   nodeCount: number;
   inflightJobId: string | null;
   turnLost: { at: string; lostTurnIds: string[] } | null;
 }
 
+export interface PublicNpcView {
+  id: string;
+  name: string;
+  role?: string;
+  summary?: string;
+  appearance?: string;
+  speech?: string;
+  status: string;
+}
+
+export interface PublicQuestView {
+  id: string;
+  title: string;
+  kind: QuestKind;
+  status: QuestStatus;
+  objective: string;
+  stakes?: string;
+  giverId?: string;
+  involvedIds: string[];
+  pressureId?: string;
+}
+
+export interface PublicPressureView {
+  id: string;
+  name: string;
+  sign: string;
+  status: PressureStatus | string;
+  clock: { segments: number; filled: number };
+  cadence: number;
+  actorId?: string;
+}
+
+export interface PublicFactView {
+  id: string;
+  text: string;
+  kind?: FactKind;
+  aboutId?: string;
+  status: "active" | "closed";
+}
+
+export interface PublicSceneView {
+  location: string;
+  presentIds: string[];
+}
+
+export interface PublicWorldSnapshot {
+  schemaVersion: number;
+  rulesVersion: number;
+  storyPoint: number;
+  npcs: PublicNpcView[];
+  quests: PublicQuestView[];
+  pressures: PublicPressureView[];
+  facts: PublicFactView[];
+  scene: PublicSceneView;
+}
+
+export interface TurnActionView {
+  kind: ActActionKind;
+  text: string;
+}
+
+export interface TurnCorrectionEditView {
+  kind: string;
+  id?: string;
+  fields: string[];
+}
+
+export interface TurnCorrectionView {
+  edits: TurnCorrectionEditView[];
+}
+
+export interface TurnModelView {
+  modelName: string;
+  providerImplementation: string;
+  usage: {
+    promptTokens: number | null;
+    outputTokens: number | null;
+    reasoningTokens: number | null;
+  };
+  latencyMs: number;
+  finishReason: string | null;
+  repairAttempted: boolean;
+  repairSucceeded: boolean;
+}
+
 export interface TurnView {
   id: string;
   campaignId: string;
-  kind: "opening";
+  parentId: string | null;
+  kind: "opening" | "act" | "correction";
+  requestId: string;
+  requestHash: string;
   storyPoint: number;
+  rulesVersion: number;
   createdAt: string;
+  action: TurnActionView | null;
+  correction: TurnCorrectionView | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
   notices: Notice[];
+  stateAfter: PublicWorldSnapshot;
+  model: TurnModelView | null;
+}
+
+export interface TurnPlansNpc {
+  id: string;
+  want?: string;
+  nextAction?: string;
+}
+
+export interface TurnPlansPressure {
+  id: string;
+  goal: string;
+  nextMove: string;
+  consequence: string;
+}
+
+export interface TurnPlansView {
+  headTurnId: string | null;
+  headRequestId: string | null;
+  npcs: TurnPlansNpc[];
+  pressures: TurnPlansPressure[];
+}
+
+export interface ActActionPayload {
+  kind: ActActionKind;
+  text: string;
+}
+
+export interface CorrectionStartInput {
+  requestId: string;
+  expectedHeadRequestId: string;
+  edits: CorrectionEdit[];
+}
+
+export interface CorrectionCommitted {
+  status: "committed";
+  turnId: string;
 }
 
 export interface CampaignDetailResponse {
@@ -187,6 +321,51 @@ export async function startOpening(campaignId: string, requestId: string): Promi
   const parsed = parseOpeningStartPayload(payload);
   if (!parsed) throw new TavolaApiError(clientError("The opening response was not valid."));
   return parsed;
+}
+
+export async function startAct(
+  campaignId: string,
+  requestId: string,
+  expectedHeadRequestId: string,
+  action: ActActionPayload,
+): Promise<OpeningStartPayload> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/turns`,
+    body: { requestId, expectedHeadRequestId, action },
+  });
+  const parsed = parseActStartPayload(payload);
+  if (!parsed) throw new TavolaApiError(clientError("The turn response was not valid."));
+  return parsed;
+}
+
+export async function startCorrection(
+  campaignId: string,
+  input: CorrectionStartInput,
+): Promise<CorrectionCommitted> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/corrections`,
+    body: input,
+  });
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    (payload as { status?: unknown }).status !== "committed" ||
+    typeof (payload as { turnId?: unknown }).turnId !== "string" ||
+    (payload as { turnId: string }).turnId.length === 0
+  ) {
+    throw new TavolaApiError(clientError("The correction response was not valid."));
+  }
+  return payload as CorrectionCommitted;
+}
+
+export function getPlans(campaignId: string, signal?: AbortSignal): Promise<TurnPlansView> {
+  return requestJson({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/plans`,
+    signal,
+  });
 }
 
 export function getJob(jobId: string, signal?: AbortSignal): Promise<OpeningJobView> {

@@ -4,6 +4,10 @@ export type BeatKind = (typeof BEAT_KINDS)[number];
 export const CHOICE_KINDS = ["say", "do", "try"] as const;
 export type ChoiceKind = (typeof CHOICE_KINDS)[number];
 
+// Ordinary turn actions. Try turns arrive in a later checkpoint.
+export const ACT_ACTION_KINDS = ["say", "do"] as const;
+export type ActActionKind = (typeof ACT_ACTION_KINDS)[number];
+
 export const MOVE_ACK_OUTCOMES = ["shown", "changed", "deferred"] as const;
 export type MoveAckOutcome = (typeof MOVE_ACK_OUTCOMES)[number];
 

@@ -87,6 +87,7 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
   table["changes.total_limit"] = pathRejected();
   table["semantic_invalid"] = { effect: "response_failed", itemKind: null };
   table["try.check_missing"] = { effect: "response_failed", itemKind: null };
+  table["incomplete_response"] = { effect: "response_failed", itemKind: null };
   // Response-level reducer failures. The opening reducer reports these codes
   // when the response cannot establish a playable state or snapshot.
   for (const code of [
@@ -173,10 +174,12 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
   table["recap.truncated"] = { effect: "field_dropped", itemKind: null };
   table["check.invalid"] = rejected("check");
   table["check.opening_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["check.act_dropped"] = { effect: "field_dropped", itemKind: null };
   table["check.pressure_dropped"] = { effect: "field_dropped", itemKind: null };
   table["moveAck.invalid"] = rejected("moveAck");
   table["moveAck.outcome"] = rejected("moveAck");
   table["moveAck.opening_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["moveAck.act_dropped"] = { effect: "field_dropped", itemKind: null };
   table["optional_ref_empty"] = { effect: "field_dropped", itemKind: null };
   table["optional_ref_unknown"] = { effect: "field_dropped", itemKind: null };
   table["optional_ref_inactive"] = { effect: "field_dropped", itemKind: null };

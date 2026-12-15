@@ -102,6 +102,12 @@ export interface WorldSnapshot {
 export type WorldValidationResult =
   { ok: true; value: WorldSnapshot } | { ok: false; errors: ValidationIssue[] };
 
+export interface WorldValidationOptions {
+  // Trimming needs to inspect a structurally valid snapshot before the final
+  // character budget check runs.
+  enforceBudget?: boolean;
+}
+
 const SNAPSHOT_KEYS = [
   "schemaVersion",
   "rulesVersion",
@@ -196,7 +202,10 @@ function checkOptionalString(
   checkString(value, path, code, max, errors, 1, false);
 }
 
-export function validateWorldSnapshot(input: unknown): WorldValidationResult {
+export function validateWorldSnapshot(
+  input: unknown,
+  options: WorldValidationOptions = {},
+): WorldValidationResult {
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "snapshot.type", "World snapshot must be an object.")] };
   }
@@ -735,7 +744,11 @@ export function validateWorldSnapshot(input: unknown): WorldValidationResult {
   if (!serialized.ok) {
     return { ok: false, errors: [issue("", "snapshot.serialization", "The snapshot is not valid JSON.")] };
   }
-  if (rules && serialized.value.length > rules.budgets.snapshotCharacters) {
+  if (
+    options.enforceBudget !== false &&
+    rules &&
+    serialized.value.length > rules.budgets.snapshotCharacters
+  ) {
     return {
       ok: false,
       errors: [issue("", "snapshot.too_large", "The snapshot exceeds the character budget.")],

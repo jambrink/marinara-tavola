@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { PROBE_LIMITS, type ActActionKind } from "../../core/limits.ts";
 import {
   cancelJob,
   getCampaign,
   getJob,
+  startAct,
   startOpening,
   toMappedError,
   type CampaignDetailResponse,
@@ -10,25 +12,46 @@ import {
 } from "../api.ts";
 import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
+  actStorageKey,
+  applyChoiceToComposer,
   campaignStateLabel,
+  choiceKindLabel,
   clipText,
   clientError,
+  composerStorageKey,
+  decideActEntry,
+  decideActJobGone,
+  decideActStartError,
+  decideActStartPayload,
   decideJobGone,
   decideOpeningEntry,
   decideOpeningStartError,
   decideOpeningStartPayload,
+  decideTerminalFailure,
   elapsedMsForJob,
+  jobFailureTitle,
+  emptyComposerDraft,
   formatElapsedTime,
   generateRequestId,
   isActiveJobStatus,
+  isEmptyActState,
   isEmptyOpeningState,
+  isForeignJob,
   nextPollDelayMs,
   openingStorageKey,
+  parseStoredActState,
+  parseStoredComposer,
   parseStoredOpeningState,
+  serializeActState,
+  serializeComposerDraft,
   serializeOpeningState,
+  type ActStartDecision,
+  type ActStorageState,
+  type ComposerDraftState,
   type MappedError,
   type OpeningStartDecision,
 } from "../pure.ts";
+import { CampaignView, type CampaignTab } from "./campaign.tsx";
 import { ErrorBox } from "./shared.tsx";
 
 const BEAT_KIND_LABELS: Record<string, string> = {
@@ -38,16 +61,24 @@ const BEAT_KIND_LABELS: Record<string, string> = {
   whisper: "Whisper",
 };
 
-const CHOICE_KIND_LABELS: Record<string, string> = {
-  say: "Say",
-  do: "Do",
-  try: "Try",
-};
+const TABS: ReadonlyArray<{ id: CampaignTab | "play"; label: string }> = [
+  { id: "play", label: "Play" },
+  { id: "people", label: "People" },
+  { id: "quests", label: "Quests" },
+  { id: "world", label: "World" },
+  { id: "facts", label: "Facts" },
+];
 
 interface PlayOutcome {
   reason: string;
   title: string;
   message: string;
+}
+
+interface ActOutcome {
+  reason: string;
+  title: string;
+  error: MappedError;
 }
 
 function readOpening(campaignId: string) {
@@ -63,6 +94,26 @@ function writeOpening(campaignId: string, state: { requestId: string | null; job
 
 function clearOpening(campaignId: string): void {
   writeSessionValue(openingStorageKey(campaignId), null);
+}
+
+function readAct(campaignId: string): ActStorageState {
+  return parseStoredActState(readSessionValue(actStorageKey(campaignId)));
+}
+
+function writeAct(campaignId: string, state: ActStorageState): void {
+  writeSessionValue(actStorageKey(campaignId), isEmptyActState(state) ? null : serializeActState(state));
+}
+
+function clearAct(campaignId: string): void {
+  writeSessionValue(actStorageKey(campaignId), null);
+}
+
+function readComposer(campaignId: string): ComposerDraftState {
+  return parseStoredComposer(readSessionValue(composerStorageKey(campaignId))) ?? emptyComposerDraft();
+}
+
+function writeComposer(campaignId: string, state: ComposerDraftState): void {
+  writeSessionValue(composerStorageKey(campaignId), serializeComposerDraft(state));
 }
 
 function outcomeForStartError(error: MappedError): PlayOutcome {
@@ -82,6 +133,35 @@ function outcomeForStartError(error: MappedError): PlayOutcome {
   return { reason: error.code ?? error.kind, title: "The opening did not start", message: error.message };
 }
 
+function actOutcomeForError(error: MappedError): ActOutcome {
+  const reason = error.code ?? error.kind;
+  if (error.kind === "request_mismatch") {
+    return { reason: "request_mismatch", title: "Send again", error };
+  }
+  if (error.kind === "validation") {
+    return { reason: "validation", title: "The action is not valid", error };
+  }
+  if (error.kind === "unsupported_action") {
+    return { reason: "unsupported_action", title: "Try is not available yet", error };
+  }
+  if (error.kind === "network") {
+    return { reason: "network", title: "Could not send the action", error };
+  }
+  if (error.kind === "conflict") {
+    return { reason: "conflict", title: "This campaign changed elsewhere", error };
+  }
+  if (error.kind === "no_opening") {
+    return { reason: "no_opening", title: "Start a new campaign opening first", error };
+  }
+  if (error.kind === "busy") {
+    return { reason: "busy", title: "Tavola is busy", error };
+  }
+  if (error.kind === "auth") {
+    return { reason: "auth", title: "Sign in to continue", error };
+  }
+  return { reason, title: "The turn did not start", error };
+}
+
 export function PlayView({
   campaignId,
   onBack,
@@ -98,15 +178,24 @@ export function PlayView({
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [activeJobKind, setActiveJobKind] = useState<"opening" | "act" | null>(null);
   const [job, setJob] = useState<OpeningJobView | null>(null);
   const [jobSyncedAt, setJobSyncedAt] = useState<number>(() => Date.now());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [pollError, setPollError] = useState<MappedError | null>(null);
   const [outcome, setOutcome] = useState<PlayOutcome | null>(null);
+  const [actOutcome, setActOutcome] = useState<ActOutcome | null>(null);
   const [checking, setChecking] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [sending, setSending] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
+  const [campaignTab, setCampaignTab] = useState<CampaignTab | "play">("play");
+  const [composer, setComposer] = useState<ComposerDraftState>(() => readComposer(campaignId));
+
+  useEffect(() => {
+    writeComposer(campaignId, composer);
+  }, [campaignId, composer]);
 
   const refreshDetail = useCallback(async (): Promise<CampaignDetailResponse | null> => {
     try {
@@ -131,6 +220,7 @@ export function PlayView({
           jobId: decision.jobId,
         });
         setActiveJobId(decision.jobId);
+        setActiveJobKind("opening");
         setJob(null);
         setOutcome(null);
         setPollError(null);
@@ -141,6 +231,7 @@ export function PlayView({
       if (decision.action === "committed") {
         clearOpening(targetCampaignId);
         setActiveJobId(null);
+        setActiveJobKind(null);
         setJob(null);
         setPollError(null);
         setOutcome(null);
@@ -151,13 +242,27 @@ export function PlayView({
         return;
       }
       if (decision.action === "terminal") {
-        clearOpening(targetCampaignId);
+        // An unverified result keeps the stored request id, so Check again can replay it.
+        const confirm = decideTerminalFailure(decision.code).action === "confirm";
+        if (!confirm) clearOpening(targetCampaignId);
         setActiveJobId(null);
+        setActiveJobKind(null);
         setJob(null);
         setPollError(null);
+        if (confirm) {
+          setOutcome({
+            reason: "unverified",
+            title: "The result is not confirmed yet",
+            message: decision.message,
+          });
+          onAnnounce("The result is not confirmed yet. Check again to see whether the opening was saved.");
+          return;
+        }
         setOutcome({
           reason: decision.status,
-          title: decision.status === "cancelled" ? "The opening was cancelled" : "The opening failed",
+          title:
+            jobFailureTitle(decision.code) ??
+            (decision.status === "cancelled" ? "The opening was cancelled" : "The opening failed"),
           message: decision.message,
         });
         onAnnounce(
@@ -170,6 +275,7 @@ export function PlayView({
       if (decision.action === "interrupted") {
         clearOpening(targetCampaignId);
         setActiveJobId(null);
+        setActiveJobKind(null);
         setJob(null);
         setPollError(null);
         setOutcome({
@@ -181,8 +287,10 @@ export function PlayView({
         return;
       }
       if (decision.action === "rejoin") {
-        writeOpening(targetCampaignId, { requestId: null, jobId: decision.jobId });
+        // The busy job may belong to another request. Its id is tracked in
+        // memory only, so this tab's stored request is not overwritten.
         setActiveJobId(decision.jobId);
+        setActiveJobKind("opening");
         setJob(null);
         setOutcome(null);
         setPollError(null);
@@ -190,9 +298,25 @@ export function PlayView({
         onAnnounce("Opening in progress.");
         return;
       }
+      if (decision.action === "turn_lost") {
+        // Terminal: the stored request is dropped, and the turn-lost notice from
+        // the refreshed detail replaces any retry loop.
+        clearOpening(targetCampaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        setOutcome({ reason: "turn_lost", title: "The opening was lost", message: decision.message });
+        setChecking(true);
+        const refreshed = await refreshDetail();
+        setChecking(false);
+        if (refreshed) onAnnounce("The opening was lost. Its turn could not be loaded.");
+        return;
+      }
       if (decision.action === "not_draft") {
         clearOpening(targetCampaignId);
         setActiveJobId(null);
+        setActiveJobKind(null);
         setJob(null);
         setPollError(null);
         setOutcome(null);
@@ -204,12 +328,160 @@ export function PlayView({
       }
       if (decision.clearRequestId) clearOpening(targetCampaignId);
       setActiveJobId(null);
+      setActiveJobKind(null);
       setJob(null);
       setPollError(null);
       setOutcome(outcomeForStartError(decision.error));
       onAnnounce(`The opening did not start. ${clipText(decision.error.message)}`);
     },
     [refreshDetail, onAnnounce],
+  );
+
+  const applyActDecision = useCallback(
+    async (decision: ActStartDecision, state: ActStorageState) => {
+      setSending(false);
+      if (decision.action === "poll") {
+        writeAct(campaignId, {
+          ...state,
+          requestId: decision.requestId ?? state.requestId,
+          jobId: decision.jobId,
+        });
+        setActiveJobId(decision.jobId);
+        setActiveJobKind("act");
+        setJob(null);
+        setActOutcome(null);
+        setPollError(null);
+        setDetailStatus("ready");
+        onAnnounce("Turn in progress.");
+        return;
+      }
+      if (decision.action === "committed") {
+        clearAct(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        setActOutcome(null);
+        if (state.action) {
+          const action = state.action;
+          setComposer((previous) =>
+            previous.kind === action.kind && previous.text.trim() === action.text
+              ? { ...previous, text: "" }
+              : previous,
+          );
+        }
+        setChecking(true);
+        const refreshed = await refreshDetail();
+        setChecking(false);
+        if (refreshed) onAnnounce("Turn finished.");
+        return;
+      }
+      if (decision.action === "terminal") {
+        // An unverified result keeps the stored request, so Check again replays it.
+        const confirm = decideTerminalFailure(decision.code).action === "confirm";
+        if (!confirm) clearAct(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        if (confirm) {
+          setActOutcome({
+            reason: "unverified",
+            title: "The result is not confirmed yet",
+            error: clientError(decision.message),
+          });
+          onAnnounce("The result is not confirmed yet. Check again to see whether the turn was saved.");
+          return;
+        }
+        setActOutcome({
+          reason: decision.status,
+          title:
+            jobFailureTitle(decision.code) ??
+            (decision.status === "cancelled" ? "The turn was cancelled" : "The turn failed"),
+          error: clientError(decision.message),
+        });
+        onAnnounce(
+          decision.status === "cancelled"
+            ? "The turn was cancelled. Your action text is kept."
+            : `The turn failed. ${clipText(decision.message)}`,
+        );
+        return;
+      }
+      if (decision.action === "interrupted") {
+        clearAct(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        setActOutcome({
+          reason: "interrupted",
+          title: "The turn was interrupted",
+          error: clientError(decision.message),
+        });
+        onAnnounce("The turn was interrupted. Your action text is kept. Retry sends a new request.");
+        return;
+      }
+      if (decision.action === "rejoin") {
+        // The busy job may belong to another request. Its id is tracked in
+        // memory only, so this tab's stored request is not overwritten.
+        setActiveJobId(decision.jobId);
+        setActiveJobKind("act");
+        setJob(null);
+        setActOutcome(null);
+        setPollError(null);
+        setDetailStatus("ready");
+        onAnnounce("Turn in progress.");
+        return;
+      }
+      if (decision.action === "turn_lost") {
+        // Terminal: the stored request is dropped. The composer text is kept, and
+        // the refreshed detail shows the turn-lost notice.
+        clearAct(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        setActOutcome({
+          reason: "turn_lost",
+          title: "The turn was lost",
+          error: clientError(decision.message),
+        });
+        await refreshDetail();
+        onAnnounce("The turn was lost. Your action text is kept.");
+        return;
+      }
+      if (decision.action === "head_conflict") {
+        clearAct(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        setActOutcome({
+          reason: "head_conflict",
+          title: "The story moved",
+          error: clientError(decision.message),
+        });
+        onAnnounce("The story moved. Your draft is kept.");
+        await refreshDetail();
+        return;
+      }
+      if (decision.clearStored) clearAct(campaignId);
+      setActiveJobId(null);
+      setActiveJobKind(null);
+      setJob(null);
+      setPollError(null);
+      const mappedOutcome = actOutcomeForError(decision.error);
+      if (mappedOutcome.reason === "request_mismatch") {
+        setActOutcome({
+          ...mappedOutcome,
+          error: clientError("This request ID was used for a different request. Send your text again."),
+        });
+      } else {
+        setActOutcome(mappedOutcome);
+      }
+      onAnnounce(`The turn did not start. ${clipText(decision.error.message)}`);
+    },
+    [campaignId, refreshDetail, onAnnounce],
   );
 
   const replayStoredOpening = useCallback(
@@ -228,16 +500,43 @@ export function PlayView({
     [campaignId, applyDecision],
   );
 
+  const replayStoredAct = useCallback(
+    async (state: ActStorageState) => {
+      if (!state.requestId || !state.expectedHeadRequestId || !state.action) {
+        clearAct(campaignId);
+        return;
+      }
+      setChecking(true);
+      try {
+        const payload = await startAct(
+          campaignId,
+          state.requestId,
+          state.expectedHeadRequestId,
+          state.action,
+        );
+        await applyActDecision(decideActStartPayload(payload), state);
+      } catch (error: unknown) {
+        await applyActDecision(decideActStartError(toMappedError(error)), state);
+      } finally {
+        setChecking(false);
+      }
+    },
+    [campaignId, applyActDecision],
+  );
+
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
     setDetailStatus("loading");
     setLoadError(null);
     setOutcome(null);
+    setActOutcome(null);
     setPollError(null);
     setActiveJobId(null);
+    setActiveJobKind(null);
     setJob(null);
     setChecking(false);
+    setSending(false);
     getCampaign(campaignId, controller.signal)
       .then((response) => {
         if (cancelled) return;
@@ -254,6 +553,28 @@ export function PlayView({
         if (decision.action === "show_turn") {
           clearOpening(campaignId);
           setDetailStatus("ready");
+          const storedAct = readAct(campaignId);
+          const actDecision = decideActEntry({
+            state: response.state,
+            inflightJobId: response.progress?.inflightJobId ?? null,
+            stored: storedAct,
+          });
+          if (actDecision.action === "poll") {
+            // The inflight job may belong to another request, so its id is
+            // stored only after polling confirms it is this tab's request.
+            setActiveJobId(actDecision.jobId);
+            setActiveJobKind("act");
+            setPollError(null);
+            setActOutcome(null);
+            onAnnounce("Turn in progress.");
+          } else if (actDecision.action === "replay") {
+            void replayStoredAct({
+              ...storedAct,
+              requestId: actDecision.requestId,
+              expectedHeadRequestId: actDecision.expectedHeadRequestId,
+              action: actDecision.actAction,
+            });
+          }
           return;
         }
         if (decision.action === "read_only") {
@@ -263,7 +584,11 @@ export function PlayView({
         if (decision.action === "poll") {
           setDetailStatus("ready");
           void applyDecision(
-            { action: "poll", jobId: decision.jobId, requestId: decision.requestId ?? stored.requestId },
+            {
+              action: "poll",
+              jobId: decision.jobId,
+              requestId: decision.requestId ?? stored.requestId,
+            },
             stored.requestId,
             campaignId,
           );
@@ -285,10 +610,10 @@ export function PlayView({
       cancelled = true;
       controller.abort();
     };
-  }, [campaignId, reloadKey, applyDecision, replayStoredOpening]);
+  }, [campaignId, reloadKey, applyDecision, replayStoredOpening, replayStoredAct, onAnnounce]);
 
   useEffect(() => {
-    if (!activeJobId) return;
+    if (!activeJobId || !activeJobKind) return;
     let cancelled = false;
     let inFlight = false;
     let timer: number | null = null;
@@ -316,53 +641,125 @@ export function PlayView({
     const handleJobGone = async () => {
       const fresh = await refreshDetail();
       if (cancelled || !fresh) return;
-      const gone = decideJobGone({
-        headTurnId: fresh.progress?.headTurnId ?? null,
-        hasHeadTurn: fresh.headTurn !== null,
-        inflightJobId: fresh.progress?.inflightJobId ?? null,
-      });
-      if (gone.action === "show_turn") {
+      if (activeJobKind === "opening") {
+        const gone = decideJobGone({
+          headTurnId: fresh.progress?.headTurnId ?? null,
+          hasHeadTurn: fresh.headTurn !== null,
+          inflightJobId: fresh.progress?.inflightJobId ?? null,
+        });
+        if (gone.action === "show_turn") {
+          clearOpening(campaignId);
+          setActiveJobId(null);
+          setActiveJobKind(null);
+          setJob(null);
+          setPollError(null);
+          setOutcome(null);
+          setDetailStatus("ready");
+          onAnnounce("Opening finished.");
+          return;
+        }
+        if (gone.action === "rejoin") {
+          setActiveJobId(gone.jobId);
+          setActiveJobKind("opening");
+          setJob(null);
+          setOutcome(null);
+          setPollError(null);
+          setDetailStatus("ready");
+          onAnnounce("Opening in progress.");
+          return;
+        }
         clearOpening(campaignId);
         setActiveJobId(null);
+        setActiveJobKind(null);
         setJob(null);
         setPollError(null);
-        setOutcome(null);
-        setDetailStatus("ready");
-        onAnnounce("Opening finished.");
+        setOutcome({
+          reason: "interrupted",
+          title: "The opening was interrupted",
+          message: "The opening job was lost. Start a new opening.",
+        });
+        onAnnounce("The opening was interrupted. Start a new opening.");
         return;
       }
+      const storedAct = readAct(campaignId);
+      const gone = decideActJobGone({
+        headRequestId: fresh.progress?.headRequestId ?? null,
+        inflightJobId: fresh.progress?.inflightJobId ?? null,
+        stored: storedAct,
+      });
       if (gone.action === "rejoin") {
-        writeOpening(campaignId, { requestId: null, jobId: gone.jobId });
         setActiveJobId(gone.jobId);
+        setActiveJobKind("act");
         setJob(null);
-        setOutcome(null);
+        setActOutcome(null);
         setPollError(null);
         setDetailStatus("ready");
-        onAnnounce("Opening in progress.");
+        onAnnounce("Turn in progress.");
         return;
       }
-      clearOpening(campaignId);
+      if (gone.action === "replay") {
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        void replayStoredAct({
+          ...storedAct,
+          requestId: gone.requestId,
+          expectedHeadRequestId: gone.expectedHeadRequestId,
+          action: gone.actAction,
+        });
+        return;
+      }
+      clearAct(campaignId);
       setActiveJobId(null);
+      setActiveJobKind(null);
       setJob(null);
       setPollError(null);
-      setOutcome({
+      setActOutcome({
         reason: "interrupted",
-        title: "The opening was interrupted",
-        message: "The opening job was lost. Start a new opening.",
+        title: "The turn was interrupted",
+        error: clientError("The turn job was lost. Your action text is kept. Retry sends a new request."),
       });
-      onAnnounce("The opening was interrupted. Start a new opening.");
+      onAnnounce("The turn was interrupted. Your action text is kept.");
+    };
+
+    // A job from another request ended. This tab's stored request is stale, so
+    // it is dropped. The composer text stays, and the next send uses a new id.
+    const finishForeignJob = async () => {
+      if (activeJobKind === "opening") {
+        clearOpening(campaignId);
+      } else {
+        clearAct(campaignId);
+      }
+      setActiveJobId(null);
+      setActiveJobKind(null);
+      setJob(null);
+      setPollError(null);
+      const refreshed = await refreshDetail();
+      if (refreshed) onAnnounce("The other job finished. Your draft is kept.");
     };
 
     const handleOtherJob = () => {
       setActiveJobId(null);
+      setActiveJobKind(null);
       setJob(null);
       setPollError(null);
-      setOutcome({
-        reason: "busy",
-        title: "Another job is using this campaign",
-        message: "Wait until the other job finishes, then try again.",
-      });
-      onAnnounce("Another job is using this campaign.");
+      if (activeJobKind === "opening") {
+        setOutcome({
+          reason: "busy",
+          title: "Another job is using this campaign",
+          message: "Wait until the other job finishes, then try again.",
+        });
+        onAnnounce("Another job is using this campaign.");
+      } else {
+        clearAct(campaignId);
+        setActOutcome({
+          reason: "busy",
+          title: "Another job is using this campaign",
+          error: clientError("Wait until the other job finishes, then try again."),
+        });
+        onAnnounce("Another job is using this campaign.");
+      }
     };
 
     const poll = async () => {
@@ -379,29 +776,71 @@ export function PlayView({
         const synced = Date.now();
         setJobSyncedAt(synced);
         setNowMs(synced);
-        if (view.kind !== "opening") {
+        if (view.kind !== activeJobKind) {
           handleOtherJob();
           return;
         }
-        if (view.requestId && isActiveJobStatus(view.status)) {
-          writeOpening(campaignId, { requestId: view.requestId, jobId: view.jobId });
+        const storedRequestId =
+          activeJobKind === "opening" ? readOpening(campaignId).requestId : readAct(campaignId).requestId;
+        if (isForeignJob(storedRequestId, view.requestId)) {
+          // Another request's job: track it for display and polling only.
+          if (!isActiveJobStatus(view.status)) {
+            await finishForeignJob();
+            return;
+          }
+        } else if (view.requestId && isActiveJobStatus(view.status)) {
+          if (activeJobKind === "opening") {
+            writeOpening(campaignId, { requestId: view.requestId, jobId: view.jobId });
+          } else {
+            const storedAct = readAct(campaignId);
+            writeAct(campaignId, {
+              ...storedAct,
+              requestId: view.requestId,
+              jobId: view.jobId,
+            });
+          }
         }
         if (view.status === "committed") {
-          await applyDecision({ action: "committed", turnId: view.turnId ?? "" }, view.requestId, campaignId);
+          if (activeJobKind === "opening") {
+            await applyDecision(
+              { action: "committed", turnId: view.turnId ?? "" },
+              view.requestId,
+              campaignId,
+            );
+          } else {
+            await applyActDecision({ action: "committed", turnId: view.turnId ?? "" }, readAct(campaignId));
+          }
           return;
         }
         if (view.status === "failed" || view.status === "cancelled") {
-          await applyDecision(
-            {
-              action: "terminal",
-              status: view.status,
-              message:
-                view.error?.message ??
-                (view.status === "cancelled" ? "The opening was cancelled." : "The opening failed."),
-            },
-            view.requestId,
-            campaignId,
-          );
+          if (activeJobKind === "opening") {
+            await applyDecision(
+              {
+                action: "terminal",
+                status: view.status,
+                message:
+                  view.error?.message ??
+                  (view.status === "cancelled" ? "The opening was cancelled." : "The opening failed."),
+                code: view.error?.code ?? null,
+              },
+              view.requestId,
+              campaignId,
+            );
+          } else {
+            await applyActDecision(
+              {
+                action: "terminal",
+                status: view.status,
+                message:
+                  view.error?.message ??
+                  (view.status === "cancelled" ? "The turn was cancelled." : "The turn failed."),
+                code: view.error?.code ?? null,
+                clearStored: true,
+                freshRequestId: true,
+              },
+              readAct(campaignId),
+            );
+          }
           return;
         }
         if (!isActiveJobStatus(view.status)) {
@@ -418,11 +857,11 @@ export function PlayView({
         }
         setPollError(mapped);
         if (mapped.kind === "auth") {
-          onAnnounce(`Could not get the opening status. ${clipText(mapped.message)}`);
+          onAnnounce(`Could not get the job status. ${clipText(mapped.message)}`);
           return;
         }
         consecutiveErrors += 1;
-        onAnnounce(`Could not get the opening status. ${clipText(mapped.message)}`);
+        onAnnounce(`Could not get the job status. ${clipText(mapped.message)}`);
         schedule();
       } finally {
         inFlight = false;
@@ -447,7 +886,17 @@ export function PlayView({
       controller?.abort();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeJobId, campaignId, pollAttempt, applyDecision, replayStoredOpening, refreshDetail, onAnnounce]);
+  }, [
+    activeJobId,
+    activeJobKind,
+    campaignId,
+    pollAttempt,
+    applyDecision,
+    applyActDecision,
+    replayStoredAct,
+    refreshDetail,
+    onAnnounce,
+  ]);
 
   const jobActive = job !== null && isActiveJobStatus(job.status);
   useEffect(() => {
@@ -461,6 +910,7 @@ export function PlayView({
     if (!job || job.status !== "running" || cancelling) return;
     setCancelling(true);
     setPollError(null);
+    const kind = activeJobKind;
     try {
       const view = await cancelJob(job.jobId);
       const synced = Date.now();
@@ -468,26 +918,49 @@ export function PlayView({
       setJobSyncedAt(synced);
       setNowMs(synced);
       if (view.status === "cancelled" || view.status === "failed") {
-        await applyDecision(
-          {
-            action: "terminal",
-            status: view.status,
-            message:
-              view.error?.message ??
-              (view.status === "cancelled" ? "The opening was cancelled." : "The opening failed."),
-          },
-          view.requestId,
-          campaignId,
-        );
+        if (kind === "opening") {
+          await applyDecision(
+            {
+              action: "terminal",
+              status: view.status,
+              message:
+                view.error?.message ??
+                (view.status === "cancelled" ? "The opening was cancelled." : "The opening failed."),
+              code: view.error?.code ?? null,
+            },
+            view.requestId,
+            campaignId,
+          );
+        } else {
+          await applyActDecision(
+            {
+              action: "terminal",
+              status: view.status,
+              message:
+                view.error?.message ??
+                (view.status === "cancelled" ? "The turn was cancelled." : "The turn failed."),
+              code: view.error?.code ?? null,
+              clearStored: true,
+              freshRequestId: true,
+            },
+            readAct(campaignId),
+          );
+        }
       } else if (view.status === "committed") {
-        await applyDecision({ action: "committed", turnId: view.turnId ?? "" }, view.requestId, campaignId);
+        if (kind === "opening") {
+          await applyDecision({ action: "committed", turnId: view.turnId ?? "" }, view.requestId, campaignId);
+        } else {
+          await applyActDecision({ action: "committed", turnId: view.turnId ?? "" }, readAct(campaignId));
+        }
       } else {
         setPollAttempt((value) => value + 1);
       }
     } catch (error: unknown) {
       const mapped = toMappedError(error);
       setPollError(mapped);
-      onAnnounce(`Could not cancel the opening. ${clipText(mapped.message)}`);
+      onAnnounce(
+        `Could not cancel the ${kind === "opening" ? "opening" : "turn"}. ${clipText(mapped.message)}`,
+      );
     } finally {
       setCancelling(false);
     }
@@ -511,11 +984,215 @@ export function PlayView({
     }
   };
 
+  const startActRequest = async () => {
+    if (sending) return;
+    const headRequestId = detail?.progress?.headRequestId ?? null;
+    const text = composer.text.trim();
+    if (!headRequestId || text.length === 0) return;
+    const action = { kind: composer.kind, text };
+    const requestId = generateRequestId();
+    const state: ActStorageState = {
+      requestId,
+      jobId: null,
+      expectedHeadRequestId: headRequestId,
+      action,
+    };
+    writeAct(campaignId, state);
+    setSending(true);
+    setActOutcome(null);
+    setPollError(null);
+    try {
+      const payload = await startAct(campaignId, requestId, headRequestId, action);
+      await applyActDecision(decideActStartPayload(payload), state);
+    } catch (error: unknown) {
+      await applyActDecision(decideActStartError(toMappedError(error)), state);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const fillChoice = (choice: { kind: string; text: string }) => {
+    const filled = applyChoiceToComposer(choice);
+    setComposer((previous) => ({
+      ...previous,
+      kind: filled.kind,
+      text: filled.text.slice(0, PROBE_LIMITS.actionTextMax),
+    }));
+    if (filled.tryUnsupported) {
+      onAnnounce("Try is not available yet. The choice text filled the Do action.");
+    } else {
+      onAnnounce(`Choice text filled the ${filled.kind === "say" ? "Say" : "Do"} action.`);
+    }
+  };
+
   const elapsedMs = job ? elapsedMsForJob(job, nowMs, jobSyncedAt) : 0;
   const turn = detail?.headTurn ?? null;
   const turnLost = detail?.progress?.turnLost ?? null;
   const headMissingActive = detail?.state === "active" && detail.headTurn === null;
-  const openingActive = activeJobId !== null || (job !== null && isActiveJobStatus(job.status));
+  const openingActive = activeJobId !== null && activeJobKind === "opening";
+  const actJobActive = activeJobId !== null && activeJobKind === "act";
+  const headRequestId = detail?.progress?.headRequestId ?? null;
+  const composerLocked = actJobActive || sending;
+  const canSend = !composerLocked && composer.text.trim().length > 0 && headRequestId !== null;
+
+  // Re-POSTs the stored request id, so the server answers from Progress.
+  const checkAgainAct = () => {
+    const stored = readAct(campaignId);
+    if (!stored.requestId || !stored.expectedHeadRequestId || !stored.action) return;
+    void replayStoredAct(stored);
+  };
+
+  const renderActOutcome = () => {
+    if (!actOutcome) return null;
+    const unverified = actOutcome.reason === "unverified";
+    return (
+      <ErrorBox
+        title={actOutcome.title}
+        error={actOutcome.error}
+        testId="act-error"
+        reason={actOutcome.reason}
+      >
+        <div className="tavola-actions">
+          {unverified ? (
+            <button
+              type="button"
+              className="tavola-primary"
+              data-testid="act-check-again"
+              onClick={checkAgainAct}
+            >
+              Check again
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="tavola-primary"
+              data-testid="act-retry"
+              onClick={() => void startActRequest()}
+              disabled={!canSend}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      </ErrorBox>
+    );
+  };
+
+  const renderComposer = () => (
+    <section className="tavola-section" aria-labelledby="tavola-composer-heading" data-testid="composer">
+      <h3 id="tavola-composer-heading">Your action</h3>
+      {renderActOutcome()}
+      {actJobActive ? (
+        <div className="tavola-notice" data-testid="act-running">
+          {job?.status === "committing" ? (
+            <>
+              <p className="tavola-label" data-testid="act-finishing">
+                Finishing
+              </p>
+              <p>
+                Elapsed time: <span data-testid="act-elapsed">{formatElapsedTime(elapsedMs)}</span>
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="tavola-label">Turn in progress</p>
+              {job ? (
+                <p>
+                  Elapsed time: <span data-testid="act-elapsed">{formatElapsedTime(elapsedMs)}</span>
+                </p>
+              ) : (
+                <p data-testid="act-starting">Starting the turn.</p>
+              )}
+              {job?.status === "running" ? (
+                <div className="tavola-actions">
+                  <button
+                    type="button"
+                    data-testid="act-cancel"
+                    onClick={() => void cancelRunning()}
+                    disabled={cancelling}
+                  >
+                    {cancelling ? "Cancelling..." : "Cancel"}
+                  </button>
+                </div>
+              ) : null}
+            </>
+          )}
+          {pollError ? (
+            <ErrorBox title="Could not get the turn status" error={pollError} testId="act-poll-error">
+              <div className="tavola-actions">
+                <button
+                  type="button"
+                  data-testid="act-poll-retry"
+                  onClick={() => {
+                    setPollError(null);
+                    setPollAttempt((value) => value + 1);
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            </ErrorBox>
+          ) : null}
+        </div>
+      ) : null}
+      <fieldset className="tavola-fieldset">
+        <legend>Action type</legend>
+        <div className="tavola-radio-row">
+          <label className="tavola-radio">
+            <input
+              type="radio"
+              name="tavola-act-kind"
+              value="say"
+              data-testid="composer-kind-say"
+              checked={composer.kind === "say"}
+              disabled={composerLocked}
+              onChange={() => setComposer((previous) => ({ ...previous, kind: "say" as ActActionKind }))}
+            />
+            Say
+          </label>
+          <label className="tavola-radio">
+            <input
+              type="radio"
+              name="tavola-act-kind"
+              value="do"
+              data-testid="composer-kind-do"
+              checked={composer.kind === "do"}
+              disabled={composerLocked}
+              onChange={() => setComposer((previous) => ({ ...previous, kind: "do" as ActActionKind }))}
+            />
+            Do
+          </label>
+        </div>
+      </fieldset>
+      <div className="tavola-field">
+        <label htmlFor="tavola-composer-text">Action text</label>
+        <textarea
+          id="tavola-composer-text"
+          data-testid="composer-text"
+          value={composer.text}
+          maxLength={PROBE_LIMITS.actionTextMax}
+          disabled={composerLocked}
+          onChange={(event) =>
+            setComposer((previous) => ({
+              ...previous,
+              text: event.target.value.slice(0, PROBE_LIMITS.actionTextMax),
+            }))
+          }
+        />
+      </div>
+      <div className="tavola-actions">
+        <button
+          type="button"
+          className="tavola-primary"
+          data-testid="composer-send"
+          disabled={!canSend}
+          onClick={() => void startActRequest()}
+        >
+          {sending ? "Sending..." : "Send"}
+        </button>
+      </div>
+    </section>
+  );
 
   return (
     <section className="tavola-section" aria-labelledby="tavola-play-heading" data-testid="play-screen">
@@ -525,12 +1202,12 @@ export function PlayView({
         </button>
       </div>
       <h2 id="tavola-play-heading" data-testid="play-heading">
-        Opening
+        Play
       </h2>
       {detail?.campaign ? <p className="tavola-muted">{detail.campaign.title}</p> : null}
 
       {detailStatus === "loading" ? <p>Loading campaign.</p> : null}
-      {checking ? <p data-testid="play-checking">Checking the opening.</p> : null}
+      {checking ? <p data-testid="play-checking">Checking the campaign.</p> : null}
 
       {detailStatus === "error" && loadError ? (
         <ErrorBox title="Could not load the campaign" error={loadError} testId="play-load-error">
@@ -551,7 +1228,7 @@ export function PlayView({
           {turnLost ? (
             <div className="tavola-notice" data-testid="turn-lost-notice">
               <p className="tavola-label">Turn lost</p>
-              <p>The stored opening turn could not be loaded. It is marked as lost.</p>
+              <p>The stored head turn could not be loaded. It is marked as lost.</p>
             </div>
           ) : null}
 
@@ -563,15 +1240,30 @@ export function PlayView({
               reason={outcome.reason}
             >
               <div className="tavola-actions">
-                <button
-                  type="button"
-                  className="tavola-primary"
-                  data-testid="play-retry"
-                  onClick={() => void retryOpening()}
-                  disabled={retrying}
-                >
-                  {retrying ? "Retrying..." : "Retry"}
-                </button>
+                {outcome.reason === "unverified" ? (
+                  <button
+                    type="button"
+                    className="tavola-primary"
+                    data-testid="play-check-again"
+                    onClick={() => {
+                      const stored = readOpening(campaignId);
+                      if (stored.requestId) void replayStoredOpening(stored.requestId);
+                    }}
+                    disabled={retrying || checking}
+                  >
+                    Check again
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="tavola-primary"
+                    data-testid="play-retry"
+                    onClick={() => void retryOpening()}
+                    disabled={retrying}
+                  >
+                    {retrying ? "Retrying..." : "Retry"}
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="play-change-connection"
@@ -641,54 +1333,116 @@ export function PlayView({
             </div>
           ) : turn ? (
             <div className="tavola-stack" data-testid="play-turn">
-              <section aria-labelledby="tavola-beats-heading">
-                <h3 id="tavola-beats-heading">Beats</h3>
-                <ol className="tavola-beats" data-testid="beats">
-                  {turn.beats.map((beat, index) => (
-                    <li key={index}>
-                      <span className="tavola-label">
-                        {BEAT_KIND_LABELS[beat.kind] ?? beat.kind}
-                        {beat.speaker ? `: ${beat.speaker}` : ""}
-                        {beat.expression ? ` (${beat.expression})` : ""}
-                      </span>
-                      <p>{beat.text}</p>
-                    </li>
-                  ))}
-                </ol>
-              </section>
-              <section aria-labelledby="tavola-recap-heading">
-                <h3 id="tavola-recap-heading">Recap</h3>
-                <p data-testid="play-recap">{turn.recap}</p>
-              </section>
-              <section aria-labelledby="tavola-choices-heading">
-                <h3 id="tavola-choices-heading">Choices</h3>
-                {turn.choices.length > 0 ? (
-                  <ul className="tavola-choice-list" data-testid="choices">
-                    {turn.choices.map((choice, index) => (
-                      <li key={index}>
-                        <span className="tavola-label">{CHOICE_KIND_LABELS[choice.kind] ?? choice.kind}</span>{" "}
-                        {choice.text}
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="tavola-muted" data-testid="choices">
-                    No choices were offered.
-                  </p>
-                )}
-              </section>
-              {turn.notices.length > 0 ? (
-                <section aria-labelledby="tavola-turn-notices-heading">
-                  <h3 id="tavola-turn-notices-heading">Notices</h3>
-                  <ul className="tavola-notice-list" data-testid="notices">
-                    {turn.notices.map((notice, index) => (
-                      <li key={`${notice.code}:${notice.path}:${index}`} data-testid="notice">
-                        {notice.message}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
+              <div
+                className="tavola-tabs"
+                role="group"
+                aria-label="Campaign sections"
+                data-testid="campaign-tabs"
+              >
+                {TABS.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    data-testid={`tab-${entry.id}`}
+                    aria-pressed={campaignTab === entry.id}
+                    onClick={() => setCampaignTab(entry.id)}
+                  >
+                    {entry.label}
+                  </button>
+                ))}
+              </div>
+              {campaignTab === "play" ? (
+                <>
+                  {turn.action ? (
+                    <p className="tavola-label" data-testid="turn-action">
+                      You {turn.action.kind === "say" ? "say" : "do"}: {turn.action.text}
+                    </p>
+                  ) : null}
+                  {turn.kind === "correction" ? (
+                    <section aria-labelledby="tavola-correction-heading" data-testid="correction-turn">
+                      <h3 id="tavola-correction-heading">Records corrected</h3>
+                      <p>This turn corrects stored records. It has no new story beats.</p>
+                      {turn.correction && turn.correction.edits.length > 0 ? (
+                        <ul className="tavola-notice-list" data-testid="correction-edits">
+                          {turn.correction.edits.map((edit, index) => (
+                            <li key={`${edit.kind}:${edit.id ?? ""}:${index}`}>
+                              {edit.kind}
+                              {edit.id ? ` ${edit.id}` : ""}: {edit.fields.join(", ")}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </section>
+                  ) : (
+                    <section aria-labelledby="tavola-beats-heading">
+                      <h3 id="tavola-beats-heading">Beats</h3>
+                      <ol className="tavola-beats" data-testid="beats">
+                        {turn.beats.map((beat, index) => (
+                          <li key={index}>
+                            <span className="tavola-label">
+                              {BEAT_KIND_LABELS[beat.kind] ?? beat.kind}
+                              {beat.speaker ? `: ${beat.speaker}` : ""}
+                              {beat.expression ? ` (${beat.expression})` : ""}
+                            </span>
+                            <p>{beat.text}</p>
+                          </li>
+                        ))}
+                      </ol>
+                    </section>
+                  )}
+                  <section aria-labelledby="tavola-recap-heading">
+                    <h3 id="tavola-recap-heading">Recap</h3>
+                    <p data-testid="play-recap">{turn.recap}</p>
+                  </section>
+                  <section aria-labelledby="tavola-choices-heading">
+                    <h3 id="tavola-choices-heading">Choices</h3>
+                    {turn.choices.length > 0 ? (
+                      <ul className="tavola-choice-list" data-testid="choices">
+                        {turn.choices.map((choice, index) => (
+                          <li key={index}>
+                            <button
+                              type="button"
+                              data-testid={`choice-${index}`}
+                              data-choice-kind={choice.kind}
+                              onClick={() => fillChoice(choice)}
+                              disabled={composerLocked}
+                            >
+                              <span className="tavola-label">{choiceKindLabel(choice.kind)}</span>{" "}
+                              {choice.text}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="tavola-muted" data-testid="choices">
+                        No choices were offered.
+                      </p>
+                    )}
+                  </section>
+                  {turn.notices.length > 0 ? (
+                    <section aria-labelledby="tavola-turn-notices-heading">
+                      <h3 id="tavola-turn-notices-heading">Notices</h3>
+                      <ul className="tavola-notice-list" data-testid="notices">
+                        {turn.notices.map((notice, index) => (
+                          <li key={`${notice.code}:${notice.path}:${index}`} data-testid="notice">
+                            {notice.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ) : null}
+                  {renderComposer()}
+                </>
+              ) : (
+                <CampaignView
+                  campaignId={campaignId}
+                  tab={campaignTab}
+                  headTurn={turn}
+                  headRequestId={headRequestId}
+                  onRefreshHead={refreshDetail}
+                  onAnnounce={onAnnounce}
+                />
+              )}
             </div>
           ) : turnLost || headMissingActive ? (
             <>

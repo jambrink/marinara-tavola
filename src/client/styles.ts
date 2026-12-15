@@ -117,10 +117,48 @@ export const STYLES = `
     white-space: nowrap;
     border: 0;
   }
+  .tavola-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tavola-tabs button[aria-pressed="true"] {
+    border-color: var(--primary, #1d4ed8);
+    background: var(--secondary, transparent);
+    box-shadow: inset 0 -3px 0 var(--primary, #1d4ed8);
+  }
+  .tavola-card {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+    overflow-wrap: anywhere;
+  }
+  .tavola-card h4 { margin: 0; font-size: 1rem; font-weight: 600; }
+  .tavola-card p { overflow-wrap: anywhere; }
+  .tavola-card-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  .tavola-details {
+    border-radius: 6px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+    padding: 0 10px;
+  }
+  .tavola-details summary {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .tavola-details summary:focus-visible { outline: 2px solid var(--primary, #1d4ed8); outline-offset: 2px; }
+  .tavola-details[open] { padding-bottom: 12px; }
+  .tavola-details form { padding-top: 8px; }
+  .tavola-dl { margin: 0; display: grid; gap: 4px; }
+  .tavola-dl div { display: grid; gap: 2px; }
+  .tavola-dl dt { font-weight: 600; }
+  .tavola-dl dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .tavola-inline-note { overflow-wrap: anywhere; }
   @media (forced-colors: active) {
-    .tavola button, .tavola input, .tavola textarea, .tavola select, .tavola-notice, .tavola-row, .tavola-radio {
+    .tavola button, .tavola input, .tavola textarea, .tavola select, .tavola-notice, .tavola-row, .tavola-radio, .tavola-card, .tavola-details {
       border: 1px solid ButtonText;
     }
     .tavola button.tavola-primary { background: Highlight; color: HighlightText; border-color: Highlight; }
+    .tavola-tabs button[aria-pressed="true"] { border-color: Highlight; }
   }
 `;

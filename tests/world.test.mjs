@@ -542,7 +542,7 @@ test("expression-only beat survives, long recap truncates, and unknown fields dr
   assert.ok(outcome.notices.some((entry) => entry.code === "unknown_field_dropped"));
 });
 
-test("snapshot caps reject extra records and the reducer reports cap failure", () => {
+test("snapshot caps reject extra creates individually and validation still enforces caps", () => {
   const base = evaluate(openingResponse());
   assert.equal(base.ok, true);
   if (!base.ok) return;
@@ -596,8 +596,17 @@ test("snapshot caps reject extra records and the reducer reports cap failure", (
   assert.equal(validated.ok, true);
   if (!validated.ok) return;
   const reduced = reduceOpening(validated.value, { rngKey: RNG_KEY, parent });
-  assert.equal(reduced.ok, false);
-  if (!reduced.ok) assert.equal(reduced.code, "snapshot_over_cap");
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  if (!reduced.ok) return;
+  assert.equal(reduced.snapshot.pressures.length, 4);
+  assert.equal(reduced.snapshot.counters.pressure, 4);
+  assert.deepEqual(reduced.operations.pressures, []);
+  assert.ok(reduced.notices.some((entry) => entry.code === "operation_rejected"));
+  assert.ok(
+    reduced.reducerIssues.some(
+      (entry) => entry.path === "changes.pressures[0]" && entry.code === "operation_rejected",
+    ),
+  );
 
   const tooManyNpcs = {
     ...base.snapshot,

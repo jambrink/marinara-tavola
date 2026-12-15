@@ -23,12 +23,12 @@ import type {
 import { bodyTooLarge, invalidInput, issue, jsonByteLength, type RouteResult } from "./http.ts";
 import { REQUEST_ID_PATTERN, isValidJobId } from "./identity.ts";
 import { ProbeJobManager, type ProbeJobManagerOptions, type ProbeJobView } from "./jobs.ts";
-import { OpeningPipeline, validateOpeningBody } from "./opening.ts";
 import { PROBE_BODY_MAX_BYTES, ProbePipeline } from "./probes.ts";
 import { CampaignQueue } from "./queue.ts";
 import { recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
 import { PACKAGE_ID, TavolaDocumentStore } from "./store.ts";
-import { turnView, type TurnView } from "./views.ts";
+import { TurnPipeline, validateActBody, validateCorrectionBody, validateOpeningBody } from "./turns.ts";
+import { plansView, turnView, type TurnView } from "./views.ts";
 
 export { PACKAGE_ID };
 export { PROBE_BODY_MAX_BYTES };
@@ -39,6 +39,8 @@ export const PACKAGE_ROUTE_PREFIX = "/api/tavola";
 // Raised to cover worst-case UTF-8 of the field limits (4 bytes per character) plus JSON overhead.
 export const CAMPAIGN_BODY_MAX_BYTES = 32 * 1024;
 export const OPENING_BODY_MAX_BYTES = 16 * 1024;
+export const TURN_BODY_MAX_BYTES = 16 * 1024;
+export const CORRECTION_BODY_MAX_BYTES = 32 * 1024;
 export const ACTION_TEXT_MAX = 2000;
 
 const CAMPAIGN_SUMMARY_LIMIT = 200;
@@ -66,14 +68,25 @@ interface CampaignSummary {
   state: CampaignState;
   latestRecap: string | null;
   updatedAt: string;
+  lastActivityAt: string;
   revision: number;
 }
 
 interface ProgressSummary {
   headTurnId: string | null;
+  headRequestId: string | null;
   nodeCount: number;
   inflightJobId: string | null;
   turnLost: { at: string; lostTurnIds: string[] } | null;
+}
+
+function laterTimestamp(left: string, right: string | null | undefined): string {
+  if (!right) return left;
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  if (Number.isNaN(leftMs)) return right;
+  if (Number.isNaN(rightMs)) return left;
+  return rightMs > leftMs ? right : left;
 }
 
 function storedInvalid(): RouteResult {
@@ -99,7 +112,7 @@ export class TavolaService {
   private readonly recovered = new Set<string>();
   readonly jobs: ProbeJobManager;
   private readonly probes: ProbePipeline;
-  private readonly opening: OpeningPipeline;
+  private readonly turns: TurnPipeline;
 
   constructor(deps: TavolaServiceDeps, options: TavolaServiceOptions = {}) {
     this.store = new TavolaDocumentStore(deps.documents);
@@ -116,7 +129,7 @@ export class TavolaService {
       logger: this.logger,
       uuid: this.uuid,
     });
-    this.opening = new OpeningPipeline({
+    this.turns = new TurnPipeline({
       store: this.store,
       queue: this.queue,
       jobs: this.jobs,
@@ -158,6 +171,7 @@ export class TavolaService {
           state: parsed.reason === "unsupported" ? "unsupported" : "invalid",
           latestRecap: null,
           updatedAt: record.updatedAt,
+          lastActivityAt: record.updatedAt,
           revision: record.revision,
         });
         continue;
@@ -169,6 +183,7 @@ export class TavolaService {
       });
       let state: CampaignState;
       let latestRecap: string | null = null;
+      let headCreatedAt: string | null = null;
       if (!progressRead.ok) {
         state = "invalid";
       } else {
@@ -176,7 +191,10 @@ export class TavolaService {
         let headInvalid = false;
         if (progress && progress.headTurnId !== null) {
           const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
-          if (node) latestRecap = node.recap;
+          if (node) {
+            latestRecap = node.recap;
+            headCreatedAt = node.createdAt;
+          }
           const turnRead = await this.store.readTurn(progress.headTurnId);
           if (!turnRead.ok && turnRead.reason === "invalid") headInvalid = true;
         }
@@ -191,12 +209,15 @@ export class TavolaService {
         state,
         latestRecap,
         updatedAt: campaign.updatedAt,
+        lastActivityAt: laterTimestamp(campaign.updatedAt, headCreatedAt),
         revision: record.revision,
       });
     }
     campaigns.sort((left, right) => {
-      if (left.updatedAt === right.updatedAt) return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
-      return left.updatedAt < right.updatedAt ? 1 : -1;
+      if (left.lastActivityAt === right.lastActivityAt) {
+        return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
+      }
+      return left.lastActivityAt < right.lastActivityAt ? 1 : -1;
     });
     return { status: 200, body: { campaigns: campaigns.slice(0, CAMPAIGN_SUMMARY_LIMIT) } };
   }
@@ -276,11 +297,14 @@ export class TavolaService {
       const progress = progressRead.progress;
       const activeJobId = this.jobs.activeJobForCampaign(id);
       const inflightJobId = progress?.inflight
-        ? this.jobs.liveOpeningJob(id, progress.inflight.requestId)
+        ? this.jobs.liveTurnJob(id, progress.inflight.requestId)
         : null;
       let headTurn: TurnView | null = null;
       let headInvalid = false;
+      let headRequestId: string | null = null;
       if (progress && progress.headTurnId !== null) {
+        const headNode = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
+        if (headNode) headRequestId = headNode.requestId;
         const turnRead = await this.store.readTurn(progress.headTurnId);
         if (turnRead.ok && turnRead.turn.campaignId === id) headTurn = turnView(turnRead.turn);
         else if (!turnRead.ok && turnRead.reason === "invalid") headInvalid = true;
@@ -295,6 +319,7 @@ export class TavolaService {
       const summary: ProgressSummary | null = progress
         ? {
             headTurnId: progress.headTurnId,
+            headRequestId,
             nodeCount: progress.nodes.length,
             inflightJobId,
             turnLost: progress.turnLost
@@ -306,6 +331,7 @@ export class TavolaService {
           }
         : {
             headTurnId: null,
+            headRequestId: null,
             nodeCount: 0,
             inflightJobId: null,
             turnLost: null,
@@ -386,7 +412,96 @@ export class TavolaService {
     if (jsonByteLength(body) > OPENING_BODY_MAX_BYTES) return bodyTooLarge();
     const validation = validateOpeningBody(body);
     if (!validation.ok) return invalidInput(validation.issues);
-    return this.opening.start(campaignId, validation.requestId);
+    return this.turns.startOpening(campaignId, validation.requestId);
+  }
+
+  async handleStartAct(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    if (jsonByteLength(body) > TURN_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateActBody(body);
+    if (!validation.ok) {
+      if ("unsupported" in validation) {
+        return {
+          status: 400,
+          body: { error: "unsupported_action", message: "Try actions are not available yet." },
+        };
+      }
+      return invalidInput(validation.issues);
+    }
+    return this.turns.startAct(
+      campaignId,
+      validation.requestId,
+      validation.expectedHeadRequestId,
+      validation.action,
+    );
+  }
+
+  async handleStartCorrection(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    if (jsonByteLength(body) > CORRECTION_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateCorrectionBody(body);
+    if (!validation.ok) return invalidInput(validation.issues);
+    return this.turns.startCorrection(
+      campaignId,
+      validation.requestId,
+      validation.expectedHeadRequestId,
+      validation.edits,
+    );
+  }
+
+  async handleGetPlans(campaignId: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    return this.queue.run(campaignId, async () => {
+      const read = await this.store.readCampaignRecord(campaignId);
+      if (!read.ok) {
+        if (read.reason === "not_found") {
+          return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+        }
+        if (read.reason === "unsupported") {
+          return {
+            status: 409,
+            body: { error: "unsupported", message: "This campaign uses a newer schema version." },
+          };
+        }
+        return storedInvalid();
+      }
+      await this.recoverFirstTouchWithCampaign(read.campaign);
+      const progressRead = await this.store.readProgress(campaignId);
+      if (!progressRead.ok) {
+        return {
+          status: 500,
+          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+        };
+      }
+      const progress = progressRead.progress;
+      if (!progress || progress.headTurnId === null) {
+        return {
+          status: 200,
+          body: { headTurnId: null, headRequestId: null, npcs: [], pressures: [] },
+        };
+      }
+      const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
+      const turnRead = await this.store.readTurn(progress.headTurnId);
+      if (!node || !turnRead.ok || turnRead.turn.campaignId !== campaignId) {
+        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+      }
+      const view = plansView(turnRead.turn);
+      return {
+        status: 200,
+        body: {
+          headTurnId: node.turnId,
+          headRequestId: node.requestId,
+          npcs: view.npcs,
+          pressures: view.pressures,
+        },
+      };
+    });
   }
 
   async handleGetTurn(campaignId: unknown, turnId: unknown): Promise<RouteResult> {
@@ -443,7 +558,11 @@ export class TavolaService {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const cancelled = this.jobs.cancel(jobId);
     if (!cancelled) return { status: 404, body: { error: "not_found", message: "Job not found." } };
-    if (cancelled.kind === "opening" && cancelled.changed && cancelled.requestId) {
+    if (
+      (cancelled.kind === "opening" || cancelled.kind === "act") &&
+      cancelled.changed &&
+      cancelled.requestId
+    ) {
       await scheduleClearInflight(
         this.queue,
         this.store,

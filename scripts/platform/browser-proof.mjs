@@ -425,6 +425,72 @@ export async function startCampaignViaUi(page) {
   };
 }
 
+export async function composerState(page) {
+  const element = tavolaElement(page);
+  return {
+    sayChecked: await element.locator('[data-testid="composer-kind-say"]').isChecked(),
+    doChecked: await element.locator('[data-testid="composer-kind-do"]').isChecked(),
+    text: await element.locator('[data-testid="composer-text"]').inputValue(),
+    sendDisabled: await element.locator('[data-testid="composer-send"]').isDisabled(),
+  };
+}
+
+export async function clickChoiceButton(page, index) {
+  const element = tavolaElement(page);
+  const button = element.locator(`[data-testid="choice-${index}"]`);
+  await button.waitFor({ state: "visible", timeout: 15_000 });
+  await button.click();
+  return ((await button.textContent()) ?? "").trim();
+}
+
+export async function sendActViaUi(page, action) {
+  const element = tavolaElement(page);
+  await element.locator(`[data-testid="composer-kind-${action.kind}"]`).check();
+  await element.locator('[data-testid="composer-text"]').fill(action.text);
+  const send = element.locator('[data-testid="composer-send"]');
+  await send.waitFor({ state: "visible", timeout: 15_000 });
+  const responsePromise = page.waitForResponse(
+    (candidate) => {
+      const pathname = new URL(candidate.url()).pathname;
+      return (
+        candidate.request().method() === "POST" && /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(pathname)
+      );
+    },
+    { timeout: 30_000 },
+  );
+  await send.click();
+  const response = await responsePromise;
+  const body = await response.json();
+  const requestBody = response.request().postDataJSON();
+  if (response.status() !== 202) {
+    throw new Error(`UI act start returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
+  }
+  return { status: response.status(), body, requestBody };
+}
+
+export async function waitForPlayAction(page, expected, timeoutMs = 30_000) {
+  const element = tavolaElement(page);
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    const action = element.locator('[data-testid="turn-action"]');
+    if ((await action.count()) > 0) {
+      last = ((await action.first().textContent()) ?? "").trim();
+      if (last.includes(expected)) return last;
+    }
+    await delay(200);
+  }
+  throw new Error(`Play action did not show ${JSON.stringify(expected)}; last ${JSON.stringify(last)}`);
+}
+
+export async function openCampaignTab(page, tab) {
+  const element = tavolaElement(page);
+  const button = element.locator(`[data-testid="tab-${tab}"]`);
+  await button.waitFor({ state: "visible", timeout: 15_000 });
+  await button.click();
+  await element.locator(`[data-testid="campaign-${tab}"]`).waitFor({ state: "visible", timeout: 15_000 });
+}
+
 export async function reloadTavola(page) {
   await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
   return ensureTavolaOpen(page);
