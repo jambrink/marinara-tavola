@@ -24,6 +24,7 @@ export const STYLES = `
     background: var(--background, transparent);
     color: inherit;
     font: inherit;
+    scroll-margin-block: 80px;
   }
   .tavola textarea { min-height: 88px; resize: vertical; }
   .tavola button {
@@ -85,9 +86,17 @@ export const STYLES = `
     border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
   }
   .tavola-row-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  .tavola-state { font-weight: 600; }
+  .tavola-notice p { overflow-wrap: anywhere; }
   .tavola-beats { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 10px; }
   .tavola-beats li p { margin-top: 4px; overflow-wrap: anywhere; }
-  .tavola-choice-list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 6px; }
+  .tavola-choice-list, .tavola-notice-list {
+    margin: 0;
+    padding-inline-start: 1.25rem;
+    display: grid;
+    gap: 6px;
+    overflow-wrap: anywhere;
+  }
   .tavola-result-stack section { display: grid; gap: 8px; }
   .tavola-metrics {
     display: grid;

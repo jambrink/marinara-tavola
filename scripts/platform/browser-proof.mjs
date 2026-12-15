@@ -93,31 +93,126 @@ export async function openHomeAndTavola(page, baseUrl) {
   return ensureTavolaOpen(page);
 }
 
-async function waitForDetail(page, title) {
+const FIELD_TEST_IDS = {
+  title: "setup-title",
+  premise: "setup-premise",
+  tone: "setup-tone",
+  writingDirections: "setup-writing-directions",
+  playerName: "setup-player-name",
+  playerDescription: "setup-player-description",
+  contentSetting: "setup-content-setting",
+  contentLimits: "setup-content-limits",
+};
+
+const LABEL_FIELDS = {
+  Title: "title",
+  Premise: "premise",
+  Tone: "tone",
+  "Writing directions": "writingDirections",
+  "Player name": "playerName",
+  "Player description": "playerDescription",
+  "Content setting": "contentSetting",
+  "Content limits": "contentLimits",
+};
+
+async function waitForTextClear(page, text) {
   const element = tavolaElement(page);
-  await element.getByRole("heading", { name: title, level: 2 }).waitFor({ timeout: 30_000 });
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const present = await element.evaluate(
+      (node, marker) => (node.shadowRoot?.textContent ?? "").includes(marker),
+      text,
+    );
+    if (!present) return;
+    await delay(150);
+  }
+  throw new Error(`Tavola text did not clear: ${text}`);
 }
 
-async function waitForList(page) {
+export async function waitForList(page) {
   const element = tavolaElement(page);
-  await element.getByRole("heading", { name: "Campaigns", level: 2 }).waitFor({ timeout: 30_000 });
-  await element.getByRole("heading", { name: "New campaign", level: 2 }).waitFor({ timeout: 30_000 });
+  await element.locator('[data-testid="campaigns-screen"]').waitFor({ state: "visible", timeout: 30_000 });
+  await waitForTextClear(page, "Loading campaigns.");
+}
+
+export async function waitForSetup(page) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="setup-screen"]').waitFor({ state: "visible", timeout: 30_000 });
+  await waitForTextClear(page, "Loading campaign.");
+}
+
+export async function waitForPlay(page) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 30_000 });
+  await waitForTextClear(page, "Loading campaign.");
+}
+
+export async function waitForTavolaScreen(page) {
+  const element = tavolaElement(page);
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    const state = await element.evaluate((node) => {
+      const root = node.shadowRoot;
+      if (!root) return { loading: true, screen: null };
+      const text = root.textContent ?? "";
+      const screen = root.querySelector('[data-testid="campaigns-screen"]')
+        ? "campaigns"
+        : root.querySelector('[data-testid="setup-screen"]')
+          ? "setup"
+          : root.querySelector('[data-testid="play-screen"]')
+            ? "play"
+            : null;
+      return {
+        loading: text.includes("Loading campaigns.") || text.includes("Loading campaign."),
+        screen,
+      };
+    });
+    if (!state.loading && state.screen) return state;
+    await delay(250);
+  }
+  throw new Error("Tavola view did not finish loading.");
 }
 
 export async function backToCampaigns(page) {
   const element = tavolaElement(page);
-  await element.getByRole("button", { name: "Back to Campaigns", exact: true }).click();
+  const list = element.locator('[data-testid="campaigns-screen"]');
+  if (
+    (await list.count()) > 0 &&
+    (await list
+      .first()
+      .isVisible()
+      .catch(() => false))
+  ) {
+    await waitForList(page);
+    return;
+  }
+  const back = element.getByRole("button", { name: "Back to Campaigns", exact: true }).first();
+  await back.waitFor({ state: "visible", timeout: 20_000 });
+  await back.click();
   await waitForList(page);
+}
+
+export async function newCampaignViaUi(page) {
+  const element = tavolaElement(page);
+  await waitForList(page);
+  await element.locator('[data-testid="new-campaign"]').click();
+  await waitForSetup(page);
+}
+
+export async function fillSetupFields(page, fields) {
+  const element = tavolaElement(page);
+  for (const [field, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    const testId = FIELD_TEST_IDS[field];
+    if (!testId) throw new Error(`Unknown campaign field: ${field}`);
+    await element.locator(`[data-testid="${testId}"]`).fill(String(value));
+  }
 }
 
 export async function createCampaignViaUi(page, fields) {
   const element = tavolaElement(page);
-  await waitForList(page);
-  await element.getByLabel("Title", { exact: true }).fill(fields.title);
-  await element.getByLabel("Premise", { exact: true }).fill(fields.premise);
-  await element.getByLabel("Tone", { exact: true }).fill(fields.tone);
-  await element.getByLabel("Player name", { exact: true }).fill(fields.playerName);
-  await element.getByLabel("Player description", { exact: true }).fill(fields.playerDescription);
+  await newCampaignViaUi(page);
+  await fillSetupFields(page, fields);
   const [response] = await Promise.all([
     page.waitForResponse(
       (candidate) =>
@@ -125,38 +220,71 @@ export async function createCampaignViaUi(page, fields) {
         candidate.request().method() === "POST",
       { timeout: 30_000 },
     ),
-    element.getByRole("button", { name: "Create campaign", exact: true }).click(),
+    element.locator('[data-testid="setup-save"]').click(),
   ]);
   const body = await response.json();
   if (response.status() !== 201) {
     throw new Error(`UI campaign create returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
   }
-  await waitForDetail(page, fields.title);
+  await element
+    .locator('[data-testid="setup-save-notice"]')
+    .filter({ hasText: "Campaign saved." })
+    .waitFor({ timeout: 15_000 });
+  await waitForSetup(page);
   return { status: response.status(), body };
 }
 
 export async function openCampaignViaUi(page, title) {
   const element = tavolaElement(page);
   await waitForList(page);
-  await element.getByRole("button", { name: `Open ${title}`, exact: true }).click();
-  await waitForDetail(page, title);
+  const rows = element.locator('[data-testid="campaign-row"]');
+  const count = await rows.count();
+  for (let index = 0; index < count; index += 1) {
+    const row = rows.nth(index);
+    const rowTitle = (await row.locator("strong").textContent())?.trim() ?? "";
+    if (rowTitle !== title) continue;
+    const action = row.locator('[data-testid="campaign-action"]');
+    const label = (await action.getAttribute("aria-label")) ?? "";
+    await action.click();
+    if (label.startsWith("Resume setup")) {
+      await waitForSetup(page);
+      return { screen: "setup", label };
+    }
+    await waitForPlay(page);
+    return { screen: "play", label };
+  }
+  throw new Error(`Campaign row not found: ${title}`);
 }
 
 export async function listTitlesViaUi(page) {
   const element = tavolaElement(page);
   await waitForList(page);
-  return element.locator(".tavola-row-text strong").allTextContents();
+  return element.locator('[data-testid="campaign-list"] strong').allTextContents();
 }
 
 export async function readFieldValue(page, label) {
-  return tavolaElement(page).getByLabel(label, { exact: true }).inputValue();
+  const field = LABEL_FIELDS[label];
+  const testId = field ? FIELD_TEST_IDS[field] : null;
+  if (!testId) throw new Error(`Unknown campaign field label: ${label}`);
+  return tavolaElement(page).locator(`[data-testid="${testId}"]`).inputValue();
+}
+
+export async function waitForFieldValue(page, label, expected, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  let value = null;
+  while (Date.now() < deadline) {
+    value = await readFieldValue(page, label);
+    if (value === expected) return value;
+    await delay(150);
+  }
+  throw new Error(
+    `Field ${label} did not become ${JSON.stringify(expected)}; last value ${JSON.stringify(value)}`,
+  );
 }
 
 export async function editCampaignViaUi(page, fields) {
   const element = tavolaElement(page);
-  for (const [label, value] of Object.entries(fields)) {
-    await element.getByLabel(label, { exact: true }).fill(value);
-  }
+  await fillSetupFields(page, fields);
   const [response] = await Promise.all([
     page.waitForResponse(
       (candidate) => {
@@ -167,21 +295,22 @@ export async function editCampaignViaUi(page, fields) {
       },
       { timeout: 30_000 },
     ),
-    element.getByRole("button", { name: "Save", exact: true }).click(),
+    element.locator('[data-testid="setup-save"]').click(),
   ]);
   const body = await response.json();
   if (response.status() !== 200) {
     throw new Error(`UI campaign save returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
   }
-  await element.getByText("Campaign saved.", { exact: true }).first().waitFor({ timeout: 15_000 });
+  await element
+    .locator('[data-testid="setup-save-notice"]')
+    .filter({ hasText: "Campaign saved." })
+    .waitFor({ timeout: 15_000 });
   return { status: response.status(), body };
 }
 
 export async function saveStaleEditViaUi(page, fields) {
   const element = tavolaElement(page);
-  for (const [label, value] of Object.entries(fields)) {
-    await element.getByLabel(label, { exact: true }).fill(value);
-  }
+  await fillSetupFields(page, fields);
   const [response] = await Promise.all([
     page.waitForResponse(
       (candidate) => {
@@ -192,22 +321,108 @@ export async function saveStaleEditViaUi(page, fields) {
       },
       { timeout: 30_000 },
     ),
-    element.getByRole("button", { name: "Save", exact: true }).click(),
+    element.locator('[data-testid="setup-save"]').click(),
   ]);
   const body = await response.json();
-  await element
+  const conflict = element.locator('[data-testid="setup-conflict"]');
+  await conflict.waitFor({ state: "visible", timeout: 15_000 });
+  await conflict
     .getByText("This campaign changed elsewhere", { exact: true })
     .first()
     .waitFor({ timeout: 15_000 });
   const currentRevision = body?.currentRevision;
   if (typeof currentRevision === "number") {
-    await element
+    await conflict
       .getByText(`The current revision is ${currentRevision}.`, { exact: true })
       .first()
       .waitFor({ timeout: 15_000 });
   }
-  const saveDisabled = await element.getByRole("button", { name: "Save", exact: true }).isDisabled();
+  const saveDisabled = await element.locator('[data-testid="setup-save"]').isDisabled();
   return { status: response.status(), body, saveDisabled };
+}
+
+export async function reloadLatestViaUi(page) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="setup-reload-latest"]').click();
+  await element.locator('[data-testid="setup-conflict"]').waitFor({ state: "detached", timeout: 15_000 });
+  await waitForSetup(page);
+}
+
+export async function selectConnectionViaUi(page, connectionName) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="setup-connection-picker"]').click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  try {
+    await row.waitFor({ state: "visible", timeout: 20_000 });
+  } catch (error) {
+    const snapshot = await dialog.evaluate((node) => ({
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1200),
+      buttons: [...node.querySelectorAll("button")]
+        .map((button) => ({
+          label: button.getAttribute("aria-label"),
+          text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+        }))
+        .slice(0, 40),
+    }));
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Connection picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
+    );
+  }
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const notice = element.locator('[data-testid="setup-connection-notice"]');
+  await notice
+    .filter({ hasText: "Narrator connection selected. Save or start the campaign to keep it." })
+    .waitFor({ timeout: 15_000 });
+  const connectionText = (
+    (await element.locator('[data-testid="setup-connection-value"]').textContent()) ?? ""
+  ).trim();
+  return { notice: (await notice.textContent())?.trim() ?? "", connectionText };
+}
+
+export async function startCampaignViaUi(page) {
+  const element = tavolaElement(page);
+  const createPromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/campaigns" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  const openingPromise = page.waitForResponse(
+    (candidate) => {
+      const pathname = new URL(candidate.url()).pathname;
+      return (
+        candidate.request().method() === "POST" &&
+        /^\/api\/tavola\/campaigns\/[^/]+\/opening$/u.test(pathname)
+      );
+    },
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="setup-start"]').click();
+  const createResponse = await createPromise;
+  const createBody = await createResponse.json();
+  const openingResponse = await openingPromise;
+  const openingBody = await openingResponse.json();
+  if (createResponse.status() !== 201) {
+    throw new Error(
+      `UI campaign create during start returned HTTP ${createResponse.status()}: ${JSON.stringify(createBody)}`,
+    );
+  }
+  if (openingResponse.status() !== 202) {
+    throw new Error(
+      `UI opening start returned HTTP ${openingResponse.status()}: ${JSON.stringify(openingBody)}`,
+    );
+  }
+  await waitForPlay(page);
+  return {
+    createStatus: createResponse.status(),
+    createBody,
+    openingStatus: openingResponse.status(),
+    openingBody,
+  };
 }
 
 export async function reloadTavola(page) {
@@ -411,78 +626,4 @@ export async function remoteSignInProof({ browser, lanUrl, username, password, c
   } finally {
     await context.close();
   }
-}
-
-export async function selectConnectionViaUi(page, connectionName) {
-  const element = tavolaElement(page);
-  await element.getByRole("button", { name: "Choose connection", exact: true }).click();
-  const dialog = page.locator(".connection-picker-dialog").first();
-  await dialog.waitFor({ state: "visible", timeout: 20_000 });
-  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
-  await row.waitFor({ state: "visible", timeout: 20_000 });
-  const [response] = await Promise.all([
-    page.waitForResponse(
-      (candidate) => {
-        const pathname = new URL(candidate.url()).pathname;
-        return (
-          candidate.request().method() === "PATCH" && /^\/api\/tavola\/campaigns\/[^/]+$/u.test(pathname)
-        );
-      },
-      { timeout: 30_000 },
-    ),
-    row.click(),
-  ]);
-  const body = await response.json();
-  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
-  if (response.status() !== 200) {
-    throw new Error(`UI connection save returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
-  }
-  await element.getByText("Narrator connection saved.", { exact: true }).first().waitFor({ timeout: 15_000 });
-  return { status: response.status(), body };
-}
-
-export async function sendProbeViaUi(page, actionText) {
-  const element = tavolaElement(page);
-  await element.getByLabel("Action", { exact: true }).fill(actionText);
-  const [response] = await Promise.all([
-    page.waitForResponse(
-      (candidate) => {
-        const pathname = new URL(candidate.url()).pathname;
-        return (
-          candidate.request().method() === "POST" &&
-          /^\/api\/tavola\/campaigns\/[^/]+\/probes$/u.test(pathname)
-        );
-      },
-      { timeout: 30_000 },
-    ),
-    element.getByRole("button", { name: "Send probe", exact: true }).click(),
-  ]);
-  const body = await response.json();
-  return { status: response.status(), body };
-}
-
-export async function waitForProbeUiOutcome(page, timeoutMs) {
-  const element = tavolaElement(page);
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const state = await element.evaluate((node) => {
-      const root = node.shadowRoot;
-      if (!root) return { result: false, errors: [], running: false };
-      const errors = [...root.querySelectorAll(".tavola-error-title")].map(
-        (entry) => entry.textContent?.trim() ?? "",
-      );
-      return {
-        result: Boolean(root.querySelector(".tavola-result-stack")),
-        errors,
-        running: Boolean(root.textContent?.includes("Probe running.")),
-      };
-    });
-    if (state.result) return { outcome: "validated_beats", errors: state.errors };
-    if (state.errors.includes("Probe failed")) return { outcome: "failed", errors: state.errors };
-    if (state.errors.includes("Probe cancelled")) return { outcome: "cancelled", errors: state.errors };
-    if (state.errors.includes("Probe request failed"))
-      return { outcome: "start_failed", errors: state.errors };
-    await delay(500);
-  }
-  throw new Error("The UI did not show a probe result or bounded error before the timeout.");
 }

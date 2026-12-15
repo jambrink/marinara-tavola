@@ -1,6 +1,14 @@
-import type { ProbeResponse } from "../core/probe.ts";
-import type { SemanticItemKind, SemanticViolationEffect } from "../core/semantic-effects.ts";
-import { mapApiError, type MappedError } from "./pure.ts";
+import type { Notice } from "../core/notices.ts";
+import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
+import {
+  clientError,
+  mapApiError,
+  parseOpeningStartPayload,
+  type CampaignFieldsShape,
+  type CampaignState,
+  type MappedError,
+  type OpeningStartPayload,
+} from "./pure.ts";
 
 const API_BASE = "/api/tavola";
 const CSRF_HEADER = "x-marinara-csrf";
@@ -61,7 +69,8 @@ async function requestJson<T>(options: RequestOptions): Promise<T> {
 export interface CampaignSummary {
   id: string;
   title: string;
-  createdAt: string;
+  state: CampaignState;
+  latestRecap: string | null;
   updatedAt: string;
   revision: number;
 }
@@ -72,101 +81,88 @@ export interface Campaign {
   title: string;
   premise: string;
   tone: string;
+  writingDirections: string;
   playerName: string;
   playerDescription: string;
+  contentSetting: string;
+  contentLimits: string;
   narratorConnectionId: string | null;
+  rulesVersion: number;
+  lifecycle: "ready" | "importing";
+  savePoints: Array<{ id: string; name: string; turnId: string; createdAt: string }>;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface CampaignFields {
-  title: string;
-  premise: string;
-  tone: string;
-  playerName: string;
-  playerDescription: string;
+export type CampaignFields = CampaignFieldsShape;
+
+export interface CampaignWriteResponse {
+  campaign: Campaign;
+  revision: number;
+}
+
+export interface ProgressSummary {
+  headTurnId: string | null;
+  nodeCount: number;
+  inflightJobId: string | null;
+  turnLost: { at: string; lostTurnIds: string[] } | null;
+}
+
+export interface TurnView {
+  id: string;
+  campaignId: string;
+  kind: "opening";
+  storyPoint: number;
+  createdAt: string;
+  beats: ValidatedBeat[];
+  recap: string;
+  choices: ValidatedChoice[];
+  notices: Notice[];
 }
 
 export interface CampaignDetailResponse {
-  campaign: Campaign;
+  campaign: Campaign | null;
   revision: number;
+  state: CampaignState;
+  progress: ProgressSummary | null;
+  headTurn: TurnView | null;
 }
 
 export interface CampaignListResponse {
   campaigns: CampaignSummary[];
 }
 
-export interface ProbeAction {
-  kind: "say" | "do" | "try";
-  text: string;
+export interface OpeningJobError {
+  code: string;
+  message: string;
 }
 
-export interface ProbeMetrics {
-  latencyMs: number;
-  finishReason: string | null;
-  promptTokens: number | null;
-  outputTokens: number | null;
-  reasoningTokens: number | null;
-  reasoningTokenSource: "facade_usage" | "unavailable";
-  reasoningEffort: "none" | "low" | "medium" | "high" | null;
-  mode: "opening" | "turn";
-  contextLimit: number | null;
-  outputLimit: number;
-  modelName: string;
-  providerImplementation: string;
-  unknownContextLimit: boolean;
-  jsonParsedFirstPass: boolean | null;
-  schemaValidFirstPass: boolean | null;
-  strictCompliantFirstPass: boolean | null;
-  repairAttempted: boolean;
-  repairSucceeded: boolean;
-  finalUsable: boolean;
-  strictCompliantFinal: boolean;
-  semanticViolationCount: number;
-  rejectedItemCount: number;
-  rejectedItemCountByKind: Record<SemanticItemKind, number>;
-  droppedFieldCount: number;
-  semanticErrorCodes: Array<{
-    path: string;
-    code: string;
-    refShape:
-      | "new_ref_in_range"
-      | "new_ref_out_of_range"
-      | "fixture_id"
-      | "id_like_unknown"
-      | "player_keyword"
-      | "name_like"
-      | "empty"
-      | "other";
-    effect: SemanticViolationEffect;
-    itemKind: SemanticItemKind | null;
-  }>;
-  capacityFailure: boolean;
-}
-
-export type ProbeJobStatus = "running" | "succeeded" | "failed" | "cancelled";
-
-export interface ProbeJobView {
+export interface OpeningJobView {
   jobId: string;
   campaignId: string;
   requestId: string | null;
-  status: ProbeJobStatus;
+  kind: string;
+  status: string;
   startedAt: string;
-  finishedAt: string | null;
-  metrics: ProbeMetrics;
-  result?: ProbeResponse;
-  error?: { code: string; message: string };
+  elapsedMs: number;
+  turnId?: string;
+  error?: OpeningJobError;
 }
 
-export interface StartProbeResponse {
-  jobId: string;
+export interface CampaignCreateInput extends CampaignFieldsShape {
+  narratorConnectionId: string | null;
+}
+
+export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
+  expectedRevision: number;
+  narratorConnectionId?: string | null;
 }
 
 export function listCampaigns(signal?: AbortSignal): Promise<CampaignListResponse> {
   return requestJson({ method: "GET", path: "/campaigns", signal });
 }
 
-export function createCampaign(input: CampaignFields): Promise<CampaignDetailResponse> {
+export function createCampaign(input: CampaignCreateInput): Promise<CampaignWriteResponse> {
   return requestJson({ method: "POST", path: "/campaigns", body: input });
 }
 
@@ -174,7 +170,7 @@ export function getCampaign(id: string, signal?: AbortSignal): Promise<CampaignD
   return requestJson({ method: "GET", path: `/campaigns/${encodeURIComponent(id)}`, signal });
 }
 
-export function patchCampaign(id: string, patch: Record<string, unknown>): Promise<CampaignDetailResponse> {
+export function patchCampaign(id: string, patch: CampaignPatchInput): Promise<CampaignWriteResponse> {
   return requestJson({
     method: "PATCH",
     path: `/campaigns/${encodeURIComponent(id)}`,
@@ -182,20 +178,26 @@ export function patchCampaign(id: string, patch: Record<string, unknown>): Promi
   });
 }
 
-export function startProbe(campaignId: string, action: ProbeAction): Promise<StartProbeResponse> {
+export async function startOpening(campaignId: string, requestId: string): Promise<OpeningStartPayload> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/opening`,
+    body: { requestId, expectedHeadRequestId: null },
+  });
+  const parsed = parseOpeningStartPayload(payload);
+  if (!parsed) throw new TavolaApiError(clientError("The opening response was not valid."));
+  return parsed;
+}
+
+export function getJob(jobId: string, signal?: AbortSignal): Promise<OpeningJobView> {
+  return requestJson({ method: "GET", path: `/jobs/${encodeURIComponent(jobId)}`, signal });
+}
+
+export function cancelJob(jobId: string): Promise<OpeningJobView> {
   return requestJson({
     method: "POST",
-    path: `/campaigns/${encodeURIComponent(campaignId)}/probes`,
-    body: { action },
+    path: `/jobs/${encodeURIComponent(jobId)}/cancel`,
   });
-}
-
-export function getProbe(jobId: string, signal?: AbortSignal): Promise<ProbeJobView> {
-  return requestJson({ method: "GET", path: `/probes/${encodeURIComponent(jobId)}`, signal });
-}
-
-export function cancelProbe(jobId: string): Promise<ProbeJobView> {
-  return requestJson({ method: "POST", path: `/probes/${encodeURIComponent(jobId)}/cancel` });
 }
 
 export function toMappedError(error: unknown): MappedError {

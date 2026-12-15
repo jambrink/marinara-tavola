@@ -11,6 +11,7 @@ import {
   createFakeLanguageModels,
   createFakeLogger,
   defaultProbeResponse,
+  turnListCalls,
   waitForJob,
 } from "./fake-host.mjs";
 
@@ -52,10 +53,14 @@ test("activate registers routes under /api/tavola and campaign create, list, get
     [
       "GET /campaigns",
       "GET /campaigns/:id",
+      "GET /campaigns/:id/turns/:turnId",
+      "GET /jobs/:jobId",
       "GET /probes/:jobId",
       "PATCH /campaigns/:id",
       "POST /campaigns",
+      "POST /campaigns/:id/opening",
       "POST /campaigns/:id/probes",
+      "POST /jobs/:jobId/cancel",
       "POST /probes/:jobId/cancel",
     ],
   );
@@ -66,7 +71,8 @@ test("activate registers routes under /api/tavola and campaign create, list, get
 
   const created = await createCampaign(host.invoke);
   assert.equal(created.revision, 1);
-  assert.equal(created.campaign.schemaVersion, 1);
+  assert.equal(created.campaign.schemaVersion, 2);
+  assert.equal(Object.hasOwn(created.campaign, "seed"), false);
   assert.match(created.campaign.id, /^tavola:campaign:[0-9a-f-]{36}$/);
   assert.equal(created.campaign.title, "Flooded City");
   assert.equal(created.campaign.narratorConnectionId, "conn-1");
@@ -298,10 +304,10 @@ test("probe success returns validated beats and metrics without changing campaig
   const result = settled.body.result;
   assert.equal(result.beats[0].text, "Rain falls on the river city.");
   assert.equal(result.changes.npcs[0].id, "tavola:npc:req-1:0");
-  assert.equal(result.changes.quests[0].id, "tavola:quest:req-1:1");
+  assert.equal(result.changes.pressures[0].id, "tavola:pressure:req-1:1");
+  assert.equal(result.changes.quests[0].id, "tavola:quest:req-1:2");
   assert.equal(result.changes.quests[0].giver, "tavola:npc:req-1:0");
-  assert.equal(result.changes.facts[0].id, "tavola:fact:req-1:2");
-  assert.equal(result.changes.pressures[0].id, "tavola:pressure:req-1:3");
+  assert.equal(result.changes.facts[0].id, "tavola:fact:req-1:3");
   assert.equal(result.changes.pressures[0].actor, "tavola:npc:req-1:0");
   assert.deepEqual(result.changes.scene.present, ["tavola:npc:req-1:0"]);
 
@@ -424,9 +430,32 @@ test("a failed repair fails the job with format_invalid", async (t) => {
 
 test("semantic errors are counted and do not trigger repair or fail the probe", async (t) => {
   const bad = JSON.parse(defaultProbeResponse());
-  bad.changes.npcs = [{ op: "create", ref: "new:npc:0", name: "Ferryman", id: "tavola:npc:model-supplied" }];
-  bad.changes.quests = [];
-  bad.changes.pressures = [];
+  bad.changes.npcs = [
+    { op: "create", ref: "new:npc:0", name: "Ferryman", id: "tavola:npc:model-supplied" },
+    { op: "create", ref: "new:npc:1", name: "Warden" },
+  ];
+  bad.changes.quests = [
+    {
+      op: "create",
+      ref: "new:quest:0",
+      title: "Find a boat",
+      kind: "main",
+      objective: "Get across the river.",
+      giver: "new:npc:1",
+    },
+  ];
+  bad.changes.pressures = [
+    {
+      op: "create",
+      ref: "new:pressure:0",
+      name: "Lock Guild",
+      goal: "Control the locks",
+      nextMove: "Close the gates",
+      sign: "Chains rattle",
+      consequence: "The river is sealed.",
+      actor: "new:npc:1",
+    },
+  ];
   const host = await setup({
     "conn-1": {
       chat: () => ({ content: JSON.stringify(bad), finishReason: "stop" }),
@@ -446,10 +475,10 @@ test("semantic errors are counted and do not trigger repair or fail the probe", 
   assert.equal(settled.body.metrics.finalUsable, true);
   assert.equal(settled.body.metrics.strictCompliantFinal, false);
   assert.equal(settled.body.metrics.semanticViolationCount, 2);
-  assert.equal(settled.body.metrics.rejectedItemCount, 2);
+  assert.equal(settled.body.metrics.rejectedItemCount, 1);
   assert.equal(settled.body.metrics.rejectedItemCountByKind.npc_op, 1);
-  assert.equal(settled.body.metrics.rejectedItemCountByKind.scene, 1);
-  assert.equal(settled.body.metrics.droppedFieldCount, 0);
+  assert.equal(settled.body.metrics.rejectedItemCountByKind.scene, 0);
+  assert.equal(settled.body.metrics.droppedFieldCount, 1);
   assert.deepEqual(settled.body.metrics.semanticErrorCodes, [
     {
       path: "changes.npcs[0].id",
@@ -460,14 +489,17 @@ test("semantic errors are counted and do not trigger repair or fail the probe", 
     },
     {
       path: "changes.scene.present[0]",
-      code: "local_ref_unknown",
+      code: "optional_ref_unknown",
       refShape: "new_ref_in_range",
-      effect: "item_rejected",
-      itemKind: "scene",
+      effect: "field_dropped",
+      itemKind: null,
     },
   ]);
   assert.equal(host.models.calls.chatComplete, 1);
-  assert.equal(settled.body.result.changes.npcs.length, 0);
+  assert.equal(settled.body.result.changes.npcs.length, 1);
+  assert.equal(settled.body.result.changes.npcs[0].name, "Warden");
+  assert.equal(settled.body.result.changes.scene.location, "River dock");
+  assert.deepEqual(settled.body.result.changes.scene.present, []);
 });
 
 test("semantic error codes are bounded and carry only path, code, refShape, effect, and itemKind", async (t) => {
@@ -498,6 +530,7 @@ test("semantic error codes are bounded and carry only path, code, refShape, effe
   const created = await createCampaign(host.invoke);
   const started = await host.invoke("POST", `/campaigns/${created.campaign.id}/probes`, {
     action: { kind: "do", text: "I wait." },
+    mode: "turn",
   });
   const settled = await waitForJob(host.invoke, started.body.jobId);
   assert.equal(settled.body.status, "succeeded");
@@ -526,7 +559,7 @@ test("semantic error codes are bounded and carry only path, code, refShape, effe
   assert.ok(!metricsText.includes("must not be empty"));
 });
 
-test("a response with every beat rejected fails with semantic_invalid and no repair", async (t) => {
+test("a response with every beat rejected gets one repair and fails with semantic_invalid", async (t) => {
   const bad = JSON.parse(defaultProbeResponse());
   bad.beats = [{ kind: "narration", text: "x".repeat(2001) }];
   const host = await setup({
@@ -549,8 +582,9 @@ test("a response with every beat rejected fails with semantic_invalid and no rep
   assert.equal(settled.body.metrics.strictCompliantFirstPass, false);
   assert.equal(settled.body.metrics.finalUsable, false);
   assert.equal(settled.body.metrics.strictCompliantFinal, false);
-  assert.equal(settled.body.metrics.repairAttempted, false);
-  assert.equal(settled.body.metrics.semanticViolationCount, 2);
+  assert.equal(settled.body.metrics.repairAttempted, true);
+  assert.equal(settled.body.metrics.repairSucceeded, false);
+  assert.equal(settled.body.metrics.semanticViolationCount, 3);
   assert.equal(settled.body.metrics.rejectedItemCount, 1);
   assert.equal(settled.body.metrics.rejectedItemCountByKind.beat, 1);
   assert.ok(
@@ -559,7 +593,16 @@ test("a response with every beat rejected fails with semantic_invalid and no rep
         entry.code === "semantic_invalid" && entry.effect === "response_failed" && entry.itemKind === null,
     ),
   );
-  assert.equal(host.models.calls.chatComplete, 1);
+  assert.ok(
+    settled.body.metrics.semanticErrorCodes.some(
+      (entry) =>
+        entry.code === "zero_valid_beats" &&
+        entry.path === "beats" &&
+        entry.effect === "response_failed" &&
+        entry.itemKind === null,
+    ),
+  );
+  assert.equal(host.models.calls.chatComplete, 2);
 });
 
 test("a provider decline finish reason fails with provider_declined and no repair", async (t) => {
@@ -1087,6 +1130,7 @@ test("job status and logs omit credentials, prompt text, and prose in metrics", 
   const id = created.campaign.id;
   const started = await host.invoke("POST", `/campaigns/${id}/probes`, {
     action: { kind: "do", text: "ACTION_SECRET_456" },
+    mode: "turn",
   });
   const settled = await waitForJob(host.invoke, started.body.jobId);
   assert.equal(settled.body.status, "succeeded");
@@ -1119,4 +1163,12 @@ test("unknown jobs return bounded errors", async (t) => {
   assert.equal(missingCancel.status, 404);
   const badId = await host.invoke("GET", "/probes/bad job id!");
   assert.equal(badId.status, 400);
+  const missingJob = await host.invoke("GET", "/jobs/00000000-0000-4000-8000-000000000001");
+  assert.equal(missingJob.status, 404);
+  const missingJobCancel = await host.invoke("POST", "/jobs/00000000-0000-4000-8000-000000000001/cancel");
+  assert.equal(missingJobCancel.status, 404);
+});
+
+test("host routes never list turn documents", () => {
+  assert.deepEqual(turnListCalls, []);
 });

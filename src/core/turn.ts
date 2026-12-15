@@ -1,0 +1,957 @@
+import { isPlainObject, isIntegerInRange, issue, unknownKeys, type ValidationIssue } from "./issues.ts";
+import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
+import {
+  BEAT_KINDS,
+  CHOICE_KINDS,
+  FACT_KINDS,
+  FACT_ID_PATTERN,
+  LOCAL_REF_PATTERN,
+  NPC_ID_PATTERN,
+  PRESSURE_ID_PATTERN,
+  PRESSURE_STATUSES,
+  PROBE_LIMITS,
+  QUEST_ID_PATTERN,
+  QUEST_KINDS,
+  QUEST_STATUSES,
+  RECORD_ID_PATTERN,
+  SAFE_REQUEST_ID_PATTERN,
+  SHA256_HEX_PATTERN,
+  type BeatKind,
+  type ChoiceKind,
+  type FactKind,
+  type PressureStatus,
+  type QuestKind,
+  type QuestStatus,
+} from "./limits.ts";
+import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
+import { PLAYER_REF } from "./proof-scene.ts";
+import type { ValidatedBeat, ValidatedChanges, ValidatedChoice } from "./response.ts";
+import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
+import { canonicalJsonLength } from "./canonical.ts";
+import { rulesForVersion, RULES_VERSION } from "./rules.ts";
+
+export const TURN_SCHEMA_VERSION = 1 as const;
+export const TURN_DOCUMENT_KIND = "turn";
+
+export interface TurnRequestTuple {
+  kind: "opening";
+  parentRequestId: null;
+  expectedHeadRequestId: null;
+  regenerateTargetRequestId: null;
+  action: null | { kind: ChoiceKind; text: string };
+}
+
+export interface TurnResponse {
+  beats: ValidatedBeat[];
+  recap: string;
+  choices: ValidatedChoice[];
+}
+
+export interface TurnModelUsage {
+  promptTokens: number | null;
+  outputTokens: number | null;
+  reasoningTokens: number | null;
+}
+
+export interface TurnModelInfo {
+  modelName: string;
+  providerImplementation: string;
+  usage: TurnModelUsage;
+  latencyMs: number;
+  finishReason: string | null;
+  repairAttempted: boolean;
+  repairSucceeded: boolean;
+}
+
+export interface TurnDocument {
+  schemaVersion: typeof TURN_SCHEMA_VERSION;
+  id: string;
+  campaignId: string;
+  parentId: null;
+  kind: "opening";
+  requestId: string;
+  requestHash: string;
+  request: TurnRequestTuple;
+  storyPoint: number;
+  rulesVersion: number;
+  response: TurnResponse;
+  operations: ValidatedChanges;
+  notices: Notice[];
+  model: TurnModelInfo;
+  stateAfter: WorldSnapshot;
+  createdAt: string;
+}
+
+export type TurnValidationResult =
+  { ok: true; value: TurnDocument } | { ok: false; errors: ValidationIssue[] };
+
+const TURN_KEYS = [
+  "schemaVersion",
+  "id",
+  "campaignId",
+  "parentId",
+  "kind",
+  "requestId",
+  "requestHash",
+  "request",
+  "storyPoint",
+  "rulesVersion",
+  "response",
+  "operations",
+  "notices",
+  "model",
+  "stateAfter",
+  "createdAt",
+] as const;
+const REQUEST_KEYS = [
+  "kind",
+  "parentRequestId",
+  "expectedHeadRequestId",
+  "regenerateTargetRequestId",
+  "action",
+] as const;
+const RESPONSE_KEYS = ["beats", "recap", "choices"] as const;
+const BEAT_KEYS = ["kind", "speaker", "text", "expression"] as const;
+const CHOICE_KEYS = ["kind", "text"] as const;
+const MODEL_KEYS = [
+  "modelName",
+  "providerImplementation",
+  "usage",
+  "latencyMs",
+  "finishReason",
+  "repairAttempted",
+  "repairSucceeded",
+] as const;
+const USAGE_KEYS = ["promptTokens", "outputTokens", "reasoningTokens"] as const;
+const OPERATIONS_KEYS = ["npcs", "quests", "facts", "pressures", "scene"] as const;
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+
+function checkString(
+  value: unknown,
+  path: string,
+  max: number,
+  errors: ValidationIssue[],
+  allowEmpty = false,
+  min = 1,
+): value is string {
+  if (typeof value !== "string") {
+    errors.push(issue(path, "type", "Expected a string."));
+    return false;
+  }
+  if (!allowEmpty && value.trim().length === 0) {
+    errors.push(issue(path, "required", "The value must not be empty."));
+    return false;
+  }
+  if (value.length < min) {
+    errors.push(issue(path, "too_short", "The value is too short."));
+    return false;
+  }
+  if (value.length > max) {
+    errors.push(issue(path, "too_long", "The value is too long."));
+    return false;
+  }
+  return true;
+}
+
+function checkOptionalString(value: unknown, path: string, max: number, errors: ValidationIssue[], min = 1) {
+  if (value === undefined) return;
+  if (value === null) return;
+  checkString(value, path, max, errors, false, min);
+}
+
+function checkResponse(input: unknown, errors: ValidationIssue[]): TurnResponse | null {
+  if (!isPlainObject(input)) {
+    errors.push(issue("response", "response.type", "Response must be an object."));
+    return null;
+  }
+  errors.push(...unknownKeys(input, RESPONSE_KEYS, "response"));
+  const beats: ValidatedBeat[] = [];
+  if (!Array.isArray(input.beats)) {
+    errors.push(issue("response.beats", "beats.type", "Beats must be an array."));
+  } else {
+    if (input.beats.length < 1 || input.beats.length > PROBE_LIMITS.beatsMax) {
+      errors.push(issue("response.beats", "beats.count", "A response needs 1 to 24 beats."));
+    }
+    input.beats.forEach((raw, index) => {
+      const path = `response.beats[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "beat.type", "A beat must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, BEAT_KEYS, path);
+      if (typeof raw.kind !== "string" || !BEAT_KINDS.includes(raw.kind as BeatKind)) {
+        recordErrors.push(issue(`${path}.kind`, "beat.kind", "Beat kind is not valid."));
+      }
+      checkString(raw.text, `${path}.text`, PROBE_LIMITS.beatTextMax, recordErrors);
+      checkOptionalString(raw.speaker, `${path}.speaker`, PROBE_LIMITS.speakerMax, recordErrors);
+      checkOptionalString(raw.expression, `${path}.expression`, PROBE_LIMITS.expressionMax, recordErrors);
+      if (recordErrors.length === 0) {
+        beats.push({
+          kind: raw.kind as BeatKind,
+          text: raw.text as string,
+          ...(raw.speaker !== undefined ? { speaker: raw.speaker as string } : {}),
+          ...(raw.expression !== undefined ? { expression: raw.expression as string } : {}),
+        });
+      }
+      errors.push(...recordErrors);
+    });
+  }
+  if (typeof input.recap !== "string" || Array.from(input.recap).length > PROBE_LIMITS.recapMax) {
+    errors.push(issue("response.recap", "recap.invalid", "Recap must be at most 300 code points."));
+  }
+  const choices: ValidatedChoice[] = [];
+  if (!Array.isArray(input.choices)) {
+    errors.push(issue("response.choices", "choices.type", "Choices must be an array."));
+  } else {
+    if (input.choices.length > PROBE_LIMITS.choicesMax) {
+      errors.push(issue("response.choices", "choices.count", "A response can offer at most 4 choices."));
+    }
+    input.choices.forEach((raw, index) => {
+      const path = `response.choices[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "choice.type", "A choice must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, CHOICE_KEYS, path);
+      if (typeof raw.kind !== "string" || !CHOICE_KINDS.includes(raw.kind as ChoiceKind)) {
+        recordErrors.push(issue(`${path}.kind`, "choice.kind", "Choice kind is not valid."));
+      }
+      checkString(raw.text, `${path}.text`, PROBE_LIMITS.choiceTextMax, recordErrors);
+      if (recordErrors.length === 0) choices.push({ kind: raw.kind as ChoiceKind, text: raw.text as string });
+      errors.push(...recordErrors);
+    });
+  }
+  if (errors.length > 0 && errors.some((entry) => entry.path.startsWith("response"))) return null;
+  return { beats, recap: input.recap as string, choices };
+}
+
+function checkOps(
+  input: unknown,
+  errors: ValidationIssue[],
+  snapshot: WorldSnapshot | null,
+): ValidatedChanges | null {
+  if (!isPlainObject(input)) {
+    errors.push(issue("operations", "operations.type", "Operations must be an object."));
+    return null;
+  }
+  errors.push(...unknownKeys(input, OPERATIONS_KEYS, "operations"));
+  const arrays: Record<"npcs" | "quests" | "facts" | "pressures", unknown[]> = {
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+  };
+  for (const kind of ["npcs", "quests", "facts", "pressures"] as const) {
+    if (!Array.isArray(input[kind])) {
+      errors.push(issue(`operations.${kind}`, "operations.type", "Operations must be an array."));
+    } else {
+      arrays[kind] = input[kind] as unknown[];
+    }
+  }
+  const npcIds = new Set(snapshot?.npcs.map((entry) => entry.id) ?? []);
+  const questIds = new Set(snapshot?.quests.map((entry) => entry.id) ?? []);
+  const pressureIds = new Set(snapshot?.pressures.map((entry) => entry.id) ?? []);
+  const factIds = new Set(snapshot?.facts.map((entry) => entry.id) ?? []);
+  const recordExists = (value: string) =>
+    value === PLAYER_REF ||
+    npcIds.has(value) ||
+    questIds.has(value) ||
+    pressureIds.has(value) ||
+    factIds.has(value);
+  const npcExists = (value: string) => npcIds.has(value);
+  const pressureExists = (value: string) => pressureIds.has(value);
+
+  const npcs: ValidatedChanges["npcs"] = [];
+  arrays.npcs.forEach((raw, index) => {
+    const path = `operations.npcs[${index}]`;
+    if (!isPlainObject(raw)) {
+      errors.push(issue(path, "type", "Expected an operation object."));
+      return;
+    }
+    const recordErrors: ValidationIssue[] = [];
+    if (raw.op === "create") {
+      recordErrors.push(
+        ...unknownKeys(
+          raw,
+          ["op", "id", "name", "role", "summary", "appearance", "speech", "want", "nextAction", "status"],
+          path,
+        ),
+      );
+      if (typeof raw.id !== "string" || !NPC_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.invalid", "NPC id is not valid."));
+      } else if (snapshot && !npcExists(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.unknown", "NPC id is not in the snapshot."));
+      }
+      checkString(raw.name, `${path}.name`, PROBE_LIMITS.nameMax, recordErrors);
+      checkOptionalString(raw.role, `${path}.role`, PROBE_LIMITS.roleMax, recordErrors);
+      checkOptionalString(raw.summary, `${path}.summary`, PROBE_LIMITS.summaryMax, recordErrors);
+      checkOptionalString(raw.appearance, `${path}.appearance`, PROBE_LIMITS.appearanceMax, recordErrors);
+      checkOptionalString(raw.speech, `${path}.speech`, PROBE_LIMITS.speechMax, recordErrors);
+      checkOptionalString(raw.want, `${path}.want`, PROBE_LIMITS.wantMax, recordErrors);
+      checkOptionalString(raw.nextAction, `${path}.nextAction`, PROBE_LIMITS.nextActionMax, recordErrors);
+      checkOptionalString(raw.status, `${path}.status`, PROBE_LIMITS.statusMax, recordErrors);
+      if (recordErrors.length === 0) {
+        npcs.push({
+          op: "create",
+          id: raw.id as string,
+          name: raw.name as string,
+          ...(raw.role !== undefined ? { role: raw.role as string } : {}),
+          ...(raw.summary !== undefined ? { summary: raw.summary as string } : {}),
+          ...(raw.appearance !== undefined ? { appearance: raw.appearance as string } : {}),
+          ...(raw.speech !== undefined ? { speech: raw.speech as string } : {}),
+          ...(raw.want !== undefined ? { want: raw.want as string } : {}),
+          ...(raw.nextAction !== undefined ? { nextAction: raw.nextAction as string } : {}),
+          ...(raw.status !== undefined ? { status: raw.status as string } : {}),
+        });
+      }
+    } else if (raw.op === "update") {
+      recordErrors.push(...unknownKeys(raw, ["op", "id", "changes"], path));
+      if (typeof raw.id !== "string" || !NPC_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.invalid", "NPC id is not valid."));
+      } else if (snapshot && !npcExists(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.unknown", "NPC id is not in the snapshot."));
+      }
+      const changes = raw.changes;
+      const built: Record<string, string> = {};
+      if (!isPlainObject(changes)) {
+        recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
+      } else {
+        const changeKeys = [
+          "name",
+          "role",
+          "summary",
+          "appearance",
+          "speech",
+          "want",
+          "nextAction",
+          "status",
+        ];
+        recordErrors.push(...unknownKeys(changes, changeKeys, `${path}.changes`));
+        let fieldCount = 0;
+        for (const key of changeKeys) {
+          const value = changes[key];
+          if (value === undefined) continue;
+          const max =
+            key === "name"
+              ? PROBE_LIMITS.nameMax
+              : key === "role"
+                ? PROBE_LIMITS.roleMax
+                : key === "summary"
+                  ? PROBE_LIMITS.summaryMax
+                  : key === "appearance"
+                    ? PROBE_LIMITS.appearanceMax
+                    : key === "speech"
+                      ? PROBE_LIMITS.speechMax
+                      : key === "want"
+                        ? PROBE_LIMITS.wantMax
+                        : key === "nextAction"
+                          ? PROBE_LIMITS.nextActionMax
+                          : PROBE_LIMITS.statusMax;
+          if (checkString(value, `${path}.changes.${key}`, max, recordErrors)) {
+            built[key] = value;
+            fieldCount += 1;
+          }
+        }
+        if (fieldCount === 0)
+          recordErrors.push(issue(`${path}.changes`, "empty", "An update needs a field."));
+      }
+      if (recordErrors.length === 0) {
+        npcs.push({
+          op: "update",
+          id: raw.id as string,
+          changes: built as Extract<ValidatedChanges["npcs"][number], { op: "update" }>["changes"],
+        });
+      }
+    } else {
+      recordErrors.push(issue(`${path}.op`, "enum", "Expected create or update."));
+    }
+    errors.push(...recordErrors);
+  });
+
+  const pressures: ValidatedChanges["pressures"] = [];
+  arrays.pressures.forEach((raw, index) => {
+    const path = `operations.pressures[${index}]`;
+    if (!isPlainObject(raw)) {
+      errors.push(issue(path, "type", "Expected an operation object."));
+      return;
+    }
+    const recordErrors: ValidationIssue[] = [];
+    if (raw.op === "create") {
+      recordErrors.push(
+        ...unknownKeys(raw, ["op", "id", "name", "goal", "nextMove", "sign", "consequence", "actor"], path),
+      );
+      if (typeof raw.id !== "string" || !PRESSURE_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.invalid", "Pressure id is not valid."));
+      } else if (snapshot && !pressureExists(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.unknown", "Pressure id is not in the snapshot."));
+      }
+      checkString(raw.name, `${path}.name`, PROBE_LIMITS.nameMax, recordErrors);
+      checkString(raw.goal, `${path}.goal`, PROBE_LIMITS.goalMax, recordErrors);
+      checkString(raw.nextMove, `${path}.nextMove`, PROBE_LIMITS.nextMoveMax, recordErrors);
+      checkString(raw.sign, `${path}.sign`, PROBE_LIMITS.signMax, recordErrors);
+      checkString(raw.consequence, `${path}.consequence`, PROBE_LIMITS.consequenceMax, recordErrors);
+      if (raw.actor !== undefined) {
+        if (typeof raw.actor !== "string" || !NPC_ID_PATTERN.test(raw.actor)) {
+          recordErrors.push(issue(`${path}.actor`, "ref.invalid", "Actor must be an NPC id."));
+        } else if (snapshot && !npcExists(raw.actor)) {
+          recordErrors.push(issue(`${path}.actor`, "id.unknown", "Actor is not in the snapshot."));
+        }
+      }
+      if (recordErrors.length === 0) {
+        pressures.push({
+          op: "create",
+          id: raw.id as string,
+          name: raw.name as string,
+          goal: raw.goal as string,
+          nextMove: raw.nextMove as string,
+          sign: raw.sign as string,
+          consequence: raw.consequence as string,
+          ...(raw.actor !== undefined ? { actor: raw.actor as string } : {}),
+        });
+      }
+    } else if (raw.op === "update") {
+      recordErrors.push(...unknownKeys(raw, ["op", "id", "changes"], path));
+      if (typeof raw.id !== "string" || !PRESSURE_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.invalid", "Pressure id is not valid."));
+      } else if (snapshot && !pressureExists(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.unknown", "Pressure id is not in the snapshot."));
+      }
+      const changes = raw.changes;
+      const built: Record<string, string> = {};
+      if (!isPlainObject(changes)) {
+        recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
+      } else {
+        const changeKeys = ["goal", "nextMove", "sign", "consequence", "status"];
+        recordErrors.push(...unknownKeys(changes, changeKeys, `${path}.changes`));
+        let fieldCount = 0;
+        for (const key of ["goal", "nextMove", "sign", "consequence"] as const) {
+          const value = changes[key];
+          if (value === undefined) continue;
+          const max =
+            key === "goal"
+              ? PROBE_LIMITS.goalMax
+              : key === "nextMove"
+                ? PROBE_LIMITS.nextMoveMax
+                : key === "sign"
+                  ? PROBE_LIMITS.signMax
+                  : PROBE_LIMITS.consequenceMax;
+          if (checkString(value, `${path}.changes.${key}`, max, recordErrors)) {
+            built[key] = value;
+            fieldCount += 1;
+          }
+        }
+        if (changes.status !== undefined) {
+          if (
+            typeof changes.status !== "string" ||
+            !PRESSURE_STATUSES.includes(changes.status as PressureStatus)
+          ) {
+            recordErrors.push(issue(`${path}.changes.status`, "enum", "Pressure status is not valid."));
+          } else {
+            built.status = changes.status;
+            fieldCount += 1;
+          }
+        }
+        if (fieldCount === 0)
+          recordErrors.push(issue(`${path}.changes`, "empty", "An update needs a field."));
+      }
+      if (recordErrors.length === 0) {
+        pressures.push({
+          op: "update",
+          id: raw.id as string,
+          changes: built as Extract<ValidatedChanges["pressures"][number], { op: "update" }>["changes"],
+        });
+      }
+    } else {
+      recordErrors.push(issue(`${path}.op`, "enum", "Expected create or update."));
+    }
+    errors.push(...recordErrors);
+  });
+
+  const quests: ValidatedChanges["quests"] = [];
+  arrays.quests.forEach((raw, index) => {
+    const path = `operations.quests[${index}]`;
+    if (!isPlainObject(raw)) {
+      errors.push(issue(path, "type", "Expected an operation object."));
+      return;
+    }
+    const recordErrors: ValidationIssue[] = [];
+    if (raw.op === "create") {
+      recordErrors.push(
+        ...unknownKeys(
+          raw,
+          ["op", "id", "title", "kind", "objective", "stakes", "giver", "involved", "pressureId"],
+          path,
+        ),
+      );
+      if (typeof raw.id !== "string" || !QUEST_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.invalid", "Quest id is not valid."));
+      } else if (snapshot && !questIds.has(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.unknown", "Quest id is not in the snapshot."));
+      }
+      checkString(raw.title, `${path}.title`, PROBE_LIMITS.questTitleMax, recordErrors);
+      if (typeof raw.kind !== "string" || !QUEST_KINDS.includes(raw.kind as QuestKind)) {
+        recordErrors.push(issue(`${path}.kind`, "enum", "Quest kind is not valid."));
+      }
+      checkString(raw.objective, `${path}.objective`, PROBE_LIMITS.objectiveMax, recordErrors);
+      checkOptionalString(raw.stakes, `${path}.stakes`, PROBE_LIMITS.stakesMax, recordErrors);
+      if (raw.giver !== undefined) {
+        if (typeof raw.giver !== "string" || !NPC_ID_PATTERN.test(raw.giver)) {
+          recordErrors.push(issue(`${path}.giver`, "ref.invalid", "Giver must be an NPC id."));
+        } else if (snapshot && !npcExists(raw.giver)) {
+          recordErrors.push(issue(`${path}.giver`, "id.unknown", "Giver is not in the snapshot."));
+        }
+      }
+      if (raw.involved !== undefined) {
+        if (!Array.isArray(raw.involved) || raw.involved.length > PROBE_LIMITS.involvedMax) {
+          recordErrors.push(
+            issue(`${path}.involved`, "involved.invalid", "Involved must be up to 8 NPC ids."),
+          );
+        } else {
+          raw.involved.forEach((entry, entryIndex) => {
+            if (typeof entry !== "string" || !NPC_ID_PATTERN.test(entry)) {
+              recordErrors.push(
+                issue(`${path}.involved[${entryIndex}]`, "ref.invalid", "Involved entry must be an NPC id."),
+              );
+            } else if (snapshot && !npcExists(entry)) {
+              recordErrors.push(
+                issue(
+                  `${path}.involved[${entryIndex}]`,
+                  "id.unknown",
+                  "Involved NPC is not in the snapshot.",
+                ),
+              );
+            }
+          });
+        }
+      }
+      if (raw.pressureId !== undefined) {
+        if (typeof raw.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(raw.pressureId)) {
+          recordErrors.push(issue(`${path}.pressureId`, "ref.invalid", "Pressure id is not valid."));
+        } else if (snapshot && !pressureExists(raw.pressureId)) {
+          recordErrors.push(issue(`${path}.pressureId`, "id.unknown", "Pressure is not in the snapshot."));
+        }
+      }
+      if (recordErrors.length === 0) {
+        quests.push({
+          op: "create",
+          id: raw.id as string,
+          title: raw.title as string,
+          kind: raw.kind as QuestKind,
+          objective: raw.objective as string,
+          ...(raw.stakes !== undefined ? { stakes: raw.stakes as string } : {}),
+          ...(raw.giver !== undefined ? { giver: raw.giver as string } : {}),
+          ...(raw.involved !== undefined ? { involved: raw.involved as string[] } : {}),
+          ...(raw.pressureId !== undefined ? { pressureId: raw.pressureId as string } : {}),
+        });
+      }
+    } else if (raw.op === "update") {
+      recordErrors.push(...unknownKeys(raw, ["op", "id", "changes"], path));
+      if (typeof raw.id !== "string" || !QUEST_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.invalid", "Quest id is not valid."));
+      } else if (snapshot && !questIds.has(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "id.unknown", "Quest id is not in the snapshot."));
+      }
+      const changes = raw.changes;
+      const built: Record<string, string> = {};
+      if (!isPlainObject(changes)) {
+        recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
+      } else {
+        const changeKeys = ["title", "objective", "stakes", "status"];
+        recordErrors.push(...unknownKeys(changes, changeKeys, `${path}.changes`));
+        let fieldCount = 0;
+        if (changes.title !== undefined) {
+          if (checkString(changes.title, `${path}.changes.title`, PROBE_LIMITS.questTitleMax, recordErrors)) {
+            built.title = changes.title;
+            fieldCount += 1;
+          }
+        }
+        if (changes.objective !== undefined) {
+          if (
+            checkString(
+              changes.objective,
+              `${path}.changes.objective`,
+              PROBE_LIMITS.objectiveMax,
+              recordErrors,
+            )
+          ) {
+            built.objective = changes.objective;
+            fieldCount += 1;
+          }
+        }
+        if (changes.stakes !== undefined) {
+          if (checkString(changes.stakes, `${path}.changes.stakes`, PROBE_LIMITS.stakesMax, recordErrors)) {
+            built.stakes = changes.stakes;
+            fieldCount += 1;
+          }
+        }
+        if (changes.status !== undefined) {
+          if (typeof changes.status !== "string" || !QUEST_STATUSES.includes(changes.status as QuestStatus)) {
+            recordErrors.push(issue(`${path}.changes.status`, "enum", "Quest status is not valid."));
+          } else {
+            built.status = changes.status;
+            fieldCount += 1;
+          }
+        }
+        if (fieldCount === 0)
+          recordErrors.push(issue(`${path}.changes`, "empty", "An update needs a field."));
+      }
+      if (recordErrors.length === 0) {
+        quests.push({
+          op: "update",
+          id: raw.id as string,
+          changes: built as Extract<ValidatedChanges["quests"][number], { op: "update" }>["changes"],
+        });
+      }
+    } else {
+      recordErrors.push(issue(`${path}.op`, "enum", "Expected create or update."));
+    }
+    errors.push(...recordErrors);
+  });
+
+  const facts: ValidatedChanges["facts"] = [];
+  arrays.facts.forEach((raw, index) => {
+    const path = `operations.facts[${index}]`;
+    if (!isPlainObject(raw)) {
+      errors.push(issue(path, "type", "Expected an operation object."));
+      return;
+    }
+    const recordErrors: ValidationIssue[] = unknownKeys(raw, ["op", "id", "text", "kind", "about"], path);
+    if (raw.op !== "add") recordErrors.push(issue(`${path}.op`, "enum", "Expected add."));
+    if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
+      recordErrors.push(issue(`${path}.id`, "id.invalid", "Fact id is not valid."));
+    } else if (snapshot && !factIds.has(raw.id)) {
+      recordErrors.push(issue(`${path}.id`, "id.unknown", "Fact id is not in the snapshot."));
+    }
+    checkString(raw.text, `${path}.text`, PROBE_LIMITS.factTextMax, recordErrors);
+    if (raw.kind !== undefined) {
+      if (typeof raw.kind !== "string" || !FACT_KINDS.includes(raw.kind as FactKind)) {
+        recordErrors.push(issue(`${path}.kind`, "enum", "Fact kind is not valid."));
+      }
+    }
+    if (raw.about !== undefined) {
+      if (typeof raw.about !== "string" || (!RECORD_ID_PATTERN.test(raw.about) && raw.about !== PLAYER_REF)) {
+        recordErrors.push(issue(`${path}.about`, "ref.invalid", "Fact about is not valid."));
+      } else if (snapshot && !recordExists(raw.about)) {
+        recordErrors.push(issue(`${path}.about`, "id.unknown", "Fact about target is not in the snapshot."));
+      }
+    }
+    if (recordErrors.length === 0) {
+      facts.push({
+        op: "add",
+        id: raw.id as string,
+        text: raw.text as string,
+        ...(raw.kind !== undefined ? { kind: raw.kind as FactKind } : {}),
+        ...(raw.about !== undefined ? { about: raw.about as string } : {}),
+      });
+    }
+    errors.push(...recordErrors);
+  });
+
+  let scene: ValidatedChanges["scene"];
+  if (input.scene !== undefined) {
+    if (!isPlainObject(input.scene)) {
+      errors.push(issue("operations.scene", "scene.type", "Scene must be an object."));
+    } else {
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        input.scene,
+        ["location", "present"],
+        "operations.scene",
+      );
+      checkString(
+        input.scene.location,
+        "operations.scene.location",
+        PROBE_LIMITS.sceneLocationMax,
+        recordErrors,
+      );
+      let present: string[] | undefined;
+      if (input.scene.present !== undefined) {
+        if (
+          !Array.isArray(input.scene.present) ||
+          input.scene.present.length > PROBE_LIMITS.scenePresentMax
+        ) {
+          recordErrors.push(
+            issue(
+              "operations.scene.present",
+              "present.invalid",
+              "Present must be up to 12 NPC ids or player.",
+            ),
+          );
+        } else {
+          present = [];
+          input.scene.present.forEach((entry, entryIndex) => {
+            if (typeof entry !== "string" || !(entry === PLAYER_REF || NPC_ID_PATTERN.test(entry))) {
+              recordErrors.push(
+                issue(
+                  `operations.scene.present[${entryIndex}]`,
+                  "ref.invalid",
+                  "Present entry must be an NPC id or player.",
+                ),
+              );
+            } else if (snapshot && entry !== PLAYER_REF && !npcExists(entry)) {
+              recordErrors.push(
+                issue(
+                  `operations.scene.present[${entryIndex}]`,
+                  "id.unknown",
+                  "Present NPC is not in the snapshot.",
+                ),
+              );
+            } else {
+              (present as string[]).push(entry);
+            }
+          });
+        }
+      }
+      if (recordErrors.length === 0) {
+        scene = {
+          location: input.scene.location as string,
+          ...(present !== undefined ? { present } : {}),
+        };
+      }
+      errors.push(...recordErrors);
+    }
+  }
+
+  if (errors.length > 0) return null;
+  return {
+    npcs,
+    quests,
+    facts,
+    pressures,
+    ...(scene !== undefined ? { scene } : {}),
+  };
+}
+
+function checkModel(input: unknown, errors: ValidationIssue[]): TurnModelInfo | null {
+  if (!isPlainObject(input)) {
+    errors.push(issue("model", "model.type", "Model info must be an object."));
+    return null;
+  }
+  const recordErrors: ValidationIssue[] = unknownKeys(input, MODEL_KEYS, "model");
+  checkString(input.modelName, "model.modelName", 200, recordErrors);
+  checkString(input.providerImplementation, "model.providerImplementation", 200, recordErrors);
+  let usage: TurnModelUsage = { promptTokens: null, outputTokens: null, reasoningTokens: null };
+  if (!isPlainObject(input.usage)) {
+    recordErrors.push(issue("model.usage", "model.usage.type", "Usage must be an object."));
+  } else {
+    recordErrors.push(...unknownKeys(input.usage, USAGE_KEYS, "model.usage"));
+    for (const key of USAGE_KEYS) {
+      const value = input.usage[key];
+      if (value !== null && !isIntegerInRange(value, 0, 1_000_000_000)) {
+        recordErrors.push(
+          issue(
+            `model.usage.${key}`,
+            "model.usage.invalid",
+            "Token usage must be null or a non-negative integer.",
+          ),
+        );
+      }
+    }
+    if (recordErrors.length === 0) {
+      usage = {
+        promptTokens: input.usage.promptTokens as number | null,
+        outputTokens: input.usage.outputTokens as number | null,
+        reasoningTokens: input.usage.reasoningTokens as number | null,
+      };
+    }
+  }
+  if (typeof input.latencyMs !== "number" || !Number.isFinite(input.latencyMs) || input.latencyMs < 0) {
+    recordErrors.push(issue("model.latencyMs", "model.latencyMs", "Latency must be a non-negative number."));
+  }
+  if (input.finishReason !== null) {
+    if (typeof input.finishReason !== "string" || input.finishReason.length > 60) {
+      recordErrors.push(issue("model.finishReason", "model.finishReason", "Finish reason is not valid."));
+    }
+  }
+  if (typeof input.repairAttempted !== "boolean") {
+    recordErrors.push(
+      issue("model.repairAttempted", "model.repairAttempted", "Repair attempted must be boolean."),
+    );
+  }
+  if (typeof input.repairSucceeded !== "boolean") {
+    recordErrors.push(
+      issue("model.repairSucceeded", "model.repairSucceeded", "Repair succeeded must be boolean."),
+    );
+  }
+  errors.push(...recordErrors);
+  if (recordErrors.length > 0) return null;
+  return {
+    modelName: input.modelName as string,
+    providerImplementation: input.providerImplementation as string,
+    usage,
+    latencyMs: input.latencyMs as number,
+    finishReason: input.finishReason as string | null,
+    repairAttempted: input.repairAttempted as boolean,
+    repairSucceeded: input.repairSucceeded as boolean,
+  };
+}
+
+export function validateTurnDocument(input: unknown): TurnValidationResult {
+  if (!isPlainObject(input)) {
+    return { ok: false, errors: [issue("", "turn.type", "Turn must be an object.")] };
+  }
+  const errors: ValidationIssue[] = unknownKeys(input, TURN_KEYS, "");
+  if (input.schemaVersion !== TURN_SCHEMA_VERSION) {
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+  }
+  if (!isValidTurnId(input.id)) {
+    errors.push(issue("id", "id.invalid", "Turn id must start with tavola:turn: and hold a UUID."));
+  }
+  if (!isValidCampaignDocumentId(input.campaignId)) {
+    errors.push(issue("campaignId", "campaignId.invalid", "Campaign id is not valid."));
+  }
+  if (input.parentId !== null) {
+    errors.push(issue("parentId", "parentId.invalid", "Opening parent id must be null."));
+  }
+  if (input.kind !== "opening") {
+    errors.push(issue("kind", "kind.invalid", "Turn kind must be opening."));
+  }
+  if (typeof input.requestId !== "string" || !SAFE_REQUEST_ID_PATTERN.test(input.requestId)) {
+    errors.push(issue("requestId", "requestId.invalid", "Request id is not valid."));
+  }
+  if (typeof input.requestHash !== "string" || !SHA256_HEX_PATTERN.test(input.requestHash)) {
+    errors.push(issue("requestHash", "requestHash.invalid", "Request hash is not valid."));
+  }
+  let request: TurnRequestTuple | null = null;
+  if (!isPlainObject(input.request)) {
+    errors.push(issue("request", "request.type", "Request tuple must be an object."));
+  } else {
+    const raw = input.request;
+    const requestErrors: ValidationIssue[] = unknownKeys(raw, REQUEST_KEYS, "request");
+    if (raw.kind !== "opening")
+      requestErrors.push(issue("request.kind", "request.kind", "Request kind must be opening."));
+    if (raw.parentRequestId !== null) {
+      requestErrors.push(
+        issue("request.parentRequestId", "request.parentRequestId", "Parent request must be null."),
+      );
+    }
+    if (raw.expectedHeadRequestId !== null) {
+      requestErrors.push(
+        issue(
+          "request.expectedHeadRequestId",
+          "request.expectedHeadRequestId",
+          "Expected head must be null.",
+        ),
+      );
+    }
+    if (raw.regenerateTargetRequestId !== null) {
+      requestErrors.push(
+        issue(
+          "request.regenerateTargetRequestId",
+          "request.regenerateTargetRequestId",
+          "Regenerate target must be null.",
+        ),
+      );
+    }
+    let action: TurnRequestTuple["action"] = null;
+    if (raw.action !== null) {
+      if (!isPlainObject(raw.action)) {
+        requestErrors.push(
+          issue("request.action", "request.action.type", "Action must be null or an object."),
+        );
+      } else {
+        const actionErrors: ValidationIssue[] = unknownKeys(raw.action, ["kind", "text"], "request.action");
+        if (typeof raw.action.kind !== "string" || !CHOICE_KINDS.includes(raw.action.kind as ChoiceKind)) {
+          actionErrors.push(issue("request.action.kind", "request.action.kind", "Action kind is not valid."));
+        }
+        checkString(raw.action.text, "request.action.text", PROBE_LIMITS.actionTextMax, actionErrors);
+        requestErrors.push(...actionErrors);
+        if (actionErrors.length === 0) {
+          action = { kind: raw.action.kind as ChoiceKind, text: raw.action.text as string };
+        }
+      }
+    }
+    errors.push(...requestErrors);
+    if (requestErrors.length === 0) {
+      request = {
+        kind: "opening",
+        parentRequestId: null,
+        expectedHeadRequestId: null,
+        regenerateTargetRequestId: null,
+        action,
+      };
+    }
+  }
+  if (input.storyPoint !== 1) {
+    errors.push(issue("storyPoint", "storyPoint.invalid", "Opening story point must be 1."));
+  }
+  const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
+  if (!rules || input.rulesVersion !== RULES_VERSION) {
+    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
+  }
+  if (!isTimestamp(input.createdAt)) {
+    errors.push(issue("createdAt", "timestamp.invalid", "Timestamp must be an ISO date string."));
+  }
+
+  const response = checkResponse(input.response, errors);
+  let snapshot: WorldSnapshot | null = null;
+  const snapshotValidation = validateWorldSnapshot(input.stateAfter);
+  if (!snapshotValidation.ok) {
+    for (const entry of snapshotValidation.errors) {
+      errors.push({ ...entry, path: entry.path ? `stateAfter.${entry.path}` : "stateAfter" });
+    }
+  } else {
+    snapshot = snapshotValidation.value;
+    if (snapshot.storyPoint !== input.storyPoint) {
+      errors.push(
+        issue("stateAfter.storyPoint", "stateAfter.storyPoint", "Snapshot story point must match."),
+      );
+    }
+    if (snapshot.rulesVersion !== input.rulesVersion) {
+      errors.push(
+        issue("stateAfter.rulesVersion", "stateAfter.rulesVersion", "Snapshot rules version must match."),
+      );
+    }
+  }
+  const operations = checkOps(input.operations, errors, snapshot);
+  const notices: Notice[] = [];
+  if (!Array.isArray(input.notices)) {
+    errors.push(issue("notices", "notices.type", "Notices must be an array."));
+  } else {
+    if (input.notices.length > NOTICE_LIMITS.countMax) {
+      errors.push(issue("notices", "notices.too_long", "The notice list is too long."));
+    }
+    input.notices.forEach((entry, index) => {
+      if (!isNotice(entry)) {
+        errors.push(issue(`notices[${index}]`, "notice.invalid", "A notice is not valid."));
+      } else {
+        notices.push({ code: entry.code, path: entry.path, message: entry.message });
+      }
+    });
+  }
+  const model = checkModel(input.model, errors);
+  if (errors.length > 0 || !request || !response || !snapshot || !operations || !model) {
+    return { ok: false, errors };
+  }
+  const turn: TurnDocument = {
+    schemaVersion: TURN_SCHEMA_VERSION,
+    id: input.id as string,
+    campaignId: input.campaignId as string,
+    parentId: null,
+    kind: "opening",
+    requestId: input.requestId as string,
+    requestHash: input.requestHash as string,
+    request,
+    storyPoint: 1,
+    rulesVersion: 1,
+    response,
+    operations,
+    notices,
+    model,
+    stateAfter: snapshot,
+    createdAt: input.createdAt as string,
+  };
+  const length = canonicalJsonLength(turn);
+  if (length === null) {
+    return { ok: false, errors: [issue("", "turn.serialization", "The turn is not valid JSON.")] };
+  }
+  if (rules && length > rules.budgets.turnCharacters) {
+    return {
+      ok: false,
+      errors: [issue("", "turn.too_large", "The turn exceeds the character budget.")],
+    };
+  }
+  return { ok: true, value: turn };
+}

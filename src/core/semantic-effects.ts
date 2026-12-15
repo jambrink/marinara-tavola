@@ -86,11 +86,103 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
   table["changes.kind_limit"] = pathRejected();
   table["changes.total_limit"] = pathRejected();
   table["semantic_invalid"] = { effect: "response_failed", itemKind: null };
+  table["try.check_missing"] = { effect: "response_failed", itemKind: null };
+  // Response-level reducer failures. The opening reducer reports these codes
+  // when the response cannot establish a playable state or snapshot.
+  for (const code of [
+    "zero_valid_beats",
+    "no_npc",
+    "no_main_quest",
+    "no_active_pressure",
+    "no_scene_location",
+    "pressure_cadence_exhausted",
+    "incomplete_opening",
+    "rngKey.invalid",
+    "storyPoint.invalid",
+    "rulesVersion.invalid",
+    "parent.invalid",
+    "schemaVersion.invalid",
+    "snapshot.type",
+    "snapshot.serialization",
+    "snapshot.too_large",
+    "counters.type",
+    "counters.invalid",
+    "pendingCheck.invalid",
+    "pendingMove.invalid",
+    "npcs.type",
+    "npcs.cap",
+    "npc.type",
+    "npc.id.invalid",
+    "npc.id.range",
+    "quests.type",
+    "quests.cap",
+    "quest.type",
+    "quest.id.invalid",
+    "quest.kind",
+    "quest.status",
+    "quest.giverId.invalid",
+    "quest.giverId.unknown",
+    "quest.involvedIds.type",
+    "quest.involvedIds.too_long",
+    "quest.involvedIds.invalid",
+    "quest.involvedIds.unknown",
+    "quest.pressureId.invalid",
+    "quest.pressureId.unknown",
+    "pressures.type",
+    "pressures.cap",
+    "pressure.type",
+    "pressure.id.invalid",
+    "pressure.id.range",
+    "pressure.actorId.invalid",
+    "pressure.actorId.unknown",
+    "pressure.status",
+    "pressure.clock.type",
+    "pressure.clock.segments",
+    "pressure.clock.filled",
+    "pressure.cadence",
+    "facts.type",
+    "facts.cap",
+    "fact.type",
+    "fact.id.invalid",
+    "fact.id.range",
+    "fact.kind",
+    "fact.aboutId.invalid",
+    "fact.aboutId.unknown",
+    "fact.status",
+    "scene.type",
+    "scene.presentIds.type",
+    "scene.presentIds.too_long",
+    "scene.presentIds.invalid",
+    "scene.presentIds.unknown",
+    "carriedEvents.type",
+    "carriedEvents.cap",
+    "carriedEvents.invalid",
+    "causeLog.type",
+    "causeLog.cap",
+    "causeLog.invalid",
+    "record.duplicate",
+  ]) {
+    table[code] = { effect: "response_failed", itemKind: null };
+  }
   table["invalid_transition"] = pathRejected();
   table["ref.invalid"] = pathRejected();
-  table["ref.duplicate"] = pathRejected();
   table["local_ref_unknown"] = pathRejected();
+  table["operation_rejected"] = pathRejected();
   table["record_unknown"] = pathRejected();
+  table["beat.expression_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["recap.truncated"] = { effect: "field_dropped", itemKind: null };
+  table["check.invalid"] = rejected("check");
+  table["check.opening_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["check.pressure_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["moveAck.invalid"] = rejected("moveAck");
+  table["moveAck.outcome"] = rejected("moveAck");
+  table["moveAck.opening_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["optional_ref_empty"] = { effect: "field_dropped", itemKind: null };
+  table["optional_ref_unknown"] = { effect: "field_dropped", itemKind: null };
+  table["optional_ref_inactive"] = { effect: "field_dropped", itemKind: null };
+  table["optional_entry_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["operation_field_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["operation.empty"] = pathRejected();
   table["unknown_field"] = {
     effect: "field_dropped",
     itemKind: null,

@@ -2,6 +2,9 @@ import type { ProbeResponse } from "../core/probe.ts";
 import { ProbeError, type ProbeMetrics } from "./probe-runner.ts";
 
 export type ProbeJobStatus = "running" | "succeeded" | "failed" | "cancelled";
+export type OpeningJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
+export type JobKind = "probe" | "opening";
+export type JobStatus = ProbeJobStatus | OpeningJobStatus;
 
 export interface ProbeJobError {
   code: string;
@@ -20,6 +23,18 @@ export interface ProbeJobView {
   error?: ProbeJobError;
 }
 
+export interface JobView {
+  jobId: string;
+  campaignId: string;
+  requestId: string | null;
+  kind: JobKind;
+  status: JobStatus;
+  startedAt: string;
+  elapsedMs: number;
+  turnId?: string;
+  error?: ProbeJobError;
+}
+
 export interface ExecuteProbe {
   (signal: AbortSignal): Promise<{ result: ProbeResponse; metrics: ProbeMetrics }>;
 }
@@ -32,23 +47,50 @@ export interface CreateJobInput {
   execute: ExecuteProbe;
 }
 
+export interface ExecuteOpening {
+  (signal: AbortSignal): Promise<void>;
+}
+
+export interface CreateOpeningJobInput {
+  jobId: string;
+  campaignId: string;
+  requestId: string;
+  requestHash: string;
+  turnId: string;
+  execute: ExecuteOpening;
+}
+
 export type CreateJobResult =
   | { ok: true; jobId: string; promise: Promise<void> }
   | { ok: false; code: "job_running"; activeJobId: string }
   | { ok: false; code: "too_many_jobs" };
 
+export interface OpeningJobLookup {
+  jobId: string;
+  requestId: string;
+  requestHash: string;
+  status: OpeningJobStatus;
+  turnId: string | null;
+  committedTurnId: string | null;
+  error?: ProbeJobError;
+}
+
 interface InternalJob {
   jobId: string;
   campaignId: string;
   requestId: string | null;
-  status: ProbeJobStatus;
+  requestHash: string | null;
+  kind: JobKind;
+  status: JobStatus;
   startedAt: string;
   startedMs: number;
   finishedAt: string | null;
   finishedMs: number | null;
   controller: AbortController;
-  metrics: ProbeMetrics;
+  metrics?: ProbeMetrics;
   result?: ProbeResponse;
+  plannedTurnId: string | null;
+  committedTurnId: string | null;
   error?: ProbeJobError;
   promise: Promise<void>;
 }
@@ -61,6 +103,14 @@ export interface ProbeJobManagerOptions {
 
 export const DEFAULT_MAX_JOBS = 64;
 export const DEFAULT_JOB_TTL_MS = 10 * 60 * 1000;
+
+function boundError(error: ProbeJobError | undefined): ProbeJobError | undefined {
+  if (!error) return undefined;
+  return {
+    code: error.code.slice(0, 80) || "error",
+    message: error.message.slice(0, 300) || "The job failed.",
+  };
+}
 
 export class ProbeJobManager {
   private readonly jobs = new Map<string, InternalJob>();
@@ -78,40 +128,95 @@ export class ProbeJobManager {
     return new Date(this.now()).toISOString();
   }
 
+  private finish(job: InternalJob) {
+    if (job.finishedMs === null) {
+      job.finishedMs = this.now();
+      job.finishedAt = new Date(job.finishedMs).toISOString();
+    }
+  }
+
+  private isActive(job: InternalJob): boolean {
+    return job.status === "running" || job.status === "committing";
+  }
+
   private prune() {
     const now = this.now();
     for (const [jobId, job] of this.jobs) {
-      if (job.status === "running" || job.finishedMs === null) continue;
+      if (this.isActive(job) || job.finishedMs === null) continue;
       if (now - job.finishedMs > this.ttlMs) this.jobs.delete(jobId);
     }
   }
 
   activeJobForCampaign(campaignId: string): string | null {
+    this.prune();
     for (const job of this.jobs.values()) {
-      if (job.campaignId === campaignId && job.status === "running") return job.jobId;
+      if (job.campaignId === campaignId && this.isActive(job)) return job.jobId;
     }
     return null;
   }
 
-  create(input: CreateJobInput): CreateJobResult {
+  liveOpeningJob(campaignId: string, requestId: string): string | null {
     this.prune();
-    const active = this.activeJobForCampaign(input.campaignId);
+    for (const job of this.jobs.values()) {
+      if (
+        job.kind === "opening" &&
+        job.campaignId === campaignId &&
+        job.requestId === requestId &&
+        this.isActive(job)
+      ) {
+        return job.jobId;
+      }
+    }
+    return null;
+  }
+
+  findOpeningJobByRequest(campaignId: string, requestId: string): OpeningJobLookup | null {
+    this.prune();
+    for (const job of this.jobs.values()) {
+      if (job.kind === "opening" && job.campaignId === campaignId && job.requestId === requestId) {
+        return {
+          jobId: job.jobId,
+          requestId,
+          requestHash: job.requestHash ?? "",
+          status: job.status as OpeningJobStatus,
+          turnId: job.plannedTurnId,
+          committedTurnId: job.committedTurnId,
+          ...(job.error ? { error: boundError(job.error) } : {}),
+        };
+      }
+    }
+    return null;
+  }
+
+  private prepareCreate(campaignId: string, jobId: string): CreateJobResult | null {
+    this.prune();
+    const active = this.activeJobForCampaign(campaignId);
     if (active) return { ok: false, code: "job_running", activeJobId: active };
     if (this.jobs.size >= this.maxJobs) return { ok: false, code: "too_many_jobs" };
+    if (this.jobs.has(jobId)) return { ok: false, code: "too_many_jobs" };
+    return null;
+  }
+
+  create(input: CreateJobInput): CreateJobResult {
+    const rejected = this.prepareCreate(input.campaignId, input.jobId);
+    if (rejected) return rejected;
     const controller = new AbortController();
     const startedMs = this.now();
-    const startedAt = this.isoTimestamp();
     const job: InternalJob = {
       jobId: input.jobId,
       campaignId: input.campaignId,
       requestId: input.requestId,
+      requestHash: null,
+      kind: "probe",
       status: "running",
-      startedAt,
+      startedAt: new Date(startedMs).toISOString(),
       startedMs,
       finishedAt: null,
       finishedMs: null,
       controller,
       metrics: input.initialMetrics,
+      plannedTurnId: null,
+      committedTurnId: null,
       promise: Promise.resolve(),
     };
     this.jobs.set(input.jobId, job);
@@ -122,8 +227,7 @@ export class ProbeJobManager {
         job.status = "succeeded";
         job.result = outcome.result;
         job.metrics = outcome.metrics;
-        job.finishedMs = this.now();
-        job.finishedAt = new Date(job.finishedMs).toISOString();
+        this.finish(job);
       })
       .catch((error: unknown) => {
         if (job.status !== "running") return;
@@ -131,57 +235,162 @@ export class ProbeJobManager {
           job.metrics = error.metrics;
           if (error.code === "cancelled") {
             job.status = "cancelled";
+            job.error = { code: "cancelled", message: "The probe was cancelled." };
           } else {
             job.status = "failed";
+            job.error = { code: error.code, message: error.message };
           }
-          job.error = { code: error.code, message: error.message };
         } else {
           job.status = "failed";
           job.error = { code: "internal", message: "The probe failed." };
         }
-        job.finishedMs = this.now();
-        job.finishedAt = new Date(job.finishedMs).toISOString();
+        this.finish(job);
       });
     job.promise = promise;
     return { ok: true, jobId: input.jobId, promise };
   }
 
-  private view(job: InternalJob): ProbeJobView {
-    if (job.status === "running") {
+  createOpening(input: CreateOpeningJobInput): CreateJobResult {
+    const rejected = this.prepareCreate(input.campaignId, input.jobId);
+    if (rejected) return rejected;
+    const controller = new AbortController();
+    const startedMs = this.now();
+    const job: InternalJob = {
+      jobId: input.jobId,
+      campaignId: input.campaignId,
+      requestId: input.requestId,
+      requestHash: input.requestHash,
+      kind: "opening",
+      status: "running",
+      startedAt: new Date(startedMs).toISOString(),
+      startedMs,
+      finishedAt: null,
+      finishedMs: null,
+      controller,
+      plannedTurnId: input.turnId,
+      committedTurnId: null,
+      promise: Promise.resolve(),
+    };
+    this.jobs.set(input.jobId, job);
+    const promise = Promise.resolve()
+      .then(() => input.execute(controller.signal))
+      .then(() => {
+        if (this.isActive(job)) {
+          job.status = "failed";
+          job.error = { code: "internal", message: "The opening job did not finish." };
+          this.finish(job);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!this.isActive(job)) return;
+        if (error instanceof ProbeError) {
+          job.status = error.code === "cancelled" ? "cancelled" : "failed";
+          job.error = { code: error.code, message: error.message };
+        } else {
+          job.status = "failed";
+          job.error = { code: "internal", message: "The opening failed." };
+        }
+        this.finish(job);
+      });
+    job.promise = promise;
+    return { ok: true, jobId: input.jobId, promise };
+  }
+
+  beginCommitting(jobId: string): boolean {
+    const job = this.jobs.get(jobId);
+    if (!job || job.kind !== "opening" || job.status !== "running") return false;
+    job.status = "committing";
+    return true;
+  }
+
+  markCommitted(jobId: string, turnId: string): boolean {
+    const job = this.jobs.get(jobId);
+    if (!job || job.kind !== "opening" || job.status !== "committing") return false;
+    job.status = "committed";
+    job.committedTurnId = turnId;
+    job.plannedTurnId = turnId;
+    this.finish(job);
+    return true;
+  }
+
+  markFailed(jobId: string, error: ProbeJobError): boolean {
+    const job = this.jobs.get(jobId);
+    if (!job || (job.status !== "running" && job.status !== "committing")) return false;
+    job.status = "failed";
+    job.error = boundError(error);
+    this.finish(job);
+    return true;
+  }
+
+  private probeView(job: InternalJob): ProbeJobView {
+    if (job.status === "running" && job.metrics) {
       job.metrics.latencyMs = Math.max(0, this.now() - job.startedMs);
     }
+    const bounded = boundError(job.error);
     return {
       jobId: job.jobId,
       campaignId: job.campaignId,
       requestId: job.requestId,
-      status: job.status,
+      status: job.status as ProbeJobStatus,
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
-      metrics: { ...job.metrics },
+      metrics: { ...(job.metrics as ProbeMetrics) },
       ...(job.status === "succeeded" && job.result ? { result: job.result } : {}),
-      ...(job.error ? { error: { ...job.error } } : {}),
+      ...(bounded ? { error: bounded } : {}),
+    };
+  }
+
+  private jobView(job: InternalJob): JobView {
+    const end = job.finishedMs ?? this.now();
+    const bounded = boundError(job.error);
+    return {
+      jobId: job.jobId,
+      campaignId: job.campaignId,
+      requestId: job.requestId,
+      kind: job.kind,
+      status: job.status,
+      startedAt: job.startedAt,
+      elapsedMs: Math.max(0, end - job.startedMs),
+      ...(job.kind === "opening" && job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),
+      ...(bounded ? { error: bounded } : {}),
     };
   }
 
   get(jobId: string): ProbeJobView | null {
     this.prune();
     const job = this.jobs.get(jobId);
-    return job ? this.view(job) : null;
+    if (!job || job.kind !== "probe") return null;
+    return this.probeView(job);
   }
 
-  cancel(jobId: string): ProbeJobView | null {
+  getJob(jobId: string): JobView | null {
+    this.prune();
+    const job = this.jobs.get(jobId);
+    return job ? this.jobView(job) : null;
+  }
+
+  cancel(
+    jobId: string,
+    expectedKind?: JobKind,
+  ): { kind: JobKind; campaignId: string; changed: boolean; requestId: string | null } | null {
     this.prune();
     const job = this.jobs.get(jobId);
     if (!job) return null;
+    if (expectedKind && job.kind !== expectedKind) return null;
     if (job.status === "running") {
       job.controller.abort();
       job.status = "cancelled";
-      job.finishedMs = this.now();
-      job.finishedAt = new Date(job.finishedMs).toISOString();
-      job.error = { code: "cancelled", message: "The probe was cancelled." };
-      job.metrics.latencyMs = Math.max(0, job.finishedMs - job.startedMs);
+      job.error = {
+        code: "cancelled",
+        message: job.kind === "probe" ? "The probe was cancelled." : "The opening was cancelled.",
+      };
+      this.finish(job);
+      if (job.kind === "probe" && job.metrics && job.finishedMs !== null) {
+        job.metrics.latencyMs = Math.max(0, job.finishedMs - job.startedMs);
+      }
+      return { kind: job.kind, campaignId: job.campaignId, changed: true, requestId: job.requestId };
     }
-    return this.view(job);
+    return { kind: job.kind, campaignId: job.campaignId, changed: false, requestId: job.requestId };
   }
 
   dispose() {
@@ -189,7 +398,11 @@ export class ProbeJobManager {
       if (job.status === "running") {
         job.controller.abort();
         job.status = "cancelled";
-        job.error = { code: "cancelled", message: "The probe was cancelled." };
+        job.error = {
+          code: "cancelled",
+          message: job.kind === "probe" ? "The probe was cancelled." : "The opening was cancelled.",
+        };
+        this.finish(job);
       }
     }
     this.jobs.clear();

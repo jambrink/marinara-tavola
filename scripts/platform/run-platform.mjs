@@ -6,7 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as browserProof from "./browser-proof.mjs";
+import { M1_ARTIFACT_BYTES, M1_ARTIFACT_SHA256, resolveM1Fixture } from "./m1-fixture.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
+import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, startScriptedProvider } from "./scripted-provider.mjs";
 import { DEFAULT_RELEASE_BRANCH, DEFAULT_RELEASE_OWNER, DEFAULT_RELEASE_REPO } from "../lib/release.mjs";
 import {
   apiFetch,
@@ -22,7 +24,6 @@ import {
   findLanIPv4,
   generateCertificates,
   jsonPretty,
-  modelHostFromUrl,
   OFFICIAL_CATALOG_URL,
   OFFICIAL_HISTORY_CATALOG_URL,
   PACKAGE_ID,
@@ -37,6 +38,7 @@ import {
   sha256Hex,
   startCatalogServer,
   stopEngine,
+  TEST_HOSTNAME,
   waitForHealth,
 } from "./support.mjs";
 
@@ -62,7 +64,16 @@ const PROOF_STEPS = [
     id: "uninstall_reinstall",
     title: "Uninstall removes routes but keeps campaign documents; reinstall restores access",
   },
-  { id: "model_probe", title: "Optional saved Connection picker and one model probe through the UI" },
+  {
+    id: "m1_upgrade",
+    title:
+      "Install the released M1 0.1.0 artifact, create an M1 campaign, update to the current build, and prove lazy v2 migration",
+  },
+  {
+    id: "scripted_opening",
+    title:
+      "Scripted OpenAI-compatible provider: durable opening, reload rejoin, replay, restart, cancel, failure, and screenshots",
+  },
   {
     id: "github_release_urls",
     title: "GitHub Release URL acceptance for catalog, artifact, and derived URLs",
@@ -105,7 +116,7 @@ function pushSectionStatus(lines, heading, step, results) {
 
 function summaryMarkdown(results) {
   const lines = [];
-  lines.push("# Tavola Milestone 1: stock-Engine platform proof", "");
+  lines.push("# Tavola Milestone 2 Checkpoint 1: stock-Engine platform proof", "");
   lines.push(`Date: ${results.generatedAt.slice(0, 10)}`, "");
   lines.push(`Status: ${results.status}`, "");
   lines.push(
@@ -130,6 +141,7 @@ function summaryMarkdown(results) {
     "- Ran a local CONNECT proxy for Engine outbound HTTPS with `NODE_USE_ENV_PROXY=1` and `HTTPS_PROXY`. The proxy sends `example.com:443` to the local HTTPS server and tunnels all other hosts to the internet, so mirrored official artifacts come from their real upstream URLs.",
     "- `example.com` resolves to public addresses because the Engine refuses a hostname that resolves to no address before its environment proxy can handle it.",
     "- Ran the isolated stock Engine checkout at the pinned commit with a fresh `DATA_DIR`, bound to `0.0.0.0` on a free port.",
+    "- Ran a small loopback OpenAI-compatible scripted provider for the durable opening proof and pointed one real saved Engine Connection at it. The provider makes no external network calls.",
     "",
   );
   const stepsById = new Map(results.steps.map((step) => [step.id, step]));
@@ -200,13 +212,13 @@ function summaryMarkdown(results) {
       "",
     );
     lines.push(
-      "- This is an interception proof only. The post-publication check against the real GitHub URLs remains pending.",
+      "- This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.",
       "",
     );
   }
   const githubStep = stepsById.get("github_release_urls");
   if (
-    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 10)", githubStep, results) &&
+    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 11)", githubStep, results) &&
     results.githubRelease
   ) {
     lines.push(
@@ -225,16 +237,81 @@ function summaryMarkdown(results) {
       lines.push("");
     }
   }
-  const modelStep = stepsById.get("model_probe");
-  if (pushSectionStatus(lines, "## Model probe (step 9)", modelStep, results)) {
-    lines.push(`Status: ${modelStep.status}.`);
-    if (modelStep.details?.modelId) {
+  const m1UpgradeStep = stepsById.get("m1_upgrade");
+  if (pushSectionStatus(lines, "## M1 Campaign upgrade (step 9)", m1UpgradeStep, results)) {
+    const details = m1UpgradeStep.details ?? {};
+    if (details.releaseArtifact) {
       lines.push(
-        `Model: \`${modelStep.details.modelId}\`; Connection display name: ${modelStep.details.connectionDisplayName}.`,
+        `- Downloaded the published Tavola ${details.releaseArtifact.version} artifact from the GitHub Release URL and verified the pinned sha256 and byte count. Installed it through the local HTTPS catalog and the Engine install API. Artifact sha256 \`${details.releaseArtifact.sha256}\`, ${details.releaseArtifact.bytes} bytes; active client bundle matched the release manifest.`,
       );
-      lines.push(`Outcome: ${modelStep.details.outcome ?? "not run"}.`);
-      if (modelStep.details.metrics)
-        lines.push("", "```json", JSON.stringify(modelStep.details.metrics, null, 2), "```");
+    }
+    if (details.m1Campaign) {
+      lines.push(
+        `- Created campaign ${details.m1Campaign.id} through the released 0.1.0 routes as Campaign schema 1, then set its Narrator Connection to a real saved scripted-provider Connection. Revision ${details.m1Campaign.revision}, narratorConnectionId ${details.m1Campaign.narratorConnectionId}.`,
+      );
+    }
+    if (details.currentUpdate) {
+      lines.push(
+        `- Switched the served catalog back to the current build and installed it through the Engine install API. The current repository version is still ${details.currentUpdate.version}, so updates/pending did not offer the same version; the install API replaces the same version with different artifact bytes. Current artifact sha256 \`${details.currentUpdate.sha256}\`.`,
+      );
+    }
+    if (details.reads) {
+      lines.push(
+        `- After ${details.reads.listReads} list reads and ${details.reads.detailReads} detail reads, the M1 campaign stayed draft with route id unchanged and revision ${details.reads.revision}. The detail view has schemaVersion 2, empty writingDirections/contentSetting/contentLimits defaults, the same narratorConnectionId and createdAt, and no \`seed\` key. The stored document still had schemaVersion 1 after the reads, so reads did not write.`,
+      );
+    }
+    if (details.firstMutation) {
+      lines.push(
+        `- The first mutation was a Connection-only PATCH with expectedRevision. It returned revision ${details.firstMutation.revision}, kept the M1 fields and createdAt, set the new Connection, and persisted Campaign schema 2 with a 32-hex-character seed on disk.`,
+      );
+    }
+    if (details.opening) {
+      lines.push(
+        `- An opening started on the migrated campaign with the scripted \`[tavola-scripted:opening]\` marker committed one root Turn (${details.opening.turnId}) with the same campaign id ${details.opening.campaignId}. Campaign revision stayed ${details.opening.revisionAfterCommit}.`,
+      );
+    }
+    lines.push("");
+  }
+  const scriptedStep = stepsById.get("scripted_opening");
+  if (pushSectionStatus(lines, "## Scripted opening provider (step 10)", scriptedStep, results)) {
+    const details = scriptedStep.details ?? {};
+    lines.push(
+      "- A loopback OpenAI-compatible scripted provider served `POST /v1/chat/completions` and `GET /v1/models` with Node `http` only. The Engine used a real saved `custom` Connection with a per-run dummy API key and the real host provider facade.",
+      "- The campaign premise carries a public marker that selects a canned response: valid opening JSON with a recoverable defect, a delayed valid opening, or invalid-then-invalid responses for one repair.",
+    );
+    if (details.connection) {
+      lines.push(
+        `- Connection: display name ${details.connection.displayName}; model \`${details.connection.model}\`; loopback host ${details.connection.host}; max context ${details.connection.maxContext}.`,
+      );
+    }
+    if (details.scriptedProvider) {
+      const summary = details.scriptedProvider;
+      lines.push(
+        `- Provider calls: ${summary.totalCalls}. Opening scenario: ${summary.byScenario?.opening?.calls ?? 0} calls. Delay scenario: ${summary.byScenario?.delay?.calls ?? 0} calls (${summary.byScenario?.delay?.completed ?? 0} completed, ${summary.byScenario?.delay?.aborted ?? 0} disconnected on cancel). Invalid scenario: ${summary.byScenario?.invalid?.calls ?? 0} calls.`,
+      );
+    }
+    if (details.opening) {
+      lines.push(
+        `- Opening commit: one Progress node, state active, story point ${details.opening.storyPoint}, RNG key 32 hex characters, NPCs ${details.opening.npcIds.join(", ")}, quest ${details.opening.questId} (main, active, linked pressure ${details.opening.questPressureId}), pressures ${details.opening.pressureIds.join(", ")} with four-segment empty clocks and cadence ${details.opening.cadences.join(", ")}. The Settings PATCH during the running opening changed the campaign revision from ${details.opening.revisionAfterCreate} to ${details.opening.revisionAfterSettingsPatch}; the opening commit left the revision at ${details.opening.revisionAfterCommit}.`,
+      );
+      lines.push(
+        `- Recovered defect notice codes: ${details.opening.noticeCodes.join(", ") || "none"}. The browser showed the beats and notices after reload rejoin.`,
+      );
+    }
+    if (details.replay) {
+      lines.push(
+        "- Re-posting the committed request ID returned HTTP 200 with the same turn ID and no new provider call, both before and after an Engine restart. Reload after restart kept the same beats and the Active campaign state.",
+      );
+    }
+    if (details.cancel) {
+      lines.push(
+        "- Cancel scenario: the browser showed Cancel, the provider connection closed, the job stopped as cancelled, no Turn was written, and the setup text and Connection stayed. Retry and Change connection were visible.",
+      );
+    }
+    if (details.failure) {
+      lines.push(
+        `- Failure scenario: invalid-then-invalid made ${details.failure.providerCalls} provider calls, the job failed, no Turn was written, and the setup text and Connection stayed. Retry and Change connection were visible.`,
+      );
     }
     lines.push("");
   }
@@ -244,7 +321,7 @@ function summaryMarkdown(results) {
     `- Secret scan of platform evidence and repository files: ${scan?.passed ? "passed" : "failed"} over ${scan?.scannedFiles ?? 0} files.`,
     `- Engine checkout status is clean: ${results.cleanup?.engineStatusClean === true}.`,
     `- Engine process stopped and health unreachable: ${results.cleanup?.engineStopped === true && results.cleanup?.healthUnreachable === true}.`,
-    `- Local HTTPS server and proxy closed: ${results.cleanup?.serversClosed === true}.`,
+    `- Local HTTPS server, proxy, and scripted provider closed: ${results.cleanup?.serversClosed === true}.`,
     "",
   );
   const screenshots = results.evidenceFiles ?? [];
@@ -254,32 +331,27 @@ function summaryMarkdown(results) {
   return `${lines.join("\n")}\n`;
 }
 
-async function waitForTavolaView(page, detailTitle) {
-  const element = page.locator("marinara-capability-tavola").first();
-  const deadline = Date.now() + 25_000;
+async function waitForCondition(check, timeoutMs, message) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const state = await element.evaluate((node, title) => {
-      const root = node.shadowRoot;
-      if (!root) return { loading: true, detail: false, list: false };
-      const text = root.textContent ?? "";
-      const headings = [...root.querySelectorAll("h2")].map((entry) => entry.textContent ?? "");
-      return {
-        loading: text.includes("Loading campaigns.") || text.includes("Loading campaign."),
-        detail: headings.includes(title),
-        list: headings.includes("Campaigns"),
-      };
-    }, detailTitle);
-    if (!state.loading && (state.detail || state.list)) return state;
-    await delay(250);
+    if (await check()) return;
+    await delay(200);
   }
-  throw new Error("Tavola view did not finish loading.");
+  throw new Error(message);
 }
 
-async function ensureDetailOpen(page, title) {
-  const action = await waitForTavolaView(page, title);
-  if (action.detail) return "detail";
+async function ensureSetupOpen(page, title) {
+  const state = await browserProof.waitForTavolaScreen(page);
+  if (state.screen === "setup") return "setup";
+  if (state.screen === "campaigns") {
+    await browserProof.openCampaignViaUi(page, title);
+    await browserProof.waitForSetup(page);
+    return "list-then-open";
+  }
+  await browserProof.backToCampaigns(page);
   await browserProof.openCampaignViaUi(page, title);
-  return "list-then-open";
+  await browserProof.waitForSetup(page);
+  return "navigated-then-open";
 }
 
 function extractErrorField(text) {
@@ -389,11 +461,8 @@ async function main() {
     username: randomCredential(6, "tavola-"),
     password: randomCredential(24),
   };
-  const modelBaseUrl = process.env.TAVOLA_PLATFORM_MODEL_BASE_URL?.trim() || "";
-  const modelApiKey = process.env.TAVOLA_PLATFORM_MODEL_API_KEY || "";
-  const modelNameEnv = process.env.TAVOLA_PLATFORM_MODEL_NAME?.trim() || "";
-  const modelHost = modelHostFromUrl(modelBaseUrl);
-  const redactionSecrets = [credentials.username, credentials.password, modelApiKey].filter(Boolean);
+  const scriptedApiKey = randomCredential(12, "tavola-scripted-key-");
+  const redactionSecrets = [credentials.username, credentials.password, scriptedApiKey].filter(Boolean);
 
   const results = {
     schemaVersion: 1,
@@ -473,7 +542,8 @@ async function main() {
   let campaignA = null;
   let campaignB = null;
   let githubProbe = null;
-  const startedModel = Boolean(modelBaseUrl && modelApiKey);
+  let scriptedProvider = null;
+  let scriptedConnection = null;
 
   async function runStep(id, title, fn) {
     const started = Date.now();
@@ -511,6 +581,227 @@ async function main() {
     const source = await readFile(path.join(engineDir, relativePath), "utf8");
     const index = source.split(/\r?\n/u).findIndex((line) => pattern.test(line));
     return index >= 0 ? index + 1 : null;
+  }
+
+  function hasKeyDeep(value, key) {
+    if (Array.isArray(value)) return value.some((entry) => hasKeyDeep(entry, key));
+    if (value && typeof value === "object") {
+      if (Object.prototype.hasOwnProperty.call(value, key)) return true;
+      return Object.values(value).some((entry) => hasKeyDeep(entry, key));
+    }
+    return false;
+  }
+
+  const storedDocumentsDir = path.join(workDir, "data", "storage", "tables", "capability_documents");
+  const parseStoredData = (row) => (typeof row?.data === "string" ? JSON.parse(row.data) : row?.data);
+  async function readStoredDocument(kind, id) {
+    const names = (await readdir(storedDocumentsDir).catch(() => [])).filter((name) =>
+      /^[^.].*\.json$/u.test(name),
+    );
+    for (const name of names) {
+      let parsed;
+      try {
+        parsed = JSON.parse(await readFile(path.join(storedDocumentsDir, name), "utf8"));
+      } catch {
+        continue;
+      }
+      const rows = Array.isArray(parsed) ? parsed : [parsed];
+      const row = rows.find(
+        (entry) => entry?.id === id && entry?.packageId === PACKAGE_ID && entry?.kind === kind,
+      );
+      if (row) return row;
+    }
+    return null;
+  }
+
+  const HIDDEN_TURN_VIEW_KEYS = [
+    "rngKey",
+    "want",
+    "nextAction",
+    "goal",
+    "nextMove",
+    "consequence",
+    "operations",
+    "seed",
+    "counters",
+    "pendingCheck",
+    "pendingMove",
+    "carriedEvents",
+    "causeLog",
+  ];
+
+  function assertPublicOpeningTurnView(turn, label) {
+    const snapshot = turn?.stateAfter;
+    assert.ok(snapshot && typeof snapshot === "object", `${label}: public snapshot present`);
+    assert.equal(snapshot.schemaVersion, 1, `${label}: public snapshot schema version`);
+    assert.equal(snapshot.rulesVersion, 1, `${label}: public snapshot rules version`);
+    assert.equal(snapshot.storyPoint, 1, `${label}: public snapshot story point`);
+    assert.deepEqual(
+      snapshot.npcs?.map((entry) => entry.id),
+      ["npc:1", "npc:2", "npc:3"],
+      `${label}: public NPC ids`,
+    );
+    assert.deepEqual(
+      snapshot.npcs?.map((entry) => entry.name),
+      ["Nerissa Vale", "Bram Ostrin", "Tessa Quill"],
+      `${label}: public NPC names`,
+    );
+    assert.deepEqual(
+      snapshot.npcs?.map((entry) => entry.status),
+      ["active", "active", "active"],
+      `${label}: public NPC statuses`,
+    );
+    assert.equal(snapshot.quests?.length, 1, `${label}: public quest count`);
+    const quest = snapshot.quests?.[0] ?? {};
+    assert.equal(quest.id, "quest:1", `${label}: public quest id`);
+    assert.equal(quest.kind, "main", `${label}: public quest kind`);
+    assert.equal(quest.status, "active", `${label}: public quest status`);
+    assert.equal(quest.pressureId, "pressure:1", `${label}: public quest pressure link`);
+    assert.ok(typeof quest.title === "string" && quest.title.length > 0, `${label}: public quest title`);
+    assert.ok(
+      typeof quest.objective === "string" && quest.objective.length > 0,
+      `${label}: public quest objective`,
+    );
+    assert.deepEqual(quest.involvedIds, ["npc:1", "npc:2"], `${label}: public quest involved ids`);
+    assert.equal(quest.giverId, "npc:1", `${label}: public quest giver`);
+    assert.deepEqual(
+      snapshot.pressures?.map((entry) => entry.id),
+      ["pressure:1", "pressure:2", "pressure:3"],
+      `${label}: public pressure ids`,
+    );
+    for (const pressure of snapshot.pressures ?? []) {
+      assert.deepEqual(pressure.clock, { segments: 4, filled: 0 }, `${label}: public pressure clock`);
+      assert.ok(
+        typeof pressure.sign === "string" && pressure.sign.length > 0,
+        `${label}: public pressure sign`,
+      );
+      assert.equal(pressure.status, "active", `${label}: public pressure status`);
+    }
+    assert.deepEqual(
+      snapshot.pressures?.map((entry) => entry.cadence),
+      [3, 4, 5],
+      `${label}: public pressure cadence`,
+    );
+    assert.deepEqual(
+      snapshot.pressures?.map((entry) => entry.sign),
+      [
+        "Water spills over the quay stones.",
+        "A dim hooded lantern moves behind the tower window.",
+        "The ferry rope slips loose from the bollard.",
+      ],
+      `${label}: public pressure signs`,
+    );
+    assert.equal(snapshot.facts?.length, 2, `${label}: public fact count`);
+    assert.deepEqual(
+      snapshot.facts?.map((entry) => entry.id),
+      ["fact:1", "fact:2"],
+      `${label}: public fact ids`,
+    );
+    assert.deepEqual(
+      snapshot.facts?.map((entry) => entry.status),
+      ["active", "active"],
+      `${label}: public fact statuses`,
+    );
+    assert.deepEqual(
+      snapshot.scene,
+      {
+        location: "The Lantern Tide harbor at low moon",
+        presentIds: ["npc:1", "npc:2", "npc:3", "player"],
+      },
+      `${label}: public scene`,
+    );
+    for (const key of HIDDEN_TURN_VIEW_KEYS) {
+      assert.equal(hasKeyDeep(turn, key), false, `${label}: client view hides ${key}`);
+    }
+  }
+
+  async function assertStoredOpeningDocuments(campaignId, turnId, label) {
+    const progressId = campaignId.replace("tavola:campaign:", "tavola:progress:");
+    let storedTurn = null;
+    let storedProgress = null;
+    await waitForCondition(
+      async () => {
+        storedTurn = await readStoredDocument("turn", turnId);
+        storedProgress = await readStoredDocument("progress", progressId);
+        return Boolean(storedTurn && storedProgress);
+      },
+      10_000,
+      `${label}: stored opening documents were not found on disk.`,
+    );
+    const turnData = parseStoredData(storedTurn);
+    const snapshot = turnData?.stateAfter;
+    assert.ok(snapshot && typeof snapshot === "object", `${label}: stored turn stateAfter present`);
+    assert.match(snapshot.rngKey ?? "", /^[0-9a-f]{32}$/u, `${label}: stored rngKey is 32 hex characters`);
+    assert.deepEqual(
+      snapshot.counters,
+      { npc: 3, quest: 1, pressure: 3, fact: 2 },
+      `${label}: stored counters`,
+    );
+    assert.equal(snapshot.npcs?.length, 3, `${label}: stored NPC count`);
+    for (const npc of snapshot.npcs ?? []) {
+      assert.ok(typeof npc.want === "string" && npc.want.length > 0, `${label}: stored ${npc.id} want`);
+      assert.ok(
+        typeof npc.nextAction === "string" && npc.nextAction.length > 0,
+        `${label}: stored ${npc.id} nextAction`,
+      );
+    }
+    assert.equal(snapshot.pressures?.length, 3, `${label}: stored pressure count`);
+    for (const pressure of snapshot.pressures ?? []) {
+      for (const field of ["goal", "nextMove", "consequence"]) {
+        assert.ok(
+          typeof pressure[field] === "string" && pressure[field].length > 0,
+          `${label}: stored ${pressure.id} ${field}`,
+        );
+      }
+    }
+    const progressData = parseStoredData(storedProgress);
+    assert.equal(progressData?.headTurnId, turnId, `${label}: stored head turn`);
+    const node = (progressData?.nodes ?? []).find((entry) => entry.turnId === turnId);
+    assert.ok(node, `${label}: stored Progress node`);
+    assert.equal(node.versionKey, snapshot.rngKey, `${label}: stored versionKey equals rngKey`);
+    assert.equal(progressData?.inflight, null, `${label}: stored inflight cleared`);
+  }
+
+  async function createSavedScriptedConnection(displayName) {
+    assert.ok(scriptedProvider, "scripted provider is running");
+    const connectionResponse = await apiFetch(engineBase, "/api/connections", {
+      method: "POST",
+      body: {
+        name: displayName,
+        provider: "custom",
+        baseUrl: `${scriptedProvider.baseUrl}/v1`,
+        apiKey: scriptedApiKey,
+        model: SCRIPTED_MODEL_ID,
+        maxContext: 32768,
+        treatAsLocalEndpoint: true,
+      },
+      timeoutMs: 30_000,
+    });
+    assert.ok(
+      connectionResponse.status === 200 || connectionResponse.status === 201,
+      `scripted connection create HTTP status: ${connectionResponse.status}`,
+    );
+    const connectionId = connectionResponse.json?.id;
+    assert.ok(typeof connectionId === "string" && connectionId.length > 0, "scripted connection id returned");
+    assert.equal(connectionResponse.json?.name, displayName, "scripted connection display name saved");
+    return {
+      id: connectionId,
+      displayName,
+      model: SCRIPTED_MODEL_ID,
+      host: scriptedProvider.host,
+      port: scriptedProvider.port,
+      maxContext: 32768,
+    };
+  }
+
+  async function ensureScriptedProviderAndConnection() {
+    if (!scriptedProvider) {
+      scriptedProvider = await startScriptedProvider({ delayMs: 10_000 });
+    }
+    if (!scriptedConnection) {
+      scriptedConnection = await createSavedScriptedConnection("Tavola scripted provider");
+    }
+    return scriptedConnection;
   }
 
   try {
@@ -770,9 +1061,9 @@ async function main() {
       caCert: certs.caCert,
       catalogUrl: CATALOG_URL,
       lanIp,
-      modelHost,
+      modelHost: null,
       credentials,
-      providerLocalUrlsEnabled: startedModel,
+      providerLocalUrlsEnabled: true,
     });
     const tlsAudit = auditTlsVerificationEnv(env, certs.caCert);
     if (!tlsAudit.ok) {
@@ -805,7 +1096,7 @@ async function main() {
       },
       mirrorEntriesByteEqual: true,
       testHost: "example.com",
-      noProxyEntries: buildNoProxy({ lanIp, modelHost }).split(",").length,
+      noProxyEntries: buildNoProxy({ lanIp, modelHost: null }).split(",").length,
       tlsVerification: tlsAudit.ok ? "enabled; test CA trusted with NODE_EXTRA_CA_CERTS" : "failed",
       tlsVerificationAudit: tlsAudit,
       envProxy: "NODE_USE_ENV_PROXY=1 with HTTPS_PROXY to local CONNECT proxy",
@@ -1046,18 +1337,21 @@ async function main() {
 
       const screenshotChecks = [];
       const listShot = "platform-tavola-list-wide.png";
+      const listSelector = '[data-testid="campaign-list"]';
       const listCheck = await browserProof.captureTavolaScreenshot(
         page,
         path.join(evidenceDir, listShot),
-        ".tavola-list",
+        listSelector,
         { block: "center" },
       );
-      screenshotChecks.push({ name: listShot, selector: ".tavola-list", ...listCheck });
+      screenshotChecks.push({ name: listShot, selector: listSelector, ...listCheck });
 
-      await browserProof.openCampaignViaUi(page, campaignA.title);
+      const opened = await browserProof.openCampaignViaUi(page, campaignA.title);
+      assert.equal(opened.screen, "setup", "draft campaign opens in Setup");
+      assert.match(opened.label, /^Resume setup: /u, "draft row action label");
       const edited = await browserProof.editCampaignViaUi(page, {
-        Premise: "A river city wakes under rising water and a broken lock.",
-        Tone: "tense and urgent",
+        premise: "A river city wakes under rising water and a broken lock.",
+        tone: "tense and urgent",
       });
       assert.equal(edited.status, 200, "UI save status");
       assert.equal(edited.body.revision, 2, "revision after UI edit");
@@ -1074,14 +1368,14 @@ async function main() {
       assert.equal(apiCheck.json.campaign.tone, campaignA.tone, "API tone after UI save");
 
       const detailShot = "platform-tavola-campaign-wide.png";
-      const detailSelector = 'section[aria-labelledby="tavola-probe-heading"]';
+      const detailSelector = '[data-testid="setup-screen"]';
       const detailCheck = await browserProof.captureTavolaScreenshot(
         page,
         path.join(evidenceDir, detailShot),
         detailSelector,
         {
           block: "center",
-          mustBeVisible: ['section[aria-labelledby="tavola-detail-heading"] .tavola-form'],
+          mustBeVisible: ['[data-testid="setup-screen"] .tavola-form'],
         },
       );
       screenshotChecks.push({ name: detailShot, selector: detailSelector, ...detailCheck });
@@ -1103,7 +1397,7 @@ async function main() {
       await delay(300);
 
       return {
-        summary: `Home opened the Tavola tab, dismissed the first-run tutorial, the custom element mounted, two campaigns were created through the form, and an edit saved with revision ${edited.body.revision}. List, campaign detail, and 390px screenshots were captured with visibility assertions.`,
+        summary: `Home opened the Tavola tab, dismissed the first-run tutorial, the custom element mounted, two campaigns were created through Setup, and an edit saved with revision ${edited.body.revision}. Campaigns list, Setup, and 390px screenshots were captured with visibility assertions.`,
         browser: { label: launched.label, version: launched.version },
         uiOpenMs: Date.now() - uiStarted,
         tabMounted,
@@ -1133,18 +1427,22 @@ async function main() {
       assert.equal(apiUpdate.json.revision, campaignA.revision + 1, "API bumped revision");
       campaignA.tone = "API newer tone";
       campaignA.revision = apiUpdate.json.revision;
-      const stale = await browserProof.saveStaleEditViaUi(page, { Title: "Stale edit from the UI" });
+      const stale = await browserProof.saveStaleEditViaUi(page, { title: "Stale edit from the UI" });
       assert.equal(stale.status, 409, "stale UI save returned 409");
       assert.equal(stale.body?.error, "conflict", "conflict error body");
       assert.equal(stale.body?.currentRevision, campaignA.revision, "conflict current revision");
       assert.equal(stale.saveDisabled, true, "save disabled while conflict is shown");
       const shot = "platform-tavola-conflict.png";
+      const conflictSelector = '[data-testid="setup-conflict"]';
       const conflictCheck = await browserProof.captureTavolaScreenshot(
         page,
         path.join(evidenceDir, shot),
-        ".tavola-conflict",
+        conflictSelector,
         { block: "center" },
       );
+      await browserProof.reloadLatestViaUi(page);
+      const reloadedTitle = await browserProof.waitForFieldValue(page, "Title", campaignA.title);
+      const reloadedTone = await browserProof.waitForFieldValue(page, "Tone", "API newer tone");
       const apiAfter = await apiFetch(
         engineBase,
         `/api/tavola/campaigns/${encodeURIComponent(campaignA.id)}`,
@@ -1155,12 +1453,13 @@ async function main() {
       assert.equal(apiAfter.json.campaign.tone, "API newer tone", "newer tone intact");
       assert.equal(apiAfter.json.campaign.premise, campaignA.premise, "newer premise intact");
       return {
-        summary: `A loopback API update bumped campaign A to revision ${apiUpdate.json.revision}. A stale UI save returned ${stale.status}, showed the conflict notice and current revision, disabled Save, and did not overwrite the newer data.`,
+        summary: `A loopback API update bumped campaign A to revision ${apiUpdate.json.revision}. A stale UI save returned ${stale.status}, showed the conflict notice and current revision, disabled Save, and did not overwrite the newer data. Reload latest restored the newer title and tone in Setup.`,
         apiUpdateBumpedTo: campaignA.revision,
         staleUiSaveStatus: stale.status,
         conflictBody: stale.body,
         conflictNoticeVisible: conflictCheck.ok,
-        screenshotChecks: [{ name: shot, selector: ".tavola-conflict", ...conflictCheck }],
+        reloadedLatest: { title: reloadedTitle, tone: reloadedTone },
+        screenshotChecks: [{ name: shot, selector: conflictSelector, ...conflictCheck }],
         saveDisabled: stale.saveDisabled,
         newerData: {
           revision: apiAfter.json.revision,
@@ -1178,8 +1477,8 @@ async function main() {
         const page = browserState.page;
         assert.ok(page, "browser page is open");
         await browserProof.reloadTavola(page);
-        const viewAfterReload = await waitForTavolaView(page, campaignA.title);
-        assert.equal(viewAfterReload.detail, true, "reload restores the campaign detail view");
+        const viewAfterReload = await browserProof.waitForTavolaScreen(page);
+        assert.equal(viewAfterReload.screen, "setup", "reload restores the campaign Setup view");
         const reloadDetail = {
           title: await browserProof.readFieldValue(page, "Title"),
           tone: await browserProof.readFieldValue(page, "Tone"),
@@ -1190,7 +1489,7 @@ async function main() {
         const reloadCheck = await browserProof.captureTavolaScreenshot(
           page,
           path.join(evidenceDir, reloadShot),
-          'section[aria-labelledby="tavola-detail-heading"]',
+          '[data-testid="setup-screen"]',
           { block: "center" },
         );
         await browserProof.backToCampaigns(page);
@@ -1244,30 +1543,22 @@ async function main() {
         );
 
         await browserProof.reloadTavola(page);
-        const viewAfterRestart = await waitForTavolaView(page, campaignA.title);
-        let uiTitleAfterRestart = null;
-        let uiToneAfterRestart = null;
-        if (viewAfterRestart.detail) {
-          uiTitleAfterRestart = await browserProof.readFieldValue(page, "Title");
-          uiToneAfterRestart = await browserProof.readFieldValue(page, "Tone");
-        } else {
-          await browserProof.openCampaignViaUi(page, campaignA.title);
-          uiTitleAfterRestart = await browserProof.readFieldValue(page, "Title");
-          uiToneAfterRestart = await browserProof.readFieldValue(page, "Tone");
-        }
+        await ensureSetupOpen(page, campaignA.title);
+        const uiTitleAfterRestart = await browserProof.readFieldValue(page, "Title");
+        const uiToneAfterRestart = await browserProof.readFieldValue(page, "Tone");
         assert.equal(uiTitleAfterRestart, campaignA.title, "UI title after restart");
         assert.equal(uiToneAfterRestart, "API newer tone", "UI tone after restart");
         const restartShot = "platform-tavola-restart.png";
         const restartCheck = await browserProof.captureTavolaScreenshot(
           page,
           path.join(evidenceDir, restartShot),
-          'section[aria-labelledby="tavola-detail-heading"]',
+          '[data-testid="setup-screen"]',
           { block: "center" },
         );
         return {
-          summary: `A full page reload and an Engine process restart (new bootId) kept both campaigns, their fields, and revisions ${campaignA.revision} and ${campaignB.revision} in the API and in the UI. The reload restored the detail view.`,
+          summary: `A full page reload and an Engine process restart (new bootId) kept both campaigns, their fields, and revisions ${campaignA.revision} and ${campaignB.revision} in the API and in the UI. The reload restored the Setup view.`,
           pageReload: {
-            detailShown: viewAfterReload.detail,
+            screenShown: viewAfterReload.screen,
             detail: reloadDetail,
             listTitles: titlesAfterReload,
             apiRevisions: {
@@ -1278,12 +1569,12 @@ async function main() {
           screenshotChecks: [
             {
               name: reloadShot,
-              selector: 'section[aria-labelledby="tavola-detail-heading"]',
+              selector: '[data-testid="setup-screen"]',
               ...reloadCheck,
             },
             {
               name: restartShot,
-              selector: 'section[aria-labelledby="tavola-detail-heading"]',
+              selector: '[data-testid="setup-screen"]',
               ...restartCheck,
             },
           ],
@@ -1296,12 +1587,12 @@ async function main() {
             campaignBRevision: afterMap.get(campaignB.id)?.revision,
             campaignBTitle: afterMap.get(campaignB.id)?.title,
             detailTone: detailAfterRestart.json.campaign.tone,
-            uiViewAfterReload: viewAfterRestart.detail ? "detail" : "list",
+            uiViewAfterReload: "setup",
             uiTitleAfterRestart,
             uiToneAfterRestart,
           },
           screenshots: [
-            ...(viewAfterReload.detail ? ["platform-tavola-reload-detail.png"] : []),
+            ...(viewAfterReload.screen === "setup" ? ["platform-tavola-reload-detail.png"] : []),
             restartShot,
           ],
         };
@@ -1711,7 +2002,7 @@ async function main() {
         assert.equal(detailRestored.json.campaign.premise, campaignA.premise, "campaign A premise restored");
 
         await browserProof.reloadTavola(browserState.page);
-        await ensureDetailOpen(browserState.page, campaignA.title);
+        await ensureSetupOpen(browserState.page, campaignA.title);
         const uiTitle = await browserProof.readFieldValue(browserState.page, "Title");
         const uiPremise = await browserProof.readFieldValue(browserState.page, "Premise");
         assert.equal(uiTitle, campaignA.title, "UI title restored after reinstall");
@@ -1720,7 +2011,7 @@ async function main() {
         const restoredCheck = await browserProof.captureTavolaScreenshot(
           browserState.page,
           path.join(evidenceDir, restoredShot),
-          'section[aria-labelledby="tavola-detail-heading"]',
+          '[data-testid="setup-screen"]',
           { block: "center" },
         );
 
@@ -1730,7 +2021,7 @@ async function main() {
           screenshotChecks: [
             {
               name: restoredShot,
-              selector: 'section[aria-labelledby="tavola-detail-heading"]',
+              selector: '[data-testid="setup-screen"]',
               ...restoredCheck,
             },
           ],
@@ -1767,271 +2058,1021 @@ async function main() {
     );
 
     await runStep(
-      "model_probe",
-      "Optional saved Connection picker and one model probe through the UI",
+      "m1_upgrade",
+      "Install the released M1 0.1.0 artifact, create an M1 campaign, update to the current build, and prove lazy v2 migration",
       async () => {
-        if (!startedModel) {
-          return {
-            notRun: true,
-            reason:
-              "TAVOLA_PLATFORM_MODEL_BASE_URL and TAVOLA_PLATFORM_MODEL_API_KEY are not set; optional model probe skipped.",
-          };
-        }
-        let modelName = modelNameEnv;
-        if (!modelName) {
-          const modelsResponse = await fetch(`${modelBaseUrl.replace(/\/+$/u, "")}/models`, {
-            headers: { Authorization: `Bearer ${modelApiKey}`, Accept: "application/json" },
-            signal: AbortSignal.timeout(15_000),
-          });
-          if (!modelsResponse.ok) {
-            throw new Error(`Model list request failed with HTTP ${modelsResponse.status}.`);
-          }
-          const listed = await modelsResponse.json();
-          modelName = listed?.data?.[0]?.id;
-          if (typeof modelName !== "string" || !modelName) {
-            throw new Error("Could not discover a model ID from /v1/models.");
-          }
-        }
-        const connectionDisplayName = "Tavola evaluation model";
-        const connectionResponse = await apiFetch(engineBase, "/api/connections", {
-          method: "POST",
-          body: {
-            name: connectionDisplayName,
-            provider: "custom",
-            baseUrl: modelBaseUrl,
-            apiKey: modelApiKey,
-            model: modelName,
-            maxContext: 32768,
-            treatAsLocalEndpoint: true,
-          },
+        const m1Fixture = await resolveM1Fixture({ workDir });
+        const releasedZipSha = m1Fixture.sha256;
+        const releasedEntry = m1Fixture.entry;
+        assert.equal(releasedZipSha, M1_ARTIFACT_SHA256, "pinned M1 artifact sha256");
+        assert.equal(m1Fixture.bytes, M1_ARTIFACT_BYTES, "pinned M1 artifact byte count");
+        assert.equal(releasedEntry.manifest?.id, PACKAGE_ID, "released manifest id");
+        assert.equal(releasedEntry.manifest?.version, "0.1.0", "released manifest version");
+        assert.equal(releasedEntry.artifact.sha256, releasedZipSha, "released catalog artifact sha256");
+        assert.equal(releasedEntry.artifact.bytes, m1Fixture.bytes, "released catalog artifact bytes");
+        assert.notEqual(
+          releasedZipSha,
+          artifactSha,
+          "released artifact differs from the current build artifact",
+        );
+        const releasedClientFile = releasedEntry.manifest.files?.find(
+          (file) => file.path === releasedEntry.manifest.entrypoints?.client,
+        );
+        const currentClientFile = manifest.files.find((file) => file.path === manifest.entrypoints.client);
+        assert.ok(releasedClientFile && currentClientFile, "client bundle entries resolved");
+        assert.notEqual(
+          releasedClientFile.sha256,
+          currentClientFile.sha256,
+          "released and current client bundles differ",
+        );
+
+        const m1TavolaEntry = {
+          ...releasedEntry,
+          artifact: { ...releasedEntry.artifact, url: `${CATALOG_BASE_URL}/${artifactName}` },
+        };
+        const m1Catalog = {
+          ...builtCatalog,
+          packages: builtCatalog.packages.map((entry) =>
+            entry?.manifest?.id === PACKAGE_ID ? m1TavolaEntry : entry,
+          ),
+        };
+        const m1CatalogPath = path.join(workDir, "catalog-m1-upgrade.json");
+        await writeFile(m1CatalogPath, jsonPretty(m1Catalog), "utf8");
+        catalogServer.setCatalogFile(m1CatalogPath);
+        catalogServer.setRoute(TEST_HOSTNAME, `${CATALOG_BASE_PATH}/${artifactName}`, {
+          file: m1Fixture.artifactPath,
+          contentType: "application/zip",
+        });
+
+        const m1CatalogResponse = await apiFetch(engineBase, "/api/capability-packages/catalog", {
           timeoutMs: 30_000,
         });
-        assert.ok(
-          connectionResponse.status === 200 || connectionResponse.status === 201,
-          `connection create HTTP status: ${connectionResponse.status}`,
+        assert.equal(m1CatalogResponse.status, 200, "M1 catalog HTTP status");
+        const servedM1Entry = m1CatalogResponse.json?.packages?.find(
+          (entry) => entry?.manifest?.id === PACKAGE_ID,
         );
-        const connectionId = connectionResponse.json?.id;
-        assert.ok(typeof connectionId === "string" && connectionId.length > 0, "connection id returned");
-        assert.equal(connectionResponse.json?.name, connectionDisplayName, "connection display name saved");
+        assert.ok(servedM1Entry, "M1 catalog has Tavola");
+        assert.deepStrictEqual(servedM1Entry.manifest, releasedEntry.manifest, "M1 manifest equals release");
+        assert.equal(servedM1Entry.artifact.sha256, releasedEntry.artifact.sha256, "M1 artifact sha256");
+        assert.equal(servedM1Entry.artifact.bytes, releasedEntry.artifact.bytes, "M1 artifact bytes");
 
-        await browserProof.reloadTavola(browserState.page);
-        await ensureDetailOpen(browserState.page, campaignA.title);
-        const picked = await browserProof.selectConnectionViaUi(browserState.page, connectionDisplayName);
-        assert.equal(picked.status, 200, "connection save status");
+        const oldInstallLogStart = catalogServer.requestLog.length;
+        const installM1 = await apiFetch(engineBase, `/api/capability-packages/${PACKAGE_ID}/install`, {
+          method: "POST",
+          body: {
+            expectedVersion: releasedEntry.manifest.version,
+            expectedArtifactSha256: releasedEntry.artifact.sha256,
+            locale: "en",
+          },
+          timeoutMs: 60_000,
+        });
         assert.equal(
-          picked.body?.campaign?.narratorConnectionId,
-          connectionId,
-          "campaign stores connection id",
+          installM1.status,
+          200,
+          `released 0.1.0 install HTTP status: ${installM1.status} ${installM1.text.slice(0, 200)}`,
         );
-        campaignA.revision = picked.body.revision;
-        const campaignBefore = await apiFetch(
-          engineBase,
-          `/api/tavola/campaigns/${encodeURIComponent(campaignA.id)}`,
-        );
-        assert.equal(campaignBefore.status, 200, "campaign detail before model probe");
-
-        const startedProbe = await browserProof.sendProbeViaUi(
-          browserState.page,
-          "I ask the ferryman how to cross the flooded river.",
-        );
-        assert.equal(startedProbe.status, 202, `probe start status: ${startedProbe.status}`);
-        const jobId = startedProbe.body?.jobId;
-        assert.ok(typeof jobId === "string" && jobId.length > 0, "probe job id");
-        const timeoutEnv = process.env.TAVOLA_PLATFORM_MODEL_TIMEOUT_MS?.trim();
-        const timeoutMs = timeoutEnv ? Number(timeoutEnv) : 600_000;
+        assert.equal(installM1.json?.id, PACKAGE_ID, "released install id");
+        assert.equal(installM1.json?.version, releasedEntry.manifest.version, "released install version");
+        assert.equal(installM1.json?.status, "restart-required", "released install status");
+        const oldArtifactHits = catalogServer.requestLog
+          .slice(oldInstallLogStart)
+          .filter(
+            (entry) =>
+              entry.path === `${CATALOG_BASE_PATH}/${artifactName}` &&
+              entry.status === 200 &&
+              entry.local === true,
+          );
         assert.ok(
-          Number.isFinite(timeoutMs) && timeoutMs > 0,
-          `TAVOLA_PLATFORM_MODEL_TIMEOUT_MS must be a positive number; got ${timeoutEnv}`,
+          oldArtifactHits.some((entry) => entry.bytes === m1Fixture.bytes),
+          "Engine downloaded the released 0.1.0 artifact from the local catalog",
         );
-        const waitStartedAt = Date.now();
-        const deadline = waitStartedAt + timeoutMs;
-        let view = null;
-        let lastView = null;
-        while (Date.now() < deadline) {
-          const polled = await apiFetch(engineBase, `/api/tavola/probes/${encodeURIComponent(jobId)}`, {
-            timeoutMs: 15_000,
-          });
-          if (polled.status === 200) {
-            lastView = polled.json;
-            if (["succeeded", "failed", "cancelled"].includes(polled.json?.status)) {
-              view = polled.json;
-              break;
-            }
-          }
-          await delay(500);
-        }
-        if (!view) {
-          const elapsedMs = Date.now() - waitStartedAt;
-          let cancelStatus = null;
-          let cancelView = null;
-          let cancelTransportError = null;
-          try {
-            const cancel = await apiFetch(
-              engineBase,
-              `/api/tavola/probes/${encodeURIComponent(jobId)}/cancel`,
-              { method: "POST", timeoutMs: 15_000 },
-            );
-            cancelStatus = cancel.status;
-            cancelView = cancel.json;
-          } catch (error) {
-            cancelTransportError = (error instanceof Error ? error.message : String(error)).slice(0, 120);
-          }
-          const lastJob = {
-            status: lastView?.status ?? null,
-            metrics: lastView?.metrics ?? null,
-            errorCode: lastView?.error?.code ?? null,
-          };
-          const cancel = {
-            status: cancelStatus,
-            jobStatus: cancelView?.status ?? null,
-            errorCode: cancelView?.error?.code ?? null,
-            ...(cancelTransportError ? { transportError: cancelTransportError } : {}),
-          };
-          const timeoutError = new Error("The probe job did not reach a terminal state before the timeout.");
-          timeoutError.details = {
-            summary: `Model probe timed out after ${elapsedMs} ms (timeout ${timeoutMs} ms). Last job status: ${lastJob.status ?? "unknown"}. Cancel route returned HTTP ${cancelStatus ?? "no response"} with job status ${cancel.jobStatus ?? "unknown"}.`,
-            timeoutMs,
-            elapsedMs,
-            lastJob,
-            cancel,
-          };
-          throw timeoutError;
-        }
+        const oldRestart = await restartEngine(engineBase, engineProcess);
+        assert.equal(oldRestart.bootIdChanged, true, "restart after released 0.1.0 install changed bootId");
+        delete oldRestart.bootIdBefore;
+        delete oldRestart.bootIdAfter;
+        const installedM1Response = await apiFetch(engineBase, "/api/capability-packages/installed");
+        const installedM1 = installedM1Response.json?.find((entry) => entry.id === PACKAGE_ID);
+        assert.equal(installedM1?.status, "active", "released 0.1.0 active");
+        assert.equal(installedM1?.readiness, "ready", "released 0.1.0 ready");
         assert.equal(
-          view.status,
-          "succeeded",
-          `model probe must succeed; got ${view.status} ${view.error?.code ?? ""}`.trim(),
+          installedM1?.version,
+          releasedEntry.manifest.version,
+          "released 0.1.0 installed version",
         );
-        const beatsCount = Array.isArray(view.result?.beats) ? view.result.beats.length : 0;
-        assert.ok(beatsCount >= 1, `model probe must return at least one validated beat; got ${beatsCount}`);
-        const uiOutcome = await browserProof.waitForProbeUiOutcome(browserState.page, 60_000);
-        assert.equal(uiOutcome.outcome, "validated_beats", "UI shows validated beats for a succeeded probe");
-        const campaignAfter = await apiFetch(
-          engineBase,
-          `/api/tavola/campaigns/${encodeURIComponent(campaignA.id)}`,
-        );
-        assert.equal(campaignAfter.status, 200, "campaign detail after model probe");
+        const oldClientResponse = await fetch(`${engineBase}/api/capability-packages/${PACKAGE_ID}/client`, {
+          signal: AbortSignal.timeout(15_000),
+        });
+        assert.equal(oldClientResponse.status, 200, "released client bundle status");
+        const oldClientBytes = Buffer.from(await oldClientResponse.arrayBuffer());
         assert.equal(
-          campaignAfter.json.revision,
-          campaignBefore.json.revision,
-          "model probe does not change the campaign revision",
+          sha256Hex(oldClientBytes),
+          releasedClientFile.sha256,
+          "active client bundle matches the released 0.1.0 manifest",
         );
-        assert.deepEqual(
-          campaignAfter.json.campaign,
-          campaignBefore.json.campaign,
-          "model probe does not change campaign data",
+        const oldRouteCheck = await apiFetch(engineBase, `/api/${PACKAGE_ID}/campaigns`);
+        assert.equal(oldRouteCheck.status, 200, "released 0.1.0 route status");
+
+        const m1Connection = await ensureScriptedProviderAndConnection();
+        const m1Title = "M1 Harbor Bell Campaign";
+        const m1Premise = `A harbor town wakes under a quiet bell. ${SCRIPTED_MARKERS.opening}`;
+        const m1Fields = {
+          title: m1Title,
+          premise: m1Premise,
+          tone: "calm and observant",
+          playerName: "Nell",
+          playerDescription: "A harbor clerk with a brass key.",
+        };
+        const m1Create = await apiFetch(engineBase, "/api/tavola/campaigns", {
+          method: "POST",
+          body: m1Fields,
+        });
+        assert.equal(
+          m1Create.status,
+          201,
+          `released 0.1.0 create status: ${m1Create.status} ${m1Create.text.slice(0, 200)}`,
         );
-        const probeShot = "platform-tavola-model-probe.png";
-        const probeCheck = await browserProof.captureTavolaScreenshot(
-          browserState.page,
-          path.join(evidenceDir, probeShot),
-          ".tavola-result-stack",
-          { block: "center", mustBeVisible: [".tavola-beats"] },
+        const m1CampaignId = m1Create.json?.campaign?.id;
+        assert.match(m1CampaignId ?? "", /^tavola:campaign:/u, "M1 campaign id");
+        assert.equal(m1Create.json?.revision, 1, "M1 campaign create revision");
+        assert.equal(m1Create.json?.campaign?.schemaVersion, 1, "released 0.1.0 creates schema version 1");
+        const m1CreatedAt = m1Create.json.campaign.createdAt;
+        assert.equal(
+          m1Create.json.campaign.narratorConnectionId,
+          null,
+          "M1 campaign starts without Connection",
         );
-        const metricKeys = [
-          "latencyMs",
-          "finishReason",
-          "promptTokens",
-          "outputTokens",
-          "reasoningTokens",
-          "reasoningTokenSource",
-          "reasoningEffort",
-          "mode",
-          "contextLimit",
-          "outputLimit",
-          "modelName",
-          "providerImplementation",
-          "unknownContextLimit",
-          "jsonParsedFirstPass",
-          "schemaValidFirstPass",
-          "strictCompliantFirstPass",
-          "repairAttempted",
-          "repairSucceeded",
-          "finalUsable",
-          "strictCompliantFinal",
-          "semanticViolationCount",
-          "rejectedItemCount",
-          "rejectedItemCountByKind",
-          "droppedFieldCount",
-          "capacityFailure",
-        ];
-        const metrics = Object.fromEntries(
-          metricKeys.map((key) => [key, view.metrics && key in view.metrics ? view.metrics[key] : null]),
-        );
-        const missingConnectionId = "tavola-missing-connection-check";
-        const setMissingConnection = await apiFetch(
+        const m1SetConnection = await apiFetch(
           engineBase,
-          `/api/tavola/campaigns/${encodeURIComponent(campaignA.id)}`,
+          `/api/tavola/campaigns/${encodeURIComponent(m1CampaignId)}`,
           {
             method: "PATCH",
-            body: {
-              expectedRevision: campaignAfter.json.revision,
-              narratorConnectionId: missingConnectionId,
-            },
+            body: { expectedRevision: 1, narratorConnectionId: m1Connection.id },
           },
         );
-        assert.equal(setMissingConnection.status, 200, "missing connection test setup status");
-        const missingStart = await apiFetch(
+        assert.equal(
+          m1SetConnection.status,
+          200,
+          `released 0.1.0 connection PATCH status: ${m1SetConnection.status}`,
+        );
+        assert.equal(m1SetConnection.json?.revision, 2, "M1 Connection PATCH revision");
+        assert.equal(m1SetConnection.json?.campaign?.schemaVersion, 1, "M1 PATCH keeps schema version 1");
+        assert.equal(
+          m1SetConnection.json?.campaign?.narratorConnectionId,
+          m1Connection.id,
+          "M1 campaign stores the scripted Connection id",
+        );
+        const m1InitialRevision = m1SetConnection.json.revision;
+        const m1OldRead = await apiFetch(
           engineBase,
-          `/api/tavola/campaigns/${encodeURIComponent(campaignA.id)}/probes`,
-          { method: "POST", body: { action: { kind: "say", text: "Hello." } } },
+          `/api/tavola/campaigns/${encodeURIComponent(m1CampaignId)}`,
         );
+        assert.equal(m1OldRead.status, 200, "released 0.1.0 campaign GET");
+        assert.equal(m1OldRead.json?.revision, m1InitialRevision, "M1 old detail revision");
+        assert.equal(m1OldRead.json?.campaign?.schemaVersion, 1, "M1 old detail schema version");
+        assert.equal(m1OldRead.json?.campaign?.createdAt, m1CreatedAt, "M1 old createdAt");
+
+        catalogServer.setCatalogFile(currentCatalogPath);
+        catalogServer.setRoute(TEST_HOSTNAME, `${CATALOG_BASE_PATH}/${artifactName}`, {
+          file: path.join(currentDistDir, artifactName),
+          contentType: "application/zip",
+        });
+        const currentCatalogResponse = await apiFetch(engineBase, "/api/capability-packages/catalog", {
+          timeoutMs: 30_000,
+        });
+        assert.equal(currentCatalogResponse.status, 200, "current catalog after M1 phase");
+        const servedCurrentEntry = currentCatalogResponse.json?.packages?.find(
+          (entry) => entry?.manifest?.id === PACKAGE_ID,
+        );
+        assert.ok(servedCurrentEntry, "current catalog has Tavola");
+        assert.deepStrictEqual(
+          servedCurrentEntry.manifest,
+          manifest,
+          "current catalog serves current manifest",
+        );
+        assert.equal(
+          servedCurrentEntry.artifact.sha256,
+          artifactSha,
+          "current catalog serves current sha256",
+        );
+        const pendingBeforeUpdate = await apiFetch(engineBase, "/api/capability-packages/updates/pending");
+        assert.equal(pendingBeforeUpdate.status, 200, "updates/pending HTTP status");
+        const pendingOffersSameVersion = pendingBeforeUpdate.json.some((entry) => entry.id === PACKAGE_ID);
+        assert.equal(
+          pendingOffersSameVersion,
+          false,
+          "a same-version build is not offered in updates/pending",
+        );
+        const currentInstallLogStart = catalogServer.requestLog.length;
+        const updateInstall = await apiFetch(engineBase, `/api/capability-packages/${PACKAGE_ID}/install`, {
+          method: "POST",
+          body: {
+            expectedVersion: manifest.version,
+            expectedArtifactSha256: artifactSha,
+            locale: "en",
+          },
+          timeoutMs: 60_000,
+        });
+        assert.equal(
+          updateInstall.status,
+          200,
+          `current build install HTTP status: ${updateInstall.status} ${updateInstall.text.slice(0, 200)}`,
+        );
+        assert.equal(updateInstall.json?.id, PACKAGE_ID, "current build install id");
+        assert.equal(updateInstall.json?.version, manifest.version, "current build install version");
+        assert.equal(updateInstall.json?.status, "restart-required", "current build install status");
+        const currentArtifactHits = catalogServer.requestLog
+          .slice(currentInstallLogStart)
+          .filter(
+            (entry) =>
+              entry.path === `${CATALOG_BASE_PATH}/${artifactName}` &&
+              entry.status === 200 &&
+              entry.local === true,
+          );
         assert.ok(
-          missingStart.status === 409 || missingStart.status === 400,
-          `missing connection probe status was ${missingStart.status}`,
+          currentArtifactHits.some((entry) => entry.bytes === artifactBytes.length),
+          "Engine downloaded the current build artifact after the M1 install",
         );
-        assert.ok(
-          ["connection_missing", "connection_unavailable"].includes(missingStart.json?.error),
-          `missing connection error was ${missingStart.json?.error}`,
+        const currentRestart = await restartEngine(engineBase, engineProcess);
+        assert.equal(
+          currentRestart.bootIdChanged,
+          true,
+          "restart after current build install changed bootId",
         );
-        assert.ok(
-          typeof missingStart.json?.message === "string" && missingStart.json.message.length <= 300,
-          "missing connection error message is bounded",
+        delete currentRestart.bootIdBefore;
+        delete currentRestart.bootIdAfter;
+        const installedCurrentResponse = await apiFetch(engineBase, "/api/capability-packages/installed");
+        const installedCurrent = installedCurrentResponse.json?.find((entry) => entry.id === PACKAGE_ID);
+        assert.equal(installedCurrent?.status, "active", "current build active after update");
+        assert.equal(installedCurrent?.readiness, "ready", "current build ready after update");
+        assert.equal(installedCurrent?.version, manifest.version, "current build installed version");
+        const currentClientResponse = await fetch(
+          `${engineBase}/api/capability-packages/${PACKAGE_ID}/client`,
+          { signal: AbortSignal.timeout(15_000) },
         );
-        const restoreConnection = await apiFetch(
+        assert.equal(currentClientResponse.status, 200, "current client bundle status");
+        const currentClientBytes = Buffer.from(await currentClientResponse.arrayBuffer());
+        assert.equal(
+          sha256Hex(currentClientBytes),
+          currentClientFile.sha256,
+          "active client bundle matches the current build manifest",
+        );
+
+        const assertNoSeed = (response, label) => {
+          assert.equal(hasKeyDeep(response.json, "seed"), false, `${label}: no seed field`);
+          assert.equal(response.text.includes('"seed"'), false, `${label}: no seed text`);
+        };
+        const readStoredCampaignRecord = (campaignId) => readStoredDocument("campaign", campaignId);
+
+        let lastListResponse = null;
+        let lastDetailResponse = null;
+        let listReads = 0;
+        let detailReads = 0;
+        for (let readIndex = 0; readIndex < 3; readIndex += 1) {
+          lastListResponse = await apiFetch(engineBase, "/api/tavola/campaigns");
+          listReads += 1;
+          assert.equal(lastListResponse.status, 200, `list read ${readIndex + 1} status`);
+          assertNoSeed(lastListResponse, `list read ${readIndex + 1}`);
+          const row = (lastListResponse.json?.campaigns ?? []).find((entry) => entry.id === m1CampaignId);
+          assert.ok(row, `M1 campaign row present in list read ${readIndex + 1}`);
+          assert.equal(row.state, "draft", `M1 campaign row draft in list read ${readIndex + 1}`);
+          assert.equal(row.revision, m1InitialRevision, `list read ${readIndex + 1} keeps revision`);
+          assert.equal(row.title, m1Title, `list read ${readIndex + 1} keeps title`);
+
+          lastDetailResponse = await apiFetch(
+            engineBase,
+            `/api/tavola/campaigns/${encodeURIComponent(m1CampaignId)}`,
+          );
+          detailReads += 1;
+          assert.equal(lastDetailResponse.status, 200, `detail read ${readIndex + 1} status`);
+          assertNoSeed(lastDetailResponse, `detail read ${readIndex + 1}`);
+          assert.equal(lastDetailResponse.json?.state, "draft", `detail read ${readIndex + 1} state draft`);
+          assert.equal(
+            lastDetailResponse.json?.revision,
+            m1InitialRevision,
+            `detail read ${readIndex + 1} keeps revision`,
+          );
+          assert.equal(lastDetailResponse.json?.headTurn, null, "migrated draft has no head turn");
+          assert.equal(lastDetailResponse.json?.progress?.headTurnId ?? null, null, "no head turn id");
+          assert.equal(lastDetailResponse.json?.progress?.nodeCount ?? 0, 0, "no progress nodes");
+          assert.equal(lastDetailResponse.json?.progress?.inflightJobId ?? null, null, "no inflight job");
+          assert.equal(lastDetailResponse.json?.progress?.turnLost ?? null, null, "no turn lost");
+          const migrated = lastDetailResponse.json?.campaign;
+          assert.ok(migrated, `detail read ${readIndex + 1} campaign view`);
+          assert.equal(migrated.id, m1CampaignId, "migrated campaign id");
+          assert.equal(migrated.schemaVersion, 2, "migrated campaign schema version 2");
+          assert.equal(migrated.title, m1Title, "migrated title");
+          assert.equal(migrated.premise, m1Premise, "migrated premise");
+          assert.equal(migrated.tone, m1Fields.tone, "migrated tone");
+          assert.equal(migrated.playerName, m1Fields.playerName, "migrated player name");
+          assert.equal(migrated.playerDescription, m1Fields.playerDescription, "migrated player description");
+          assert.equal(migrated.writingDirections, "", "default writingDirections");
+          assert.equal(migrated.contentSetting, "", "default contentSetting");
+          assert.equal(migrated.contentLimits, "", "default contentLimits");
+          assert.equal(migrated.narratorConnectionId, m1Connection.id, "migrated narratorConnectionId");
+          assert.equal(migrated.createdAt, m1CreatedAt, "migrated createdAt");
+          assert.equal(migrated.rulesVersion, 1, "migrated rulesVersion");
+          assert.equal(migrated.lifecycle, "ready", "migrated lifecycle");
+          assert.deepEqual(migrated.savePoints, [], "migrated savePoints default");
+        }
+        const storedAfterReads = await readStoredCampaignRecord(m1CampaignId);
+        assert.ok(storedAfterReads, "M1 campaign document on disk after reads");
+        assert.equal(storedAfterReads.revision, m1InitialRevision, "stored revision unchanged by reads");
+        const storedDataAfterReads = parseStoredData(storedAfterReads);
+        assert.equal(storedDataAfterReads.schemaVersion, 1, "reads do not persist the v2 migration");
+
+        const alternateConnection = await createSavedScriptedConnection("Tavola scripted alternate");
+        const firstMutation = await apiFetch(
           engineBase,
-          `/api/tavola/campaigns/${encodeURIComponent(campaignA.id)}`,
+          `/api/tavola/campaigns/${encodeURIComponent(m1CampaignId)}`,
           {
             method: "PATCH",
-            body: {
-              expectedRevision: setMissingConnection.json.revision,
-              narratorConnectionId: connectionId,
-            },
+            body: { expectedRevision: m1InitialRevision, narratorConnectionId: alternateConnection.id },
           },
         );
-        assert.equal(restoreConnection.status, 200, "restore narrator connection status");
-        campaignA.revision = restoreConnection.json.revision;
+        assert.equal(firstMutation.status, 200, `first mutation HTTP status: ${firstMutation.status}`);
+        assert.equal(firstMutation.json?.revision, m1InitialRevision + 1, "first mutation bumps revision");
+        assertNoSeed(firstMutation, "first mutation response");
+        const mutated = firstMutation.json?.campaign;
+        assert.equal(mutated?.schemaVersion, 2, "first mutation returns schema version 2 view");
+        assert.equal(mutated?.id, m1CampaignId, "first mutation keeps id");
+        assert.equal(mutated?.title, m1Title, "first mutation keeps title");
+        assert.equal(mutated?.premise, m1Premise, "first mutation keeps premise");
+        assert.equal(mutated?.tone, m1Fields.tone, "first mutation keeps tone");
+        assert.equal(mutated?.playerName, m1Fields.playerName, "first mutation keeps player name");
+        assert.equal(
+          mutated?.playerDescription,
+          m1Fields.playerDescription,
+          "first mutation keeps player description",
+        );
+        assert.equal(mutated?.writingDirections, "", "first mutation keeps empty writingDirections");
+        assert.equal(mutated?.contentSetting, "", "first mutation keeps empty contentSetting");
+        assert.equal(mutated?.contentLimits, "", "first mutation keeps empty contentLimits");
+        assert.equal(mutated?.narratorConnectionId, alternateConnection.id, "first mutation sets Connection");
+        assert.equal(mutated?.createdAt, m1CreatedAt, "first mutation keeps createdAt");
+        const m1MutatedRevision = firstMutation.json.revision;
+        let storedAfterMutation = null;
+        await waitForCondition(
+          async () => {
+            const row = await readStoredCampaignRecord(m1CampaignId);
+            if (!row || row.revision !== m1MutatedRevision) return false;
+            storedAfterMutation = row;
+            return true;
+          },
+          5_000,
+          "The stored M1 campaign row did not persist the first mutation.",
+        );
+        assert.ok(storedAfterMutation, "M1 campaign document on disk after mutation");
+        assert.equal(storedAfterMutation.revision, m1MutatedRevision, "stored revision after mutation");
+        const storedDataAfterMutation = parseStoredData(storedAfterMutation);
+        assert.equal(storedDataAfterMutation.schemaVersion, 2, "first mutation persists schema version 2");
+        assert.match(storedDataAfterMutation.seed ?? "", /^[0-9a-f]{32}$/u, "first mutation persists a seed");
+        assert.equal(storedDataAfterMutation.id, m1CampaignId, "persisted id");
+        assert.equal(storedDataAfterMutation.createdAt, m1CreatedAt, "persisted createdAt");
+        assert.equal(
+          storedDataAfterMutation.narratorConnectionId,
+          alternateConnection.id,
+          "persisted Connection",
+        );
+        assert.equal(storedDataAfterMutation.lifecycle, "ready", "persisted lifecycle");
+        assert.equal(storedDataAfterMutation.rulesVersion, 1, "persisted rulesVersion");
+
+        const m1OpeningRequestId = randomCredential(8, "m1-opening-");
+        const m1OpeningStart = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(m1CampaignId)}/opening`,
+          {
+            method: "POST",
+            body: { requestId: m1OpeningRequestId, expectedHeadRequestId: null },
+            timeoutMs: 30_000,
+          },
+        );
+        assert.equal(
+          m1OpeningStart.status,
+          202,
+          `migrated opening start status: ${m1OpeningStart.status} ${m1OpeningStart.text.slice(0, 200)}`,
+        );
+        const m1JobId = m1OpeningStart.json?.jobId;
+        const m1TurnId = m1OpeningStart.json?.turnId;
+        assert.ok(typeof m1JobId === "string" && m1JobId.length > 0, "migrated opening job id");
+        assert.ok(typeof m1TurnId === "string" && m1TurnId.length > 0, "migrated opening turn id");
+        let m1JobView = null;
+        const m1Deadline = Date.now() + 30_000;
+        while (Date.now() < m1Deadline) {
+          const polled = await apiFetch(engineBase, `/api/tavola/jobs/${encodeURIComponent(m1JobId)}`);
+          if (polled.status === 200 && ["committed", "failed", "cancelled"].includes(polled.json?.status)) {
+            m1JobView = polled.json;
+            break;
+          }
+          await delay(250);
+        }
+        assert.ok(m1JobView, "migrated opening job reached a terminal state");
+        assert.equal(
+          m1JobView.status,
+          "committed",
+          `migrated opening job status: ${m1JobView.status} ${m1JobView.error?.code ?? ""}`.trim(),
+        );
+        const detailAfterM1Opening = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(m1CampaignId)}`,
+        );
+        assert.equal(detailAfterM1Opening.status, 200, "migrated campaign detail after opening");
+        assert.equal(detailAfterM1Opening.json?.state, "active", "migrated campaign active after opening");
+        assert.equal(
+          detailAfterM1Opening.json?.revision,
+          m1MutatedRevision,
+          "opening commit does not change campaign revision",
+        );
+        assert.equal(detailAfterM1Opening.json?.progress?.nodeCount, 1, "migrated opening writes one node");
+        assert.equal(detailAfterM1Opening.json?.progress?.headTurnId, m1TurnId, "migrated opening head turn");
+        assert.equal(detailAfterM1Opening.json?.headTurn?.campaignId, m1CampaignId, "head turn campaign id");
+        const m1TurnResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(m1CampaignId)}/turns/${encodeURIComponent(m1TurnId)}`,
+        );
+        assert.equal(m1TurnResponse.status, 200, "migrated opening GET turn");
+        const m1Turn = m1TurnResponse.json?.turn;
+        assert.equal(m1Turn?.id, m1TurnId, "migrated opening turn id");
+        assert.equal(m1Turn?.campaignId, m1CampaignId, "migrated opening turn campaign id");
+        assert.equal(m1Turn?.parentId, null, "migrated opening is a root turn");
+        assert.equal(m1Turn?.kind, "opening", "migrated opening turn kind");
+        assert.equal(m1Turn?.storyPoint, 1, "migrated opening story point");
+        assertPublicOpeningTurnView(m1Turn, "migrated opening");
+        assertPublicOpeningTurnView(detailAfterM1Opening.json?.headTurn, "migrated campaign headTurn");
+        await assertStoredOpeningDocuments(m1CampaignId, m1TurnId, "migrated opening");
+        const m1OpeningCalls = scriptedProvider.callsForScenario("opening");
+        assert.ok(
+          m1OpeningCalls.some((call) => call.outcome === "completed"),
+          "scripted provider served the migrated opening",
+        );
 
         return {
-          summary: `Saved Connection selected through the host picker; the UI probe succeeded with ${beatsCount} validated beats for ${modelName} and no campaign change. A probe with a missing connection returned the bounded error ${missingStart.json.error}.`,
-          ran: true,
-          connectionDisplayName,
-          modelId: modelName,
-          provider: "custom",
-          connectionMaxContext: 32768,
-          connectionSave: { status: picked.status, revision: picked.body.revision },
-          jobStatus: view.status,
-          outcome: "validated_beats",
-          beatsCount,
-          choicesCount: view.result?.choices?.length ?? null,
-          metrics,
-          error: null,
-          campaignUnchanged: {
-            revisionBefore: campaignBefore.json.revision,
-            revisionAfter: campaignAfter.json.revision,
-            dataEqual: true,
+          summary:
+            "The published 0.1.0 artifact was downloaded from the GitHub Release URL, verified by pinned sha256 and byte count, and installed through the local HTTPS catalog and Engine install API. An M1 campaign and its real saved scripted Connection were created through the 0.1.0 routes. After updating to the current build, reads listed the campaign as draft with the same id and revision and returned schemaVersion 2 defaults with no seed key; the stored document stayed schemaVersion 1. The first Connection-only mutation bumped the revision and persisted schemaVersion 2 with a seed. An opening on the migrated campaign committed one root Turn with the same campaign id.",
+          releaseArtifact: {
+            version: releasedEntry.manifest.version,
+            file: `m1-fixture/${m1Fixture.artifactName}`,
+            sha256: releasedZipSha,
+            bytes: m1Fixture.bytes,
+            clientSha256: releasedClientFile.sha256,
+            installedStatus: installedM1.status,
+            installedReadiness: installedM1.readiness,
+            routeStatus: oldRouteCheck.status,
           },
-          missingConnectionCheck: {
-            campaignId: campaignA.id,
-            connectionId: missingConnectionId,
-            status: missingStart.status,
-            error: missingStart.json.error,
-            messageBounded: true,
+          m1Campaign: {
+            id: m1CampaignId,
+            revision: m1InitialRevision,
+            createdAt: m1CreatedAt,
+            narratorConnectionId: m1Connection.id,
           },
-          restoredConnectionId: connectionId,
-          uiOutcome: uiOutcome.outcome,
-          screenshotChecks: [{ name: probeShot, selector: ".tavola-result-stack", ...probeCheck }],
-          screenshots: [probeShot],
+          currentUpdate: {
+            version: manifest.version,
+            sha256: artifactSha,
+            bytes: artifactBytes.length,
+            clientSha256: currentClientFile.sha256,
+            pendingUpdatesOfferedSameVersion: pendingOffersSameVersion,
+            installStatus: updateInstall.status,
+            installedStatus: installedCurrent.status,
+            installedReadiness: installedCurrent.readiness,
+          },
+          reads: {
+            listReads,
+            detailReads,
+            revision: lastDetailResponse?.json?.revision,
+            listState: lastListResponse?.json?.campaigns?.find((entry) => entry.id === m1CampaignId)?.state,
+            schemaVersion: lastDetailResponse?.json?.campaign?.schemaVersion,
+            defaults: {
+              writingDirections: lastDetailResponse?.json?.campaign?.writingDirections,
+              contentSetting: lastDetailResponse?.json?.campaign?.contentSetting,
+              contentLimits: lastDetailResponse?.json?.campaign?.contentLimits,
+            },
+            narratorConnectionId: lastDetailResponse?.json?.campaign?.narratorConnectionId,
+            createdAt: lastDetailResponse?.json?.campaign?.createdAt,
+            seedKeyAbsent: true,
+            storedSchemaVersionAfterReads: storedDataAfterReads.schemaVersion,
+            storedRevisionAfterReads: storedAfterReads.revision,
+          },
+          firstMutation: {
+            revision: m1MutatedRevision,
+            narratorConnectionId: mutated.narratorConnectionId,
+            schemaVersion: mutated.schemaVersion,
+            fieldsPreserved: true,
+            createdAt: mutated.createdAt,
+            persistedSchemaVersion: storedDataAfterMutation.schemaVersion,
+            seedPersisted32Hex: true,
+          },
+          opening: {
+            campaignId: m1CampaignId,
+            jobId: m1JobId,
+            turnId: m1TurnId,
+            requestId: m1OpeningRequestId,
+            jobStatus: m1JobView.status,
+            state: detailAfterM1Opening.json.state,
+            nodeCount: detailAfterM1Opening.json.progress.nodeCount,
+            turnCampaignId: m1Turn.campaignId,
+            parentId: m1Turn.parentId,
+            kind: m1Turn.kind,
+            storyPoint: m1Turn.storyPoint,
+            rngKey32Hex: true,
+            revisionAfterCommit: detailAfterM1Opening.json.revision,
+            providerOpeningCalls: m1OpeningCalls.length,
+          },
+        };
+      },
+    );
+
+    await runStep(
+      "scripted_opening",
+      "Scripted OpenAI-compatible provider: durable opening, reload rejoin, replay, restart, cancel, failure, and screenshots",
+      async () => {
+        const page = browserState.page;
+        assert.ok(page, "browser page is open");
+        const element = page.locator("marinara-capability-tavola").first();
+        const connection = await ensureScriptedProviderAndConnection();
+        const connectionId = connection.id;
+        const connectionDisplayName = connection.displayName;
+
+        const screenshotChecks = [];
+        const screenshots = [];
+        const capture = async (name, selector, options = {}) => {
+          const check = await browserProof.captureTavolaScreenshot(
+            page,
+            path.join(evidenceDir, name),
+            selector,
+            options,
+          );
+          screenshotChecks.push({ name, selector, ...check });
+          screenshots.push(name);
+          return check;
+        };
+        const setNarrow = async () => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await delay(400);
+          await browserProof.closeMobileSidebar(page);
+        };
+        const setWide = async () => {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await delay(300);
+        };
+
+        await browserProof.reloadTavola(page);
+        await browserProof.waitForTavolaScreen(page);
+        await browserProof.backToCampaigns(page);
+        await browserProof.newCampaignViaUi(page);
+        const openingTitle = "The Lantern Tide";
+        const openingPremise = `A fogbound harbor wakes beneath a dark lantern tower. ${SCRIPTED_MARKERS.delay}`;
+        const openingFields = {
+          title: openingTitle,
+          premise: openingPremise,
+          tone: "tense and hopeful",
+          writingDirections: "Keep the pace quick and use the harbor details.",
+          playerName: "Mara",
+          playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
+          contentSetting: "Stormbound harbor mystery",
+          contentLimits: "No graphic injury.",
+        };
+        await browserProof.fillSetupFields(page, openingFields);
+        const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
+        assert.equal(picked.connectionText, connectionId, "host picker selected the scripted Connection");
+
+        const setupWide = "platform-tavola-setup-wide.png";
+        await capture(setupWide, '[data-testid="setup-screen"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="setup-screen"] .tavola-form'],
+        });
+        await setNarrow();
+        const setupNarrow = "platform-tavola-setup-390.png";
+        await capture(setupNarrow, '[data-testid="setup-screen"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="setup-screen"] .tavola-form'],
+        });
+        await setWide();
+
+        const providerCallsBeforeStart = scriptedProvider.totalCalls();
+        const started = await browserProof.startCampaignViaUi(page);
+        const openingCampaignId = started.createBody.campaign.id;
+        const revisionAfterCreate = started.createBody.revision;
+        const openingJobId = started.openingBody.jobId;
+        const openingTurnId = started.openingBody.turnId;
+        const openingRequestId = started.openingBody.requestId;
+        assert.match(openingCampaignId, /^tavola:campaign:/u, "opening campaign id");
+        assert.equal(revisionAfterCreate, 1, "opening campaign revision after create");
+        assert.ok(typeof openingJobId === "string" && openingJobId.length > 0, "opening job id");
+        assert.ok(typeof openingTurnId === "string" && openingTurnId.length > 0, "opening turn id");
+        assert.ok(typeof openingRequestId === "string" && openingRequestId.length > 0, "opening request id");
+
+        const running = element.locator('[data-testid="play-running"]');
+        await running.waitFor({ state: "visible", timeout: 15_000 });
+        const elapsedLocator = element.locator('[data-testid="play-elapsed"]');
+        await elapsedLocator.waitFor({ state: "visible", timeout: 15_000 });
+        const elapsedBeforeReload = ((await elapsedLocator.textContent()) ?? "").trim();
+        assert.match(elapsedBeforeReload, /^\d+:\d{2}$/u, "play elapsed time is formatted");
+        const jobWhileRunning = await apiFetch(
+          engineBase,
+          `/api/tavola/jobs/${encodeURIComponent(openingJobId)}`,
+        );
+        assert.equal(jobWhileRunning.status, 200, "opening job view while running");
+        assert.equal(jobWhileRunning.json?.status, "running", "opening job running before settings patch");
+
+        const settingsPatch = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(openingCampaignId)}`,
+          {
+            method: "PATCH",
+            body: {
+              expectedRevision: revisionAfterCreate,
+              writingDirections: "Keep the pace quick, use the harbor details, and end on a clear hook.",
+            },
+          },
+        );
+        assert.equal(settingsPatch.status, 200, `settings PATCH during running: ${settingsPatch.status}`);
+        assert.equal(settingsPatch.json?.revision, revisionAfterCreate + 1, "settings PATCH bumped revision");
+        assert.equal(
+          settingsPatch.json?.campaign?.narratorConnectionId,
+          connectionId,
+          "settings PATCH kept the Narrator Connection",
+        );
+        const revisionAfterSettingsPatch = settingsPatch.json.revision;
+
+        await browserProof.reloadTavola(page);
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="play-running"]').waitFor({ state: "visible", timeout: 15_000 });
+        await elapsedLocator.waitFor({ state: "visible", timeout: 15_000 });
+        const elapsedAfterReload = ((await elapsedLocator.textContent()) ?? "").trim();
+        assert.match(elapsedAfterReload, /^\d+:\d{2}$/u, "play elapsed time after reload");
+
+        const turnLocator = element.locator('[data-testid="play-turn"]');
+        await turnLocator.waitFor({ state: "visible", timeout: 40_000 });
+        await element.locator('[data-testid="beats"]').waitFor({ state: "visible", timeout: 10_000 });
+        const beatTexts = await element.locator('[data-testid="beats"] li').allTextContents();
+        assert.ok(beatTexts.length >= 1, "UI shows at least one beat after commit");
+        const recapText = ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim();
+        assert.ok(recapText.length > 0, "UI shows the recap after commit");
+        const noticeTexts = await element.locator('[data-testid="notice"]').allTextContents();
+        const recoveredNoticeShown = noticeTexts.some((text) => /invalid optional expression/iu.test(text));
+        assert.ok(recoveredNoticeShown, "UI shows the recovered expression notice");
+
+        const detailAfter = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(openingCampaignId)}`,
+        );
+        assert.equal(detailAfter.status, 200, "campaign detail after commit");
+        assert.equal(detailAfter.json?.state, "active", "campaign active after opening commit");
+        assert.equal(
+          detailAfter.json?.revision,
+          revisionAfterSettingsPatch,
+          "opening commit did not change the campaign revision",
+        );
+        assert.equal(
+          detailAfter.json?.campaign?.narratorConnectionId,
+          connectionId,
+          "campaign kept the scripted Connection",
+        );
+        assert.equal(detailAfter.json?.progress?.nodeCount, 1, "exactly one Progress node");
+        assert.equal(detailAfter.json?.progress?.headTurnId, openingTurnId, "Progress head is the new Turn");
+        assert.equal(detailAfter.json?.progress?.inflightJobId, null, "no inflight job after commit");
+        assert.equal(detailAfter.json?.progress?.turnLost, null, "no turn-lost notice");
+        assert.equal(detailAfter.json?.headTurn?.id, openingTurnId, "head turn id");
+
+        const turnResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(openingCampaignId)}/turns/${encodeURIComponent(openingTurnId)}`,
+        );
+        assert.equal(turnResponse.status, 200, "GET head turn");
+        const turn = turnResponse.json?.turn;
+        assert.equal(turn?.id, openingTurnId, "turn id");
+        assert.equal(turn?.kind, "opening", "turn kind");
+        assert.equal(turn?.storyPoint, 1, "opening story point");
+        assert.equal(turn?.requestId, openingRequestId, "turn request id");
+        assert.equal(turn?.model?.modelName, SCRIPTED_MODEL_ID, "turn model name");
+        assert.equal(turn?.model?.finishReason, "stop", "turn finish reason");
+        assert.equal(turn?.model?.repairAttempted, false, "recoverable defect did not trigger repair");
+        assert.ok(
+          Array.isArray(turn?.notices) && turn.notices.some((entry) => entry.code === "expression_dropped"),
+          "turn notices include the recovered expression defect",
+        );
+        const snapshot = turn?.stateAfter;
+        assertPublicOpeningTurnView(turn, "opening");
+        assertPublicOpeningTurnView(detailAfter.json?.headTurn, "opening headTurn");
+        await assertStoredOpeningDocuments(openingCampaignId, openingTurnId, "opening");
+
+        const callsAfterCommit = scriptedProvider.totalCalls();
+        assert.equal(callsAfterCommit, providerCallsBeforeStart + 1, "one provider call for the opening");
+        const replayBody = { requestId: openingRequestId, expectedHeadRequestId: null };
+        const replay = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(openingCampaignId)}/opening`,
+          { method: "POST", body: replayBody },
+        );
+        assert.equal(replay.status, 200, "replay returns HTTP 200");
+        assert.equal(replay.json?.status, "committed", "replay status committed");
+        assert.equal(replay.json?.turnId, openingTurnId, "replay returns the same turn id");
+        const replayBeforeRestartCallsUnchanged = scriptedProvider.totalCalls() === callsAfterCommit;
+        assert.equal(replayBeforeRestartCallsUnchanged, true, "replay made no provider call");
+
+        const restart = await restartEngine(engineBase, engineProcess);
+        assert.equal(restart.bootIdChanged, true, "Engine restart after opening changed bootId");
+        delete restart.bootIdBefore;
+        delete restart.bootIdAfter;
+        const replayAfterRestart = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(openingCampaignId)}/opening`,
+          { method: "POST", body: replayBody },
+        );
+        assert.equal(replayAfterRestart.status, 200, "replay after restart returns HTTP 200");
+        assert.equal(replayAfterRestart.json?.status, "committed", "replay after restart status committed");
+        assert.equal(replayAfterRestart.json?.turnId, openingTurnId, "replay after restart same turn id");
+        const replayAfterRestartCallsUnchanged = scriptedProvider.totalCalls() === callsAfterCommit;
+        assert.equal(replayAfterRestartCallsUnchanged, true, "replay after restart made no provider call");
+        const detailAfterRestart = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(openingCampaignId)}`,
+        );
+        assert.equal(detailAfterRestart.status, 200, "campaign detail after restart");
+        assert.equal(detailAfterRestart.json?.state, "active", "campaign active after restart");
+        assert.equal(detailAfterRestart.json?.progress?.nodeCount, 1, "one Progress node after restart");
+        assert.equal(detailAfterRestart.json?.progress?.headTurnId, openingTurnId, "head after restart");
+        assert.equal(detailAfterRestart.json?.revision, revisionAfterSettingsPatch, "revision after restart");
+
+        await browserProof.reloadTavola(page);
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
+        const beatTextsAfterRestart = await element.locator('[data-testid="beats"] li').allTextContents();
+        const beatsUnchangedAfterRestart =
+          JSON.stringify(beatTextsAfterRestart) === JSON.stringify(beatTexts);
+        assert.equal(beatsUnchangedAfterRestart, true, "same beats after restart and reload");
+
+        const playWide = "platform-tavola-play-wide.png";
+        await capture(playWide, '[data-testid="play-turn"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="beats"]'],
+        });
+        await setNarrow();
+        const playNarrow = "platform-tavola-play-390.png";
+        await capture(playNarrow, '[data-testid="beats"]', { block: "center" });
+        await setWide();
+
+        await browserProof.backToCampaigns(page);
+        const activeRow = element.locator(
+          `[data-testid="campaign-row"][data-campaign-id="${openingCampaignId}"]`,
+        );
+        await activeRow.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(await activeRow.getAttribute("data-state"), "active", "active row state");
+        const activeStateLabel = (
+          (await activeRow.locator('[data-testid="campaign-state"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(activeStateLabel, "Active", "active row label");
+        const activeRecap = (
+          (await activeRow.locator('[data-testid="campaign-recap"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(activeRecap, recapText, "campaign row keeps the same recap after restart");
+        const campaignsWide = "platform-tavola-campaigns-wide.png";
+        await capture(campaignsWide, '[data-testid="campaign-list"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="campaign-row"]'],
+        });
+        await setNarrow();
+        const campaignsNarrow = "platform-tavola-campaigns-390.png";
+        await capture(campaignsNarrow, '[data-testid="campaign-list"]', { block: "center" });
+        await setWide();
+
+        await browserProof.newCampaignViaUi(page);
+        const cancelTitle = "Tavola Cancel Proof";
+        const cancelPremise = `A stormbound ferry waits at the pier. ${SCRIPTED_MARKERS.delay}`;
+        await browserProof.fillSetupFields(page, {
+          title: cancelTitle,
+          premise: cancelPremise,
+          tone: "quiet and tense",
+          playerName: "Ivo",
+          playerDescription: "A ferry hand with a steady lamp.",
+        });
+        await browserProof.selectConnectionViaUi(page, connectionDisplayName);
+        const cancelStart = await browserProof.startCampaignViaUi(page);
+        const cancelCampaignId = cancelStart.createBody.campaign.id;
+        const cancelJobId = cancelStart.openingBody.jobId;
+        const cancelRequestId = cancelStart.openingBody.requestId;
+        const cancelButton = element.locator('[data-testid="play-cancel"]');
+        await cancelButton.waitFor({ state: "visible", timeout: 15_000 });
+        await cancelButton.click();
+        const cancelError = element.locator('[data-testid="play-error"]');
+        await cancelError.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(await cancelError.getAttribute("data-reason"), "cancelled", "cancel error reason");
+        const cancelRetryVisible = await element.locator('[data-testid="play-retry"]').isVisible();
+        const cancelChangeVisible = await element
+          .locator('[data-testid="play-change-connection"]')
+          .isVisible();
+        assert.equal(cancelRetryVisible, true, "Retry visible after cancel");
+        assert.equal(cancelChangeVisible, true, "Change connection visible after cancel");
+        await waitForCondition(
+          () => scriptedProvider.callsForScenario("delay").some((call) => call.outcome === "aborted"),
+          15_000,
+          "The scripted provider did not observe the cancelled connection.",
+        );
+        const delayCallsAfterCancel = scriptedProvider.callsForScenario("delay");
+        assert.equal(delayCallsAfterCancel.length, 2, "delay scenario made two calls after cancel");
+        assert.equal(
+          delayCallsAfterCancel.filter((call) => call.outcome === "aborted").length,
+          1,
+          "cancelled delayed call disconnected",
+        );
+        const detailCancel = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(cancelCampaignId)}`,
+        );
+        assert.equal(detailCancel.status, 200, "cancel campaign detail");
+        assert.equal(detailCancel.json?.state, "draft", "cancelled campaign remains draft");
+        assert.equal(detailCancel.json?.headTurn, null, "no Turn after cancel");
+        assert.equal(detailCancel.json?.progress?.nodeCount ?? 0, 0, "no Progress nodes after cancel");
+        assert.equal(detailCancel.json?.progress?.headTurnId ?? null, null, "no head turn after cancel");
+        assert.equal(detailCancel.json?.campaign?.title, cancelTitle, "cancel campaign title kept");
+        assert.equal(
+          detailCancel.json?.campaign?.narratorConnectionId,
+          connectionId,
+          "cancel campaign Connection kept",
+        );
+        await element.locator('[data-testid="play-change-connection"]').click();
+        await browserProof.waitForSetup(page);
+        assert.equal(
+          await browserProof.readFieldValue(page, "Title"),
+          cancelTitle,
+          "cancel setup title kept",
+        );
+        assert.equal(
+          await browserProof.readFieldValue(page, "Premise"),
+          cancelPremise,
+          "cancel setup premise kept",
+        );
+        const cancelConnectionText = (
+          (await element.locator('[data-testid="setup-connection-value"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(cancelConnectionText, connectionId, "cancel setup Connection kept");
+
+        await browserProof.backToCampaigns(page);
+        await browserProof.newCampaignViaUi(page);
+        const failTitle = "Tavola Invalid Opening Proof";
+        const failPremise = `A quiet harbor morning with a broken lamp. ${SCRIPTED_MARKERS.invalid}`;
+        await browserProof.fillSetupFields(page, {
+          title: failTitle,
+          premise: failPremise,
+          tone: "gentle mystery",
+          playerName: "Tessa",
+          playerDescription: "A dockhand with a lantern.",
+        });
+        await browserProof.selectConnectionViaUi(page, connectionDisplayName);
+        const failStart = await browserProof.startCampaignViaUi(page);
+        const failCampaignId = failStart.createBody.campaign.id;
+        const failJobId = failStart.openingBody.jobId;
+        const failRequestId = failStart.openingBody.requestId;
+        const failError = element.locator('[data-testid="play-error"]');
+        await failError.waitFor({ state: "visible", timeout: 20_000 });
+        assert.equal(await failError.getAttribute("data-reason"), "failed", "failure error reason");
+        const failRetryVisible = await element.locator('[data-testid="play-retry"]').isVisible();
+        const failChangeVisible = await element.locator('[data-testid="play-change-connection"]').isVisible();
+        assert.equal(failRetryVisible, true, "Retry visible after failure");
+        assert.equal(failChangeVisible, true, "Change connection visible after failure");
+        const invalidCalls = scriptedProvider.callsForScenario("invalid");
+        assert.equal(invalidCalls.length, 2, "invalid-then-invalid made two provider calls");
+        assert.equal(
+          invalidCalls.filter((call) => call.outcome === "completed").length,
+          2,
+          "both invalid provider calls completed",
+        );
+        const failedJob = await apiFetch(engineBase, `/api/tavola/jobs/${encodeURIComponent(failJobId)}`);
+        assert.equal(failedJob.status, 200, "failed job view");
+        assert.equal(failedJob.json?.status, "failed", "failed job status");
+        assert.equal(failedJob.json?.error?.code, "format_invalid", "failed job error code");
+        const detailFail = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(failCampaignId)}`,
+        );
+        assert.equal(detailFail.status, 200, "failure campaign detail");
+        assert.equal(detailFail.json?.state, "draft", "failed campaign remains draft");
+        assert.equal(detailFail.json?.headTurn, null, "no Turn after failure");
+        assert.equal(detailFail.json?.progress?.nodeCount ?? 0, 0, "no Progress nodes after failure");
+        assert.equal(detailFail.json?.progress?.headTurnId ?? null, null, "no head turn after failure");
+        await element.locator('[data-testid="play-change-connection"]').click();
+        await browserProof.waitForSetup(page);
+        assert.equal(await browserProof.readFieldValue(page, "Title"), failTitle, "failure setup title kept");
+        assert.equal(
+          await browserProof.readFieldValue(page, "Premise"),
+          failPremise,
+          "failure setup premise kept",
+        );
+        const failConnectionText = (
+          (await element.locator('[data-testid="setup-connection-value"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(failConnectionText, connectionId, "failure setup Connection kept");
+
+        const providerSummary = scriptedProvider.summary();
+        assert.equal(providerSummary.totalCalls, 5, "scripted provider total call count");
+        assert.equal(providerSummary.byScenario?.opening?.calls, 1, "M1 upgrade opening scenario calls");
+        assert.equal(providerSummary.byScenario?.delay?.calls, 2, "delay scenario call count");
+        assert.equal(providerSummary.byScenario?.delay?.completed, 1, "delay completed calls");
+        assert.equal(providerSummary.byScenario?.delay?.aborted, 1, "delay aborted calls");
+        assert.equal(providerSummary.byScenario?.invalid?.calls, 2, "invalid scenario call count");
+
+        return {
+          summary:
+            "The stock Engine used a real saved Connection to the loopback scripted provider. Setup filled all text fields, the host picker selected the Connection, Start created the campaign and opened the job, the browser reloaded mid-run and rejoined, the commit wrote one Progress node and one opening Turn with NPCs, main quest, three pressures, facts, and scene, and the recovered expression defect appeared as a notice. Replay before and after an Engine restart returned the same Turn with no new provider call. Cancel and failure wrote no Turn and kept the setup. Screenshots covered Campaigns, Setup, and Play at desktop and 390px widths.",
+          connection: {
+            id: connectionId,
+            displayName: connectionDisplayName,
+            provider: "custom",
+            model: SCRIPTED_MODEL_ID,
+            host: scriptedProvider.host,
+            port: scriptedProvider.port,
+            maxContext: 32768,
+          },
+          scriptedProvider: providerSummary,
+          opening: {
+            campaignId: openingCampaignId,
+            revisionAfterCreate,
+            revisionAfterSettingsPatch,
+            revisionAfterCommit: detailAfter.json.revision,
+            jobId: openingJobId,
+            turnId: openingTurnId,
+            requestId: openingRequestId,
+            reloadRejoin: {
+              elapsedBeforeReload,
+              elapsedAfterReload,
+              screen: "play",
+            },
+            nodeCount: detailAfter.json.progress.nodeCount,
+            state: detailAfter.json.state,
+            storyPoint: turn.storyPoint,
+            rngKey32Hex: true,
+            npcIds: snapshot.npcs.map((entry) => entry.id),
+            questId: snapshot.quests[0].id,
+            questKind: snapshot.quests[0].kind,
+            questStatus: snapshot.quests[0].status,
+            questPressureId: snapshot.quests[0].pressureId,
+            pressureIds: snapshot.pressures.map((entry) => entry.id),
+            cadences: snapshot.pressures.map((entry) => entry.cadence),
+            clock: snapshot.pressures[0].clock,
+            factCount: snapshot.facts.length,
+            sceneLocationPresent: true,
+            noticeCodes: turn.notices.map((entry) => entry.code),
+            model: {
+              modelName: turn.model.modelName,
+              finishReason: turn.model.finishReason,
+              repairAttempted: turn.model.repairAttempted,
+            },
+            ui: {
+              beatsCount: beatTexts.length,
+              noticesCount: noticeTexts.length,
+              recoveredNoticeShown,
+              beatsUnchangedAfterRestart,
+            },
+          },
+          replay: {
+            beforeRestart: {
+              status: replay.status,
+              committed: replay.json.status === "committed",
+              sameTurnId: replay.json.turnId === openingTurnId,
+              providerCallsUnchanged: replayBeforeRestartCallsUnchanged,
+            },
+            afterRestart: {
+              bootIdChanged: restart.bootIdChanged,
+              status: replayAfterRestart.status,
+              committed: replayAfterRestart.json.status === "committed",
+              sameTurnId: replayAfterRestart.json.turnId === openingTurnId,
+              providerCallsUnchanged: replayAfterRestartCallsUnchanged,
+              state: detailAfterRestart.json.state,
+              nodeCount: detailAfterRestart.json.progress.nodeCount,
+            },
+            activeRowAfterRestart: {
+              state: "active",
+              label: activeStateLabel,
+              recapSame: activeRecap === recapText,
+            },
+          },
+          cancel: {
+            campaignId: cancelCampaignId,
+            jobId: cancelJobId,
+            requestId: cancelRequestId,
+            status: "cancelled",
+            providerDelayCalls: delayCallsAfterCancel.length,
+            providerAbortedCalls: delayCallsAfterCancel.filter((call) => call.outcome === "aborted").length,
+            headTurn: detailCancel.json.headTurn,
+            nodeCount: detailCancel.json.progress?.nodeCount ?? 0,
+            setupPreserved: true,
+            retryVisible: cancelRetryVisible,
+            changeConnectionVisible: cancelChangeVisible,
+          },
+          failure: {
+            campaignId: failCampaignId,
+            jobId: failJobId,
+            requestId: failRequestId,
+            status: "failed",
+            errorCode: failedJob.json.error.code,
+            providerCalls: invalidCalls.length,
+            headTurn: detailFail.json.headTurn,
+            nodeCount: detailFail.json.progress?.nodeCount ?? 0,
+            setupPreserved: true,
+            retryVisible: failRetryVisible,
+            changeConnectionVisible: failChangeVisible,
+          },
+          screenshotChecks,
+          screenshots,
         };
       },
     );
@@ -2369,11 +3410,12 @@ async function main() {
           const forwardedRequests = releaseLogs.filter((entry) => entry.forwarded === true);
           releaseDetails = {
             summary:
-              "Interception proof only: served the release-prepared catalog at the exact raw.githubusercontent.com catalog URL (text/plain) and served the ZIP at the exact github.com release download URL with a 302 to a local release-assets host path (application/octet-stream). Tavola installed from that catalog and became active and ready. Other traffic on those intercepted hosts was forwarded to the real hosts. The post-publication check against real GitHub URLs is still pending.",
+              "Interception proof only: served the release-prepared catalog at the exact raw.githubusercontent.com catalog URL (text/plain) and served the ZIP at the exact github.com release download URL with a 302 to a local release-assets host path (application/octet-stream). Tavola installed from that catalog and became active and ready. Other traffic on those intercepted hosts was forwarded to the real hosts. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.",
             interceptionProof: true,
             postPublicationCheck: {
-              status: "pending",
-              reason: "The GitHub release and catalog branch are not published.",
+              status: "not_applicable",
+              reason:
+                "The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.",
               script: "scripts/platform/post-publish-check.mjs",
             },
             releaseConfig: {
@@ -2474,15 +3516,23 @@ async function main() {
       stopped: false,
       healthReachable: true,
     }));
+    let catalogServerClosed = true;
     if (catalogServer) {
       try {
-        serversClosedFlag = (await catalogServer.close()) === true;
+        catalogServerClosed = (await catalogServer.close()) === true;
       } catch {
-        serversClosedFlag = false;
+        catalogServerClosed = false;
       }
-    } else {
-      serversClosedFlag = true;
     }
+    let scriptedProviderClosed = true;
+    if (scriptedProvider) {
+      try {
+        scriptedProviderClosed = (await scriptedProvider.close()) === true;
+      } catch {
+        scriptedProviderClosed = false;
+      }
+    }
+    serversClosedFlag = catalogServerClosed && scriptedProviderClosed;
     let engineStatusAfter = "";
     let statusReadError = null;
     if (engineDir && existsSync(engineDir)) {
@@ -2496,6 +3546,8 @@ async function main() {
       engineStopped: stopResult.stopped === true,
       healthUnreachable: stopResult.healthReachable === false,
       serversClosed: serversClosedFlag,
+      catalogServerClosed,
+      scriptedProviderClosed,
       engineStatusClean: engineStatusAfter === "" && !statusReadError,
       engineStatusUnchanged: engineStatusAfter === engineStatusBefore,
     };
@@ -2541,7 +3593,7 @@ async function main() {
     const secrets = [
       { label: "basic_auth_username", value: credentials.username },
       { label: "basic_auth_password", value: credentials.password },
-      ...(modelApiKey ? [{ label: "model_api_key", value: modelApiKey }] : []),
+      { label: "scripted_provider_api_key", value: scriptedApiKey },
     ];
     const scanRoots = [
       { label: "evidence", dir: evidenceDir, skipNames: new Set() },

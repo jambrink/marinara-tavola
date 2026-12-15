@@ -37,12 +37,14 @@ The platform proof uses these parts:
 
 - `scripts/platform/support.mjs`: test certificates, local HTTPS catalog server, CONNECT proxy, Engine process control, and API helpers.
 - `scripts/platform/browser-proof.mjs`: Playwright proof through the installed Chrome or Edge browser.
+- `scripts/platform/scripted-provider.mjs`: deterministic loopback OpenAI-compatible scripted provider for the durable opening proof.
+- `scripts/platform/m1-fixture.mjs`: downloads and verifies the published M1 0.1.0 artifact for the platform proof.
 - `scripts/platform/eval-engine.mjs`: isolated Engine for the evaluation CLI. It installs Tavola, creates one saved Connection, and stops when `STOP` exists in the work directory.
 - `scripts/platform/github-release-probe.mjs`: GitHub Release URL checks against the isolated Engine build.
 - `scripts/platform/secrets-scan.mjs`: in-memory secret scan for the platform evidence directory and repository files.
 - `scripts/platform/run-platform.mjs`: steps, results JSON, and summary.
 
-The proof now covers the mirrored official update path with a pinned historical catalog and a release asset interception check. The release interception check is not a post-publication check.
+The proof covers the mirrored official update path with a pinned historical catalog, the published M1 0.1.0 artifact upgrade path with lazy v2 Campaign migration, a release asset interception check, and the required scripted opening provider proof through a real saved Engine Connection. The M1 upgrade proof downloads `tavola-0.1.0.zip` from its GitHub Release URL, verifies the pinned SHA-256 and byte count, installs it through the local catalog, creates an M1 Campaign and Connection through the 0.1.0 routes, installs the current build through the same install API, checks no-write reads and schema version 2 view defaults, performs the first mutation, and commits an opening on the migrated campaign. It does not read repository `release/` files. The scripted opening proof covers Setup, reload rejoin, the committed opening Turn and public snapshot, replay before and after an Engine restart, cancel, failure, and desktop and 390px screenshots. The release interception check is not a post-publication check.
 
 Release helpers:
 
@@ -57,7 +59,7 @@ Keep the platform proof free of private paths, private addresses, credentials, a
 
 - `src/core/`: pure schemas, validators, prompt builders, result classification, the in-memory proof scene fixture, reference shape classification, and the semantic effect table. No I/O and no Node imports.
 - `src/server/`: activation, privileged routes below `/api/tavola`, document access, the model adapter, and probe jobs.
-- `src/client/`: the `marinara-capability-tavola` custom element, API client, pure UI helpers, and campaign and probe views. React comes from the host module namespace.
+- `src/client/`: the `marinara-capability-tavola` custom element, API client, pure UI helpers, and the Campaigns, Setup, and Play screen views. React comes from the host module namespace.
 - `scripts/`: deterministic bundle, ZIP, catalog, icon, and boundary check tools.
 - `tests/`: Node test runner suites for pure code, client logic, build output, and the fake host facade.
 - `assets/`: local package icons.
@@ -65,13 +67,17 @@ Keep the platform proof free of private paths, private addresses, credentials, a
 ## Client behavior
 
 - The client calls routes below `/api/tavola` with `credentials: "same-origin"` and the Engine CSRF header.
-- It reads props from `capabilityProps` and the `marinara-capability-props` event. It uses the host `lang` and `dir` values.
-- It stores the active campaign ID, each probe draft, and each active probe job ID in session storage.
-- It polls a probe job about once per second. Polling stops when the page is hidden or the element disconnects, and it resumes when the page becomes visible. It retries transient errors with bounded backoff. Real-device validation is pending.
-- Controls have labels, visible focus, and 44 CSS pixel touch targets. One polite live region announces probe results.
+- It reads props from `capabilityProps` and the `marinara-capability-props` event. It uses the host `lang` and `dir` values. It uses the host Connection picker for the Narrator Connection.
+- The screens are Campaigns, Setup, and Play. They are separate modules below `src/client/views/`. Do not add a router, state library, or component catalog.
+- Campaigns shows the title, honest state label, latest recap, and Resume setup or Continue. It has loading, empty, and auth or network error states. Do not add import or deletion controls.
+- Setup edits all campaign text fields with the core limits. Save uses a revision-checked PATCH and keeps local input on a conflict. Start campaign needs a Connection, saves pending edits first, then POSTs the opening. Draft text and the selected Connection stay in session storage.
+- Play shows real elapsed time from the job, Cancel only while running, and Finishing while committing. After commit it fetches the campaign and head turn, then shows all beats in order, the recap, read-only choices, and persistent notices. Failure, cancel, and interruption keep the setup and offer Retry with a fresh request ID and Change connection. Show the turn-lost notice when `progress.turnLost` is set.
+- The client creates the opening request ID with `crypto.randomUUID` before the POST. It stores the request ID and job ID in session storage. A reload rejoins a stored or inflight job. If the job is gone, re-POST the same request ID to get the replay result. Discard the stored request ID after a terminal result.
+- Polling runs about once per second. Polling stops when the page is hidden or the element disconnects, and it resumes when the page becomes visible. It retries transient errors with bounded backoff.
+- Controls have labels, visible focus, and 44 CSS pixel touch targets. One polite live region announces status changes.
 - The build replaces React imports with host shims. The client bundle does not include React.
 - Auth failures show a sign-in and admin grant message. Displayed error text is bounded.
-- The probe makes no campaign changes. Do not describe it as a turn ledger.
+- The Model proof panel is removed from normal Play. The probe routes and `scripts/evaluate-model.mjs` must keep working. Do not describe a probe as a turn ledger.
 - Probe `mode` is `opening` by default. The `turn` mode adds the in-memory proof scene from `src/core/proof-scene.ts` to the prompt and validator context only. Do not persist that fixture or create documents for it.
 - Keep semantic issue effects in `src/core/semantic-effects.ts` as the single source of truth. The validator, probe metrics, report summaries, and rescoring must use that table. Do not call a response with semantic violations strict compliant.
 

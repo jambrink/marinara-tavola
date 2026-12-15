@@ -6,20 +6,19 @@ This repository contains the package source, build scripts, and tests. The build
 
 ## Current scope
 
-Tavola is in Milestone 1, the platform proof. The Home tab provides:
+Tavola is in Milestone 2, Checkpoint 1. The Home tab provides:
 
-- a campaign list, a new campaign form, and an editable campaign view.
-- revision-checked saves with a visible conflict notice.
-- Narrator connection selection through the Engine connection picker.
-- one model probe that shows validated beats, recap, choices, changes, and metrics.
+- a campaign list with an honest state label, the latest recap, and Resume setup or Continue. The states are Draft, Active, Opening in progress, Stored data is not valid, and Newer version, read only.
+- a campaign setup screen for a new or draft campaign. It shows all text fields, the Engine connection picker, revision-checked saves with a visible conflict notice, and Start campaign.
+- an opening screen. It shows real elapsed time, Cancel while the job runs, Finishing while the job commits, then all beats in order, the recap, read-only choices, and persistent notices. Failure, cancel, and interruption keep the setup and offer Retry and Change connection.
 
-The probe makes no campaign changes. It is a proof and not a durable turn record. The UI keeps the active campaign ID, the typed probe action, and each active probe job ID in session storage. A reload restores the open campaign. Polling stops while the page is hidden, resumes when the page becomes visible, and retries transient errors with bounded backoff. Real-device validation of a phone sleep and a reload is pending and not covered by `npm run test:platform`.
+The client creates the opening request ID before the POST and stores it with the job ID in session storage. A reload rejoins a live job or replays the same request ID. The stored request ID is discarded after a terminal result. Draft text stays in session storage across navigation and reloads. Polling stops while the page is hidden, resumes when the page becomes visible, and retries transient errors with bounded backoff.
 
-The probe start route accepts an optional `mode`: `opening` (the default) or `turn`. The opening mode uses an empty world. The turn mode includes a fixed in-memory proof scene in the prompt and validates references to its short record IDs. The proof scene has two NPCs, one active quest, one pressure, two facts, and a scene. It is not stored in campaign documents. Pressure creation is valid only in opening mode.
+The Model proof panel is removed from normal Play. The probe routes remain for `npm run evaluate:model`. The probe start route accepts an optional `mode`: `opening` (the default) or `turn`. The opening mode uses an empty world. The turn mode includes a fixed in-memory proof scene in the prompt and validates references to its short record IDs. The proof scene has two NPCs, one active quest, one pressure, two facts, and a scene. It is not stored in campaign documents. Pressure creation is valid only in opening mode.
 
-The response contract refers to existing records by their short IDs, to records created in the same response with `new:npc:0`, `new:quest:0`, or `new:pressure:0`, and to the player with the token `player` in a fact `about` value or in scene `present`. Unknown fields are rejected, and the prompt lists the exact allowed fields for each operation.
+The response contract refers to existing records by their short IDs, to records created in the same response with `new:npc:0`, `new:quest:0`, or `new:pressure:0`, and to the player with the token `player` in a fact `about` value or in scene `present`. Unknown non-protected fields are dropped with a notice, and an operation that tries to set a protected field is rejected. The prompt lists the exact allowed fields for each operation.
 
-Maps, travel, tactical combat, quests, dice rolls, branching, and the full turn engine are not part of this milestone.
+Maps, travel, tactical combat, player actions (Say, Do, and Try), dice checks, corrections, history, branching, backup, and display settings are not part of this checkpoint.
 
 ## Requirements
 
@@ -165,40 +164,37 @@ $env:TAVOLA_ENGINE_DIR = "C:\path\to\engine"
 npm run test:platform
 ```
 
-The script creates a fresh work directory under the OS temporary directory, builds Tavola into fresh directories under that work directory, starts the isolated Engine with a fresh `DATA_DIR`, and stops all processes when the run ends. It does not change the working tree `dist` directory. It fails when any step fails, when the Engine checkout status changes, when the cleanup checks fail, or when a secret scan finds a per-run credential or model key in the platform evidence directory or in repository files.
+The script creates a fresh work directory under the OS temporary directory, builds Tavola into fresh directories under that work directory, starts the isolated Engine with a fresh `DATA_DIR`, and stops all processes when the run ends. It does not change the working tree `dist` directory. It fails when any step fails, when the Engine checkout status changes, when the cleanup checks fail, or when a secret scan finds a per-run credential or scripted provider key in the platform evidence directory or in repository files.
 
 The script records these steps with timings in `platform-results.json`:
 
 1. The custom catalog lists Tavola with the built artifact URL and hash. Every mirrored official entry equals the official source entry.
 2. Tavola installs through the Engine install API, asks for a restart, becomes active and ready, serves its client bundle, and opens its privileged routes.
-3. A real browser opens Home, dismisses the first-run tutorial, selects the Tavola tab, creates two campaigns, and saves an edit. Each screenshot scrolls its target into view and checks that the Tavola host and target are visible and not covered.
-4. A stale UI save shows the conflict notice and keeps the newer campaign data.
-5. A full page reload restores the campaign detail view and keeps the campaigns and revisions. An Engine restart also keeps the campaigns and revisions in the API and in the UI.
+3. A real browser opens Home, dismisses the first-run tutorial, selects the Tavola tab, creates two campaigns through Setup, and saves an edit. Each screenshot scrolls its target into view and checks that the Tavola host and target are visible and not covered.
+4. A stale UI save shows the conflict notice and keeps the newer campaign data. Reload latest restores the newer fields in Setup.
+5. A full page reload restores the Setup view and keeps the campaigns and revisions. An Engine restart also keeps the campaigns and revisions in the API and in the UI.
 6. A same-host non-loopback access check uses this machine's LAN address, not a separate remote device. An unsigned request gets an access response with no campaign data. A browser signed in through `/login` from the same LAN address gets the campaigns.
 7. One small official package installs an older version from a historical official catalog, then updates to the current mirror with the same catalog URL. The step checks `updates/pending`, applies the update through the install API, and checks that an older catalog entry is not offered as a downgrade. The historical catalog URL comes from `TAVOLA_PLATFORM_OFFICIAL_HISTORY_CATALOG_URL`.
 8. Uninstall removes the Tavola routes and keeps the Campaign documents. Reinstall and restart restore access to the same campaigns and revisions.
-9. Optional model probe. See "Optional model probe" below.
-10. A GitHub Release URL check covers the catalog URL, the ZIP URL, redirect rules, content types, size caps, and derived sidecar URLs. See "GitHub Release URLs" below.
-11. A release asset interception check serves the release-prepared catalog and ZIP at the exact planned GitHub URLs, including a 302 to a local release-assets host path with `application/octet-stream`. It forwards `TAVOLA_RELEASE_OWNER`, `TAVOLA_RELEASE_REPO`, and `TAVOLA_RELEASE_BRANCH` when set. This is an interception proof only. The post-publication check against the real GitHub URLs stays pending until publication.
-12. A secret scan of the platform evidence directory and repository files checks for the per-run Basic Auth credentials and the model key.
+9. The M1 upgrade step downloads the published 0.1.0 artifact from its GitHub Release URL, verifies its pinned SHA-256 and byte count, and installs it through the local catalog and Engine install API. The step creates an M1 Campaign and sets its real saved scripted-provider Connection through the 0.1.0 routes, updates to the current build through the install API, checks lazy schema version 2 migration and no-write reads, performs the first Connection-only mutation, and commits an opening on the migrated campaign. See "M1 Campaign upgrade" below.
+10. The required scripted opening provider proof. It creates campaigns through Setup, starts openings through the real host provider facade, reloads and rejoins, checks the committed Turn and world snapshot through the API, replays the request before and after an Engine restart, and checks cancellation, failure, and screenshots. See "Scripted opening provider" below.
+11. A GitHub Release URL check covers the catalog URL, the ZIP URL, redirect rules, content types, size caps, and derived sidecar URLs. See "GitHub Release URLs" below.
+12. A release asset interception check serves the release-prepared catalog and ZIP at the exact planned GitHub URLs, including a 302 to a local release-assets host path with `application/octet-stream`. It forwards `TAVOLA_RELEASE_OWNER`, `TAVOLA_RELEASE_REPO`, and `TAVOLA_RELEASE_BRANCH` when set. This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.
+13. A secret scan of the platform evidence directory and repository files checks for the per-run Basic Auth credentials and the scripted provider key.
 
-The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, archive sha256, platform-built ZIP sha256, the working tree `dist` hash check, step results and timings, the installed official package id and version, and model identifiers when the model probe runs. It does not contain credentials, prompt text, or model prose.
+The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, archive sha256, platform-built ZIP sha256, the working tree `dist` hash check, step results and timings, the installed official package id and version, the M1 upgrade assertions, and scripted provider call counts and scenario results. It does not contain credentials, prompt text, or model prose.
 
 ### Environment overrides
 
-| Variable                                       | Required | Default                                     | Effect                                                                                                                |
-| ---------------------------------------------- | -------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `TAVOLA_ENGINE_DIR`                            | yes      | none                                        | Path to the built Engine checkout at the pinned commit.                                                               |
-| `TAVOLA_PLATFORM_WORK_DIR`                     | no       | `<temp>/tavola-platform-<timestamp>`        | Fresh work directory for the Engine data directory, certificates, logs, and mirror file.                              |
-| `TAVOLA_PLATFORM_EVIDENCE_DIR`                 | no       | `<work>/evidence`                           | Directory for `platform-results.json`, `platform-summary.md`, and screenshots.                                        |
-| `TAVOLA_PLATFORM_BROWSER_CHANNEL`              | no       | tries `chrome` then `msedge`                | Installed browser channel or path to a browser executable.                                                            |
-| `TAVOLA_PLATFORM_OFFICIAL_PACKAGE`             | no       | `3d-avatars`                                | Official package id for the mirrored update check.                                                                    |
-| `TAVOLA_PLATFORM_OFFICIAL_HISTORY_CATALOG_URL` | no       | Pinned official catalog commit `7ccb3747`   | Historical official catalog URL for the update check.                                                                 |
-| `TAVOLA_PLATFORM_MODEL_BASE_URL`               | no       | none                                        | Base URL for the optional saved Connection.                                                                           |
-| `TAVOLA_PLATFORM_MODEL_API_KEY`                | no       | none                                        | API key for the optional saved Connection. The script never writes it to evidence or logs.                            |
-| `TAVOLA_PLATFORM_MODEL_NAME`                   | no       | first model from `/models`                  | Public model name for the optional saved Connection.                                                                  |
-| `TAVOLA_PLATFORM_MODEL_TIMEOUT_MS`             | no       | `600000`                                    | Maximum wait for the optional probe job. Two calls at the output cap can take several minutes on slower local models. |
-| `OPENSSL_PATH`                                 | no       | Git for Windows path or `openssl` on `PATH` | OpenSSL binary for the test certificate authority.                                                                    |
+| Variable                                       | Required | Default                                     | Effect                                                                                   |
+| ---------------------------------------------- | -------- | ------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `TAVOLA_ENGINE_DIR`                            | yes      | none                                        | Path to the built Engine checkout at the pinned commit.                                  |
+| `TAVOLA_PLATFORM_WORK_DIR`                     | no       | `<temp>/tavola-platform-<timestamp>`        | Fresh work directory for the Engine data directory, certificates, logs, and mirror file. |
+| `TAVOLA_PLATFORM_EVIDENCE_DIR`                 | no       | `<work>/evidence`                           | Directory for `platform-results.json`, `platform-summary.md`, and screenshots.           |
+| `TAVOLA_PLATFORM_BROWSER_CHANNEL`              | no       | tries `chrome` then `msedge`                | Installed browser channel or path to a browser executable.                               |
+| `TAVOLA_PLATFORM_OFFICIAL_PACKAGE`             | no       | `3d-avatars`                                | Official package id for the mirrored update check.                                       |
+| `TAVOLA_PLATFORM_OFFICIAL_HISTORY_CATALOG_URL` | no       | Pinned official catalog commit `7ccb3747`   | Historical official catalog URL for the update check.                                    |
+| `OPENSSL_PATH`                                 | no       | Git for Windows path or `openssl` on `PATH` | OpenSSL binary for the test certificate authority.                                       |
 
 ### Why the proof uses a test CA and an environment proxy
 
@@ -209,7 +205,7 @@ The script keeps TLS verification enabled. It removes `NODE_TLS_REJECT_UNAUTHORI
 1. It generates a throwaway test CA and a server certificate for `example.com` with OpenSSL. It passes the CA to the isolated Engine through `NODE_EXTRA_CA_CERTS`.
 2. It serves the built catalog and ZIP from a local Node HTTPS server.
 3. It starts a local HTTP CONNECT proxy. The proxy sends `example.com:443` to the local HTTPS server. It tunnels all other hosts to their real destinations, so mirrored official artifacts come from their real upstream URLs.
-4. It starts the Engine with `NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY` set to the local proxy, and `NO_PROXY` set for loopback and the optional model host. `example.com` resolves to public addresses, so the Engine accepts the host before it hands the connection to the proxy.
+4. It starts the Engine with `NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY` set to the local proxy, and `NO_PROXY` set for loopback and this machine's LAN address. `example.com` resolves to public addresses, so the Engine accepts the host before it hands the connection to the proxy.
 
 The proxy and test certificate exist only for the proof. For a real installation, use a public HTTPS host. Unset `MARINARA_AGENT_CATALOG_URL` and restart Marinara Engine to return to the official catalog.
 
@@ -217,9 +213,38 @@ The proxy and test certificate exist only for the proof. For a real installation
 
 The isolated Engine binds to `0.0.0.0` and uses Basic Auth with random per-run credentials. The script generates the credentials in memory, passes them to the isolated Engine process only, and removes them from the captured log. It does not set an admin secret. The script sends one unsigned request and one signed-in browser request to this machine's LAN address on the same host. This check does not use a separate remote device. A real physical-device model probe through the owner's remote path is pending and not run by `npm run test:platform`. Findings from the final proof run are in `platform-summary.md`.
 
-### Optional model probe
+### M1 Campaign upgrade
 
-When `TAVOLA_PLATFORM_MODEL_BASE_URL` and `TAVOLA_PLATFORM_MODEL_API_KEY` are set, the script creates a saved OpenAI-compatible Connection through the Engine Connections API. If `TAVOLA_PLATFORM_MODEL_NAME` is unset, the script reads the first model ID from `/models`. The script sets `PROVIDER_LOCAL_URLS_ENABLED=true` in the isolated Engine environment when the optional model probe runs. It selects the Connection through the Tavola host picker, sends one probe from the UI, and saves a screenshot. A probe can make a first pass and one repair call. Each call can use up to the 8192-token output cap, so a probe can take several minutes on slower local models. The script waits for `TAVOLA_PLATFORM_MODEL_TIMEOUT_MS` (default 600000 ms). On timeout, the script cancels the job through the cancel route and records the elapsed time, the last job status, and the last metrics. Step 9 passes only when the job status is `succeeded`, the result has at least one validated beat, the UI shows validated beats, and the campaign revision and data are identical before and after the probe. A bounded model error fails step 9. The step also sends one probe with a missing connection and requires the bounded `connection_unavailable` or `connection_missing` error. That check makes no model call. The results file keeps metrics and counts only.
+Step 9 downloads the published `tavola-0.1.0.zip` artifact from its GitHub Release URL into the platform work directory. It verifies the pinned SHA-256 `aef3eb3e7043765c05e8dc22bb8a0ab2fca7fb158c9787a971821d7efd58ddab` and the pinned byte count 36545 before it uses the artifact. It reads the manifest from inside the verified ZIP and builds the historical catalog entry from that manifest. It does not read repository `release/` files. `release/` is ignored by Git and is not required by the platform proof. Step 9 serves the historical Tavola entry from the local HTTPS catalog with the artifact URL on the local test host, installs it through the Engine install API, restarts the Engine, and checks that the active client bundle matches the released manifest.
+
+The step creates a Campaign through the released 0.1.0 route with Campaign schema version 1, sets its Narrator Connection to a real saved scripted-provider Connection through the 0.1.0 PATCH route, and records the id, revision, `createdAt`, and connection id. It then serves the current build catalog and installs the current build through the same Engine install API.
+
+The current repository version is still 0.1.0, so `updates/pending` does not offer the current build because the Engine update list ignores versions equal to or older than the installed version. The Engine install API accepts a same-version replacement with different artifact bytes because its downgrade guard refuses only lower versions. The harness uses that normal install path and verifies the active client bundle matches the current build manifest.
+
+After the update, repeated list and detail reads must return the campaign as `draft` with the same id and revision, schema version 2 view fields with empty `writingDirections`, `contentSetting`, and `contentLimits` defaults, the same `narratorConnectionId` and `createdAt`, and no `seed` key in any response. The stored document must still have schema version 1, so reads do not write. The first mutation is a Connection-only PATCH with `expectedRevision`; it must bump the revision, keep the M1 fields and `createdAt`, set the new real saved Connection, and persist schema version 2 with a 32-hex-character seed on disk. An opening started on the migrated campaign with the scripted `[tavola-scripted:opening]` marker must commit one root Turn with the same campaign id.
+
+### Scripted opening provider
+
+Step 10 is required. It uses no external credentials and no external network model calls. `scripts/platform/scripted-provider.mjs` serves `POST /v1/chat/completions` and `GET /v1/models` on loopback with Node `http` only. It selects a canned response from a public marker in the campaign premise that the Engine sends in the prompt:
+
+- `[tavola-scripted:opening]`: one valid opening JSON object with a recoverable defect. It has three NPCs, a main quest with a local pressure reference, three pressures, facts, a scene, and an invalid optional beat expression that becomes a notice.
+- `[tavola-scripted:delay]`: the same valid opening JSON after a delay, so the proof can reload mid-run and cancel a running opening.
+- `[tavola-scripted:invalid]`: two invalid JSON shapes, so the single repair runs and the opening fails.
+
+The provider counts calls and detects a client disconnect during a delayed response. The harness starts the provider, creates one real saved Engine Connection through the Connections API with provider `custom`, a loopback `/v1` base URL, a per-run dummy API key that it never writes to evidence or logs, model `tavola-scripted`, max context 32768, and `treatAsLocalEndpoint: true`. The isolated Engine has `PROVIDER_LOCAL_URLS_ENABLED=true`, and `NO_PROXY` includes loopback. Tavola uses the real host provider facade; the harness does not mock inside the Engine.
+
+The proof step does these checks through the real browser UI and the Tavola API:
+
+- It creates a campaign through Setup with every text field filled, selects the scripted Connection with the host picker, and starts the campaign. The picker marks the selection and Start saves the campaign and starts the opening.
+- It sees the running state and elapsed time, reloads the page mid-run, and rejoins the running job.
+- It applies a Settings PATCH during the running opening and requires success. After the commit it requires one Progress node, an active campaign, the head Turn, and a campaign revision that the commit did not change.
+- The head Turn `stateAfter` is a public snapshot. It has NPCs `npc:1` to `npc:3` with names and statuses, one main active quest with a pressure link, three pressures with `{segments: 4, filled: 0}` clocks, cadence `3, 4, 5`, and signs, facts, the scene, and story point 1. The Turn view does not include hidden fields: it has no `want`, `nextAction`, `goal`, `nextMove`, `consequence`, `rngKey`, `counters`, `operations`, or `seed`. The stored Turn document keeps the full snapshot, including a 32-hex-character `rngKey` and the plan fields. Turn notices include the recovered expression defect.
+- It re-posts the same request ID and requires HTTP 200 with the committed status and the same turn ID, with no new provider call. It restarts the Engine and repeats the replay with the same result. After the restart and a page reload, the Play view shows the same beats and Campaigns shows the Active state and the same recap.
+- A second campaign uses a delayed response and clicks Cancel. The opening is cancelled, the provider sees the disconnect, no Turn or Progress node is written, and Setup keeps the text and the Connection. Retry and Change connection are visible.
+- A third campaign uses the invalid-then-invalid marker. Two provider calls occur, the opening fails, no Turn or Progress node is written, and Setup keeps the text and the Connection. Retry and Change connection are visible.
+- It captures unobscured desktop and 390px screenshots of Campaigns, Setup, and the committed Play view. Each screenshot uses the same visibility and hit-test check helper as the other browser steps.
+
+The opening scenario also serves the opening on the migrated M1 Campaign in step 9. The scripted opening step itself uses the delay and invalid scenarios and checks that its provider call counts match the expected scenario calls.
 
 ### Capacity, output limits, and provider gaps
 

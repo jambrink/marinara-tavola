@@ -1,0 +1,106 @@
+export const BEAT_KINDS = ["narration", "dialogue", "thought", "whisper"] as const;
+export type BeatKind = (typeof BEAT_KINDS)[number];
+
+export const CHOICE_KINDS = ["say", "do", "try"] as const;
+export type ChoiceKind = (typeof CHOICE_KINDS)[number];
+
+export const MOVE_ACK_OUTCOMES = ["shown", "changed", "deferred"] as const;
+export type MoveAckOutcome = (typeof MOVE_ACK_OUTCOMES)[number];
+
+export const QUEST_KINDS = ["main", "side", "personal"] as const;
+export type QuestKind = (typeof QUEST_KINDS)[number];
+
+export const QUEST_STATUSES = ["offered", "active", "resolved", "failed", "abandoned"] as const;
+export type QuestStatus = (typeof QUEST_STATUSES)[number];
+
+export const PRESSURE_STATUSES = ["active", "resolved", "dormant"] as const;
+export type PressureStatus = (typeof PRESSURE_STATUSES)[number];
+
+export const FACT_KINDS = [
+  "promise",
+  "debt",
+  "injury",
+  "condition",
+  "possession",
+  "revelation",
+  "other",
+] as const;
+export type FactKind = (typeof FACT_KINDS)[number];
+
+export const PROBE_LIMITS = Object.freeze({
+  beatsMin: 1,
+  beatsMax: 24,
+  beatTextMax: 2000,
+  speakerMax: 80,
+  expressionMax: 40,
+  recapMax: 300,
+  choicesMax: 4,
+  choiceTextMax: 240,
+  checkCountMin: 1,
+  checkCountMax: 12,
+  checkSidesMin: 2,
+  checkSidesMax: 100,
+  checkTextMax: 300,
+  moveIdMax: 120,
+  opsPerKindMax: 4,
+  opsTotalMax: 12,
+  nameMax: 80,
+  roleMax: 120,
+  summaryMax: 600,
+  appearanceMax: 600,
+  speechMax: 200,
+  wantMax: 300,
+  nextActionMax: 300,
+  statusMax: 120,
+  questTitleMax: 120,
+  objectiveMax: 300,
+  stakesMax: 300,
+  goalMax: 300,
+  nextMoveMax: 300,
+  signMax: 300,
+  consequenceMax: 400,
+  factTextMax: 300,
+  sceneLocationMax: 200,
+  scenePresentMax: 12,
+  involvedMax: 8,
+  refMax: 200,
+  actionTextMax: 2000,
+});
+
+export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
+  "id",
+  "ids",
+  "clock",
+  "clocks",
+  "clockMax",
+  "segments",
+  "filled",
+  "cadence",
+  "turnClock",
+  "roll",
+  "rolls",
+  "dice",
+  "total",
+  "result",
+  "band",
+  "seed",
+  "rngKey",
+  "versionKey",
+  "characterId",
+  "requestId",
+  "requestHash",
+  "turnId",
+  "campaignId",
+  "parentId",
+  "storyPoint",
+]);
+
+export const RECORD_ID_PATTERN = /^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u;
+export const NPC_ID_PATTERN = /^npc:(?:0|[1-9]\d{0,5})$/u;
+export const QUEST_ID_PATTERN = /^quest:(?:0|[1-9]\d{0,5})$/u;
+export const PRESSURE_ID_PATTERN = /^pressure:(?:0|[1-9]\d{0,5})$/u;
+export const FACT_ID_PATTERN = /^fact:(?:0|[1-9]\d{0,5})$/u;
+export const LOCAL_REF_PATTERN = /^new:(?:npc|quest|pressure):(?:0|[1-9]\d{0,5})$/u;
+export const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
+export const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
+export const RNG_KEY_PATTERN = /^[0-9a-f]{32}$/u;

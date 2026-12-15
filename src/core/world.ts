@@ -1,0 +1,769 @@
+import { isPlainObject, issue, isIntegerInRange, unknownKeys, type ValidationIssue } from "./issues.ts";
+import {
+  FACT_ID_PATTERN,
+  FACT_KINDS,
+  NPC_ID_PATTERN,
+  PRESSURE_ID_PATTERN,
+  PROBE_LIMITS,
+  QUEST_ID_PATTERN,
+  QUEST_KINDS,
+  QUEST_STATUSES,
+  RNG_KEY_PATTERN,
+  type FactKind,
+  type QuestKind,
+  type QuestStatus,
+} from "./limits.ts";
+import { tryCanonicalJson } from "./canonical.ts";
+import { PLAYER_REF } from "./proof-scene.ts";
+import { rulesForVersion, RULES_VERSION } from "./rules.ts";
+
+export const WORLD_SCHEMA_VERSION = 1 as const;
+
+export const WORLD_PRESSURE_STATUSES = ["active", "dormant", "resolved", "triggered"] as const;
+export type WorldPressureStatus = (typeof WORLD_PRESSURE_STATUSES)[number];
+
+export const WORLD_FACT_STATUSES = ["active", "closed"] as const;
+export type WorldFactStatus = (typeof WORLD_FACT_STATUSES)[number];
+
+export interface WorldCounters {
+  npc: number;
+  quest: number;
+  pressure: number;
+  fact: number;
+}
+
+export interface WorldNpc {
+  id: string;
+  name: string;
+  role?: string;
+  summary?: string;
+  appearance?: string;
+  speech?: string;
+  want?: string;
+  nextAction?: string;
+  status: string;
+}
+
+export interface WorldQuest {
+  id: string;
+  title: string;
+  kind: QuestKind;
+  status: QuestStatus;
+  objective: string;
+  stakes?: string;
+  giverId?: string;
+  involvedIds: string[];
+  pressureId?: string;
+}
+
+export interface WorldPressure {
+  id: string;
+  name: string;
+  goal: string;
+  nextMove: string;
+  sign: string;
+  consequence: string;
+  actorId?: string;
+  status: WorldPressureStatus;
+  clock: { segments: number; filled: number };
+  cadence: number;
+}
+
+export interface WorldFact {
+  id: string;
+  text: string;
+  kind?: FactKind;
+  aboutId?: string;
+  status: WorldFactStatus;
+}
+
+export interface WorldScene {
+  location: string;
+  presentIds: string[];
+}
+
+export interface WorldSnapshot {
+  schemaVersion: typeof WORLD_SCHEMA_VERSION;
+  rulesVersion: number;
+  storyPoint: number;
+  rngKey: string;
+  counters: WorldCounters;
+  npcs: WorldNpc[];
+  quests: WorldQuest[];
+  pressures: WorldPressure[];
+  facts: WorldFact[];
+  scene: WorldScene;
+  pendingCheck: null;
+  pendingMove: null;
+  carriedEvents: unknown[];
+  causeLog: unknown[];
+}
+
+export type WorldValidationResult =
+  { ok: true; value: WorldSnapshot } | { ok: false; errors: ValidationIssue[] };
+
+const SNAPSHOT_KEYS = [
+  "schemaVersion",
+  "rulesVersion",
+  "storyPoint",
+  "rngKey",
+  "counters",
+  "npcs",
+  "quests",
+  "pressures",
+  "facts",
+  "scene",
+  "pendingCheck",
+  "pendingMove",
+  "carriedEvents",
+  "causeLog",
+] as const;
+
+const COUNTER_KEYS = ["npc", "quest", "pressure", "fact"] as const;
+const NPC_KEYS = [
+  "id",
+  "name",
+  "role",
+  "summary",
+  "appearance",
+  "speech",
+  "want",
+  "nextAction",
+  "status",
+] as const;
+const QUEST_KEYS = [
+  "id",
+  "title",
+  "kind",
+  "status",
+  "objective",
+  "stakes",
+  "giverId",
+  "involvedIds",
+  "pressureId",
+] as const;
+const PRESSURE_KEYS = [
+  "id",
+  "name",
+  "goal",
+  "nextMove",
+  "sign",
+  "consequence",
+  "actorId",
+  "status",
+  "clock",
+  "cadence",
+] as const;
+const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
+const SCENE_KEYS = ["location", "presentIds"] as const;
+
+function checkString(
+  value: unknown,
+  path: string,
+  code: string,
+  max: number,
+  errors: ValidationIssue[],
+  min = 1,
+  allowEmpty = false,
+): value is string {
+  if (typeof value !== "string") {
+    errors.push(issue(path, `${code}.type`, "Expected a string."));
+    return false;
+  }
+  if (!allowEmpty && value.trim().length === 0) {
+    errors.push(issue(path, `${code}.required`, "The value must not be empty."));
+    return false;
+  }
+  if (value.length < min) {
+    errors.push(issue(path, `${code}.too_short`, "The value is too short."));
+    return false;
+  }
+  if (value.length > max) {
+    errors.push(issue(path, `${code}.too_long`, "The value is too long."));
+    return false;
+  }
+  return true;
+}
+
+function checkOptionalString(
+  value: unknown,
+  path: string,
+  code: string,
+  max: number,
+  errors: ValidationIssue[],
+) {
+  if (value === undefined) return;
+  checkString(value, path, code, max, errors, 1, false);
+}
+
+export function validateWorldSnapshot(input: unknown): WorldValidationResult {
+  if (!isPlainObject(input)) {
+    return { ok: false, errors: [issue("", "snapshot.type", "World snapshot must be an object.")] };
+  }
+  const errors: ValidationIssue[] = unknownKeys(input, SNAPSHOT_KEYS, "");
+  if (input.schemaVersion !== WORLD_SCHEMA_VERSION) {
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+  }
+  const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
+  if (!rules || input.rulesVersion !== RULES_VERSION) {
+    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
+  }
+  if (!isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
+    errors.push(issue("storyPoint", "storyPoint.invalid", "Story point must be a positive integer."));
+  }
+  if (typeof input.rngKey !== "string" || !RNG_KEY_PATTERN.test(input.rngKey)) {
+    errors.push(issue("rngKey", "rngKey.invalid", "Rng key must be 32 lowercase hex characters."));
+  }
+  const counters: WorldCounters = { npc: 0, quest: 0, pressure: 0, fact: 0 };
+  if (!isPlainObject(input.counters)) {
+    errors.push(issue("counters", "counters.type", "Counters must be an object."));
+  } else {
+    for (const entry of unknownKeys(input.counters, COUNTER_KEYS, "counters")) errors.push(entry);
+    for (const kind of COUNTER_KEYS) {
+      const value = input.counters[kind];
+      if (!isIntegerInRange(value, 0, 1_000_000)) {
+        errors.push(
+          issue(`counters.${kind}`, "counters.invalid", "A counter must be a non-negative integer."),
+        );
+      } else {
+        counters[kind] = value;
+      }
+    }
+  }
+  if (input.pendingCheck !== null) {
+    errors.push(issue("pendingCheck", "pendingCheck.invalid", "Pending check must be null in schema 1."));
+  }
+  if (input.pendingMove !== null) {
+    errors.push(issue("pendingMove", "pendingMove.invalid", "Pending move must be null in schema 1."));
+  }
+  const npcs: WorldNpc[] = [];
+  if (!Array.isArray(input.npcs)) {
+    errors.push(issue("npcs", "npcs.type", "Npcs must be an array."));
+  } else {
+    if (input.npcs.length > (rules?.caps.npcs ?? Number.POSITIVE_INFINITY)) {
+      errors.push(issue("npcs", "npcs.cap", "The snapshot has too many NPC records."));
+    }
+    const seen = new Set<string>();
+    input.npcs.forEach((raw, index) => {
+      const path = `npcs[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "npc.type", "An NPC record must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, NPC_KEYS, path);
+      if (typeof raw.id !== "string" || !NPC_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "npc.id.invalid", "NPC id must look like npc:1."));
+      } else {
+        if (seen.has(raw.id))
+          recordErrors.push(issue(`${path}.id`, "record.duplicate", "Duplicate record id."));
+        seen.add(raw.id);
+        const numeric = Number(raw.id.slice(4));
+        if (numeric < 1 || numeric > counters.npc) {
+          recordErrors.push(issue(`${path}.id`, "npc.id.range", "NPC id is outside the counter range."));
+        }
+      }
+      checkString(raw.name, `${path}.name`, "npc.name", PROBE_LIMITS.nameMax, recordErrors);
+      checkOptionalString(raw.role, `${path}.role`, "npc.role", PROBE_LIMITS.roleMax, recordErrors);
+      checkOptionalString(
+        raw.summary,
+        `${path}.summary`,
+        "npc.summary",
+        PROBE_LIMITS.summaryMax,
+        recordErrors,
+      );
+      checkOptionalString(
+        raw.appearance,
+        `${path}.appearance`,
+        "npc.appearance",
+        PROBE_LIMITS.appearanceMax,
+        recordErrors,
+      );
+      checkOptionalString(raw.speech, `${path}.speech`, "npc.speech", PROBE_LIMITS.speechMax, recordErrors);
+      checkOptionalString(raw.want, `${path}.want`, "npc.want", PROBE_LIMITS.wantMax, recordErrors);
+      checkOptionalString(
+        raw.nextAction,
+        `${path}.nextAction`,
+        "npc.nextAction",
+        PROBE_LIMITS.nextActionMax,
+        recordErrors,
+      );
+      checkString(raw.status, `${path}.status`, "npc.status", PROBE_LIMITS.statusMax, recordErrors);
+      if (recordErrors.length === 0) {
+        npcs.push({
+          id: raw.id as string,
+          name: raw.name as string,
+          ...(raw.role !== undefined ? { role: raw.role as string } : {}),
+          ...(raw.summary !== undefined ? { summary: raw.summary as string } : {}),
+          ...(raw.appearance !== undefined ? { appearance: raw.appearance as string } : {}),
+          ...(raw.speech !== undefined ? { speech: raw.speech as string } : {}),
+          ...(raw.want !== undefined ? { want: raw.want as string } : {}),
+          ...(raw.nextAction !== undefined ? { nextAction: raw.nextAction as string } : {}),
+          status: raw.status as string,
+        });
+      }
+      errors.push(...recordErrors);
+    });
+    if (input.npcs.length > 0 && npcs.length !== input.npcs.length) {
+      // Errors were already recorded per record.
+    }
+  }
+
+  const quests: WorldQuest[] = [];
+  let openQuestCount = 0;
+  if (!Array.isArray(input.quests)) {
+    errors.push(issue("quests", "quests.type", "Quests must be an array."));
+  } else {
+    const seen = new Set<string>();
+    input.quests.forEach((raw, index) => {
+      const path = `quests[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "quest.type", "A quest record must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, QUEST_KEYS, path);
+      if (typeof raw.id !== "string" || !QUEST_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "quest.id.invalid", "Quest id must look like quest:1."));
+      } else {
+        if (seen.has(raw.id))
+          recordErrors.push(issue(`${path}.id`, "record.duplicate", "Duplicate record id."));
+        seen.add(raw.id);
+        const numeric = Number(raw.id.slice(6));
+        if (numeric < 1 || numeric > counters.quest) {
+          recordErrors.push(issue(`${path}.id`, "quest.id.range", "Quest id is outside the counter range."));
+        }
+      }
+      checkString(raw.title, `${path}.title`, "quest.title", PROBE_LIMITS.questTitleMax, recordErrors);
+      if (typeof raw.kind !== "string" || !QUEST_KINDS.includes(raw.kind as QuestKind)) {
+        recordErrors.push(issue(`${path}.kind`, "quest.kind", "Quest kind is not valid."));
+      }
+      if (typeof raw.status !== "string" || !QUEST_STATUSES.includes(raw.status as QuestStatus)) {
+        recordErrors.push(issue(`${path}.status`, "quest.status", "Quest status is not valid."));
+      } else if (raw.status === "offered" || raw.status === "active") {
+        openQuestCount += 1;
+      }
+      checkString(
+        raw.objective,
+        `${path}.objective`,
+        "quest.objective",
+        PROBE_LIMITS.objectiveMax,
+        recordErrors,
+      );
+      checkOptionalString(raw.stakes, `${path}.stakes`, "quest.stakes", PROBE_LIMITS.stakesMax, recordErrors);
+      if (raw.giverId !== undefined) {
+        if (typeof raw.giverId !== "string" || !NPC_ID_PATTERN.test(raw.giverId)) {
+          recordErrors.push(issue(`${path}.giverId`, "quest.giverId.invalid", "Giver must be an NPC id."));
+        }
+      }
+      if (raw.involvedIds !== undefined) {
+        if (!Array.isArray(raw.involvedIds)) {
+          recordErrors.push(
+            issue(`${path}.involvedIds`, "quest.involvedIds.type", "Involved ids must be an array."),
+          );
+        } else if (raw.involvedIds.length > PROBE_LIMITS.involvedMax) {
+          recordErrors.push(
+            issue(`${path}.involvedIds`, "quest.involvedIds.too_long", "A quest can involve at most 8 NPCs."),
+          );
+        } else {
+          for (const [entryIndex, entry] of raw.involvedIds.entries()) {
+            if (typeof entry !== "string" || !NPC_ID_PATTERN.test(entry)) {
+              recordErrors.push(
+                issue(
+                  `${path}.involvedIds[${entryIndex}]`,
+                  "quest.involvedIds.invalid",
+                  "Involved ids must be NPC ids.",
+                ),
+              );
+            }
+          }
+        }
+      }
+      if (raw.pressureId !== undefined) {
+        if (typeof raw.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(raw.pressureId)) {
+          recordErrors.push(
+            issue(`${path}.pressureId`, "quest.pressureId.invalid", "Pressure id must look like pressure:1."),
+          );
+        }
+      }
+      if (recordErrors.length === 0) {
+        quests.push({
+          id: raw.id as string,
+          title: raw.title as string,
+          kind: raw.kind as QuestKind,
+          status: raw.status as QuestStatus,
+          objective: raw.objective as string,
+          ...(raw.stakes !== undefined ? { stakes: raw.stakes as string } : {}),
+          ...(raw.giverId !== undefined ? { giverId: raw.giverId as string } : {}),
+          involvedIds: Array.isArray(raw.involvedIds) ? (raw.involvedIds as string[]) : [],
+          ...(raw.pressureId !== undefined ? { pressureId: raw.pressureId as string } : {}),
+        });
+      }
+      errors.push(...recordErrors);
+    });
+    if (rules && openQuestCount > rules.caps.openQuests) {
+      errors.push(issue("quests", "quests.cap", "The snapshot has too many open quests."));
+    }
+  }
+
+  const pressures: WorldPressure[] = [];
+  let unresolvedPressureCount = 0;
+  if (!Array.isArray(input.pressures)) {
+    errors.push(issue("pressures", "pressures.type", "Pressures must be an array."));
+  } else {
+    const seen = new Set<string>();
+    input.pressures.forEach((raw, index) => {
+      const path = `pressures[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "pressure.type", "A pressure record must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, PRESSURE_KEYS, path);
+      if (typeof raw.id !== "string" || !PRESSURE_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(
+          issue(`${path}.id`, "pressure.id.invalid", "Pressure id must look like pressure:1."),
+        );
+      } else {
+        if (seen.has(raw.id))
+          recordErrors.push(issue(`${path}.id`, "record.duplicate", "Duplicate record id."));
+        seen.add(raw.id);
+        const numeric = Number(raw.id.slice(9));
+        if (numeric < 1 || numeric > counters.pressure) {
+          recordErrors.push(
+            issue(`${path}.id`, "pressure.id.range", "Pressure id is outside the counter range."),
+          );
+        }
+      }
+      checkString(raw.name, `${path}.name`, "pressure.name", PROBE_LIMITS.nameMax, recordErrors);
+      checkString(raw.goal, `${path}.goal`, "pressure.goal", PROBE_LIMITS.goalMax, recordErrors);
+      checkString(
+        raw.nextMove,
+        `${path}.nextMove`,
+        "pressure.nextMove",
+        PROBE_LIMITS.nextMoveMax,
+        recordErrors,
+      );
+      checkString(raw.sign, `${path}.sign`, "pressure.sign", PROBE_LIMITS.signMax, recordErrors);
+      checkString(
+        raw.consequence,
+        `${path}.consequence`,
+        "pressure.consequence",
+        PROBE_LIMITS.consequenceMax,
+        recordErrors,
+      );
+      if (raw.actorId !== undefined) {
+        if (typeof raw.actorId !== "string" || !NPC_ID_PATTERN.test(raw.actorId)) {
+          recordErrors.push(issue(`${path}.actorId`, "pressure.actorId.invalid", "Actor must be an NPC id."));
+        }
+      }
+      if (
+        typeof raw.status !== "string" ||
+        !WORLD_PRESSURE_STATUSES.includes(raw.status as WorldPressureStatus)
+      ) {
+        recordErrors.push(issue(`${path}.status`, "pressure.status", "Pressure status is not valid."));
+      } else if (raw.status === "active" || raw.status === "dormant") {
+        unresolvedPressureCount += 1;
+      }
+      if (!isPlainObject(raw.clock)) {
+        recordErrors.push(issue(`${path}.clock`, "pressure.clock.type", "Clock must be an object."));
+      } else {
+        for (const entry of unknownKeys(raw.clock, ["segments", "filled"], `${path}.clock`)) {
+          recordErrors.push(entry);
+        }
+        const expectedSegments = rules?.clockSegments ?? 4;
+        if (raw.clock.segments !== expectedSegments) {
+          recordErrors.push(
+            issue(
+              `${path}.clock.segments`,
+              "pressure.clock.segments",
+              "Clock segments must match the rules version.",
+            ),
+          );
+        }
+        if (
+          !Number.isInteger(raw.clock.filled) ||
+          (raw.clock.filled as number) < 0 ||
+          (raw.clock.filled as number) > (raw.clock.segments as number)
+        ) {
+          recordErrors.push(
+            issue(
+              `${path}.clock.filled`,
+              "pressure.clock.filled",
+              "Clock filled must be between 0 and segments.",
+            ),
+          );
+        }
+      }
+      if (!isIntegerInRange(raw.cadence, 1, 100)) {
+        recordErrors.push(
+          issue(`${path}.cadence`, "pressure.cadence", "Cadence must be a positive integer."),
+        );
+      }
+      if (recordErrors.length === 0) {
+        const clock = raw.clock as { segments: number; filled: number };
+        pressures.push({
+          id: raw.id as string,
+          name: raw.name as string,
+          goal: raw.goal as string,
+          nextMove: raw.nextMove as string,
+          sign: raw.sign as string,
+          consequence: raw.consequence as string,
+          ...(raw.actorId !== undefined ? { actorId: raw.actorId as string } : {}),
+          status: raw.status as WorldPressureStatus,
+          clock: { segments: clock.segments, filled: clock.filled },
+          cadence: raw.cadence as number,
+        });
+      }
+      errors.push(...recordErrors);
+    });
+    if (rules && unresolvedPressureCount > rules.caps.pressures) {
+      errors.push(issue("pressures", "pressures.cap", "The snapshot has too many unresolved pressures."));
+    }
+    if (pressures.length > 0 && pressures.length !== input.pressures.length) {
+      // Errors were already recorded per record.
+    }
+  }
+
+  const facts: WorldFact[] = [];
+  let activeFactCount = 0;
+  if (!Array.isArray(input.facts)) {
+    errors.push(issue("facts", "facts.type", "Facts must be an array."));
+  } else {
+    const seen = new Set<string>();
+    input.facts.forEach((raw, index) => {
+      const path = `facts[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "fact.type", "A fact record must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, FACT_KEYS, path);
+      if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
+        recordErrors.push(issue(`${path}.id`, "fact.id.invalid", "Fact id must look like fact:1."));
+      } else {
+        if (seen.has(raw.id))
+          recordErrors.push(issue(`${path}.id`, "record.duplicate", "Duplicate record id."));
+        seen.add(raw.id);
+        const numeric = Number(raw.id.slice(5));
+        if (numeric < 1 || numeric > counters.fact) {
+          recordErrors.push(issue(`${path}.id`, "fact.id.range", "Fact id is outside the counter range."));
+        }
+      }
+      checkString(raw.text, `${path}.text`, "fact.text", PROBE_LIMITS.factTextMax, recordErrors);
+      if (raw.kind !== undefined) {
+        if (typeof raw.kind !== "string" || !FACT_KINDS.includes(raw.kind as FactKind)) {
+          recordErrors.push(issue(`${path}.kind`, "fact.kind", "Fact kind is not valid."));
+        }
+      }
+      if (raw.aboutId !== undefined) {
+        if (
+          typeof raw.aboutId !== "string" ||
+          (raw.aboutId !== PLAYER_REF &&
+            !/^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u.test(raw.aboutId))
+        ) {
+          recordErrors.push(
+            issue(`${path}.aboutId`, "fact.aboutId.invalid", "Fact about must be a record id or player."),
+          );
+        }
+      }
+      if (typeof raw.status !== "string" || !WORLD_FACT_STATUSES.includes(raw.status as WorldFactStatus)) {
+        recordErrors.push(issue(`${path}.status`, "fact.status", "Fact status is not valid."));
+      } else if (raw.status === "active") {
+        activeFactCount += 1;
+      }
+      if (recordErrors.length === 0) {
+        facts.push({
+          id: raw.id as string,
+          text: raw.text as string,
+          ...(raw.kind !== undefined ? { kind: raw.kind as FactKind } : {}),
+          ...(raw.aboutId !== undefined ? { aboutId: raw.aboutId as string } : {}),
+          status: raw.status as WorldFactStatus,
+        });
+      }
+      errors.push(...recordErrors);
+    });
+    if (rules && activeFactCount > rules.caps.activeFacts) {
+      errors.push(issue("facts", "facts.cap", "The snapshot has too many active facts."));
+    }
+    if (facts.length > 0 && facts.length !== input.facts.length) {
+      // Errors were already recorded per record.
+    }
+  }
+
+  let scene: WorldScene = { location: "", presentIds: [] };
+  if (!isPlainObject(input.scene)) {
+    errors.push(issue("scene", "scene.type", "Scene must be an object."));
+  } else {
+    errors.push(...unknownKeys(input.scene, SCENE_KEYS, "scene"));
+    checkString(
+      input.scene.location,
+      "scene.location",
+      "scene.location",
+      PROBE_LIMITS.sceneLocationMax,
+      errors,
+    );
+    if (!Array.isArray(input.scene.presentIds)) {
+      errors.push(issue("scene.presentIds", "scene.presentIds.type", "Present ids must be an array."));
+    } else {
+      if (input.scene.presentIds.length > PROBE_LIMITS.scenePresentMax) {
+        errors.push(
+          issue("scene.presentIds", "scene.presentIds.too_long", "A scene can list at most 12 NPCs."),
+        );
+      }
+      for (const [index, entry] of input.scene.presentIds.entries()) {
+        if (typeof entry !== "string" || (entry !== PLAYER_REF && !NPC_ID_PATTERN.test(entry))) {
+          errors.push(
+            issue(
+              `scene.presentIds[${index}]`,
+              "scene.presentIds.invalid",
+              "Present ids must be NPC ids or player.",
+            ),
+          );
+        }
+      }
+    }
+    if (typeof input.scene.location === "string" && Array.isArray(input.scene.presentIds)) {
+      scene = {
+        location: input.scene.location,
+        presentIds: input.scene.presentIds.filter((entry): entry is string => typeof entry === "string"),
+      };
+    }
+  }
+
+  const carriedEvents: unknown[] = [];
+  if (!Array.isArray(input.carriedEvents)) {
+    errors.push(issue("carriedEvents", "carriedEvents.type", "Carried events must be an array."));
+  } else {
+    if (rules && input.carriedEvents.length > rules.caps.carriedEvents) {
+      errors.push(issue("carriedEvents", "carriedEvents.cap", "The snapshot has too many carried events."));
+    }
+    for (const [index, entry] of input.carriedEvents.entries()) {
+      if (tryCanonicalJson(entry).ok === false) {
+        errors.push(
+          issue(`carriedEvents[${index}]`, "carriedEvents.invalid", "A carried event is not valid JSON."),
+        );
+      } else {
+        carriedEvents.push(entry);
+      }
+    }
+  }
+  const causeLog: unknown[] = [];
+  if (!Array.isArray(input.causeLog)) {
+    errors.push(issue("causeLog", "causeLog.type", "Cause log must be an array."));
+  } else {
+    if (rules && input.causeLog.length > rules.caps.causeLog) {
+      errors.push(issue("causeLog", "causeLog.cap", "The snapshot cause log is too long."));
+    }
+    for (const [index, entry] of input.causeLog.entries()) {
+      if (tryCanonicalJson(entry).ok === false) {
+        errors.push(issue(`causeLog[${index}]`, "causeLog.invalid", "A cause entry is not valid JSON."));
+      } else {
+        causeLog.push(entry);
+      }
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const snapshot: WorldSnapshot = {
+    schemaVersion: WORLD_SCHEMA_VERSION,
+    rulesVersion: input.rulesVersion as number,
+    storyPoint: input.storyPoint as number,
+    rngKey: input.rngKey as string,
+    counters,
+    npcs,
+    quests,
+    pressures,
+    facts,
+    scene,
+    pendingCheck: null,
+    pendingMove: null,
+    carriedEvents,
+    causeLog,
+  };
+
+  const npcIds = new Set(npcs.map((entry) => entry.id));
+  const questIds = new Set(quests.map((entry) => entry.id));
+  const pressureIds = new Set(pressures.map((entry) => entry.id));
+  const factIds = new Set(facts.map((entry) => entry.id));
+  for (const quest of quests) {
+    if (quest.giverId !== undefined && !npcIds.has(quest.giverId)) {
+      errors.push(issue(`quests.${quest.id}.giverId`, "quest.giverId.unknown", "Giver does not exist."));
+    }
+    for (const entry of quest.involvedIds) {
+      if (!npcIds.has(entry)) {
+        errors.push(
+          issue(
+            `quests.${quest.id}.involvedIds`,
+            "quest.involvedIds.unknown",
+            "Involved NPC does not exist.",
+          ),
+        );
+      }
+    }
+    if (quest.pressureId !== undefined && !pressureIds.has(quest.pressureId)) {
+      errors.push(
+        issue(`quests.${quest.id}.pressureId`, "quest.pressureId.unknown", "Pressure does not exist."),
+      );
+    }
+  }
+  for (const pressure of pressures) {
+    if (pressure.actorId !== undefined && !npcIds.has(pressure.actorId)) {
+      errors.push(
+        issue(`pressures.${pressure.id}.actorId`, "pressure.actorId.unknown", "Actor does not exist."),
+      );
+    }
+  }
+  for (const fact of facts) {
+    if (fact.aboutId === undefined || fact.aboutId === PLAYER_REF) continue;
+    if (
+      !npcIds.has(fact.aboutId) &&
+      !questIds.has(fact.aboutId) &&
+      !pressureIds.has(fact.aboutId) &&
+      !factIds.has(fact.aboutId)
+    ) {
+      errors.push(
+        issue(`facts.${fact.id}.aboutId`, "fact.aboutId.unknown", "Fact about target does not exist."),
+      );
+    }
+  }
+  for (const entry of scene.presentIds) {
+    if (entry !== PLAYER_REF && !npcIds.has(entry)) {
+      errors.push(issue("scene.presentIds", "scene.presentIds.unknown", "A present NPC does not exist."));
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+
+  const serialized = tryCanonicalJson(snapshot);
+  if (!serialized.ok) {
+    return { ok: false, errors: [issue("", "snapshot.serialization", "The snapshot is not valid JSON.")] };
+  }
+  if (rules && serialized.value.length > rules.budgets.snapshotCharacters) {
+    return {
+      ok: false,
+      errors: [issue("", "snapshot.too_large", "The snapshot exceeds the character budget.")],
+    };
+  }
+  return { ok: true, value: snapshot };
+}
+
+export function createEmptyWorldSnapshot(input: {
+  rngKey: string;
+  storyPoint: number;
+  rulesVersion?: number;
+  location?: string;
+}): WorldSnapshot {
+  return {
+    schemaVersion: WORLD_SCHEMA_VERSION,
+    rulesVersion: input.rulesVersion ?? RULES_VERSION,
+    storyPoint: input.storyPoint,
+    rngKey: input.rngKey,
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0 },
+    npcs: [],
+    quests: [],
+    pressures: [],
+    facts: [],
+    scene: { location: input.location ?? "", presentIds: [] },
+    pendingCheck: null,
+    pendingMove: null,
+    carriedEvents: [],
+    causeLog: [],
+  };
+}

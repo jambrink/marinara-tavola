@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   applyCampaignPatch,
   createCampaignDocument,
+  prepareCampaignFirstMutation,
+  readCampaign,
   validateCampaignCreateInput,
   validateCampaignDocument,
   validateCampaignPatchInput,
@@ -20,6 +22,7 @@ import {
   buildProbeMessages,
   buildRepairMessages,
   GM_CONTRACT_TEXT,
+  OPENING_INSTRUCTION,
   RESPONSE_SCHEMA_TEXT,
 } from "../src/core/prompt.ts";
 import { PLAYER_REF, PROOF_SCENE, PROOF_SCENE_EXISTING, PROBE_MODES } from "../src/core/proof-scene.ts";
@@ -34,16 +37,25 @@ import {
 
 const NOW = "2026-12-14T00:00:00.000Z";
 
+const SEED = "0123456789abcdef0123456789abcdef";
+
 function campaignDocument(overrides = {}) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
     tone: "hopeful mystery",
+    writingDirections: "",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
+    contentSetting: "",
+    contentLimits: "",
     narratorConnectionId: "conn-1",
+    seed: SEED,
+    rulesVersion: 1,
+    lifecycle: "ready",
+    savePoints: [],
     createdAt: NOW,
     updatedAt: NOW,
     ...overrides,
@@ -87,6 +99,7 @@ function validProbe(overrides = {}) {
 }
 
 const CONTEXT = { probeId: "req-1", opening: true };
+const TURN_CONTEXT = { probeId: "req-1", opening: false };
 
 test("campaign document validation accepts a valid document", () => {
   const result = validateCampaignDocument(campaignDocument());
@@ -111,9 +124,21 @@ test("campaign document validation rejects unknown keys, bounds and bad ids", ()
   assert.equal(badId.ok, false);
   if (!badId.ok) assert.ok(badId.errors.some((entry) => entry.code === "id.invalid"));
 
-  const badSchema = validateCampaignDocument(campaignDocument({ schemaVersion: 2 }));
+  const badSchema = validateCampaignDocument(campaignDocument({ schemaVersion: 3 }));
   assert.equal(badSchema.ok, false);
   if (!badSchema.ok) assert.ok(badSchema.errors.some((entry) => entry.code === "schemaVersion.invalid"));
+
+  const badSeed = validateCampaignDocument(campaignDocument({ seed: "ABCD" }));
+  assert.equal(badSeed.ok, false);
+  if (!badSeed.ok) assert.ok(badSeed.errors.some((entry) => entry.code === "seed.invalid"));
+
+  const missingSeed = validateCampaignDocument(campaignDocument({ seed: null }));
+  assert.equal(missingSeed.ok, false);
+
+  const badTextLimit = validateCampaignDocument(campaignDocument({ contentSetting: "x".repeat(201) }));
+  assert.equal(badTextLimit.ok, false);
+  if (!badTextLimit.ok)
+    assert.ok(badTextLimit.errors.some((entry) => entry.code === "contentSetting.too_long"));
 });
 
 test("campaign create and patch input validation enforce bounds", () => {
@@ -200,22 +225,39 @@ test("campaign document creation and patch keep server-owned fields", () => {
       title: "Flooded City",
       premise: "A river city floods.",
       tone: "mystery",
+      writingDirections: "",
       playerName: "Mira",
       playerDescription: "A ferry pilot.",
+      contentSetting: "",
+      contentLimits: "",
       narratorConnectionId: "conn-1",
     },
     now: NOW,
+    seed: SEED,
   });
+  assert.equal(created.schemaVersion, 2);
+  assert.equal(created.seed, SEED);
+  assert.equal(created.lifecycle, "ready");
   const patched = applyCampaignPatch(
     created,
-    { title: "New title", narratorConnectionId: null },
+    { title: "New title", narratorConnectionId: null, writingDirections: "Keep it rain-soaked." },
     "2026-12-14T01:00:00.000Z",
   );
   assert.equal(patched.id, created.id);
   assert.equal(patched.createdAt, created.createdAt);
   assert.equal(patched.updatedAt, "2026-12-14T01:00:00.000Z");
   assert.equal(patched.title, "New title");
+  assert.equal(patched.writingDirections, "Keep it rain-soaked.");
   assert.equal(patched.narratorConnectionId, null);
+
+  const first = prepareCampaignFirstMutation(created, "ffffffffffffffffffffffffffffffff", NOW);
+  assert.equal(first.seed, SEED, "an existing seed is never replaced");
+  const noSeed = { ...created, seed: null };
+  const assigned = prepareCampaignFirstMutation(noSeed, "ffffffffffffffffffffffffffffffff", NOW);
+  assert.equal(assigned.seed, "ffffffffffffffffffffffffffffffff");
+  assert.equal(assigned.id, noSeed.id);
+  assert.equal(assigned.createdAt, noSeed.createdAt);
+  assert.equal(assigned.narratorConnectionId, noSeed.narratorConnectionId);
 });
 
 test("probe validation accepts the representative response and resolves local references", () => {
@@ -225,9 +267,9 @@ test("probe validation accepts the representative response and resolves local re
   assert.equal(result.semanticErrors.length, 0);
   if (!result.ok) return;
   const npcId = assignRecordId("npc", "req-1", 0);
-  const questId = assignRecordId("quest", "req-1", 1);
-  const factId = assignRecordId("fact", "req-1", 2);
-  const pressureId = assignRecordId("pressure", "req-1", 3);
+  const pressureId = assignRecordId("pressure", "req-1", 1);
+  const questId = assignRecordId("quest", "req-1", 2);
+  const factId = assignRecordId("fact", "req-1", 3);
   assert.equal(result.value.changes.npcs[0].id, npcId);
   assert.equal(result.value.changes.quests[0].id, questId);
   assert.equal(result.value.changes.quests[0].giver, npcId);
@@ -289,7 +331,7 @@ test("an empty beats array is a format error, not a semantic rejected beat", () 
   assert.ok(noBeats.formatErrors.some((entry) => entry.path === "beats" && entry.code === "beats.count"));
 });
 
-test("local reference and record errors are semantic and drop only bad operations", () => {
+test("local reference and record errors are semantic and recover non-destructively", () => {
   const response = validProbe({
     changes: {
       npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman" }],
@@ -312,14 +354,20 @@ test("local reference and record errors are semantic and drop only bad operation
       pressures: [],
     },
   });
-  // The npc record is created, so the quest update id is an unknown npc record.
   const result = validateProbeResponse(response, CONTEXT);
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.ok(result.semanticErrors.some((entry) => entry.code === "local_ref_unknown"));
+  assert.ok(result.semanticErrors.some((entry) => entry.code === "optional_ref_unknown"));
   assert.ok(result.semanticErrors.some((entry) => entry.code === "record_unknown"));
+  assert.ok(result.notices.some((entry) => entry.code === "optional_ref_dropped"));
   assert.equal(result.value.changes.npcs.length, 1);
-  assert.equal(result.value.changes.quests.length, 0);
+  assert.equal(
+    result.value.changes.quests.length,
+    1,
+    "the valid quest create survives without its bad giver",
+  );
+  assert.equal(result.value.changes.quests[0].giver, undefined);
+  assert.ok(result.semanticErrors.some((entry) => entry.code === "record_unknown"));
 });
 
 test("protected fields and unknown fields are semantic errors", () => {
@@ -547,7 +595,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
   if (total.ok) {
     assert.ok(
       total.semanticErrors.some(
-        (entry) => entry.path === "changes.pressures[0]" && entry.code === "changes.total_limit",
+        (entry) => entry.path === "changes.facts[3]" && entry.code === "changes.total_limit",
       ),
     );
     const count =
@@ -559,6 +607,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
     assert.equal(count, 12);
   }
 
+  const CHECK_CONTEXT = { probeId: "req-1", opening: false };
   const badCheck = validateProbeResponse(
     validProbe({
       check: {
@@ -572,7 +621,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
       },
       changes: {},
     }),
-    CONTEXT,
+    CHECK_CONTEXT,
   );
   assert.equal(badCheck.ok, true);
   if (badCheck.ok) {
@@ -593,7 +642,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
       },
       changes: {},
     }),
-    CONTEXT,
+    CHECK_CONTEXT,
   );
   assert.equal(ordering.ok, true);
   if (ordering.ok) {
@@ -614,30 +663,57 @@ test("beats, choices, operations and check bounds are enforced", () => {
       },
       changes: {},
     }),
-    CONTEXT,
+    CHECK_CONTEXT,
   );
   assert.equal(countBounds.ok, true);
   if (countBounds.ok) assert.ok(countBounds.semanticErrors.some((entry) => entry.code === "check.count"));
 });
 
-test("a check can link to a pressure created in the same response", () => {
-  const response = validProbe({
-    check: {
-      count: 2,
-      sides: 6,
-      costAt: 7,
-      successAt: 10,
-      stake: "Cross the river",
-      onCost: "Lose the map",
-      onMiss: "The warden sees you",
-      pressureId: "new:pressure:0",
-    },
-  });
-  const result = validateProbeResponse(response, CONTEXT);
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
-  assert.equal(result.semanticErrors.length, 0);
-  assert.equal(result.value.check.pressureId, assignRecordId("pressure", "req-1", 3));
+test("opening drops a check with a notice while a turn check can link an existing pressure", () => {
+  const opening = validateProbeResponse(
+    validProbe({
+      check: {
+        count: 2,
+        sides: 6,
+        costAt: 7,
+        successAt: 10,
+        stake: "Cross the river",
+        onCost: "Lose the map",
+        onMiss: "The warden sees you",
+        pressureId: "new:pressure:0",
+      },
+    }),
+    CONTEXT,
+  );
+  assert.equal(opening.ok, true);
+  if (!opening.ok) return;
+  assert.equal(opening.value.check, undefined);
+  assert.ok(opening.semanticErrors.some((entry) => entry.code === "check.opening_dropped"));
+  assert.ok(opening.notices.some((entry) => entry.code === "opening_check_dropped"));
+
+  const turn = validateProbeResponse(
+    validProbe({
+      beats: [{ kind: "narration", text: "The ferryman waits." }],
+      recap: "The ferryman waits.",
+      choices: [],
+      check: {
+        count: 2,
+        sides: 6,
+        costAt: 7,
+        successAt: 10,
+        stake: "Cross the river",
+        onCost: "Lose the map",
+        onMiss: "The warden sees you",
+        pressureId: "pressure:1",
+      },
+      changes: { npcs: [], quests: [], facts: [], pressures: [] },
+    }),
+    { probeId: "req-1", opening: false, existing: PROOF_SCENE_EXISTING },
+  );
+  assert.equal(turn.ok, true);
+  if (!turn.ok) return;
+  assert.equal(turn.semanticErrors.length, 0);
+  assert.equal(turn.value.check.pressureId, "pressure:1");
 });
 
 test("JSON extraction strips only json fences", () => {
@@ -704,6 +780,27 @@ test("prompt builders keep model-facing text constant and omit connection ids", 
   assert.equal(repair.length, 4);
   assert.ok(repair[3].content.includes("beats: type"));
   assert.ok(repair[3].content.includes("not json"));
+
+  const rich = campaignDocument({
+    writingDirections: "KEEP_RAIN_SOAKED",
+    contentSetting: "CONTENT_SETTING_VALUE",
+    contentLimits: "CONTENT_LIMITS_VALUE",
+  });
+  const richMessages = buildProbeMessages(rich, action);
+  assert.ok(richMessages[2].content.includes("KEEP_RAIN_SOAKED"));
+  assert.ok(richMessages[2].content.includes("CONTENT_SETTING_VALUE"));
+  assert.ok(richMessages[2].content.includes("CONTENT_LIMITS_VALUE"));
+  assert.ok(GM_CONTRACT_TEXT.includes("nextMove"));
+  assert.ok(GM_CONTRACT_TEXT.includes("nextAction"));
+  assert.ok(GM_CONTRACT_TEXT.includes("Never put a check inside a choice"));
+  assert.ok(GM_CONTRACT_TEXT.includes("For a Try action"));
+  assert.ok(OPENING_INSTRUCTION.includes("two or three active pressures"));
+  assert.ok(OPENING_INSTRUCTION.includes("one main quest"));
+  assert.ok(OPENING_INSTRUCTION.includes("scene location"));
+  assert.ok(OPENING_INSTRUCTION.includes("new:npc:0"));
+  assert.ok(OPENING_INSTRUCTION.includes("new:pressure:0"));
+  assert.ok(OPENING_INSTRUCTION.includes("new:quest:0"));
+  assert.ok(OPENING_INSTRUCTION.includes("no top-level check"));
 });
 
 test("proof scene fixture has two NPCs, one active quest, one pressure, facts, and scene", () => {
@@ -889,8 +986,9 @@ test("semantic issue effects match the actual validated outcomes", () => {
   );
   assert.equal(longRecap.ok, true);
   if (!longRecap.ok) return;
-  assertEffect(findIssue(longRecap, "recap", "recap.too_long"), "item_rejected", "recap");
-  assert.equal(longRecap.value.recap, "");
+  assertEffect(findIssue(longRecap, "recap", "recap.truncated"), "field_dropped");
+  assert.equal(longRecap.value.recap.length, 300);
+  assert.ok(longRecap.notices.some((entry) => entry.code === "recap_truncated"));
 
   const longExpression = validateProbeResponse(
     validProbe({
@@ -901,12 +999,10 @@ test("semantic issue effects match the actual validated outcomes", () => {
   );
   assert.equal(longExpression.ok, true);
   if (!longExpression.ok) return;
-  assertEffect(
-    findIssue(longExpression, "beats[0].expression", "beat.expression.too_long"),
-    "item_rejected",
-    "beat",
-  );
-  assert.equal(longExpression.value.beats.length, 0);
+  assertEffect(findIssue(longExpression, "beats[0].expression", "beat.expression_dropped"), "field_dropped");
+  assert.equal(longExpression.value.beats.length, 1);
+  assert.equal(longExpression.value.beats[0].expression, undefined);
+  assert.ok(longExpression.notices.some((entry) => entry.code === "expression_dropped"));
 
   const extraChoice = validateProbeResponse(
     validProbe({
@@ -951,7 +1047,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
       },
       changes: emptyChanges,
     }),
-    CONTEXT,
+    TURN_CONTEXT,
   );
   assert.equal(extraCheck.ok, true);
   if (!extraCheck.ok) return;
@@ -960,7 +1056,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
 
   const extraMoveAck = validateProbeResponse(
     validProbe({ moveAck: { moveId: "move-1", outcome: "shown", extra: "x" }, changes: emptyChanges }),
-    CONTEXT,
+    TURN_CONTEXT,
   );
   assert.equal(extraMoveAck.ok, true);
   if (!extraMoveAck.ok) return;
@@ -978,8 +1074,9 @@ test("semantic issue effects match the actual validated outcomes", () => {
   );
   assert.equal(extraNpc.ok, true);
   if (!extraNpc.ok) return;
-  assertEffect(findIssue(extraNpc, "changes.npcs[0].note", "unknown_field"), "item_rejected", "npc_op");
-  assert.equal(extraNpc.value.changes.npcs.length, 0);
+  assertEffect(findIssue(extraNpc, "changes.npcs[0].note", "operation_field_dropped"), "field_dropped");
+  assert.equal(extraNpc.value.changes.npcs.length, 1);
+  assert.ok(extraNpc.notices.some((entry) => entry.code === "unknown_field_dropped"));
 
   const extraScene = validateProbeResponse(
     validProbe({
@@ -989,8 +1086,8 @@ test("semantic issue effects match the actual validated outcomes", () => {
   );
   assert.equal(extraScene.ok, true);
   if (!extraScene.ok) return;
-  assertEffect(findIssue(extraScene, "changes.scene.note", "unknown_field"), "item_rejected", "scene");
-  assert.equal(extraScene.value.changes.scene, undefined);
+  assertEffect(findIssue(extraScene, "changes.scene.note", "operation_field_dropped"), "field_dropped");
+  assert.equal(extraScene.value.changes.scene.location, "Dock");
 
   const extraPressureUpdate = validateProbeResponse(
     validProbe({
@@ -1004,11 +1101,11 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(extraPressureUpdate.ok, true);
   if (!extraPressureUpdate.ok) return;
   assertEffect(
-    findIssue(extraPressureUpdate, "changes.pressures[0].changes.nextAction", "unknown_field"),
-    "item_rejected",
-    "pressure_op",
+    findIssue(extraPressureUpdate, "changes.pressures[0].changes.nextAction", "operation_field_dropped"),
+    "field_dropped",
   );
-  assert.equal(extraPressureUpdate.value.changes.pressures.length, 0);
+  assert.equal(extraPressureUpdate.value.changes.pressures.length, 1);
+  assert.equal(extraPressureUpdate.value.changes.pressures[0].changes.nextMove, "N");
 
   const badCheckPressure = validateProbeResponse(
     validProbe({
@@ -1024,12 +1121,13 @@ test("semantic issue effects match the actual validated outcomes", () => {
       },
       changes: emptyChanges,
     }),
-    CONTEXT,
+    TURN_CONTEXT,
   );
   assert.equal(badCheckPressure.ok, true);
   if (!badCheckPressure.ok) return;
-  assertEffect(findIssue(badCheckPressure, "check.pressureId", "record_unknown"), "item_rejected", "check");
-  assert.equal(badCheckPressure.value.check, undefined);
+  assertEffect(findIssue(badCheckPressure, "check.pressureId", "optional_ref_unknown"), "field_dropped");
+  assert.ok(badCheckPressure.value.check);
+  assert.equal(badCheckPressure.value.check.pressureId, undefined);
 
   const extraChoices = validateProbeResponse(
     validProbe({
@@ -1097,11 +1195,11 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(badQuestRef.ok, true);
   if (!badQuestRef.ok) return;
   assertEffect(
-    findIssue(badQuestRef, "changes.quests[0].involved[1]", "record_unknown"),
-    "item_rejected",
-    "quest_op",
+    findIssue(badQuestRef, "changes.quests[0].involved[1]", "optional_ref_unknown"),
+    "field_dropped",
   );
-  assert.equal(badQuestRef.value.changes.quests.length, 0);
+  assert.equal(badQuestRef.value.changes.quests.length, 1);
+  assert.deepEqual(badQuestRef.value.changes.quests[0].involved, ["npc:1"]);
 
   const invalidTransition = validateProbeResponse(
     validProbe({
@@ -1144,27 +1242,31 @@ test("semantic issue effects match the actual validated outcomes", () => {
       },
       changes: emptyChanges,
     }),
-    CONTEXT,
+    TURN_CONTEXT,
   );
   assert.equal(combined.ok, true);
   if (!combined.ok) return;
   const summary = summarizeSemanticIssues(combined.semanticErrors);
   assert.equal(summary.semanticViolationCount, combined.semanticErrors.length);
   assert.deepEqual(summary.rejectedItemCountByKind, {
-    beat: 1,
+    beat: 0,
     choice: 0,
-    check: 1,
+    check: 0,
     moveAck: 0,
     npc_op: 0,
     quest_op: 0,
     fact_op: 0,
     pressure_op: 0,
     scene: 0,
-    recap: 1,
+    recap: 0,
     other: 0,
   });
-  assert.equal(summary.rejectedItemCount, 3);
-  assert.equal(summary.droppedFieldCount, 1);
+  assert.equal(summary.rejectedItemCount, 0);
+  assert.equal(summary.droppedFieldCount, combined.semanticErrors.length);
+  assert.equal(combined.value.beats.length, 2);
+  assert.equal(combined.value.recap.length, 300);
+  assert.ok(combined.value.check);
+  assert.equal(combined.value.check.pressureId, undefined);
   for (const entry of combined.semanticErrors) {
     const mapped = semanticEffectForIssue(entry.path, entry.code);
     assert.equal(entry.effect, mapped.effect);
@@ -1241,14 +1343,15 @@ test("rejected item counts are exact for kind and total limit drops", () => {
   assert.deepEqual(
     totalIssues.map((entry) => [entry.path, entry.effect, entry.itemKind]),
     [
-      ["changes.pressures[0]", "item_rejected", "pressure_op"],
-      ["changes.pressures[1]", "item_rejected", "pressure_op"],
+      ["changes.facts[2]", "item_rejected", "fact_op"],
+      ["changes.facts[3]", "item_rejected", "fact_op"],
     ],
   );
   const totalSummary = summarizeSemanticIssues(twoPressuresOverBudget.semanticErrors);
   assert.equal(totalSummary.rejectedItemCount, 2);
-  assert.equal(totalSummary.rejectedItemCountByKind.pressure_op, 2);
-  assert.equal(twoPressuresOverBudget.value.changes.pressures.length, 0);
+  assert.equal(totalSummary.rejectedItemCountByKind.fact_op, 2);
+  assert.equal(twoPressuresOverBudget.value.changes.facts.length, 2);
+  assert.equal(twoPressuresOverBudget.value.changes.pressures.length, 2);
 });
 
 test("semantic effect table covers all codes and resolves path-dependent effects", () => {

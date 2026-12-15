@@ -1,0 +1,362 @@
+import { isPlainObject, issue, isIntegerInRange, unknownKeys, type ValidationIssue } from "./issues.ts";
+import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
+import { PROBE_LIMITS, RNG_KEY_PATTERN, SAFE_REQUEST_ID_PATTERN, SHA256_HEX_PATTERN } from "./limits.ts";
+
+export const PROGRESS_SCHEMA_VERSION = 1 as const;
+export const PROGRESS_DOCUMENT_KIND = "progress";
+
+export const PROGRESS_LIMITS = Object.freeze({
+  interruptedMax: 16,
+  lostTurnIdsMax: 64,
+});
+
+export interface ProgressNode {
+  turnId: string;
+  parentId: string | null;
+  kind: "opening";
+  requestId: string;
+  requestHash: string;
+  versionKey: string;
+  storyPoint: number;
+  recap: string;
+  createdAt: string;
+  schemaVersion: number;
+  rulesVersion: number;
+  lost?: true;
+}
+
+export interface ProgressInflight {
+  requestId: string;
+  requestHash: string;
+  turnId: string;
+  kind: "opening";
+  parentId: null;
+  guardHeadTurnId: string | null;
+  regenerateTargetId: null;
+  startedAt: string;
+}
+
+export interface ProgressInterruptedEntry {
+  requestId: string;
+  requestHash: string;
+  at: string;
+}
+
+export interface ProgressTurnLost {
+  at: string;
+  lostTurnIds: string[];
+}
+
+export interface Progress {
+  schemaVersion: typeof PROGRESS_SCHEMA_VERSION;
+  campaignId: string;
+  headTurnId: string | null;
+  nodes: ProgressNode[];
+  inflight: ProgressInflight | null;
+  interrupted: ProgressInterruptedEntry[];
+  turnLost: ProgressTurnLost | null;
+}
+
+export type ProgressValidationResult =
+  { ok: true; value: Progress } | { ok: false; errors: ValidationIssue[] };
+
+const PROGRESS_KEYS = [
+  "schemaVersion",
+  "campaignId",
+  "headTurnId",
+  "nodes",
+  "inflight",
+  "interrupted",
+  "turnLost",
+] as const;
+const NODE_KEYS = [
+  "turnId",
+  "parentId",
+  "kind",
+  "requestId",
+  "requestHash",
+  "versionKey",
+  "storyPoint",
+  "recap",
+  "createdAt",
+  "schemaVersion",
+  "rulesVersion",
+  "lost",
+] as const;
+const INFLIGHT_KEYS = [
+  "requestId",
+  "requestHash",
+  "turnId",
+  "kind",
+  "parentId",
+  "guardHeadTurnId",
+  "regenerateTargetId",
+  "startedAt",
+] as const;
+const INTERRUPTED_KEYS = ["requestId", "requestHash", "at"] as const;
+const TURN_LOST_KEYS = ["at", "lostTurnIds"] as const;
+
+function checkTimestamp(value: unknown, path: string, errors: ValidationIssue[]) {
+  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
+    errors.push(issue(path, "timestamp.invalid", "Timestamp must be an ISO date string."));
+  }
+}
+
+function checkRequestId(value: unknown, path: string, errors: ValidationIssue[]) {
+  if (typeof value !== "string" || !SAFE_REQUEST_ID_PATTERN.test(value)) {
+    errors.push(issue(path, "requestId.invalid", "Request id must use 1 to 80 safe characters."));
+  }
+}
+
+function checkRequestHash(value: unknown, path: string, errors: ValidationIssue[]) {
+  if (typeof value !== "string" || !SHA256_HEX_PATTERN.test(value)) {
+    errors.push(issue(path, "requestHash.invalid", "Request hash must be 64 lowercase hex characters."));
+  }
+}
+
+function checkRecap(value: unknown, path: string, errors: ValidationIssue[]) {
+  if (typeof value !== "string" || Array.from(value).length > PROBE_LIMITS.recapMax) {
+    errors.push(issue(path, "recap.invalid", "Recap must be a string of at most 300 code points."));
+  }
+}
+
+export function validateProgressDocument(input: unknown): ProgressValidationResult {
+  if (!isPlainObject(input)) {
+    return { ok: false, errors: [issue("", "progress.type", "Progress must be an object.")] };
+  }
+  const errors: ValidationIssue[] = unknownKeys(input, PROGRESS_KEYS, "");
+  if (input.schemaVersion !== PROGRESS_SCHEMA_VERSION) {
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+  }
+  if (!isValidCampaignDocumentId(input.campaignId)) {
+    errors.push(issue("campaignId", "campaignId.invalid", "Campaign id is not valid."));
+  }
+  if (input.headTurnId !== null && !isValidTurnId(input.headTurnId)) {
+    errors.push(issue("headTurnId", "headTurnId.invalid", "Head turn id must be null or a turn id."));
+  }
+
+  const nodes: ProgressNode[] = [];
+  const nodeIds = new Set<string>();
+  const nodeRequestIds = new Set<string>();
+  if (!Array.isArray(input.nodes)) {
+    errors.push(issue("nodes", "nodes.type", "Nodes must be an array."));
+  } else {
+    input.nodes.forEach((raw, index) => {
+      const path = `nodes[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "node.type", "A node must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, NODE_KEYS, path);
+      if (!isValidTurnId(raw.turnId)) {
+        recordErrors.push(issue(`${path}.turnId`, "turnId.invalid", "Turn id is not valid."));
+      } else if (nodeIds.has(raw.turnId)) {
+        recordErrors.push(issue(`${path}.turnId`, "node.duplicate", "Turn id is indexed twice."));
+      }
+      if (raw.parentId !== null && !isValidTurnId(raw.parentId)) {
+        recordErrors.push(
+          issue(`${path}.parentId`, "parentId.invalid", "Parent id must be null or a turn id."),
+        );
+      }
+      if (raw.kind !== "opening") {
+        recordErrors.push(issue(`${path}.kind`, "kind.invalid", "Node kind must be opening."));
+      }
+      if (raw.kind === "opening" && raw.parentId !== null) {
+        recordErrors.push(
+          issue(`${path}.parentId`, "parentId.root", "An opening node must have a null parent."),
+        );
+      }
+      checkRequestId(raw.requestId, `${path}.requestId`, recordErrors);
+      if (typeof raw.requestId === "string" && nodeRequestIds.has(raw.requestId)) {
+        recordErrors.push(
+          issue(`${path}.requestId`, "node.request_duplicate", "Request id is indexed twice."),
+        );
+      }
+      checkRequestHash(raw.requestHash, `${path}.requestHash`, recordErrors);
+      if (typeof raw.versionKey !== "string" || !RNG_KEY_PATTERN.test(raw.versionKey)) {
+        recordErrors.push(
+          issue(`${path}.versionKey`, "versionKey.invalid", "Version key must be 32 hex chars."),
+        );
+      }
+      if (!isIntegerInRange(raw.storyPoint, 1, 1_000_000_000)) {
+        recordErrors.push(issue(`${path}.storyPoint`, "storyPoint.invalid", "Story point must be positive."));
+      }
+      checkRecap(raw.recap, `${path}.recap`, recordErrors);
+      checkTimestamp(raw.createdAt, `${path}.createdAt`, recordErrors);
+      if (raw.schemaVersion !== 1) {
+        recordErrors.push(
+          issue(`${path}.schemaVersion`, "schemaVersion.invalid", "Node schema version must be 1."),
+        );
+      }
+      if (raw.rulesVersion !== 1) {
+        recordErrors.push(issue(`${path}.rulesVersion`, "rulesVersion.invalid", "Rules version must be 1."));
+      }
+      if (raw.lost !== undefined && raw.lost !== true) {
+        recordErrors.push(issue(`${path}.lost`, "lost.invalid", "Lost marker must be true when present."));
+      }
+      if (recordErrors.length === 0) {
+        nodes.push({
+          turnId: raw.turnId as string,
+          parentId: raw.parentId as string | null,
+          kind: "opening",
+          requestId: raw.requestId as string,
+          requestHash: raw.requestHash as string,
+          versionKey: raw.versionKey as string,
+          storyPoint: raw.storyPoint as number,
+          recap: raw.recap as string,
+          createdAt: raw.createdAt as string,
+          schemaVersion: raw.schemaVersion as number,
+          rulesVersion: raw.rulesVersion as number,
+          ...(raw.lost === true ? { lost: true as const } : {}),
+        });
+        nodeIds.add(raw.turnId as string);
+        if (typeof raw.requestId === "string") nodeRequestIds.add(raw.requestId);
+      }
+      errors.push(...recordErrors);
+    });
+    for (const node of nodes) {
+      if (node.parentId !== null && !nodeIds.has(node.parentId)) {
+        errors.push(
+          issue(`nodes.${node.turnId}.parentId`, "parentId.unknown", "Parent node is not indexed."),
+        );
+      }
+    }
+  }
+
+  if (input.headTurnId !== null && typeof input.headTurnId === "string" && !nodeIds.has(input.headTurnId)) {
+    errors.push(issue("headTurnId", "headTurnId.unknown", "Head turn must be indexed in nodes."));
+  }
+
+  let inflight: ProgressInflight | null = null;
+  if (input.inflight !== null) {
+    if (!isPlainObject(input.inflight)) {
+      errors.push(issue("inflight", "inflight.type", "Inflight must be null or an object."));
+    } else {
+      const raw = input.inflight;
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, INFLIGHT_KEYS, "inflight");
+      checkRequestId(raw.requestId, "inflight.requestId", recordErrors);
+      checkRequestHash(raw.requestHash, "inflight.requestHash", recordErrors);
+      if (!isValidTurnId(raw.turnId)) {
+        recordErrors.push(issue("inflight.turnId", "turnId.invalid", "Turn id is not valid."));
+      }
+      if (raw.kind !== "opening") {
+        recordErrors.push(issue("inflight.kind", "kind.invalid", "Inflight kind must be opening."));
+      }
+      if (raw.parentId !== null) {
+        recordErrors.push(
+          issue("inflight.parentId", "parentId.root", "Opening inflight parent must be null."),
+        );
+      }
+      if (raw.guardHeadTurnId !== null && !isValidTurnId(raw.guardHeadTurnId)) {
+        recordErrors.push(
+          issue(
+            "inflight.guardHeadTurnId",
+            "guardHeadTurnId.invalid",
+            "Guard head must be null or a turn id.",
+          ),
+        );
+      }
+      if (raw.regenerateTargetId !== null) {
+        recordErrors.push(
+          issue(
+            "inflight.regenerateTargetId",
+            "regenerateTargetId.invalid",
+            "Regenerate target must be null.",
+          ),
+        );
+      }
+      checkTimestamp(raw.startedAt, "inflight.startedAt", recordErrors);
+      if (recordErrors.length === 0) {
+        inflight = {
+          requestId: raw.requestId as string,
+          requestHash: raw.requestHash as string,
+          turnId: raw.turnId as string,
+          kind: "opening",
+          parentId: null,
+          guardHeadTurnId: raw.guardHeadTurnId as string | null,
+          regenerateTargetId: null,
+          startedAt: raw.startedAt as string,
+        };
+      }
+      errors.push(...recordErrors);
+    }
+  }
+
+  const interrupted: ProgressInterruptedEntry[] = [];
+  if (!Array.isArray(input.interrupted)) {
+    errors.push(issue("interrupted", "interrupted.type", "Interrupted list must be an array."));
+  } else {
+    if (input.interrupted.length > PROGRESS_LIMITS.interruptedMax) {
+      errors.push(issue("interrupted", "interrupted.too_long", "Interrupted list is too long."));
+    }
+    input.interrupted.forEach((raw, index) => {
+      const path = `interrupted[${index}]`;
+      if (!isPlainObject(raw)) {
+        errors.push(issue(path, "interrupted.type", "An interrupted entry must be an object."));
+        return;
+      }
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, INTERRUPTED_KEYS, path);
+      checkRequestId(raw.requestId, `${path}.requestId`, recordErrors);
+      checkRequestHash(raw.requestHash, `${path}.requestHash`, recordErrors);
+      checkTimestamp(raw.at, `${path}.at`, recordErrors);
+      if (recordErrors.length === 0) {
+        interrupted.push({
+          requestId: raw.requestId as string,
+          requestHash: raw.requestHash as string,
+          at: raw.at as string,
+        });
+      }
+      errors.push(...recordErrors);
+    });
+  }
+
+  let turnLost: ProgressTurnLost | null = null;
+  if (input.turnLost !== null) {
+    if (!isPlainObject(input.turnLost)) {
+      errors.push(issue("turnLost", "turnLost.type", "Turn-lost notice must be null or an object."));
+    } else {
+      const raw = input.turnLost;
+      const recordErrors: ValidationIssue[] = unknownKeys(raw, TURN_LOST_KEYS, "turnLost");
+      checkTimestamp(raw.at, "turnLost.at", recordErrors);
+      if (!Array.isArray(raw.lostTurnIds)) {
+        recordErrors.push(
+          issue("turnLost.lostTurnIds", "turnLost.lostTurnIds.type", "Lost ids must be an array."),
+        );
+      } else {
+        if (raw.lostTurnIds.length > PROGRESS_LIMITS.lostTurnIdsMax) {
+          recordErrors.push(
+            issue("turnLost.lostTurnIds", "turnLost.lostTurnIds.too_long", "Lost turn id list is too long."),
+          );
+        }
+        for (const [index, entry] of raw.lostTurnIds.entries()) {
+          if (!isValidTurnId(entry)) {
+            recordErrors.push(
+              issue(`turnLost.lostTurnIds[${index}]`, "turnId.invalid", "Turn id is not valid."),
+            );
+          }
+        }
+      }
+      if (recordErrors.length === 0) {
+        turnLost = {
+          at: raw.at as string,
+          lostTurnIds: raw.lostTurnIds as string[],
+        };
+      }
+      errors.push(...recordErrors);
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      schemaVersion: PROGRESS_SCHEMA_VERSION,
+      campaignId: input.campaignId as string,
+      headTurnId: input.headTurnId as string | null,
+      nodes,
+      inflight,
+      interrupted,
+      turnLost,
+    },
+  };
+}

@@ -2,74 +2,198 @@ function clone(value) {
   return value === undefined ? undefined : structuredClone(value);
 }
 
+// Every call to list documents of kind "turn" is a contract violation.
+export const turnListCalls = [];
+
 export function createFakeDocuments() {
   const records = new Map();
-  const calls = { list: 0, getById: 0, create: 0, update: 0, remove: 0 };
+  const calls = {
+    list: 0,
+    getById: 0,
+    create: 0,
+    update: 0,
+    remove: 0,
+    callLog: [],
+    listKinds: [],
+  };
   const keyFor = (packageId, id) => `${packageId}\u0000${id}`;
+
+  const hooks = {
+    beforeGetById: null,
+    beforeCreate: null,
+    beforeUpdate: null,
+    beforeRemove: null,
+  };
+
+  const faultEntries = [];
+  const faults = {
+    add(fault) {
+      const entry = { times: fault.times ?? 1, ...fault };
+      faultEntries.push(entry);
+      return entry;
+    },
+    clear() {
+      faultEntries.length = 0;
+    },
+  };
+
+  function matchFault(op, input, current) {
+    for (let index = 0; index < faultEntries.length; index += 1) {
+      const fault = faultEntries[index];
+      if (fault.op !== op) continue;
+      if (fault.when && !fault.when(input, current)) continue;
+      fault.times -= 1;
+      if (fault.times <= 0) faultEntries.splice(index, 1);
+      return fault;
+    }
+    return null;
+  }
+
+  function applyFault(fault) {
+    if (!fault) return undefined;
+    if (fault.mode === "error" || fault.mode === "error_after_write") {
+      const error = new Error(fault.message ?? "Injected document failure");
+      if (fault.errorName) error.name = fault.errorName;
+      throw error;
+    }
+    if (fault.mode === "null") return null;
+    if (fault.mode === "false") return false;
+    if (fault.mode === "hide") return null;
+    return undefined;
+  }
+
+  function resetCalls() {
+    calls.list = 0;
+    calls.getById = 0;
+    calls.create = 0;
+    calls.update = 0;
+    calls.remove = 0;
+    calls.callLog.length = 0;
+    calls.listKinds.length = 0;
+  }
+
+  function peek(id, packageId = "tavola") {
+    const record = records.get(keyFor(packageId, id));
+    return record ? clone(record) : null;
+  }
+
+  const store = {
+    async list(packageId, kind) {
+      calls.list += 1;
+      calls.listKinds.push(kind);
+      calls.callLog.push({ op: "list", packageId, kind });
+      if (kind === "turn") turnListCalls.push({ packageId, kind });
+      return [...records.values()]
+        .filter((record) => record.packageId === packageId && record.kind === kind)
+        .map(clone)
+        .sort((left, right) => {
+          if (left.updatedAt === right.updatedAt) return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
+          return left.updatedAt < right.updatedAt ? 1 : -1;
+        });
+    },
+    async getById(packageId, id) {
+      calls.getById += 1;
+      calls.callLog.push({ op: "getById", packageId, id });
+      const current = records.get(keyFor(packageId, id)) ?? null;
+      if (hooks.beforeGetById) await hooks.beforeGetById({ packageId, id }, current ? clone(current) : null);
+      const fault = matchFault("getById", { packageId, id }, current ? clone(current) : null);
+      if (fault) {
+        if (fault.mode === "error") return applyFault(fault);
+        if (fault.mode === "hide") return null;
+      }
+      return current ? clone(current) : null;
+    },
+    async create(input) {
+      calls.create += 1;
+      calls.callLog.push({
+        op: "create",
+        packageId: input.packageId,
+        id: input.id,
+        kind: input.kind,
+        createdAt: input.createdAt,
+        updatedAt: input.updatedAt,
+      });
+      if (hooks.beforeCreate) await hooks.beforeCreate(input, null);
+      const fault = matchFault("create", input, null);
+      if (fault && fault.mode !== "error_after_write") return applyFault(fault);
+      const key = keyFor(input.packageId, input.id);
+      if (records.has(key)) throw new Error("UNIQUE constraint failed: capability_documents.id");
+      const record = {
+        id: input.id,
+        packageId: input.packageId,
+        kind: input.kind,
+        name: input.name,
+        description: input.description,
+        data: clone(input.data),
+        revision: 1,
+        createdAt: input.createdAt,
+        updatedAt: input.updatedAt,
+      };
+      records.set(key, record);
+      if (fault) return applyFault(fault);
+      return clone(record);
+    },
+    async update(input) {
+      calls.update += 1;
+      calls.callLog.push({
+        op: "update",
+        packageId: input.packageId,
+        id: input.id,
+        expectedRevision: input.expectedRevision,
+        updatedAt: input.updatedAt,
+      });
+      const key = keyFor(input.packageId, input.id);
+      const current = records.get(key) ?? null;
+      if (hooks.beforeUpdate) {
+        await hooks.beforeUpdate(input, current ? clone(current) : null);
+      }
+      const fault = matchFault("update", input, current ? clone(current) : null);
+      if (fault && fault.mode !== "error_after_write") return applyFault(fault);
+      if (!current || current.revision !== input.expectedRevision) return null;
+      const next = {
+        ...current,
+        name: input.name,
+        description: input.description,
+        data: clone(input.data),
+        revision: current.revision + 1,
+        updatedAt: input.updatedAt,
+      };
+      records.set(key, next);
+      if (fault) return applyFault(fault);
+      return clone(next);
+    },
+    async remove(packageId, id, expectedRevision) {
+      calls.remove += 1;
+      calls.callLog.push({ op: "remove", packageId, id, expectedRevision });
+      const key = keyFor(packageId, id);
+      const current = records.get(key) ?? null;
+      if (hooks.beforeRemove) {
+        await hooks.beforeRemove({ packageId, id, expectedRevision }, current ? clone(current) : null);
+      }
+      const fault = matchFault(
+        "remove",
+        { packageId, id, expectedRevision },
+        current ? clone(current) : null,
+      );
+      if (fault) {
+        if (fault.mode === "error") return applyFault(fault);
+        if (fault.mode === "false") return false;
+      }
+      if (!current || current.revision !== expectedRevision) return false;
+      records.delete(key);
+      if (fault && fault.mode === "error_after_write") applyFault(fault);
+      return true;
+    },
+  };
 
   return {
     calls,
     records,
-    store: {
-      async list(packageId, kind) {
-        calls.list += 1;
-        return [...records.values()]
-          .filter((record) => record.packageId === packageId && record.kind === kind)
-          .map(clone)
-          .sort((left, right) => {
-            if (left.updatedAt === right.updatedAt)
-              return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
-            return left.updatedAt < right.updatedAt ? 1 : -1;
-          });
-      },
-      async getById(packageId, id) {
-        calls.getById += 1;
-        const record = records.get(keyFor(packageId, id));
-        return record ? clone(record) : null;
-      },
-      async create(input) {
-        calls.create += 1;
-        const key = keyFor(input.packageId, input.id);
-        if (records.has(key)) throw new Error("UNIQUE constraint failed: capability_documents.id");
-        const record = {
-          id: input.id,
-          packageId: input.packageId,
-          kind: input.kind,
-          name: input.name,
-          description: input.description,
-          data: clone(input.data),
-          revision: 1,
-          createdAt: input.createdAt,
-          updatedAt: input.updatedAt,
-        };
-        records.set(key, record);
-        return clone(record);
-      },
-      async update(input) {
-        calls.update += 1;
-        const key = keyFor(input.packageId, input.id);
-        const current = records.get(key);
-        if (!current || current.revision !== input.expectedRevision) return null;
-        const next = {
-          ...current,
-          name: input.name,
-          description: input.description,
-          data: clone(input.data),
-          revision: current.revision + 1,
-          updatedAt: input.updatedAt,
-        };
-        records.set(key, next);
-        return clone(next);
-      },
-      async remove(packageId, id, expectedRevision) {
-        calls.remove += 1;
-        const key = keyFor(packageId, id);
-        const current = records.get(key);
-        if (!current || current.revision !== expectedRevision) return false;
-        records.delete(key);
-        return true;
-      },
-    },
+    store,
+    faults,
+    hooks,
+    resetCalls,
+    peek,
   };
 }
 
@@ -132,6 +256,26 @@ function defaultCompletion() {
   };
 }
 
+function waitDelay(ms, signal, ignoreAbort) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted && !ignoreAbort) {
+      reject(new Error("aborted"));
+      return;
+    }
+    let timer = null;
+    const onAbort = () => {
+      if (ignoreAbort) return;
+      if (timer !== null) clearTimeout(timer);
+      reject(new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+  });
+}
+
 export function createFakeLanguageModels(definitions = {}) {
   const calls = {
     resolveForRequest: 0,
@@ -172,6 +316,9 @@ export function createFakeLanguageModels(definitions = {}) {
           optionKeys: Object.keys(options).sort(),
           signal: options.signal,
         });
+        if (typeof definition.delayMs === "number" && definition.delayMs > 0) {
+          await waitDelay(definition.delayMs, options.signal, definition.ignoreAbort === true);
+        }
         if (definition.chat) return definition.chat(messages, options, calls.chatComplete);
         return defaultCompletion();
       },
@@ -292,12 +439,23 @@ export function campaignBody(overrides = {}) {
   };
 }
 
-export async function waitForJob(invoke, jobId, timeoutMs = 1500) {
+export async function waitForJob(invoke, jobId, timeoutMs = 1500, basePath = "/probes") {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const response = await invoke("GET", `/probes/${jobId}`);
-    if (response.status === 200 && response.body && response.body.status !== "running") return response;
+    const response = await invoke("GET", `${basePath}/${jobId}`);
+    if (
+      response.status === 200 &&
+      response.body &&
+      response.body.status !== "running" &&
+      response.body.status !== "committing"
+    ) {
+      return response;
+    }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   throw new Error(`Job ${jobId} did not settle in time.`);
+}
+
+export function waitForOpeningJob(invoke, jobId, timeoutMs = 1500) {
+  return waitForJob(invoke, jobId, timeoutMs, "/jobs");
 }
