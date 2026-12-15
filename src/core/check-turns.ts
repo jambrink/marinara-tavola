@@ -18,6 +18,8 @@ import {
   type ValidatedChanges,
 } from "./response.ts";
 import { tagSemanticIssue } from "./semantic-effects.ts";
+import { deliveredMoveIdForTurn, type TurnMove } from "./moves.ts";
+import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 import type { TurnRoll } from "./turn.ts";
 import type { WorldSnapshot } from "./world.ts";
 
@@ -30,6 +32,8 @@ export interface RollOutcomeOptions {
   storyPoint?: number;
   rulesVersion?: number;
   existing?: ExistingRecords;
+  seed?: string | null;
+  sha256?: ((value: string) => string) | null;
 }
 
 export interface BackOffOutcomeOptions {
@@ -41,6 +45,8 @@ export interface BackOffOutcomeOptions {
   storyPoint?: number;
   rulesVersion?: number;
   existing?: ExistingRecords;
+  seed?: string | null;
+  sha256?: ((value: string) => string) | null;
 }
 
 export interface CheckTurnFailure {
@@ -61,6 +67,7 @@ export type RollOutcome =
       notices: Notice[];
       semanticErrors: ValidationIssue[];
       roll: TurnRoll;
+      move: TurnMove | null;
     }
   | CheckTurnFailure;
 
@@ -72,6 +79,7 @@ export type BackOffOutcome =
       operations: ValidatedChanges;
       notices: Notice[];
       semanticErrors: ValidationIssue[];
+      move: TurnMove | null;
     }
   | CheckTurnFailure;
 
@@ -126,6 +134,8 @@ export function reduceRollResponse(
     rulesVersion?: number;
     notices?: readonly Notice[];
     checkId: string;
+    seed?: string | null;
+    sha256?: ((value: string) => string) | null;
   },
 ): ReduceSnapshotResult {
   return reduceSnapshotResponse(response, {
@@ -135,6 +145,8 @@ export function reduceRollResponse(
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
     ...(options.notices !== undefined ? { notices: options.notices } : {}),
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     checkId: options.checkId,
   });
 }
@@ -148,6 +160,8 @@ export function reduceBackOffResponse(
     rulesVersion?: number;
     notices?: readonly Notice[];
     checkId: string;
+    seed?: string | null;
+    sha256?: ((value: string) => string) | null;
   },
 ): ReduceSnapshotResult {
   return reduceSnapshotResponse(response, {
@@ -157,6 +171,8 @@ export function reduceBackOffResponse(
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
     ...(options.notices !== undefined ? { notices: options.notices } : {}),
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     checkId: options.checkId,
   });
 }
@@ -165,12 +181,25 @@ export function evaluateRollResponse(options: RollOutcomeOptions): RollOutcome {
   const pending = pendingCheckFor(options.parent, options.checkId);
   if (!pending) return noPendingCheck(options.checkId);
   const existing = options.existing ?? existingFromSnapshot(options.parent);
+  const rulesVersion = options.rulesVersion ?? RULES_VERSION;
+  const storyPoint = options.storyPoint ?? options.parent.storyPoint + 1;
+  const rules = rulesForVersion(rulesVersion);
+  const deliveredMoveId = rules
+    ? deliveredMoveIdForTurn({
+        parent: options.parent,
+        storyPoint,
+        rulesVersion,
+        rules,
+        seed: options.seed ?? null,
+        sha256: options.sha256 ?? null,
+      })
+    : null;
   const validation = validateModelResponse(options.raw, {
     probeId: options.probeId,
     opening: false,
-    act: true,
     turnKind: "roll",
     existing,
+    deliveredMoveId,
   });
   if (!validation.ok) {
     return {
@@ -205,6 +234,8 @@ export function evaluateRollResponse(options: RollOutcomeOptions): RollOutcome {
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
     notices: validation.notices,
     checkId: options.checkId,
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
   });
   if (!reduced.ok) return failureFromReduced(validation, reduced);
   const roll: TurnRoll = {
@@ -221,6 +252,7 @@ export function evaluateRollResponse(options: RollOutcomeOptions): RollOutcome {
     notices: reduced.notices,
     semanticErrors: [...validation.semanticErrors, ...reduced.reducerIssues].map(tagSemanticIssue),
     roll,
+    move: reduced.move,
   };
 }
 
@@ -228,12 +260,25 @@ export function evaluateBackOffResponse(options: BackOffOutcomeOptions): BackOff
   const pending = pendingCheckFor(options.parent, options.checkId);
   if (!pending) return noPendingCheck(options.checkId);
   const existing = options.existing ?? existingFromSnapshot(options.parent);
+  const rulesVersion = options.rulesVersion ?? RULES_VERSION;
+  const storyPoint = options.storyPoint ?? options.parent.storyPoint + 1;
+  const rules = rulesForVersion(rulesVersion);
+  const deliveredMoveId = rules
+    ? deliveredMoveIdForTurn({
+        parent: options.parent,
+        storyPoint,
+        rulesVersion,
+        rules,
+        seed: options.seed ?? null,
+        sha256: options.sha256 ?? null,
+      })
+    : null;
   const validation = validateModelResponse(options.raw, {
     probeId: options.probeId,
     opening: false,
-    act: true,
     turnKind: "back_off",
     existing,
+    deliveredMoveId,
   });
   if (!validation.ok) {
     return {
@@ -268,6 +313,8 @@ export function evaluateBackOffResponse(options: BackOffOutcomeOptions): BackOff
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
     notices: validation.notices,
     checkId: options.checkId,
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
   });
   if (!reduced.ok) return failureFromReduced(validation, reduced);
   return {
@@ -277,6 +324,7 @@ export function evaluateBackOffResponse(options: BackOffOutcomeOptions): BackOff
     operations: reduced.operations,
     notices: reduced.notices,
     semanticErrors: [...validation.semanticErrors, ...reduced.reducerIssues].map(tagSemanticIssue),
+    move: reduced.move,
   };
 }
 

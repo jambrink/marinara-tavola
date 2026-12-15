@@ -2,6 +2,7 @@ import { isPlainObject, issue, isIntegerInRange, unknownKeys, type ValidationIss
 import {
   FACT_ID_PATTERN,
   FACT_KINDS,
+  MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
   PRESSURE_ID_PATTERN,
   PROBE_LIMITS,
@@ -73,6 +74,8 @@ export interface WorldPressure {
   status: WorldPressureStatus;
   clock: { segments: number; filled: number };
   cadence: number;
+  lastMoveStoryPoint: number;
+  nudgedStoryPoint: number | null;
 }
 
 export interface WorldFact {
@@ -88,7 +91,7 @@ export interface WorldScene {
   presentIds: string[];
 }
 
-export const CAUSE_LOG_CAUSES = ["check_miss"] as const;
+export const CAUSE_LOG_CAUSES = ["check_miss", "move_shown", "move_changed", "move_offscreen"] as const;
 export type WorldCauseLogCause = (typeof CAUSE_LOG_CAUSES)[number];
 
 export interface WorldCauseLogEntry {
@@ -100,15 +103,45 @@ export interface WorldCauseLogEntry {
   segments: number;
 }
 
-export const CARRIED_EVENT_KINDS = ["pressure_triggered"] as const;
+export const CARRIED_EVENT_KINDS = ["pressure_triggered", "move_offscreen"] as const;
 export type WorldCarriedEventKind = (typeof CARRIED_EVENT_KINDS)[number];
 
-export interface WorldCarriedEvent {
-  kind: WorldCarriedEventKind;
+export interface WorldPressureTriggeredEvent {
+  kind: "pressure_triggered";
   pressureId: string;
   consequence: string;
   storyPoint: number;
   ref: string;
+}
+
+export interface WorldMoveOffscreenEvent {
+  kind: "move_offscreen";
+  pressureId: string;
+  text: string;
+  storyPoint: number;
+  ref: string;
+}
+
+export type WorldCarriedEvent = WorldPressureTriggeredEvent | WorldMoveOffscreenEvent;
+
+// A selected world move that stays pending until it is acknowledged or recorded
+// offscreen. The id is stable and bounded by the pressure id and story point.
+export interface PendingMove {
+  id: string;
+  pressureId: string;
+  text: string;
+  selectedStoryPoint: number;
+  deliveries: 0 | 1;
+}
+
+export function clonePendingMove(move: PendingMove): PendingMove {
+  return {
+    id: move.id,
+    pressureId: move.pressureId,
+    text: move.text,
+    selectedStoryPoint: move.selectedStoryPoint,
+    deliveries: move.deliveries,
+  };
 }
 
 export interface WorldSnapshot {
@@ -123,7 +156,7 @@ export interface WorldSnapshot {
   facts: WorldFact[];
   scene: WorldScene;
   pendingCheck: PendingCheck | null;
-  pendingMove: null;
+  pendingMove: PendingMove | null;
   carriedEvents: WorldCarriedEvent[];
   causeLog: WorldCauseLogEntry[];
 }
@@ -188,11 +221,19 @@ const PRESSURE_KEYS = [
   "status",
   "clock",
   "cadence",
+  "lastMoveStoryPoint",
+  "nudgedStoryPoint",
 ] as const;
 const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
 const SCENE_KEYS = ["location", "presentIds"] as const;
+const PENDING_MOVE_KEYS = ["id", "pressureId", "text", "selectedStoryPoint", "deliveries"] as const;
 const CAUSE_LOG_ENTRY_KEYS = ["storyPoint", "pressureId", "ref", "cause", "filled", "segments"] as const;
-const CARRIED_EVENT_KEYS = ["kind", "pressureId", "consequence", "storyPoint", "ref"] as const;
+const TRIGGERED_EVENT_KEYS = ["kind", "pressureId", "consequence", "storyPoint", "ref"] as const;
+const OFFSCREEN_EVENT_KEYS = ["kind", "pressureId", "text", "storyPoint", "ref"] as const;
+
+function isCheckOrMoveRef(value: unknown): value is string {
+  return typeof value === "string" && (CHECK_ID_PATTERN.test(value) || MOVE_ID_PATTERN.test(value));
+}
 
 function checkString(
   value: unknown,
@@ -286,8 +327,82 @@ export function validateWorldSnapshot(
     if (!validatedCheck.ok) errors.push(...validatedCheck.errors);
     else pendingCheck = validatedCheck.value;
   }
+  let pendingMove: PendingMove | null = null;
   if (input.pendingMove !== null) {
-    errors.push(issue("pendingMove", "pendingMove.invalid", "Pending move must be null in schema 1."));
+    if (!isPlainObject(input.pendingMove)) {
+      errors.push(issue("pendingMove", "pendingMove.invalid", "A pending move must be an object."));
+    } else {
+      const path = "pendingMove";
+      for (const entry of unknownKeys(input.pendingMove, PENDING_MOVE_KEYS, path)) errors.push(entry);
+      const moveErrors: ValidationIssue[] = [];
+      const pressureId = input.pendingMove.pressureId;
+      const selectedStoryPoint = input.pendingMove.selectedStoryPoint;
+      const id = input.pendingMove.id;
+      if (typeof id !== "string" || !MOVE_ID_PATTERN.test(id)) {
+        moveErrors.push(issue(`${path}.id`, "pendingMove.id", "Pending move id is not valid."));
+      }
+      if (typeof pressureId !== "string" || !PRESSURE_ID_PATTERN.test(pressureId)) {
+        moveErrors.push(
+          issue(`${path}.pressureId`, "pendingMove.pressureId", "Pending move pressure id is not valid."),
+        );
+      }
+      if (!isIntegerInRange(selectedStoryPoint, 1, 1_000_000_000)) {
+        moveErrors.push(
+          issue(
+            `${path}.selectedStoryPoint`,
+            "pendingMove.selectedStoryPoint",
+            "Pending move story point is not valid.",
+          ),
+        );
+      } else if (
+        isIntegerInRange(input.storyPoint, 1, 1_000_000_000) &&
+        selectedStoryPoint > input.storyPoint
+      ) {
+        moveErrors.push(
+          issue(
+            `${path}.selectedStoryPoint`,
+            "pendingMove.selectedStoryPoint",
+            "Pending move story point is in the future.",
+          ),
+        );
+      }
+      if (
+        typeof id === "string" &&
+        typeof pressureId === "string" &&
+        isIntegerInRange(selectedStoryPoint, 1, 1_000_000_000) &&
+        id !== `move:${selectedStoryPoint}:${pressureId}`
+      ) {
+        moveErrors.push(
+          issue(`${path}.id`, "pendingMove.id", "Pending move id must match its story point and pressure."),
+        );
+      }
+      if (
+        typeof input.pendingMove.text !== "string" ||
+        input.pendingMove.text.trim().length === 0 ||
+        input.pendingMove.text.length > PROBE_LIMITS.nextMoveMax
+      ) {
+        moveErrors.push(issue(`${path}.text`, "pendingMove.text", "Pending move text is not valid."));
+      }
+      if (
+        !Number.isInteger(input.pendingMove.deliveries) ||
+        ((input.pendingMove.deliveries as number) !== 0 && (input.pendingMove.deliveries as number) !== 1)
+      ) {
+        moveErrors.push(
+          issue(`${path}.deliveries`, "pendingMove.deliveries", "Pending move deliveries must be 0 or 1."),
+        );
+      }
+      if (moveErrors.length > 0) {
+        errors.push(...moveErrors);
+      } else {
+        pendingMove = {
+          id: id as string,
+          pressureId: pressureId as string,
+          text: input.pendingMove.text as string,
+          selectedStoryPoint: selectedStoryPoint as number,
+          deliveries: input.pendingMove.deliveries as 0 | 1,
+        };
+      }
+    }
   }
   const npcs: WorldNpc[] = [];
   if (!Array.isArray(input.npcs)) {
@@ -550,6 +665,71 @@ export function validateWorldSnapshot(
           issue(`${path}.cadence`, "pressure.cadence", "Cadence must be a positive integer."),
         );
       }
+      const snapStoryPoint = isIntegerInRange(input.storyPoint, 1, 1_000_000_000) ? input.storyPoint : null;
+      if (!isIntegerInRange(raw.lastMoveStoryPoint, 1, 1_000_000_000)) {
+        recordErrors.push(
+          issue(
+            `${path}.lastMoveStoryPoint`,
+            "pressure.lastMoveStoryPoint",
+            "Last move story point must be a positive integer.",
+          ),
+        );
+      } else if (snapStoryPoint !== null && raw.lastMoveStoryPoint > snapStoryPoint) {
+        recordErrors.push(
+          issue(
+            `${path}.lastMoveStoryPoint`,
+            "pressure.lastMoveStoryPoint",
+            "Last move story point is in the future.",
+          ),
+        );
+      }
+      if (raw.nudgedStoryPoint !== null) {
+        if (!isIntegerInRange(raw.nudgedStoryPoint, 1, 1_000_000_000)) {
+          recordErrors.push(
+            issue(
+              `${path}.nudgedStoryPoint`,
+              "pressure.nudgedStoryPoint",
+              "Nudged story point must be null or a positive integer.",
+            ),
+          );
+        } else if (snapStoryPoint !== null && raw.nudgedStoryPoint > snapStoryPoint) {
+          recordErrors.push(
+            issue(
+              `${path}.nudgedStoryPoint`,
+              "pressure.nudgedStoryPoint",
+              "Nudged story point is in the future.",
+            ),
+          );
+        }
+      }
+      if (
+        typeof raw.status === "string" &&
+        WORLD_PRESSURE_STATUSES.includes(raw.status as WorldPressureStatus) &&
+        isPlainObject(raw.clock) &&
+        Number.isInteger(raw.clock.filled) &&
+        Number.isInteger(raw.clock.segments)
+      ) {
+        const filled = raw.clock.filled as number;
+        const segments = raw.clock.segments as number;
+        if (raw.status === "triggered" && filled !== segments) {
+          recordErrors.push(
+            issue(
+              `${path}.clock.filled`,
+              "pressure.clock.status",
+              "A triggered pressure clock must be full.",
+            ),
+          );
+        }
+        if ((raw.status === "active" || raw.status === "dormant") && filled >= segments) {
+          recordErrors.push(
+            issue(
+              `${path}.clock.filled`,
+              "pressure.clock.status",
+              "An active or dormant pressure clock cannot be full.",
+            ),
+          );
+        }
+      }
       if (recordErrors.length === 0) {
         const clock = raw.clock as { segments: number; filled: number };
         pressures.push({
@@ -563,6 +743,8 @@ export function validateWorldSnapshot(
           status: raw.status as WorldPressureStatus,
           clock: { segments: clock.segments, filled: clock.filled },
           cadence: raw.cadence as number,
+          lastMoveStoryPoint: raw.lastMoveStoryPoint as number,
+          nudgedStoryPoint: raw.nudgedStoryPoint as number | null,
         });
       }
       errors.push(...recordErrors);
@@ -694,29 +876,57 @@ export function validateWorldSnapshot(
         continue;
       }
       const entryErrors: ValidationIssue[] = [];
-      for (const key of Object.keys(entry)) {
-        if (!(CARRIED_EVENT_KEYS as readonly string[]).includes(key)) {
-          entryErrors.push(
-            issue(`${path}.${key}`, "carriedEvents.invalid", "This carried event field is not accepted."),
-          );
-        }
-      }
-      if (entry.kind !== "pressure_triggered") {
+      const kind = entry.kind;
+      const allowedKeys =
+        kind === "pressure_triggered"
+          ? TRIGGERED_EVENT_KEYS
+          : kind === "move_offscreen"
+            ? OFFSCREEN_EVENT_KEYS
+            : null;
+      if (allowedKeys === null) {
         entryErrors.push(issue(`${path}.kind`, "carriedEvents.invalid", "Carried event kind is not valid."));
+      } else {
+        for (const key of Object.keys(entry)) {
+          if (!(allowedKeys as readonly string[]).includes(key)) {
+            entryErrors.push(
+              issue(`${path}.${key}`, "carriedEvents.invalid", "This carried event field is not accepted."),
+            );
+          }
+        }
       }
       if (typeof entry.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(entry.pressureId)) {
         entryErrors.push(
           issue(`${path}.pressureId`, "carriedEvents.invalid", "Carried event pressure id is not valid."),
         );
       }
-      if (
-        typeof entry.consequence !== "string" ||
-        entry.consequence.trim().length === 0 ||
-        entry.consequence.length > PROBE_LIMITS.consequenceMax
-      ) {
-        entryErrors.push(
-          issue(`${path}.consequence`, "carriedEvents.invalid", "Carried event consequence is not valid."),
-        );
+      if (kind === "move_offscreen") {
+        if (
+          typeof entry.text !== "string" ||
+          entry.text.trim().length === 0 ||
+          entry.text.length > PROBE_LIMITS.nextMoveMax
+        ) {
+          entryErrors.push(
+            issue(`${path}.text`, "carriedEvents.invalid", "Carried event move text is not valid."),
+          );
+        }
+        if (typeof entry.ref !== "string" || !MOVE_ID_PATTERN.test(entry.ref)) {
+          entryErrors.push(
+            issue(`${path}.ref`, "carriedEvents.invalid", "A move event ref must be a move id."),
+          );
+        }
+      } else if (kind === "pressure_triggered") {
+        if (
+          typeof entry.consequence !== "string" ||
+          entry.consequence.trim().length === 0 ||
+          entry.consequence.length > PROBE_LIMITS.consequenceMax
+        ) {
+          entryErrors.push(
+            issue(`${path}.consequence`, "carriedEvents.invalid", "Carried event consequence is not valid."),
+          );
+        }
+        if (!isCheckOrMoveRef(entry.ref)) {
+          entryErrors.push(issue(`${path}.ref`, "carriedEvents.invalid", "Carried event ref is not valid."));
+        }
       }
       if (!isIntegerInRange(entry.storyPoint, 1, 1_000_000_000)) {
         entryErrors.push(
@@ -730,16 +940,21 @@ export function validateWorldSnapshot(
           issue(`${path}.storyPoint`, "carriedEvents.invalid", "Carried event story point is in the future."),
         );
       }
-      if (typeof entry.ref !== "string" || !CHECK_ID_PATTERN.test(entry.ref)) {
-        entryErrors.push(issue(`${path}.ref`, "carriedEvents.invalid", "Carried event ref is not valid."));
-      }
       if (entryErrors.length > 0) {
         errors.push(...entryErrors);
-      } else {
+      } else if (kind === "pressure_triggered") {
         carriedEvents.push({
           kind: "pressure_triggered",
           pressureId: entry.pressureId as string,
           consequence: entry.consequence as string,
+          storyPoint: entry.storyPoint as number,
+          ref: entry.ref as string,
+        });
+      } else {
+        carriedEvents.push({
+          kind: "move_offscreen",
+          pressureId: entry.pressureId as string,
+          text: entry.text as string,
           storyPoint: entry.storyPoint as number,
           ref: entry.ref as string,
         });
@@ -781,11 +996,21 @@ export function validateWorldSnapshot(
       if (typeof entry.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(entry.pressureId)) {
         entryErrors.push(issue(`${path}.pressureId`, "causeLog.invalid", "Cause pressure id is not valid."));
       }
-      if (typeof entry.ref !== "string" || !CHECK_ID_PATTERN.test(entry.ref)) {
+      if (typeof entry.ref !== "string" || !isCheckOrMoveRef(entry.ref)) {
         entryErrors.push(issue(`${path}.ref`, "causeLog.invalid", "Cause ref is not valid."));
       }
       if (typeof entry.cause !== "string" || !(CAUSE_LOG_CAUSES as readonly string[]).includes(entry.cause)) {
         entryErrors.push(issue(`${path}.cause`, "causeLog.invalid", "Cause kind is not valid."));
+      } else if (
+        entry.cause === "check_miss" &&
+        (typeof entry.ref !== "string" || !CHECK_ID_PATTERN.test(entry.ref))
+      ) {
+        entryErrors.push(issue(`${path}.ref`, "causeLog.invalid", "A check miss cause needs a check ref."));
+      } else if (
+        entry.cause !== "check_miss" &&
+        (typeof entry.ref !== "string" || !MOVE_ID_PATTERN.test(entry.ref))
+      ) {
+        entryErrors.push(issue(`${path}.ref`, "causeLog.invalid", "A move cause needs a move ref."));
       }
       if (entry.segments !== expectedSegments) {
         entryErrors.push(issue(`${path}.segments`, "causeLog.invalid", "Cause segments are not valid."));
@@ -828,7 +1053,7 @@ export function validateWorldSnapshot(
     facts,
     scene,
     pendingCheck,
-    pendingMove: null,
+    pendingMove,
     carriedEvents,
     causeLog,
   };
@@ -891,6 +1116,18 @@ export function validateWorldSnapshot(
           "pendingCheck.offer.pressureId",
           "pendingCheck.pressureId",
           "A pending check link must point to an active or dormant pressure.",
+        ),
+      );
+    }
+  }
+  if (pendingMove) {
+    const linked = pressures.find((entry) => entry.id === pendingMove.pressureId);
+    if (!linked || linked.status !== "active") {
+      errors.push(
+        issue(
+          "pendingMove.pressureId",
+          "pendingMove.pressure",
+          "A pending move must point to an active pressure.",
         ),
       );
     }

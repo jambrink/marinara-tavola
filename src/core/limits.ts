@@ -98,6 +98,12 @@ export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "campaignId",
   "parentId",
   "storyPoint",
+  "lastMoveStoryPoint",
+  "nudgedStoryPoint",
+  "pendingMove",
+  "deliveries",
+  "carriedEvents",
+  "causeLog",
 ]);
 
 export const RECORD_ID_PATTERN = /^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u;
@@ -109,3 +115,4 @@ export const LOCAL_REF_PATTERN = /^new:(?:npc|quest|pressure):(?:0|[1-9]\d{0,5})
 export const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
 export const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 export const RNG_KEY_PATTERN = /^[0-9a-f]{32}$/u;
+export const MOVE_ID_PATTERN = /^move:[1-9]\d{0,9}:pressure:(?:0|[1-9]\d{0,5})$/u;

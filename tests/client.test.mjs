@@ -43,6 +43,13 @@ import {
   formatIssue,
   formatPressureClock,
   formatUpdatedAt,
+  causeLabel,
+  CAUSE_LOG_DISPLAY_LIMIT,
+  pendingMoveNotice,
+  pressureDisplayName,
+  recentCauseEntries,
+  turnMoveLine,
+  turnTriggeredConsequences,
   generateRequestId,
   getCorrectionDraft,
   isActiveJobStatus,
@@ -1217,6 +1224,221 @@ test("pressure clocks format as plain text", () => {
   assert.equal(formatPressureClock({ filled: 0, segments: 4 }), "Clock 0 of 4");
   assert.equal(formatPressureClock({ filled: 9, segments: 4 }), "Clock 4 of 4");
   assert.equal(formatPressureClock({ filled: Number.NaN, segments: 4 }), "Clock 0 of 4");
+});
+
+test("world move causes label and format with newest first and a bound", () => {
+  assert.equal(causeLabel("check_miss"), "Miss on check");
+  assert.equal(causeLabel("move_shown"), "Move shown");
+  assert.equal(causeLabel("move_changed"), "Move changed");
+  assert.equal(causeLabel("move_offscreen"), "Move happened offscreen");
+  assert.equal(causeLabel("custom_cause"), "custom_cause");
+
+  const pressures = [
+    { id: "pressure:1", name: "The Rising Tide" },
+    { id: "pressure:2", name: "The Dark Tower" },
+  ];
+  assert.equal(pressureDisplayName("pressure:1", pressures), "The Rising Tide");
+  assert.equal(pressureDisplayName("pressure:9", pressures), "pressure:9");
+
+  const causeLog = Array.from({ length: 12 }, (_, index) => ({
+    storyPoint: index + 2,
+    pressureId: index % 2 === 0 ? "pressure:1" : "pressure:2",
+    ref: `move:${index + 2}:pressure:1`,
+    cause: index % 2 === 0 ? "move_shown" : "move_offscreen",
+    filled: 1,
+    segments: 4,
+  }));
+  const recent = recentCauseEntries(causeLog, pressures);
+  assert.equal(recent.length, CAUSE_LOG_DISPLAY_LIMIT);
+  assert.equal(recent[0].storyPoint, 13, "newest cause comes first");
+  assert.equal(recent[recent.length - 1].storyPoint, 4, "oldest kept cause is the tenth from the end");
+  assert.equal(recent[0].pressureName, "The Dark Tower");
+  assert.equal(recent[0].causeLabel, "Move happened offscreen");
+  assert.equal(recent[0].text, "Story point 13: The Dark Tower - Move happened offscreen. Clock 1 of 4.");
+
+  const one = recentCauseEntries(
+    [
+      {
+        storyPoint: 5,
+        pressureId: "pressure:1",
+        ref: "check:5:abcdef012345:0",
+        cause: "check_miss",
+        filled: 2,
+        segments: 4,
+      },
+    ],
+    pressures,
+  );
+  assert.equal(one.length, 1);
+  assert.equal(one[0].pressureName, "The Rising Tide");
+  assert.equal(one[0].causeLabel, "Miss on check");
+  assert.equal(one[0].clockText, "Clock 2 of 4");
+  assert.equal(one[0].text, "Story point 5: The Rising Tide - Miss on check. Clock 2 of 4.");
+  assert.deepEqual(recentCauseEntries(causeLog, pressures, 0), []);
+});
+
+test("pending world move lines name the pressure and delivery count without text", () => {
+  const pressures = [{ id: "pressure:2", name: "The Dark Tower" }];
+  assert.equal(
+    pendingMoveNotice({ pressureId: "pressure:2", deliveries: 1 }, pressures),
+    "A world move from The Dark Tower is in motion. Delivered 1 of 2.",
+  );
+  assert.equal(
+    pendingMoveNotice({ pressureId: "pressure:2", deliveries: 0 }, pressures),
+    "A world move from The Dark Tower is in motion. Delivered 0 of 2.",
+  );
+  assert.equal(pendingMoveNotice(null, pressures), null);
+  assert.equal(pendingMoveNotice(undefined, pressures), null);
+});
+
+test("Play move lines show only shown and offscreen text and hide pending outcomes", () => {
+  const pressures = [{ id: "pressure:1", name: "The Rising Tide" }];
+  assert.equal(
+    turnMoveLine(
+      {
+        pressureId: "pressure:1",
+        delivery: 1,
+        outcome: "shown",
+        text: "The water reaches the market steps.",
+      },
+      pressures,
+    ),
+    "World move (The Rising Tide): The water reaches the market steps.",
+  );
+  assert.equal(
+    turnMoveLine(
+      {
+        pressureId: "pressure:1",
+        delivery: 2,
+        outcome: "offscreen",
+        text: "The water reaches the market steps.",
+      },
+      pressures,
+    ),
+    "Offscreen: The water reaches the market steps. (The Rising Tide)",
+  );
+  const changedLine = turnMoveLine(
+    { pressureId: "pressure:1", delivery: 2, outcome: "changed", text: "HIDDEN_CHANGED_TEXT" },
+    pressures,
+  );
+  assert.equal(changedLine, "World move changed (The Rising Tide)");
+  assert.equal(changedLine.includes("HIDDEN_CHANGED_TEXT"), false);
+  const supersededLine = turnMoveLine(
+    { pressureId: "pressure:1", delivery: 2, outcome: "superseded", text: "HIDDEN_SUPERSEDED_TEXT" },
+    pressures,
+  );
+  assert.equal(supersededLine, "World move superseded (The Rising Tide)");
+  assert.equal(supersededLine.includes("HIDDEN_SUPERSEDED_TEXT"), false);
+  for (const outcome of ["deferred", "missing"]) {
+    const line = turnMoveLine(
+      {
+        pressureId: "pressure:1",
+        delivery: 1,
+        outcome,
+        text: "HIDDEN_MOVE_TEXT",
+      },
+      pressures,
+    );
+    assert.equal(line, "A world move is pending (delivery 1 of 2)");
+    assert.equal(line.includes("HIDDEN_MOVE_TEXT"), false);
+  }
+  assert.equal(
+    turnMoveLine(
+      { pressureId: "pressure:1", delivery: 2, outcome: "deferred", text: "HIDDEN_MOVE_TEXT" },
+      pressures,
+    ),
+    "A world move is pending (delivery 2 of 2)",
+  );
+  assert.equal(turnMoveLine(null, pressures), null);
+});
+
+test("triggered consequences appear only for a pressure that triggered in the head Turn", () => {
+  const snapshot = {
+    storyPoint: 7,
+    pressures: [
+      {
+        id: "pressure:1",
+        name: "The Rising Tide",
+        status: "triggered",
+        consequence: "The lower streets close and the harbor is cut off.",
+      },
+      { id: "pressure:2", name: "The Dark Tower", status: "active" },
+    ],
+    causeLog: [
+      {
+        storyPoint: 4,
+        pressureId: "pressure:2",
+        cause: "move_offscreen",
+        filled: 1,
+        segments: 4,
+      },
+      {
+        storyPoint: 7,
+        pressureId: "pressure:1",
+        cause: "move_shown",
+        filled: 4,
+        segments: 4,
+      },
+    ],
+  };
+  assert.deepEqual(turnTriggeredConsequences(snapshot), [
+    {
+      pressureId: "pressure:1",
+      pressureName: "The Rising Tide",
+      consequence: "The lower streets close and the harbor is cut off.",
+      cause: "move_shown",
+    },
+  ]);
+  assert.deepEqual(turnTriggeredConsequences({ ...snapshot, storyPoint: 8 }), []);
+  assert.deepEqual(
+    turnTriggeredConsequences({
+      ...snapshot,
+      pressures: snapshot.pressures.map((pressure) =>
+        pressure.id === "pressure:1" ? { ...pressure, status: "active" } : pressure,
+      ),
+    }),
+    [],
+  );
+  assert.deepEqual(
+    turnTriggeredConsequences({
+      ...snapshot,
+      causeLog: snapshot.causeLog.map((entry) => (entry.storyPoint === 7 ? { ...entry, filled: 3 } : entry)),
+    }),
+    [],
+  );
+});
+
+test("triggered consequences stay hidden on a correction head after a trigger Turn", () => {
+  const snapshot = {
+    storyPoint: 7,
+    pressures: [
+      {
+        id: "pressure:1",
+        name: "The Rising Tide",
+        status: "triggered",
+        consequence: "The lower streets close and the harbor is cut off.",
+      },
+    ],
+    causeLog: [
+      {
+        storyPoint: 7,
+        pressureId: "pressure:1",
+        cause: "move_shown",
+        filled: 4,
+        segments: 4,
+      },
+    ],
+  };
+  assert.equal(turnTriggeredConsequences(snapshot, "act").length, 1);
+  assert.deepEqual(turnTriggeredConsequences(snapshot, "correction"), []);
+  assert.deepEqual(turnTriggeredConsequences(snapshot, "roll"), [
+    {
+      pressureId: "pressure:1",
+      pressureName: "The Rising Tide",
+      consequence: "The lower streets close and the harbor is cut off.",
+      cause: "move_shown",
+    },
+  ]);
 });
 
 const CHECK_ID = "check:2:abcdef012345:0";

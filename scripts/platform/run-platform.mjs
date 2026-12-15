@@ -17,6 +17,8 @@ import {
 } from "./scripted-provider.mjs";
 import { canonicalJson } from "../../src/core/canonical.ts";
 import { bandForTotal, checkIdFor, rollCheck } from "../../src/core/check.ts";
+import { deliveredMoveForTurn } from "../../src/core/moves.ts";
+import { rulesForVersion, RULES_VERSION } from "../../src/core/rules.ts";
 import { deriveRngKey } from "../../src/server/identity.ts";
 import { DEFAULT_RELEASE_BRANCH, DEFAULT_RELEASE_OWNER, DEFAULT_RELEASE_REPO } from "../lib/release.mjs";
 import {
@@ -94,6 +96,11 @@ const PROOF_STEPS = [
       "Scripted provider: Try offers, pending blocking, correction copy, Roll reveal and replay, second offer Back off, and screenshots",
   },
   {
+    id: "scripted_world_moves",
+    title:
+      "Scripted provider: unrequested world moves, deferred and shown acknowledgements, full-clock trigger, correction copy, replay, and navigation purity",
+  },
+  {
     id: "github_release_urls",
     title: "GitHub Release URL acceptance for catalog, artifact, and derived URLs",
   },
@@ -135,7 +142,7 @@ function pushSectionStatus(lines, heading, step, results) {
 
 function summaryMarkdown(results) {
   const lines = [];
-  lines.push("# Tavola Milestone 2 Checkpoint 3: stock-Engine platform proof", "");
+  lines.push("# Tavola Milestone 2 Checkpoint 4: stock-Engine platform proof", "");
   lines.push(`Date: ${results.generatedAt.slice(0, 10)}`, "");
   lines.push(`Status: ${results.status}`, "");
   lines.push(
@@ -221,23 +228,9 @@ function summaryMarkdown(results) {
       "",
     );
   }
-  const releaseStep = stepsById.get("release_asset_interception");
-  if (
-    pushSectionStatus(lines, "## Release asset interception proof", releaseStep, results) &&
-    releaseStep?.status === "passed"
-  ) {
-    lines.push(
-      "- The release-prepared catalog and ZIP were served through local proxy interception at the exact planned GitHub URLs, including a 302 to a local release-assets host path with application/octet-stream.",
-      "",
-    );
-    lines.push(
-      "- This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.",
-      "",
-    );
-  }
   const githubStep = stepsById.get("github_release_urls");
   if (
-    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 13)", githubStep, results) &&
+    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 14)", githubStep, results) &&
     results.githubRelease
   ) {
     lines.push(
@@ -255,6 +248,20 @@ function summaryMarkdown(results) {
         lines.push(`| \`${citation.file}\` | ${citation.line} | ${citation.rule} |`);
       lines.push("");
     }
+  }
+  const releaseStep = stepsById.get("release_asset_interception");
+  if (
+    pushSectionStatus(lines, "## Release asset interception proof (step 15)", releaseStep, results) &&
+    releaseStep?.status === "passed"
+  ) {
+    lines.push(
+      "- The release-prepared catalog and ZIP were served through local proxy interception at the exact planned GitHub URLs, including a 302 to a local release-assets host path with application/octet-stream.",
+      "",
+    );
+    lines.push(
+      "- This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.",
+      "",
+    );
   }
   const m1UpgradeStep = stepsById.get("m1_upgrade");
   if (pushSectionStatus(lines, "## M1 Campaign upgrade (step 9)", m1UpgradeStep, results)) {
@@ -436,7 +443,7 @@ function summaryMarkdown(results) {
       const r = details.roll;
       lines.push(
         `- Roll through Home (request ${r.requestId}, Turn ${r.turnId}, story point ${r.storyPoint}, parent the correction Turn): the local Roll control was keyboard activated. The revealed dice ${r.revealed.dice.join(", ")}, total ${r.revealed.total}, and band ${r.revealed.bandLabel} match the stored raw result. \`pendingCheck\` cleared, the Roll Turn and reload showed the same values, and the next provider prompt carried the revealed result as the Roll summary. Linked pressure ${r.linkedPressure.id} advanced from ${r.linkedPressure.clockBefore.filled}/${r.linkedPressure.clockBefore.segments} to ${r.linkedPressure.clockAfter.filled}/${r.linkedPressure.clockAfter.segments} with cause \`${r.causeLogEntry.cause}\`, ref ${r.causeLogEntry.ref}, and story point ${r.causeLogEntry.storyPoint}.`,
-        `- Full-clock Miss trigger: not exercised in this browser flow because the opening assigns empty clocks and Checkpoint 4 moves do not exist yet. Pure and host tests cover the trigger and carried consequence: ${r.fullClockTriggerCoveredByHostTests.join("; ")}.`,
+        `- Full-clock Miss trigger: this Checkpoint 3 Try/Roll flow does not fill the clock through its Miss. Pure and host tests cover the full-clock Miss trigger and carried consequence: ${r.fullClockTriggerCoveredByHostTests.join("; ")}. The Checkpoint 4 \`scripted_world_moves\` browser step covers full-clock world moves and carried consequences.`,
       );
     }
     if (details.rollReplay) {
@@ -480,7 +487,93 @@ function summaryMarkdown(results) {
     }
     lines.push("");
   }
-  lines.push("## Secrets and cleanup", "");
+  const scriptedWorldStep = stepsById.get("scripted_world_moves");
+  if (pushSectionStatus(lines, "## Scripted world moves (step 13)", scriptedWorldStep, results)) {
+    const details = scriptedWorldStep.details ?? {};
+    lines.push(
+      `- Fresh campaign ${details.campaignId} opened through the real Home UI with the saved scripted Connection. Opening pressure ${details.opening?.pressureId} had cadence ${details.opening?.cadence}, an empty four-segment clock, and the stored consequence used in the trigger carry (${details.opening?.consequenceUsedInCarry}).`,
+    );
+    if (details.act2) {
+      const a = details.act2;
+      lines.push(
+        `- Unrequested code-selected move (Act 2, request ${a.requestId}, Turn ${a.turnId}, story point ${a.storyPoint}): the raw Turn move was ${JSON.stringify(a.rawMove)} and matched the deterministic core selection from the seed, parent rngKey, and rules version. The raw snapshot kept pendingMove ${JSON.stringify(a.rawPendingMove)}. The public head snapshot exposed only ${JSON.stringify(a.publicPendingMove)} and its Turn move ${JSON.stringify(a.publicMove)}; the public response hid the pending text (${a.publicTextHidden}). Provider prompt move ids: ${JSON.stringify(a.providerMoveIds)}.`,
+      );
+    }
+    if (details.act3) {
+      const a = details.act3;
+      lines.push(
+        `- Deferred then shown acknowledgment: Act 3 (Turn ${a.turnId}, story point ${a.storyPoint}) delivered the same move id a second time with a shown ack. Pressure pressure:1 advanced from ${a.clockBefore.filled}/${a.clockBefore.segments} to ${a.clockAfter.filled}/${a.clockAfter.segments} with exact cause ${JSON.stringify(a.causeEntry)}, cleared pendingMove (${JSON.stringify(a.pendingMove)}), and kept the provider prompt move id ${JSON.stringify(a.providerMoveIds)}.`,
+      );
+    }
+    if (details.act4 && details.act5) {
+      lines.push(
+        `- Nudged no-move Turn Act 4 (Turn ${details.act4.turnId}, story point ${details.act4.storyPoint}) kept pressure:1 at ${details.act4.clock.filled}/${details.act4.clock.segments} and set nudge ${details.act4.nudgedStoryPoint}; Act 5 (Turn ${details.act5.turnId}, story point ${details.act5.storyPoint}) advanced pressure:1 to ${details.act5.clock.filled}/${details.act5.clock.segments} with cause ${JSON.stringify(details.act5.causeEntry)}.`,
+      );
+    }
+    if (details.act6 && details.act7) {
+      lines.push(
+        `- Nudged no-move Turn Act 6 (Turn ${details.act6.turnId}, story point ${details.act6.storyPoint}) kept pressure:1 at ${details.act6.clock.filled}/${details.act6.clock.segments} and set nudge ${details.act6.nudgedStoryPoint}; Act 7 (Turn ${details.act7.turnId}, story point ${details.act7.storyPoint}) advanced pressure:1 to ${details.act7.clock.filled}/${details.act7.clock.segments} with cause ${JSON.stringify(details.act7.causeEntry)}.`,
+      );
+    }
+    if (details.act8 && details.act9) {
+      lines.push(
+        `- Nudged no-move Turn Act 8 (Turn ${details.act8.turnId}, story point ${details.act8.storyPoint}) kept pressure:1 at ${details.act8.clock.filled}/${details.act8.clock.segments} and set nudge ${details.act8.nudgedStoryPoint}; Act 9 (Turn ${details.act9.turnId}, story point ${details.act9.storyPoint}) filled pressure:1 to ${details.act9.clock.filled}/${details.act9.clock.segments}, set status ${details.act9.status}, recorded exact cause ${JSON.stringify(details.act9.causeEntry)}, and carried ${JSON.stringify(details.act9.carriedEvent)}. The public pressure view matched the stored consequence (${details.act9.publicConsequenceMatchesStored}). Play matched the shown move line (${details.act9.play.moveLineMatchesShownMove}), the trigger label (${details.act9.play.triggeredLabelMatches}), and the stored consequence text (${details.act9.play.triggeredConsequenceMatchesStored}).`,
+      );
+    }
+    if (details.correction1) {
+      const c = details.correction1;
+      lines.push(
+        `- No-model UI correction 1 (Turn ${c.turnId}, request ${c.requestId}, story point ${c.storyPoint}, provider calls ${c.providerCalls}) copied pendingMove, clocks, causeLog, and carriedEvents byte-for-byte (${JSON.stringify(c.copied)}), with ${c.carriedEventsCount} carried event(s) and inherited rngKey ${c.rngKeyInherited}.`,
+      );
+    }
+    if (details.act10) {
+      const a = details.act10;
+      lines.push(
+        `- Next model Turn Act 10 (Turn ${a.turnId}, story point ${a.storyPoint}) selected ${JSON.stringify(a.rawMove)} and deferred it to pendingMove ${JSON.stringify(a.pendingMove)}. Its snapshot cleared the carried event (${JSON.stringify(a.carriedEventsAfter)}) and kept the cause log unchanged (${a.causeLogUnchanged}). The provider prompt recorded move ids ${JSON.stringify(a.providerMoveIds)} and ${a.providerTriggeredConsequenceCount} stored consequence signal (${a.providerTriggeredConsequenceMatchesStored}).`,
+      );
+    }
+    if (details.correction2) {
+      const c = details.correction2;
+      lines.push(
+        `- No-model UI correction 2 (Turn ${c.turnId}, request ${c.requestId}, story point ${c.storyPoint}, provider calls ${c.providerCalls}) copied the non-null pendingMove ${c.pendingMoveId}, clocks, causeLog, and empty carriedEvents byte-for-byte (${JSON.stringify(c.copied)}), with inherited rngKey ${c.rngKeyInherited}.`,
+      );
+    }
+    if (details.replay) {
+      const r = details.replay;
+      lines.push(
+        `- Same-ID replay after an Engine restart (bootId changed: ${r.bootIdChanged}) returned HTTP ${r.status} with the same Turn and no provider call, no extra Progress node, byte-identical head snapshot and replayed Turn, and no extra cause entry (${r.causeLogLengthBefore} to ${r.causeLogLengthAfter}).`,
+      );
+    }
+    if (details.navigation) {
+      const n = details.navigation;
+      lines.push(
+        `- Navigation purity: visiting ${n.visited.join(", ")} made ${n.tavolaPosts} Tavola POST requests and no provider call, and raw Progress and head Turn bytes stayed byte-identical at head ${n.headTurnId} with ${n.nodeCount} Progress nodes.`,
+      );
+    }
+    if (details.worldUi) {
+      const w = details.worldUi;
+      lines.push(
+        `- World view matched the expected pending move notice (${w.pendingNoticeMatchesExpected}), hid the pending move text by default (${w.pendingTextHiddenByDefault}), revealed it through Show plans (${w.plansRevealedText}) with ${w.plansRouteGetCalls} GET plans call, matched the full clock and stored consequence (${w.triggeredClockMatchesFull}, ${w.triggeredConsequenceMatchesStored}), and listed the exact causes newest first (${w.causesNewestFirstExact}): ${JSON.stringify(w.causeEntriesNewestFirst)}.`,
+      );
+    }
+    if (details.screenshotChecks) {
+      lines.push(
+        `- Screenshots: ${details.screenshotChecks.map((entry) => `\`${entry.name}\` (${entry.viewport.width}x${entry.viewport.height})`).join(", ")}. The 390px World view reported no horizontal overflow.`,
+      );
+    }
+    if (details.providerCalls) {
+      const p = details.providerCalls;
+      lines.push(
+        `- Scripted provider calls through step 13: ${p.totalCalls} total (${Object.entries(
+          p.byScenario ?? {},
+        )
+          .map(([name, entry]) => `${name}: ${entry.calls}`)
+          .join(", ")}).`,
+      );
+    }
+    lines.push("");
+  }
+  lines.push("## Secrets and cleanup (step 16)", "");
   const scan = results.secretsScan;
   lines.push(
     `- Secret scan of platform evidence and repository files: ${scan?.passed ? "passed" : "failed"} over ${scan?.scannedFiles ?? 0} files.`,
@@ -808,9 +901,7 @@ async function main() {
     "operations",
     "seed",
     "counters",
-    "pendingMove",
     "carriedEvents",
-    "causeLog",
   ];
 
   function assertPublicOpeningTurnView(turn, label) {
@@ -894,6 +985,8 @@ async function main() {
       `${label}: public scene`,
     );
     assert.equal(snapshot.pendingCheck, null, `${label}: opening view has no pending check`);
+    assert.equal(snapshot.pendingMove, null, `${label}: opening view has no pending move`);
+    assert.deepEqual(snapshot.causeLog, [], `${label}: opening view has an empty cause log`);
     assert.deepEqual(
       findKeysDeep(turn, HIDDEN_PENDING_CHECK_RESULT_KEYS),
       [],
@@ -4552,6 +4645,10 @@ async function main() {
           null,
           "Checkpoint 2 head has no pending check",
         );
+        assert.ok(
+          rawHeadBefore.stateAfter.pendingMove,
+          "Checkpoint 2 correction head copies the Act 2 pending world move",
+        );
         const tryStoryPoint = rawHeadBefore.stateAfter.storyPoint + 1;
         const countBefore = {
           total: scriptedProvider.totalCalls(),
@@ -4620,6 +4717,48 @@ async function main() {
         assert.equal(tryRaw.model?.repairAttempted, false, "Try committed on the first model call");
         assert.match(tryRaw.stateAfter.rngKey ?? "", /^[0-9a-f]{32}$/u, "raw Try rngKey");
         assert.equal(tryRaw.stateAfter.rngKey, tryRngKey, "raw Try rngKey matches the derived identity");
+        const tryParentPendingMove = rawHeadBefore.stateAfter.pendingMove;
+        const tryParentMovePressure = rawHeadBefore.stateAfter.pressures.find(
+          (entry) => entry.id === tryParentPendingMove.pressureId,
+        );
+        assert.ok(tryParentMovePressure, "Try parent pending move names an existing pressure");
+        const expectedTryOffscreenCause = {
+          storyPoint: tryStoryPoint,
+          pressureId: tryParentPendingMove.pressureId,
+          ref: tryParentPendingMove.id,
+          cause: "move_offscreen",
+          filled: Math.min(tryParentMovePressure.clock.segments, tryParentMovePressure.clock.filled + 1),
+          segments: tryParentMovePressure.clock.segments,
+        };
+        assert.deepEqual(
+          tryRaw.move,
+          {
+            id: tryParentPendingMove.id,
+            pressureId: tryParentPendingMove.pressureId,
+            text: tryParentPendingMove.text,
+            delivery: 2,
+            outcome: "offscreen",
+          },
+          "Try second delivery records the copied move offscreen without an ack field",
+        );
+        assert.equal(tryRaw.stateAfter.pendingMove, null, "Try offscreen delivery clears pendingMove");
+        assert.deepEqual(
+          tryRaw.stateAfter.causeLog,
+          [expectedTryOffscreenCause],
+          "Try offscreen delivery adds the exact move_offscreen cause entry",
+        );
+        const expectedTryOffscreenEvent = {
+          kind: "move_offscreen",
+          pressureId: tryParentPendingMove.pressureId,
+          text: tryParentPendingMove.text,
+          storyPoint: tryStoryPoint,
+          ref: tryParentPendingMove.id,
+        };
+        assert.deepEqual(
+          tryRaw.stateAfter.carriedEvents,
+          [expectedTryOffscreenEvent],
+          "Try offscreen delivery carries the exact move_offscreen event",
+        );
         const rawPending = tryRaw.stateAfter.pendingCheck;
         assert.ok(rawPending, "raw offering Turn stores pendingCheck");
         assert.equal(rawPending.id, tryCheckId, "raw pendingCheck id derives from the Try key");
@@ -5151,7 +5290,12 @@ async function main() {
           rollParentSnapshot.pressures.filter((entry) => entry.id !== linkedPressureId),
           "every non-linked pressure record and clock is unchanged by Roll",
         );
-        assert.equal(rollRaw.stateAfter.causeLog.length, 1, "Roll Miss records one cause entry");
+        const rollParentCauseLog = pendingCorrectionRaw.stateAfter.causeLog;
+        assert.deepEqual(
+          rollParentCauseLog,
+          [expectedTryOffscreenCause],
+          "Roll parent keeps the exact Try offscreen cause entry",
+        );
         const expectedCauseEntry = {
           storyPoint: tryStoryPoint + 1,
           pressureId: linkedPressureId,
@@ -5161,9 +5305,9 @@ async function main() {
           segments: parentLinkedPressure.clock.segments,
         };
         assert.deepEqual(
-          rollRaw.stateAfter.causeLog[0],
-          expectedCauseEntry,
-          "cause log entry names story point, pressure, check reference, and cause",
+          rollRaw.stateAfter.causeLog,
+          [...rollParentCauseLog, expectedCauseEntry],
+          "Roll appends exactly one Miss cause entry to the copied cause log",
         );
         assert.deepEqual(
           rollRaw.stateAfter.carriedEvents,
@@ -5352,6 +5496,26 @@ async function main() {
         );
         const try2Raw = await readStoredTurn(try2TurnId, "second Try offer");
         assert.equal(try2Raw.model?.repairAttempted, false, "second Try did not repair");
+        const try2ParentPendingMove = rollRaw.stateAfter.pendingMove;
+        assert.ok(try2ParentPendingMove, "second Try parent has the Roll deferred move");
+        const try2ParentPressure = rollRaw.stateAfter.pressures.find(
+          (entry) => entry.id === try2ParentPendingMove.pressureId,
+        );
+        assert.ok(try2ParentPressure, "second Try pending move names an existing pressure");
+        const expectedTry2OffscreenCause = {
+          storyPoint: try2StoryPoint,
+          pressureId: try2ParentPendingMove.pressureId,
+          ref: try2ParentPendingMove.id,
+          cause: "move_offscreen",
+          filled: Math.min(try2ParentPressure.clock.segments, try2ParentPressure.clock.filled + 1),
+          segments: try2ParentPressure.clock.segments,
+        };
+        assert.deepEqual(
+          try2Raw.stateAfter.causeLog,
+          [...rollRaw.stateAfter.causeLog, expectedTry2OffscreenCause],
+          "second Try appends the exact move_offscreen cause entry to the Roll cause log",
+        );
+        assert.equal(try2Raw.stateAfter.pendingMove, null, "second Try offscreen clears pendingMove");
         const try2RngKey = deriveRngKey(seed, try2TurnId);
         const try2CheckId = checkIdFor(try2StoryPoint, try2RngKey);
         const try2Pending = try2Raw.stateAfter.pendingCheck;
@@ -5548,8 +5712,8 @@ async function main() {
         }
         assert.deepEqual(
           backOffRaw.stateAfter.causeLog,
-          rollRaw.stateAfter.causeLog,
-          "Back off adds no cause log entry",
+          try2Raw.stateAfter.causeLog,
+          "Back off adds no cause log entry to its second Try parent",
         );
         assert.deepEqual(
           backOffRaw.stateAfter.pressures.map((entry) => ({
@@ -5557,12 +5721,12 @@ async function main() {
             clock: entry.clock,
             status: entry.status,
           })),
-          rollRaw.stateAfter.pressures.map((entry) => ({
+          try2Raw.stateAfter.pressures.map((entry) => ({
             id: entry.id,
             clock: entry.clock,
             status: entry.status,
           })),
-          "Back off changes no pressure clocks",
+          "Back off changes no pressure clocks from its second Try parent",
         );
         assert.deepEqual(backOffRaw.stateAfter.carriedEvents, [], "Back off carries no triggered event");
         const try2RawAfterBackOff = await readStoredTurn(try2TurnId, "second Try offer after Back off");
@@ -6013,6 +6177,1310 @@ async function main() {
             sameTurnId: backOffReplay.json?.turnId === backOffTurnId,
             providerCallsUnchanged: true,
             rawTurnByteIdentical: true,
+          },
+          providerCalls: providerSummary,
+          screenshotChecks,
+          screenshots,
+        };
+      },
+    );
+
+    await runStep(
+      "scripted_world_moves",
+      "Scripted provider: unrequested world moves, deferred and shown acknowledgements, full-clock trigger, correction copy, replay, and navigation purity",
+      async () => {
+        const page = browserState.page;
+        assert.ok(page, "browser page is open");
+        const element = page.locator("marinara-capability-tavola").first();
+        const connection = await ensureScriptedProviderAndConnection();
+        const connectionId = connection.id;
+        const connectionDisplayName = connection.displayName;
+
+        const screenshotChecks = [];
+        const screenshots = [];
+        const capture = async (name, selector, options = {}) => {
+          const check = await browserProof.captureTavolaScreenshot(
+            page,
+            path.join(evidenceDir, name),
+            selector,
+            options,
+          );
+          screenshotChecks.push({ name, selector, ...check });
+          screenshots.push(name);
+          return check;
+        };
+        const setNarrow = async () => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await delay(400);
+          await browserProof.closeMobileSidebar(page);
+        };
+        const setWide = async () => {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await delay(300);
+        };
+        await setWide();
+
+        const pageRequests = [];
+        const onPageRequest = (request) => {
+          try {
+            const url = new URL(request.url());
+            if (url.protocol === "http:" || url.protocol === "https:") {
+              pageRequests.push({ method: request.method(), path: url.pathname });
+            }
+          } catch {
+            // Ignore non-HTTP requests.
+          }
+        };
+        page.on("request", onPageRequest);
+        const plansPathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/plans$/u;
+        const countPageRequests = (method, pattern) =>
+          pageRequests.filter((entry) => entry.method === method && pattern.test(entry.path)).length;
+
+        await browserProof.reloadTavola(page);
+        await browserProof.waitForTavolaScreen(page);
+        await browserProof.backToCampaigns(page);
+        await browserProof.newCampaignViaUi(page);
+
+        const campaignTitle = "The Lantern Tide Moves";
+        const campaignPremise = `A fogbound harbor waits beneath a dark lantern tower while the tide climbs the quay. ${SCRIPTED_MARKERS.opening}`;
+        await browserProof.fillSetupFields(page, {
+          title: campaignTitle,
+          premise: campaignPremise,
+          tone: "tense and watchful",
+          writingDirections: "Keep the harbor tide and the lantern tower in clear view.",
+          playerName: "Mara",
+          playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
+          contentSetting: "Stormbound harbor mystery",
+          contentLimits: "No graphic injury.",
+        });
+        const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
+        assert.equal(picked.connectionText, connectionId, "world moves Connection selected");
+        const started = await browserProof.startCampaignViaUi(page);
+        const campaignId = started.createBody.campaign.id;
+        const openingTurnId = started.openingBody.turnId;
+        assert.match(campaignId, /^tavola:campaign:/u, "world moves campaign id");
+        assert.ok(
+          typeof openingTurnId === "string" && openingTurnId.length > 0,
+          "world moves opening turn id",
+        );
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="choice-0"]').waitFor({ state: "visible", timeout: 30_000 });
+
+        const readCampaignDetail = async () => {
+          const response = await apiFetch(
+            engineBase,
+            `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+          );
+          assert.equal(response.status, 200, `world moves detail status: ${response.status}`);
+          return response.json;
+        };
+        const waitForDetail = async (predicate, label, timeoutMs = 25_000) => {
+          const deadline = Date.now() + timeoutMs;
+          let last = null;
+          while (Date.now() < deadline) {
+            last = await readCampaignDetail();
+            if (predicate(last)) return last;
+            await delay(200);
+          }
+          throw new Error(
+            `Campaign detail did not reach ${label}; head ${last?.progress?.headTurnId}, nodes ${last?.progress?.nodeCount}`,
+          );
+        };
+        const readStoredTurn = async (turnId, label) => {
+          let row = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("turn", turnId);
+              return Boolean(row);
+            },
+            10_000,
+            `${label}: stored turn was not found on disk`,
+          );
+          return parseStoredData(row);
+        };
+        const readStoredProgress = async (label) => {
+          const progressId = campaignId.replace("tavola:campaign:", "tavola:progress:");
+          let row = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("progress", progressId);
+              return Boolean(row);
+            },
+            10_000,
+            `${label}: stored progress was not found on disk`,
+          );
+          return parseStoredData(row);
+        };
+        const readRawCampaign = async () => {
+          const row = await readStoredDocument("campaign", campaignId);
+          assert.ok(row, "world moves raw campaign document on disk");
+          const data = parseStoredData(row);
+          assert.match(data?.seed ?? "", /^[0-9a-f]{32}$/u, "world moves raw campaign seed");
+          return data;
+        };
+
+        const openingDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === openingTurnId &&
+            detail.headTurn?.id === openingTurnId &&
+            detail.progress?.inflightJobId === null,
+          "world moves opening head",
+        );
+        assert.equal(openingDetail.state, "active", "world moves campaign active after opening");
+        const openingRaw = await readStoredTurn(openingTurnId, "world moves opening");
+        const rawCampaign = await readRawCampaign();
+        const seed = rawCampaign.seed;
+        assert.equal(openingRaw.storyPoint, 1, "world moves opening story point");
+        assert.equal(openingRaw.stateAfter.pendingMove, null, "opening has no pending move");
+        assert.deepEqual(openingRaw.stateAfter.causeLog, [], "opening has an empty cause log");
+        assert.deepEqual(openingRaw.stateAfter.carriedEvents, [], "opening has no carried events");
+        const risingTide = openingRaw.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+        assert.ok(risingTide, "opening creates pressure:1");
+        assert.equal(risingTide.name, "The Rising Tide", "pressure:1 name");
+        assert.equal(risingTide.cadence, 3, "pressure:1 cadence");
+        assert.deepEqual(risingTide.clock, { segments: 4, filled: 0 }, "pressure:1 opening clock");
+        assert.equal(risingTide.lastMoveStoryPoint, 1, "pressure:1 last move story point");
+        assert.equal(risingTide.nudgedStoryPoint, null, "pressure:1 opening nudge is null");
+        const nudgeSign = SCRIPTED_RESPONSES.worldNudge.changes.pressures[0].changes.sign;
+
+        const recomputeMove = (parentSnapshot, storyPoint, label) => {
+          const rules = rulesForVersion(RULES_VERSION);
+          assert.ok(rules, `${label}: rules table resolves`);
+          const delivered = deliveredMoveForTurn({
+            parent: parentSnapshot,
+            storyPoint,
+            rulesVersion: RULES_VERSION,
+            rules,
+            seed,
+            sha256: sha256Hex,
+          });
+          assert.equal(delivered.ok, true, `${label}: deterministic move selection succeeded`);
+          return delivered.move;
+        };
+        const sendWorldAct = async (label, actionText) => {
+          const beforeCalls = scriptedProvider.totalCalls();
+          const ui = await browserProof.sendActViaUi(page, { kind: "say", text: actionText });
+          const turnId = ui.body.turnId;
+          const requestId = ui.body.requestId;
+          const jobId = ui.body.jobId;
+          assert.ok(typeof turnId === "string" && turnId.length > 0, `${label} turn id`);
+          await browserProof.waitForPlayAction(page, actionText, 40_000);
+          const detail = await waitForDetail(
+            (entry) =>
+              entry.progress?.headTurnId === turnId &&
+              entry.progress?.headRequestId === requestId &&
+              entry.progress?.inflightJobId === null,
+            `${label} head`,
+          );
+          const raw = await readStoredTurn(turnId, label);
+          assert.equal(scriptedProvider.totalCalls(), beforeCalls + 1, `${label}: made one provider call`);
+          return { ui, turnId, requestId, jobId, detail, raw };
+        };
+        const copyProjection = (snapshot) => ({
+          pendingMove: snapshot.pendingMove,
+          clocks: snapshot.pressures.map((entry) => ({
+            id: entry.id,
+            clock: entry.clock,
+            status: entry.status,
+          })),
+          causeLog: snapshot.causeLog.map((entry) => ({ ...entry })),
+          carriedEvents: snapshot.carriedEvents.map((entry) => ({ ...entry })),
+        });
+        const assertCorrectionCopy = (label, parentSnapshot, correctionSnapshot) => {
+          assert.equal(
+            canonicalJson(copyProjection(correctionSnapshot)),
+            canonicalJson(copyProjection(parentSnapshot)),
+            `${label}: correction copies pendingMove, clocks, causeLog, and carriedEvents byte-for-byte`,
+          );
+        };
+        const saveNpcSummaryCorrection = async (label, nextSummary) => {
+          const beforeCalls = scriptedProvider.totalCalls();
+          await browserProof.openCampaignTab(page, "people");
+          const npcDetails = element.locator('[data-testid="correction-details-npc-2"]');
+          await npcDetails.locator("summary").click();
+          const summaryField = element.locator('[data-testid="correction-field-npc-2-summary"]');
+          await summaryField.waitFor({ state: "visible", timeout: 10_000 });
+          await summaryField.fill(nextSummary);
+          const responsePromise = page.waitForResponse(
+            (candidate) => {
+              const pathname = new URL(candidate.url()).pathname;
+              return (
+                candidate.request().method() === "POST" &&
+                /^\/api\/tavola\/campaigns\/[^/]+\/corrections$/u.test(pathname)
+              );
+            },
+            { timeout: 30_000 },
+          );
+          await element.locator('[data-testid="correction-save-npc-2"]').click();
+          const response = await responsePromise;
+          const body = await response.json();
+          assert.equal(
+            response.status(),
+            200,
+            `${label} correction status: ${response.status()} ${JSON.stringify(body)}`,
+          );
+          assert.equal(body?.status, "committed", `${label} correction committed`);
+          const turnId = body.turnId;
+          assert.ok(typeof turnId === "string" && turnId.length > 0, `${label} correction turn id`);
+          const requestId = response.request().postDataJSON()?.requestId;
+          const detail = await waitForDetail(
+            (entry) =>
+              entry.progress?.headTurnId === turnId &&
+              entry.progress?.headRequestId === requestId &&
+              entry.progress?.inflightJobId === null,
+            `${label} correction head`,
+          );
+          const raw = await readStoredTurn(turnId, label);
+          assert.equal(
+            scriptedProvider.totalCalls(),
+            beforeCalls,
+            `${label}: correction made no provider call`,
+          );
+          assert.equal(raw.kind, "correction", `${label} raw kind`);
+          assert.equal(raw.model, null, `${label} stores a null model`);
+          return { turnId, requestId, detail, raw };
+        };
+
+        // Act 1 nudges pressure:1 with an accepted sign update and delivers no move.
+        const act1Text = `Watch the quay stones. ${SCRIPTED_MARKERS.worldNudge}`;
+        const act1 = await sendWorldAct("Act 1 nudge", act1Text);
+        assert.equal(act1.raw.storyPoint, 2, "Act 1 story point");
+        const act1Delivered = recomputeMove(openingRaw.stateAfter, 2, "Act 1");
+        assert.equal(act1Delivered, null, "Act 1 has no eligible pressure move");
+        assert.equal(act1.raw.move ?? null, null, "Act 1 stores no world move");
+        const act1Snap = act1.raw.stateAfter;
+        assert.equal(act1Snap.pendingMove, null, "Act 1 has no pending move");
+        assert.deepEqual(act1Snap.causeLog, [], "Act 1 records no cause");
+        assert.deepEqual(act1Snap.carriedEvents, [], "Act 1 carries no event");
+        const act1Tide = act1Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.equal(act1Tide.nudgedStoryPoint, 2, "Act 1 pressure update nudges pressure:1");
+        assert.equal(act1Tide.sign, nudgeSign, "Act 1 accepted the pressure sign update");
+        assert.deepEqual(act1Tide.clock, { segments: 4, filled: 0 }, "Act 1 clock unchanged");
+        assert.equal(act1Tide.lastMoveStoryPoint, 1, "Act 1 last move story point unchanged");
+        assert.equal(
+          act1Snap.pressures.find((entry) => entry.id === "pressure:2").status,
+          "resolved",
+          "Act 1 resolves pressure:2 so the script keeps one eligible pressure path",
+        );
+        assert.equal(
+          act1Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "dormant",
+          "Act 1 makes pressure:3 dormant until its scheduled reactivation",
+        );
+        const act1Call = scriptedProvider.callsForScenario("worldNudge").at(-1);
+        assert.ok(act1Call, "Act 1 provider call recorded");
+        assert.equal(act1Call.outcome, "completed", "Act 1 provider call completed");
+        assert.deepEqual(act1Call.signals.moveIds, [], "Act 1 prompt had no world move");
+
+        // Act 2 gets a code-selected unrequested move and defers it.
+        const act2Text = `Check the tide gauge. ${SCRIPTED_MARKERS.worldDefer}`;
+        const act2 = await sendWorldAct("Act 2 deferred move", act2Text);
+        assert.equal(act2.raw.storyPoint, 3, "Act 2 story point");
+        const delivered2 = recomputeMove(act1Snap, 3, "Act 2");
+        assert.ok(delivered2, "Act 2 selects a world move deterministically");
+        assert.equal(delivered2.id, "move:3:pressure:1", "Act 2 move id");
+        assert.equal(delivered2.pressureId, "pressure:1", "Act 2 move pressure");
+        assert.equal(
+          delivered2.text,
+          risingTide.nextMove,
+          "Act 2 move text is the stored pressure next move",
+        );
+        assert.equal(delivered2.deliveries, 0, "fresh selection starts with zero deliveries");
+        const expectedAct2Move = {
+          id: delivered2.id,
+          pressureId: delivered2.pressureId,
+          text: delivered2.text,
+          delivery: 1,
+          outcome: "deferred",
+          ack: "deferred",
+        };
+        assert.deepEqual(act2.raw.move, expectedAct2Move, "Act 2 stores the deterministic deferred move");
+        const act2Snap = act2.raw.stateAfter;
+        const expectedPending2 = {
+          id: delivered2.id,
+          pressureId: delivered2.pressureId,
+          text: delivered2.text,
+          selectedStoryPoint: 3,
+          deliveries: 1,
+        };
+        assert.deepEqual(act2Snap.pendingMove, expectedPending2, "Act 2 keeps the deferred move pending");
+        const act2Tide = act2Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(act2Tide.clock, { segments: 4, filled: 0 }, "deferred delivery advances no clock");
+        assert.deepEqual(act2Snap.causeLog, [], "deferred delivery adds no cause");
+        assert.deepEqual(act2Snap.carriedEvents, [], "deferred delivery carries no event");
+        const act2PublicResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+        );
+        assert.equal(act2PublicResponse.status, 200, "Act 2 public detail status");
+        const publicHead2 = act2PublicResponse.json?.headTurn;
+        assert.equal(publicHead2?.id, act2.turnId, "Act 2 public head turn id");
+        assert.deepEqual(
+          publicHead2?.stateAfter?.pendingMove,
+          { id: delivered2.id, pressureId: delivered2.pressureId, deliveries: 1 },
+          "public head snapshot exposes only pending move identity and deliveries",
+        );
+        assert.deepEqual(
+          Object.keys(publicHead2.stateAfter.pendingMove).sort(),
+          ["deliveries", "id", "pressureId"],
+          "public pending move allow-list",
+        );
+        assert.equal(
+          act2PublicResponse.text.includes(delivered2.text),
+          false,
+          "public head detail hides the pending move text",
+        );
+        assert.deepEqual(
+          publicHead2?.move,
+          {
+            id: delivered2.id,
+            pressureId: delivered2.pressureId,
+            delivery: 1,
+            outcome: "deferred",
+            ack: "deferred",
+          },
+          "public Turn move omits deferred move text",
+        );
+        assert.equal(hasKeyDeep(publicHead2.move, "text"), false, "public deferred move has no text key");
+        const act2Calls = scriptedProvider.callsForScenario("worldDefer");
+        assert.equal(act2Calls.length, 1, "Act 2 made one worldDefer provider call");
+        assert.deepEqual(
+          act2Calls[0].signals.moveIds,
+          [delivered2.id],
+          "Act 2 provider prompt had the move id",
+        );
+
+        // Act 3 delivers the pending move a second time and shows it.
+        const act3ClockBefore = { ...act2Tide.clock };
+        assert.deepEqual(
+          act3ClockBefore,
+          { segments: 4, filled: 0 },
+          "Act 3 captures the parent snapshot clock",
+        );
+        const act3Text = `Hold the lantern over the quay. ${SCRIPTED_MARKERS.worldShow}`;
+        const act3 = await sendWorldAct("Act 3 shown move", act3Text);
+        assert.equal(act3.raw.storyPoint, 4, "Act 3 story point");
+        const delivered3 = recomputeMove(act2Snap, 4, "Act 3");
+        assert.ok(delivered3, "Act 3 delivers the pending move");
+        assert.equal(delivered3.id, delivered2.id, "second delivery keeps the same move id");
+        assert.equal(delivered3.deliveries, 1, "second delivery copies the pending delivery count");
+        assert.equal(delivered3.selectedStoryPoint, 3, "second delivery keeps the selected story point");
+        assert.deepEqual(
+          act3.raw.move,
+          {
+            id: delivered3.id,
+            pressureId: delivered3.pressureId,
+            text: delivered3.text,
+            delivery: 2,
+            outcome: "shown",
+            ack: "shown",
+          },
+          "Act 3 stores the shown acknowledgment",
+        );
+        const act3Snap = act3.raw.stateAfter;
+        const causeEntry1 = {
+          storyPoint: 4,
+          pressureId: "pressure:1",
+          ref: delivered3.id,
+          cause: "move_shown",
+          filled: 1,
+          segments: 4,
+        };
+        assert.deepEqual(act3Snap.causeLog, [causeEntry1], "Act 3 records the exact move_shown cause");
+        assert.equal(act3Snap.pendingMove, null, "shown acknowledgment clears pendingMove");
+        assert.deepEqual(act3Snap.carriedEvents, [], "shown acknowledgment carries no event");
+        const act3Tide = act3Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(
+          act3Tide.clock,
+          { segments: 4, filled: 1 },
+          "shown acknowledgment advances the clock once",
+        );
+        assert.equal(act3Tide.lastMoveStoryPoint, 4, "shown acknowledgment updates lastMoveStoryPoint");
+        assert.equal(
+          act3Tide.nudgedStoryPoint,
+          2,
+          "the delivered move pressure is not nudged in the same Turn",
+        );
+        assert.equal(act3Tide.sign, nudgeSign, "Act 3 keeps the earlier pressure sign update");
+        assert.equal(
+          act3Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "dormant",
+          "Act 3 keeps pressure:3 dormant",
+        );
+        const act3DetailResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+        );
+        assert.deepEqual(
+          act3DetailResponse.json?.headTurn?.move,
+          {
+            id: delivered3.id,
+            pressureId: delivered3.pressureId,
+            delivery: 2,
+            outcome: "shown",
+            ack: "shown",
+            text: delivered3.text,
+          },
+          "public shown move includes its established text",
+        );
+        assert.equal(
+          act3DetailResponse.json?.headTurn?.stateAfter?.pendingMove,
+          null,
+          "public snapshot clears pendingMove after shown acknowledgment",
+        );
+        const act3Call = scriptedProvider.callsForScenario("worldShow").at(-1);
+        assert.ok(act3Call, "Act 3 provider call recorded");
+        assert.deepEqual(act3Call.signals.moveIds, [delivered3.id], "Act 3 provider prompt had the move id");
+
+        // Act 4 nudges pressure:1 in a no-move Turn; Act 5 shows the next nudged move.
+        const act4Text = `Watch the market steps. ${SCRIPTED_MARKERS.worldNudge}`;
+        const act4 = await sendWorldAct("Act 4 nudge", act4Text);
+        assert.equal(act4.raw.storyPoint, 5, "Act 4 story point");
+        const act4Delivered = recomputeMove(act3Snap, 5, "Act 4");
+        assert.equal(act4Delivered, null, "Act 4 has no eligible move before its nudge");
+        assert.equal(act4.raw.move ?? null, null, "Act 4 stores no world move");
+        const act4Snap = act4.raw.stateAfter;
+        assert.equal(act4Snap.pendingMove, null, "Act 4 has no pending move");
+        assert.deepEqual(act4Snap.causeLog, [causeEntry1], "Act 4 keeps the cause log");
+        const act4Tide = act4Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(act4Tide.clock, { segments: 4, filled: 1 }, "Act 4 clock unchanged");
+        assert.equal(act4Tide.lastMoveStoryPoint, 4, "Act 4 lastMoveStoryPoint unchanged");
+        assert.equal(act4Tide.nudgedStoryPoint, 5, "Act 4 nudges pressure:1 for the next Turn");
+        assert.equal(act4Tide.sign, nudgeSign, "Act 4 accepted the sign update");
+        assert.equal(
+          act4Snap.pressures.find((entry) => entry.id === "pressure:2").status,
+          "resolved",
+          "Act 4 keeps pressure:2 resolved",
+        );
+        assert.equal(
+          act4Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "dormant",
+          "Act 4 keeps pressure:3 dormant",
+        );
+
+        const act5Text = `Listen for the bell on the breakwater. ${SCRIPTED_MARKERS.worldShow}`;
+        const act5 = await sendWorldAct("Act 5 shown move", act5Text);
+        assert.equal(act5.raw.storyPoint, 6, "Act 5 story point");
+        const delivered5 = recomputeMove(act4Snap, 6, "Act 5");
+        assert.ok(delivered5, "Act 5 selects the nudged move");
+        assert.equal(delivered5.id, "move:6:pressure:1", "Act 5 move id");
+        assert.equal(delivered5.deliveries, 0, "Act 5 fresh selection deliveries");
+        assert.deepEqual(
+          act5.raw.move,
+          {
+            id: delivered5.id,
+            pressureId: delivered5.pressureId,
+            text: delivered5.text,
+            delivery: 1,
+            outcome: "shown",
+            ack: "shown",
+          },
+          "Act 5 stores the shown acknowledgment",
+        );
+        const act5Snap = act5.raw.stateAfter;
+        const causeEntry2 = {
+          storyPoint: 6,
+          pressureId: "pressure:1",
+          ref: delivered5.id,
+          cause: "move_shown",
+          filled: 2,
+          segments: 4,
+        };
+        assert.deepEqual(
+          act5Snap.causeLog,
+          [causeEntry1, causeEntry2],
+          "Act 5 appends the exact move_shown cause",
+        );
+        const act5Tide = act5Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(act5Tide.clock, { segments: 4, filled: 2 }, "Act 5 clock");
+        assert.equal(act5Tide.lastMoveStoryPoint, 6, "Act 5 lastMoveStoryPoint");
+        assert.equal(act5Tide.nudgedStoryPoint, 5, "Act 5 does not self-nudge the delivered pressure");
+        assert.equal(act5Snap.pendingMove, null, "Act 5 pending move cleared");
+        assert.equal(
+          act5Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "dormant",
+          "Act 5 keeps pressure:3 dormant",
+        );
+
+        // Act 6 nudges in a no-move Turn; Act 7 shows the third segment.
+        const act6Text = `Watch the tower window. ${SCRIPTED_MARKERS.worldNudge}`;
+        const act6 = await sendWorldAct("Act 6 nudge", act6Text);
+        assert.equal(act6.raw.storyPoint, 7, "Act 6 story point");
+        const act6Delivered = recomputeMove(act5Snap, 7, "Act 6");
+        assert.equal(act6Delivered, null, "Act 6 has no eligible move before its nudge");
+        assert.equal(act6.raw.move ?? null, null, "Act 6 stores no world move");
+        const act6Snap = act6.raw.stateAfter;
+        assert.equal(act6Snap.pendingMove, null, "Act 6 has no pending move");
+        assert.deepEqual(act6Snap.causeLog, [causeEntry1, causeEntry2], "Act 6 keeps the cause log");
+        const act6Tide = act6Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(act6Tide.clock, { segments: 4, filled: 2 }, "Act 6 clock unchanged");
+        assert.equal(act6Tide.lastMoveStoryPoint, 6, "Act 6 lastMoveStoryPoint unchanged");
+        assert.equal(act6Tide.nudgedStoryPoint, 7, "Act 6 nudges pressure:1 for the next Turn");
+        assert.equal(
+          act6Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "dormant",
+          "Act 6 keeps pressure:3 dormant",
+        );
+
+        const act7Text = `Climb the first stair. ${SCRIPTED_MARKERS.worldShow}`;
+        const act7 = await sendWorldAct("Act 7 shown move", act7Text);
+        assert.equal(act7.raw.storyPoint, 8, "Act 7 story point");
+        const delivered7 = recomputeMove(act6Snap, 8, "Act 7");
+        assert.ok(delivered7, "Act 7 selects the nudged move");
+        assert.equal(delivered7.id, "move:8:pressure:1", "Act 7 move id");
+        assert.equal(delivered7.deliveries, 0, "Act 7 fresh selection deliveries");
+        assert.deepEqual(
+          act7.raw.move,
+          {
+            id: delivered7.id,
+            pressureId: delivered7.pressureId,
+            text: delivered7.text,
+            delivery: 1,
+            outcome: "shown",
+            ack: "shown",
+          },
+          "Act 7 stores the shown acknowledgment",
+        );
+        const act7Snap = act7.raw.stateAfter;
+        const causeEntry3 = {
+          storyPoint: 8,
+          pressureId: "pressure:1",
+          ref: delivered7.id,
+          cause: "move_shown",
+          filled: 3,
+          segments: 4,
+        };
+        assert.deepEqual(
+          act7Snap.causeLog,
+          [causeEntry1, causeEntry2, causeEntry3],
+          "Act 7 appends the exact move_shown cause",
+        );
+        const act7Tide = act7Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(act7Tide.clock, { segments: 4, filled: 3 }, "Act 7 clock");
+        assert.equal(act7Tide.lastMoveStoryPoint, 8, "Act 7 lastMoveStoryPoint");
+        assert.equal(act7Tide.nudgedStoryPoint, 7, "Act 7 does not self-nudge the delivered pressure");
+        assert.equal(act7Snap.pendingMove, null, "Act 7 pending move cleared");
+        assert.equal(
+          act7Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "dormant",
+          "Act 7 keeps pressure:3 dormant",
+        );
+
+        // Act 8 nudges in a no-move Turn; Act 9 fills the clock and triggers pressure:1.
+        const act8Text = `Call out to the ferry. ${SCRIPTED_MARKERS.worldNudge}`;
+        const act8 = await sendWorldAct("Act 8 nudge", act8Text);
+        assert.equal(act8.raw.storyPoint, 9, "Act 8 story point");
+        const act8Delivered = recomputeMove(act7Snap, 9, "Act 8");
+        assert.equal(act8Delivered, null, "Act 8 has no eligible move before its nudge");
+        assert.equal(act8.raw.move ?? null, null, "Act 8 stores no world move");
+        const act8Snap = act8.raw.stateAfter;
+        assert.equal(act8Snap.pendingMove, null, "Act 8 has no pending move");
+        assert.deepEqual(
+          act8Snap.causeLog,
+          [causeEntry1, causeEntry2, causeEntry3],
+          "Act 8 keeps the cause log",
+        );
+        const act8Tide = act8Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(act8Tide.clock, { segments: 4, filled: 3 }, "Act 8 clock unchanged");
+        assert.equal(act8Tide.lastMoveStoryPoint, 8, "Act 8 lastMoveStoryPoint unchanged");
+        assert.equal(act8Tide.nudgedStoryPoint, 9, "Act 8 nudges pressure:1 for the next Turn");
+        assert.equal(
+          act8Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "dormant",
+          "Act 8 keeps pressure:3 dormant",
+        );
+
+        const act9Text = `Step onto the market steps. ${SCRIPTED_MARKERS.worldTrigger}`;
+        const act9 = await sendWorldAct("Act 9 full clock move", act9Text);
+        assert.equal(act9.raw.storyPoint, 10, "Act 9 story point");
+        const delivered9 = recomputeMove(act8Snap, 10, "Act 9");
+        assert.ok(delivered9, "Act 9 selects the nudged move");
+        assert.equal(delivered9.id, "move:10:pressure:1", "Act 9 move id");
+        assert.equal(delivered9.deliveries, 0, "Act 9 fresh selection deliveries");
+        assert.deepEqual(
+          act9.raw.move,
+          {
+            id: delivered9.id,
+            pressureId: delivered9.pressureId,
+            text: delivered9.text,
+            delivery: 1,
+            outcome: "shown",
+            ack: "shown",
+          },
+          "Act 9 stores the shown acknowledgment",
+        );
+        const act9Snap = act9.raw.stateAfter;
+        const causeEntry4 = {
+          storyPoint: 10,
+          pressureId: "pressure:1",
+          ref: delivered9.id,
+          cause: "move_shown",
+          filled: 4,
+          segments: 4,
+        };
+        assert.deepEqual(
+          act9Snap.causeLog,
+          [causeEntry1, causeEntry2, causeEntry3, causeEntry4],
+          "Act 9 appends the exact full-clock cause",
+        );
+        const act9Tide = act9Snap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.deepEqual(act9Tide.clock, { segments: 4, filled: 4 }, "Act 9 full clock");
+        assert.equal(act9Tide.status, "triggered", "Act 9 triggers pressure:1");
+        assert.equal(act9Tide.lastMoveStoryPoint, 10, "Act 9 lastMoveStoryPoint");
+        assert.equal(act9Snap.pendingMove, null, "Act 9 clears pendingMove");
+        assert.equal(
+          act9Snap.pressures.find((entry) => entry.id === "pressure:3").status,
+          "active",
+          "Act 9 reactivates pressure:3 for the next model Turn",
+        );
+        assert.equal(
+          act9Snap.pressures.find((entry) => entry.id === "pressure:3").nudgedStoryPoint,
+          10,
+          "Act 9 nudges pressure:3 while a different pressure move is delivered",
+        );
+        const expectedTriggeredEvent = {
+          kind: "pressure_triggered",
+          pressureId: "pressure:1",
+          consequence: risingTide.consequence,
+          storyPoint: 10,
+          ref: delivered9.id,
+        };
+        assert.deepEqual(
+          act9Snap.carriedEvents,
+          [expectedTriggeredEvent],
+          "Act 9 carries the stored pressure_triggered consequence",
+        );
+        const act9PublicResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+        );
+        const act9PublicTide = act9PublicResponse.json?.headTurn?.stateAfter?.pressures?.find(
+          (entry) => entry.id === "pressure:1",
+        );
+        assert.equal(act9PublicTide?.status, "triggered", "public pressure status triggered");
+        assert.equal(act9PublicTide?.consequence, risingTide.consequence, "public triggered consequence");
+        assert.equal(
+          hasKeyDeep(act9PublicResponse.json?.headTurn?.stateAfter, "carriedEvents"),
+          false,
+          "public snapshot hides carriedEvents",
+        );
+        await element
+          .locator('[data-testid="triggered-consequence"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const triggerItemText = (
+          (await element.locator('[data-testid="triggered-consequence-item"]').first().textContent()) ?? ""
+        ).trim();
+        assert.ok(
+          triggerItemText.includes("Triggered: The Rising Tide"),
+          `Play trigger label: ${triggerItemText}`,
+        );
+        const triggerConsequenceText = (
+          (await element.locator('[data-testid="triggered-consequence-text"]').first().textContent()) ?? ""
+        ).trim();
+        assert.equal(triggerConsequenceText, risingTide.consequence, "Play triggered consequence text");
+        const act9MoveLine = (
+          (await element.locator('[data-testid="turn-move"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(
+          act9MoveLine,
+          `World move (The Rising Tide): ${delivered9.text}`,
+          "Play shows the shown move line with its text and pressure",
+        );
+        const playMoveLineMatchesShownMove =
+          act9MoveLine === `World move (The Rising Tide): ${delivered9.text}`;
+        const playTriggerLabelMatches = triggerItemText.includes("Triggered: The Rising Tide");
+        const playTriggerConsequenceMatchesStored = triggerConsequenceText === risingTide.consequence;
+        await capture("platform-m2-play-move-wide.png", '[data-testid="play-turn"]', {
+          block: "start",
+          mustBeVisible: ['[data-testid="turn-move"]', '[data-testid="triggered-consequence"]'],
+        });
+
+        // Correction 1 copies the triggered Turn byte-for-byte, including its carried event.
+        const correction1Summary =
+          "Keeps the harbor log, watches the rising tide, and tracks the quay stones.";
+        const correction1CallsBefore = scriptedProvider.totalCalls();
+        const correction1 = await saveNpcSummaryCorrection("world move correction 1", correction1Summary);
+        const correction1ProviderCalls = scriptedProvider.totalCalls() - correction1CallsBefore;
+        assert.equal(correction1ProviderCalls, 0, "correction 1 provider call delta");
+        assert.equal(correction1.raw.storyPoint, 10, "correction 1 story point");
+        assert.equal(correction1.raw.parentId, act9.turnId, "correction 1 parent is Act 9");
+        assert.equal(
+          correction1.raw.stateAfter.rngKey,
+          act9Snap.rngKey,
+          "correction 1 inherits the Act 9 rngKey",
+        );
+        assertCorrectionCopy("correction 1", act9Snap, correction1.raw.stateAfter);
+        const correction1CopiedProjection = copyProjection(correction1.raw.stateAfter);
+        const correction1ParentProjection = copyProjection(act9Snap);
+        const correction1Copied = {
+          pendingMove:
+            canonicalJson(correction1CopiedProjection.pendingMove) ===
+            canonicalJson(correction1ParentProjection.pendingMove),
+          clocks:
+            canonicalJson(correction1CopiedProjection.clocks) ===
+            canonicalJson(correction1ParentProjection.clocks),
+          causeLog:
+            canonicalJson(correction1CopiedProjection.causeLog) ===
+            canonicalJson(correction1ParentProjection.causeLog),
+          carriedEvents:
+            canonicalJson(correction1CopiedProjection.carriedEvents) ===
+            canonicalJson(correction1ParentProjection.carriedEvents),
+        };
+        assert.deepEqual(
+          correction1Copied,
+          { pendingMove: true, clocks: true, causeLog: true, carriedEvents: true },
+          "correction 1 copies each move state field",
+        );
+        assert.equal(correction1.raw.stateAfter.pendingMove, null, "correction 1 copies a null pendingMove");
+        assert.equal(
+          correction1.raw.stateAfter.carriedEvents.length,
+          1,
+          "correction 1 copies one carried event",
+        );
+
+        // Act 10 is the next model Turn: its prompt carries the trigger consequence and its snapshot clears the carry.
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
+        const act10Text = `Listen to the harbor bell. ${SCRIPTED_MARKERS.worldDefer}`;
+        const act10 = await sendWorldAct("Act 10 after trigger", act10Text);
+        assert.equal(act10.raw.storyPoint, 11, "Act 10 story point");
+        const delivered10 = recomputeMove(correction1.raw.stateAfter, 11, "Act 10");
+        assert.ok(delivered10, "Act 10 selects a move from the remaining active pressure");
+        assert.equal(delivered10.pressureId, "pressure:3", "Act 10 selects the reactivated pressure:3");
+        assert.notEqual(
+          delivered10.pressureId,
+          "pressure:1",
+          "triggered pressure is not eligible for a move",
+        );
+        assert.equal(delivered10.id, "move:11:pressure:3", "Act 10 move id");
+        assert.equal(delivered10.deliveries, 0, "Act 10 fresh selection deliveries");
+        assert.deepEqual(
+          act10.raw.move,
+          {
+            id: delivered10.id,
+            pressureId: delivered10.pressureId,
+            text: delivered10.text,
+            delivery: 1,
+            outcome: "deferred",
+            ack: "deferred",
+          },
+          "Act 10 stores its deferred move",
+        );
+        const act10Snap = act10.raw.stateAfter;
+        const expectedPending10 = {
+          id: delivered10.id,
+          pressureId: delivered10.pressureId,
+          text: delivered10.text,
+          selectedStoryPoint: 11,
+          deliveries: 1,
+        };
+        assert.deepEqual(act10Snap.pendingMove, expectedPending10, "Act 10 keeps its deferred move pending");
+        assert.deepEqual(
+          act10Snap.carriedEvents,
+          [],
+          "the next model Turn clears the carried pressure_triggered event",
+        );
+        assert.deepEqual(act10Snap.causeLog, act9Snap.causeLog, "deferred delivery changes no clock causes");
+        assert.equal(
+          act10Snap.pressures.find((entry) => entry.id === "pressure:1").status,
+          "triggered",
+          "triggered pressure stays triggered after the next Turn",
+        );
+        const act10Call = scriptedProvider.callsForScenario("worldDefer").at(-1);
+        assert.ok(act10Call, "Act 10 provider call recorded");
+        assert.equal(act10Call.outcome, "completed", "Act 10 provider call completed");
+        assert.deepEqual(
+          act10Call.signals.moveIds,
+          [delivered10.id],
+          "Act 10 provider prompt had its move id",
+        );
+        assert.deepEqual(
+          act10Call.signals.triggeredConsequences,
+          [
+            {
+              pressureId: "pressure:1",
+              storyPoint: 10,
+              ref: expectedTriggeredEvent.ref,
+              consequence: risingTide.consequence,
+            },
+          ],
+          "Act 10 provider prompt carried the stored consequence",
+        );
+
+        // Correction 2 copies the pending move, clocks, causes, and empty carry byte-for-byte.
+        const correction2Summary = "Keeps the harbor log and watches the market steps.";
+        const correction2CallsBefore = scriptedProvider.totalCalls();
+        const correction2 = await saveNpcSummaryCorrection("world move correction 2", correction2Summary);
+        const correction2ProviderCalls = scriptedProvider.totalCalls() - correction2CallsBefore;
+        assert.equal(correction2ProviderCalls, 0, "correction 2 provider call delta");
+        assert.equal(correction2.raw.storyPoint, 11, "correction 2 story point");
+        assert.equal(correction2.raw.parentId, act10.turnId, "correction 2 parent is Act 10");
+        assert.equal(
+          correction2.raw.stateAfter.rngKey,
+          act10Snap.rngKey,
+          "correction 2 inherits the Act 10 rngKey",
+        );
+        assertCorrectionCopy("correction 2", act10Snap, correction2.raw.stateAfter);
+        const correction2CopiedProjection = copyProjection(correction2.raw.stateAfter);
+        const correction2ParentProjection = copyProjection(act10Snap);
+        const correction2Copied = {
+          pendingMove:
+            canonicalJson(correction2CopiedProjection.pendingMove) ===
+            canonicalJson(correction2ParentProjection.pendingMove),
+          clocks:
+            canonicalJson(correction2CopiedProjection.clocks) ===
+            canonicalJson(correction2ParentProjection.clocks),
+          causeLog:
+            canonicalJson(correction2CopiedProjection.causeLog) ===
+            canonicalJson(correction2ParentProjection.causeLog),
+          carriedEvents:
+            canonicalJson(correction2CopiedProjection.carriedEvents) ===
+            canonicalJson(correction2ParentProjection.carriedEvents),
+        };
+        assert.deepEqual(
+          correction2Copied,
+          { pendingMove: true, clocks: true, causeLog: true, carriedEvents: true },
+          "correction 2 copies each move state field",
+        );
+        assert.deepEqual(
+          correction2.raw.stateAfter.pendingMove,
+          expectedPending10,
+          "correction 2 copies the non-null pending move byte-for-byte",
+        );
+        assert.deepEqual(correction2.raw.stateAfter.carriedEvents, [], "correction 2 copies the empty carry");
+
+        // Same-ID replay after an Engine restart returns the same Turn with no provider call or cause entry.
+        const progressBeforeReplay = await readStoredProgress("before world move replay");
+        const headBeforeReplay = await readStoredTurn(correction2.turnId, "world move head before replay");
+        const headSnapshotBeforeReplay = canonicalJson(headBeforeReplay.stateAfter);
+        const act3RawBeforeReplay = canonicalJson(act3.raw);
+        const replayCallsBefore = scriptedProvider.totalCalls();
+        const replayRestart = await restartEngine(engineBase, engineProcess);
+        assert.equal(
+          replayRestart.bootIdChanged,
+          true,
+          "Engine restart before world move replay changed bootId",
+        );
+        const replayBootIdChanged = replayRestart.bootIdChanged === true;
+        delete replayRestart.bootIdBefore;
+        delete replayRestart.bootIdAfter;
+        const worldReplay = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns`,
+          { method: "POST", body: act3.ui.requestBody },
+        );
+        assert.equal(worldReplay.status, 200, `world move replay status: ${worldReplay.status}`);
+        assert.deepEqual(
+          worldReplay.json,
+          { status: "committed", turnId: act3.turnId },
+          "world move replay returns the same Turn",
+        );
+        const replaySameTurnId = worldReplay.json?.turnId === act3.turnId;
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          replayCallsBefore,
+          "world move replay made no provider call",
+        );
+        const replayProviderCallsUnchanged = scriptedProvider.totalCalls() === replayCallsBefore;
+        const detailAfterReplay = await readCampaignDetail();
+        assert.equal(detailAfterReplay.progress?.headTurnId, correction2.turnId, "replay kept the head");
+        assert.equal(
+          detailAfterReplay.progress?.nodeCount,
+          progressBeforeReplay.nodes.length,
+          "replay added no Progress node",
+        );
+        const replayNodeCountUnchanged =
+          detailAfterReplay.progress?.nodeCount === progressBeforeReplay.nodes.length;
+        const progressAfterReplay = await readStoredProgress("after world move replay");
+        assert.equal(
+          canonicalJson(progressAfterReplay.nodes),
+          canonicalJson(progressBeforeReplay.nodes),
+          "replay kept every Progress node byte-identical",
+        );
+        const replayProgressNodesByteIdentical =
+          canonicalJson(progressAfterReplay.nodes) === canonicalJson(progressBeforeReplay.nodes);
+        const headAfterReplay = await readStoredTurn(correction2.turnId, "world move head after replay");
+        assert.equal(
+          canonicalJson(headAfterReplay.stateAfter),
+          headSnapshotBeforeReplay,
+          "replay changed no head snapshot bytes",
+        );
+        const replayHeadSnapshotByteIdentical =
+          canonicalJson(headAfterReplay.stateAfter) === headSnapshotBeforeReplay;
+        assert.equal(
+          headAfterReplay.stateAfter.causeLog.length,
+          headBeforeReplay.stateAfter.causeLog.length,
+          "replay added no cause entry",
+        );
+        const act3RawAfterReplay = await readStoredTurn(act3.turnId, "Act 3 after world move replay");
+        assert.equal(
+          canonicalJson(act3RawAfterReplay),
+          act3RawBeforeReplay,
+          "replayed Act 3 Turn stays byte-identical",
+        );
+        const replayActRawByteIdentical = canonicalJson(act3RawAfterReplay) === act3RawBeforeReplay;
+
+        // Navigation and reload apply no state and send no Tavola POST.
+        await browserProof.reloadTavola(page);
+        const navReloadScreen = await browserProof.waitForTavolaScreen(page);
+        assert.equal(navReloadScreen.screen, "play", "reload restored Play for navigation purity");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 30_000 });
+        const progressBeforeNav = await readStoredProgress("before world move navigation");
+        const progressBeforeNavBytes = canonicalJson(progressBeforeNav);
+        const headBeforeNav = await readStoredTurn(correction2.turnId, "world move head before navigation");
+        const headBeforeNavBytes = canonicalJson(headBeforeNav);
+        const providerCallsBeforeNav = scriptedProvider.totalCalls();
+        const navRequestsStart = pageRequests.length;
+
+        await browserProof.openCampaignTab(page, "people");
+        await browserProof.openCampaignTab(page, "quests");
+        await browserProof.openCampaignTab(page, "world");
+        const delivered10Pressure = act10Snap.pressures.find((entry) => entry.id === delivered10.pressureId);
+        assert.ok(delivered10Pressure, "Act 10 move names an existing pressure");
+        const expectedPendingNotice = `A world move from ${delivered10Pressure.name} is in motion. Delivered 1 of 2.`;
+        const worldViewText = await element.locator('[data-testid="campaign-world"]').innerText();
+        assert.ok(worldViewText.includes(expectedPendingNotice), "World shows the pending move notice");
+        assert.equal(
+          worldViewText.includes(delivered10.text),
+          false,
+          "World hides pending move text by default",
+        );
+        const pendingNoticeText = (
+          (await element.locator('[data-testid="pending-move-notice"]').textContent()) ?? ""
+        ).trim();
+        assert.ok(pendingNoticeText.includes(expectedPendingNotice), "pending move notice text");
+        assert.equal(pendingNoticeText.includes(delivered10.text), false, "pending notice omits move text");
+        const worldPendingNoticeMatchesExpected = pendingNoticeText.includes(expectedPendingNotice);
+        const worldPendingTextHiddenByDefault = !worldViewText.includes(delivered10.text);
+        const tideRecord = element.locator('[data-testid="pressure-record"][data-record-id="pressure:1"]');
+        await tideRecord
+          .locator('[data-testid="pressure-triggered"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        const worldConsequenceText = (
+          (await tideRecord.locator('[data-testid="pressure-consequence"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(
+          worldConsequenceText,
+          `Consequence: ${risingTide.consequence}`,
+          "World shows the triggered consequence",
+        );
+        const worldClockText = (
+          (await tideRecord.locator('[data-testid="pressure-clock"]').textContent()) ?? ""
+        ).trim();
+        assert.equal(worldClockText, "Clock 4 of 4", "World shows the full triggered clock");
+        const worldTriggeredConsequenceMatchesStored =
+          worldConsequenceText === `Consequence: ${risingTide.consequence}`;
+        const worldTriggeredClockMatchesFull = worldClockText === "Clock 4 of 4";
+        const expectedCauseTexts = [
+          "Story point 10: The Rising Tide - Move shown. Clock 4 of 4.",
+          "Story point 8: The Rising Tide - Move shown. Clock 3 of 4.",
+          "Story point 6: The Rising Tide - Move shown. Clock 2 of 4.",
+          "Story point 4: The Rising Tide - Move shown. Clock 1 of 4.",
+        ];
+        const worldCauseTexts = (
+          await element.locator('[data-testid="world-cause-entry"]').allTextContents()
+        ).map((entry) => entry.trim());
+        assert.deepEqual(
+          worldCauseTexts,
+          expectedCauseTexts,
+          "World recent causes are newest first and exact",
+        );
+        const worldCausesNewestFirstExact =
+          JSON.stringify(worldCauseTexts) === JSON.stringify(expectedCauseTexts);
+        const plansCallsBeforeShow = countPageRequests("GET", plansPathPattern);
+        await element.locator('[data-testid="show-plans"]').click();
+        await element
+          .locator('[data-testid="pending-move-plan"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const pendingPlanText = (
+          (await element.locator('[data-testid="pending-move-plan"]').textContent()) ?? ""
+        ).trim();
+        assert.ok(pendingPlanText.includes(delivered10.text), "Show plans reveals the pending move text");
+        const worldPlansRevealedText = pendingPlanText.includes(delivered10.text);
+        const plansCallsAfterShow = countPageRequests("GET", plansPathPattern);
+        assert.equal(plansCallsAfterShow, plansCallsBeforeShow + 1, "Show plans made one GET plans request");
+        const worldPlansRouteGetCalls = plansCallsAfterShow - plansCallsBeforeShow;
+        await element.locator('[data-testid="show-plans"]').click();
+        await waitForCondition(
+          async () => (await element.locator('[data-testid="pending-move-plan"]').count()) === 0,
+          10_000,
+          "Hide plans removed the pending move text",
+        );
+        await capture("platform-m2-world-moves-wide.png", '[data-testid="pending-move-notice"]', {
+          block: "center",
+          mustBeVisible: [
+            '[data-testid="pending-move-notice"]',
+            '[data-testid="world-causes"]',
+            '[data-testid="pressure-clock"]',
+          ],
+        });
+        await setNarrow();
+        const narrowWorldOverflow = await browserProof.measureTavolaOverflow(page);
+        assert.equal(
+          narrowWorldOverflow.ok,
+          true,
+          `390px World world-move view has no horizontal overflow: ${JSON.stringify(narrowWorldOverflow)}`,
+        );
+        await capture("platform-m2-world-moves-390.png", '[data-testid="pending-move-notice"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="pending-move-notice"]', '[data-testid="world-causes"]'],
+        });
+        await setWide();
+        await browserProof.openCampaignTab(page, "facts");
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+        await browserProof.backToCampaigns(page);
+        await browserProof.openCampaignViaUi(page, campaignTitle);
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 30_000 });
+        await browserProof.reloadTavola(page);
+        const navScreenAfterReload = await browserProof.waitForTavolaScreen(page);
+        assert.equal(navScreenAfterReload.screen, "play", "reload after navigation restored Play");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 30_000 });
+        const navTavolaPosts = pageRequests
+          .slice(navRequestsStart)
+          .filter((entry) => entry.method === "POST" && entry.path.startsWith("/api/tavola"));
+        assert.deepEqual(navTavolaPosts, [], "navigation and reload made no Tavola POST");
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          providerCallsBeforeNav,
+          "navigation made no provider call",
+        );
+        const navigationProviderCallsUnchanged = scriptedProvider.totalCalls() === providerCallsBeforeNav;
+        const detailAfterNav = await readCampaignDetail();
+        assert.equal(detailAfterNav.progress?.headTurnId, correction2.turnId, "navigation kept the head");
+        assert.equal(
+          detailAfterNav.progress?.nodeCount,
+          progressBeforeNav.nodes.length,
+          "navigation added no Progress node",
+        );
+        const progressAfterNav = await readStoredProgress("after world move navigation");
+        assert.equal(
+          canonicalJson(progressAfterNav),
+          progressBeforeNavBytes,
+          "navigation and reload changed no raw Progress bytes",
+        );
+        const navigationProgressByteIdentical = canonicalJson(progressAfterNav) === progressBeforeNavBytes;
+        const headAfterNav = await readStoredTurn(correction2.turnId, "world move head after navigation");
+        assert.equal(
+          canonicalJson(headAfterNav),
+          headBeforeNavBytes,
+          "navigation and reload changed no raw head Turn bytes",
+        );
+        const navigationHeadTurnByteIdentical = canonicalJson(headAfterNav) === headBeforeNavBytes;
+
+        page.off("request", onPageRequest);
+        const providerSummary = scriptedProvider.summary();
+        const sanitizeMove = (move) =>
+          move === null || move === undefined
+            ? null
+            : {
+                id: move.id,
+                pressureId: move.pressureId,
+                delivery: move.delivery,
+                outcome: move.outcome,
+                ...(move.ack !== undefined ? { ack: move.ack } : {}),
+              };
+        const sanitizePendingMove = (pending) =>
+          pending === null || pending === undefined
+            ? null
+            : {
+                id: pending.id,
+                pressureId: pending.pressureId,
+                selectedStoryPoint: pending.selectedStoryPoint,
+                deliveries: pending.deliveries,
+              };
+        const providerTriggeredSignals = act10Call.signals.triggeredConsequences;
+        const providerTriggeredConsequenceMatchesStored =
+          providerTriggeredSignals.length === 1 &&
+          providerTriggeredSignals[0].pressureId === "pressure:1" &&
+          providerTriggeredSignals[0].storyPoint === 10 &&
+          providerTriggeredSignals[0].ref === expectedTriggeredEvent.ref &&
+          providerTriggeredSignals[0].consequence === risingTide.consequence;
+        const openingConsequenceUsedInCarry =
+          act9Snap.carriedEvents.length === 1 &&
+          act9Snap.carriedEvents[0].kind === "pressure_triggered" &&
+          act9Snap.carriedEvents[0].pressureId === "pressure:1" &&
+          act9Snap.carriedEvents[0].consequence === risingTide.consequence;
+        const act9CarriedEvent = act9Snap.carriedEvents[0];
+        return {
+          summary:
+            "On a fresh scripted campaign, an accepted pressure update nudged pressure:1, the next Act received a code-selected unrequested world move whose raw Turn and pending state equal the deterministic core selection, and the public head hid its text. A deferred delivery stayed pending and a second delivery acknowledged shown advanced the clock once with an exact cause. Nudged shown moves filled the clock, triggered the pressure with its stored consequence, and the next model Turn prompt carried that consequence while its snapshot cleared the carry. No-model UI corrections copied pendingMove, clocks, causes, and carried events byte-for-byte. Same-ID replay after an Engine restart returned the same Turn with no provider call or cause entry. Tab navigation, Campaigns, reopen, and reload sent no Tavola POST and changed no raw Progress or head bytes. World showed clocks, the pending move notice without text, the triggered consequence, and recent causes; Show plans revealed the pending move text.",
+          campaignId,
+          campaignTitle,
+          connection: {
+            id: connectionId,
+            displayName: connectionDisplayName,
+            model: SCRIPTED_MODEL_ID,
+          },
+          opening: {
+            turnId: openingTurnId,
+            seedPresent: /^[0-9a-f]{32}$/u.test(seed),
+            pressureId: risingTide.id,
+            cadence: risingTide.cadence,
+            consequenceUsedInCarry: openingConsequenceUsedInCarry,
+          },
+          act1: {
+            turnId: act1.turnId,
+            requestId: act1.requestId,
+            storyPoint: act1.raw.storyPoint,
+            move: sanitizeMove(act1.raw.move),
+            nudgedStoryPoint: act1Tide.nudgedStoryPoint,
+            clock: act1Tide.clock,
+          },
+          act2: {
+            turnId: act2.turnId,
+            requestId: act2.requestId,
+            storyPoint: act2.raw.storyPoint,
+            rawMove: sanitizeMove(act2.raw.move),
+            rawPendingMove: sanitizePendingMove(act2Snap.pendingMove),
+            publicPendingMove: publicHead2.stateAfter.pendingMove,
+            publicMove: sanitizeMove(publicHead2.move),
+            publicTextHidden: !act2PublicResponse.text.includes(delivered2.text),
+            providerMoveIds: act2Calls[0].signals.moveIds,
+            clock: act2Tide.clock,
+            causeLog: act2Snap.causeLog,
+          },
+          act3: {
+            turnId: act3.turnId,
+            requestId: act3.requestId,
+            storyPoint: act3.raw.storyPoint,
+            rawMove: sanitizeMove(act3.raw.move),
+            clockBefore: act3ClockBefore,
+            clockAfter: act3Tide.clock,
+            causeEntry: act3Snap.causeLog[0],
+            pendingMove: sanitizePendingMove(act3Snap.pendingMove),
+            providerMoveIds: act3Call.signals.moveIds,
+          },
+          act4: {
+            turnId: act4.turnId,
+            requestId: act4.requestId,
+            storyPoint: act4.raw.storyPoint,
+            rawMove: sanitizeMove(act4.raw.move),
+            nudgedStoryPoint: act4Tide.nudgedStoryPoint,
+            clock: act4Tide.clock,
+          },
+          act5: {
+            turnId: act5.turnId,
+            requestId: act5.requestId,
+            storyPoint: act5.raw.storyPoint,
+            rawMove: sanitizeMove(act5.raw.move),
+            causeEntry: act5Snap.causeLog.at(-1),
+            clock: act5Tide.clock,
+          },
+          act6: {
+            turnId: act6.turnId,
+            requestId: act6.requestId,
+            storyPoint: act6.raw.storyPoint,
+            rawMove: sanitizeMove(act6.raw.move),
+            nudgedStoryPoint: act6Tide.nudgedStoryPoint,
+            clock: act6Tide.clock,
+          },
+          act7: {
+            turnId: act7.turnId,
+            requestId: act7.requestId,
+            storyPoint: act7.raw.storyPoint,
+            rawMove: sanitizeMove(act7.raw.move),
+            causeEntry: act7Snap.causeLog.at(-1),
+            clock: act7Tide.clock,
+          },
+          act8: {
+            turnId: act8.turnId,
+            requestId: act8.requestId,
+            storyPoint: act8.raw.storyPoint,
+            rawMove: sanitizeMove(act8.raw.move),
+            nudgedStoryPoint: act8Tide.nudgedStoryPoint,
+            clock: act8Tide.clock,
+          },
+          act9: {
+            turnId: act9.turnId,
+            requestId: act9.requestId,
+            storyPoint: act9.raw.storyPoint,
+            rawMove: sanitizeMove(act9.raw.move),
+            causeEntry: act9Snap.causeLog.at(-1),
+            clock: act9Tide.clock,
+            status: act9Tide.status,
+            carriedEvent: {
+              kind: act9CarriedEvent.kind,
+              pressureId: act9CarriedEvent.pressureId,
+              storyPoint: act9CarriedEvent.storyPoint,
+              ref: act9CarriedEvent.ref,
+              consequenceMatchesStored: act9CarriedEvent.consequence === risingTide.consequence,
+            },
+            publicConsequenceMatchesStored: act9PublicTide?.consequence === risingTide.consequence,
+            play: {
+              moveLineMatchesShownMove: playMoveLineMatchesShownMove,
+              triggeredLabelMatches: playTriggerLabelMatches,
+              triggeredConsequenceMatchesStored: playTriggerConsequenceMatchesStored,
+            },
+          },
+          correction1: {
+            turnId: correction1.turnId,
+            requestId: correction1.requestId,
+            storyPoint: correction1.raw.storyPoint,
+            providerCalls: correction1ProviderCalls,
+            copied: correction1Copied,
+            carriedEventsCount: correction1.raw.stateAfter.carriedEvents.length,
+            pendingMoveNull: correction1.raw.stateAfter.pendingMove === null,
+            rngKeyInherited: correction1.raw.stateAfter.rngKey === act9Snap.rngKey,
+          },
+          act10: {
+            turnId: act10.turnId,
+            requestId: act10.requestId,
+            storyPoint: act10.raw.storyPoint,
+            rawMove: sanitizeMove(act10.raw.move),
+            pendingMove: sanitizePendingMove(act10Snap.pendingMove),
+            carriedEventsAfter: act10Snap.carriedEvents,
+            causeLogUnchanged: canonicalJson(act10Snap.causeLog) === canonicalJson(act9Snap.causeLog),
+            providerMoveIds: act10Call.signals.moveIds,
+            providerTriggeredConsequenceCount: providerTriggeredSignals.length,
+            providerTriggeredConsequenceMatchesStored,
+          },
+          correction2: {
+            turnId: correction2.turnId,
+            requestId: correction2.requestId,
+            storyPoint: correction2.raw.storyPoint,
+            providerCalls: correction2ProviderCalls,
+            copied: correction2Copied,
+            hasPendingMove: correction2.raw.stateAfter.pendingMove !== null,
+            pendingMoveId: correction2.raw.stateAfter.pendingMove?.id ?? null,
+            carriedEventsEmpty: correction2.raw.stateAfter.carriedEvents.length === 0,
+            rngKeyInherited: correction2.raw.stateAfter.rngKey === act10Snap.rngKey,
+          },
+          replay: {
+            bootIdChanged: replayBootIdChanged,
+            status: worldReplay.status,
+            body: worldReplay.json,
+            sameTurnId: replaySameTurnId,
+            providerCallsUnchanged: replayProviderCallsUnchanged,
+            nodeCountUnchanged: replayNodeCountUnchanged,
+            progressNodesByteIdentical: replayProgressNodesByteIdentical,
+            headSnapshotByteIdentical: replayHeadSnapshotByteIdentical,
+            actRawByteIdentical: replayActRawByteIdentical,
+            causeLogLengthBefore: headBeforeReplay.stateAfter.causeLog.length,
+            causeLogLengthAfter: headAfterReplay.stateAfter.causeLog.length,
+          },
+          navigation: {
+            visited: ["people", "quests", "world", "facts", "play", "campaigns", "play", "reload"],
+            tavolaPosts: navTavolaPosts.length,
+            providerCallsUnchanged: navigationProviderCallsUnchanged,
+            progressByteIdentical: navigationProgressByteIdentical,
+            headTurnByteIdentical: navigationHeadTurnByteIdentical,
+            headTurnId: correction2.turnId,
+            nodeCount: progressAfterNav.nodes.length,
+          },
+          worldUi: {
+            pendingNoticeMatchesExpected: worldPendingNoticeMatchesExpected,
+            pendingTextHiddenByDefault: worldPendingTextHiddenByDefault,
+            plansRevealedText: worldPlansRevealedText,
+            plansRouteGetCalls: worldPlansRouteGetCalls,
+            triggeredConsequenceMatchesStored: worldTriggeredConsequenceMatchesStored,
+            triggeredClockMatchesFull: worldTriggeredClockMatchesFull,
+            causesNewestFirstExact: worldCausesNewestFirstExact,
+            causeEntriesNewestFirst: act9Snap.causeLog.slice().reverse(),
+            narrowOverflowOk: narrowWorldOverflow.ok,
           },
           providerCalls: providerSummary,
           screenshotChecks,

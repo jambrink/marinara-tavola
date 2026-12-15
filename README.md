@@ -6,12 +6,12 @@ This repository contains the package source, build scripts, and tests. The build
 
 ## Current scope
 
-Tavola is in Milestone 2, Checkpoint 3. The Home tab provides:
+Tavola is in Milestone 2, Checkpoint 4. The Home tab provides:
 
 - a campaign list with an honest state label, the latest recap, the last activity time, and Resume setup or Continue. The states are Draft, Active, Turn in progress, Stored data is not valid, and Newer version, read only.
 - a campaign setup screen for a new or draft campaign. It shows all text fields, the Engine connection picker, revision-checked saves with a visible conflict notice, and Start campaign.
-- a Play screen. It shows the stored beats of the head Turn in order, the action text for act turns, the recap, persistent notices, and choices as buttons. A choice button fills the composer for review and does not send. The composer sends Say, Do, and Try actions. A correction turn shows Records corrected, the recap, and no beats. A head Turn with a pending check shows the formula, thresholds, exact probability fractions, approximate percentages, stake, cost, miss, and optional linked pressure. The check panel shows Roll and Back off. It blocks ordinary actions until the player resolves the check. A Roll turn shows the revealed dice, total, and band. A Back off turn shows withdrawal narration without dice or band. The screen shows real elapsed time, Cancel while the job runs, and Finishing while the job commits. Failure, cancel, and interruption keep the composer text and offer Retry with a fresh request ID.
-- a Campaign view with Play, People, Quests, World, and Facts tabs. People, Quests, World, and Facts show the public head Turn snapshot. The Show plans button loads hidden plans for the current head and is hidden by default. Each record has a Correct disclosure with native fields, an explicit Save correction button, and no model call. A head conflict marks the draft stale and requires the user to re-open Correct for the new head.
+- a Play screen. It shows the stored beats of the head Turn in order, the action text for act turns, the recap, persistent notices, and choices as buttons. A choice button fills the composer for review and does not send. The composer sends Say, Do, and Try actions. A correction turn shows Records corrected, the recap, and no beats. A head Turn with a pending check shows the formula, thresholds, exact probability fractions, approximate percentages, stake, cost, miss, and optional linked pressure. The check panel shows Roll and Back off. It blocks ordinary actions until the player resolves the check. A Roll turn shows the revealed dice, total, and band. A Back off turn shows withdrawal narration without dice or band. A world move line shows text only for shown and offscreen moves. Changed and superseded moves show only their outcome and pressure name. Deferred and missing moves show only their delivery state. A pressure that triggered in the head Turn shows its consequence. The screen shows real elapsed time, Cancel while the job runs, and Finishing while the job commits. Failure, cancel, and interruption keep the composer text and offer Retry with a fresh request ID.
+- a Campaign view with Play, People, Quests, World, and Facts tabs. People, Quests, World, and Facts show the public head Turn snapshot. The World tab shows pressure clocks and status, a triggered pressure consequence, the pending world move notice without its text, and the last ten clock causes newest first. The Show plans button loads hidden plans for the current head and is hidden by default. It can reveal the pending move text. Each record has a Correct disclosure with native fields, an explicit Save correction button, and no model call. A head conflict marks the draft stale and requires the user to re-open Correct for the new head.
 
 The client creates an opening, act, Roll, or Back off request ID before the POST and stores it with the job ID in session storage. A reload rejoins a live job or replays the same request ID. The stored request ID is discarded after a terminal result. The composer text and correction drafts stay in session storage per campaign. Polling stops while the page is hidden, resumes when the page becomes visible, and retries transient errors with bounded backoff.
 
@@ -183,11 +183,12 @@ The script records these steps with timings in `platform-results.json`:
 10. The required scripted opening provider proof. It creates campaigns through Setup, starts openings through the real host provider facade, reloads and rejoins, checks the committed Turn and world snapshot through the API, replays the request before and after an Engine restart, and checks cancellation, failure, and screenshots. See "Scripted opening provider" below.
 11. The scripted turns proof. It opens a scripted campaign through the UI, checks that a choice fills the composer without sending, commits two Acts (Say then Do) and checks the stored Turns and snapshots, checks Show plans and response redaction, saves a UI correction with no model call, checks request replay, mismatch, and head conflict before and after an Engine restart, reloads the page, and captures desktop and 390px screenshots of Play after each Act, People with plans and correction open, World, Facts, and Campaigns. See "Scripted turns, corrections, and replay" below.
 12. The scripted checks proof continues the scripted turns campaign. It sends a Try action through Play, checks the pre-roll offer display and hidden result, checks pending-check blocking, copies the pending check in a no-model UI correction, rolls the stored result from the correction head, checks reload and restart replay, and resolves a second Try offer with Back off. It captures desktop and 390px screenshots of the check views. See "Scripted checks, Roll, and Back off" below.
-13. A GitHub Release URL check covers the catalog URL, the ZIP URL, redirect rules, content types, size caps, and derived sidecar URLs. See "GitHub Release URLs" below.
-14. A release asset interception check serves the release-prepared catalog and ZIP at the exact planned GitHub URLs, including a 302 to a local release-assets host path with `application/octet-stream`. It forwards `TAVOLA_RELEASE_OWNER`, `TAVOLA_RELEASE_REPO`, and `TAVOLA_RELEASE_BRANCH` when set. This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.
-15. A secret scan of the platform evidence directory and repository files checks for the per-run Basic Auth credentials and the scripted provider key.
+13. The scripted world moves proof uses a fresh scripted campaign. It checks an unrequested code-selected move, deferred and shown acknowledgements, a full-clock trigger and carried consequence, no-model correction copies, restart replay, navigation purity, and screenshots. See "Scripted world moves" below.
+14. A GitHub Release URL check covers the catalog URL, the ZIP URL, redirect rules, content types, size caps, and derived sidecar URLs. See "GitHub Release URLs" below.
+15. A release asset interception check serves the release-prepared catalog and ZIP at the exact planned GitHub URLs, including a 302 to a local release-assets host path with `application/octet-stream`. It forwards `TAVOLA_RELEASE_OWNER`, `TAVOLA_RELEASE_REPO`, and `TAVOLA_RELEASE_BRANCH` when set. This is an interception proof only. The published v0.1.0 release and catalog passed their separate post-publish check. This run tests an unpublished local build, so no post-publish check applies to it.
+16. A secret scan of the platform evidence directory and repository files checks for the per-run Basic Auth credentials and the scripted provider key.
 
-The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, archive sha256, platform-built ZIP sha256, the working tree `dist` hash check, step results and timings, the installed official package id and version, the M1 upgrade assertions, scripted provider call counts and scenario results, and the scripted turns, correction, replay, and check assertions. It does not contain credentials, prompt text, or model prose.
+The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, archive sha256, platform-built ZIP sha256, the working tree `dist` hash check, step results and timings, the installed official package id and version, the M1 upgrade assertions, scripted provider call counts and scenario results, and the scripted turns, correction, replay, check, and world move assertions. It does not contain credentials, prompt text, or model prose.
 
 ### Environment overrides
 
@@ -269,7 +270,7 @@ Step 12 continues the same campaign and the same scripted Connection through the
 - `[tavola-scripted:try-roll]`: the first Try action. The provider returns canned Try prose and one fixed offer from `SCRIPTED_TRY_ROLL_OFFERS`. The harness chooses the first offer that the deterministic rules roll as a Miss for the real check id. The model response sets no result field.
 - `[tavola-scripted:try-back-off]`: the second Try action. The provider returns canned Try prose with a fixed 2d6 check offer.
 
-The provider records short structured prompt signals for each call: parsed roll summary lines, revealed dice lines, and check ids. It does not store prompt text.
+The provider records short structured prompt signals for each call: parsed roll summary lines, revealed dice lines, check ids, delivered move ids, and triggered consequences. It does not store prompt text.
 
 The proof checks these items:
 
@@ -282,6 +283,29 @@ The proof checks these items:
 - A second Try offer commits a distinct check id and hidden result. Its public view shows the 2d6 probabilities. Back off through Home clears `pendingCheck` and shows the withdrawal narration and the Backed off panel. No dice, total, or band rows appear.
 - Normal and raw views, plans, jobs, the raw stored Back off Turn, and the Back off provider prompt contain no abandoned result. The raw offering and correction Turns still keep the hidden results. Reload and a same-ID Back off replay after an Engine restart keep the same Turn.
 - Screenshots cover the desktop pending check, the desktop Roll reveal, the desktop Back off, and 390px pending check and Roll views. The 390px checks report no horizontal overflow.
+
+### Scripted world moves
+
+Step 13 uses a fresh campaign and the same saved scripted Connection. The provider reads the delivered move id from the prompt and returns the `moveAck` from the current action marker. It also records move ids and triggered consequences as short structured prompt signals. The action markers are:
+
+- `[tavola-scripted:world-nudge]`: accepts a `pressure:1` sign update as a nudge, resolves `pressure:2`, makes `pressure:3` dormant, and returns no move acknowledgement. The harness sends it only in Turns with no delivered move.
+- `[tavola-scripted:world-defer]`: returns a deferred acknowledgement for the delivered move id.
+- `[tavola-scripted:world-show]`: returns a shown acknowledgement for the delivered move id.
+- `[tavola-scripted:world-trigger]`: returns a shown acknowledgement and reactivates `pressure:3` in the trigger Turn.
+
+The proof checks these items:
+
+- Act 1 accepts the pressure updates. `pressure:1` becomes eligible for the next Turn, `pressure:2` is resolved, and `pressure:3` is dormant.
+- Act 2 receives a code-selected move with no move request. The raw Turn move and pending move equal the core selection recomputed from the seed, parent key, and rules version. The public head snapshot and Turn move hide the pending text.
+- Act 3 delivers the same deferred move a second time and acknowledges shown. Pressure `pressure:1` advances from 0/4 to 1/4 with the exact `move_shown` cause entry and clears the pending move.
+- Act 4 nudges `pressure:1` in a no-move Turn because a Turn cannot nudge the pressure of its own delivered move. Act 5 shows the next move and advances the clock to 2/4.
+- Acts 6 and 7 repeat the no-move nudge and shown move to 3/4. Act 8 nudges again. Act 9 fills the clock to 4/4, sets status `triggered`, reactivates `pressure:3`, and carries the stored `pressure_triggered` consequence. Play shows the move line and the triggered consequence.
+- A no-model UI correction BEFORE Act 10 copies pendingMove, clocks, causes, and the carried event byte-for-byte. Act 10 is the next model Turn. It selects `pressure:3`, defers it, carries the stored consequence in its provider prompt, and clears the carried event from its snapshot.
+- A second no-model UI correction copies the non-null pending move, clocks, causes, and empty carry byte-for-byte.
+- Replaying Act 3 with the same request ID after an Engine restart returns the same Turn with no provider call, no new Progress node, no new cause entry, and identical raw bytes.
+- Visiting Play, People, Quests, World, Facts, Campaigns, reopening, and reloading sends no Tavola POST and changes no raw Progress or head Turn bytes.
+- World shows the clocks, triggered consequence, pending move notice without text, and the four exact causes newest first. Show plans reveals the pending move text with one GET plans request. The narrow World view reports no horizontal overflow.
+- Screenshots cover the desktop World world-move view, the 390px World world-move view, and the desktop Play view with the triggered consequence and move line.
 
 ### Capacity, output limits, and provider gaps
 

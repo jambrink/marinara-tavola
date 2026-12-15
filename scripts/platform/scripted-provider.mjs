@@ -17,6 +17,10 @@ export const SCRIPTED_MARKERS = Object.freeze({
   act2: "[tavola-scripted:act2]",
   tryRoll: "[tavola-scripted:try-roll]",
   tryBackOff: "[tavola-scripted:try-back-off]",
+  worldNudge: "[tavola-scripted:world-nudge]",
+  worldDefer: "[tavola-scripted:world-defer]",
+  worldShow: "[tavola-scripted:world-show]",
+  worldTrigger: "[tavola-scripted:world-trigger]",
 });
 
 const SCRIPTED_SCENARIOS = new Set([
@@ -29,12 +33,20 @@ const SCRIPTED_SCENARIOS = new Set([
   "rollMiss",
   "tryBackOff",
   "backOff",
+  "worldNudge",
+  "worldDefer",
+  "worldShow",
+  "worldTrigger",
 ]);
 
-// Try markers use hyphens in prompt text so they read as words.
+// Try and world move markers use hyphens in prompt text so they read as words.
 const SCRIPTED_MARKER_ALIASES = new Map([
   ["try-roll", "tryRoll"],
   ["try-back-off", "tryBackOff"],
+  ["world-nudge", "worldNudge"],
+  ["world-defer", "worldDefer"],
+  ["world-show", "worldShow"],
+  ["world-trigger", "worldTrigger"],
 ]);
 
 const VALID_OPENING_RESPONSE = {
@@ -397,6 +409,39 @@ const BACK_OFF_RESPONSE = {
   changes: { npcs: [], quests: [], facts: [], pressures: [] },
 };
 
+// World move scenarios for Checkpoint 4. The provider reads the delivered move
+// id from the prompt and returns a moveAck for it. A pressure sign update on
+// pressure:1 nudges the existing opening pressure for the next Turn.
+const WORLD_NUDGE_SIGN = "The quay stones glisten under a red lantern.";
+
+function worldMoveResponse(pressures) {
+  return {
+    beats: [
+      { kind: "narration", text: "The harbor water lifts against the quay stones." },
+      { kind: "dialogue", speaker: "Nerissa Vale", text: "The tide is moving faster than the gauge says." },
+    ],
+    recap: "The harbor water rises against the quay while the tower stays dark.",
+    choices: [{ kind: "do", text: "Watch the water line on the quay stones." }],
+    changes: {
+      npcs: [],
+      quests: [],
+      facts: [],
+      pressures,
+    },
+  };
+}
+
+const WORLD_NUDGE_RESPONSE = worldMoveResponse([
+  { op: "update", id: "pressure:1", changes: { sign: WORLD_NUDGE_SIGN } },
+  { op: "update", id: "pressure:2", changes: { status: "resolved" } },
+  { op: "update", id: "pressure:3", changes: { status: "dormant" } },
+]);
+const WORLD_DEFER_RESPONSE = worldMoveResponse([]);
+const WORLD_SHOW_RESPONSE = worldMoveResponse([]);
+const WORLD_TRIGGER_RESPONSE = worldMoveResponse([
+  { op: "update", id: "pressure:3", changes: { status: "active" } },
+]);
+
 const INVALID_RESPONSES = [
   JSON.stringify({ beats: [], recap: "", choices: [], changes: {} }),
   JSON.stringify({ error: "invalid scripted opening" }),
@@ -418,6 +463,10 @@ export const SCRIPTED_RESPONSES = Object.freeze({
   tryBackOff: TRY_BACK_OFF_RESPONSE,
   rollMiss: ROLL_MISS_RESPONSE,
   backOff: BACK_OFF_RESPONSE,
+  worldNudge: WORLD_NUDGE_RESPONSE,
+  worldDefer: WORLD_DEFER_RESPONSE,
+  worldShow: WORLD_SHOW_RESPONSE,
+  worldTrigger: WORLD_TRIGGER_RESPONSE,
 });
 
 function messageText(content) {
@@ -473,6 +522,9 @@ const ROLL_SUMMARY_PATTERN =
 const REVEALED_DICE_PATTERN =
   /Revealed dice: ([0-9]+(?:, [0-9]+)*)\. Total: ([0-9]+)\. Band: (Success with a cost|Success|Miss)\./gu;
 const CHECK_ID_PATTERN = /Check id: (check:[1-9]\d{0,9}:[0-9a-f]{12}:0)/gu;
+const MOVE_ID_PATTERN = /- Move id: (move:[1-9]\d{0,9}:pressure:[1-9]\d{0,9})/gu;
+const TRIGGERED_CONSEQUENCE_PATTERN =
+  /- Pressure (pressure:[1-9]\d{0,9}) triggered at story point ([1-9]\d{0,9}) \(ref ([^)]+)\)\. Stored consequence: (.+)/gu;
 
 function parseRollLines(text, pattern) {
   const found = [];
@@ -498,10 +550,27 @@ function promptSignals(messages) {
   while ((match = CHECK_ID_PATTERN.exec(text)) !== null) {
     if (!checkIds.includes(match[1])) checkIds.push(match[1]);
   }
+  const moveIds = [];
+  MOVE_ID_PATTERN.lastIndex = 0;
+  while ((match = MOVE_ID_PATTERN.exec(text)) !== null) {
+    if (!moveIds.includes(match[1])) moveIds.push(match[1]);
+  }
+  const triggeredConsequences = [];
+  TRIGGERED_CONSEQUENCE_PATTERN.lastIndex = 0;
+  while ((match = TRIGGERED_CONSEQUENCE_PATTERN.exec(text)) !== null) {
+    triggeredConsequences.push({
+      pressureId: match[1],
+      storyPoint: Number.parseInt(match[2], 10),
+      ref: match[3],
+      consequence: match[4].trim(),
+    });
+  }
   return {
     rollSummaries: parseRollLines(text, ROLL_SUMMARY_PATTERN),
     revealedDice: parseRollLines(text, REVEALED_DICE_PATTERN),
     checkIds,
+    moveIds,
+    triggeredConsequences,
   };
 }
 
@@ -510,6 +579,8 @@ function copySignals(signals) {
     rollSummaries: signals.rollSummaries.map((entry) => ({ ...entry, dice: [...entry.dice] })),
     revealedDice: signals.revealedDice.map((entry) => ({ ...entry, dice: [...entry.dice] })),
     checkIds: [...signals.checkIds],
+    moveIds: [...signals.moveIds],
+    triggeredConsequences: signals.triggeredConsequences.map((entry) => ({ ...entry })),
   };
 }
 
@@ -697,6 +768,28 @@ export async function startScriptedProvider(options = {}) {
     if (scenario === "tryRoll") {
       const offer = await waitForCheckOffer("tryRoll");
       const content = JSON.stringify({ ...TRY_ROLL_RESPONSE, check: offer });
+      const sent = sendJson(response, 200, completionBody(content, call.id));
+      finishCall(call, sent ? "completed" : "aborted");
+      return;
+    }
+
+    if (
+      scenario === "worldNudge" ||
+      scenario === "worldDefer" ||
+      scenario === "worldShow" ||
+      scenario === "worldTrigger"
+    ) {
+      const base = SCRIPTED_RESPONSES[scenario];
+      const moveId = call.signals.moveIds.at(-1) ?? null;
+      const pressures = base.changes.pressures.map((entry) => ({
+        ...entry,
+        changes: { ...entry.changes },
+      }));
+      const reply = { ...base, changes: { ...base.changes, pressures } };
+      if (moveId && scenario !== "worldNudge") {
+        reply.moveAck = { moveId, outcome: scenario === "worldDefer" ? "deferred" : "shown" };
+      }
+      const content = JSON.stringify(reply);
       const sent = sendJson(response, 200, completionBody(content, call.id));
       finishCall(call, sent ? "completed" : "aborted");
       return;

@@ -2,9 +2,12 @@ import type { Notice } from "../core/notices.ts";
 import type { ActActionKind } from "../core/limits.ts";
 import type { CorrectionRecordKind } from "../core/correction.ts";
 import { publicPendingCheck, type CheckOffer, type PublicPendingCheck } from "../core/check.ts";
+import type { MoveAckOutcome } from "../core/limits.ts";
+import type { TurnMove, TurnMoveOutcome } from "../core/moves.ts";
 import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
 import type { TurnBackOff, TurnDocument, TurnKind, TurnModelUsage, TurnRoll } from "../core/turn.ts";
 import type {
+  WorldCauseLogEntry,
   WorldFact,
   WorldNpc,
   WorldPressure,
@@ -55,6 +58,28 @@ export interface PublicPressureView {
   clock: { segments: number; filled: number };
   cadence: number;
   actorId?: string;
+  // The stored consequence is revealed only after the pressure is triggered.
+  consequence?: string;
+}
+
+// A pending move text is the hidden nextMove plan. Normal views expose only
+// its identity and delivery count.
+export interface PublicPendingMoveView {
+  id: string;
+  pressureId: string;
+  deliveries: 0 | 1;
+}
+
+// A Turn move whose outcome is shown or offscreen is established as written,
+// so its text may be shown. Changed, superseded, deferred, and missing moves
+// still hide its text.
+export interface PublicTurnMoveView {
+  id: string;
+  pressureId: string;
+  delivery: 1 | 2;
+  outcome: TurnMoveOutcome;
+  ack?: MoveAckOutcome;
+  text?: string;
 }
 
 export interface PublicFactView {
@@ -80,6 +105,8 @@ export interface PublicWorldSnapshot {
   facts: PublicFactView[];
   scene: PublicSceneView;
   pendingCheck: PublicPendingCheck | null;
+  pendingMove: PublicPendingMoveView | null;
+  causeLog: WorldCauseLogEntry[];
 }
 
 export interface TurnActionView {
@@ -112,6 +139,7 @@ export interface TurnView {
   check: CheckOffer | null;
   roll: TurnRoll | null;
   backOff: TurnBackOff | null;
+  move: PublicTurnMoveView | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
@@ -123,10 +151,19 @@ export interface TurnView {
 export interface TurnPlansView {
   npcs: Array<{ id: string; want?: string; nextAction?: string }>;
   pressures: Array<{ id: string; goal: string; nextMove: string; consequence: string }>;
+  pendingMove: {
+    id: string;
+    pressureId: string;
+    text: string;
+    selectedStoryPoint: number;
+    deliveries: 0 | 1;
+  } | null;
 }
 
-// Explicit Show plans projection. Only the dedicated plans route uses it.
+// Explicit Show plans projection. Only the dedicated plans route uses it, so
+// it is the one route that reveals hidden plans and the pending move text.
 export function plansView(turn: TurnDocument): TurnPlansView {
+  const pending = turn.stateAfter.pendingMove;
   return {
     npcs: turn.stateAfter.npcs.map((npc) => ({
       id: npc.id,
@@ -139,6 +176,16 @@ export function plansView(turn: TurnDocument): TurnPlansView {
       nextMove: pressure.nextMove,
       consequence: pressure.consequence,
     })),
+    pendingMove:
+      pending === null
+        ? null
+        : {
+            id: pending.id,
+            pressureId: pending.pressureId,
+            text: pending.text,
+            selectedStoryPoint: pending.selectedStoryPoint,
+            deliveries: pending.deliveries,
+          },
   };
 }
 
@@ -177,6 +224,7 @@ function publicPressureView(pressure: WorldPressure): PublicPressureView {
     clock: { segments: pressure.clock.segments, filled: pressure.clock.filled },
     cadence: pressure.cadence,
     ...(pressure.actorId !== undefined ? { actorId: pressure.actorId } : {}),
+    ...(pressure.status === "triggered" ? { consequence: pressure.consequence } : {}),
   };
 }
 
@@ -197,6 +245,26 @@ function publicSceneView(scene: WorldScene): PublicSceneView {
   };
 }
 
+function publicPendingMoveView(snapshot: WorldSnapshot): PublicPendingMoveView | null {
+  const pending = snapshot.pendingMove;
+  if (pending === null) return null;
+  return { id: pending.id, pressureId: pending.pressureId, deliveries: pending.deliveries };
+}
+
+function publicTurnMoveView(move: TurnMove): PublicTurnMoveView {
+  // "changed" means the hidden plan was altered, so its text stays hidden.
+  // Only a shown move and an offscreen move are established as written.
+  const established = move.outcome === "shown" || move.outcome === "offscreen";
+  return {
+    id: move.id,
+    pressureId: move.pressureId,
+    delivery: move.delivery,
+    outcome: move.outcome,
+    ...(move.ack !== undefined ? { ack: move.ack } : {}),
+    ...(established ? { text: move.text } : {}),
+  };
+}
+
 function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
   return {
     schemaVersion: snapshot.schemaVersion,
@@ -208,6 +276,8 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
     facts: snapshot.facts.map(publicFactView),
     scene: publicSceneView(snapshot.scene),
     pendingCheck: snapshot.pendingCheck === null ? null : publicPendingCheck(snapshot.pendingCheck),
+    pendingMove: publicPendingMoveView(snapshot),
+    causeLog: snapshot.causeLog.map((entry) => ({ ...entry })),
   };
 }
 
@@ -236,6 +306,7 @@ export function turnView(turn: TurnDocument): TurnView {
       }
     : null;
   const backOff: TurnBackOff | null = turn.backOff ? { checkId: turn.backOff.checkId } : null;
+  const move: PublicTurnMoveView | null = turn.move ? publicTurnMoveView(turn.move) : null;
   return {
     id: turn.id,
     campaignId: turn.campaignId,
@@ -251,6 +322,7 @@ export function turnView(turn: TurnDocument): TurnView {
     check,
     roll,
     backOff,
+    move,
     beats: turn.response.beats.map((beat) => ({ ...beat })),
     recap: turn.response.recap,
     choices: turn.response.choices.map((choice) => ({ ...choice })),

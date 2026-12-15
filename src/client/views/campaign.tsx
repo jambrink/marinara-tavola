@@ -30,7 +30,9 @@ import {
   keepsPendingCorrectionRequest,
   nextCorrectionRequestId,
   parseCorrectionDrafts,
+  pendingMoveNotice,
   plansForHead,
+  recentCauseEntries,
   serializeCorrectionDrafts,
   staleDraftRows,
   withoutPlanFields,
@@ -607,6 +609,9 @@ export function CampaignView({
   const tabTitle =
     tab === "people" ? "People" : tab === "quests" ? "Quests" : tab === "world" ? "World" : "Facts";
   const headingId = `tavola-campaign-${tab}-heading`;
+  const pendingMoveText = pendingMoveNotice(snapshot.pendingMove, snapshot.pressures);
+  const recentCauses = recentCauseEntries(snapshot.causeLog, snapshot.pressures);
+  const planPendingMove = showPlans ? (currentPlans?.pendingMove ?? null) : null;
 
   return (
     <section className="tavola-section" aria-labelledby={headingId} data-testid={`campaign-${tab}`}>
@@ -761,6 +766,41 @@ export function CampaignView({
                 presentIds: snapshot.scene.presentIds.join(", "),
               })}
             </li>
+            {pendingMoveText ? (
+              <li className="tavola-card" data-testid="pending-move-notice">
+                <h4>World move</h4>
+                <p>{pendingMoveText}</p>
+                {planPendingMove ? (
+                  <p data-testid="pending-move-plan">
+                    <span className="tavola-label">Pending move:</span> {planPendingMove.text}
+                  </p>
+                ) : null}
+              </li>
+            ) : planPendingMove ? (
+              <li className="tavola-card" data-testid="pending-move-plan">
+                <h4>Pending move</h4>
+                <p>{planPendingMove.text}</p>
+              </li>
+            ) : null}
+            <li className="tavola-card" data-testid="world-causes">
+              <h4>Recent causes</h4>
+              {recentCauses.length === 0 ? (
+                <p className="tavola-muted" data-testid="world-causes-empty">
+                  No clock changes are recorded.
+                </p>
+              ) : (
+                <ul className="tavola-notice-list" data-testid="world-cause-list">
+                  {recentCauses.map((entry, index) => (
+                    <li
+                      key={`${entry.storyPoint}:${entry.pressureId}:${entry.ref}:${entry.cause}:${index}`}
+                      data-testid="world-cause-entry"
+                    >
+                      {entry.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
             {snapshot.pressures.length === 0 ? (
               <li className="tavola-muted" data-testid="pressures-empty">
                 No pressures are recorded.
@@ -786,6 +826,16 @@ export function CampaignView({
                       <span className="tavola-label">Status:</span> {pressure.status}
                     </p>
                     <p data-testid="pressure-clock">{formatPressureClock(pressure.clock)}</p>
+                    {pressure.status === "triggered" ? (
+                      <div data-testid="pressure-triggered">
+                        <p className="tavola-label">Triggered</p>
+                        {pressure.consequence ? (
+                          <p data-testid="pressure-consequence">
+                            <span className="tavola-label">Consequence:</span> {pressure.consequence}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {showPlans ? (
                       <div data-testid="pressure-plan">
                         <p>

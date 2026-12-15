@@ -1056,7 +1056,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
 
   const extraMoveAck = validateProbeResponse(
     validProbe({ moveAck: { moveId: "move-1", outcome: "shown", extra: "x" }, changes: emptyChanges }),
-    TURN_CONTEXT,
+    { ...TURN_CONTEXT, deliveredMoveId: "move-1" },
   );
   assert.equal(extraMoveAck.ok, true);
   if (!extraMoveAck.ok) return;

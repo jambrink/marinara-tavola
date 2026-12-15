@@ -54,7 +54,9 @@ import {
   serializeComposerDraft,
   serializeOpeningState,
   turnJobKindForAction,
+  turnMoveLine,
   turnResolutionDisplay,
+  turnTriggeredConsequences,
   type ActStartDecision,
   type ActStorageState,
   type ComposerDraftState,
@@ -1471,6 +1473,8 @@ export function PlayView({
   const resolutionDisplay = turn
     ? turnResolutionDisplay({ kind: turn.kind, roll: turn.roll, backOff: turn.backOff })
     : null;
+  const moveLine = turn ? turnMoveLine(turn.move, turn.stateAfter.pressures) : null;
+  const triggeredConsequences = turn ? turnTriggeredConsequences(turn.stateAfter, turn.kind) : [];
 
   return (
     <section className="tavola-section" aria-labelledby="tavola-play-heading" data-testid="play-screen">
@@ -1635,6 +1639,24 @@ export function PlayView({
                     <p className="tavola-label" data-testid="turn-action">
                       You {actActionVerb(turn.action.kind)}: {turn.action.text}
                     </p>
+                  ) : null}
+                  {moveLine ? (
+                    <p className="tavola-inline-note" data-testid="turn-move">
+                      {moveLine}
+                    </p>
+                  ) : null}
+                  {triggeredConsequences.length > 0 ? (
+                    <section aria-labelledby="tavola-triggered-heading" data-testid="triggered-consequence">
+                      <h3 id="tavola-triggered-heading">Triggered consequences</h3>
+                      <ul className="tavola-notice-list">
+                        {triggeredConsequences.map((entry) => (
+                          <li key={entry.pressureId} data-testid="triggered-consequence-item">
+                            <p className="tavola-label">Triggered: {entry.pressureName}</p>
+                            <p data-testid="triggered-consequence-text">{entry.consequence}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
                   ) : null}
                   {resolutionDisplay?.kind === "roll" ? (
                     <section aria-labelledby="tavola-roll-heading" data-testid="roll-result">

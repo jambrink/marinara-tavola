@@ -1269,6 +1269,180 @@ export function formatPressureClock(clock: { filled: number; segments: number })
   return `Clock ${filled} of ${segments}`;
 }
 
+export const CAUSE_LOG_DISPLAY_LIMIT = 10;
+
+export const CAUSE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  check_miss: "Miss on check",
+  move_shown: "Move shown",
+  move_changed: "Move changed",
+  move_offscreen: "Move happened offscreen",
+});
+
+export function causeLabel(cause: string): string {
+  return Object.prototype.hasOwnProperty.call(CAUSE_LABELS, cause) ? (CAUSE_LABELS[cause] ?? cause) : cause;
+}
+
+export function pressureDisplayName(
+  pressureId: string,
+  pressures: readonly { id: string; name?: string }[],
+): string {
+  const pressure = pressures.find((entry) => entry.id === pressureId);
+  if (pressure && typeof pressure.name === "string" && pressure.name.length > 0) return pressure.name;
+  return pressureId;
+}
+
+export interface CauseLogDisplayEntry {
+  storyPoint: number;
+  pressureId: string;
+  pressureName: string;
+  ref: string;
+  cause: string;
+  causeLabel: string;
+  filled: number;
+  segments: number;
+  clockText: string;
+  text: string;
+}
+
+// Newest first and bounded, so the World view stays short even when the stored
+// cause log is long.
+export function recentCauseEntries(
+  causeLog: readonly {
+    storyPoint: number;
+    pressureId: string;
+    ref: string;
+    cause: string;
+    filled: number;
+    segments: number;
+  }[],
+  pressures: readonly { id: string; name?: string }[],
+  limit = CAUSE_LOG_DISPLAY_LIMIT,
+): CauseLogDisplayEntry[] {
+  if (!Array.isArray(causeLog)) return [];
+  const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : CAUSE_LOG_DISPLAY_LIMIT;
+  if (safeLimit === 0) return [];
+  return causeLog
+    .slice(-safeLimit)
+    .reverse()
+    .map((entry) => {
+      const pressureName = pressureDisplayName(entry.pressureId, pressures);
+      const segments = Number.isFinite(entry.segments) ? Math.max(0, Math.floor(entry.segments)) : 0;
+      const filled = Number.isFinite(entry.filled)
+        ? Math.min(segments, Math.max(0, Math.floor(entry.filled)))
+        : 0;
+      const label = causeLabel(entry.cause);
+      const clockText = `Clock ${filled} of ${segments}`;
+      return {
+        storyPoint: entry.storyPoint,
+        pressureId: entry.pressureId,
+        pressureName,
+        ref: entry.ref,
+        cause: entry.cause,
+        causeLabel: label,
+        filled,
+        segments,
+        clockText,
+        text: `Story point ${entry.storyPoint}: ${pressureName} - ${label}. ${clockText}.`,
+      };
+    });
+}
+
+// World view pending move line. It names the pressure and delivery count only.
+// The move text is a hidden plan and never appears here.
+export function pendingMoveNotice(
+  pendingMove: { pressureId: string; deliveries?: number } | null | undefined,
+  pressures: readonly { id: string; name?: string }[],
+): string | null {
+  if (!pendingMove) return null;
+  const pressureName = pressureDisplayName(pendingMove.pressureId, pressures);
+  const rawDeliveries = typeof pendingMove.deliveries === "number" ? pendingMove.deliveries : 0;
+  const deliveries = Number.isFinite(rawDeliveries) ? Math.min(2, Math.max(0, Math.floor(rawDeliveries))) : 0;
+  return `A world move from ${pressureName} is in motion. Delivered ${deliveries} of 2.`;
+}
+
+// Play head Turn move line. Only shown and offscreen moves reveal their
+// established text. Changed and superseded moves report their outcome with the
+// pressure name and never show text. Deferred and missing moves stay pending
+// and report only their delivery count.
+export function turnMoveLine(
+  move:
+    | {
+        pressureId: string;
+        delivery?: number;
+        outcome?: string;
+        text?: string;
+      }
+    | null
+    | undefined,
+  pressures: readonly { id: string; name?: string }[],
+): string | null {
+  if (!move) return null;
+  const pressureName = pressureDisplayName(move.pressureId, pressures);
+  const text = typeof move.text === "string" ? move.text.trim() : "";
+  if (move.outcome === "shown" || move.outcome === "offscreen") {
+    if (text.length > 0) {
+      if (move.outcome === "offscreen") return `Offscreen: ${text} (${pressureName})`;
+      return `World move (${pressureName}): ${text}`;
+    }
+    return move.outcome === "offscreen" ? `Offscreen (${pressureName})` : `World move (${pressureName})`;
+  }
+  if (move.outcome === "changed") return `World move changed (${pressureName})`;
+  if (move.outcome === "superseded") return `World move superseded (${pressureName})`;
+  const delivery = move.delivery === 2 ? 2 : 1;
+  return `A world move is pending (delivery ${delivery} of 2)`;
+}
+
+export interface TriggeredConsequenceDisplay {
+  pressureId: string;
+  pressureName: string;
+  consequence: string;
+  cause: string;
+}
+
+// Consequences that triggered in the head Turn. Uses the public cause log and a
+// triggered pressure record with its revealed consequence. Older triggers stay
+// in the World view but do not repeat on later Play heads.
+export function turnTriggeredConsequences(
+  snapshot: {
+    storyPoint: number;
+    pressures: readonly {
+      id: string;
+      name: string;
+      status: string;
+      consequence?: string;
+    }[];
+    causeLog: readonly {
+      storyPoint: number;
+      pressureId: string;
+      cause: string;
+      filled: number;
+      segments: number;
+    }[];
+  },
+  turnKind?: string,
+): TriggeredConsequenceDisplay[] {
+  if (turnKind === "correction") return [];
+  if (!snapshot || !Array.isArray(snapshot.causeLog) || !Array.isArray(snapshot.pressures)) return [];
+  const seen = new Set<string>();
+  const result: TriggeredConsequenceDisplay[] = [];
+  for (const entry of snapshot.causeLog) {
+    if (entry.storyPoint !== snapshot.storyPoint) continue;
+    if (!(entry.segments > 0 && entry.filled >= entry.segments)) continue;
+    if (seen.has(entry.pressureId)) continue;
+    const pressure = snapshot.pressures.find((candidate) => candidate.id === entry.pressureId);
+    if (!pressure || pressure.status !== "triggered") continue;
+    if (typeof pressure.consequence !== "string" || pressure.consequence.length === 0) continue;
+    seen.add(entry.pressureId);
+    result.push({
+      pressureId: entry.pressureId,
+      pressureName: pressure.name,
+      consequence: pressure.consequence,
+      cause: entry.cause,
+    });
+  }
+  return result;
+}
+
 export const CORRECTION_RECORD_KINDS = ["npc", "quest", "pressure", "fact", "scene"] as const;
 export type CorrectionRecordKind = (typeof CORRECTION_RECORD_KINDS)[number];
 

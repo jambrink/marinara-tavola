@@ -473,7 +473,7 @@ test("pressure creation is rejected on act responses", () => {
   assert.ok(outcome.notices.some((entry) => entry.code === "operation_rejected"));
 });
 
-test("act accepts a valid offered check and drops move acknowledgements with notices", () => {
+test("act accepts a valid offered check and drops an acknowledgement when no move is delivered", () => {
   const outcome = evaluateAct(
     actRaw({
       check: {
@@ -503,10 +503,10 @@ test("act accepts a valid offered check and drops move acknowledgements with not
     pending.result.dice.reduce((sum, die) => sum + die, 0),
   );
   assert.ok(["success", "cost", "miss"].includes(pending.result.band));
-  assert.ok(outcome.notices.some((entry) => entry.code === "act_move_ack_dropped"));
+  assert.ok(outcome.notices.some((entry) => entry.code === "move_ack_dropped"));
   assert.ok(
     outcome.semanticErrors.some(
-      (entry) => entry.code === "moveAck.act_dropped" && entry.effect === "field_dropped",
+      (entry) => entry.code === "moveAck.unexpected" && entry.effect === "field_dropped",
     ),
   );
 });
@@ -687,6 +687,9 @@ function validActTurn(outcome, overrides = {}) {
       recap: outcome.response.recap,
       choices: outcome.response.choices,
     },
+    roll: null,
+    backOff: null,
+    move: null,
     operations: outcome.operations,
     notices: outcome.notices,
     model: {
@@ -758,6 +761,9 @@ test("Turn and Progress schemas accept act and correction kinds with consistency
     storyPoint: 1,
     rulesVersion: 1,
     response: { beats: [], recap: "The fact is closed.", choices: [] },
+    roll: null,
+    backOff: null,
+    move: null,
     operations: { npcs: [], quests: [], facts: [], pressures: [] },
     notices: [],
     model: null,
@@ -979,6 +985,8 @@ function budgetSnapshot() {
         status: "active",
         clock: { segments: 4, filled: 0 },
         cadence: 3,
+        lastMoveStoryPoint: 1,
+        nudgedStoryPoint: null,
       },
     ],
     facts: [
@@ -1842,6 +1850,8 @@ test("quest and fact creates at their active caps are rejected without consuming
       status: "active",
       clock: { segments: 4, filled: 0 },
       cadence: index + 1,
+      lastMoveStoryPoint: 1,
+      nudgedStoryPoint: null,
     })),
     facts: Array.from({ length: 120 }, (_, index) => ({
       id: `fact:${index + 1}`,

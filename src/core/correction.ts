@@ -17,7 +17,7 @@ import { clonePendingCheck } from "./check.ts";
 import { PLAYER_REF } from "./proof-scene.ts";
 import { pendingPressureIds } from "./reducer.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
-import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
+import { clonePendingMove, validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
 
 // Player corrections use one typed edit per record:
 //   { kind: "npc" | "quest" | "pressure" | "fact", id, changes: { field: value } }
@@ -691,7 +691,7 @@ export function applyValidatedCorrection(
     facts,
     scene,
     pendingCheck: parent.pendingCheck === null ? null : clonePendingCheck(parent.pendingCheck),
-    pendingMove: parent.pendingMove,
+    pendingMove: parent.pendingMove === null ? null : clonePendingMove(parent.pendingMove),
     carriedEvents: parent.carriedEvents.map((entry) => ({ ...entry })),
     causeLog: parent.causeLog.map((entry) => ({ ...entry })),
   };

@@ -216,6 +216,8 @@ test("opening snapshot uses counter ids, resolves local refs, assigns clocks and
   for (const pressure of snapshot.pressures) {
     assert.deepEqual(pressure.clock, { segments: 4, filled: 0 });
     assert.equal(pressure.status, "active");
+    assert.equal(pressure.lastMoveStoryPoint, 1);
+    assert.equal(pressure.nudgedStoryPoint, null);
   }
   assert.deepEqual(
     snapshot.pressures.map((pressure) => pressure.cadence),
@@ -699,6 +701,9 @@ function validOpeningTurn(outcome) {
       recap: outcome.response.recap,
       choices: outcome.response.choices,
     },
+    roll: null,
+    backOff: null,
+    move: null,
     operations: outcome.operations,
     notices: outcome.notices,
     model: {

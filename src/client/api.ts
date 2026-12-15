@@ -144,6 +144,22 @@ export interface PublicPressureView {
   clock: { segments: number; filled: number };
   cadence: number;
   actorId?: string;
+  consequence?: string;
+}
+
+export interface PublicPendingMoveView {
+  id: string;
+  pressureId: string;
+  deliveries: 0 | 1;
+}
+
+export interface PublicCauseLogEntry {
+  storyPoint: number;
+  pressureId: string;
+  ref: string;
+  cause: string;
+  filled: number;
+  segments: number;
 }
 
 export interface PublicFactView {
@@ -169,6 +185,8 @@ export interface PublicWorldSnapshot {
   facts: PublicFactView[];
   scene: PublicSceneView;
   pendingCheck: PublicPendingCheck | null;
+  pendingMove: PublicPendingMoveView | null;
+  causeLog: PublicCauseLogEntry[];
 }
 
 export interface TurnRollView {
@@ -180,6 +198,15 @@ export interface TurnRollView {
 
 export interface TurnBackOffView {
   checkId: string;
+}
+
+export interface TurnMoveView {
+  id: string;
+  pressureId: string;
+  delivery: 1 | 2;
+  outcome: "shown" | "changed" | "deferred" | "missing" | "offscreen" | "superseded";
+  ack?: "shown" | "changed" | "deferred";
+  text?: string;
 }
 
 export interface TurnActionView {
@@ -226,6 +253,7 @@ export interface TurnView {
   check: CheckOffer | null;
   roll: TurnRollView | null;
   backOff: TurnBackOffView | null;
+  move: TurnMoveView | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
@@ -252,6 +280,13 @@ export interface TurnPlansView {
   headRequestId: string | null;
   npcs: TurnPlansNpc[];
   pressures: TurnPlansPressure[];
+  pendingMove?: {
+    id: string;
+    pressureId: string;
+    text: string;
+    selectedStoryPoint: number;
+    deliveries: 0 | 1;
+  } | null;
 }
 
 export interface ActActionPayload {

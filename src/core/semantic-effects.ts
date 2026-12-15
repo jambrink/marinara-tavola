@@ -123,6 +123,14 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
     "pendingCheck.result.band",
     "pendingCheck.pressureId",
     "pendingMove.invalid",
+    "pendingMove.id",
+    "pendingMove.pressureId",
+    "pendingMove.text",
+    "pendingMove.selectedStoryPoint",
+    "pendingMove.deliveries",
+    "pendingMove.pressure",
+    "move.seed",
+    "move.sha256",
     "npcs.type",
     "npcs.cap",
     "npc.type",
@@ -153,7 +161,10 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
     "pressure.clock.type",
     "pressure.clock.segments",
     "pressure.clock.filled",
+    "pressure.clock.status",
     "pressure.cadence",
+    "pressure.lastMoveStoryPoint",
+    "pressure.nudgedStoryPoint",
     "facts.type",
     "facts.cap",
     "fact.type",
@@ -193,7 +204,10 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
   table["check.pressure_dropped"] = { effect: "field_dropped", itemKind: null };
   table["moveAck.invalid"] = rejected("moveAck");
   table["moveAck.outcome"] = rejected("moveAck");
+  table["moveAck.unknown"] = { effect: "field_dropped", itemKind: null };
+  table["moveAck.unexpected"] = { effect: "field_dropped", itemKind: null };
   table["moveAck.opening_dropped"] = { effect: "field_dropped", itemKind: null };
+  // Kept for rescoring raw reports that predate world move acknowledgements.
   table["moveAck.act_dropped"] = { effect: "field_dropped", itemKind: null };
   table["optional_ref_empty"] = { effect: "field_dropped", itemKind: null };
   table["optional_ref_unknown"] = { effect: "field_dropped", itemKind: null };

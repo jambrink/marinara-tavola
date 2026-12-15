@@ -176,9 +176,9 @@ export interface ProbeValidationContext {
   opening: boolean;
   existing?: ExistingRecords;
   actionKind?: ChoiceKind;
-  // An ordinary campaign act response drops world move acknowledgements with a
-  // notice until world moves arrive.
-  act?: boolean;
+  // The exact move id delivered to this model Turn, or null when no move was
+  // delivered. A moveAck must name this id to be accepted.
+  deliveredMoveId?: string | null;
   // The turn kind controls check policy for resolving turns.
   turnKind?: ResponseTurnKind;
 }
@@ -699,7 +699,6 @@ function parseProbeShape(
   input: unknown,
   options: {
     opening: boolean;
-    act?: boolean;
     checkPolicy: CheckPolicy;
     resolvingKind: "roll" | "back_off" | null;
   },
@@ -829,9 +828,6 @@ function parseProbeShape(
         "moveAck",
         "An opening response cannot acknowledge a world move.",
       );
-    } else if (options.act) {
-      ctx.recover("moveAck", "moveAck.act_dropped", "A world move acknowledgement was removed.");
-      ctx.notify("act_move_ack_dropped", "moveAck", "A world move acknowledgement was removed.");
     } else if (!isPlainObject(input.moveAck)) {
       ctx.recover("moveAck", "moveAck.invalid", "An invalid move acknowledgement was removed.");
       ctx.notify("move_ack_dropped", "moveAck", "An invalid move acknowledgement was removed.");
@@ -1207,11 +1203,38 @@ function validateSemantics(
       errors.push(issue(`${path}.outcome`, "moveAck.outcome", "Expected a move acknowledgement outcome."));
       valid = false;
     }
-    if (valid) moveAck = { moveId: value.moveId as string, outcome: outcome as MoveAckOutcome };
-    else
+    if (!valid) {
       notices.push(
         makeNotice("move_ack_dropped", path, "An invalid world move acknowledgement was removed."),
       );
+    } else {
+      const deliveredMoveId = context.deliveredMoveId ?? null;
+      if (deliveredMoveId === null) {
+        errors.push(
+          issue(path, "moveAck.unexpected", "A world move acknowledgement arrived with no delivered move."),
+        );
+        notices.push(
+          makeNotice(
+            "move_ack_dropped",
+            path,
+            "A world move acknowledgement was removed because no move was delivered.",
+          ),
+        );
+      } else if (value.moveId !== deliveredMoveId) {
+        errors.push(
+          issue(`${path}.moveId`, "moveAck.unknown", "The acknowledgement must name the delivered move id."),
+        );
+        notices.push(
+          makeNotice(
+            "move_ack_dropped",
+            path,
+            "A world move acknowledgement naming another move was removed.",
+          ),
+        );
+      } else {
+        moveAck = { moveId: value.moveId as string, outcome: outcome as MoveAckOutcome };
+      }
+    }
   }
 
   for (const kind of ["npcs", "quests", "facts", "pressures"] as const) {
@@ -1858,7 +1881,6 @@ export function validateModelResponse(
     context.turnKind === "roll" ? "roll" : context.turnKind === "back_off" ? "back_off" : null;
   const shape = parseProbeShape(input, {
     opening: policy === "opening",
-    act: context.act === true,
     checkPolicy: policy,
     resolvingKind,
   });

@@ -52,6 +52,7 @@ export type OpeningOutcome =
       operations: ValidatedChanges;
       notices: Notice[];
       semanticErrors: ValidationIssue[];
+      move: null;
     }
   | {
       ok: false;
@@ -150,6 +151,7 @@ export function evaluateOpeningResponse(options: OpeningOutcomeOptions): Opening
     operations: reduced.operations,
     notices: reduced.notices,
     semanticErrors: [...validation.semanticErrors, ...reduced.reducerIssues].map(tagSemanticIssue),
+    move: null,
   };
 }
 

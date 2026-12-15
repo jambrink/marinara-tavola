@@ -71,6 +71,8 @@ function makeSnapshot(overrides = {}) {
         status: "active",
         clock: { segments: 4, filled: 0 },
         cadence: 3,
+        lastMoveStoryPoint: 2,
+        nudgedStoryPoint: null,
       },
       {
         id: "pressure:2",
@@ -82,6 +84,8 @@ function makeSnapshot(overrides = {}) {
         status: "active",
         clock: { segments: 4, filled: 0 },
         cadence: 4,
+        lastMoveStoryPoint: 2,
+        nudgedStoryPoint: null,
       },
     ],
     scene: { location: "Dock", presentIds: [] },
@@ -646,7 +650,14 @@ test("roll reveals the stored result exactly, advances a linked miss once, and c
   }
   for (const status of ["resolved", "triggered"]) {
     const inactiveParent = makeSnapshot({
-      pressures: [{ ...makeSnapshot().pressures[0], status }, makeSnapshot().pressures[1]],
+      pressures: [
+        {
+          ...makeSnapshot().pressures[0],
+          status,
+          ...(status === "triggered" ? { clock: { segments: 4, filled: 4 } } : {}),
+        },
+        makeSnapshot().pressures[1],
+      ],
       pendingCheck: pendingFor({ dice: [1, 1], total: 2, band: "miss" }),
     });
     const inactive = evaluateRollResponse({
@@ -659,7 +670,7 @@ test("roll reveals the stored result exactly, advances a linked miss once, and c
     assert.equal(inactive.ok, true, JSON.stringify(inactive));
     if (inactive.ok) {
       assert.equal(inactive.snapshot.pressures[0].status, status);
-      assert.equal(inactive.snapshot.pressures[0].clock.filled, 0);
+      assert.equal(inactive.snapshot.pressures[0].clock.filled, status === "triggered" ? 4 : 0);
       assert.deepEqual(inactive.snapshot.causeLog, []);
       assert.deepEqual(inactive.snapshot.carriedEvents, []);
     }
@@ -877,6 +888,7 @@ test("Turn schema validates act offers, roll reveals, and back off turns", () =>
     },
     roll: rollOutcome.roll,
     backOff: null,
+    move: null,
     operations: rollOutcome.operations,
     notices: rollOutcome.notices,
     model: modelInfo(),
@@ -920,6 +932,7 @@ test("Turn schema validates act offers, roll reveals, and back off turns", () =>
     },
     roll: null,
     backOff: { checkId: parent.pendingCheck.id },
+    move: null,
     operations: backOffOutcome.operations,
     notices: backOffOutcome.notices,
     model: modelInfo(),

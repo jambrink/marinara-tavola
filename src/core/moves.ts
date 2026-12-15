@@ -1,0 +1,310 @@
+import { createHashUint32Stream, uniformInt, type CheckSha256 } from "./check.ts";
+import { RNG_KEY_PATTERN, type MoveAckOutcome } from "./limits.ts";
+import type { RulesTable } from "./rules.ts";
+import {
+  clonePendingMove,
+  type PendingMove,
+  type WorldCarriedEvent,
+  type WorldCauseLogCause,
+  type WorldCauseLogEntry,
+  type WorldPressure,
+  type WorldSnapshot,
+} from "./world.ts";
+
+// Pure pressure-clock and world-move rules. This module has no I/O and no Node
+// imports. Hashing is injected so tests and the server share the same code.
+
+export const TURN_MOVE_OUTCOMES = [
+  "shown",
+  "changed",
+  "deferred",
+  "missing",
+  "offscreen",
+  "superseded",
+] as const;
+export type TurnMoveOutcome = (typeof TURN_MOVE_OUTCOMES)[number];
+
+// Established move resolution stored on a Turn document. The text is the move
+// that was delivered to the GM in that Turn.
+export interface TurnMove {
+  id: string;
+  pressureId: string;
+  text: string;
+  delivery: 1 | 2;
+  outcome: TurnMoveOutcome;
+  ack?: MoveAckOutcome;
+}
+
+export function moveIdFor(storyPoint: number, pressureId: string): string {
+  return `move:${storyPoint}:${pressureId}`;
+}
+
+// A pressure is eligible at a new model Turn story point when it is active and
+// either its cadence has elapsed since its last move or an accepted operation
+// in the previous model Turn nudged it.
+export function pressureEligibleForMove(pressure: WorldPressure, storyPoint: number): boolean {
+  if (pressure.status !== "active") return false;
+  if (storyPoint - pressure.lastMoveStoryPoint >= pressure.cadence) return true;
+  return pressure.nudgedStoryPoint === storyPoint - 1;
+}
+
+function numericPressureId(id: string): number {
+  const separator = id.indexOf(":");
+  return separator === -1 ? Number.NaN : Number(id.slice(separator + 1));
+}
+
+export function eligiblePressuresForMove(
+  pressures: readonly WorldPressure[],
+  storyPoint: number,
+): WorldPressure[] {
+  return pressures
+    .filter((pressure) => pressureEligibleForMove(pressure, storyPoint))
+    .sort((left, right) => {
+      const leftNumber = numericPressureId(left.id);
+      const rightNumber = numericPressureId(right.id);
+      if (leftNumber !== rightNumber) return leftNumber - rightNumber;
+      return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+    });
+}
+
+export interface DeliveredMoveInput {
+  parent: WorldSnapshot;
+  storyPoint: number;
+  rulesVersion: number;
+  rules: RulesTable;
+  seed?: string | null;
+  sha256?: CheckSha256 | null;
+}
+
+export type DeliveredMoveResult =
+  | { ok: true; move: PendingMove | null; selected: boolean }
+  | { ok: false; code: "move.seed" | "move.sha256" };
+
+// The move a non-opening model Turn delivers to the GM. An existing pending
+// move is delivered unchanged. Otherwise selection runs only when no move is
+// pending and picks at most one eligible pressure from the parent snapshot.
+export function deliveredMoveForTurn(input: DeliveredMoveInput): DeliveredMoveResult {
+  if (input.parent.pendingMove !== null) {
+    return { ok: true, move: clonePendingMove(input.parent.pendingMove), selected: false };
+  }
+  const eligible = eligiblePressuresForMove(input.parent.pressures, input.storyPoint);
+  if (eligible.length === 0) return { ok: true, move: null, selected: false };
+  if (typeof input.seed !== "string" || !RNG_KEY_PATTERN.test(input.seed)) {
+    return { ok: false, code: "move.seed" };
+  }
+  if (typeof input.sha256 !== "function") {
+    return { ok: false, code: "move.sha256" };
+  }
+  const material = `${input.seed}|move|${input.parent.rngKey}|${input.rulesVersion}`;
+  const stream = createHashUint32Stream(material, input.sha256);
+  const index = uniformInt(stream, eligible.length);
+  const pressure = eligible[index] as WorldPressure;
+  return {
+    ok: true,
+    selected: true,
+    move: {
+      id: moveIdFor(input.storyPoint, pressure.id),
+      pressureId: pressure.id,
+      text: pressure.nextMove,
+      selectedStoryPoint: input.storyPoint,
+      deliveries: 0,
+    },
+  };
+}
+
+export function deliveredMoveIdForTurn(input: DeliveredMoveInput): string | null {
+  const delivered = deliveredMoveForTurn(input);
+  if (!delivered.ok || delivered.move === null) return null;
+  return delivered.move.id;
+}
+
+export interface PressureEffectState {
+  pressures: WorldPressure[];
+  carriedEvents: WorldCarriedEvent[];
+  causeLog: WorldCauseLogEntry[];
+  pendingMove: PendingMove | null;
+}
+
+// Deterministic carry cap: when the list is over the rules cap, drop the
+// oldest carried event. A model Turn clears parent carry events before adding
+// its own, so only a fixed-size rule can be reached.
+export function pushCarriedEvent(
+  state: PressureEffectState,
+  rules: RulesTable,
+  event: WorldCarriedEvent,
+): void {
+  state.carriedEvents.push(event);
+  if (state.carriedEvents.length > rules.caps.carriedEvents) {
+    state.carriedEvents.splice(0, state.carriedEvents.length - rules.caps.carriedEvents);
+  }
+}
+
+export interface ClockAdvanceResult {
+  advanced: boolean;
+  triggered: boolean;
+}
+
+// Advances one pressure clock by exactly one segment. Active and dormant
+// pressures are eligible; resolved and triggered pressures never advance or
+// return. A full clock marks the pressure triggered, carries the stored
+// consequence, and clears a pending move that named it. The cause log keeps
+// its deterministic oldest-first cap.
+export function advancePressureClock(
+  state: PressureEffectState,
+  input: {
+    pressureId: string;
+    storyPoint: number;
+    ref: string;
+    cause: WorldCauseLogCause;
+    rules: RulesTable;
+  },
+): ClockAdvanceResult {
+  const pressure = state.pressures.find((entry) => entry.id === input.pressureId);
+  if (!pressure) return { advanced: false, triggered: false };
+  if (pressure.status !== "active" && pressure.status !== "dormant") {
+    return { advanced: false, triggered: false };
+  }
+  const segments = pressure.clock.segments;
+  if (pressure.clock.filled >= segments) return { advanced: false, triggered: false };
+  const filled = Math.min(segments, pressure.clock.filled + 1);
+  pressure.clock = { segments, filled };
+  state.causeLog.push({
+    storyPoint: input.storyPoint,
+    pressureId: pressure.id,
+    ref: input.ref,
+    cause: input.cause,
+    filled,
+    segments,
+  });
+  if (state.causeLog.length > input.rules.caps.causeLog) {
+    state.causeLog.splice(0, state.causeLog.length - input.rules.caps.causeLog);
+  }
+  if (filled < segments) return { advanced: true, triggered: false };
+  pressure.status = "triggered";
+  pushCarriedEvent(state, input.rules, {
+    kind: "pressure_triggered",
+    pressureId: pressure.id,
+    consequence: pressure.consequence,
+    storyPoint: input.storyPoint,
+    ref: input.ref,
+  });
+  if (state.pendingMove !== null && state.pendingMove.pressureId === pressure.id) {
+    state.pendingMove = null;
+  }
+  return { advanced: true, triggered: true };
+}
+
+export interface MoveAckInput {
+  moveId: string;
+  outcome: MoveAckOutcome;
+}
+
+// Applies the model's acknowledgment (or missing acknowledgment) for the move
+// delivered in this Turn. A shown or changed ack advances the pressure clock
+// once and clears the move. Deferred or missing moves survive one committed
+// delivery while their pressure is active; the second committed delivery
+// records the move offscreen, advances the clock once, and clears it. If the
+// pressure is resolved or triggered at resolution time the move is superseded:
+// no clock, cause, or carry from the move, it is cleared, and a valid model ack
+// is kept for traceability.
+export function processMoveResolution(input: {
+  state: PressureEffectState;
+  delivered: PendingMove | null;
+  ack: MoveAckInput | null;
+  storyPoint: number;
+  rules: RulesTable;
+}): TurnMove | null {
+  const delivered = input.delivered;
+  if (!delivered) return null;
+  const ack = input.ack !== null && input.ack.moveId === delivered.id ? input.ack : null;
+  const ackOutcome = ack?.outcome ?? null;
+  const delivery: 1 | 2 = delivered.deliveries === 0 ? 1 : 2;
+  const pressure = input.state.pressures.find((entry) => entry.id === delivered.pressureId);
+  if (!pressure || (pressure.status !== "active" && pressure.status !== "dormant")) {
+    input.state.pendingMove = null;
+    return {
+      id: delivered.id,
+      pressureId: delivered.pressureId,
+      text: delivered.text,
+      delivery,
+      outcome: "superseded",
+      ...(ackOutcome !== null ? { ack: ackOutcome } : {}),
+    };
+  }
+  if (ackOutcome === "shown" || ackOutcome === "changed") {
+    advancePressureClock(input.state, {
+      pressureId: pressure.id,
+      storyPoint: input.storyPoint,
+      ref: delivered.id,
+      cause: ackOutcome === "shown" ? "move_shown" : "move_changed",
+      rules: input.rules,
+    });
+    pressure.lastMoveStoryPoint = input.storyPoint;
+    input.state.pendingMove = null;
+    return {
+      id: delivered.id,
+      pressureId: delivered.pressureId,
+      text: delivered.text,
+      delivery,
+      outcome: ackOutcome,
+      ack: ackOutcome,
+    };
+  }
+  const deferred = ackOutcome === "deferred";
+  const deliveries = delivered.deliveries + 1;
+  if (deliveries >= input.rules.moveDeliveriesBeforeOffscreen) {
+    advancePressureClock(input.state, {
+      pressureId: pressure.id,
+      storyPoint: input.storyPoint,
+      ref: delivered.id,
+      cause: "move_offscreen",
+      rules: input.rules,
+    });
+    pressure.lastMoveStoryPoint = input.storyPoint;
+    pushCarriedEvent(input.state, input.rules, {
+      kind: "move_offscreen",
+      pressureId: delivered.pressureId,
+      text: delivered.text,
+      storyPoint: input.storyPoint,
+      ref: delivered.id,
+    });
+    input.state.pendingMove = null;
+    return {
+      id: delivered.id,
+      pressureId: delivered.pressureId,
+      text: delivered.text,
+      delivery,
+      outcome: "offscreen",
+      ...(deferred ? { ack: "deferred" as const } : {}),
+    };
+  }
+  // A pending move may stay pending only on an active pressure. A dormant
+  // pressure cannot hold a pending move, so clear it defensively.
+  if (pressure.status !== "active") {
+    input.state.pendingMove = null;
+    return {
+      id: delivered.id,
+      pressureId: delivered.pressureId,
+      text: delivered.text,
+      delivery,
+      outcome: "superseded",
+      ...(ackOutcome !== null ? { ack: ackOutcome } : {}),
+    };
+  }
+  input.state.pendingMove = {
+    id: delivered.id,
+    pressureId: delivered.pressureId,
+    text: delivered.text,
+    selectedStoryPoint: delivered.selectedStoryPoint,
+    deliveries: 1,
+  };
+  const outcome: TurnMoveOutcome = deferred ? "deferred" : "missing";
+  return {
+    id: delivered.id,
+    pressureId: delivered.pressureId,
+    text: delivered.text,
+    delivery,
+    outcome,
+    ...(deferred ? { ack: "deferred" as const } : {}),
+  };
+}

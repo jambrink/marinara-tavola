@@ -511,7 +511,7 @@ export class TavolaService {
       if (!progress || progress.headTurnId === null) {
         return {
           status: 200,
-          body: { headTurnId: null, headRequestId: null, npcs: [], pressures: [] },
+          body: { headTurnId: null, headRequestId: null, npcs: [], pressures: [], pendingMove: null },
         };
       }
       const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
@@ -527,6 +527,7 @@ export class TavolaService {
           headRequestId: node.requestId,
           npcs: view.npcs,
           pressures: view.pressures,
+          pendingMove: view.pendingMove,
         },
       };
     });

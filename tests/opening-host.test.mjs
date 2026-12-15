@@ -238,9 +238,11 @@ function assertPublicSnapshot(view, label) {
   assert.deepEqual(
     Object.keys(view).sort(),
     [
+      "causeLog",
       "facts",
       "npcs",
       "pendingCheck",
+      "pendingMove",
       "pressures",
       "quests",
       "rulesVersion",
@@ -251,6 +253,8 @@ function assertPublicSnapshot(view, label) {
     `${label}: public snapshot keys`,
   );
   assert.equal(view.pendingCheck, null, `${label}: public snapshot has no pending check`);
+  assert.equal(view.pendingMove, null, `${label}: public snapshot has no pending move`);
+  assert.deepEqual(view.causeLog, [], `${label}: public snapshot has an empty cause log`);
   assert.equal(view.schemaVersion, 1, `${label}: snapshot schema version`);
   assert.equal(view.rulesVersion, 1, `${label}: snapshot rules version`);
   assert.equal(view.storyPoint, 1, `${label}: snapshot story point`);
@@ -584,6 +588,14 @@ test("opening commit writes one Turn and one Progress publish with the expected 
   assert.deepEqual(
     snapshot.pressures.map((entry) => entry.cadence),
     [3, 4],
+  );
+  assert.deepEqual(
+    snapshot.pressures.map((entry) => entry.lastMoveStoryPoint),
+    [1, 1],
+  );
+  assert.deepEqual(
+    snapshot.pressures.map((entry) => entry.nudgedStoryPoint),
+    [null, null],
   );
   assert.equal(snapshot.facts[0].id, "fact:1");
   assert.deepEqual(snapshot.scene, { location: "River dock", presentIds: ["npc:1"] });

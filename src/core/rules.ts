@@ -18,6 +18,7 @@ export interface RulesTable {
   readonly version: typeof RULES_VERSION;
   readonly clockSegments: number;
   readonly pressureCadence: readonly number[];
+  readonly moveDeliveriesBeforeOffscreen: number;
   readonly caps: RulesCaps;
   readonly budgets: RulesBudgets;
   readonly opening: {
@@ -35,6 +36,9 @@ const RULES_V1_OBJECT: RulesTable = Object.freeze({
   version: RULES_VERSION,
   clockSegments: 4,
   pressureCadence: Object.freeze([3, 4, 5, 6]),
+  // A move survives one committed model delivery without shown/changed
+  // acknowledgment. The second committed delivery records it offscreen.
+  moveDeliveriesBeforeOffscreen: 2,
   caps: Object.freeze({
     npcs: 60,
     openQuests: 20,

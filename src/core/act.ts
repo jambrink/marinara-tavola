@@ -18,6 +18,8 @@ import {
 import { tagSemanticIssue } from "./semantic-effects.ts";
 import type { CheckSha256 } from "./check.ts";
 import type { ChoiceKind } from "./limits.ts";
+import { deliveredMoveIdForTurn, type TurnMove } from "./moves.ts";
+import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 import type { WorldSnapshot } from "./world.ts";
 
 export interface ActReduceOptions {
@@ -59,6 +61,7 @@ export type ActOutcome =
       operations: ValidatedChanges;
       notices: Notice[];
       semanticErrors: ValidationIssue[];
+      move: TurnMove | null;
     }
   | {
       ok: false;
@@ -76,11 +79,25 @@ export function actRepairIssues(outcome: Extract<ActOutcome, { ok: false }>): Va
 // Ordinary Act path: one validator, then the shared sequential reducer.
 export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
   const existing = options.existing ?? existingFromSnapshot(options.parent);
+  const rulesVersion = options.rulesVersion ?? RULES_VERSION;
+  const storyPoint = options.storyPoint ?? options.parent.storyPoint + 1;
+  const rules = rulesForVersion(rulesVersion);
+  const deliveredMoveId =
+    rules && options.parent.schemaVersion === 1
+      ? deliveredMoveIdForTurn({
+          parent: options.parent,
+          storyPoint,
+          rulesVersion,
+          rules,
+          seed: options.seed ?? null,
+          sha256: options.sha256 ?? null,
+        })
+      : null;
   const validation = validateModelResponse(options.raw, {
     probeId: options.probeId,
     opening: false,
-    act: true,
     existing,
+    deliveredMoveId,
     ...(options.actionKind !== undefined ? { actionKind: options.actionKind } : {}),
   });
   if (!validation.ok) {
@@ -148,5 +165,6 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
     operations: reduced.operations,
     notices: reduced.notices,
     semanticErrors: [...validation.semanticErrors, ...reduced.reducerIssues].map(tagSemanticIssue),
+    move: reduced.move,
   };
 }

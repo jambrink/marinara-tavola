@@ -373,6 +373,9 @@ function openingTurnDocument(id, campaignId, snapshot) {
       recap: "Fixture recap.",
       choices: [],
     },
+    roll: null,
+    backOff: null,
+    move: null,
     operations: { npcs: [], quests: [], facts: [], pressures: [] },
     notices: [],
     model: {
@@ -409,6 +412,9 @@ function correctionTurnDocument(id, campaignId, parentId, snapshot, edits) {
     storyPoint: snapshot.storyPoint,
     rulesVersion: 1,
     response: { beats: [], recap: "Base recap.", choices: [] },
+    roll: null,
+    backOff: null,
+    move: null,
     operations: { npcs: [], quests: [], facts: [], pressures: [] },
     notices: [],
     model: null,
@@ -2685,6 +2691,8 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
 
   let currentPending = pendingCheck;
   let headRequestId = "req-try-1";
+  const filledByCycle = [1, 3, 4, 4];
+  const statusByCycle = ["active", "active", "triggered", "triggered"];
   for (let cycle = 1; cycle <= 4; cycle += 1) {
     const rollRequestId = `req-roll-${cycle}`;
     const started = await startRoll(host.invoke, campaignId, rollRequestId, headRequestId, currentPending.id);
@@ -2694,19 +2702,106 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
     const rollTurn = host.documents.peek(started.body.turnId).data;
     assert.equal(rollTurn.roll.band, "miss");
     const pressure = rollTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
-    assert.equal(pressure.clock.filled, cycle);
-    assert.equal(rollTurn.stateAfter.causeLog.length, cycle);
-    assert.deepEqual(rollTurn.stateAfter.causeLog[cycle - 1], {
-      storyPoint: 3 + (cycle - 1) * 2,
-      pressureId: "pressure:1",
-      ref: expectedCheckIds[cycle - 1],
-      cause: "check_miss",
-      filled: cycle,
-      segments: 4,
-    });
-    if (cycle < 4) {
-      assert.equal(pressure.status, "active");
+    assert.equal(pressure.clock.filled, filledByCycle[cycle - 1]);
+    assert.equal(pressure.status, statusByCycle[cycle - 1]);
+    if (cycle === 1) {
+      assert.deepEqual(rollTurn.stateAfter.causeLog, [
+        {
+          storyPoint: 3,
+          pressureId: "pressure:1",
+          ref: expectedCheckIds[0],
+          cause: "check_miss",
+          filled: 1,
+          segments: 4,
+        },
+      ]);
+      assert.equal(pressure.lastMoveStoryPoint, 1);
+      assert.equal(rollTurn.move, null);
       assert.deepEqual(rollTurn.stateAfter.carriedEvents, []);
+    } else if (cycle === 2) {
+      assert.deepEqual(rollTurn.stateAfter.causeLog, [
+        {
+          storyPoint: 3,
+          pressureId: "pressure:1",
+          ref: expectedCheckIds[0],
+          cause: "check_miss",
+          filled: 1,
+          segments: 4,
+        },
+        {
+          storyPoint: 5,
+          pressureId: "pressure:1",
+          ref: expectedCheckIds[1],
+          cause: "check_miss",
+          filled: 2,
+          segments: 4,
+        },
+        {
+          storyPoint: 5,
+          pressureId: "pressure:1",
+          ref: "move:4:pressure:1",
+          cause: "move_offscreen",
+          filled: 3,
+          segments: 4,
+        },
+      ]);
+      assert.equal(pressure.lastMoveStoryPoint, 5);
+      assert.deepEqual(rollTurn.move, {
+        id: "move:4:pressure:1",
+        pressureId: "pressure:1",
+        text: "Close the gates",
+        delivery: 2,
+        outcome: "offscreen",
+      });
+      assert.deepEqual(rollTurn.stateAfter.carriedEvents, [
+        {
+          kind: "move_offscreen",
+          pressureId: "pressure:1",
+          text: "Close the gates",
+          storyPoint: 5,
+          ref: "move:4:pressure:1",
+        },
+      ]);
+      assert.equal(rollTurn.stateAfter.pendingMove, null);
+    } else if (cycle === 3) {
+      assert.equal(rollTurn.stateAfter.causeLog.length, 4);
+      assert.deepEqual(rollTurn.stateAfter.causeLog[3], {
+        storyPoint: 7,
+        pressureId: "pressure:1",
+        ref: expectedCheckIds[2],
+        cause: "check_miss",
+        filled: 4,
+        segments: 4,
+      });
+      assert.equal(pressure.lastMoveStoryPoint, 5);
+      assert.equal(rollTurn.move, null);
+      assert.deepEqual(rollTurn.stateAfter.carriedEvents, [
+        {
+          kind: "pressure_triggered",
+          pressureId: "pressure:1",
+          consequence: "The river is sealed.",
+          storyPoint: 7,
+          ref: expectedCheckIds[2],
+        },
+      ]);
+      const triggeredView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${started.body.turnId}`);
+      assert.equal(triggeredView.status, 200, JSON.stringify(triggeredView.body));
+      const viewPressure = triggeredView.body.turn.stateAfter.pressures.find(
+        (entry) => entry.id === "pressure:1",
+      );
+      assert.equal(viewPressure.status, "triggered");
+      assert.equal(viewPressure.consequence, "The river is sealed.");
+      assert.equal(Object.hasOwn(viewPressure, "nextMove"), false);
+      assert.equal(Object.hasOwn(viewPressure, "goal"), false);
+      assert.deepEqual(triggeredView.body.turn.stateAfter.causeLog, rollTurn.stateAfter.causeLog);
+    } else {
+      assert.equal(rollTurn.stateAfter.causeLog.length, 4);
+      assert.equal(pressure.lastMoveStoryPoint, 5);
+      assert.equal(rollTurn.move, null);
+      assert.deepEqual(rollTurn.stateAfter.carriedEvents, []);
+      assert.equal(rollTurn.stateAfter.pendingMove, null);
+    }
+    if (cycle < 4) {
       const nextTryRequestId = `req-try-${cycle + 1}`;
       const tryStarted = await startAct(host.invoke, campaignId, nextTryRequestId, rollRequestId, {
         kind: "try",
@@ -2728,34 +2823,58 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
         }),
       );
       assert.equal(currentPending.result.band, "miss");
-      headRequestId = nextTryRequestId;
-    } else {
-      assert.equal(pressure.status, "triggered");
-      assert.equal(pressure.clock.filled, 4);
-      assert.deepEqual(rollTurn.stateAfter.carriedEvents, [
-        {
-          kind: "pressure_triggered",
+      if (cycle === 1) {
+        // Try 2 at story point 4 selects the pressure:1 world move.
+        assert.ok(currentPending.offer.pressureId === "pressure:1");
+        assert.deepEqual(tryTurn.move, {
+          id: "move:4:pressure:1",
           pressureId: "pressure:1",
-          consequence: "The river is sealed.",
-          storyPoint: 9,
-          ref: expectedCheckIds[3],
-        },
-      ]);
-      const nextAct = await commitAct(host.invoke, campaignId, "req-next", rollRequestId, {
-        kind: "say",
-        text: "Face the flood.",
-      });
-      const promptText = host.models.calls.chatInputs[9].messages[2].content;
-      assert.ok(promptText.includes("Carried events"));
-      assert.ok(promptText.includes("Pressure pressure:1 triggered at story point 9"));
-      assert.ok(promptText.includes("The river is sealed."));
-      const nextTurn = host.documents.peek(nextAct.turnId).data;
-      assert.deepEqual(nextTurn.stateAfter.carriedEvents, []);
-      const triggered = nextTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
-      assert.equal(triggered.status, "triggered");
-      assert.equal(triggered.clock.filled, 4);
+          text: "Close the gates",
+          delivery: 1,
+          outcome: "missing",
+        });
+        assert.deepEqual(tryTurn.stateAfter.pendingMove, {
+          id: "move:4:pressure:1",
+          pressureId: "pressure:1",
+          text: "Close the gates",
+          selectedStoryPoint: 4,
+          deliveries: 1,
+        });
+        const try2Prompt = host.models.calls.chatInputs[3].messages[2].content;
+        assert.ok(try2Prompt.includes("Move id: move:4:pressure:1"));
+        assert.ok(try2Prompt.includes("Close the gates"));
+      } else if (cycle === 2) {
+        // Try 3 at story point 6 receives the offscreen event and clears it.
+        assert.ok(currentPending.offer.pressureId === "pressure:1");
+        assert.equal(tryTurn.move, null);
+        assert.equal(tryTurn.stateAfter.pendingMove, null);
+        assert.deepEqual(tryTurn.stateAfter.carriedEvents, []);
+        const try3Prompt = host.models.calls.chatInputs[5].messages[2].content;
+        assert.ok(try3Prompt.includes("move:4:pressure:1"));
+        assert.ok(try3Prompt.includes("happened offscreen at story point 5: Close the gates"));
+      } else {
+        // Try 4 at story point 8 receives the trigger and loses the inactive link.
+        assert.equal(currentPending.offer.pressureId, undefined);
+        assert.equal(tryTurn.move, null);
+        assert.deepEqual(tryTurn.stateAfter.carriedEvents, []);
+        const try4Prompt = host.models.calls.chatInputs[7].messages[2].content;
+        assert.ok(try4Prompt.includes("Pressure pressure:1 triggered at story point 7"));
+        assert.ok(try4Prompt.includes("The river is sealed."));
+      }
+      headRequestId = nextTryRequestId;
     }
   }
+  const nextAct = await commitAct(host.invoke, campaignId, "req-next", "req-roll-4", {
+    kind: "say",
+    text: "Face the flood.",
+  });
+  const nextPrompt = host.models.calls.chatInputs[9].messages[2].content;
+  assert.equal(nextPrompt.includes("Carried events"), false);
+  const nextTurn = host.documents.peek(nextAct.turnId).data;
+  assert.deepEqual(nextTurn.stateAfter.carriedEvents, []);
+  const triggered = nextTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+  assert.equal(triggered.status, "triggered");
+  assert.equal(triggered.clock.filled, 4);
   assert.equal(recordsOfKind(host.documents, "turn").length, 10);
   assert.equal(tried.turnId, host.documents.peek(progressIdFor(campaignId)).data.nodes[1].turnId);
 });
@@ -2794,6 +2913,600 @@ test("an unverified Roll whose Progress write landed replays as committed withou
   const progress = host.documents.peek(progressId).data;
   assert.equal(progress.headTurnId, started.body.turnId);
   assert.equal(progress.inflight, null);
+});
+
+test("a selected world move is delivered, acknowledged shown, and replayed without new selection or effects", async (t) => {
+  let act3Prompt = "";
+  let selectedMoveId = null;
+  const host = finishHost(
+    t,
+    await setup({
+      "conn-1": {
+        chat: (messages, _options, callNumber) => {
+          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber <= 3) return responseOk(actResponse());
+          act3Prompt = messages[messages.length - 1].content;
+          const match = /Move id: (move:\d+:pressure:\d+)/u.exec(act3Prompt);
+          selectedMoveId = match ? match[1] : null;
+          return responseOk(
+            actResponse({
+              moveAck: { moveId: selectedMoveId, outcome: "shown" },
+            }),
+          );
+        },
+      },
+    }),
+  );
+  const created = await createCampaign(host.invoke);
+  const campaignId = created.campaign.id;
+  await openCampaign(host.invoke, campaignId, "req-open");
+  await commitAct(host.invoke, campaignId, "req-act-1", "req-open", { kind: "say", text: "One." });
+  await commitAct(host.invoke, campaignId, "req-act-2", "req-act-1", { kind: "say", text: "Two." });
+  const moved = await commitAct(host.invoke, campaignId, "req-act-3", "req-act-2", {
+    kind: "say",
+    text: "Three.",
+  });
+  assert.equal(selectedMoveId, "move:4:pressure:1");
+  assert.equal(host.models.calls.chatComplete, 4);
+  assert.ok(act3Prompt.includes("World move for this turn (established event):"));
+  assert.ok(act3Prompt.includes("Move id: move:4:pressure:1"));
+  assert.ok(act3Prompt.includes('"moveId": "move:4:pressure:1"'));
+  assert.ok(act3Prompt.includes("Close the gates"));
+  assert.ok(act3Prompt.includes("shown, changed, or deferred"));
+
+  const turn = host.documents.peek(moved.turnId).data;
+  assert.equal(turn.storyPoint, 4);
+  assert.deepEqual(turn.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    delivery: 1,
+    outcome: "shown",
+    ack: "shown",
+  });
+  const pressure = turn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+  assert.deepEqual(pressure.clock, { segments: 4, filled: 1 });
+  assert.equal(pressure.lastMoveStoryPoint, 4);
+  assert.equal(turn.stateAfter.pendingMove, null);
+  assert.deepEqual(turn.stateAfter.carriedEvents, []);
+  assert.deepEqual(turn.stateAfter.causeLog, [
+    {
+      storyPoint: 4,
+      pressureId: "pressure:1",
+      ref: "move:4:pressure:1",
+      cause: "move_shown",
+      filled: 1,
+      segments: 4,
+    },
+  ]);
+
+  const snapshotJson = canonicalJson(turn.stateAfter);
+  const callsBeforeReplay = host.models.calls.chatComplete;
+  const progressBeforeReplay = host.documents.peek(progressIdFor(campaignId)).data;
+  const replay = await startAct(host.invoke, campaignId, "req-act-3", "req-act-2", {
+    kind: "say",
+    text: "Three.",
+  });
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.deepEqual(replay.body, { status: "committed", turnId: moved.turnId });
+  assert.equal(host.models.calls.chatComplete, callsBeforeReplay);
+  assert.equal(
+    host.documents.peek(progressIdFor(campaignId)).data.nodes.length,
+    progressBeforeReplay.nodes.length,
+  );
+  assert.equal(canonicalJson(host.documents.peek(moved.turnId).data.stateAfter), snapshotJson);
+
+  const models2 = createFakeLanguageModels({ "conn-1": {} });
+  const logger2 = createFakeLogger();
+  const service2 = createTavolaService({
+    documents: host.documents.store,
+    languageModels: models2.host,
+    logger: logger2.logger,
+  });
+  t.after(() => service2.dispose());
+  const app2 = createFakeApp();
+  registerTavolaRoutes(app2.app, service2);
+  const restartReplay = await app2.invoke(
+    "POST",
+    `/campaigns/${campaignId}/turns`,
+    actBody("req-act-3", "req-act-2", { kind: "say", text: "Three." }),
+  );
+  assert.equal(restartReplay.status, 200, JSON.stringify(restartReplay.body));
+  assert.deepEqual(restartReplay.body, { status: "committed", turnId: moved.turnId });
+  assert.equal(models2.calls.chatComplete, 0);
+  assert.equal(host.documents.peek(progressIdFor(campaignId)).data.headTurnId, moved.turnId);
+  assert.equal(canonicalJson(host.documents.peek(moved.turnId).data.stateAfter), snapshotJson);
+
+  const view = await host.invoke("GET", `/campaigns/${campaignId}/turns/${moved.turnId}`);
+  assert.equal(view.status, 200, JSON.stringify(view.body));
+  assert.deepEqual(view.body.turn.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    delivery: 1,
+    outcome: "shown",
+    ack: "shown",
+    text: "Close the gates",
+  });
+  assert.equal(view.body.turn.stateAfter.pendingMove, null);
+  assert.deepEqual(view.body.turn.stateAfter.causeLog, turn.stateAfter.causeLog);
+  assert.equal(
+    callCount(host.documents, "list", (entry) => entry.kind === "turn"),
+    0,
+  );
+});
+
+test("a deferred move stays pending, is redacted in public views, survives a correction without a model call, and resolves offscreen", async (t) => {
+  let act3Prompt = "";
+  let act4Prompt = "";
+  let selectedMoveId = null;
+  const host = finishHost(
+    t,
+    await setup({
+      "conn-1": {
+        chat: (messages, _options, callNumber) => {
+          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber <= 3) return responseOk(actResponse());
+          const user = messages[messages.length - 1].content;
+          if (callNumber === 4) {
+            act3Prompt = user;
+            const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);
+            selectedMoveId = match ? match[1] : null;
+            return responseOk(
+              actResponse({
+                moveAck: { moveId: selectedMoveId, outcome: "deferred" },
+              }),
+            );
+          }
+          act4Prompt = user;
+          return responseOk(actResponse());
+        },
+      },
+    }),
+  );
+  const created = await createCampaign(host.invoke);
+  const campaignId = created.campaign.id;
+  await openCampaign(host.invoke, campaignId, "req-open");
+  await commitAct(host.invoke, campaignId, "req-act-1", "req-open", { kind: "say", text: "One." });
+  await commitAct(host.invoke, campaignId, "req-act-2", "req-act-1", { kind: "say", text: "Two." });
+  const deferred = await commitAct(host.invoke, campaignId, "req-act-3", "req-act-2", {
+    kind: "say",
+    text: "Three.",
+  });
+  assert.equal(selectedMoveId, "move:4:pressure:1");
+  assert.ok(act3Prompt.includes("Move id: move:4:pressure:1"));
+  const act3Turn = host.documents.peek(deferred.turnId).data;
+  assert.deepEqual(act3Turn.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    delivery: 1,
+    outcome: "deferred",
+    ack: "deferred",
+  });
+  assert.deepEqual(act3Turn.stateAfter.pendingMove, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    selectedStoryPoint: 4,
+    deliveries: 1,
+  });
+  const act3Pressure = act3Turn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+  assert.deepEqual(act3Pressure.clock, { segments: 4, filled: 0 });
+  assert.equal(act3Pressure.lastMoveStoryPoint, 1);
+  assert.deepEqual(act3Turn.stateAfter.causeLog, []);
+  assert.deepEqual(act3Turn.stateAfter.carriedEvents, []);
+
+  const turnView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${deferred.turnId}`);
+  assert.equal(turnView.status, 200, JSON.stringify(turnView.body));
+  assert.deepEqual(turnView.body.turn.stateAfter.pendingMove, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    deliveries: 1,
+  });
+  assert.deepEqual(turnView.body.turn.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    delivery: 1,
+    outcome: "deferred",
+    ack: "deferred",
+  });
+  assert.equal(JSON.stringify(turnView.body).includes("Close the gates"), false);
+  assert.equal(JSON.stringify(turnView.body).includes("selectedStoryPoint"), false);
+  assertNoHiddenKeys(turnView.body, "deferred move turn view");
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.deepEqual(detail.body.headTurn.stateAfter.pendingMove, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    deliveries: 1,
+  });
+  assert.equal(JSON.stringify(detail.body).includes("Close the gates"), false);
+  assertNoHiddenKeys(detail.body, "deferred move campaign detail");
+  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plans.status, 200, JSON.stringify(plans.body));
+  assert.deepEqual(plans.body.pendingMove, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    selectedStoryPoint: 4,
+    deliveries: 1,
+  });
+
+  const callsBeforeCorrection = host.models.calls.chatComplete;
+  const corrected = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
+    requestId: "req-corr-move",
+    expectedHeadRequestId: "req-act-3",
+    edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Changed." } }],
+  });
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+  assert.equal(host.models.calls.chatComplete, callsBeforeCorrection);
+  const correctionTurn = host.documents.peek(corrected.body.turnId).data;
+  assert.equal(correctionTurn.move, null);
+  assert.equal(correctionTurn.stateAfter.storyPoint, act3Turn.storyPoint);
+  assert.equal(correctionTurn.stateAfter.rngKey, act3Turn.stateAfter.rngKey);
+  assert.equal(
+    canonicalJson(correctionTurn.stateAfter.pendingMove),
+    canonicalJson(act3Turn.stateAfter.pendingMove),
+  );
+  assert.equal(
+    canonicalJson(correctionTurn.stateAfter.pressures),
+    canonicalJson(act3Turn.stateAfter.pressures),
+  );
+  assert.equal(
+    canonicalJson(correctionTurn.stateAfter.carriedEvents),
+    canonicalJson(act3Turn.stateAfter.carriedEvents),
+  );
+  assert.equal(
+    canonicalJson(correctionTurn.stateAfter.causeLog),
+    canonicalJson(act3Turn.stateAfter.causeLog),
+  );
+  const correctionView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${corrected.body.turnId}`);
+  assert.equal(correctionView.body.turn.move, null);
+  assert.deepEqual(correctionView.body.turn.stateAfter.pendingMove, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    deliveries: 1,
+  });
+  assert.equal(JSON.stringify(correctionView.body).includes("Close the gates"), false);
+
+  const offscreen = await commitAct(host.invoke, campaignId, "req-act-4", "req-corr-move", {
+    kind: "say",
+    text: "Wait.",
+  });
+  assert.ok(act4Prompt.includes("Move id: move:4:pressure:1"));
+  assert.ok(act4Prompt.includes("Close the gates"));
+  const act4Turn = host.documents.peek(offscreen.turnId).data;
+  assert.equal(act4Turn.storyPoint, 5);
+  assert.deepEqual(act4Turn.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    delivery: 2,
+    outcome: "offscreen",
+  });
+  assert.equal(act4Turn.stateAfter.pendingMove, null);
+  const act4Pressure = act4Turn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+  assert.deepEqual(act4Pressure.clock, { segments: 4, filled: 1 });
+  assert.equal(act4Pressure.lastMoveStoryPoint, 5);
+  assert.deepEqual(act4Turn.stateAfter.causeLog, [
+    {
+      storyPoint: 5,
+      pressureId: "pressure:1",
+      ref: "move:4:pressure:1",
+      cause: "move_offscreen",
+      filled: 1,
+      segments: 4,
+    },
+  ]);
+  assert.deepEqual(act4Turn.stateAfter.carriedEvents, [
+    {
+      kind: "move_offscreen",
+      pressureId: "pressure:1",
+      text: "Close the gates",
+      storyPoint: 5,
+      ref: "move:4:pressure:1",
+    },
+  ]);
+  const act4View = await host.invoke("GET", `/campaigns/${campaignId}/turns/${offscreen.turnId}`);
+  assert.deepEqual(act4View.body.turn.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    delivery: 2,
+    outcome: "offscreen",
+    text: "Close the gates",
+  });
+  assert.deepEqual(act4View.body.turn.stateAfter.causeLog, act4Turn.stateAfter.causeLog);
+  assert.equal(act4View.body.turn.stateAfter.pendingMove, null);
+  const plansAfter = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plansAfter.body.pendingMove, null);
+  assert.equal(
+    callCount(host.documents, "list", (entry) => entry.kind === "turn"),
+    0,
+  );
+});
+
+test("cancelling a move-carrying turn leaves the head and pending move unchanged", async (t) => {
+  let resolveLate;
+  const late = new Promise((resolve) => {
+    resolveLate = resolve;
+  });
+  const host = finishHost(
+    t,
+    await setup({
+      "conn-1": {
+        chat: (_messages, _options, callNumber) => {
+          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber <= 3) return responseOk(actResponse());
+          return late;
+        },
+      },
+    }),
+  );
+  const created = await createCampaign(host.invoke);
+  const campaignId = created.campaign.id;
+  await openCampaign(host.invoke, campaignId, "req-open");
+  await commitAct(host.invoke, campaignId, "req-act-1", "req-open", { kind: "say", text: "One." });
+  await commitAct(host.invoke, campaignId, "req-act-2", "req-act-1", { kind: "say", text: "Two." });
+  const progressBefore = host.documents.peek(progressIdFor(campaignId)).data;
+  const headBefore = host.documents.peek(progressBefore.headTurnId).data;
+  const turnsBefore = recordsOfKind(host.documents, "turn").length;
+  const started = await startAct(host.invoke, campaignId, "req-act-cancel-move", "req-act-2", {
+    kind: "say",
+    text: "Three.",
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(() => host.models.calls.chatComplete === 4, "pending move act call");
+  const prompt = host.models.calls.chatInputs[3].messages[2].content;
+  assert.ok(prompt.includes("Move id: move:4:pressure:1"));
+  const cancel = await host.invoke("POST", `/jobs/${started.body.jobId}/cancel`);
+  assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+  assert.equal(cancel.body.status, "cancelled");
+  const afterCancel = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(afterCancel.inflight, null);
+  assert.equal(afterCancel.headTurnId, progressBefore.headTurnId);
+  assert.equal(afterCancel.nodes.length, progressBefore.nodes.length);
+  assert.equal(recordsOfKind(host.documents, "turn").length, turnsBefore);
+  const headAfter = host.documents.peek(afterCancel.headTurnId).data;
+  assert.equal(headAfter.stateAfter.pendingMove, null);
+  assert.equal(canonicalJson(headAfter.stateAfter), canonicalJson(headBefore.stateAfter));
+
+  resolveLate(responseOk(actResponse({ moveAck: { moveId: "move:4:pressure:1", outcome: "shown" } })));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const afterLate = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(recordsOfKind(host.documents, "turn").length, turnsBefore);
+  assert.equal(afterLate.headTurnId, progressBefore.headTurnId);
+  assert.equal(afterLate.inflight, null);
+  assert.equal(
+    canonicalJson(host.documents.peek(afterLate.headTurnId).data.stateAfter),
+    canonicalJson(headBefore.stateAfter),
+  );
+});
+
+test("an unverified move-carrying publication leaves the head and pending move unchanged", async (t) => {
+  let selectedMoveId = null;
+  const host = finishHost(
+    t,
+    await setup({
+      "conn-1": {
+        chat: (messages, _options, callNumber) => {
+          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber <= 3) return responseOk(actResponse());
+          const user = messages[messages.length - 1].content;
+          const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);
+          selectedMoveId = match ? match[1] : null;
+          return responseOk(actResponse({ moveAck: { moveId: selectedMoveId, outcome: "shown" } }));
+        },
+      },
+    }),
+  );
+  const created = await createCampaign(host.invoke);
+  const campaignId = created.campaign.id;
+  await openCampaign(host.invoke, campaignId, "req-open");
+  await commitAct(host.invoke, campaignId, "req-act-1", "req-open", { kind: "say", text: "One." });
+  await commitAct(host.invoke, campaignId, "req-act-2", "req-act-1", { kind: "say", text: "Two." });
+  const progressId = progressIdFor(campaignId);
+  const progressBefore = host.documents.peek(progressId).data;
+  const headBefore = host.documents.peek(progressBefore.headTurnId).data;
+  let updateFaultSeen = false;
+  host.documents.faults.add({
+    op: "update",
+    when: (input) => {
+      if (
+        input.id === progressId &&
+        input.data.inflight === null &&
+        Array.isArray(input.data.nodes) &&
+        input.data.nodes.length === progressBefore.nodes.length + 1
+      ) {
+        updateFaultSeen = true;
+        return true;
+      }
+      return false;
+    },
+    mode: "error",
+    times: 1,
+  });
+  host.documents.faults.add({
+    op: "getById",
+    when: (input) => updateFaultSeen && input.id === progressId,
+    mode: "error",
+    times: 1,
+  });
+  const started = await startAct(host.invoke, campaignId, "req-act-unverified-move", "req-act-2", {
+    kind: "say",
+    text: "Three.",
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "failed", JSON.stringify(settled.body));
+  assert.equal(settled.body.error.code, "publication_unverified");
+  assert.equal(selectedMoveId, "move:4:pressure:1");
+  const progressAfter = host.documents.peek(progressId).data;
+  assert.equal(progressAfter.headTurnId, progressBefore.headTurnId);
+  assert.equal(progressAfter.nodes.length, progressBefore.nodes.length);
+  const headAfter = host.documents.peek(progressAfter.headTurnId).data;
+  assert.equal(headAfter.stateAfter.pendingMove, null);
+  assert.equal(canonicalJson(headAfter.stateAfter), canonicalJson(headBefore.stateAfter));
+  assert.equal(
+    callCount(host.documents, "list", (entry) => entry.kind === "turn"),
+    0,
+  );
+});
+
+test("a landed unverified move-carrying publication replays as committed with the same move and no second effects", async (t) => {
+  for (const outcome of ["shown", "deferred"]) {
+    let selectedMoveId = null;
+    const host = finishHost(
+      t,
+      await setup({
+        "conn-1": {
+          chat: (messages, _options, callNumber) => {
+            if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+            if (callNumber <= 3) return responseOk(actResponse());
+            const user = messages[messages.length - 1].content;
+            const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);
+            selectedMoveId = match ? match[1] : null;
+            return responseOk(actResponse({ moveAck: { moveId: selectedMoveId, outcome } }));
+          },
+        },
+      }),
+    );
+    const created = await createCampaign(host.invoke);
+    const campaignId = created.campaign.id;
+    await openCampaign(host.invoke, campaignId, "req-open");
+    await commitAct(host.invoke, campaignId, "req-act-1", "req-open", { kind: "say", text: "One." });
+    await commitAct(host.invoke, campaignId, "req-act-2", "req-act-1", { kind: "say", text: "Two." });
+    const progressId = progressIdFor(campaignId);
+    const requestId = `req-act-landed-move-${outcome}`;
+    const action = { kind: "say", text: "Three." };
+    const landed = (nodes) => nodes.some((entry) => entry.requestId === requestId);
+    host.documents.faults.add({
+      op: "update",
+      when: (input) => input.id === progressId && input.data.inflight === null && landed(input.data.nodes),
+      mode: "error_after_write",
+      times: 1,
+    });
+    host.documents.faults.add({
+      op: "getById",
+      when: (input, current) => input.id === progressId && current !== null && landed(current.data.nodes),
+      mode: "error",
+      times: 1,
+    });
+    const started = await startAct(host.invoke, campaignId, requestId, "req-act-2", action);
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
+    assert.equal(settled.body.status, "failed", JSON.stringify(settled.body));
+    assert.equal(settled.body.error.code, "publication_unverified");
+    assert.equal(selectedMoveId, "move:4:pressure:1");
+    const turnId = started.body.turnId;
+    const turn = host.documents.peek(turnId).data;
+    assert.deepEqual(turn.move, {
+      id: "move:4:pressure:1",
+      pressureId: "pressure:1",
+      text: "Close the gates",
+      delivery: 1,
+      outcome,
+      ack: outcome,
+    });
+    const stateJson = canonicalJson(turn.stateAfter);
+    const causeCount = turn.stateAfter.causeLog.length;
+    const pendingJson = canonicalJson(turn.stateAfter.pendingMove);
+    const carryJson = canonicalJson(turn.stateAfter.carriedEvents);
+    if (outcome === "shown") {
+      assert.equal(causeCount, 1);
+      assert.equal(turn.stateAfter.pendingMove, null);
+      assert.deepEqual(turn.stateAfter.pressures[0].clock, { segments: 4, filled: 1 });
+    } else {
+      assert.equal(causeCount, 0);
+      assert.deepEqual(turn.stateAfter.pendingMove, {
+        id: "move:4:pressure:1",
+        pressureId: "pressure:1",
+        text: "Close the gates",
+        selectedStoryPoint: 4,
+        deliveries: 1,
+      });
+      assert.deepEqual(turn.stateAfter.pressures[0].clock, { segments: 4, filled: 0 });
+    }
+    const landedProgress = host.documents.peek(progressId).data;
+    assert.equal(landedProgress.headTurnId, turnId);
+    assert.ok(landed(landedProgress.nodes));
+    const nodeCount = landedProgress.nodes.length;
+
+    const callsBeforeReplay = host.models.calls.chatComplete;
+    const replay = await startAct(host.invoke, campaignId, requestId, "req-act-2", action);
+    assert.equal(replay.status, 200, JSON.stringify(replay.body));
+    assert.deepEqual(replay.body, { status: "committed", turnId });
+    assert.equal(host.models.calls.chatComplete, callsBeforeReplay);
+    const replayedProgress = host.documents.peek(progressId).data;
+    assert.equal(replayedProgress.nodes.length, nodeCount);
+    assert.equal(replayedProgress.headTurnId, turnId);
+    const replayedTurn = host.documents.peek(turnId).data;
+    assert.deepEqual(replayedTurn, turn);
+    assert.equal(canonicalJson(replayedTurn.stateAfter), stateJson);
+    assert.equal(replayedTurn.stateAfter.causeLog.length, causeCount);
+    assert.equal(canonicalJson(replayedTurn.stateAfter.pendingMove), pendingJson);
+    assert.equal(canonicalJson(replayedTurn.stateAfter.carriedEvents), carryJson);
+    assert.deepEqual(replayedTurn.move, turn.move);
+    assert.equal(
+      callCount(host.documents, "list", (entry) => entry.kind === "turn"),
+      0,
+    );
+  }
+});
+
+test("a wrong-id moveAck commits after exactly one model call with no repair", async (t) => {
+  let selectedMoveId = null;
+  const host = finishHost(
+    t,
+    await setup({
+      "conn-1": {
+        chat: (messages, _options, callNumber) => {
+          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber <= 3) return responseOk(actResponse());
+          const user = messages[messages.length - 1].content;
+          const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);
+          selectedMoveId = match ? match[1] : null;
+          return responseOk(
+            actResponse({
+              moveAck: { moveId: "move:4:pressure:99", outcome: "shown" },
+            }),
+          );
+        },
+      },
+    }),
+  );
+  const created = await createCampaign(host.invoke);
+  const campaignId = created.campaign.id;
+  await openCampaign(host.invoke, campaignId, "req-open");
+  await commitAct(host.invoke, campaignId, "req-act-1", "req-open", { kind: "say", text: "One." });
+  await commitAct(host.invoke, campaignId, "req-act-2", "req-act-1", { kind: "say", text: "Two." });
+  const callsBefore = host.models.calls.chatComplete;
+  const moved = await commitAct(host.invoke, campaignId, "req-act-3", "req-act-2", {
+    kind: "say",
+    text: "Three.",
+  });
+  assert.equal(selectedMoveId, "move:4:pressure:1");
+  assert.equal(host.models.calls.chatComplete, callsBefore + 1, "one call, no repair");
+  const turn = host.documents.peek(moved.turnId).data;
+  assert.ok(turn.notices.some((notice) => notice.code === "move_ack_dropped"));
+  assert.deepEqual(turn.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    delivery: 1,
+    outcome: "missing",
+  });
+  assert.deepEqual(turn.stateAfter.pressures[0].clock, { segments: 4, filled: 0 });
+  assert.deepEqual(turn.stateAfter.causeLog, []);
+  assert.deepEqual(turn.stateAfter.pendingMove, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    selectedStoryPoint: 4,
+    deliveries: 1,
+  });
+  assert.equal(
+    callCount(host.documents, "list", (entry) => entry.kind === "turn"),
+    0,
+  );
 });
 
 test("turn host routes never list turn documents", () => {

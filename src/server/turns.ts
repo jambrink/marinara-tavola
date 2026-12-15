@@ -15,6 +15,8 @@ import {
   type RollOutcome,
 } from "../core/check-turns.ts";
 import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } from "../core/correction.ts";
+import { deliveredMoveForTurn } from "../core/moves.ts";
+import { rulesForVersion, RULES_VERSION } from "../core/rules.ts";
 import {
   checkCorrectionCommitBudget,
   checkTurnDocumentBudget,
@@ -439,6 +441,8 @@ function rollEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<R
     storyPoint: ctx.storyPoint,
     rulesVersion: ctx.rulesVersion,
     checkId: resolvingCheckId(ctx),
+    seed: ctx.campaign.seed,
+    sha256: sha256Hex,
   });
   if (outcome.ok) {
     return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
@@ -461,6 +465,8 @@ function backOffEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluatio
     storyPoint: ctx.storyPoint,
     rulesVersion: ctx.rulesVersion,
     checkId: resolvingCheckId(ctx),
+    seed: ctx.campaign.seed,
+    sha256: sha256Hex,
   });
   if (outcome.ok) {
     return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
@@ -1222,6 +1228,7 @@ export class TurnPipeline {
       },
       roll: null,
       backOff: null,
+      move: null,
       operations: { npcs: [], quests: [], facts: [], pressures: [] },
       notices: boundNotices([makeNotice("correction_applied", "", "Player correction applied.")]),
       model: null,
@@ -1512,12 +1519,25 @@ export class TurnPipeline {
     const pathRecaps: ActPromptRecap[] = storyNodes
       .filter((node) => !loadedRecentIds.has(node.turnId))
       .map((node) => ({ storyPoint: node.storyPoint, recap: node.recap }));
+    const rulesVersion = ctx.rulesVersion ?? RULES_VERSION;
+    const rules = rulesForVersion(rulesVersion);
+    if (!rules) throw new Error("Unsupported rules version.");
+    const deliveredMove = deliveredMoveForTurn({
+      parent: ctx.parentSnapshot,
+      storyPoint: ctx.storyPoint,
+      rulesVersion,
+      rules,
+      seed: ctx.campaign.seed,
+      sha256: sha256Hex,
+    });
+    if (!deliveredMove.ok) throw new Error("Could not prepare the world move.");
     const promptInput: ActPromptInput = {
       campaign: ctx.campaign,
       snapshot: ctx.parentSnapshot,
       pathRecaps,
       recentTurns,
       carriedEvents: ctx.parentSnapshot.carriedEvents,
+      move: deliveredMove.move,
     };
     if (ctx.kind === "roll") {
       const pending = ctx.parentSnapshot.pendingCheck;
@@ -1661,6 +1681,7 @@ export class TurnPipeline {
       },
       roll,
       backOff,
+      move: result.move,
       operations: result.operations,
       notices: boundNotices(result.notices),
       model: modelInfoFromMetrics(metrics),

@@ -7,6 +7,8 @@ import {
   FACT_KINDS,
   FACT_ID_PATTERN,
   LOCAL_REF_PATTERN,
+  MOVE_ACK_OUTCOMES,
+  MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
   PRESSURE_ID_PATTERN,
   PRESSURE_STATUSES,
@@ -21,6 +23,7 @@ import {
   type BeatKind,
   type ChoiceKind,
   type FactKind,
+  type MoveAckOutcome,
   type PressureStatus,
   type QuestKind,
   type QuestStatus,
@@ -39,6 +42,7 @@ import {
   type CheckOffer,
 } from "./check.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
+import { TURN_MOVE_OUTCOMES, type TurnMove, type TurnMoveOutcome } from "./moves.ts";
 import { canonicalizeCorrectionEdits, type CorrectionEdit } from "./correction.ts";
 
 export const TURN_SCHEMA_VERSION = 1 as const;
@@ -143,6 +147,8 @@ export interface TurnDocument {
   roll: TurnRoll | null;
   // Withdrawal marker for a back off turn. Contains no dice or outcome.
   backOff: TurnBackOff | null;
+  // Established world move delivered in this Turn and its resolution.
+  move: TurnMove | null;
   operations: ValidatedChanges;
   notices: Notice[];
   // Corrections make no model call and store a null model block.
@@ -168,6 +174,7 @@ const TURN_KEYS = [
   "response",
   "roll",
   "backOff",
+  "move",
   "operations",
   "notices",
   "model",
@@ -198,6 +205,7 @@ const RESOLVING_REQUEST_KEYS = [
 const RESPONSE_KEYS = ["beats", "recap", "choices", "check"] as const;
 const ROLL_KEYS = ["checkId", "dice", "total", "band"] as const;
 const BACK_OFF_KEYS = ["checkId"] as const;
+const TURN_MOVE_KEYS = ["id", "pressureId", "text", "delivery", "outcome", "ack"] as const;
 const BEAT_KEYS = ["kind", "speaker", "text", "expression"] as const;
 const CHOICE_KEYS = ["kind", "text"] as const;
 const MODEL_KEYS = [
@@ -1087,6 +1095,146 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
   return null;
 }
 
+function checkTurnMove(
+  input: unknown,
+  errors: ValidationIssue[],
+  kind: TurnKind | null,
+  storyPoint: number | null,
+  snapshot: WorldSnapshot | null,
+): TurnMove | null {
+  if (kind === "opening" || kind === "correction") {
+    if (input !== null) {
+      errors.push(issue("move", "move.invalid", "This turn kind cannot carry a world move."));
+    }
+    return null;
+  }
+  if (input === undefined) {
+    errors.push(issue("move", "move.type", "A world move field is required."));
+    return null;
+  }
+  if (input === null) {
+    if (
+      (kind === "act" || kind === "roll" || kind === "back_off") &&
+      snapshot !== null &&
+      snapshot.pendingMove !== null
+    ) {
+      errors.push(
+        issue("move", "move.pending", "A model turn with a pending move needs a stored move resolution."),
+      );
+    }
+    return null;
+  }
+  if (!isPlainObject(input)) {
+    errors.push(issue("move", "move.type", "A world move must be an object or null."));
+    return null;
+  }
+  const recordErrors = unknownKeys(input, TURN_MOVE_KEYS, "move");
+  const id = input.id;
+  const pressureId = input.pressureId;
+  if (typeof id !== "string" || !MOVE_ID_PATTERN.test(id)) {
+    recordErrors.push(issue("move.id", "move.id", "Turn move id is not valid."));
+  }
+  if (typeof pressureId !== "string" || !PRESSURE_ID_PATTERN.test(pressureId)) {
+    recordErrors.push(issue("move.pressureId", "move.pressureId", "Turn move pressure id is not valid."));
+  }
+  if (
+    typeof id === "string" &&
+    MOVE_ID_PATTERN.test(id) &&
+    typeof pressureId === "string" &&
+    PRESSURE_ID_PATTERN.test(pressureId) &&
+    !id.endsWith(`:${pressureId}`)
+  ) {
+    recordErrors.push(issue("move.id", "move.id", "Turn move id must name its pressure."));
+  }
+  if (typeof id === "string" && MOVE_ID_PATTERN.test(id) && storyPoint !== null) {
+    const moveStoryPoint = Number(id.split(":")[1]);
+    if (moveStoryPoint > storyPoint) {
+      recordErrors.push(issue("move.id", "move.id", "Turn move story point is in the future."));
+    }
+  }
+  if (snapshot && typeof pressureId === "string" && PRESSURE_ID_PATTERN.test(pressureId)) {
+    if (!snapshot.pressures.some((entry) => entry.id === pressureId)) {
+      recordErrors.push(issue("move.pressureId", "move.pressureId", "Turn move pressure does not exist."));
+    }
+  }
+  checkString(input.text, "move.text", PROBE_LIMITS.nextMoveMax, recordErrors);
+  const delivery = input.delivery;
+  if (delivery !== 1 && delivery !== 2) {
+    recordErrors.push(issue("move.delivery", "move.delivery", "Turn move delivery must be 1 or 2."));
+  }
+  const outcome = input.outcome;
+  const outcomeValid = typeof outcome === "string" && TURN_MOVE_OUTCOMES.includes(outcome as TurnMoveOutcome);
+  if (!outcomeValid) {
+    recordErrors.push(issue("move.outcome", "move.outcome", "Turn move outcome is not valid."));
+  }
+  let ack: MoveAckOutcome | undefined;
+  if (input.ack !== undefined) {
+    if (typeof input.ack !== "string" || !MOVE_ACK_OUTCOMES.includes(input.ack as MoveAckOutcome)) {
+      recordErrors.push(issue("move.ack", "move.ack", "Turn move acknowledgement is not valid."));
+    } else {
+      ack = input.ack as MoveAckOutcome;
+    }
+  }
+  if (outcomeValid) {
+    const resolvedOutcome = outcome as TurnMoveOutcome;
+    if (resolvedOutcome === "shown" || resolvedOutcome === "changed") {
+      if (ack !== resolvedOutcome) {
+        recordErrors.push(issue("move.ack", "move.ack", "A shown or changed move needs its matching ack."));
+      }
+    } else if (resolvedOutcome === "deferred") {
+      if (ack !== "deferred") {
+        recordErrors.push(issue("move.ack", "move.ack", "A deferred move needs a deferred ack."));
+      }
+    } else if (resolvedOutcome === "missing") {
+      if (ack !== undefined) {
+        recordErrors.push(issue("move.ack", "move.ack", "A missing move has no acknowledgement."));
+      }
+    } else if (resolvedOutcome === "offscreen") {
+      if (delivery !== 2) {
+        recordErrors.push(issue("move.delivery", "move.delivery", "An offscreen move needs delivery 2."));
+      }
+      if (ack !== undefined && ack !== "deferred") {
+        recordErrors.push(issue("move.ack", "move.ack", "An offscreen move ack can only be deferred."));
+      }
+    } else if (resolvedOutcome === "superseded") {
+      // A superseded move keeps any valid model acknowledgment or none.
+    }
+    if (delivery === 1 || delivery === 2) {
+      if (resolvedOutcome === "deferred" || resolvedOutcome === "missing") {
+        if (delivery !== 1) {
+          recordErrors.push(
+            issue("move.delivery", "move.delivery", "A deferred or missing move needs delivery 1."),
+          );
+        }
+        if (
+          snapshot &&
+          (snapshot.pendingMove === null ||
+            snapshot.pendingMove.id !== id ||
+            snapshot.pendingMove.deliveries !== 1)
+        ) {
+          recordErrors.push(
+            issue("move.pending", "move.pending", "A deferred or missing move must keep its pending move."),
+          );
+        }
+      } else if (snapshot && snapshot.pendingMove !== null) {
+        recordErrors.push(
+          issue("move.pending", "move.pending", "This move resolution must clear the pending move."),
+        );
+      }
+    }
+  }
+  errors.push(...recordErrors);
+  if (recordErrors.length > 0) return null;
+  return {
+    id: id as string,
+    pressureId: pressureId as string,
+    text: input.text as string,
+    delivery: delivery as 1 | 2,
+    outcome: outcome as TurnMoveOutcome,
+    ...(ack !== undefined ? { ack } : {}),
+  };
+}
+
 export function validateTurnDocument(input: unknown): TurnValidationResult {
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "turn.type", "Turn must be an object.")] };
@@ -1167,6 +1315,13 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     }
   }
   const operations = checkOps(input.operations, errors, snapshot);
+  const move = checkTurnMove(
+    input.move,
+    errors,
+    kind,
+    isIntegerInRange(input.storyPoint, 1, 1_000_000_000) ? input.storyPoint : null,
+    snapshot,
+  );
   const notices: Notice[] = [];
   if (!Array.isArray(input.notices)) {
     errors.push(issue("notices", "notices.type", "Notices must be an array."));
@@ -1374,6 +1529,7 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     response,
     roll,
     backOff,
+    move,
     operations,
     notices,
     model,

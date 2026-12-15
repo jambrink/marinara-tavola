@@ -4,7 +4,7 @@ import type { ValidationIssue } from "./issues.ts";
 import type { ActActionKind } from "./limits.ts";
 import type { ProbeAction, ValidatedBeat } from "./response.ts";
 import { PLAYER_REF, PROOF_SCENE, type ProbeMode } from "./proof-scene.ts";
-import type { WorldCarriedEvent, WorldSnapshot } from "./world.ts";
+import type { PendingMove, WorldCarriedEvent, WorldSnapshot } from "./world.ts";
 
 export interface PromptMessage {
   role: "system" | "user" | "assistant";
@@ -25,6 +25,7 @@ export const GM_CONTRACT_TEXT = [
   "Use pressure nextMove for a pressure's next action. Use NPC nextAction for an NPC's intended action.",
   "Use exact record ids from Current records in updates and references. Only code allocates new record ids.",
   "Close an active fact with op close and its exact fact id. Closed facts cannot be reopened.",
+  "When a world move is presented, acknowledge it with top-level moveAck using its exact move id and outcome shown, changed, or deferred.",
   "Only the listed fields are allowed. Unknown fields are dropped. Protected fields reject their operation. Never supply persistent record ids, dice results, clocks, cadences, or seeds.",
   "Normally write 4 to 8 beats and 2 to 4 choices. These are targets, not hard limits.",
 ].join("\n");
@@ -227,6 +228,7 @@ export const ACT_INSTRUCTION = [
   "Use response-local references new:npc:N and new:quest:N only for records created in this same response.",
   `Use ${PLAYER_REF} only in a fact about value or in scene present.`,
   "For a Try action, include one valid top-level check in the check field. Do not put a check in a choice or in prose.",
+  "When a world move is presented, show it, change it so its consequence still happens in an altered form, or defer it. Reply with top-level moveAck using the exact moveId and outcome shown, changed, or deferred.",
   "Normally write 4 to 8 beats and 2 to 4 choices. These are targets, not hard limits.",
 ].join("\n");
 
@@ -275,6 +277,8 @@ export interface ActPromptInput {
   recentTurns: readonly ActPromptTurn[];
   action?: { kind: ActActionKind; text: string } | null;
   carriedEvents?: readonly WorldCarriedEvent[];
+  // The world move delivered to this model Turn, if any.
+  move?: PendingMove | null;
   roll?: ActPromptRoll | null;
   backOff?: ActPromptBackOff | null;
 }
@@ -399,8 +403,29 @@ function carriedEventsSection(events: readonly WorldCarriedEvent[] | undefined):
       lines.push(
         `- Pressure ${event.pressureId} triggered at story point ${event.storyPoint} (ref ${event.ref}). Stored consequence: ${event.consequence}`,
       );
+    } else {
+      lines.push(
+        `- World move ${event.ref} for pressure ${event.pressureId} happened offscreen at story point ${event.storyPoint}: ${event.text}`,
+      );
     }
   }
+  return lines.join("\n");
+}
+
+function moveSection(move: PendingMove | null | undefined): string {
+  if (!move) return "";
+  const lines = [
+    "World move for this turn (established event):",
+    `- Move id: ${move.id}`,
+    `- Pressure ${move.pressureId}: ${move.text}`,
+  ];
+  if (move.deliveries === 1) {
+    lines.push("- This is delivery 2 of 2. If you do not show or change it now, it happens offscreen.");
+  }
+  lines.push(
+    "- Show the move, change it so its consequence still happens in an altered form, or defer it.",
+    `- Reply with top-level moveAck: { "moveId": "${move.id}", "outcome": "shown" | "changed" | "deferred" } using the exact move id.`,
+  );
   return lines.join("\n");
 }
 
@@ -487,6 +512,7 @@ function renderActMessages(input: ActPromptInput, view: ActPromptView): PromptMe
   const sections = [
     campaignSection(input.campaign),
     carriedEventsSection(events),
+    moveSection(input.move),
     recapsSection(view.recaps),
     recentTurnsSection(view.recentTurns),
     snapshotRecordsSection(input.snapshot, view.inactiveNpcMode),

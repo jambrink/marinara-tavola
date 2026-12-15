@@ -21,10 +21,17 @@ import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transit
 import { fitSnapshotToBudget, recordIdsIn } from "./budget.ts";
 import { checkIdFor, cloneCheckOffer, rollCheck, type CheckSha256, type PendingCheck } from "./check.ts";
 import {
+  advancePressureClock,
+  deliveredMoveForTurn,
+  processMoveResolution,
+  type PressureEffectState,
+  type TurnMove,
+} from "./moves.ts";
+import {
   WORLD_SCHEMA_VERSION,
+  clonePendingMove,
   validateWorldSnapshot,
-  type WorldCarriedEvent,
-  type WorldCauseLogEntry,
+  type PendingMove,
   type WorldCounters,
   type WorldFact,
   type WorldNpc,
@@ -45,7 +52,7 @@ export interface ReduceSnapshotOptions {
   // Offering act turns roll their check at commit. The seed and hash function
   // are injected so core code stays pure.
   seed?: string | null;
-  sha256?: CheckSha256;
+  sha256?: CheckSha256 | null;
   // Roll and back off turns resolve the pending check named by the request.
   checkId?: string;
 }
@@ -56,6 +63,8 @@ export interface ReduceSnapshotSuccess {
   operations: ValidatedChanges;
   notices: Notice[];
   reducerIssues: ValidationIssue[];
+  // The world move delivered in this Turn and its resolution, or null.
+  move: TurnMove | null;
 }
 
 export interface ReduceSnapshotFailure {
@@ -90,6 +99,8 @@ const OPENING_FAILURE_PATHS: Record<string, string> = {
   "check.not_pending": "checkId",
   "check.seed": "seed",
   "check.sha256": "check",
+  "move.seed": "seed",
+  "move.sha256": "check",
 };
 
 export function failurePathForCode(code: string): string {
@@ -105,8 +116,8 @@ export function existingFromSnapshot(snapshot: WorldSnapshot): ExistingRecords {
   };
 }
 
-// Reads the pressure link of a pending move. Schema 1 has no moves yet, so the
-// direct field read keeps the guard tolerant of simple test fixtures.
+// Reads the pressure link of a pending move. The direct field read keeps the
+// guard tolerant of simple snapshot fixtures.
 export function pendingMovePressureIds(snapshot: WorldSnapshot): Set<string> {
   const ids = new Set<string>();
   const record = snapshot as unknown as Record<string, unknown>;
@@ -194,6 +205,35 @@ export function reduceSnapshotResponse(
       inputIssues.push(issue("check", "check.sha256", "A hash function is needed to roll a check."));
     }
   }
+  let deliveredMove: PendingMove | null = null;
+  if (
+    options.kind !== "opening" &&
+    rules &&
+    isPlainObject(parent) &&
+    parent.schemaVersion === WORLD_SCHEMA_VERSION
+  ) {
+    const delivered = deliveredMoveForTurn({
+      parent,
+      storyPoint,
+      rulesVersion,
+      rules,
+      seed: options.seed ?? null,
+      sha256: options.sha256 ?? null,
+    });
+    if (!delivered.ok) {
+      inputIssues.push(
+        issue(
+          delivered.code === "move.seed" ? "seed" : "check",
+          delivered.code,
+          delivered.code === "move.seed"
+            ? "A campaign seed is needed to select a world move."
+            : "A hash function is needed to select a world move.",
+        ),
+      );
+    } else {
+      deliveredMove = delivered.move;
+    }
+  }
   const notices: Notice[] = [...(options.notices ?? [])];
   if (inputIssues.length > 0 || !rules) {
     return {
@@ -225,11 +265,15 @@ export function reduceSnapshotResponse(
   // Model operations always keep the pending-move guard. Roll and Back off
   // resolve the pending check, so the check link does not protect its pressure
   // from their model status operations. Ordinary model Turns and corrections
-  // keep the existing check-link guard.
+  // keep the existing check-link guard. The pressure named by the move
+  // delivered in this Turn (parent pending or freshly selected) is always
+  // protected, which takes precedence over the check-link allowance.
+  const deliveredMovePressureId = deliveredMove === null ? null : deliveredMove.pressureId;
   const pendingPressures =
     options.kind === "roll" || options.kind === "back_off"
       ? pendingMovePressureIds(parent)
       : pendingPressureIds(parent);
+  if (deliveredMovePressureId !== null) pendingPressures.add(deliveredMovePressureId);
   const reject = (path: string, code: string, message: string) => {
     notices.push(makeNotice("operation_rejected", path, message));
     reducerIssues.push(issue(path, code, message));
@@ -245,45 +289,29 @@ export function reduceSnapshotResponse(
   const activeFactCount = () => facts.filter((entry) => entry.status === "active").length;
 
   // Carried events were delivered in this model turn's prompt, so this turn
-  // clears them. Corrections copy them untouched.
-  let carriedEvents: WorldCarriedEvent[] = [];
-  let causeLog: WorldCauseLogEntry[] = parent.causeLog.map((entry) => ({ ...entry }));
+  // clears them and starts from an empty list. Corrections copy them untouched.
+  const effectState: PressureEffectState = {
+    pressures,
+    carriedEvents: [],
+    causeLog: parent.causeLog.map((entry) => ({ ...entry })),
+    pendingMove:
+      options.kind === "opening" ? null : deliveredMove === null ? null : clonePendingMove(deliveredMove),
+  };
 
-  // A linked Miss advances the parent pressure before model operations apply.
+  // A linked Miss is an established fact resolved before model record
+  // operations apply. A Miss that fills the clock triggers the pressure and
+  // carries its consequence before the model can change that pressure.
   // Resolved and triggered pressures never advance or return.
   if (options.kind === "roll") {
     const pending = parent.pendingCheck;
     if (pending && pending.result.band === "miss" && pending.offer.pressureId !== undefined) {
-      const pressure = pressures.find((entry) => entry.id === pending.offer.pressureId);
-      if (pressure && (pressure.status === "active" || pressure.status === "dormant")) {
-        const segments = pressure.clock.segments;
-        const filled = Math.min(segments, pressure.clock.filled + 1);
-        pressure.clock = { segments, filled };
-        causeLog.push({
-          storyPoint,
-          pressureId: pressure.id,
-          ref: pending.id,
-          cause: "check_miss",
-          filled,
-          segments,
-        });
-        if (causeLog.length > rules.caps.causeLog) {
-          causeLog = causeLog.slice(causeLog.length - rules.caps.causeLog);
-        }
-        if (filled === segments) {
-          pressure.status = "triggered";
-          carriedEvents.push({
-            kind: "pressure_triggered",
-            pressureId: pressure.id,
-            consequence: pressure.consequence,
-            storyPoint,
-            ref: pending.id,
-          });
-          if (carriedEvents.length > rules.caps.carriedEvents) {
-            carriedEvents = carriedEvents.slice(carriedEvents.length - rules.caps.carriedEvents);
-          }
-        }
-      }
+      advancePressureClock(effectState, {
+        pressureId: pending.offer.pressureId,
+        storyPoint,
+        ref: pending.id,
+        cause: "check_miss",
+        rules,
+      });
     }
   }
 
@@ -395,6 +423,8 @@ export function reduceSnapshotResponse(
         status: "active",
         clock: { segments: rules.clockSegments, filled: 0 },
         cadence,
+        lastMoveStoryPoint: storyPoint,
+        nudgedStoryPoint: null,
       });
     } else {
       const target = remap(idMap, op.id) as string;
@@ -433,6 +463,13 @@ export function reduceSnapshotResponse(
         if (value === undefined) continue;
         if (key === "status") record.status = value as WorldPressure["status"];
         else (record as unknown as Record<string, unknown>)[key] = value;
+      }
+      // An accepted pressure update nudges the pressure for the next model
+      // Turn selection. Rejected operations never reach this point. The
+      // opening assigns its own clocks and never nudges. A Turn never nudges
+      // the pressure named by the move it delivered.
+      if (options.kind !== "opening" && record.id !== deliveredMovePressureId) {
+        record.nudgedStoryPoint = storyPoint;
       }
       operations.pressures.push(updated);
     }
@@ -507,6 +544,7 @@ export function reduceSnapshotResponse(
         reject(path, "operation_rejected", "A quest update target was not found.");
         continue;
       }
+      const previousStatus = record.status;
       const nextStatus = op.changes.status;
       if (nextStatus !== undefined) {
         if (!isAllowedQuestTransition(record.status, nextStatus)) {
@@ -538,6 +576,15 @@ export function reduceSnapshotResponse(
       for (const [key, value] of Object.entries(changes)) {
         if (value === undefined) continue;
         (record as unknown as Record<string, unknown>)[key] = value;
+      }
+      if (
+        options.kind !== "opening" &&
+        changes.status !== undefined &&
+        changes.status !== previousStatus &&
+        record.pressureId !== undefined
+      ) {
+        const linked = pressures.find((entry) => entry.id === record.pressureId);
+        if (linked && linked.id !== deliveredMovePressureId) linked.nudgedStoryPoint = storyPoint;
       }
       operations.quests.push(updated);
     }
@@ -596,6 +643,13 @@ export function reduceSnapshotResponse(
       ...(about !== undefined ? { aboutId: about } : {}),
       status: "active",
     });
+    if (options.kind !== "opening" && about !== undefined && about !== PLAYER_REF) {
+      for (const pressure of pressures) {
+        if (pressure.actorId === about && pressure.id !== deliveredMovePressureId) {
+          pressure.nudgedStoryPoint = storyPoint;
+        }
+      }
+    }
   }
 
   // Scene last.
@@ -624,6 +678,22 @@ export function reduceSnapshotResponse(
       location: response.changes.scene.location,
       presentIds: present ?? [...parent.scene.presentIds],
     };
+  }
+
+  // The delivered move is acknowledged after record and check effects apply.
+  let moveResolution: TurnMove | null = null;
+  if (options.kind !== "opening") {
+    const ack =
+      response.moveAck && deliveredMove !== null && response.moveAck.moveId === deliveredMove.id
+        ? response.moveAck
+        : null;
+    moveResolution = processMoveResolution({
+      state: effectState,
+      delivered: deliveredMove,
+      ack,
+      storyPoint,
+      rules,
+    });
   }
 
   // An offering act checks its optional pressure link after record operations.
@@ -715,9 +785,9 @@ export function reduceSnapshotResponse(
     facts,
     scene,
     pendingCheck,
-    pendingMove: parent.pendingMove,
-    carriedEvents,
-    causeLog,
+    pendingMove: effectState.pendingMove,
+    carriedEvents: effectState.carriedEvents,
+    causeLog: effectState.causeLog,
   };
 
   const validation = validateWorldSnapshot(candidate, { enforceBudget: false });
@@ -756,5 +826,6 @@ export function reduceSnapshotResponse(
     operations,
     notices: boundNotices(notices),
     reducerIssues,
+    move: moveResolution,
   };
 }

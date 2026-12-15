@@ -445,8 +445,37 @@ function readUint32(block: string, index: number): number {
   return Number.parseInt(block.slice(start, start + 8), 16);
 }
 
-// Deterministic uint32 stream: block i = sha256Hex(`${seed}|dice|${checkId}|${i}`).
-// Each 64-hex block holds 8 big-endian uint32 values.
+// Deterministic uint32 stream: block i = sha256Hex(`${material}|${i}`).
+// Each 64-hex block holds 8 big-endian uint32 values. Checks use the material
+// `${seed}|dice|${checkId}`. Move selection uses
+// `${seed}|move|${parentRngKey}|${rulesVersion}`.
+export function createHashUint32Stream(material: string, sha256: CheckSha256): CheckUint32Source {
+  if (typeof material !== "string" || material.length === 0) {
+    throw new Error("A hash stream material is required.");
+  }
+  if (typeof sha256 !== "function") {
+    throw new Error("A hash function is required to roll dice.");
+  }
+  let blockIndex = 0;
+  let block = "";
+  let offset = UINT32_PER_HASH;
+  return () => {
+    if (offset >= UINT32_PER_HASH) {
+      const next = sha256(`${material}|${blockIndex}`);
+      if (typeof next !== "string" || !HASH_HEX_PATTERN.test(next)) {
+        throw new Error("The hash function must return 64 lowercase hex characters.");
+      }
+      block = next;
+      blockIndex += 1;
+      offset = 0;
+    }
+    const value = readUint32(block, offset);
+    offset += 1;
+    return value;
+  };
+}
+
+// Deterministic uint32 stream for a check: material `${seed}|dice|${checkId}`.
 export function createHashUint32Source(
   seed: string,
   checkId: string,
@@ -461,23 +490,27 @@ export function createHashUint32Source(
   if (typeof sha256 !== "function") {
     throw new Error("A hash function is required to roll dice.");
   }
-  let blockIndex = 0;
-  let block = "";
-  let offset = UINT32_PER_HASH;
-  return () => {
-    if (offset >= UINT32_PER_HASH) {
-      const next = sha256(`${seed}|dice|${checkId}|${blockIndex}`);
-      if (typeof next !== "string" || !HASH_HEX_PATTERN.test(next)) {
-        throw new Error("The hash function must return 64 lowercase hex characters.");
-      }
-      block = next;
-      blockIndex += 1;
-      offset = 0;
+  return createHashUint32Stream(`${seed}|dice|${checkId}`, sha256);
+}
+
+// Unbiased integer from 0 to n-1 by rejection sampling over a uint32 source.
+// limit = floor(2^32 / n) * n; reject u >= limit; return u % n.
+export function uniformInt(nextUint32: CheckUint32Source, n: number): number {
+  if (!isIntegerInRange(n, 1, UINT32_MODULUS)) {
+    throw new RangeError("The upper bound must be an integer from 1 to 4294967296.");
+  }
+  if (typeof nextUint32 !== "function") {
+    throw new Error("A uint32 source is required.");
+  }
+  const limit = Math.floor(UINT32_MODULUS / n) * n;
+  while (true) {
+    const value = nextUint32();
+    if (!Number.isInteger(value) || value < 0 || value > UINT32_MAX) {
+      throw new Error("The uint32 source must return integers from 0 to 4294967295.");
     }
-    const value = readUint32(block, offset);
-    offset += 1;
-    return value;
-  };
+    if (value >= limit) continue;
+    return value % n;
+  }
 }
 
 // Rejection sampling over a uint32 source. For each die with s sides:
@@ -492,15 +525,9 @@ export function sampleDice(count: number, sides: number, nextUint32: CheckUint32
   if (typeof nextUint32 !== "function") {
     throw new Error("A uint32 source is required.");
   }
-  const limit = Math.floor(UINT32_MODULUS / sides) * sides;
   const dice: number[] = [];
   while (dice.length < count) {
-    const value = nextUint32();
-    if (!Number.isInteger(value) || value < 0 || value > UINT32_MAX) {
-      throw new Error("The uint32 source must return integers from 0 to 4294967295.");
-    }
-    if (value >= limit) continue;
-    dice.push((value % sides) + 1);
+    dice.push(uniformInt(nextUint32, sides) + 1);
   }
   return dice;
 }
