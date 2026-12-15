@@ -22,12 +22,18 @@ import type {
 } from "./host-types.ts";
 import { bodyTooLarge, invalidInput, issue, jsonByteLength, type RouteResult } from "./http.ts";
 import { REQUEST_ID_PATTERN, isValidJobId } from "./identity.ts";
-import { ProbeJobManager, type ProbeJobManagerOptions, type ProbeJobView } from "./jobs.ts";
+import { ProbeJobManager, isTurnJobKind, type ProbeJobManagerOptions, type ProbeJobView } from "./jobs.ts";
 import { PROBE_BODY_MAX_BYTES, ProbePipeline } from "./probes.ts";
 import { CampaignQueue } from "./queue.ts";
 import { recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
 import { PACKAGE_ID, TavolaDocumentStore } from "./store.ts";
-import { TurnPipeline, validateActBody, validateCorrectionBody, validateOpeningBody } from "./turns.ts";
+import {
+  TurnPipeline,
+  validateActBody,
+  validateCorrectionBody,
+  validateOpeningBody,
+  validateResolvingBody,
+} from "./turns.ts";
 import { plansView, turnView, type TurnView } from "./views.ts";
 
 export { PACKAGE_ID };
@@ -421,20 +427,42 @@ export class TavolaService {
     }
     if (jsonByteLength(body) > TURN_BODY_MAX_BYTES) return bodyTooLarge();
     const validation = validateActBody(body);
-    if (!validation.ok) {
-      if ("unsupported" in validation) {
-        return {
-          status: 400,
-          body: { error: "unsupported_action", message: "Try actions are not available yet." },
-        };
-      }
-      return invalidInput(validation.issues);
-    }
+    if (!validation.ok) return invalidInput(validation.issues);
     return this.turns.startAct(
       campaignId,
       validation.requestId,
       validation.expectedHeadRequestId,
       validation.action,
+    );
+  }
+
+  async handleStartRoll(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    if (jsonByteLength(body) > TURN_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateResolvingBody(body);
+    if (!validation.ok) return invalidInput(validation.issues);
+    return this.turns.startRoll(
+      campaignId,
+      validation.requestId,
+      validation.expectedHeadRequestId,
+      validation.checkId,
+    );
+  }
+
+  async handleStartBackOff(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    if (jsonByteLength(body) > TURN_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateResolvingBody(body);
+    if (!validation.ok) return invalidInput(validation.issues);
+    return this.turns.startBackOff(
+      campaignId,
+      validation.requestId,
+      validation.expectedHeadRequestId,
+      validation.checkId,
     );
   }
 
@@ -558,11 +586,7 @@ export class TavolaService {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const cancelled = this.jobs.cancel(jobId);
     if (!cancelled) return { status: 404, body: { error: "not_found", message: "Job not found." } };
-    if (
-      (cancelled.kind === "opening" || cancelled.kind === "act") &&
-      cancelled.changed &&
-      cancelled.requestId
-    ) {
+    if (isTurnJobKind(cancelled.kind) && cancelled.changed && cancelled.requestId) {
       await scheduleClearInflight(
         this.queue,
         this.store,

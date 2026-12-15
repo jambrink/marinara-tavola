@@ -1,7 +1,9 @@
 // Deterministic OpenAI-compatible provider for the stock-Engine platform proof.
 // It serves POST /v1/chat/completions and GET /v1/models on loopback and picks a
-// canned reply from a marker in the campaign premise that the Engine sends in the
-// prompt. It uses Node http only and keeps no prompt text in its call log.
+// canned reply from the current resolution instruction or the last scripted
+// marker in the prompt. It uses Node http only and keeps no prompt text in its
+// call log, only small structured prompt signals (parsed roll summaries,
+// revealed dice blocks, and check ids).
 
 import { createServer } from "node:http";
 
@@ -13,9 +15,27 @@ export const SCRIPTED_MARKERS = Object.freeze({
   invalid: "[tavola-scripted:invalid]",
   act1: "[tavola-scripted:act1]",
   act2: "[tavola-scripted:act2]",
+  tryRoll: "[tavola-scripted:try-roll]",
+  tryBackOff: "[tavola-scripted:try-back-off]",
 });
 
-const SCRIPTED_SCENARIOS = new Set(["opening", "delay", "invalid", "act1", "act2"]);
+const SCRIPTED_SCENARIOS = new Set([
+  "opening",
+  "delay",
+  "invalid",
+  "act1",
+  "act2",
+  "tryRoll",
+  "rollMiss",
+  "tryBackOff",
+  "backOff",
+]);
+
+// Try markers use hyphens in prompt text so they read as words.
+const SCRIPTED_MARKER_ALIASES = new Map([
+  ["try-roll", "tryRoll"],
+  ["try-back-off", "tryBackOff"],
+]);
 
 const VALID_OPENING_RESPONSE = {
   beats: [
@@ -271,6 +291,112 @@ const VALID_ACT2_RESPONSE = {
   },
 };
 
+// Try offer for the Roll/Miss flow. The harness chooses one fixed offer from
+// SCRIPTED_TRY_ROLL_OFFERS for the real check id, so the deterministic rules
+// yield a Miss. The response keeps the same canned prose and changes.
+const TRY_ROLL_RESPONSE = {
+  beats: [
+    { kind: "narration", text: "The flooded stair climbs toward the dark lantern tower." },
+    {
+      kind: "dialogue",
+      speaker: "Nerissa Vale",
+      text: "If you cross now, the tide decides whether the tower answers.",
+    },
+  ],
+  recap: "Mara prepares to cross the flooded stair to reach the lantern tower.",
+  choices: [
+    { kind: "do", text: "Test the first wet step with the brass key." },
+    { kind: "say", text: "Ask Nerissa to hold the lantern steady." },
+  ],
+  changes: { npcs: [], quests: [], facts: [], pressures: [] },
+};
+
+// One die with success only at the maximum and cost one step below it makes
+// the Miss band most of the range. Several fixed side counts give the harness
+// a set of pre-authored offers to choose from for the deterministic dice.
+const TRY_ROLL_OFFER_SIDES = [100, 97, 89, 83, 79, 73, 71, 67, 61, 59, 53, 47];
+export const SCRIPTED_TRY_ROLL_OFFERS = Object.freeze(
+  TRY_ROLL_OFFER_SIDES.map((sides) =>
+    Object.freeze({
+      count: 1,
+      sides,
+      successAt: sides,
+      costAt: sides - 1,
+      stake: "Cross the flooded stair to the lantern tower before the tide turns.",
+      onCost: "Reach the tower door, but drop the brass key into the surge.",
+      onMiss: "The surge knocks Mara back to the quay and the tower stair stays out of reach.",
+      pressureId: "pressure:1",
+    }),
+  ),
+);
+
+const TRY_BACK_OFF_RESPONSE = {
+  beats: [
+    { kind: "narration", text: "The dark stair rises beside the lock house while the fog thickens." },
+    {
+      kind: "dialogue",
+      speaker: "Bram Ostrin",
+      text: "The keeper is still awake. One wrong step and the whole quay will hear it.",
+    },
+  ],
+  recap: "Mara studies the dark stair beside the lock house before deciding to climb.",
+  choices: [
+    { kind: "say", text: "Ask Bram who holds the lock house keys." },
+    { kind: "do", text: "Check the chain beside the tower stair." },
+  ],
+  check: {
+    count: 2,
+    sides: 6,
+    successAt: 10,
+    costAt: 7,
+    stake: "Slip past the lock keeper along the dark stair.",
+    onCost: "Get past the keeper, but leave the lantern behind.",
+    onMiss: "The lock keeper bars the stair and calls for the warden.",
+    pressureId: "pressure:2",
+  },
+  changes: { npcs: [], quests: [], facts: [], pressures: [] },
+};
+
+const ROLL_MISS_RESPONSE = {
+  beats: [
+    {
+      kind: "narration",
+      text: "The surge catches Mara at the third step and throws her back to the quay. The brass key slips into the water.",
+    },
+    {
+      kind: "dialogue",
+      speaker: "Nerissa Vale",
+      text: "The stair is lost for now. The water is already at the market steps.",
+    },
+  ],
+  recap: "Mara loses her footing on the flooded stair as the tide climbs toward the market.",
+  choices: [
+    { kind: "say", text: "Ask Nerissa for another way to the tower." },
+    { kind: "do", text: "Check the tide gauge before trying again." },
+  ],
+  changes: { npcs: [], quests: [], facts: [], pressures: [] },
+};
+
+const BACK_OFF_RESPONSE = {
+  beats: [
+    {
+      kind: "narration",
+      text: "Mara steps back from the dark stair and lets the lock keeper walk past.",
+    },
+    {
+      kind: "dialogue",
+      speaker: "Bram Ostrin",
+      text: "Wise to wait. The stair will still be there when the water drops.",
+    },
+  ],
+  recap: "Mara withdraws from the dark stair and the lock keeper keeps watch.",
+  choices: [
+    { kind: "do", text: "Inspect the lock chain with Bram." },
+    { kind: "say", text: "Ask Bram about the lamp in the tower." },
+  ],
+  changes: { npcs: [], quests: [], facts: [], pressures: [] },
+};
+
 const INVALID_RESPONSES = [
   JSON.stringify({ beats: [], recap: "", choices: [], changes: {} }),
   JSON.stringify({ error: "invalid scripted opening" }),
@@ -280,11 +406,18 @@ const RESPONSE_TEXT_BY_SCENARIO = {
   opening: JSON.stringify(VALID_OPENING_RESPONSE),
   act1: JSON.stringify(VALID_ACT1_RESPONSE),
   act2: JSON.stringify(VALID_ACT2_RESPONSE),
+  rollMiss: JSON.stringify(ROLL_MISS_RESPONSE),
+  tryBackOff: JSON.stringify(TRY_BACK_OFF_RESPONSE),
+  backOff: JSON.stringify(BACK_OFF_RESPONSE),
 };
 
 export const SCRIPTED_RESPONSES = Object.freeze({
   act1: VALID_ACT1_RESPONSE,
   act2: VALID_ACT2_RESPONSE,
+  tryRoll: TRY_ROLL_RESPONSE,
+  tryBackOff: TRY_BACK_OFF_RESPONSE,
+  rollMiss: ROLL_MISS_RESPONSE,
+  backOff: BACK_OFF_RESPONSE,
 });
 
 function messageText(content) {
@@ -297,19 +430,87 @@ function messageText(content) {
   return "";
 }
 
+// Roll and Back off prompts have no scripted action marker. Their current
+// prompt ends with the exact resolution instruction, so only a message that
+// ends with that instruction selects the matching scenario.
+const ROLL_RESOLUTION_INSTRUCTION =
+  "Resolve the check result below as an established fact. Narrate the story beats and changes around it. Do not change the dice, total, band, stake, or consequences. Do not add a new check.";
+const BACK_OFF_RESOLUTION_INSTRUCTION =
+  "The player withdraws from the stake instead of resolving the check. Narrate the withdrawal, the refusal, and what it changes in the scene. Do not add a new check or invent any check resolution.";
+
+function resolutionScenarioForMessages(messages) {
+  if (!Array.isArray(messages)) return null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const text = messageText(messages[index]?.content).trimEnd();
+    if (text.endsWith(ROLL_RESOLUTION_INSTRUCTION)) return "rollMiss";
+    if (text.endsWith(BACK_OFF_RESOLUTION_INSTRUCTION)) return "backOff";
+  }
+  return null;
+}
+
 // The prompt puts the campaign premise first and the current player action
 // later. Recent turns can repeat an earlier action marker, so the last marker
-// in the joined prompt selects the scenario.
+// in the joined prompt selects the scenario when no resolution instruction is
+// current.
 function scenarioForMessages(messages) {
+  const resolutionScenario = resolutionScenarioForMessages(messages);
+  if (resolutionScenario) return resolutionScenario;
   const joined = Array.isArray(messages)
     ? messages.map((message) => messageText(message?.content)).join("\n")
     : "";
   const matches = [...joined.matchAll(/\[tavola-scripted:([a-z0-9-]+)\]/gu)];
   for (let index = matches.length - 1; index >= 0; index -= 1) {
     const name = matches[index]?.[1];
-    if (name && SCRIPTED_SCENARIOS.has(name)) return name;
+    if (!name) continue;
+    const scenario = SCRIPTED_MARKER_ALIASES.get(name) ?? name;
+    if (SCRIPTED_SCENARIOS.has(scenario)) return scenario;
   }
   return "opening";
+}
+
+const ROLL_SUMMARY_PATTERN =
+  /Roll: dice ([0-9]+(?:, [0-9]+)*)\. Total: ([0-9]+)\. Band: (Success with a cost|Success|Miss)\./gu;
+const REVEALED_DICE_PATTERN =
+  /Revealed dice: ([0-9]+(?:, [0-9]+)*)\. Total: ([0-9]+)\. Band: (Success with a cost|Success|Miss)\./gu;
+const CHECK_ID_PATTERN = /Check id: (check:[1-9]\d{0,9}:[0-9a-f]{12}:0)/gu;
+
+function parseRollLines(text, pattern) {
+  const found = [];
+  pattern.lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    found.push({
+      dice: match[1].split(", ").map((value) => Number.parseInt(value, 10)),
+      total: Number.parseInt(match[2], 10),
+      bandLabel: match[3],
+    });
+  }
+  return found;
+}
+
+function promptSignals(messages) {
+  const text = Array.isArray(messages)
+    ? messages.map((message) => messageText(message?.content)).join("\n")
+    : "";
+  const checkIds = [];
+  CHECK_ID_PATTERN.lastIndex = 0;
+  let match;
+  while ((match = CHECK_ID_PATTERN.exec(text)) !== null) {
+    if (!checkIds.includes(match[1])) checkIds.push(match[1]);
+  }
+  return {
+    rollSummaries: parseRollLines(text, ROLL_SUMMARY_PATTERN),
+    revealedDice: parseRollLines(text, REVEALED_DICE_PATTERN),
+    checkIds,
+  };
+}
+
+function copySignals(signals) {
+  return {
+    rollSummaries: signals.rollSummaries.map((entry) => ({ ...entry, dice: [...entry.dice] })),
+    revealedDice: signals.revealedDice.map((entry) => ({ ...entry, dice: [...entry.dice] })),
+    checkIds: [...signals.checkIds],
+  };
 }
 
 function readJsonBody(request, maxBytes = 2 * 1024 * 1024) {
@@ -392,7 +593,36 @@ export async function startScriptedProvider(options = {}) {
   const scenarioCalls = new Map();
   const sockets = new Set();
   const pendingDelays = new Set();
+  const readyCheckOffers = new Map();
+  const checkOfferWaiters = new Map();
   let nextCallId = 1;
+
+  function waitForCheckOffer(scenario) {
+    const ready = readyCheckOffers.get(scenario);
+    if (ready) {
+      readyCheckOffers.delete(scenario);
+      return Promise.resolve(ready);
+    }
+    return new Promise((resolve) => {
+      checkOfferWaiters.set(scenario, resolve);
+    });
+  }
+
+  function provideCheckOffer(scenario, offer) {
+    if (scenario !== "tryRoll") {
+      throw new Error("Only the tryRoll scenario accepts a selected check offer.");
+    }
+    if (!offer || typeof offer !== "object") {
+      throw new Error("A check offer object is required.");
+    }
+    const waiter = checkOfferWaiters.get(scenario);
+    if (waiter) {
+      checkOfferWaiters.delete(scenario);
+      waiter(offer);
+      return;
+    }
+    readyCheckOffers.set(scenario, offer);
+  }
 
   function nextScenarioCall(scenario) {
     const value = (scenarioCalls.get(scenario) ?? 0) + 1;
@@ -444,6 +674,7 @@ export async function startScriptedProvider(options = {}) {
       finishedAt: null,
       durationMs: null,
       requestIndex: callNumber,
+      signals: promptSignals(body?.messages),
     };
     nextCallId += 1;
     calls.push(call);
@@ -459,6 +690,14 @@ export async function startScriptedProvider(options = {}) {
       const outcome = await waitForDelay(response, call);
       if (outcome === "aborted") return;
       const sent = sendJson(response, 200, completionBody(RESPONSE_TEXT_BY_SCENARIO.opening, call.id));
+      finishCall(call, sent ? "completed" : "aborted");
+      return;
+    }
+
+    if (scenario === "tryRoll") {
+      const offer = await waitForCheckOffer("tryRoll");
+      const content = JSON.stringify({ ...TRY_ROLL_RESPONSE, check: offer });
+      const sent = sendJson(response, 200, completionBody(content, call.id));
       finishCall(call, sent ? "completed" : "aborted");
       return;
     }
@@ -509,6 +748,7 @@ export async function startScriptedProvider(options = {}) {
     baseUrl: `http://${host}:${port}`,
     model: SCRIPTED_MODEL_ID,
     delayMs,
+    provideCheckOffer,
     getCalls() {
       return calls.map((call) => ({
         id: call.id,
@@ -519,6 +759,7 @@ export async function startScriptedProvider(options = {}) {
         finishedAt: call.finishedAt,
         durationMs: call.durationMs,
         requestIndex: call.requestIndex,
+        signals: copySignals(call.signals),
       }));
     },
     totalCalls() {

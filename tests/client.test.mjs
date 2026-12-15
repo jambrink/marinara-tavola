@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  actActionVerb,
   actStorageKey,
+  actSubmissionAvailable,
   activeRouteStorageKey,
   applyChoiceToComposer,
   buildCorrectionEdit,
@@ -13,6 +15,8 @@ import {
   campaignStateLabel,
   campaignToDraft,
   changedCampaignFields,
+  checkBandLabel,
+  checkProbabilityRows,
   choiceKindLabel,
   clipText,
   clientError,
@@ -33,6 +37,8 @@ import {
   elapsedMsForJob,
   emptyCampaignFields,
   emptyComposerDraft,
+  formatApproxPercent,
+  formatCheckFraction,
   formatElapsedTime,
   formatIssue,
   formatPressureClock,
@@ -40,8 +46,10 @@ import {
   generateRequestId,
   getCorrectionDraft,
   isActiveJobStatus,
+  isOrdinaryActAction,
   isEmptyActState,
   isEmptyOpeningState,
+  isResolvingAction,
   isTerminalJobStatus,
   isValidRequestId,
   mapApiError,
@@ -61,6 +69,7 @@ import {
   plansForHead,
   POLL_BACKOFF_MS,
   pollDelayMs,
+  resolutionActionAvailable,
   serializeActState,
   serializeCampaignDraft,
   serializeComposerDraft,
@@ -68,6 +77,8 @@ import {
   serializeOpeningState,
   serializeStoredRoute,
   shouldSchedulePoll,
+  turnJobKindForAction,
+  turnResolutionDisplay,
 } from "../src/client/pure.ts";
 import {
   applyCorrectionFieldChange,
@@ -78,6 +89,7 @@ import {
   withoutPlanFields,
 } from "../src/client/pure.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../src/core/transitions.ts";
+import { startAct, startBackOff, startRoll } from "../src/client/api.ts";
 
 const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
@@ -565,25 +577,25 @@ test("display formatting keeps text bounded", () => {
   assert.equal(clientError("x".repeat(500)).message.length, 300);
 });
 
-test("choices fill the composer and never send; Try fills as Do", () => {
+test("choices fill the composer and never send; Try fills as Try", () => {
   assert.deepEqual(applyChoiceToComposer({ kind: "say", text: "Hello there." }), {
     kind: "say",
     text: "Hello there.",
-    tryUnsupported: false,
   });
   assert.deepEqual(applyChoiceToComposer({ kind: "do", text: "Open the door." }), {
     kind: "do",
     text: "Open the door.",
-    tryUnsupported: false,
   });
   assert.deepEqual(applyChoiceToComposer({ kind: "try", text: "Leap the gap." }), {
-    kind: "do",
+    kind: "try",
     text: "Leap the gap.",
-    tryUnsupported: true,
   });
   assert.equal(choiceKindLabel("say"), "Say");
   assert.equal(choiceKindLabel("do"), "Do");
-  assert.equal(choiceKindLabel("try"), "Try (fills as Do)");
+  assert.equal(choiceKindLabel("try"), "Try");
+  assert.equal(actActionVerb("say"), "say");
+  assert.equal(actActionVerb("do"), "do");
+  assert.equal(actActionVerb("try"), "try");
   assert.equal(applyChoiceToComposer({ kind: "say", text: "x".repeat(3000) }).text.length, 2000);
 });
 
@@ -591,6 +603,10 @@ test("composer drafts serialize, clamp, and parse invalid input", () => {
   const stored = parseStoredComposer(serializeComposerDraft({ kind: "do", text: "x".repeat(2500) }));
   assert.equal(stored?.kind, "do");
   assert.equal(stored?.text.length, 2000);
+  assert.deepEqual(parseStoredComposer(serializeComposerDraft({ kind: "try", text: "Jump." })), {
+    kind: "try",
+    text: "Jump.",
+  });
   assert.deepEqual(parseStoredComposer(serializeComposerDraft(emptyComposerDraft())), {
     kind: "say",
     text: "",
@@ -598,8 +614,12 @@ test("composer drafts serialize, clamp, and parse invalid input", () => {
   assert.equal(parseStoredComposer(null), null);
   assert.equal(parseStoredComposer("{"), null);
   assert.deepEqual(parseStoredComposer(JSON.stringify({ kind: "try", text: 3 })), {
-    kind: "say",
+    kind: "try",
     text: "",
+  });
+  assert.deepEqual(parseStoredComposer(JSON.stringify({ kind: "shout", text: "Hello" })), {
+    kind: "say",
+    text: "Hello",
   });
 });
 
@@ -611,6 +631,11 @@ test("act storage serializes and rejects invalid input", () => {
     action: { kind: "do", text: "Pull the lever." },
   };
   assert.deepEqual(parseStoredActState(serializeActState(state)), state);
+  const tryState = {
+    ...state,
+    action: { kind: "try", text: "Leap the gap." },
+  };
+  assert.deepEqual(parseStoredActState(serializeActState(tryState)), tryState);
   assert.equal(isEmptyActState(parseStoredActState(null)), true);
   assert.equal(isEmptyActState(state), false);
   assert.deepEqual(parseStoredActState("{"), {
@@ -625,7 +650,7 @@ test("act storage serializes and rejects invalid input", () => {
         requestId: "bad id",
         jobId: "bad job",
         expectedHeadRequestId: 3,
-        action: { kind: "try", text: "nope" },
+        action: { kind: "shout", text: "nope" },
       }),
     ),
     { requestId: null, jobId: null, expectedHeadRequestId: null, action: null },
@@ -1192,4 +1217,270 @@ test("pressure clocks format as plain text", () => {
   assert.equal(formatPressureClock({ filled: 0, segments: 4 }), "Clock 0 of 4");
   assert.equal(formatPressureClock({ filled: 9, segments: 4 }), "Clock 4 of 4");
   assert.equal(formatPressureClock({ filled: Number.NaN, segments: 4 }), "Clock 0 of 4");
+});
+
+const CHECK_ID = "check:2:abcdef012345:0";
+const HEAD_REQUEST_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+test("check errors map to pending and stale-check decisions", () => {
+  const pending = mapApiError(409, { error: "check_pending" });
+  assert.equal(pending.kind, "check_pending");
+  assert.match(pending.message, /Roll or Back off/);
+  const pendingDecision = decideActStartError(pending);
+  assert.equal(pendingDecision.action, "error");
+  assert.equal(pendingDecision.clearStored, true);
+  assert.equal(pendingDecision.freshRequestId, true);
+
+  const missing = mapApiError(409, { error: "check_not_pending" });
+  assert.equal(missing.kind, "check_not_pending");
+  assert.match(missing.message, /not pending/i);
+  const missingDecision = decideActStartError(missing);
+  assert.equal(missingDecision.action, "head_conflict");
+  assert.equal(missingDecision.clearStored, true);
+  assert.equal(missingDecision.freshRequestId, true);
+
+  const unsupported = mapApiError(400, { error: "unsupported_action" });
+  assert.doesNotMatch(unsupported.message, /not available yet/i);
+});
+
+test("pending check blocks ordinary actions and exposes only resolution availability", () => {
+  const base = {
+    pendingCheckPresent: true,
+    locked: false,
+    text: "Leap the gap.",
+    hasHeadRequestId: true,
+  };
+  assert.equal(actSubmissionAvailable(base), false);
+  assert.equal(actSubmissionAvailable({ ...base, pendingCheckPresent: false }), true);
+  assert.equal(actSubmissionAvailable({ ...base, pendingCheckPresent: false, text: "   " }), false);
+  assert.equal(actSubmissionAvailable({ ...base, pendingCheckPresent: false, locked: true }), false);
+  assert.equal(
+    actSubmissionAvailable({ ...base, pendingCheckPresent: false, hasHeadRequestId: false }),
+    false,
+  );
+
+  const resolution = {
+    pendingCheckId: CHECK_ID,
+    checkId: CHECK_ID,
+    hasHeadRequestId: true,
+    busy: false,
+  };
+  assert.equal(resolutionActionAvailable(resolution), true);
+  assert.equal(resolutionActionAvailable({ ...resolution, busy: true }), false);
+  assert.equal(resolutionActionAvailable({ ...resolution, checkId: "check:2:000000000000:0" }), false);
+  assert.equal(resolutionActionAvailable({ ...resolution, pendingCheckId: null }), false);
+  assert.equal(resolutionActionAvailable({ ...resolution, hasHeadRequestId: false }), false);
+});
+
+test("Try actions and check resolutions keep their canonical API payloads", async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (String(url).endsWith("/roll")) {
+      return {
+        ok: true,
+        status: 202,
+        json: async () => ({ jobId: "job-roll", requestId: REQUEST_ID, turnId: TURN_ID }),
+      };
+    }
+    if (String(url).endsWith("/turns")) {
+      return {
+        ok: true,
+        status: 202,
+        json: async () => ({ jobId: "job-act", requestId: REQUEST_ID, turnId: TURN_ID }),
+      };
+    }
+    return {
+      ok: true,
+      status: 202,
+      json: async () => ({ jobId: "job-back-off", requestId: REQUEST_ID, turnId: TURN_ID }),
+    };
+  };
+  try {
+    const actionPayload = await startAct(CAMPAIGN_ID, REQUEST_ID, HEAD_REQUEST_ID, {
+      kind: "try",
+      text: "Leap the gap.",
+    });
+    const rollPayload = await startRoll(CAMPAIGN_ID, REQUEST_ID, HEAD_REQUEST_ID, CHECK_ID);
+    const backOffPayload = await startBackOff(CAMPAIGN_ID, REQUEST_ID, HEAD_REQUEST_ID, CHECK_ID);
+    assert.equal(actionPayload.kind, "job");
+    assert.equal(rollPayload.kind, "job");
+    assert.equal(backOffPayload.kind, "job");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/turns`);
+  assert.equal(calls[1].url, `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/roll`);
+  assert.equal(calls[2].url, `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/back-off`);
+  for (const call of calls) {
+    assert.equal(call.init.method, "POST");
+    assert.equal(call.init.credentials, "same-origin");
+    assert.equal(call.init.headers["x-marinara-csrf"], "1");
+  }
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    requestId: REQUEST_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+    action: { kind: "try", text: "Leap the gap." },
+  });
+  const resolutionBody = {
+    requestId: REQUEST_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+    checkId: CHECK_ID,
+  };
+  assert.deepEqual(JSON.parse(calls[1].init.body), resolutionBody);
+  assert.deepEqual(JSON.parse(calls[2].init.body), resolutionBody);
+});
+
+test("check probability rows keep exact strings and mark rounded percentages as approximate", () => {
+  const rows = checkProbabilityRows({
+    denominator: "9007199254740993",
+    success: "1234567890123457",
+    cost: "3456789012345678",
+    miss: "4315842352271858",
+    successPercentApprox: 14,
+    costPercentApprox: 38,
+    missPercentApprox: 48,
+  });
+  assert.deepEqual(
+    rows.map((row) => [row.key, row.label, row.fraction, row.approxPercent]),
+    [
+      ["success", "Success", "1234567890123457/9007199254740993", "approx. 14%"],
+      ["cost", "Success with cost", "3456789012345678/9007199254740993", "approx. 38%"],
+      ["miss", "Miss", "4315842352271858/9007199254740993", "approx. 48%"],
+    ],
+  );
+  assert.equal(rows[0].numerator, "1234567890123457");
+  assert.equal(rows[0].denominator, "9007199254740993");
+  assert.equal(formatCheckFraction("181", "1296"), "181/1296");
+  assert.equal(formatApproxPercent(0), "approx. 0%");
+  assert.equal(formatApproxPercent(58), "approx. 58%");
+  assert.equal(formatApproxPercent(100), "approx. 100%");
+  assert.equal(formatApproxPercent(Number.NaN), "approx. 0%");
+  assert.equal(checkBandLabel("success"), "Success");
+  assert.equal(checkBandLabel("cost"), "Success with cost");
+  assert.equal(checkBandLabel("miss"), "Miss");
+});
+
+test("resolution storage keeps Roll and Back off identity for reload replay", () => {
+  const rollState = {
+    requestId: REQUEST_ID,
+    jobId: "job-roll",
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+    action: { kind: "roll", checkId: CHECK_ID },
+  };
+  assert.deepEqual(parseStoredActState(serializeActState(rollState)), rollState);
+  assert.equal(isResolvingAction(rollState.action), true);
+  assert.equal(isOrdinaryActAction(rollState.action), false);
+  assert.equal(turnJobKindForAction(rollState.action), "roll");
+
+  const backOffState = {
+    ...rollState,
+    jobId: null,
+    action: { kind: "back_off", checkId: CHECK_ID },
+  };
+  assert.deepEqual(parseStoredActState(serializeActState(backOffState)), backOffState);
+  assert.equal(turnJobKindForAction(backOffState.action), "back_off");
+
+  const badAction = parseStoredActState(
+    JSON.stringify({
+      ...rollState,
+      action: { kind: "roll", checkId: "not-a-check" },
+    }),
+  );
+  assert.equal(badAction.action, null);
+  assert.equal(badAction.requestId, REQUEST_ID);
+
+  assert.deepEqual(
+    decideActEntry({
+      state: "active",
+      inflightJobId: null,
+      stored: { ...rollState, jobId: null },
+    }),
+    {
+      action: "replay",
+      requestId: REQUEST_ID,
+      expectedHeadRequestId: HEAD_REQUEST_ID,
+      actAction: { kind: "roll", checkId: CHECK_ID },
+    },
+  );
+  assert.deepEqual(
+    decideActJobGone({
+      headRequestId: "new-head-request",
+      inflightJobId: null,
+      stored: { ...backOffState, jobId: null },
+    }),
+    {
+      action: "replay",
+      requestId: REQUEST_ID,
+      expectedHeadRequestId: HEAD_REQUEST_ID,
+      actAction: { kind: "back_off", checkId: CHECK_ID },
+    },
+  );
+  assert.equal(isResolvingAction({ kind: "try", text: "Jump." }), false);
+  assert.equal(isOrdinaryActAction({ kind: "roll", checkId: CHECK_ID }), false);
+});
+
+test("resolution retry keeps fresh IDs after definite failures and same-ID check after unverified results", () => {
+  const definite = decideActStartPayload({
+    kind: "failed",
+    jobId: "job-roll",
+    requestId: REQUEST_ID,
+    message: "The roll failed.",
+    code: "provider_error",
+  });
+  assert.equal(definite.action, "terminal");
+  assert.equal(definite.clearStored, true);
+  assert.equal(definite.freshRequestId, true);
+
+  const unverified = decideActStartPayload({
+    kind: "failed",
+    jobId: "job-roll",
+    requestId: REQUEST_ID,
+    message: "The result is not confirmed yet.",
+    code: UNVERIFIED_JOB_CODE,
+  });
+  assert.equal(unverified.action, "terminal");
+  assert.equal(unverified.clearStored, false);
+  assert.equal(unverified.freshRequestId, false);
+
+  const interrupted = decideActStartError(mapApiError(409, { error: "interrupted" }));
+  assert.equal(interrupted.action, "interrupted");
+  assert.equal(interrupted.clearStored, true);
+  assert.equal(interrupted.freshRequestId, true);
+});
+
+test("Roll turns reveal dice while Back off turns never expose die or outcome fields", () => {
+  const revealed = turnResolutionDisplay({
+    kind: "roll",
+    roll: { dice: [3, 5], total: 8, band: "cost" },
+    backOff: null,
+  });
+  assert.deepEqual(revealed, {
+    kind: "roll",
+    roll: {
+      dice: [3, 5],
+      diceText: "3, 5",
+      total: 8,
+      band: "cost",
+      bandLabel: "Success with cost",
+    },
+  });
+  assert.equal(turnResolutionDisplay({ kind: "roll", roll: null, backOff: null }), null);
+
+  const withdrawn = turnResolutionDisplay({
+    kind: "back_off",
+    roll: { dice: [6, 6], total: 12, band: "success" },
+    backOff: { checkId: CHECK_ID },
+  });
+  assert.deepEqual(withdrawn, { kind: "back_off", checkId: CHECK_ID });
+  const serialized = JSON.stringify(withdrawn);
+  assert.equal(serialized.includes("dice"), false);
+  assert.equal(serialized.includes("total"), false);
+  assert.equal(serialized.includes("band"), false);
+  assert.equal(serialized.includes("success"), false);
+
+  assert.equal(turnResolutionDisplay({ kind: "back_off", roll: null, backOff: { checkId: "" } }), null);
+  assert.equal(turnResolutionDisplay({ kind: "act", roll: null, backOff: null }), null);
 });

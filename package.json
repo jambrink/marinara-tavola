@@ -12,7 +12,7 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/make-icons.mjs",
-    "test": "node --test tests/core.test.mjs tests/world.test.mjs tests/act.test.mjs tests/client.test.mjs tests/build.test.mjs tests/evaluate.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/world.test.mjs tests/act.test.mjs tests/check.test.mjs tests/client.test.mjs tests/build.test.mjs tests/evaluate.test.mjs",
     "test:host": "node --test tests/host.test.mjs tests/opening-host.test.mjs tests/turns-host.test.mjs",
     "build": "node scripts/build.mjs",
     "catalog": "node scripts/build.mjs --catalog-only",

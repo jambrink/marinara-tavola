@@ -30,12 +30,20 @@ import { PLAYER_REF } from "./proof-scene.ts";
 import type { ValidatedBeat, ValidatedChanges, ValidatedChoice } from "./response.ts";
 import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
 import { canonicalJson, canonicalJsonLength } from "./canonical.ts";
+import {
+  CHECK_BANDS,
+  CHECK_ID_PATTERN,
+  bandForTotal,
+  validateCheckOffer,
+  type CheckBand,
+  type CheckOffer,
+} from "./check.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 import { canonicalizeCorrectionEdits, type CorrectionEdit } from "./correction.ts";
 
 export const TURN_SCHEMA_VERSION = 1 as const;
 export const TURN_DOCUMENT_KIND = "turn";
-export const TURN_KINDS = ["opening", "act", "correction"] as const;
+export const TURN_KINDS = ["opening", "act", "correction", "roll", "back_off"] as const;
 export type TurnKind = (typeof TURN_KINDS)[number];
 
 export interface TurnOpeningRequestTuple {
@@ -62,12 +70,45 @@ export interface TurnCorrectionRequestTuple {
   edits: CorrectionEdit[];
 }
 
-export type TurnRequestTuple = TurnOpeningRequestTuple | TurnActRequestTuple | TurnCorrectionRequestTuple;
+export interface TurnRollRequestTuple {
+  kind: "roll";
+  parentRequestId: string;
+  expectedHeadRequestId: string;
+  regenerateTargetRequestId: null;
+  checkId: string;
+}
+
+export interface TurnBackOffRequestTuple {
+  kind: "back_off";
+  parentRequestId: string;
+  expectedHeadRequestId: string;
+  regenerateTargetRequestId: null;
+  checkId: string;
+}
+
+export type TurnRequestTuple =
+  | TurnOpeningRequestTuple
+  | TurnActRequestTuple
+  | TurnCorrectionRequestTuple
+  | TurnRollRequestTuple
+  | TurnBackOffRequestTuple;
 
 export interface TurnResponse {
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
+  check?: CheckOffer;
+}
+
+export interface TurnRoll {
+  checkId: string;
+  dice: number[];
+  total: number;
+  band: CheckBand;
+}
+
+export interface TurnBackOff {
+  checkId: string;
 }
 
 export interface TurnModelUsage {
@@ -98,6 +139,10 @@ export interface TurnDocument {
   storyPoint: number;
   rulesVersion: number;
   response: TurnResponse;
+  // Established roll reveal for a roll turn. Null for every other kind.
+  roll: TurnRoll | null;
+  // Withdrawal marker for a back off turn. Contains no dice or outcome.
+  backOff: TurnBackOff | null;
   operations: ValidatedChanges;
   notices: Notice[];
   // Corrections make no model call and store a null model block.
@@ -121,6 +166,8 @@ const TURN_KEYS = [
   "storyPoint",
   "rulesVersion",
   "response",
+  "roll",
+  "backOff",
   "operations",
   "notices",
   "model",
@@ -141,7 +188,16 @@ const CORRECTION_REQUEST_KEYS = [
   "regenerateTargetRequestId",
   "edits",
 ] as const;
-const RESPONSE_KEYS = ["beats", "recap", "choices"] as const;
+const RESOLVING_REQUEST_KEYS = [
+  "kind",
+  "parentRequestId",
+  "expectedHeadRequestId",
+  "regenerateTargetRequestId",
+  "checkId",
+] as const;
+const RESPONSE_KEYS = ["beats", "recap", "choices", "check"] as const;
+const ROLL_KEYS = ["checkId", "dice", "total", "band"] as const;
+const BACK_OFF_KEYS = ["checkId"] as const;
 const BEAT_KEYS = ["kind", "speaker", "text", "expression"] as const;
 const CHOICE_KEYS = ["kind", "text"] as const;
 const MODEL_KEYS = [
@@ -260,8 +316,20 @@ function checkResponse(
       errors.push(...recordErrors);
     });
   }
+  let check: CheckOffer | undefined;
+  if (input.check !== undefined && input.check !== null) {
+    const offerResult = validateCheckOffer(input.check, {
+      path: "response.check",
+      allowLocalPressure: false,
+    });
+    if (!offerResult.ok || !offerResult.value) {
+      errors.push(...offerResult.errors);
+    } else {
+      check = offerResult.value;
+    }
+  }
   if (errors.length > 0 && errors.some((entry) => entry.path.startsWith("response"))) return null;
-  return { beats, recap: input.recap as string, choices };
+  return { beats, recap: input.recap as string, choices, ...(check !== undefined ? { check } : {}) };
 }
 
 function checkOps(
@@ -895,6 +963,41 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
       action: null,
     };
   }
+  if (rawKind === "roll" || rawKind === "back_off") {
+    const requestErrors = unknownKeys(raw, RESOLVING_REQUEST_KEYS, "request");
+    for (const key of ["parentRequestId", "expectedHeadRequestId"] as const) {
+      const value = raw[key];
+      if (typeof value !== "string" || !SAFE_REQUEST_ID_PATTERN.test(value)) {
+        requestErrors.push(
+          issue(`request.${key}`, `request.${key}.invalid`, "A request reference id is not valid."),
+        );
+      }
+    }
+    if (raw.regenerateTargetRequestId !== null) {
+      requestErrors.push(
+        issue(
+          "request.regenerateTargetRequestId",
+          "request.regenerateTargetRequestId",
+          "Regenerate target must be null.",
+        ),
+      );
+    }
+    let checkId: string | undefined;
+    if (typeof raw.checkId !== "string" || !CHECK_ID_PATTERN.test(raw.checkId)) {
+      requestErrors.push(issue("request.checkId", "request.checkId.invalid", "Check id is not valid."));
+    } else {
+      checkId = raw.checkId;
+    }
+    errors.push(...requestErrors);
+    if (requestErrors.length > 0 || !checkId) return null;
+    return {
+      kind: rawKind,
+      parentRequestId: raw.parentRequestId as string,
+      expectedHeadRequestId: raw.expectedHeadRequestId as string,
+      regenerateTargetRequestId: null,
+      checkId,
+    };
+  }
   if (rawKind === "act" || rawKind === "correction") {
     const requestErrors =
       rawKind === "act"
@@ -1009,7 +1112,7 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     if (input.parentId !== null) {
       errors.push(issue("parentId", "parentId.root", "An opening parent id must be null."));
     }
-  } else if (kind === "act" || kind === "correction") {
+  } else if (kind === "act" || kind === "correction" || kind === "roll" || kind === "back_off") {
     if (!isValidTurnId(input.parentId)) {
       errors.push(issue("parentId", "parentId.invalid", "A non-opening turn needs a parent turn id."));
     }
@@ -1030,7 +1133,7 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     errors.push(issue("storyPoint", "storyPoint.invalid", "Story point must be positive."));
   } else if (kind === "opening" && input.storyPoint !== 1) {
     errors.push(issue("storyPoint", "storyPoint.invalid", "Opening story point must be 1."));
-  } else if (kind === "act" && input.storyPoint < 2) {
+  } else if ((kind === "act" || kind === "roll" || kind === "back_off") && input.storyPoint < 2) {
     errors.push(issue("storyPoint", "storyPoint.invalid", "An act story point must be at least 2."));
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
@@ -1087,6 +1190,163 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
   } else {
     model = checkModel(input.model, errors);
   }
+
+  let roll: TurnRoll | null = null;
+  let backOff: TurnBackOff | null = null;
+  if (kind === "roll") {
+    if (input.backOff !== undefined && input.backOff !== null) {
+      errors.push(issue("backOff", "backOff.invalid", "A roll turn cannot carry back off data."));
+    }
+    if (!isPlainObject(input.roll)) {
+      errors.push(issue("roll", "roll.type", "A roll turn needs a roll object."));
+    } else {
+      const rollErrors = unknownKeys(input.roll, ROLL_KEYS, "roll");
+      const rollCheckId = input.roll.checkId;
+      if (typeof rollCheckId !== "string" || !CHECK_ID_PATTERN.test(rollCheckId)) {
+        rollErrors.push(issue("roll.checkId", "roll.checkId.invalid", "Roll check id is not valid."));
+      } else if (request && request.kind === "roll" && rollCheckId !== request.checkId) {
+        rollErrors.push(
+          issue("roll.checkId", "roll.checkId.mismatch", "Roll check id must match the request."),
+        );
+      }
+      const dice: number[] = [];
+      let diceValid = true;
+      if (!Array.isArray(input.roll.dice)) {
+        rollErrors.push(issue("roll.dice", "roll.dice.invalid", "Roll dice must be an array."));
+        diceValid = false;
+      } else {
+        const maxSides = response?.check?.sides ?? PROBE_LIMITS.checkSidesMax;
+        input.roll.dice.forEach((value, index) => {
+          if (!isIntegerInRange(value, 1, maxSides)) {
+            rollErrors.push(issue(`roll.dice[${index}]`, "roll.dice.invalid", "A rolled die is not valid."));
+            diceValid = false;
+          } else {
+            dice.push(value);
+          }
+        });
+        if (response?.check && input.roll.dice.length !== response.check.count) {
+          rollErrors.push(issue("roll.dice", "roll.dice.count", "Roll dice must match the check count."));
+          diceValid = false;
+        }
+      }
+      const total = input.roll.total;
+      if (!isIntegerInRange(total, 1, PROBE_LIMITS.checkCountMax * PROBE_LIMITS.checkSidesMax)) {
+        rollErrors.push(issue("roll.total", "roll.total.invalid", "Roll total is not valid."));
+      } else if (diceValid && total !== dice.reduce((acc, value) => acc + value, 0)) {
+        rollErrors.push(issue("roll.total", "roll.total.sum", "Roll total must equal the dice sum."));
+      }
+      const band = input.roll.band;
+      if (typeof band !== "string" || !CHECK_BANDS.includes(band as CheckBand)) {
+        rollErrors.push(issue("roll.band", "roll.band.invalid", "Roll band is not valid."));
+      } else if (
+        response?.check &&
+        typeof total === "number" &&
+        band !== bandForTotal(response.check, total)
+      ) {
+        rollErrors.push(issue("roll.band", "roll.band.mismatch", "Roll band must match the thresholds."));
+      }
+      errors.push(...rollErrors);
+      if (rollErrors.length === 0) {
+        roll = {
+          checkId: rollCheckId as string,
+          dice,
+          total: total as number,
+          band: band as CheckBand,
+        };
+      }
+    }
+  } else if (kind === "back_off") {
+    if (input.roll !== undefined && input.roll !== null) {
+      errors.push(issue("roll", "roll.invalid", "A back off turn cannot carry roll data."));
+    }
+    if (!isPlainObject(input.backOff)) {
+      errors.push(issue("backOff", "backOff.type", "A back off turn needs a back off object."));
+    } else {
+      const backOffErrors = unknownKeys(input.backOff, BACK_OFF_KEYS, "backOff");
+      const backOffCheckId = input.backOff.checkId;
+      if (typeof backOffCheckId !== "string" || !CHECK_ID_PATTERN.test(backOffCheckId)) {
+        backOffErrors.push(
+          issue("backOff.checkId", "backOff.checkId.invalid", "Back off check id is not valid."),
+        );
+      } else if (request && request.kind === "back_off" && backOffCheckId !== request.checkId) {
+        backOffErrors.push(
+          issue("backOff.checkId", "backOff.checkId.mismatch", "Back off check id must match the request."),
+        );
+      }
+      errors.push(...backOffErrors);
+      if (backOffErrors.length === 0) backOff = { checkId: backOffCheckId as string };
+    }
+  } else {
+    if (input.roll !== undefined && input.roll !== null) {
+      errors.push(issue("roll", "roll.invalid", "This turn kind cannot carry roll data."));
+    }
+    if (input.backOff !== undefined && input.backOff !== null) {
+      errors.push(issue("backOff", "backOff.invalid", "This turn kind cannot carry back off data."));
+    }
+  }
+
+  if (response && snapshot) {
+    const offer = response.check;
+    if (kind === "opening" || kind === "correction" || kind === "back_off") {
+      if (offer) {
+        errors.push(issue("response.check", "check.unexpected", "This turn kind cannot carry a check."));
+      }
+    }
+    if (kind === "act" && request && request.kind === "act") {
+      if (request.action.kind === "try" && !offer) {
+        errors.push(issue("response.check", "check.required", "A try turn needs a check."));
+      }
+      if (offer) {
+        if (!snapshot.pendingCheck) {
+          errors.push(
+            issue(
+              "stateAfter.pendingCheck",
+              "pendingCheck.missing",
+              "An offering turn needs a pending check.",
+            ),
+          );
+        } else if (canonicalJson(snapshot.pendingCheck.offer) !== canonicalJson(offer)) {
+          errors.push(
+            issue("response.check", "check.mismatch", "The stored check offer must match the response."),
+          );
+        }
+      } else if (snapshot.pendingCheck) {
+        errors.push(
+          issue(
+            "stateAfter.pendingCheck",
+            "pendingCheck.unexpected",
+            "An act without an offered check cannot hold a pending check.",
+          ),
+        );
+      }
+    }
+    if (kind === "roll") {
+      if (!offer) {
+        errors.push(issue("response.check", "check.required", "A roll turn needs the resolved check."));
+      }
+      if (snapshot.pendingCheck) {
+        errors.push(
+          issue(
+            "stateAfter.pendingCheck",
+            "pendingCheck.unexpected",
+            "A roll turn clears the pending check.",
+          ),
+        );
+      }
+    }
+    if (kind === "opening" || kind === "back_off") {
+      if (snapshot.pendingCheck) {
+        errors.push(
+          issue(
+            "stateAfter.pendingCheck",
+            "pendingCheck.unexpected",
+            "This turn kind cannot hold a pending check.",
+          ),
+        );
+      }
+    }
+  }
+
   if (
     errors.length > 0 ||
     !kind ||
@@ -1094,7 +1354,9 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     !response ||
     !snapshot ||
     !operations ||
-    (kind !== "correction" && !model)
+    (kind !== "correction" && !model) ||
+    (kind === "roll" && !roll) ||
+    (kind === "back_off" && !backOff)
   ) {
     return { ok: false, errors };
   }
@@ -1110,6 +1372,8 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     storyPoint: input.storyPoint as number,
     rulesVersion: input.rulesVersion as number,
     response,
+    roll,
+    backOff,
     operations,
     notices,
     model,

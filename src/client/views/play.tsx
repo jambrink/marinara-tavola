@@ -5,16 +5,21 @@ import {
   getCampaign,
   getJob,
   startAct,
+  startBackOff,
   startOpening,
+  startRoll,
   toMappedError,
   type CampaignDetailResponse,
   type OpeningJobView,
 } from "../api.ts";
 import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
+  actActionVerb,
   actStorageKey,
+  actSubmissionAvailable,
   applyChoiceToComposer,
   campaignStateLabel,
+  checkProbabilityRows,
   choiceKindLabel,
   clipText,
   clientError,
@@ -29,6 +34,8 @@ import {
   decideOpeningStartPayload,
   decideTerminalFailure,
   elapsedMsForJob,
+  isOrdinaryActAction,
+  isResolvingAction,
   jobFailureTitle,
   emptyComposerDraft,
   formatElapsedTime,
@@ -42,14 +49,19 @@ import {
   parseStoredActState,
   parseStoredComposer,
   parseStoredOpeningState,
+  resolutionActionAvailable,
   serializeActState,
   serializeComposerDraft,
   serializeOpeningState,
+  turnJobKindForAction,
+  turnResolutionDisplay,
   type ActStartDecision,
   type ActStorageState,
   type ComposerDraftState,
   type MappedError,
   type OpeningStartDecision,
+  type ResolvingAction,
+  type TurnJobKind,
 } from "../pure.ts";
 import { CampaignView, type CampaignTab } from "./campaign.tsx";
 import { ErrorBox } from "./shared.tsx";
@@ -133,6 +145,10 @@ function outcomeForStartError(error: MappedError): PlayOutcome {
   return { reason: error.code ?? error.kind, title: "The opening did not start", message: error.message };
 }
 
+function jobKindForState(state: ActStorageState): TurnJobKind {
+  return state.action ? turnJobKindForAction(state.action) : "act";
+}
+
 function actOutcomeForError(error: MappedError): ActOutcome {
   const reason = error.code ?? error.kind;
   if (error.kind === "request_mismatch") {
@@ -141,8 +157,11 @@ function actOutcomeForError(error: MappedError): ActOutcome {
   if (error.kind === "validation") {
     return { reason: "validation", title: "The action is not valid", error };
   }
+  if (error.kind === "check_pending") {
+    return { reason: "check_pending", title: "Resolve the pending check first", error };
+  }
   if (error.kind === "unsupported_action") {
-    return { reason: "unsupported_action", title: "Try is not available yet", error };
+    return { reason: "unsupported_action", title: "The action is not supported", error };
   }
   if (error.kind === "network") {
     return { reason: "network", title: "Could not send the action", error };
@@ -178,7 +197,8 @@ export function PlayView({
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [activeJobKind, setActiveJobKind] = useState<"opening" | "act" | null>(null);
+  const [activeJobKind, setActiveJobKind] = useState<"opening" | TurnJobKind | null>(null);
+  const [retryResolution, setRetryResolution] = useState<ResolvingAction | null>(null);
   const [job, setJob] = useState<OpeningJobView | null>(null);
   const [jobSyncedAt, setJobSyncedAt] = useState<number>(() => Date.now());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -347,7 +367,7 @@ export function PlayView({
           jobId: decision.jobId,
         });
         setActiveJobId(decision.jobId);
-        setActiveJobKind("act");
+        setActiveJobKind(jobKindForState(state));
         setJob(null);
         setActOutcome(null);
         setPollError(null);
@@ -362,7 +382,8 @@ export function PlayView({
         setJob(null);
         setPollError(null);
         setActOutcome(null);
-        if (state.action) {
+        setRetryResolution(null);
+        if (isOrdinaryActAction(state.action)) {
           const action = state.action;
           setComposer((previous) =>
             previous.kind === action.kind && previous.text.trim() === action.text
@@ -385,6 +406,7 @@ export function PlayView({
         setJob(null);
         setPollError(null);
         if (confirm) {
+          setRetryResolution(null);
           setActOutcome({
             reason: "unverified",
             title: "The result is not confirmed yet",
@@ -393,6 +415,7 @@ export function PlayView({
           onAnnounce("The result is not confirmed yet. Check again to see whether the turn was saved.");
           return;
         }
+        setRetryResolution(isResolvingAction(state.action) ? state.action : null);
         setActOutcome({
           reason: decision.status,
           title:
@@ -413,6 +436,7 @@ export function PlayView({
         setActiveJobKind(null);
         setJob(null);
         setPollError(null);
+        setRetryResolution(isResolvingAction(state.action) ? state.action : null);
         setActOutcome({
           reason: "interrupted",
           title: "The turn was interrupted",
@@ -425,7 +449,7 @@ export function PlayView({
         // The busy job may belong to another request. Its id is tracked in
         // memory only, so this tab's stored request is not overwritten.
         setActiveJobId(decision.jobId);
-        setActiveJobKind("act");
+        setActiveJobKind(jobKindForState(state));
         setJob(null);
         setActOutcome(null);
         setPollError(null);
@@ -441,6 +465,7 @@ export function PlayView({
         setActiveJobKind(null);
         setJob(null);
         setPollError(null);
+        setRetryResolution(null);
         setActOutcome({
           reason: "turn_lost",
           title: "The turn was lost",
@@ -456,6 +481,7 @@ export function PlayView({
         setActiveJobKind(null);
         setJob(null);
         setPollError(null);
+        setRetryResolution(null);
         setActOutcome({
           reason: "head_conflict",
           title: "The story moved",
@@ -470,6 +496,7 @@ export function PlayView({
       setActiveJobKind(null);
       setJob(null);
       setPollError(null);
+      setRetryResolution(isResolvingAction(state.action) ? state.action : null);
       const mappedOutcome = actOutcomeForError(decision.error);
       if (mappedOutcome.reason === "request_mismatch") {
         setActOutcome({
@@ -478,6 +505,9 @@ export function PlayView({
         });
       } else {
         setActOutcome(mappedOutcome);
+      }
+      if (decision.error.kind === "check_pending") {
+        await refreshDetail();
       }
       onAnnounce(`The turn did not start. ${clipText(decision.error.message)}`);
     },
@@ -506,14 +536,22 @@ export function PlayView({
         clearAct(campaignId);
         return;
       }
+      const action = state.action;
+      const requestId = state.requestId;
+      const expectedHeadRequestId = state.expectedHeadRequestId;
       setChecking(true);
       try {
-        const payload = await startAct(
-          campaignId,
-          state.requestId,
-          state.expectedHeadRequestId,
-          state.action,
-        );
+        let payload;
+        if (action.kind === "roll") {
+          payload = await startRoll(campaignId, requestId, expectedHeadRequestId, action.checkId);
+        } else if (action.kind === "back_off") {
+          payload = await startBackOff(campaignId, requestId, expectedHeadRequestId, action.checkId);
+        } else if (isOrdinaryActAction(action)) {
+          payload = await startAct(campaignId, requestId, expectedHeadRequestId, action);
+        } else {
+          clearAct(campaignId);
+          return;
+        }
         await applyActDecision(decideActStartPayload(payload), state);
       } catch (error: unknown) {
         await applyActDecision(decideActStartError(toMappedError(error)), state);
@@ -534,6 +572,7 @@ export function PlayView({
     setPollError(null);
     setActiveJobId(null);
     setActiveJobKind(null);
+    setRetryResolution(null);
     setJob(null);
     setChecking(false);
     setSending(false);
@@ -563,7 +602,7 @@ export function PlayView({
             // The inflight job may belong to another request, so its id is
             // stored only after polling confirms it is this tab's request.
             setActiveJobId(actDecision.jobId);
-            setActiveJobKind("act");
+            setActiveJobKind(storedAct.action ? turnJobKindForAction(storedAct.action) : "act");
             setPollError(null);
             setActOutcome(null);
             onAnnounce("Turn in progress.");
@@ -689,7 +728,7 @@ export function PlayView({
       });
       if (gone.action === "rejoin") {
         setActiveJobId(gone.jobId);
-        setActiveJobKind("act");
+        setActiveJobKind(storedAct.action ? turnJobKindForAction(storedAct.action) : "act");
         setJob(null);
         setActOutcome(null);
         setPollError(null);
@@ -715,6 +754,7 @@ export function PlayView({
       setActiveJobKind(null);
       setJob(null);
       setPollError(null);
+      setRetryResolution(isResolvingAction(storedAct.action) ? storedAct.action : null);
       setActOutcome({
         reason: "interrupted",
         title: "The turn was interrupted",
@@ -735,6 +775,7 @@ export function PlayView({
       setActiveJobKind(null);
       setJob(null);
       setPollError(null);
+      setRetryResolution(null);
       const refreshed = await refreshDetail();
       if (refreshed) onAnnounce("The other job finished. Your draft is kept.");
     };
@@ -744,6 +785,7 @@ export function PlayView({
       setActiveJobKind(null);
       setJob(null);
       setPollError(null);
+      setRetryResolution(null);
       if (activeJobKind === "opening") {
         setOutcome({
           reason: "busy",
@@ -987,6 +1029,16 @@ export function PlayView({
   const startActRequest = async () => {
     if (sending) return;
     const headRequestId = detail?.progress?.headRequestId ?? null;
+    const pendingCheckNow = detail?.headTurn?.stateAfter.pendingCheck ?? null;
+    if (pendingCheckNow) {
+      setActOutcome({
+        reason: "check_pending",
+        title: "Resolve the pending check first",
+        error: clientError("Roll or back off before taking another action."),
+      });
+      onAnnounce("Resolve the pending check with Roll or Back off before taking another action.");
+      return;
+    }
     const text = composer.text.trim();
     if (!headRequestId || text.length === 0) return;
     const action = { kind: composer.kind, text };
@@ -1001,8 +1053,40 @@ export function PlayView({
     setSending(true);
     setActOutcome(null);
     setPollError(null);
+    setRetryResolution(null);
     try {
       const payload = await startAct(campaignId, requestId, headRequestId, action);
+      await applyActDecision(decideActStartPayload(payload), state);
+    } catch (error: unknown) {
+      await applyActDecision(decideActStartError(toMappedError(error)), state);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const startResolutionRequest = async (kind: "roll" | "back_off", checkId: string) => {
+    if (sending || activeJobId !== null) return;
+    const headRequestIdNow = detail?.progress?.headRequestId ?? null;
+    const pendingNow = detail?.headTurn?.stateAfter.pendingCheck ?? null;
+    if (!headRequestIdNow || !pendingNow || pendingNow.id !== checkId) return;
+    const action: ResolvingAction = { kind, checkId };
+    const requestId = generateRequestId();
+    const state: ActStorageState = {
+      requestId,
+      jobId: null,
+      expectedHeadRequestId: headRequestIdNow,
+      action,
+    };
+    writeAct(campaignId, state);
+    setSending(true);
+    setActOutcome(null);
+    setPollError(null);
+    setRetryResolution(null);
+    try {
+      const payload =
+        kind === "roll"
+          ? await startRoll(campaignId, requestId, headRequestIdNow, checkId)
+          : await startBackOff(campaignId, requestId, headRequestIdNow, checkId);
       await applyActDecision(decideActStartPayload(payload), state);
     } catch (error: unknown) {
       await applyActDecision(decideActStartError(toMappedError(error)), state);
@@ -1018,22 +1102,46 @@ export function PlayView({
       kind: filled.kind,
       text: filled.text.slice(0, PROBE_LIMITS.actionTextMax),
     }));
-    if (filled.tryUnsupported) {
-      onAnnounce("Try is not available yet. The choice text filled the Do action.");
-    } else {
-      onAnnounce(`Choice text filled the ${filled.kind === "say" ? "Say" : "Do"} action.`);
-    }
+    const label = filled.kind === "say" ? "Say" : filled.kind === "do" ? "Do" : "Try";
+    onAnnounce(`Choice text filled the ${label} action.`);
   };
 
   const elapsedMs = job ? elapsedMsForJob(job, nowMs, jobSyncedAt) : 0;
   const turn = detail?.headTurn ?? null;
+  const pendingCheck = turn?.stateAfter.pendingCheck ?? null;
   const turnLost = detail?.progress?.turnLost ?? null;
   const headMissingActive = detail?.state === "active" && detail.headTurn === null;
   const openingActive = activeJobId !== null && activeJobKind === "opening";
+  const turnJobActive = activeJobId !== null && activeJobKind !== null && activeJobKind !== "opening";
   const actJobActive = activeJobId !== null && activeJobKind === "act";
+  const resolutionJobActive =
+    activeJobId !== null && (activeJobKind === "roll" || activeJobKind === "back_off");
   const headRequestId = detail?.progress?.headRequestId ?? null;
-  const composerLocked = actJobActive || sending;
-  const canSend = !composerLocked && composer.text.trim().length > 0 && headRequestId !== null;
+  const composerLocked = turnJobActive || sending || pendingCheck !== null;
+  const canSend = actSubmissionAvailable({
+    pendingCheckPresent: pendingCheck !== null,
+    locked: composerLocked,
+    text: composer.text,
+    hasHeadRequestId: headRequestId !== null,
+  });
+  const resolutionBusy = activeJobId !== null || sending;
+  const canResolve =
+    pendingCheck !== null &&
+    resolutionActionAvailable({
+      pendingCheckId: pendingCheck.id,
+      checkId: pendingCheck.id,
+      hasHeadRequestId: headRequestId !== null,
+      busy: resolutionBusy,
+    });
+  const canRetryResolution =
+    retryResolution !== null &&
+    pendingCheck !== null &&
+    resolutionActionAvailable({
+      pendingCheckId: pendingCheck.id,
+      checkId: retryResolution.checkId,
+      hasHeadRequestId: headRequestId !== null,
+      busy: resolutionBusy,
+    });
 
   // Re-POSTs the stored request id, so the server answers from Progress.
   const checkAgainAct = () => {
@@ -1067,14 +1175,163 @@ export function PlayView({
               type="button"
               className="tavola-primary"
               data-testid="act-retry"
-              onClick={() => void startActRequest()}
-              disabled={!canSend}
+              onClick={() => {
+                if (retryResolution) {
+                  void startResolutionRequest(retryResolution.kind, retryResolution.checkId);
+                } else {
+                  void startActRequest();
+                }
+              }}
+              disabled={retryResolution ? !canRetryResolution : !canSend}
             >
               Retry
             </button>
           )}
         </div>
       </ErrorBox>
+    );
+  };
+
+  const renderPendingCheck = () => {
+    if (!pendingCheck) return null;
+    const rows = checkProbabilityRows(pendingCheck.probabilities);
+    const linkedPressure =
+      pendingCheck.offer.pressureId && turn
+        ? (turn.stateAfter.pressures.find((pressure) => pressure.id === pendingCheck.offer.pressureId) ??
+          null)
+        : null;
+    return (
+      <section
+        className="tavola-notice"
+        aria-labelledby="tavola-pending-check-heading"
+        data-testid="pending-check"
+      >
+        <h3 id="tavola-pending-check-heading">Pending check</h3>
+        <p>
+          Formula: <code data-testid="check-formula">{pendingCheck.formula}</code>
+        </p>
+        <dl className="tavola-dl">
+          <div>
+            <dt>Success at</dt>
+            <dd data-testid="check-success-at">{pendingCheck.offer.successAt} or higher</dd>
+          </div>
+          <div>
+            <dt>Success with cost at</dt>
+            <dd data-testid="check-cost-at">{pendingCheck.offer.costAt} or higher</dd>
+          </div>
+        </dl>
+        <ul className="tavola-notice-list" data-testid="check-probabilities">
+          {rows.map((row) => (
+            <li key={row.key} data-testid={`check-probability-${row.key}`}>
+              {row.label}: <span data-testid={`check-fraction-${row.key}`}>{row.fraction}</span>{" "}
+              <span className="tavola-muted" data-testid={`check-approx-${row.key}`}>
+                ({row.approxPercent})
+              </span>
+            </li>
+          ))}
+        </ul>
+        <dl className="tavola-dl">
+          <div>
+            <dt>Stake</dt>
+            <dd data-testid="check-stake">{pendingCheck.offer.stake}</dd>
+          </div>
+          <div>
+            <dt>On cost</dt>
+            <dd data-testid="check-on-cost">{pendingCheck.offer.onCost}</dd>
+          </div>
+          <div>
+            <dt>On miss</dt>
+            <dd data-testid="check-on-miss">{pendingCheck.offer.onMiss}</dd>
+          </div>
+          {linkedPressure ? (
+            <div>
+              <dt>Linked pressure</dt>
+              <dd data-testid="check-pressure">
+                {linkedPressure.name} ({linkedPressure.id})
+              </dd>
+            </div>
+          ) : pendingCheck.offer.pressureId ? (
+            <div>
+              <dt>Linked pressure</dt>
+              <dd data-testid="check-pressure">{pendingCheck.offer.pressureId}</dd>
+            </div>
+          ) : null}
+        </dl>
+        {resolutionJobActive ? (
+          <div className="tavola-notice" data-testid="check-running">
+            {job?.status === "committing" ? (
+              <>
+                <p className="tavola-label" data-testid="check-finishing">
+                  Finishing
+                </p>
+                <p>
+                  Elapsed time: <span data-testid="check-elapsed">{formatElapsedTime(elapsedMs)}</span>
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="tavola-label">
+                  {activeJobKind === "roll" ? "Roll in progress" : "Back off in progress"}
+                </p>
+                {job ? (
+                  <p>
+                    Elapsed time: <span data-testid="check-elapsed">{formatElapsedTime(elapsedMs)}</span>
+                  </p>
+                ) : (
+                  <p data-testid="check-starting">Starting the check resolution.</p>
+                )}
+                {job?.status === "running" ? (
+                  <div className="tavola-actions">
+                    <button
+                      type="button"
+                      data-testid="check-cancel"
+                      onClick={() => void cancelRunning()}
+                      disabled={cancelling}
+                    >
+                      {cancelling ? "Cancelling..." : "Cancel"}
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
+            {pollError ? (
+              <ErrorBox title="Could not get the turn status" error={pollError} testId="check-poll-error">
+                <div className="tavola-actions">
+                  <button
+                    type="button"
+                    data-testid="check-poll-retry"
+                    onClick={() => {
+                      setPollError(null);
+                      setPollAttempt((value) => value + 1);
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              </ErrorBox>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="tavola-actions">
+          <button
+            type="button"
+            className="tavola-primary"
+            data-testid="check-roll"
+            disabled={!canResolve}
+            onClick={() => void startResolutionRequest("roll", pendingCheck.id)}
+          >
+            Roll
+          </button>
+          <button
+            type="button"
+            data-testid="check-back-off"
+            disabled={!canResolve}
+            onClick={() => void startResolutionRequest("back_off", pendingCheck.id)}
+          >
+            Back off
+          </button>
+        </div>
+      </section>
     );
   };
 
@@ -1135,6 +1392,11 @@ export function PlayView({
           ) : null}
         </div>
       ) : null}
+      {pendingCheck && !turnJobActive ? (
+        <p className="tavola-muted" data-testid="composer-blocked">
+          Resolve the pending check with Roll or Back off before sending another action.
+        </p>
+      ) : null}
       <fieldset className="tavola-fieldset">
         <legend>Action type</legend>
         <div className="tavola-radio-row">
@@ -1161,6 +1423,18 @@ export function PlayView({
               onChange={() => setComposer((previous) => ({ ...previous, kind: "do" as ActActionKind }))}
             />
             Do
+          </label>
+          <label className="tavola-radio">
+            <input
+              type="radio"
+              name="tavola-act-kind"
+              value="try"
+              data-testid="composer-kind-try"
+              checked={composer.kind === "try"}
+              disabled={composerLocked}
+              onChange={() => setComposer((previous) => ({ ...previous, kind: "try" as ActActionKind }))}
+            />
+            Try
           </label>
         </div>
       </fieldset>
@@ -1193,6 +1467,10 @@ export function PlayView({
       </div>
     </section>
   );
+
+  const resolutionDisplay = turn
+    ? turnResolutionDisplay({ kind: turn.kind, roll: turn.roll, backOff: turn.backOff })
+    : null;
 
   return (
     <section className="tavola-section" aria-labelledby="tavola-play-heading" data-testid="play-screen">
@@ -1355,8 +1633,32 @@ export function PlayView({
                 <>
                   {turn.action ? (
                     <p className="tavola-label" data-testid="turn-action">
-                      You {turn.action.kind === "say" ? "say" : "do"}: {turn.action.text}
+                      You {actActionVerb(turn.action.kind)}: {turn.action.text}
                     </p>
+                  ) : null}
+                  {resolutionDisplay?.kind === "roll" ? (
+                    <section aria-labelledby="tavola-roll-heading" data-testid="roll-result">
+                      <h3 id="tavola-roll-heading">Roll</h3>
+                      <dl className="tavola-dl">
+                        <div>
+                          <dt>Dice</dt>
+                          <dd data-testid="roll-dice">{resolutionDisplay.roll.diceText}</dd>
+                        </div>
+                        <div>
+                          <dt>Total</dt>
+                          <dd data-testid="roll-total">{resolutionDisplay.roll.total}</dd>
+                        </div>
+                        <div>
+                          <dt>Result</dt>
+                          <dd data-testid="roll-band">{resolutionDisplay.roll.bandLabel}</dd>
+                        </div>
+                      </dl>
+                    </section>
+                  ) : resolutionDisplay?.kind === "back_off" ? (
+                    <section aria-labelledby="tavola-back-off-heading" data-testid="back-off-result">
+                      <h3 id="tavola-back-off-heading">Backed off</h3>
+                      <p>You withdrew from the check. No dice were revealed.</p>
+                    </section>
                   ) : null}
                   {turn.kind === "correction" ? (
                     <section aria-labelledby="tavola-correction-heading" data-testid="correction-turn">
@@ -1431,6 +1733,7 @@ export function PlayView({
                       </ul>
                     </section>
                   ) : null}
+                  {renderPendingCheck()}
                   {renderComposer()}
                 </>
               ) : (

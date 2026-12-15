@@ -18,6 +18,7 @@ import {
   type QuestStatus,
 } from "./limits.ts";
 import { makeNotice, boundNotices, type Notice } from "./notices.ts";
+import { validateCheckOffer, type CheckOffer } from "./check.ts";
 import { PLAYER_REF } from "./proof-scene.ts";
 import { classifyRefShape } from "./ref-shape.ts";
 import { semanticEffectForIssue } from "./semantic-effects.ts";
@@ -41,16 +42,7 @@ export interface ValidatedChoice {
   text: string;
 }
 
-export interface ValidatedCheck {
-  count: number;
-  sides: number;
-  successAt: number;
-  costAt: number;
-  stake: string;
-  onCost: string;
-  onMiss: string;
-  pressureId?: string;
-}
+export type ValidatedCheck = CheckOffer;
 
 export interface ValidatedMoveAck {
   moveId: string;
@@ -176,14 +168,26 @@ export interface ExistingRecords {
   facts?: Record<string, { status?: string }>;
 }
 
+export type ResponseTurnKind = "opening" | "act" | "correction" | "roll" | "back_off";
+export type CheckPolicy = "opening" | "optional" | "required" | "drop";
+
 export interface ProbeValidationContext {
   probeId: string;
   opening: boolean;
   existing?: ExistingRecords;
   actionKind?: ChoiceKind;
-  // An ordinary campaign act response. Until checks arrive, checks and move
-  // acknowledgements are dropped with a notice instead of failing the turn.
+  // An ordinary campaign act response drops world move acknowledgements with a
+  // notice until world moves arrive.
   act?: boolean;
+  // The turn kind controls check policy for resolving turns.
+  turnKind?: ResponseTurnKind;
+}
+
+export function checkPolicyForContext(context: ProbeValidationContext): CheckPolicy {
+  if (context.opening || context.turnKind === "opening") return "opening";
+  if (context.turnKind === "roll" || context.turnKind === "back_off") return "drop";
+  if (context.actionKind === "try") return "required";
+  return "optional";
 }
 
 export type ProbeValidationResult =
@@ -203,7 +207,7 @@ export type ProbeValidationResult =
     };
 
 export interface ResponseSemanticFailure {
-  code: "zero_valid_beats" | "try_without_check";
+  code: "zero_valid_beats" | "try_check_required";
   path: string;
   message: string;
 }
@@ -691,22 +695,14 @@ function parseOpShape(
   return undefined;
 }
 
-function stripCheckExtras(
-  raw: Record<string, unknown>,
-  ctx: ShapeContext,
-  path: string,
-): Record<string, unknown> {
-  ctx.scanFields(raw, CHECK_KEYS, path, false);
-  const result: Record<string, unknown> = {};
-  for (const key of CHECK_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(raw, key) && raw[key] !== undefined) result[key] = raw[key];
-  }
-  return result;
-}
-
 function parseProbeShape(
   input: unknown,
-  options: { opening: boolean; act?: boolean },
+  options: {
+    opening: boolean;
+    act?: boolean;
+    checkPolicy: CheckPolicy;
+    resolvingKind: "roll" | "back_off" | null;
+  },
 ): { raw: RawProbeResponse; ctx: ShapeContext } | { errors: ValidationIssue[]; ctx: ShapeContext } {
   const ctx = new ShapeContext();
   const opening = options.opening;
@@ -779,17 +775,45 @@ function parseProbeShape(
   }
   let check: Record<string, unknown> | undefined;
   if (Object.prototype.hasOwnProperty.call(input, "check") && input.check !== undefined) {
-    if (opening) {
+    if (options.checkPolicy === "opening") {
       ctx.recover("check", "check.opening_dropped", "An opening response cannot offer a check.");
       ctx.notify("opening_check_dropped", "check", "An opening response cannot offer a check.");
-    } else if (options.act) {
-      ctx.recover("check", "check.act_dropped", "A check was removed on this turn.");
-      ctx.notify("act_check_dropped", "check", "A check was removed on this turn.");
+    } else if (options.checkPolicy === "drop") {
+      const backOff = options.resolvingKind === "back_off";
+      const code = backOff ? "check.back_off_dropped" : "check.roll_dropped";
+      const notice = backOff ? "back_off_check_dropped" : "roll_check_dropped";
+      const message = backOff
+        ? "A back off response cannot offer a new check."
+        : "A roll response cannot offer a new check.";
+      ctx.recover("check", code, message);
+      ctx.notify(notice, "check", message);
     } else if (!isPlainObject(input.check)) {
       ctx.recover("check", "check.invalid", "An invalid check was removed.");
       ctx.notify("check_dropped", "check", "An invalid check was removed.");
     } else {
-      check = stripCheckExtras(input.check, ctx, "check");
+      let protectedPresent = false;
+      const stripped: Record<string, unknown> = {};
+      for (const key of Object.keys(input.check)) {
+        if ((CHECK_KEYS as readonly string[]).includes(key)) {
+          if (input.check[key] !== undefined) stripped[key] = input.check[key];
+          continue;
+        }
+        const fieldPath = `check.${key}`;
+        if (PROTECTED_FIELDS.has(key)) {
+          ctx.recover(fieldPath, "protected_field", "The model cannot set this field.");
+          ctx.notify("protected_field_rejected", fieldPath, "A protected field was rejected.");
+          protectedPresent = true;
+        } else {
+          ctx.recover(fieldPath, "unknown_field", "This field is not part of the response contract.");
+          ctx.notify("unknown_field_dropped", fieldPath, "An unknown field was removed.");
+        }
+      }
+      if (protectedPresent) {
+        ctx.recover("check", "check.invalid", "A check with a protected field was removed.");
+        ctx.notify("check_dropped", "check", "A check with a protected field was removed.");
+      } else {
+        check = stripped;
+      }
     }
   }
   let moveAck: Record<string, unknown> | undefined;
@@ -1148,73 +1172,20 @@ function validateSemantics(
   let checkPressurePresent = false;
   if (raw.check) {
     const value = raw.check;
-    const path = "check";
-    let valid = true;
-    const integerChecks: Array<[unknown, number, number, string]> = [
-      [value.count, PROBE_LIMITS.checkCountMin, PROBE_LIMITS.checkCountMax, "count"],
-      [value.sides, PROBE_LIMITS.checkSidesMin, PROBE_LIMITS.checkSidesMax, "sides"],
-    ];
-    for (const [number, min, max, key] of integerChecks) {
-      if (!isIntegerInRange(number, min, max)) {
-        errors.push(issue(`${path}.${key}`, `check.${key}`, "The value is outside the allowed range."));
-        valid = false;
-      }
+    if (Object.prototype.hasOwnProperty.call(value, "pressureId")) {
+      checkPressurePresent = true;
+      checkPressureRaw = value.pressureId;
     }
-    for (const key of ["successAt", "costAt"] as const) {
-      const number = value[key];
-      if (typeof number !== "number" || !Number.isInteger(number) || number < 1) {
-        errors.push(issue(`${path}.${key}`, `check.${key}`, "The threshold must be a positive integer."));
-        valid = false;
-      }
+    const withoutPressure: Record<string, unknown> = {};
+    for (const key of ["count", "sides", "successAt", "costAt", "stake", "onCost", "onMiss"] as const) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) withoutPressure[key] = value[key];
     }
-    for (const key of ["stake", "onCost", "onMiss"] as const) {
-      const text = value[key];
-      if (typeof text !== "string") {
-        errors.push(issue(`${path}.${key}`, `check.${key}.required`, "The value must not be empty."));
-        valid = false;
-        continue;
-      }
-      if (!nonBlank(text, `${path}.${key}`, `check.${key}`, errors)) valid = false;
-      if (!bounded(text, 1, PROBE_LIMITS.checkTextMax, `${path}.${key}`, `check.${key}`, errors))
-        valid = false;
-    }
-    if (
-      valid &&
-      !(
-        Number.isInteger(value.count) &&
-        Number.isInteger(value.sides) &&
-        Number.isInteger(value.costAt) &&
-        Number.isInteger(value.successAt) &&
-        (value.count as number) < (value.costAt as number) &&
-        (value.costAt as number) < (value.successAt as number) &&
-        (value.successAt as number) <= (value.count as number) * (value.sides as number)
-      )
-    ) {
-      errors.push(
-        issue(
-          path,
-          "check.thresholds",
-          "Thresholds must satisfy count < costAt < successAt <= count * sides.",
-        ),
-      );
-      valid = false;
-    }
-    if (valid) {
-      check = {
-        count: value.count as number,
-        sides: value.sides as number,
-        successAt: value.successAt as number,
-        costAt: value.costAt as number,
-        stake: value.stake as string,
-        onCost: value.onCost as string,
-        onMiss: value.onMiss as string,
-      };
-      if (Object.prototype.hasOwnProperty.call(value, "pressureId")) {
-        checkPressurePresent = true;
-        checkPressureRaw = value.pressureId;
-      }
+    const offerResult = validateCheckOffer(withoutPressure, { path: "check" });
+    if (offerResult.ok && offerResult.value) {
+      check = offerResult.value;
     } else {
-      notices.push(makeNotice("check_dropped", path, "An invalid check was removed."));
+      errors.push(...offerResult.errors);
+      notices.push(makeNotice("check_dropped", "check", "An invalid check was removed."));
     }
   }
 
@@ -1849,8 +1820,9 @@ function validateSemantics(
     }
   }
 
-  if (!context.opening && context.actionKind === "try" && !check) {
-    errors.push(issue("check", "try.check_missing", "A Try response needs a valid top-level check."));
+  const policy = checkPolicyForContext(context);
+  if (policy === "required" && !check) {
+    errors.push(issue("check", "try_check_required", "A Try response needs a valid top-level check."));
   }
 
   const semanticErrors = errors.map((entry) => {
@@ -1881,7 +1853,15 @@ export function validateModelResponse(
   input: unknown,
   context: ProbeValidationContext,
 ): ProbeValidationResult {
-  const shape = parseProbeShape(input, { opening: context.opening, act: context.act === true });
+  const policy = checkPolicyForContext(context);
+  const resolvingKind =
+    context.turnKind === "roll" ? "roll" : context.turnKind === "back_off" ? "back_off" : null;
+  const shape = parseProbeShape(input, {
+    opening: policy === "opening",
+    act: context.act === true,
+    checkPolicy: policy,
+    resolvingKind,
+  });
   if ("errors" in shape) {
     return {
       ok: false,
@@ -1918,7 +1898,7 @@ export function responseSemanticFailures(
   }
   if (!options.opening && options.actionKind === "try" && !response.check) {
     failures.push({
-      code: "try_without_check",
+      code: "try_check_required",
       path: "check",
       message: "A Try response needs a valid top-level check.",
     });

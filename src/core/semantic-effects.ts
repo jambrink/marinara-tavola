@@ -68,6 +68,7 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
   addFieldCodes(table, "check.stake", "check", REQUIRED_SHORT_LONG);
   addFieldCodes(table, "check.onCost", "check", REQUIRED_SHORT_LONG);
   addFieldCodes(table, "check.onMiss", "check", REQUIRED_SHORT_LONG);
+  table["check.pressureId"] = rejected("check");
   addFieldCodes(table, "moveAck.moveId", "moveAck", REQUIRED_SHORT_LONG);
   for (const field of ["name", "role", "summary", "appearance", "speech", "want", "nextAction", "status"]) {
     addFieldCodes(table, `npc.${field}`, "npc_op", REQUIRED_SHORT_LONG);
@@ -87,6 +88,10 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
   table["changes.total_limit"] = pathRejected();
   table["semantic_invalid"] = { effect: "response_failed", itemKind: null };
   table["try.check_missing"] = { effect: "response_failed", itemKind: null };
+  table["try_check_required"] = { effect: "response_failed", itemKind: null };
+  table["check.not_pending"] = { effect: "response_failed", itemKind: null };
+  table["check.seed"] = { effect: "response_failed", itemKind: null };
+  table["check.sha256"] = { effect: "response_failed", itemKind: null };
   table["incomplete_response"] = { effect: "response_failed", itemKind: null };
   // Response-level reducer failures. The opening reducer reports these codes
   // when the response cannot establish a playable state or snapshot.
@@ -109,6 +114,14 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
     "counters.type",
     "counters.invalid",
     "pendingCheck.invalid",
+    "pendingCheck.id",
+    "pendingCheck.rulesVersion",
+    "pendingCheck.storyPoint",
+    "pendingCheck.result",
+    "pendingCheck.result.dice",
+    "pendingCheck.result.total",
+    "pendingCheck.result.band",
+    "pendingCheck.pressureId",
     "pendingMove.invalid",
     "npcs.type",
     "npcs.cap",
@@ -175,6 +188,8 @@ function buildCodeTable(): Record<string, SemanticCodeRule> {
   table["check.invalid"] = rejected("check");
   table["check.opening_dropped"] = { effect: "field_dropped", itemKind: null };
   table["check.act_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["check.roll_dropped"] = { effect: "field_dropped", itemKind: null };
+  table["check.back_off_dropped"] = { effect: "field_dropped", itemKind: null };
   table["check.pressure_dropped"] = { effect: "field_dropped", itemKind: null };
   table["moveAck.invalid"] = rejected("moveAck");
   table["moveAck.outcome"] = rejected("moveAck");

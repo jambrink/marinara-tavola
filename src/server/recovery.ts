@@ -122,7 +122,9 @@ async function transformProgress(
 }
 
 // Lazy recovery for one campaign. Reads never write when there is nothing to
-// recover. The caller must hold the campaign queue.
+// recover. The caller must hold the campaign queue. Inflight recovery applies to
+// every Turn kind, including roll and back_off: a stale marker leaves an
+// interrupted entry and clears the marker.
 export async function recoverCampaignProgress(
   store: TavolaDocumentStore,
   jobs: ProbeJobManager,

@@ -237,9 +237,20 @@ function assertPublicSnapshot(view, label) {
   assert.ok(view && typeof view === "object", `${label}: public snapshot is an object`);
   assert.deepEqual(
     Object.keys(view).sort(),
-    ["facts", "npcs", "pressures", "quests", "rulesVersion", "scene", "schemaVersion", "storyPoint"],
+    [
+      "facts",
+      "npcs",
+      "pendingCheck",
+      "pressures",
+      "quests",
+      "rulesVersion",
+      "scene",
+      "schemaVersion",
+      "storyPoint",
+    ],
     `${label}: public snapshot keys`,
   );
+  assert.equal(view.pendingCheck, null, `${label}: public snapshot has no pending check`);
   assert.equal(view.schemaVersion, 1, `${label}: snapshot schema version`);
   assert.equal(view.rulesVersion, 1, `${label}: snapshot rules version`);
   assert.equal(view.storyPoint, 1, `${label}: snapshot story point`);

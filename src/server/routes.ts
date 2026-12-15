@@ -54,6 +54,14 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     wrap((request) => service.handleStartAct(request.params?.id, request.body)),
   );
   app.post(
+    "/campaigns/:id/back-off",
+    wrap((request) => service.handleStartBackOff(request.params?.id, request.body)),
+  );
+  app.post(
+    "/campaigns/:id/roll",
+    wrap((request) => service.handleStartRoll(request.params?.id, request.body)),
+  );
+  app.post(
     "/campaigns/:id/corrections",
     wrap((request) => service.handleStartCorrection(request.params?.id, request.body)),
   );

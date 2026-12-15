@@ -1,3 +1,4 @@
+import type { CheckBand, CheckOffer, PublicPendingCheck } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { ActActionKind, FactKind, PressureStatus, QuestKind, QuestStatus } from "../core/limits.ts";
 import type { Notice } from "../core/notices.ts";
@@ -167,6 +168,18 @@ export interface PublicWorldSnapshot {
   pressures: PublicPressureView[];
   facts: PublicFactView[];
   scene: PublicSceneView;
+  pendingCheck: PublicPendingCheck | null;
+}
+
+export interface TurnRollView {
+  checkId: string;
+  dice: number[];
+  total: number;
+  band: CheckBand;
+}
+
+export interface TurnBackOffView {
+  checkId: string;
 }
 
 export interface TurnActionView {
@@ -202,7 +215,7 @@ export interface TurnView {
   id: string;
   campaignId: string;
   parentId: string | null;
-  kind: "opening" | "act" | "correction";
+  kind: "opening" | "act" | "correction" | "roll" | "back_off";
   requestId: string;
   requestHash: string;
   storyPoint: number;
@@ -210,6 +223,9 @@ export interface TurnView {
   createdAt: string;
   action: TurnActionView | null;
   correction: TurnCorrectionView | null;
+  check: CheckOffer | null;
+  roll: TurnRollView | null;
+  backOff: TurnBackOffView | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
@@ -336,6 +352,38 @@ export async function startAct(
   });
   const parsed = parseActStartPayload(payload);
   if (!parsed) throw new TavolaApiError(clientError("The turn response was not valid."));
+  return parsed;
+}
+
+export async function startRoll(
+  campaignId: string,
+  requestId: string,
+  expectedHeadRequestId: string,
+  checkId: string,
+): Promise<OpeningStartPayload> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/roll`,
+    body: { requestId, expectedHeadRequestId, checkId },
+  });
+  const parsed = parseActStartPayload(payload);
+  if (!parsed) throw new TavolaApiError(clientError("The roll response was not valid."));
+  return parsed;
+}
+
+export async function startBackOff(
+  campaignId: string,
+  requestId: string,
+  expectedHeadRequestId: string,
+  checkId: string,
+): Promise<OpeningStartPayload> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/back-off`,
+    body: { requestId, expectedHeadRequestId, checkId },
+  });
+  const parsed = parseActStartPayload(payload);
+  if (!parsed) throw new TavolaApiError(clientError("The back off response was not valid."));
   return parsed;
 }
 

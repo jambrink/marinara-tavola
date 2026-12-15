@@ -658,6 +658,45 @@ export async function captureTavolaScreenshot(page, filePath, selector, options 
   return check;
 }
 
+// Checks the document and every element inside the Tavola shadow root for
+// horizontal overflow at the current viewport width.
+export async function measureTavolaOverflow(page) {
+  return page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    const viewportWidth = window.innerWidth;
+    const documentScrollWidth = document.documentElement.scrollWidth;
+    const hostClientWidth = host?.clientWidth ?? 0;
+    const hostScrollWidth = host?.scrollWidth ?? 0;
+    const offenders = [];
+    for (const node of root?.querySelectorAll(".tavola, .tavola *") ?? []) {
+      const element = node;
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      const scrolls =
+        element.clientWidth > 0 &&
+        element.scrollWidth > element.clientWidth + 1 &&
+        style.overflowX !== "hidden" &&
+        style.overflowX !== "clip";
+      if (rect.right > viewportWidth + 1 || scrolls) {
+        offenders.push({
+          tag: element.tagName.toLowerCase(),
+          testId: element.getAttribute("data-testid"),
+          right: Math.round(rect.right),
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+        });
+        if (offenders.length >= 8) break;
+      }
+    }
+    const ok =
+      documentScrollWidth <= viewportWidth + 1 &&
+      hostScrollWidth <= hostClientWidth + 1 &&
+      offenders.length === 0;
+    return { ok, viewportWidth, documentScrollWidth, hostClientWidth, hostScrollWidth, offenders };
+  });
+}
+
 export async function remoteSignInProof({ browser, lanUrl, username, password, campaignTitle }) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   const page = await context.newPage();

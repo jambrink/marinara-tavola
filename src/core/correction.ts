@@ -13,6 +13,7 @@ import {
   type PressureStatus,
   type QuestStatus,
 } from "./limits.ts";
+import { clonePendingCheck } from "./check.ts";
 import { PLAYER_REF } from "./proof-scene.ts";
 import { pendingPressureIds } from "./reducer.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
@@ -689,10 +690,10 @@ export function applyValidatedCorrection(
     pressures,
     facts,
     scene,
-    pendingCheck: parent.pendingCheck,
+    pendingCheck: parent.pendingCheck === null ? null : clonePendingCheck(parent.pendingCheck),
     pendingMove: parent.pendingMove,
-    carriedEvents: [...parent.carriedEvents],
-    causeLog: [...parent.causeLog],
+    carriedEvents: parent.carriedEvents.map((entry) => ({ ...entry })),
+    causeLog: parent.causeLog.map((entry) => ({ ...entry })),
   };
 }
 

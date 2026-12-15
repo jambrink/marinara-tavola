@@ -125,6 +125,12 @@ function actRaw(overrides = {}) {
   };
 }
 
+const CAMPAIGN_SEED = "0123456789abcdef0123456789abcdef";
+
+function sha256Hex(value) {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
 function evaluateAct(raw, parent, options = {}) {
   return evaluateActResponse({
     raw,
@@ -133,6 +139,9 @@ function evaluateAct(raw, parent, options = {}) {
     parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     rulesVersion: 1,
+    seed: options.seed ?? CAMPAIGN_SEED,
+    sha256: options.sha256 ?? sha256Hex,
+    ...(options.actionKind !== undefined ? { actionKind: options.actionKind } : {}),
   });
 }
 
@@ -464,7 +473,7 @@ test("pressure creation is rejected on act responses", () => {
   assert.ok(outcome.notices.some((entry) => entry.code === "operation_rejected"));
 });
 
-test("act drops checks and move acknowledgements with notices", () => {
+test("act accepts a valid offered check and drops move acknowledgements with notices", () => {
   const outcome = evaluateAct(
     actRaw({
       check: {
@@ -482,20 +491,76 @@ test("act drops checks and move acknowledgements with notices", () => {
   );
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
   if (!outcome.ok) return;
-  assert.equal(outcome.response.check, undefined);
+  assert.equal(outcome.response.check.stake, "Cross the river");
   assert.equal(outcome.response.moveAck, undefined);
-  assert.ok(outcome.notices.some((entry) => entry.code === "act_check_dropped"));
-  assert.ok(outcome.notices.some((entry) => entry.code === "act_move_ack_dropped"));
-  assert.ok(
-    outcome.semanticErrors.some(
-      (entry) => entry.code === "check.act_dropped" && entry.effect === "field_dropped",
-    ),
+  const pending = outcome.snapshot.pendingCheck;
+  assert.ok(pending);
+  assert.equal(pending.id, `check:2:${NEXT_RNG_KEY.slice(0, 12)}:0`);
+  assert.equal(pending.offer.stake, "Cross the river");
+  assert.equal(pending.result.dice.length, 2);
+  assert.equal(
+    pending.result.total,
+    pending.result.dice.reduce((sum, die) => sum + die, 0),
   );
+  assert.ok(["success", "cost", "miss"].includes(pending.result.band));
+  assert.ok(outcome.notices.some((entry) => entry.code === "act_move_ack_dropped"));
   assert.ok(
     outcome.semanticErrors.some(
       (entry) => entry.code === "moveAck.act_dropped" && entry.effect === "field_dropped",
     ),
   );
+});
+
+test("say and do drop an invalid check with a notice while try requires a valid check", () => {
+  const parent = baseParent();
+  const invalidCheck = {
+    count: 2,
+    sides: 6,
+    successAt: 13,
+    costAt: 7,
+    stake: "Cross the river",
+    onCost: "Lose the map",
+    onMiss: "The warden sees you",
+  };
+  const say = evaluateAct(actRaw({ check: invalidCheck }), parent, { actionKind: "say" });
+  assert.equal(say.ok, true, JSON.stringify(say));
+  if (say.ok) {
+    assert.equal(say.response.check, undefined);
+    assert.equal(say.snapshot.pendingCheck, null);
+    assert.ok(say.notices.some((entry) => entry.code === "check_dropped"));
+    assert.ok(say.semanticErrors.some((entry) => entry.code === "check.thresholds"));
+  }
+
+  const missing = evaluateAct(actRaw({}), parent, { actionKind: "try" });
+  assert.equal(missing.ok, false);
+  if (!missing.ok) {
+    assert.equal(missing.failure, "response_semantic");
+    assert.ok(missing.failureCodes.includes("try_check_required"));
+    assert.ok(missing.semanticErrors.some((entry) => entry.effect === "response_failed"));
+    assert.ok(actRepairIssues(missing).some((entry) => entry.code === "try_check_required"));
+  }
+
+  const invalid = evaluateAct(actRaw({ check: invalidCheck }), parent, { actionKind: "try" });
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) assert.ok(invalid.failureCodes.includes("try_check_required"));
+
+  const valid = evaluateAct(
+    actRaw({
+      check: {
+        count: 2,
+        sides: 6,
+        successAt: 10,
+        costAt: 7,
+        stake: "Cross the river",
+        onCost: "Lose the map",
+        onMiss: "The warden sees you",
+      },
+    }),
+    parent,
+    { actionKind: "try" },
+  );
+  assert.equal(valid.ok, true, JSON.stringify(valid));
+  if (valid.ok) assert.ok(valid.snapshot.pendingCheck);
 });
 
 test("act applies non-destructive recovery for beats, recap, fields, and operations", () => {
@@ -809,9 +874,29 @@ test("Turn and Progress schemas accept act and correction kinds with consistency
   assert.equal(validateProgressDocument(badNode).ok, false);
   const badKind = {
     ...progress,
-    nodes: [progress.nodes[0], { ...progress.nodes[1], kind: "roll" }],
+    nodes: [progress.nodes[0], { ...progress.nodes[1], kind: "teleport" }],
   };
   assert.equal(validateProgressDocument(badKind).ok, false);
+  const rollNode = {
+    ...progress,
+    nodes: [
+      progress.nodes[0],
+      {
+        ...progress.nodes[1],
+        kind: "roll",
+        offeredCheckId: null,
+        revealedCheckId: `check:2:${NEXT_RNG_KEY.slice(0, 12)}:0`,
+      },
+    ],
+  };
+  assert.equal(validateProgressDocument(rollNode).ok, true);
+  assert.equal(
+    validateProgressDocument({
+      ...rollNode,
+      nodes: [rollNode.nodes[0], { ...rollNode.nodes[1], revealedCheckId: "bad-check" }],
+    }).ok,
+    false,
+  );
   const inflightAct = {
     ...progress,
     inflight: {
@@ -917,11 +1002,12 @@ function budgetSnapshot() {
     pendingMove: null,
     carriedEvents: [],
     causeLog: Array.from({ length: 20 }, (_, index) => ({
-      cause: "advance",
+      cause: "check_miss",
       storyPoint: 1,
-      pressure: "pressure:1",
-      text: "C".repeat(40),
-      seq: index,
+      pressureId: "pressure:1",
+      ref: "check:1:0123456789ab:0",
+      filled: (index % 4) + 1,
+      segments: 4,
     })),
   };
 }
@@ -936,7 +1022,7 @@ test("snapshot trimming drops cause log, stubs closed records, removes closed qu
   if (!causeOne.ok) return;
   assert.equal(causeOne.trimmed, true);
   assert.equal(causeOne.snapshot.causeLog.length, 19);
-  assert.equal(causeOne.snapshot.causeLog[0].seq, 1);
+  assert.equal(causeOne.snapshot.causeLog[0].filled, 2);
 
   const noCause = { ...cloneJson(snapshot), causeLog: [] };
   const noCauseLength = canonicalJsonLength(noCause);

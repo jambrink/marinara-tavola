@@ -1,8 +1,9 @@
 import type { Notice } from "../core/notices.ts";
 import type { ActActionKind } from "../core/limits.ts";
 import type { CorrectionRecordKind } from "../core/correction.ts";
+import { publicPendingCheck, type CheckOffer, type PublicPendingCheck } from "../core/check.ts";
 import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
-import type { TurnDocument, TurnKind, TurnModelUsage } from "../core/turn.ts";
+import type { TurnBackOff, TurnDocument, TurnKind, TurnModelUsage, TurnRoll } from "../core/turn.ts";
 import type {
   WorldFact,
   WorldNpc,
@@ -78,6 +79,7 @@ export interface PublicWorldSnapshot {
   pressures: PublicPressureView[];
   facts: PublicFactView[];
   scene: PublicSceneView;
+  pendingCheck: PublicPendingCheck | null;
 }
 
 export interface TurnActionView {
@@ -107,6 +109,9 @@ export interface TurnView {
   createdAt: string;
   action: TurnActionView | null;
   correction: TurnCorrectionView | null;
+  check: CheckOffer | null;
+  roll: TurnRoll | null;
+  backOff: TurnBackOff | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
@@ -202,6 +207,7 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
     pressures: snapshot.pressures.map(publicPressureView),
     facts: snapshot.facts.map(publicFactView),
     scene: publicSceneView(snapshot.scene),
+    pendingCheck: snapshot.pendingCheck === null ? null : publicPendingCheck(snapshot.pendingCheck),
   };
 }
 
@@ -220,6 +226,16 @@ export function turnView(turn: TurnDocument): TurnView {
           })),
         }
       : null;
+  const check: CheckOffer | null = turn.response.check ? { ...turn.response.check } : null;
+  const roll: TurnRoll | null = turn.roll
+    ? {
+        checkId: turn.roll.checkId,
+        dice: [...turn.roll.dice],
+        total: turn.roll.total,
+        band: turn.roll.band,
+      }
+    : null;
+  const backOff: TurnBackOff | null = turn.backOff ? { checkId: turn.backOff.checkId } : null;
   return {
     id: turn.id,
     campaignId: turn.campaignId,
@@ -232,6 +248,9 @@ export function turnView(turn: TurnDocument): TurnView {
     createdAt: turn.createdAt,
     action,
     correction,
+    check,
+    roll,
+    backOff,
     beats: turn.response.beats.map((beat) => ({ ...beat })),
     recap: turn.response.recap,
     choices: turn.response.choices.map((choice) => ({ ...choice })),

@@ -1,6 +1,7 @@
 import { isPlainObject, issue, isIntegerInRange, unknownKeys, type ValidationIssue } from "./issues.ts";
 import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
 import { PROBE_LIMITS, RNG_KEY_PATTERN, SAFE_REQUEST_ID_PATTERN, SHA256_HEX_PATTERN } from "./limits.ts";
+import { CHECK_ID_PATTERN } from "./check.ts";
 import { TURN_KINDS, type TurnKind } from "./turn.ts";
 
 export const PROGRESS_SCHEMA_VERSION = 1 as const;
@@ -23,6 +24,8 @@ export interface ProgressNode {
   createdAt: string;
   schemaVersion: number;
   rulesVersion: number;
+  offeredCheckId: string | null;
+  revealedCheckId: string | null;
   lost?: true;
 }
 
@@ -82,6 +85,8 @@ const NODE_KEYS = [
   "createdAt",
   "schemaVersion",
   "rulesVersion",
+  "offeredCheckId",
+  "revealedCheckId",
   "lost",
 ] as const;
 const INFLIGHT_KEYS = [
@@ -168,7 +173,7 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
         );
       }
       if (
-        (raw.kind === "act" || raw.kind === "correction") &&
+        (raw.kind === "act" || raw.kind === "correction" || raw.kind === "roll" || raw.kind === "back_off") &&
         (raw.parentId === null || !isValidTurnId(raw.parentId))
       ) {
         recordErrors.push(
@@ -200,6 +205,37 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
       if (raw.rulesVersion !== 1) {
         recordErrors.push(issue(`${path}.rulesVersion`, "rulesVersion.invalid", "Rules version must be 1."));
       }
+      for (const key of ["offeredCheckId", "revealedCheckId"] as const) {
+        const value = raw[key];
+        if (
+          value !== undefined &&
+          value !== null &&
+          (typeof value !== "string" || !CHECK_ID_PATTERN.test(value))
+        ) {
+          recordErrors.push(issue(`${path}.${key}`, `${key}.invalid`, `${key} must be null or a check id.`));
+        }
+      }
+      if (
+        raw.kind === "roll" &&
+        (typeof raw.revealedCheckId !== "string" || !CHECK_ID_PATTERN.test(raw.revealedCheckId))
+      ) {
+        recordErrors.push(
+          issue(
+            `${path}.revealedCheckId`,
+            "revealedCheckId.invalid",
+            "A roll node must name the revealed check id.",
+          ),
+        );
+      }
+      if (raw.kind === "back_off" && raw.revealedCheckId !== undefined && raw.revealedCheckId !== null) {
+        recordErrors.push(
+          issue(
+            `${path}.revealedCheckId`,
+            "revealedCheckId.invalid",
+            "A back off node does not reveal a check id.",
+          ),
+        );
+      }
       if (raw.lost !== undefined && raw.lost !== true) {
         recordErrors.push(issue(`${path}.lost`, "lost.invalid", "Lost marker must be true when present."));
       }
@@ -216,6 +252,8 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           createdAt: raw.createdAt as string,
           schemaVersion: raw.schemaVersion as number,
           rulesVersion: raw.rulesVersion as number,
+          offeredCheckId: (raw.offeredCheckId as string | null | undefined) ?? null,
+          revealedCheckId: (raw.revealedCheckId as string | null | undefined) ?? null,
           ...(raw.lost === true ? { lost: true as const } : {}),
         });
         nodeIds.add(raw.turnId as string);
@@ -258,7 +296,7 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           );
         }
       } else if (
-        (raw.kind === "act" || raw.kind === "correction") &&
+        (raw.kind === "act" || raw.kind === "correction" || raw.kind === "roll" || raw.kind === "back_off") &&
         (raw.parentId === null || !isValidTurnId(raw.parentId))
       ) {
         recordErrors.push(

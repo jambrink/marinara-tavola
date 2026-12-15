@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
+import { checkIdFor, rollCheck } from "../src/core/check.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { createTavolaService } from "../src/server/service.ts";
 import { registerTavolaRoutes } from "../src/server/routes.ts";
@@ -188,6 +189,125 @@ function assertNoHiddenKeys(body, label) {
 function finishHost(t, host) {
   t.after(() => host.cleanup());
   return host;
+}
+
+const CHECK_OFFER = Object.freeze({
+  count: 2,
+  sides: 6,
+  successAt: 10,
+  costAt: 7,
+  stake: "Cross the river",
+  onCost: "Lose the map",
+  onMiss: "The warden sees you",
+});
+
+const RESULT_VIEW_KEYS = ["result", "dice", "total", "band"];
+
+function sha256Hex(value) {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function fixedUuidSequence() {
+  let next = 0;
+  return () => `00000000-0000-4000-8000-${String((next += 1)).padStart(12, "0")}`;
+}
+
+function resolvingBody(requestId, expectedHeadRequestId, checkId) {
+  return { requestId, expectedHeadRequestId, checkId };
+}
+
+function startRoll(invoke, campaignId, requestId, expectedHeadRequestId, checkId) {
+  return invoke(
+    "POST",
+    `/campaigns/${campaignId}/roll`,
+    resolvingBody(requestId, expectedHeadRequestId, checkId),
+  );
+}
+
+function startBackOff(invoke, campaignId, requestId, expectedHeadRequestId, checkId) {
+  return invoke(
+    "POST",
+    `/campaigns/${campaignId}/back-off`,
+    resolvingBody(requestId, expectedHeadRequestId, checkId),
+  );
+}
+
+function resultKeyPaths(value, path = "") {
+  const found = [];
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) => {
+      found.push(...resultKeyPaths(entry, `${path}[${index}]`));
+    });
+    return found;
+  }
+  if (value && typeof value === "object") {
+    for (const key of Object.keys(value)) {
+      const next = path ? `${path}.${key}` : key;
+      if (RESULT_VIEW_KEYS.includes(key)) found.push(next);
+      found.push(...resultKeyPaths(value[key], next));
+    }
+  }
+  return found;
+}
+
+function assertNoResultKeys(body, label) {
+  assert.deepEqual(resultKeyPaths(body), [], `${label}: hidden check result keys in public response`);
+}
+
+function tryCheckResponse(offer = CHECK_OFFER) {
+  return responseOk(actResponse({ check: { ...offer } }));
+}
+
+// Shared budget helper: commits an opening and a Try with an offered check.
+async function hostAtPendingCheck(t, options = {}) {
+  const {
+    offer = CHECK_OFFER,
+    after = [],
+    tryRequestId = "req-try",
+    tryText = "Force the lock.",
+    serviceOptions = {},
+    tryOverrides = {},
+  } = options;
+  const responses = [
+    () => ({ content: defaultProbeResponse(), finishReason: "stop" }),
+    () => responseOk(actResponse({ check: { ...offer }, ...tryOverrides })),
+    ...after,
+  ];
+  let index = 0;
+  const host = finishHost(
+    t,
+    await setup(
+      {
+        "conn-1": {
+          chat: (messages, callOptions) => {
+            const entry = responses[Math.min(index, responses.length - 1)];
+            index += 1;
+            return typeof entry === "function" ? entry(messages, callOptions, index) : entry;
+          },
+        },
+      },
+      serviceOptions,
+    ),
+  );
+  const created = await createCampaign(host.invoke);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host.invoke, campaignId, "req-open");
+  const tried = await commitAct(host.invoke, campaignId, tryRequestId, "req-open", {
+    kind: "try",
+    text: tryText,
+  });
+  const tryTurn = host.documents.peek(tried.turnId).data;
+  const pendingCheck = tryTurn.stateAfter.pendingCheck;
+  assert.ok(pendingCheck, "helper must reach a pending check");
+  return {
+    host,
+    campaignId,
+    opened,
+    tried,
+    tryTurn,
+    pendingCheck,
+    seed: host.documents.peek(campaignId).data.seed,
+  };
 }
 
 function bigSnapshot(storyPoint, rngKey, targetLength) {
@@ -514,14 +634,6 @@ test("act request mismatch, draft refusal, and head conflict fail before model o
   assert.match(stale.body.headTurnId, /^tavola:turn:/);
   assert.equal(host.models.calls.chatComplete, modelCalls);
   assert.deepEqual(writeCounts(host.documents), writesBefore);
-
-  const tryAction = await startAct(host.invoke, campaignId, "req-try", "req-open", {
-    kind: "try",
-    text: "I force the lock.",
-  });
-  assert.equal(tryAction.status, 400);
-  assert.equal(tryAction.body.error, "unsupported_action");
-  assert.equal(host.models.calls.chatComplete, modelCalls);
 
   const badBody = await host.invoke("POST", `/campaigns/${campaignId}/turns`, {
     requestId: "req-bad",
@@ -2040,6 +2152,648 @@ test("an unverified act whose Progress write did not land replays as interrupted
   assert.equal(progress.inflight, null);
   assert.equal(progress.headTurnId, opened.turnId);
   assert.equal(progress.nodes.length, 1);
+});
+
+test("Try without a check repairs once and commits, or fails twice with no Turn", async (t) => {
+  let repairCalls = 0;
+  const repairResponses = [
+    () => ({ content: defaultProbeResponse(), finishReason: "stop" }),
+    () => responseOk(actResponse()),
+    () => tryCheckResponse(),
+  ];
+  const repairHost = finishHost(
+    t,
+    await setup({
+      "conn-1": {
+        chat: () => {
+          const entry = repairResponses[repairCalls];
+          repairCalls += 1;
+          return entry();
+        },
+      },
+    }),
+  );
+  const created = await createCampaign(repairHost.invoke);
+  const campaignId = created.campaign.id;
+  await openCampaign(repairHost.invoke, campaignId, "req-open");
+  const repaired = await commitAct(repairHost.invoke, campaignId, "req-try-repair", "req-open", {
+    kind: "try",
+    text: "Force the lock.",
+  });
+  assert.equal(repairHost.models.calls.chatComplete, 3, "one opening call and two Try calls");
+  assert.equal(repairCalls, 3);
+  const repairedTurn = repairHost.documents.peek(repaired.turnId).data;
+  assert.equal(repairedTurn.kind, "act");
+  assert.equal(repairedTurn.request.action.kind, "try");
+  assert.ok(repairedTurn.stateAfter.pendingCheck);
+  assert.equal(repairedTurn.model.repairAttempted, true);
+  assert.equal(repairedTurn.model.repairSucceeded, true);
+
+  let failCalls = 0;
+  const failResponses = [
+    () => ({ content: defaultProbeResponse(), finishReason: "stop" }),
+    () => responseOk(actResponse()),
+    () => responseOk(actResponse()),
+  ];
+  const failHost = finishHost(
+    t,
+    await setup({
+      "conn-1": {
+        chat: () => {
+          const entry = failResponses[failCalls];
+          failCalls += 1;
+          return entry();
+        },
+      },
+    }),
+  );
+  const failCreated = await createCampaign(failHost.invoke);
+  const failCampaign = failCreated.campaign.id;
+  const failOpened = await openCampaign(failHost.invoke, failCampaign, "req-open");
+  const failed = await startAct(failHost.invoke, failCampaign, "req-try-fail", "req-open", {
+    kind: "try",
+    text: "Force the lock.",
+  });
+  assert.equal(failed.status, 202, JSON.stringify(failed.body));
+  const settled = await waitForOpeningJob(failHost.invoke, failed.body.jobId);
+  assert.equal(settled.body.status, "failed");
+  assert.equal(settled.body.error.code, "semantic_invalid");
+  assert.equal(failHost.models.calls.chatComplete, 3, "two Try calls after the opening");
+  assert.equal(failCalls, 3);
+  assert.equal(recordsOfKind(failHost.documents, "turn").length, 1);
+  const progress = failHost.documents.peek(progressIdFor(failCampaign)).data;
+  assert.equal(progress.headTurnId, failOpened.turnId);
+  assert.equal(progress.inflight, null);
+  assert.equal(progress.nodes.length, 1);
+});
+
+test("pending checks stay hidden in public views and corrections copy them byte-for-byte", async (t) => {
+  const offer = { ...CHECK_OFFER, pressureId: "pressure:1" };
+  const { host, campaignId, tried, tryTurn, pendingCheck, seed } = await hostAtPendingCheck(t, {
+    offer,
+  });
+  assert.equal(tryTurn.storyPoint, 2);
+  assert.equal(pendingCheck.id, `check:2:${tryTurn.stateAfter.rngKey.slice(0, 12)}:0`);
+  assert.equal(pendingCheck.id, checkIdFor(2, tryTurn.stateAfter.rngKey));
+  assert.deepEqual(
+    pendingCheck.result,
+    rollCheck({
+      seed,
+      checkId: pendingCheck.id,
+      offer: pendingCheck.offer,
+      sha256: sha256Hex,
+    }),
+  );
+  const progress = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(progress.nodes[1].offeredCheckId, pendingCheck.id);
+  assert.equal(progress.nodes[1].revealedCheckId, null);
+
+  const callsBefore = host.models.calls.chatComplete;
+  const tryView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${tried.turnId}`);
+  const jobView = await host.invoke("GET", `/jobs/${tried.jobId}`);
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  const actReplay = await startAct(host.invoke, campaignId, "req-try", "req-open", {
+    kind: "try",
+    text: "Force the lock.",
+  });
+  for (const [label, response] of [
+    ["try turn view", tryView],
+    ["try job view", jobView],
+    ["campaign detail", detail],
+    ["show plans", plans],
+    ["try replay", actReplay],
+  ]) {
+    assert.equal(response.status, 200, `${label}: ${JSON.stringify(response.body)}`);
+    assertNoResultKeys(response.body, label);
+    if (label !== "show plans") assertNoHiddenKeys(response.body, label);
+  }
+  const publicPending = detail.body.headTurn.stateAfter.pendingCheck;
+  assert.ok(publicPending);
+  assert.deepEqual(Object.keys(publicPending).sort(), [
+    "formula",
+    "id",
+    "offer",
+    "probabilities",
+    "rulesVersion",
+    "storyPoint",
+  ]);
+  assert.equal(publicPending.id, pendingCheck.id);
+  assert.equal(publicPending.formula, "2d6");
+  assert.deepEqual(publicPending.offer, pendingCheck.offer);
+  assert.equal(publicPending.probabilities.denominator, "36");
+  assert.equal(
+    Number(publicPending.probabilities.success) +
+      Number(publicPending.probabilities.cost) +
+      Number(publicPending.probabilities.miss),
+    36,
+  );
+  assert.equal(typeof publicPending.probabilities.successPercentApprox, "number");
+  assert.deepEqual(tryView.body.turn.check, pendingCheck.offer);
+  assert.deepEqual(tryView.body.turn.stateAfter.pendingCheck, publicPending);
+
+  const correctionBody = {
+    requestId: "req-corr-pending",
+    expectedHeadRequestId: "req-try",
+    edits: [{ kind: "scene", changes: { location: "East quay" } }],
+  };
+  const corrected = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, correctionBody);
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+  assert.equal(host.models.calls.chatComplete, callsBefore);
+  const correctedTurn = host.documents.peek(corrected.body.turnId).data;
+  assert.equal(
+    canonicalJson(correctedTurn.stateAfter.pendingCheck),
+    canonicalJson(tryTurn.stateAfter.pendingCheck),
+  );
+  assert.equal(canonicalJson(correctedTurn.stateAfter.pendingCheck), canonicalJson(pendingCheck));
+  const correctionReplay = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, correctionBody);
+  assert.equal(correctionReplay.status, 200, JSON.stringify(correctionReplay.body));
+  assert.deepEqual(correctionReplay.body, { status: "committed", turnId: corrected.body.turnId });
+  const correctedView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${corrected.body.turnId}`);
+  const detailAfter = await host.invoke("GET", `/campaigns/${campaignId}`);
+  for (const [label, response] of [
+    ["correction start", corrected],
+    ["correction replay", correctionReplay],
+    ["correction turn view", correctedView],
+    ["campaign detail after correction", detailAfter],
+  ]) {
+    assert.equal(response.status, 200, `${label}: ${JSON.stringify(response.body)}`);
+    assertNoResultKeys(response.body, label);
+    assertNoHiddenKeys(response.body, label);
+  }
+  assert.ok(correctedView.body.turn.stateAfter.pendingCheck);
+  assert.equal(JSON.stringify(correctedView.body).includes(JSON.stringify(pendingCheck.result.dice)), false);
+
+  const turnsBefore = recordsOfKind(host.documents, "turn").length;
+  for (const status of ["resolved", "dormant"]) {
+    const guarded = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
+      requestId: `req-guard-${status}`,
+      expectedHeadRequestId: "req-corr-pending",
+      edits: [{ kind: "pressure", id: "pressure:1", changes: { status } }],
+    });
+    assert.equal(guarded.status, 400, JSON.stringify(guarded.body));
+    assert.equal(guarded.body.error, "invalid_input");
+    assert.ok(guarded.body.issues.some((entry) => entry.code === "invalid_transition"));
+  }
+  assert.equal(recordsOfKind(host.documents, "turn").length, turnsBefore);
+  assert.equal(host.documents.peek(progressIdFor(campaignId)).data.headTurnId, corrected.body.turnId);
+  assert.equal(host.models.calls.chatComplete, callsBefore);
+  assert.ok(host.documents.peek(tried.turnId).data.stateAfter.pendingCheck.result);
+});
+
+test("a correction preserves the pending result for a later Roll", async (t) => {
+  const { host, campaignId, tryTurn, pendingCheck } = await hostAtPendingCheck(t, {
+    after: [responseOk(actResponse())],
+  });
+  const corrected = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
+    requestId: "req-corr-roll",
+    expectedHeadRequestId: "req-try",
+    edits: [{ kind: "pressure", id: "pressure:1", changes: { goal: "Keep the quay closed." } }],
+  });
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+  const correctedTurn = host.documents.peek(corrected.body.turnId).data;
+  assert.equal(canonicalJson(correctedTurn.stateAfter.pendingCheck), canonicalJson(pendingCheck));
+  const rolled = await startRoll(
+    host.invoke,
+    campaignId,
+    "req-roll-after-corr",
+    "req-corr-roll",
+    pendingCheck.id,
+  );
+  assert.equal(rolled.status, 202, JSON.stringify(rolled.body));
+  const settled = await waitForOpeningJob(host.invoke, rolled.body.jobId);
+  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
+  const rollTurn = host.documents.peek(rolled.body.turnId).data;
+  assert.equal(rollTurn.parentId, corrected.body.turnId);
+  assert.equal(rollTurn.storyPoint, tryTurn.storyPoint + 1);
+  assert.deepEqual(rollTurn.roll, { checkId: pendingCheck.id, ...pendingCheck.result });
+  assert.equal(rollTurn.stateAfter.pendingCheck, null);
+  const rollView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${rolled.body.turnId}`);
+  assert.equal(rollView.status, 200, JSON.stringify(rollView.body));
+  assertNoHiddenKeys(rollView.body, "roll after correction view");
+  assert.deepEqual(rollView.body.turn.roll, rollTurn.roll);
+});
+
+test("an interrupted Back off replays as interrupted without revealing or rerolling", async (t) => {
+  const { host, campaignId, tried, pendingCheck } = await hostAtPendingCheck(t);
+  const requestId = "req-back-off-interrupted";
+  const tuple = {
+    kind: "back_off",
+    parentRequestId: "req-try",
+    expectedHeadRequestId: "req-try",
+    regenerateTargetRequestId: null,
+    checkId: pendingCheck.id,
+  };
+  const progressRecord = host.documents.peek(progressIdFor(campaignId));
+  const progress = progressRecord.data;
+  progress.inflight = {
+    requestId,
+    requestHash: hashTuple(tuple),
+    turnId: "tavola:turn:00000000-0000-4000-8000-000000000099",
+    kind: "back_off",
+    parentId: tried.turnId,
+    guardHeadTurnId: tried.turnId,
+    regenerateTargetId: null,
+    startedAt: NOW,
+  };
+  await host.documents.store.update({
+    id: progressRecord.id,
+    packageId: "tavola",
+    expectedRevision: progressRecord.revision,
+    name: progressRecord.name,
+    description: "",
+    data: progress,
+    updatedAt: NOW,
+  });
+  const callsBefore = host.models.calls.chatComplete;
+  const replay = await startBackOff(host.invoke, campaignId, requestId, "req-try", pendingCheck.id);
+  assert.equal(replay.status, 409, JSON.stringify(replay.body));
+  assert.equal(replay.body.error, "interrupted");
+  assert.equal(host.models.calls.chatComplete, callsBefore);
+  const after = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(after.inflight, null);
+  assert.equal(after.headTurnId, tried.turnId);
+  assert.equal(
+    after.nodes.some((node) => node.requestId === requestId),
+    false,
+  );
+  assert.ok(after.interrupted.some((entry) => entry.requestId === requestId));
+  const headTurn = host.documents.peek(tried.turnId).data;
+  assert.equal(canonicalJson(headTurn.stateAfter.pendingCheck), canonicalJson(pendingCheck));
+});
+
+test("a pending check blocks Say, Do, and Try with check_pending and no writes or model calls", async (t) => {
+  const { host, campaignId, tried, pendingCheck } = await hostAtPendingCheck(t);
+  const callsBefore = host.models.calls.chatComplete;
+  const writesBefore = writeCounts(host.documents);
+  const turnsBefore = recordsOfKind(host.documents, "turn").length;
+  const actions = [
+    { kind: "say", text: "Wait." },
+    { kind: "do", text: "Climb the wall." },
+    { kind: "try", text: "Break the lock." },
+  ];
+  for (const action of actions) {
+    const blocked = await startAct(host.invoke, campaignId, `req-blocked-${action.kind}`, "req-try", action);
+    assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+    assert.equal(blocked.body.error, "check_pending");
+    assert.equal(blocked.body.checkId, pendingCheck.id);
+  }
+  assert.equal(host.models.calls.chatComplete, callsBefore);
+  assert.deepEqual(writeCounts(host.documents), writesBefore);
+  assert.equal(recordsOfKind(host.documents, "turn").length, turnsBefore);
+  const progress = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(progress.headTurnId, tried.turnId);
+  assert.equal(progress.inflight, null);
+});
+
+test("Roll reveals the stored result once, replays after restart, and stays in the next prompt", async (t) => {
+  const { host, campaignId, tried, pendingCheck, seed } = await hostAtPendingCheck(t, {
+    after: [responseOk(actResponse()), responseOk(actResponse())],
+  });
+  const checkId = pendingCheck.id;
+  const rollRequestId = "req-roll-1";
+  const started = await startRoll(host.invoke, campaignId, rollRequestId, "req-try", checkId);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
+  assert.equal(host.models.calls.chatComplete, 3);
+  const rollTurnId = started.body.turnId;
+  const rollTurn = host.documents.peek(rollTurnId).data;
+  const tuple = {
+    kind: "roll",
+    parentRequestId: "req-try",
+    expectedHeadRequestId: "req-try",
+    regenerateTargetRequestId: null,
+    checkId,
+  };
+  assert.equal(rollTurn.kind, "roll");
+  assert.equal(rollTurn.parentId, tried.turnId);
+  assert.equal(rollTurn.storyPoint, 3);
+  assert.equal(rollTurn.requestId, rollRequestId);
+  assert.equal(rollTurn.requestHash, hashTuple(tuple));
+  assert.deepEqual(rollTurn.request, tuple);
+  assert.deepEqual(rollTurn.roll, { checkId, ...pendingCheck.result });
+  assert.deepEqual(rollTurn.response.check, pendingCheck.offer);
+  assert.equal(rollTurn.backOff, null);
+  assert.equal(rollTurn.stateAfter.pendingCheck, null);
+  assert.equal(rollTurn.stateAfter.rngKey, expectedRngKey(seed, rollTurnId));
+  assert.equal(rollTurn.stateAfter.storyPoint, 3);
+  const progress = host.documents.peek(progressIdFor(campaignId)).data;
+  const rollNode = progress.nodes[progress.nodes.length - 1];
+  assert.equal(progress.headTurnId, rollTurnId);
+  assert.equal(rollNode.kind, "roll");
+  assert.equal(rollNode.revealedCheckId, checkId);
+  assert.equal(rollNode.offeredCheckId, null);
+
+  const rollPrompt = host.models.calls.chatInputs[2].messages[2].content;
+  assert.ok(rollPrompt.includes(`Revealed dice: ${pendingCheck.result.dice.join(", ")}`));
+  assert.ok(rollPrompt.includes(`Total: ${pendingCheck.result.total}`));
+  assert.ok(rollPrompt.includes("Stake: Cross the river"));
+
+  const rollView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${rollTurnId}`);
+  assert.equal(rollView.status, 200);
+  assertNoHiddenKeys(rollView.body, "roll turn view");
+  assert.equal(rollView.body.turn.stateAfter.rngKey, undefined);
+  assert.deepEqual(rollView.body.turn.roll, rollTurn.roll);
+  assert.deepEqual(rollView.body.turn.check, pendingCheck.offer);
+  assert.equal(rollView.body.turn.roll.checkId, checkId);
+  assert.equal(rollView.body.turn.backOff, null);
+  assert.equal(rollView.body.turn.stateAfter.pendingCheck, null);
+
+  const callsBeforeReplay = host.models.calls.chatComplete;
+  const replay = await startRoll(host.invoke, campaignId, rollRequestId, "req-try", checkId);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.deepEqual(replay.body, { status: "committed", turnId: rollTurnId });
+  assert.equal(host.models.calls.chatComplete, callsBeforeReplay);
+  assert.equal(host.documents.peek(progressIdFor(campaignId)).data.nodes.length, progress.nodes.length);
+
+  const models2 = createFakeLanguageModels({ "conn-1": {} });
+  const logger2 = createFakeLogger();
+  const service2 = createTavolaService({
+    documents: host.documents.store,
+    languageModels: models2.host,
+    logger: logger2.logger,
+  });
+  t.after(() => service2.dispose());
+  const app2 = createFakeApp();
+  registerTavolaRoutes(app2.app, service2);
+  const restartReplay = await app2.invoke(
+    "POST",
+    `/campaigns/${campaignId}/roll`,
+    resolvingBody(rollRequestId, "req-try", checkId),
+  );
+  assert.equal(restartReplay.status, 200, JSON.stringify(restartReplay.body));
+  assert.deepEqual(restartReplay.body, { status: "committed", turnId: rollTurnId });
+  assert.equal(models2.calls.chatComplete, 0);
+
+  const staleHead = await startRoll(host.invoke, campaignId, "req-roll-late", "req-try", checkId);
+  assert.equal(staleHead.status, 409);
+  assert.equal(staleHead.body.error, "head_conflict");
+  const sameHead = await startRoll(host.invoke, campaignId, "req-roll-late-2", rollRequestId, checkId);
+  assert.equal(sameHead.status, 409);
+  assert.equal(sameHead.body.error, "check_not_pending");
+  assert.equal(host.models.calls.chatComplete, callsBeforeReplay);
+
+  const nextAct = await commitAct(host.invoke, campaignId, "req-next", rollRequestId, {
+    kind: "say",
+    text: "Continue.",
+  });
+  const nextPrompt = host.models.calls.chatInputs[3].messages[2].content;
+  assert.ok(nextPrompt.includes("(Roll)"));
+  assert.ok(
+    nextPrompt.includes(
+      `Roll: dice ${pendingCheck.result.dice.join(", ")}. Total: ${pendingCheck.result.total}.`,
+    ),
+  );
+  const nextTurn = host.documents.peek(nextAct.turnId).data;
+  assert.equal(nextTurn.stateAfter.pendingCheck, null);
+});
+
+test("cancelling a running Roll keeps the pending check for a fresh Roll", async (t) => {
+  let resolveLate;
+  const late = new Promise((resolve) => {
+    resolveLate = resolve;
+  });
+  const { host, campaignId, tried, pendingCheck } = await hostAtPendingCheck(t, {
+    after: [() => late, responseOk(actResponse())],
+  });
+  const checkId = pendingCheck.id;
+  const turnsBefore = recordsOfKind(host.documents, "turn").length;
+  const started = await startRoll(host.invoke, campaignId, "req-roll-cancel", "req-try", checkId);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(() => host.models.calls.chatComplete === 3, "pending roll call");
+  const cancel = await host.invoke("POST", `/jobs/${started.body.jobId}/cancel`);
+  assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+  assert.equal(cancel.body.status, "cancelled");
+  assert.equal(cancel.body.turnId, undefined);
+  const afterCancel = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(afterCancel.inflight, null);
+  assert.equal(afterCancel.headTurnId, tried.turnId);
+  assert.equal(recordsOfKind(host.documents, "turn").length, turnsBefore);
+  resolveLate(responseOk(actResponse()));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(recordsOfKind(host.documents, "turn").length, turnsBefore);
+  const afterLate = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(JSON.stringify(afterLate), JSON.stringify(afterCancel));
+  const headTurn = host.documents.peek(tried.turnId).data;
+  assert.equal(canonicalJson(headTurn.stateAfter.pendingCheck), canonicalJson(pendingCheck));
+
+  const fresh = await startRoll(host.invoke, campaignId, "req-roll-fresh", "req-try", checkId);
+  assert.equal(fresh.status, 202, JSON.stringify(fresh.body));
+  const settled = await waitForOpeningJob(host.invoke, fresh.body.jobId);
+  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
+  const freshTurn = host.documents.peek(fresh.body.turnId).data;
+  assert.deepEqual(freshTurn.roll, { checkId, ...pendingCheck.result });
+  assert.equal(freshTurn.stateAfter.pendingCheck, null);
+  assert.equal(host.documents.peek(progressIdFor(campaignId)).data.headTurnId, fresh.body.turnId);
+});
+
+test("Back off clears the pending check without revealing the abandoned result", async (t) => {
+  const { host, campaignId, tried, tryTurn, pendingCheck, seed } = await hostAtPendingCheck(t, {
+    after: [responseOk(actResponse())],
+  });
+  const checkId = pendingCheck.id;
+  const parentBefore = canonicalJson(tryTurn.stateAfter.pendingCheck);
+  const started = await startBackOff(host.invoke, campaignId, "req-back-off", "req-try", checkId);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
+  assert.equal(host.models.calls.chatComplete, 3);
+  const turnId = started.body.turnId;
+  const turn = host.documents.peek(turnId).data;
+  const tuple = {
+    kind: "back_off",
+    parentRequestId: "req-try",
+    expectedHeadRequestId: "req-try",
+    regenerateTargetRequestId: null,
+    checkId,
+  };
+  assert.equal(turn.kind, "back_off");
+  assert.equal(turn.parentId, tried.turnId);
+  assert.equal(turn.storyPoint, 3);
+  assert.equal(turn.requestHash, hashTuple(tuple));
+  assert.deepEqual(turn.request, tuple);
+  assert.deepEqual(turn.backOff, { checkId });
+  assert.equal(turn.roll, null);
+  assert.equal(turn.response.check, undefined);
+  assert.equal(turn.stateAfter.pendingCheck, null);
+  assert.equal(turn.stateAfter.rngKey, expectedRngKey(seed, turnId));
+  assertNoResultKeys(turn, "raw back off turn");
+  for (const hidden of ['"dice"', '"total"', '"band"']) {
+    assert.equal(JSON.stringify(turn).includes(hidden), false, `raw back off turn leaked ${hidden}`);
+  }
+
+  const promptUser = host.models.calls.chatInputs[2].messages[2].content;
+  assert.ok(promptUser.includes(CHECK_OFFER.stake));
+  assert.equal(
+    /dice|total|band|outcome|revealed/i.test(promptUser),
+    false,
+    "back off prompt hides the abandoned result",
+  );
+  assert.equal(promptUser.includes(CHECK_OFFER.onCost), false);
+  assert.equal(promptUser.includes(CHECK_OFFER.onMiss), false);
+
+  const jobView = await host.invoke("GET", `/jobs/${started.body.jobId}`);
+  const turnViewResponse = await host.invoke("GET", `/campaigns/${campaignId}/turns/${turnId}`);
+  const replay = await startBackOff(host.invoke, campaignId, "req-back-off", "req-try", checkId);
+  assert.equal(jobView.status, 200, JSON.stringify(jobView.body));
+  assert.equal(turnViewResponse.status, 200, JSON.stringify(turnViewResponse.body));
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.deepEqual(replay.body, { status: "committed", turnId });
+  for (const [label, response] of [
+    ["back off job view", jobView],
+    ["back off turn view", turnViewResponse],
+    ["back off replay", replay],
+  ]) {
+    assertNoResultKeys(response.body, label);
+    assertNoHiddenKeys(response.body, label);
+  }
+  assert.equal(turnViewResponse.body.turn.kind, "back_off");
+  assert.deepEqual(turnViewResponse.body.turn.backOff, { checkId });
+  assert.equal(turnViewResponse.body.turn.roll, null);
+  assert.equal(turnViewResponse.body.turn.check, null);
+  assert.equal(turnViewResponse.body.turn.stateAfter.pendingCheck, null);
+  assert.equal(host.models.calls.chatComplete, 3);
+  const parentAfter = host.documents.peek(tried.turnId).data;
+  assert.equal(canonicalJson(parentAfter.stateAfter.pendingCheck), parentBefore);
+  assert.ok(parentAfter.stateAfter.pendingCheck.result);
+});
+
+test("a linked Miss advances the pressure clock once and carries a full-clock trigger to the next Act", async (t) => {
+  const MISS_SEED = "cd1add4065f5d41ad528607ada1b2b35";
+  const offer = { ...CHECK_OFFER, pressureId: "pressure:1" };
+  const expectedCheckIds = [
+    "check:2:89fef7183ef1:0",
+    "check:4:5fe7ff078cff:0",
+    "check:6:83adb7250779:0",
+    "check:8:598cb3d56f38:0",
+  ];
+  const after = [responseOk(actResponse())];
+  for (let cycle = 2; cycle <= 4; cycle += 1) {
+    after.push(tryCheckResponse(offer));
+    after.push(responseOk(actResponse()));
+  }
+  after.push(responseOk(actResponse()));
+  const { host, campaignId, tried, pendingCheck } = await hostAtPendingCheck(t, {
+    offer,
+    after,
+    tryRequestId: "req-try-1",
+    serviceOptions: { randomUUID: fixedUuidSequence(), randomSeed: () => MISS_SEED },
+  });
+  assert.equal(pendingCheck.id, expectedCheckIds[0]);
+  assert.equal(pendingCheck.result.band, "miss");
+
+  let currentPending = pendingCheck;
+  let headRequestId = "req-try-1";
+  for (let cycle = 1; cycle <= 4; cycle += 1) {
+    const rollRequestId = `req-roll-${cycle}`;
+    const started = await startRoll(host.invoke, campaignId, rollRequestId, headRequestId, currentPending.id);
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
+    assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
+    const rollTurn = host.documents.peek(started.body.turnId).data;
+    assert.equal(rollTurn.roll.band, "miss");
+    const pressure = rollTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+    assert.equal(pressure.clock.filled, cycle);
+    assert.equal(rollTurn.stateAfter.causeLog.length, cycle);
+    assert.deepEqual(rollTurn.stateAfter.causeLog[cycle - 1], {
+      storyPoint: 3 + (cycle - 1) * 2,
+      pressureId: "pressure:1",
+      ref: expectedCheckIds[cycle - 1],
+      cause: "check_miss",
+      filled: cycle,
+      segments: 4,
+    });
+    if (cycle < 4) {
+      assert.equal(pressure.status, "active");
+      assert.deepEqual(rollTurn.stateAfter.carriedEvents, []);
+      const nextTryRequestId = `req-try-${cycle + 1}`;
+      const tryStarted = await startAct(host.invoke, campaignId, nextTryRequestId, rollRequestId, {
+        kind: "try",
+        text: `Try ${cycle + 1}.`,
+      });
+      assert.equal(tryStarted.status, 202, JSON.stringify(tryStarted.body));
+      const trySettled = await waitForOpeningJob(host.invoke, tryStarted.body.jobId);
+      assert.equal(trySettled.body.status, "committed", JSON.stringify(trySettled.body));
+      const tryTurn = host.documents.peek(trySettled.body.turnId).data;
+      currentPending = tryTurn.stateAfter.pendingCheck;
+      assert.equal(currentPending.id, expectedCheckIds[cycle]);
+      assert.deepEqual(
+        currentPending.result,
+        rollCheck({
+          seed: MISS_SEED,
+          checkId: currentPending.id,
+          offer: currentPending.offer,
+          sha256: sha256Hex,
+        }),
+      );
+      assert.equal(currentPending.result.band, "miss");
+      headRequestId = nextTryRequestId;
+    } else {
+      assert.equal(pressure.status, "triggered");
+      assert.equal(pressure.clock.filled, 4);
+      assert.deepEqual(rollTurn.stateAfter.carriedEvents, [
+        {
+          kind: "pressure_triggered",
+          pressureId: "pressure:1",
+          consequence: "The river is sealed.",
+          storyPoint: 9,
+          ref: expectedCheckIds[3],
+        },
+      ]);
+      const nextAct = await commitAct(host.invoke, campaignId, "req-next", rollRequestId, {
+        kind: "say",
+        text: "Face the flood.",
+      });
+      const promptText = host.models.calls.chatInputs[9].messages[2].content;
+      assert.ok(promptText.includes("Carried events"));
+      assert.ok(promptText.includes("Pressure pressure:1 triggered at story point 9"));
+      assert.ok(promptText.includes("The river is sealed."));
+      const nextTurn = host.documents.peek(nextAct.turnId).data;
+      assert.deepEqual(nextTurn.stateAfter.carriedEvents, []);
+      const triggered = nextTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+      assert.equal(triggered.status, "triggered");
+      assert.equal(triggered.clock.filled, 4);
+    }
+  }
+  assert.equal(recordsOfKind(host.documents, "turn").length, 10);
+  assert.equal(tried.turnId, host.documents.peek(progressIdFor(campaignId)).data.nodes[1].turnId);
+});
+
+test("an unverified Roll whose Progress write landed replays as committed without a model call", async (t) => {
+  const { host, campaignId, pendingCheck } = await hostAtPendingCheck(t, {
+    after: [responseOk(actResponse())],
+  });
+  const progressId = progressIdFor(campaignId);
+  const requestId = "req-roll-unverified";
+  const checkId = pendingCheck.id;
+  const landed = (nodes) => nodes.some((entry) => entry.requestId === requestId);
+  host.documents.faults.add({
+    op: "update",
+    when: (input) => input.id === progressId && input.data.inflight === null && landed(input.data.nodes),
+    mode: "error_after_write",
+    times: 1,
+  });
+  host.documents.faults.add({
+    op: "getById",
+    when: (input, current) => input.id === progressId && current !== null && landed(current.data.nodes),
+    mode: "error",
+    times: 1,
+  });
+  const started = await startRoll(host.invoke, campaignId, requestId, "req-try", checkId);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "failed");
+  assert.equal(settled.body.error.code, "publication_unverified");
+  const callsBefore = host.models.calls.chatComplete;
+  const replay = await startRoll(host.invoke, campaignId, requestId, "req-try", checkId);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.deepEqual(replay.body, { status: "committed", turnId: started.body.turnId });
+  assert.equal(host.models.calls.chatComplete, callsBefore);
+  assert.ok(host.documents.peek(started.body.turnId), "the committed Roll body exists");
+  const progress = host.documents.peek(progressId).data;
+  assert.equal(progress.headTurnId, started.body.turnId);
+  assert.equal(progress.inflight, null);
 });
 
 test("turn host routes never list turn documents", () => {

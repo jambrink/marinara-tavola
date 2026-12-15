@@ -78,7 +78,12 @@ export function failureSemanticIssues(
 }
 
 export function repairIssuesForOutcome(
-  outcome: Extract<OpeningOutcome, { ok: false }>,
+  outcome: {
+    failure: string;
+    formatErrors: ValidationIssue[];
+    semanticErrors: ValidationIssue[];
+    failureCodes: readonly string[];
+  },
   fallbackCode: string,
 ): ValidationIssue[] {
   if (outcome.failure === "format") return [...outcome.formatErrors];

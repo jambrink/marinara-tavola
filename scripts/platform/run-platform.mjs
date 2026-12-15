@@ -12,8 +12,12 @@ import {
   SCRIPTED_MARKERS,
   SCRIPTED_MODEL_ID,
   SCRIPTED_RESPONSES,
+  SCRIPTED_TRY_ROLL_OFFERS,
   startScriptedProvider,
 } from "./scripted-provider.mjs";
+import { canonicalJson } from "../../src/core/canonical.ts";
+import { bandForTotal, checkIdFor, rollCheck } from "../../src/core/check.ts";
+import { deriveRngKey } from "../../src/server/identity.ts";
 import { DEFAULT_RELEASE_BRANCH, DEFAULT_RELEASE_OWNER, DEFAULT_RELEASE_REPO } from "../lib/release.mjs";
 import {
   apiFetch,
@@ -85,6 +89,11 @@ const PROOF_STEPS = [
       "Scripted provider: two Acts, correction, Show plans, request identity, restart persistence, and screenshots",
   },
   {
+    id: "scripted_checks",
+    title:
+      "Scripted provider: Try offers, pending blocking, correction copy, Roll reveal and replay, second offer Back off, and screenshots",
+  },
+  {
     id: "github_release_urls",
     title: "GitHub Release URL acceptance for catalog, artifact, and derived URLs",
   },
@@ -126,7 +135,7 @@ function pushSectionStatus(lines, heading, step, results) {
 
 function summaryMarkdown(results) {
   const lines = [];
-  lines.push("# Tavola Milestone 2 Checkpoint 2: stock-Engine platform proof", "");
+  lines.push("# Tavola Milestone 2 Checkpoint 3: stock-Engine platform proof", "");
   lines.push(`Date: ${results.generatedAt.slice(0, 10)}`, "");
   lines.push(`Status: ${results.status}`, "");
   lines.push(
@@ -151,7 +160,7 @@ function summaryMarkdown(results) {
     "- Ran a local CONNECT proxy for Engine outbound HTTPS with `NODE_USE_ENV_PROXY=1` and `HTTPS_PROXY`. The proxy sends `example.com:443` to the local HTTPS server and tunnels all other hosts to the internet, so mirrored official artifacts come from their real upstream URLs.",
     "- `example.com` resolves to public addresses because the Engine refuses a hostname that resolves to no address before its environment proxy can handle it.",
     "- Ran the isolated stock Engine checkout at the pinned commit with a fresh `DATA_DIR`, bound to `0.0.0.0` on a free port.",
-    "- Ran a small loopback OpenAI-compatible scripted provider for the durable opening and act proof and pointed real saved Engine Connections at it. The provider selects canned responses from the last scripted marker in the prompt and makes no external network calls.",
+    "- Ran a small loopback OpenAI-compatible scripted provider for the durable opening, act, and check proof and pointed real saved Engine Connections at it. The provider selects canned responses from the current resolution instruction or the last scripted marker in the prompt and makes no external network calls. For the first Try offer, the harness chooses one fixed canned offer using the deterministic check rules so the real dice produce a Miss; the provider never sets dice, total, or band.",
     "",
   );
   const stepsById = new Map(results.steps.map((step) => [step.id, step]));
@@ -228,7 +237,7 @@ function summaryMarkdown(results) {
   }
   const githubStep = stepsById.get("github_release_urls");
   if (
-    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 12)", githubStep, results) &&
+    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 13)", githubStep, results) &&
     results.githubRelease
   ) {
     lines.push(
@@ -383,6 +392,86 @@ function summaryMarkdown(results) {
       const p = details.providerCalls;
       lines.push(
         `- Scripted provider calls through step 11: ${p.totalCalls} total (${Object.entries(
+          p.byScenario ?? {},
+        )
+          .map(([name, entry]) => `${name}: ${entry.calls}`)
+          .join(", ")}).`,
+      );
+    }
+    lines.push("");
+  }
+  const scriptedChecksStep = stepsById.get("scripted_checks");
+  if (
+    pushSectionStatus(lines, "## Scripted checks, Roll, and Back off (step 12)", scriptedChecksStep, results)
+  ) {
+    const details = scriptedChecksStep.details ?? {};
+    lines.push(
+      `- Campaign ${details.campaignId} continued through the real Home UI from the Checkpoint 2 correction head. All output stayed in the per-run work and evidence directories.`,
+    );
+    if (details.tryOffer) {
+      const t = details.tryOffer;
+      lines.push(
+        `- Try offer (request ${t.requestId}, Turn ${t.turnId}, story point ${t.storyPoint}): the Play composer sent action kind \`try\`. The raw stored Turn holds pending check ${t.checkId} with offer ${t.offer.count}d${t.offer.sides}, success at ${t.offer.successAt}, cost at ${t.offer.costAt}, stake, onCost, onMiss, and linked pressure ${t.offer.pressureId}. The deterministic rules roll produced the stored Miss band; the model set no result field.`,
+        `- Public offer display: exact fractions success ${t.probabilities.success}/${t.probabilities.denominator}, cost ${t.probabilities.cost}/${t.probabilities.denominator}, miss ${t.probabilities.miss}/${t.probabilities.denominator}; approximate percentages ${t.probabilities.successPercentApprox}%, ${t.probabilities.costPercentApprox}%, ${t.probabilities.missPercentApprox}%. The UI showed formula ${t.formula}, both thresholds, stake, onCost, onMiss, linked pressure ${t.ui.linkedPressure}, and exact and approximate values. Composer Send, text, and action radios were disabled and the blocked notice was visible.`,
+      );
+    }
+    if (details.pendingRedaction) {
+      const r = details.pendingRedaction;
+      lines.push(
+        `- Pending redaction: recursive key scans of ${r.responses.length} normal responses (${r.responses.join(", ")}) found no ${r.hiddenKeys.join(", ")} keys while the raw stored offering Turn kept the dice, total, and band.`,
+      );
+    }
+    if (details.blocking) {
+      lines.push(
+        `- Pending check blocking: ordinary Say, Do, and Try API requests each returned HTTP ${details.blocking.attempts[0]?.status ?? 409} \`check_pending\` with the pending check id. No provider call, Progress node, or head move happened.`,
+      );
+    }
+    if (details.pendingCorrection) {
+      const c = details.pendingCorrection;
+      lines.push(
+        `- Pending correction: a UI correction (Turn ${c.turnId}, request ${c.requestId}) edited npc:2 summary with zero provider calls. The raw stored correction \`stateAfter.pendingCheck\` is deep and byte identical to the offering pending check, and public correction views stayed redacted. The correction became the head and Play rolled from it.`,
+      );
+    }
+    if (details.roll) {
+      const r = details.roll;
+      lines.push(
+        `- Roll through Home (request ${r.requestId}, Turn ${r.turnId}, story point ${r.storyPoint}, parent the correction Turn): the local Roll control was keyboard activated. The revealed dice ${r.revealed.dice.join(", ")}, total ${r.revealed.total}, and band ${r.revealed.bandLabel} match the stored raw result. \`pendingCheck\` cleared, the Roll Turn and reload showed the same values, and the next provider prompt carried the revealed result as the Roll summary. Linked pressure ${r.linkedPressure.id} advanced from ${r.linkedPressure.clockBefore.filled}/${r.linkedPressure.clockBefore.segments} to ${r.linkedPressure.clockAfter.filled}/${r.linkedPressure.clockAfter.segments} with cause \`${r.causeLogEntry.cause}\`, ref ${r.causeLogEntry.ref}, and story point ${r.causeLogEntry.storyPoint}.`,
+        `- Full-clock Miss trigger: not exercised in this browser flow because the opening assigns empty clocks and Checkpoint 4 moves do not exist yet. Pure and host tests cover the trigger and carried consequence: ${r.fullClockTriggerCoveredByHostTests.join("; ")}.`,
+      );
+    }
+    if (details.rollReplay) {
+      const r = details.rollReplay;
+      lines.push(
+        `- Roll replay after an Engine restart (bootId changed: ${r.bootIdChanged}) returned HTTP ${r.status} with the same Turn and no provider call, no reroll, no extra Progress node, and a byte-identical raw Roll Turn.`,
+      );
+    }
+    if (details.secondOffer) {
+      const s = details.secondOffer;
+      lines.push(
+        `- Second Try offer (request ${s.requestId}, Turn ${s.turnId}, story point ${s.storyPoint}, check ${s.checkId}): distinct check id and distinct hidden result from the first offer, with exact 2d6 probabilities success ${s.probabilities.success}/${s.probabilities.denominator}, cost ${s.probabilities.cost}/${s.probabilities.denominator}, miss ${s.probabilities.miss}/${s.probabilities.denominator}. Its prompt observed the first revealed Roll summary.`,
+      );
+    }
+    if (details.backOff) {
+      const b = details.backOff;
+      lines.push(
+        `- Back off through Home (request ${b.requestId}, Turn ${b.turnId}, story point ${b.storyPoint}): \`pendingCheck\` cleared, the withdrawal narration and Backed off panel appeared, the composer unlocked, and no dice, total, or band rows appeared. Recursive scans of the raw stored Turn and ${b.publicResponsesScanned.length} public responses (${b.publicResponsesScanned.join(", ")}) found no abandoned result keys. The Back off provider prompt held only the earlier revealed Roll summary and no revealed dice block. Raw immutable offering and correction Turns still keep their hidden results. Reload kept the Back off head.`,
+      );
+    }
+    if (details.backOffReplay) {
+      const r = details.backOffReplay;
+      lines.push(
+        `- Back off replay after an Engine restart (bootId changed: ${r.bootIdChanged}) returned HTTP ${r.status} with the same Turn and no provider call, and the raw Turn stayed byte-identical.`,
+      );
+    }
+    if (details.screenshotChecks) {
+      lines.push(
+        `- Screenshots: ${details.screenshotChecks.map((entry) => `\`${entry.name}\` (${entry.viewport.width}x${entry.viewport.height})`).join(", ")}. The 390px views reported no horizontal overflow.`,
+      );
+    }
+    if (details.providerCalls) {
+      const p = details.providerCalls;
+      lines.push(
+        `- Scripted provider calls through step 12: ${p.totalCalls} total (${Object.entries(
           p.byScenario ?? {},
         )
           .map(([name, entry]) => `${name}: ${entry.calls}`)
@@ -708,6 +797,7 @@ async function main() {
     return null;
   }
 
+  const HIDDEN_PENDING_CHECK_RESULT_KEYS = ["dice", "total", "band", "result"];
   const HIDDEN_TURN_VIEW_KEYS = [
     "rngKey",
     "want",
@@ -718,7 +808,6 @@ async function main() {
     "operations",
     "seed",
     "counters",
-    "pendingCheck",
     "pendingMove",
     "carriedEvents",
     "causeLog",
@@ -803,6 +892,12 @@ async function main() {
         presentIds: ["npc:1", "npc:2", "npc:3", "player"],
       },
       `${label}: public scene`,
+    );
+    assert.equal(snapshot.pendingCheck, null, `${label}: opening view has no pending check`);
+    assert.deepEqual(
+      findKeysDeep(turn, HIDDEN_PENDING_CHECK_RESULT_KEYS),
+      [],
+      `${label}: client view hides pending check result fields`,
     );
     for (const key of HIDDEN_TURN_VIEW_KEYS) {
       assert.equal(hasKeyDeep(turn, key), false, `${label}: client view hides ${key}`);
@@ -3171,7 +3266,7 @@ async function main() {
       },
     );
 
-    await runStep(
+    const scriptedTurnsResult = await runStep(
       "scripted_turns",
       "Scripted provider: two Acts, correction, Show plans, request identity, restart persistence, and screenshots",
       async () => {
@@ -4307,6 +4402,1617 @@ async function main() {
               "tests/turns-host.test.mjs: turn host routes never list turn documents",
               "tests/turns-host.test.mjs: act prompt includes only the current path and never lists Turn documents",
             ],
+          },
+          providerCalls: providerSummary,
+          screenshotChecks,
+          screenshots,
+        };
+      },
+    );
+
+    await runStep(
+      "scripted_checks",
+      "Scripted provider: Try offers, pending blocking, correction copy, Roll reveal and replay, second offer Back off, and screenshots",
+      async () => {
+        const page = browserState.page;
+        assert.ok(page, "browser page is open");
+        const element = page.locator("marinara-capability-tavola").first();
+        const connection = await ensureScriptedProviderAndConnection();
+        const campaignId = scriptedTurnsResult?.campaignId;
+        const campaignTitle = scriptedTurnsResult?.campaignTitle;
+        assert.ok(
+          typeof campaignId === "string" && campaignId.length > 0,
+          "scripted turns campaign id is available",
+        );
+        assert.ok(
+          typeof campaignTitle === "string" && campaignTitle.length > 0,
+          "scripted turns campaign title is available",
+        );
+
+        const screenshotChecks = [];
+        const screenshots = [];
+        const capture = async (name, selector, options = {}) => {
+          const check = await browserProof.captureTavolaScreenshot(
+            page,
+            path.join(evidenceDir, name),
+            selector,
+            options,
+          );
+          screenshotChecks.push({ name, selector, ...check });
+          screenshots.push(name);
+          return check;
+        };
+        const setNarrow = async () => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await delay(400);
+          await browserProof.closeMobileSidebar(page);
+        };
+        const setWide = async () => {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await delay(300);
+        };
+        await setWide();
+
+        const pageRequests = [];
+        const onPageRequest = (request) => {
+          try {
+            const url = new URL(request.url());
+            if (url.protocol === "http:" || url.protocol === "https:") {
+              pageRequests.push({ method: request.method(), path: url.pathname });
+            }
+          } catch {
+            // Ignore non-HTTP requests.
+          }
+        };
+        page.on("request", onPageRequest);
+        const turnsPathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u;
+        const rollPathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/roll$/u;
+        const backOffPathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/back-off$/u;
+        const correctionsPathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/corrections$/u;
+        const countPageRequests = (method, pattern) =>
+          pageRequests.filter((entry) => entry.method === method && pattern.test(entry.path)).length;
+
+        const readCampaignDetail = async () => {
+          const response = await apiFetch(
+            engineBase,
+            `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+          );
+          assert.equal(response.status, 200, `scripted checks detail status: ${response.status}`);
+          return response.json;
+        };
+        const waitForDetail = async (predicate, label, timeoutMs = 25_000) => {
+          const deadline = Date.now() + timeoutMs;
+          let last = null;
+          while (Date.now() < deadline) {
+            last = await readCampaignDetail();
+            if (predicate(last)) return last;
+            await delay(200);
+          }
+          throw new Error(
+            `Campaign detail did not reach ${label}; head ${last?.progress?.headTurnId}, nodes ${last?.progress?.nodeCount}`,
+          );
+        };
+        const readStoredTurn = async (turnId, label) => {
+          let row = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("turn", turnId);
+              return Boolean(row);
+            },
+            10_000,
+            `${label}: stored turn was not found on disk`,
+          );
+          return parseStoredData(row);
+        };
+        const readRawCampaign = async () => {
+          const row = await readStoredDocument("campaign", campaignId);
+          assert.ok(row, "raw campaign document on disk");
+          const data = parseStoredData(row);
+          assert.match(data?.seed ?? "", /^[0-9a-f]{32}$/u, "raw campaign seed is 32 hex characters");
+          return data;
+        };
+        const textOf = async (testId) =>
+          ((await element.locator(`[data-testid="${testId}"]`).textContent()) ?? "").trim();
+        const hiddenCheckKeys = ["dice", "total", "band", "result"];
+        const assertNoHiddenCheckLeak = (label, response) => {
+          assert.equal(response.status, 200, `${label} status: ${response.status}`);
+          const found = findKeysDeep(response.json, hiddenCheckKeys);
+          assert.deepEqual(found, [], `${label} has no hidden check result keys`);
+          for (const literal of ['"dice"', '"total"', '"band"', '"result"']) {
+            assert.equal(response.text.includes(literal), false, `${label} text has no ${literal} key`);
+          }
+        };
+        const scenarioCount = (name) => scriptedProvider.callsForScenario(name).length;
+
+        await browserProof.backToCampaigns(page);
+        await browserProof.openCampaignViaUi(page, campaignTitle);
+        await browserProof.waitForPlay(page);
+        const startDetail = await readCampaignDetail();
+        assert.equal(startDetail.state, "active", "scripted checks campaign is active");
+        assert.equal(
+          startDetail.progress?.headTurnId,
+          scriptedTurnsResult.correction?.turnId,
+          "scripted checks continue from the Checkpoint 2 correction head",
+        );
+        assert.equal(startDetail.progress?.headTurnId, startDetail.headTurn?.id, "head matches Progress");
+        assert.equal(startDetail.headTurn?.kind, "correction", "Checkpoint 2 head is a correction");
+        const priorHeadRequestId = startDetail.progress?.headRequestId;
+        assert.ok(
+          typeof priorHeadRequestId === "string" && priorHeadRequestId.length > 0,
+          "Checkpoint 2 head request id",
+        );
+        const rawCampaignBefore = await readRawCampaign();
+        const seed = rawCampaignBefore.seed;
+        const rawHeadBefore = await readStoredTurn(
+          startDetail.progress.headTurnId,
+          "Checkpoint 2 correction head",
+        );
+        assert.equal(
+          rawHeadBefore.stateAfter?.pendingCheck ?? null,
+          null,
+          "Checkpoint 2 head has no pending check",
+        );
+        const tryStoryPoint = rawHeadBefore.stateAfter.storyPoint + 1;
+        const countBefore = {
+          total: scriptedProvider.totalCalls(),
+          tryRoll: scenarioCount("tryRoll"),
+          rollMiss: scenarioCount("rollMiss"),
+          tryBackOff: scenarioCount("tryBackOff"),
+          backOff: scenarioCount("backOff"),
+          opening: scenarioCount("opening"),
+          delay: scenarioCount("delay"),
+          invalid: scenarioCount("invalid"),
+          act1: scenarioCount("act1"),
+          act2: scenarioCount("act2"),
+        };
+
+        // First flow: Try through Play, pending check, correction copy, and Roll/Miss.
+        const tryActionText = `Cross the flooded stair to the lantern tower. ${SCRIPTED_MARKERS.tryRoll}`;
+        const tryUi = await browserProof.sendActViaUi(page, { kind: "try", text: tryActionText });
+        const tryTurnId = tryUi.body.turnId;
+        const tryJobId = tryUi.body.jobId;
+        const tryRequestId = tryUi.body.requestId;
+        assert.equal(tryUi.requestBody?.requestId, tryRequestId, "Try UI request id");
+        assert.equal(
+          tryUi.requestBody?.expectedHeadRequestId,
+          priorHeadRequestId,
+          "Try expected head is the Checkpoint 2 correction",
+        );
+        assert.deepEqual(
+          tryUi.requestBody?.action,
+          { kind: "try", text: tryActionText },
+          "Try UI action payload uses kind try",
+        );
+        const tryRngKey = deriveRngKey(seed, tryTurnId);
+        const tryCheckId = checkIdFor(tryStoryPoint, tryRngKey);
+        const tryOffer = SCRIPTED_TRY_ROLL_OFFERS.find(
+          (offer) => rollCheck({ seed, checkId: tryCheckId, offer, sha256: sha256Hex }).band === "miss",
+        );
+        assert.ok(tryOffer, "a fixed canned Try offer yields a Miss for the deterministic check id");
+        const tryExpectedResult = rollCheck({
+          seed,
+          checkId: tryCheckId,
+          offer: tryOffer,
+          sha256: sha256Hex,
+        });
+        assert.equal(tryExpectedResult.band, "miss", "deterministic rules roll is a Miss");
+        assert.equal(tryExpectedResult.dice.length, 1, "first check uses one die");
+        assert.equal(bandForTotal(tryOffer, tryExpectedResult.total), "miss", "stored total maps to Miss");
+        scriptedProvider.provideCheckOffer("tryRoll", tryOffer);
+
+        await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
+        const tryDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === tryTurnId &&
+            detail.progress?.headRequestId === tryRequestId &&
+            detail.progress?.inflightJobId === null,
+          "Try offer head",
+        );
+        assert.equal(tryDetail.progress.nodeCount, 5, "Try added the fifth Progress node");
+        assert.equal(tryDetail.headTurn?.kind, "act", "Try head kind act");
+        assert.equal(tryDetail.headTurn?.storyPoint, tryStoryPoint, "Try story point");
+        assert.deepEqual(tryDetail.headTurn?.action, { kind: "try", text: tryActionText }, "Try head action");
+
+        const tryRaw = await readStoredTurn(tryTurnId, "Try offer");
+        assert.equal(tryRaw.kind, "act", "raw Try kind");
+        assert.equal(tryRaw.storyPoint, tryStoryPoint, "raw Try story point");
+        assert.equal(tryRaw.model?.modelName, SCRIPTED_MODEL_ID, "Try model name");
+        assert.equal(tryRaw.model?.repairAttempted, false, "Try committed on the first model call");
+        assert.match(tryRaw.stateAfter.rngKey ?? "", /^[0-9a-f]{32}$/u, "raw Try rngKey");
+        assert.equal(tryRaw.stateAfter.rngKey, tryRngKey, "raw Try rngKey matches the derived identity");
+        const rawPending = tryRaw.stateAfter.pendingCheck;
+        assert.ok(rawPending, "raw offering Turn stores pendingCheck");
+        assert.equal(rawPending.id, tryCheckId, "raw pendingCheck id derives from the Try key");
+        assert.equal(rawPending.storyPoint, tryStoryPoint, "raw pendingCheck story point");
+        assert.equal(rawPending.rulesVersion, 1, "raw pendingCheck rules version");
+        assert.deepEqual(rawPending.offer, tryOffer, "raw pendingCheck stores the canned offer");
+        assert.deepEqual(
+          rawPending.result,
+          tryExpectedResult,
+          "raw pendingCheck result equals the deterministic rules roll",
+        );
+        const rulesRollMatchesRaw = canonicalJson(rawPending.result) === canonicalJson(tryExpectedResult);
+        assert.equal(rulesRollMatchesRaw, true, "raw pending result matches the deterministic rules roll");
+        const rawResultStoredInOffer =
+          Boolean(rawPending.result) &&
+          rawPending.result.dice.length === tryOffer.count &&
+          rawPending.result.total === tryExpectedResult.total &&
+          rawPending.result.band === tryExpectedResult.band;
+        assert.equal(rawResultStoredInOffer, true, "raw offering Turn stores the result fields");
+        assert.equal(rawPending.result.band, "miss", "chosen canned offer yields a Miss");
+        assert.equal(bandForTotal(tryOffer, rawPending.result.total), "miss", "stored total is in Miss");
+        assert.equal(rawPending.result.dice.length, tryOffer.count, "stored dice count matches the offer");
+        assert.equal(
+          rawPending.result.dice.reduce((sum, value) => sum + value, 0),
+          rawPending.result.total,
+          "stored dice sum matches the stored total",
+        );
+        for (const die of rawPending.result.dice) {
+          assert.ok(
+            Number.isInteger(die) && die >= 1 && die <= tryOffer.sides,
+            "stored die stays within the offer sides",
+          );
+        }
+
+        const tryTurnViewResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(tryTurnId)}`,
+        );
+        const tryDetailResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+        );
+        const tryPlanResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/plans`,
+        );
+        const tryJobResponse = await apiFetch(engineBase, `/api/tavola/jobs/${encodeURIComponent(tryJobId)}`);
+        const tryListResponse = await apiFetch(engineBase, "/api/tavola/campaigns");
+        const pendingPublicResponses = [
+          ["campaign list", tryListResponse],
+          ["campaign detail", tryDetailResponse],
+          ["Try turn view", tryTurnViewResponse],
+          ["plans", tryPlanResponse],
+          ["Try job", tryJobResponse],
+        ];
+        for (const [label, response] of pendingPublicResponses) {
+          assertNoHiddenCheckLeak(label, response);
+        }
+        const publicPending = tryDetailResponse.json?.headTurn?.stateAfter?.pendingCheck;
+        assert.ok(publicPending, "public snapshot includes a pending check");
+        assert.deepEqual(
+          Object.keys(publicPending).sort(),
+          ["formula", "id", "offer", "probabilities", "rulesVersion", "storyPoint"],
+          "public pending check uses the allow-list",
+        );
+        assert.equal(publicPending.id, tryCheckId, "public pending check id");
+        assert.equal(publicPending.storyPoint, tryStoryPoint, "public pending check story point");
+        assert.equal(publicPending.formula, `${tryOffer.count}d${tryOffer.sides}`, "public check formula");
+        assert.deepEqual(publicPending.offer, tryOffer, "public check offer");
+        assert.deepEqual(tryDetailResponse.json?.headTurn?.check, tryOffer, "public Turn check offer");
+        assert.deepEqual(
+          tryTurnViewResponse.json?.turn?.stateAfter?.pendingCheck,
+          publicPending,
+          "Try turn view public pending check matches detail",
+        );
+        const expectedProbabilities = {
+          denominator: String(tryOffer.sides),
+          success: "1",
+          cost: "1",
+          miss: String(tryOffer.sides - 2),
+          successPercentApprox: Math.round((1 * 100) / tryOffer.sides),
+          costPercentApprox: Math.round((1 * 100) / tryOffer.sides),
+          missPercentApprox: Math.round(((tryOffer.sides - 2) * 100) / tryOffer.sides),
+        };
+        assert.deepEqual(
+          publicPending.probabilities,
+          expectedProbabilities,
+          "exact band probabilities for the deterministic offer",
+        );
+
+        assert.equal(
+          ((await element.locator('[data-testid="pending-check"] h3').textContent()) ?? "").trim(),
+          "Pending check",
+          "blocked panel heading",
+        );
+        assert.equal(await textOf("check-formula"), publicPending.formula, "UI check formula");
+        assert.equal(
+          await textOf("check-success-at"),
+          `${tryOffer.successAt} or higher`,
+          "UI success threshold",
+        );
+        assert.equal(await textOf("check-cost-at"), `${tryOffer.costAt} or higher`, "UI cost threshold");
+        assert.equal(await textOf("check-stake"), tryOffer.stake, "UI stake");
+        assert.equal(await textOf("check-on-cost"), tryOffer.onCost, "UI onCost");
+        assert.equal(await textOf("check-on-miss"), tryOffer.onMiss, "UI onMiss");
+        const linkedPressure = tryRaw.stateAfter.pressures.find((entry) => entry.id === tryOffer.pressureId);
+        assert.ok(linkedPressure, "offer links an existing pressure");
+        const linkedPressureText = `${linkedPressure.name} (${linkedPressure.id})`;
+        assert.equal(await textOf("check-pressure"), linkedPressureText, "UI linked pressure");
+        const probabilityExpectations = [
+          ["success", "Success", expectedProbabilities.success, expectedProbabilities.successPercentApprox],
+          ["cost", "Success with cost", expectedProbabilities.cost, expectedProbabilities.costPercentApprox],
+          ["miss", "Miss", expectedProbabilities.miss, expectedProbabilities.missPercentApprox],
+        ];
+        for (const [key, label, numerator, percent] of probabilityExpectations) {
+          assert.ok(
+            (await textOf(`check-probability-${key}`)).startsWith(`${label}:`),
+            `UI probability label ${label}`,
+          );
+          assert.equal(
+            await textOf(`check-fraction-${key}`),
+            `${numerator}/${expectedProbabilities.denominator}`,
+            `UI exact fraction ${key}`,
+          );
+          assert.equal(
+            await textOf(`check-approx-${key}`),
+            `(approx. ${percent}%)`,
+            `UI approximate percent ${key}`,
+          );
+        }
+        const rollButton = element.locator('[data-testid="check-roll"]');
+        const backOffButton = element.locator('[data-testid="check-back-off"]');
+        assert.equal(
+          await element.getByRole("button", { name: "Roll", exact: true }).count(),
+          1,
+          "one labeled Roll control",
+        );
+        assert.equal(
+          await element.getByRole("button", { name: "Back off", exact: true }).count(),
+          1,
+          "one labeled Back off control",
+        );
+        assert.equal(await rollButton.isEnabled(), true, "Roll is enabled before Roll");
+        assert.equal(await backOffButton.isEnabled(), true, "Back off is enabled before Roll");
+        assert.equal(
+          await element.locator('[data-testid="composer-send"]').isDisabled(),
+          true,
+          "composer Send is disabled while a check is pending",
+        );
+        assert.equal(
+          await element.locator('[data-testid="composer-text"]').isDisabled(),
+          true,
+          "composer text is disabled while a check is pending",
+        );
+        for (const kind of ["say", "do", "try"]) {
+          assert.equal(
+            await element.locator(`[data-testid="composer-kind-${kind}"]`).isDisabled(),
+            true,
+            `composer ${kind} radio is disabled while a check is pending`,
+          );
+        }
+        assert.equal(
+          await textOf("composer-blocked"),
+          "Resolve the pending check with Roll or Back off before sending another action.",
+          "composer blocked notice is shown",
+        );
+
+        await capture("platform-m2-check-pending-wide.png", '[data-testid="pending-check"]', {
+          block: "center",
+          mustBeVisible: [
+            '[data-testid="check-formula"]',
+            '[data-testid="check-probabilities"]',
+            '[data-testid="check-pressure"]',
+            '[data-testid="check-roll"]',
+            '[data-testid="check-back-off"]',
+          ],
+        });
+        await setNarrow();
+        const narrowPendingOverflow = await browserProof.measureTavolaOverflow(page);
+        assert.equal(
+          narrowPendingOverflow.ok,
+          true,
+          `390px pending check has no horizontal overflow: ${JSON.stringify(narrowPendingOverflow)}`,
+        );
+        await capture("platform-m2-check-pending-390.png", '[data-testid="pending-check"]', {
+          block: "start",
+          mustBeVisible: [
+            '[data-testid="check-formula"]',
+            '[data-testid="check-probabilities"]',
+            '[data-testid="check-pressure"]',
+          ],
+        });
+        await setWide();
+
+        // Pending checks block ordinary Say, Do, and Try requests.
+        const blockedBeforeCalls = scriptedProvider.totalCalls();
+        const blockedAttempts = [];
+        for (const action of [
+          { kind: "say", text: "Wait by the quay." },
+          { kind: "do", text: "Inspect the flooded stair." },
+          { kind: "try", text: `Try to climb the other way. ${SCRIPTED_MARKERS.tryRoll}` },
+        ]) {
+          const blocked = await apiFetch(
+            engineBase,
+            `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns`,
+            {
+              method: "POST",
+              body: {
+                requestId: randomCredential(6, `blocked-${action.kind}-`),
+                expectedHeadRequestId: tryRequestId,
+                action,
+              },
+            },
+          );
+          assert.equal(blocked.status, 409, `pending check blocks ${action.kind} with HTTP 409`);
+          assert.equal(blocked.json?.error, "check_pending", `pending check blocks ${action.kind}`);
+          assert.equal(blocked.json?.checkId, tryCheckId, `pending block names the pending check id`);
+          blockedAttempts.push({
+            kind: action.kind,
+            status: blocked.status,
+            error: blocked.json?.error,
+            checkIdMatches: blocked.json?.checkId === tryCheckId,
+          });
+        }
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          blockedBeforeCalls,
+          "blocked bypass attempts made no provider call",
+        );
+        const detailAfterBlocked = await readCampaignDetail();
+        assert.equal(
+          detailAfterBlocked.progress?.headTurnId,
+          tryTurnId,
+          "blocked attempts kept the Try head",
+        );
+        assert.equal(detailAfterBlocked.progress?.nodeCount, 5, "blocked attempts wrote no Progress node");
+        assert.equal(detailAfterBlocked.progress?.inflightJobId, null, "blocked attempts started no job");
+
+        // No-model correction while the check is pending. The correction becomes
+        // the head and carries the pending check byte-for-byte.
+        const correctionEditSummary = "Keeps the lock gate chain and watches the dark tower stair.";
+        const correctionCallsBefore = scriptedProvider.totalCalls();
+        await browserProof.openCampaignTab(page, "people");
+        const npc2Details = element.locator('[data-testid="correction-details-npc-2"]');
+        await npc2Details.locator("summary").click();
+        const npc2SummaryField = element.locator('[data-testid="correction-field-npc-2-summary"]');
+        await npc2SummaryField.waitFor({ state: "visible", timeout: 10_000 });
+        await npc2SummaryField.fill(correctionEditSummary);
+        const pendingCorrectionResponsePromise = page.waitForResponse(
+          (candidate) => {
+            const pathname = new URL(candidate.url()).pathname;
+            return (
+              candidate.request().method() === "POST" &&
+              /^\/api\/tavola\/campaigns\/[^/]+\/corrections$/u.test(pathname)
+            );
+          },
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="correction-save-npc-2"]').click();
+        const pendingCorrectionResponse = await pendingCorrectionResponsePromise;
+        const pendingCorrectionBody = await pendingCorrectionResponse.json();
+        const pendingCorrectionRequest = pendingCorrectionResponse.request().postDataJSON();
+        assert.equal(
+          pendingCorrectionResponse.status(),
+          200,
+          `pending correction HTTP status: ${pendingCorrectionResponse.status()} ${JSON.stringify(pendingCorrectionBody)}`,
+        );
+        assert.equal(pendingCorrectionBody?.status, "committed", "pending correction committed");
+        const pendingCorrectionTurnId = pendingCorrectionBody.turnId;
+        const pendingCorrectionRequestId = pendingCorrectionRequest?.requestId;
+        assert.ok(
+          typeof pendingCorrectionTurnId === "string" && pendingCorrectionTurnId.length > 0,
+          "pending correction turn id",
+        );
+        assert.ok(
+          typeof pendingCorrectionRequestId === "string" && pendingCorrectionRequestId.length > 0,
+          "pending correction request id",
+        );
+        assert.equal(
+          pendingCorrectionRequest?.expectedHeadRequestId,
+          tryRequestId,
+          "pending correction expected head is the Try offer",
+        );
+        assert.deepEqual(
+          pendingCorrectionRequest?.edits,
+          [{ kind: "npc", id: "npc:2", changes: { summary: correctionEditSummary } }],
+          "pending correction sends only npc:2 summary",
+        );
+        const correctionCallsAfter = scriptedProvider.totalCalls();
+        const correctionProviderCalls = correctionCallsAfter - correctionCallsBefore;
+        assert.equal(correctionProviderCalls, 0, "pending correction made no provider call");
+        const pendingCorrectionDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === pendingCorrectionTurnId &&
+            detail.progress?.headRequestId === pendingCorrectionRequestId &&
+            detail.progress?.inflightJobId === null,
+          "pending correction head",
+        );
+        assert.equal(pendingCorrectionDetail.progress?.nodeCount, 6, "pending correction added node six");
+        assert.equal(pendingCorrectionDetail.headTurn?.kind, "correction", "pending correction head kind");
+        assert.equal(
+          pendingCorrectionDetail.headTurn?.storyPoint,
+          tryStoryPoint,
+          "pending correction keeps the story point",
+        );
+        await waitForCondition(
+          async () => {
+            const card = element.locator('[data-testid="npc-record"][data-record-id="npc:2"]');
+            if ((await card.count()) === 0) return false;
+            return ((await card.first().textContent()) ?? "").includes(correctionEditSummary);
+          },
+          10_000,
+          "People showed the pending correction edit",
+        );
+        const pendingCorrectionRaw = await readStoredTurn(pendingCorrectionTurnId, "pending correction");
+        assert.equal(pendingCorrectionRaw.kind, "correction", "raw pending correction kind");
+        assert.equal(pendingCorrectionRaw.model, null, "pending correction stores a null model");
+        assert.equal(pendingCorrectionRaw.storyPoint, tryStoryPoint, "raw pending correction story point");
+        assert.equal(
+          pendingCorrectionRaw.stateAfter.rngKey,
+          tryRaw.stateAfter.rngKey,
+          "pending correction inherits the Try rngKey",
+        );
+        assert.deepEqual(
+          pendingCorrectionRaw.stateAfter.pendingCheck,
+          rawPending,
+          "raw correction pendingCheck deep-equals the offering pending check",
+        );
+        assert.equal(
+          canonicalJson(pendingCorrectionRaw.stateAfter.pendingCheck),
+          canonicalJson(rawPending),
+          "raw correction pendingCheck bytes equal the offering pending check",
+        );
+        const correctionTurnViewResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(pendingCorrectionTurnId)}`,
+        );
+        const correctionDetailResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+        );
+        const correctionPlansResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/plans`,
+        );
+        for (const [label, response] of [
+          ["correction turn view", correctionTurnViewResponse],
+          ["campaign detail after pending correction", correctionDetailResponse],
+          ["plans while pending correction", correctionPlansResponse],
+        ]) {
+          assertNoHiddenCheckLeak(label, response);
+        }
+        const correctionPublicPending = correctionTurnViewResponse.json?.turn?.stateAfter?.pendingCheck;
+        assert.ok(correctionPublicPending, "public correction view includes the pending check offer");
+        assert.deepEqual(
+          Object.keys(correctionPublicPending).sort(),
+          ["formula", "id", "offer", "probabilities", "rulesVersion", "storyPoint"],
+          "public correction pending check uses the allow-list",
+        );
+        assert.deepEqual(
+          correctionPublicPending,
+          publicPending,
+          "public correction pending check matches the offering public check",
+        );
+        assert.equal(
+          correctionTurnViewResponse.json?.turn?.check,
+          null,
+          "correction view has no check field",
+        );
+        assert.deepEqual(
+          correctionDetailResponse.json?.headTurn?.stateAfter?.pendingCheck,
+          publicPending,
+          "detail correction head pending check stays redacted",
+        );
+        const tryRawAfterCorrection = await readStoredTurn(tryTurnId, "Try offer after correction");
+        assert.equal(
+          canonicalJson(tryRawAfterCorrection.stateAfter.pendingCheck),
+          canonicalJson(rawPending),
+          "raw offering pendingCheck is unchanged after the correction",
+        );
+
+        // Return to the current Play head (the correction) and Roll from it.
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(
+          await textOf("check-formula"),
+          publicPending.formula,
+          "Play shows the pending formula on the correction head",
+        );
+        assert.equal(
+          await textOf("check-stake"),
+          tryOffer.stake,
+          "Play shows the pending stake on the correction head",
+        );
+
+        const rollResponsePromise = page.waitForResponse(
+          (candidate) => {
+            const pathname = new URL(candidate.url()).pathname;
+            return (
+              candidate.request().method() === "POST" &&
+              /^\/api\/tavola\/campaigns\/[^/]+\/roll$/u.test(pathname)
+            );
+          },
+          { timeout: 30_000 },
+        );
+        assert.equal(((await rollButton.textContent()) ?? "").trim(), "Roll", "Roll control label");
+        await rollButton.focus();
+        const rollFocused = await rollButton.evaluate((node) => node.getRootNode()?.activeElement === node);
+        assert.equal(rollFocused, true, "Roll control received keyboard focus");
+        await page.keyboard.press("Enter");
+        const rollResponse = await rollResponsePromise;
+        const rollResponseBody = await rollResponse.json();
+        const rollRequest = rollResponse.request().postDataJSON();
+        assert.equal(
+          rollResponse.status(),
+          202,
+          `UI Roll start status: ${rollResponse.status()} ${JSON.stringify(rollResponseBody)}`,
+        );
+        const rollTurnId = rollResponseBody.turnId;
+        const rollRequestId = rollResponseBody.requestId;
+        const rollJobId = rollResponseBody.jobId;
+        assert.equal(rollRequest?.requestId, rollRequestId, "Roll UI request id");
+        assert.equal(
+          rollRequest?.expectedHeadRequestId,
+          pendingCorrectionRequestId,
+          "Roll expected head is the pending correction",
+        );
+        assert.equal(rollRequest?.checkId, tryCheckId, "Roll UI check id");
+
+        await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 40_000 });
+        const rollDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === rollTurnId &&
+            detail.progress?.headRequestId === rollRequestId &&
+            detail.progress?.inflightJobId === null,
+          "Roll head",
+        );
+        assert.equal(rollDetail.progress?.nodeCount, 7, "Roll added the seventh Progress node");
+        assert.equal(rollDetail.headTurn?.kind, "roll", "Roll head kind");
+        assert.equal(rollDetail.headTurn?.storyPoint, tryStoryPoint + 1, "Roll story point");
+        assert.equal(
+          rollDetail.headTurn?.parentId,
+          pendingCorrectionTurnId,
+          "Roll parent is the correction head",
+        );
+        assert.deepEqual(
+          rollDetail.headTurn?.roll,
+          { checkId: tryCheckId, ...tryExpectedResult },
+          "public Roll reveals the stored result",
+        );
+        assert.deepEqual(rollDetail.headTurn?.check, tryOffer, "Roll view carries the check offer");
+        assert.equal(rollDetail.headTurn?.stateAfter?.pendingCheck, null, "Roll clears pendingCheck");
+
+        const rollRaw = await readStoredTurn(rollTurnId, "Roll");
+        assert.equal(rollRaw.kind, "roll", "raw Roll kind");
+        assert.equal(rollRaw.model?.modelName, SCRIPTED_MODEL_ID, "Roll model name");
+        assert.equal(rollRaw.model?.repairAttempted, false, "Roll did not repair");
+        assert.deepEqual(
+          rollRaw.roll,
+          {
+            checkId: tryCheckId,
+            dice: rawPending.result.dice,
+            total: rawPending.result.total,
+            band: rawPending.result.band,
+          },
+          "raw Roll reveals the stored pending result",
+        );
+        assert.equal(rollRaw.roll.band, "miss", "Roll reveals the Miss band");
+        assert.equal(rollRaw.stateAfter.pendingCheck, null, "raw Roll clears pendingCheck");
+        const expectedRollFromStoredRaw = {
+          checkId: tryCheckId,
+          dice: [...rawPending.result.dice],
+          total: rawPending.result.total,
+          band: rawPending.result.band,
+        };
+        const rollMatchesStoredRawRules =
+          canonicalJson(rollRaw.roll) === canonicalJson(expectedRollFromStoredRaw) && rulesRollMatchesRaw;
+        assert.equal(
+          rollMatchesStoredRawRules,
+          true,
+          "Roll reveals the stored raw result, which matches the deterministic rules roll",
+        );
+        const rollExpectedDiceText = rawPending.result.dice.join(", ");
+        assert.equal(await textOf("roll-dice"), rollExpectedDiceText, "UI Roll dice match the stored dice");
+        assert.equal(
+          await textOf("roll-total"),
+          String(rawPending.result.total),
+          "UI Roll total matches the stored total",
+        );
+        assert.equal(await textOf("roll-band"), "Miss", "UI Roll band shows Miss");
+        const rollBeatTexts = await element.locator('[data-testid="beats"] li').allTextContents();
+        assert.equal(rollBeatTexts.length, SCRIPTED_RESPONSES.rollMiss.beats.length, "UI Roll beat count");
+        for (const beat of SCRIPTED_RESPONSES.rollMiss.beats) {
+          assert.ok(
+            rollBeatTexts.some((text) => text.includes(beat.text)),
+            `UI Roll shows beat: ${beat.text}`,
+          );
+        }
+        assert.equal(await textOf("play-recap"), SCRIPTED_RESPONSES.rollMiss.recap, "UI Roll recap");
+        assert.equal(
+          await element.locator('[data-testid="pending-check"]').count(),
+          0,
+          "pending check panel is gone after Roll",
+        );
+
+        const rollParentSnapshot = pendingCorrectionRaw.stateAfter;
+        const linkedPressureId = tryOffer.pressureId;
+        const parentLinkedPressure = rollParentSnapshot.pressures.find(
+          (entry) => entry.id === linkedPressureId,
+        );
+        assert.ok(parentLinkedPressure, "linked pressure is present in the pre-Roll correction snapshot");
+        const advancedPressure = rollRaw.stateAfter.pressures.find((entry) => entry.id === linkedPressureId);
+        assert.ok(advancedPressure, "linked pressure is present after Roll");
+        assert.deepEqual(
+          advancedPressure.clock,
+          {
+            segments: parentLinkedPressure.clock.segments,
+            filled: Math.min(parentLinkedPressure.clock.segments, parentLinkedPressure.clock.filled + 1),
+          },
+          "linked pressure advances exactly one segment from its captured pre-Roll clock",
+        );
+        assert.equal(
+          advancedPressure.status,
+          parentLinkedPressure.status,
+          "linked pressure keeps its unresolved status at one segment",
+        );
+        assert.deepEqual(
+          rollRaw.stateAfter.pressures.filter((entry) => entry.id !== linkedPressureId),
+          rollParentSnapshot.pressures.filter((entry) => entry.id !== linkedPressureId),
+          "every non-linked pressure record and clock is unchanged by Roll",
+        );
+        assert.equal(rollRaw.stateAfter.causeLog.length, 1, "Roll Miss records one cause entry");
+        const expectedCauseEntry = {
+          storyPoint: tryStoryPoint + 1,
+          pressureId: linkedPressureId,
+          ref: tryCheckId,
+          cause: "check_miss",
+          filled: Math.min(parentLinkedPressure.clock.segments, parentLinkedPressure.clock.filled + 1),
+          segments: parentLinkedPressure.clock.segments,
+        };
+        assert.deepEqual(
+          rollRaw.stateAfter.causeLog[0],
+          expectedCauseEntry,
+          "cause log entry names story point, pressure, check reference, and cause",
+        );
+        assert.deepEqual(
+          rollRaw.stateAfter.carriedEvents,
+          [],
+          "linked pressure is not triggered before the clock is full",
+        );
+        const tryRawAfterRoll = await readStoredTurn(tryTurnId, "Try offer after Roll");
+        assert.equal(
+          canonicalJson(tryRawAfterRoll.stateAfter.pendingCheck),
+          canonicalJson(rawPending),
+          "raw offering Turn keeps the hidden result after Roll",
+        );
+        const correctionRawAfterRoll = await readStoredTurn(pendingCorrectionTurnId, "correction after Roll");
+        assert.equal(
+          canonicalJson(correctionRawAfterRoll.stateAfter.pendingCheck),
+          canonicalJson(rawPending),
+          "raw correction Turn keeps its copied hidden result after Roll",
+        );
+        const rollViewResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(rollTurnId)}`,
+        );
+        assert.equal(rollViewResponse.status, 200, "Roll turn view status");
+        assert.deepEqual(
+          rollViewResponse.json?.turn?.roll,
+          rollDetail.headTurn.roll,
+          "public Roll view exposes the same result",
+        );
+        assert.deepEqual(
+          findKeysDeep(rollViewResponse.json, ["rngKey", "seed", "operations", "counters"]),
+          [],
+          "public Roll view hides internal fields",
+        );
+        assert.equal(scenarioCount("tryRoll"), countBefore.tryRoll + 1, "Try offer made one provider call");
+        assert.equal(scenarioCount("rollMiss"), countBefore.rollMiss + 1, "Roll made one provider call");
+        const rollProviderCall = scriptedProvider.callsForScenario("rollMiss").at(-1);
+        assert.ok(rollProviderCall, "Roll provider call is recorded");
+        assert.equal(rollProviderCall.outcome, "completed", "Roll provider call completed");
+        assert.deepEqual(
+          rollProviderCall.signals?.checkIds,
+          [tryCheckId],
+          "Roll prompt carries the pending check id",
+        );
+        assert.deepEqual(
+          rollProviderCall.signals?.revealedDice,
+          [{ dice: rawPending.result.dice, total: rawPending.result.total, bandLabel: "Miss" }],
+          "Roll prompt carries the stored result as established facts",
+        );
+
+        await capture("platform-m2-check-roll-wide.png", '[data-testid="play-turn"]', {
+          block: "start",
+          mustBeVisible: [
+            '[data-testid="roll-result"]',
+            '[data-testid="roll-dice"]',
+            '[data-testid="roll-total"]',
+            '[data-testid="roll-band"]',
+          ],
+        });
+        await setNarrow();
+        const narrowRollOverflow = await browserProof.measureTavolaOverflow(page);
+        assert.equal(
+          narrowRollOverflow.ok,
+          true,
+          `390px Roll reveal has no horizontal overflow: ${JSON.stringify(narrowRollOverflow)}`,
+        );
+        await capture("platform-m2-check-roll-390.png", '[data-testid="roll-result"]', {
+          block: "center",
+          mustBeVisible: [
+            '[data-testid="roll-dice"]',
+            '[data-testid="roll-total"]',
+            '[data-testid="roll-band"]',
+          ],
+        });
+        await setWide();
+
+        await browserProof.reloadTavola(page);
+        const rollReloadScreen = await browserProof.waitForTavolaScreen(page);
+        assert.equal(rollReloadScreen.screen, "play", "reload restored Play after Roll");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 30_000 });
+        assert.equal(await textOf("roll-dice"), rollExpectedDiceText, "Roll dice persist after reload");
+        assert.equal(
+          await textOf("roll-total"),
+          String(rawPending.result.total),
+          "Roll total persists after reload",
+        );
+        assert.equal(await textOf("roll-band"), "Miss", "Roll band persists after reload");
+        assert.equal(
+          await element.locator('[data-testid="pending-check"]').count(),
+          0,
+          "pending check stays cleared after reload",
+        );
+
+        // Same-ID Roll replay after an Engine restart (job eviction) must return
+        // the same Turn without a provider call, reroll, or duplicate node.
+        const rollRawBeforeRestart = canonicalJson(rollRaw);
+        const rollNodeCountBeforeRestart = rollDetail.progress.nodeCount;
+        const rollCallsBeforeRestart = scriptedProvider.totalCalls();
+        const rollRestart = await restartEngine(engineBase, engineProcess);
+        assert.equal(rollRestart.bootIdChanged, true, "Engine restart after Roll changed bootId");
+        delete rollRestart.bootIdBefore;
+        delete rollRestart.bootIdAfter;
+        const rollReplay = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/roll`,
+          { method: "POST", body: rollRequest },
+        );
+        assert.equal(rollReplay.status, 200, `Roll replay HTTP status: ${rollReplay.status}`);
+        assert.deepEqual(
+          rollReplay.json,
+          { status: "committed", turnId: rollTurnId },
+          "Roll replay returns the same Turn",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          rollCallsBeforeRestart,
+          "Roll replay made no provider call",
+        );
+        const detailAfterRollReplay = await readCampaignDetail();
+        assert.equal(
+          detailAfterRollReplay.progress?.headTurnId,
+          rollTurnId,
+          "Roll replay kept the Roll head",
+        );
+        assert.equal(
+          detailAfterRollReplay.progress?.nodeCount,
+          rollNodeCountBeforeRestart,
+          "Roll replay added no Progress node",
+        );
+        assert.equal(detailAfterRollReplay.progress?.inflightJobId, null, "Roll replay left no inflight job");
+        const rollRawAfterRestart = await readStoredTurn(rollTurnId, "Roll after replay");
+        assert.equal(
+          canonicalJson(rollRawAfterRestart),
+          rollRawBeforeRestart,
+          "raw Roll Turn is byte-identical after replay",
+        );
+        const rollViewReplay = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(rollTurnId)}`,
+        );
+        assert.deepEqual(
+          rollViewReplay.json?.turn?.roll,
+          rollDetail.headTurn.roll,
+          "Roll turn view after replay reveals the same stored result once",
+        );
+        await browserProof.reloadTavola(page);
+        const postRestartScreen = await browserProof.waitForTavolaScreen(page);
+        assert.equal(postRestartScreen.screen, "play", "reload after Roll restart restored Play");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 30_000 });
+        assert.equal(await textOf("roll-band"), "Miss", "Roll band persists after restart reload");
+
+        // Second flow: a distinct Try offer, then Back off through Home.
+        const try2ActionText = `Slip past the lock keeper along the dark stair. ${SCRIPTED_MARKERS.tryBackOff}`;
+        const try2Ui = await browserProof.sendActViaUi(page, { kind: "try", text: try2ActionText });
+        const try2TurnId = try2Ui.body.turnId;
+        const try2JobId = try2Ui.body.jobId;
+        const try2RequestId = try2Ui.body.requestId;
+        assert.equal(try2Ui.requestBody?.requestId, try2RequestId, "second Try UI request id");
+        assert.equal(
+          try2Ui.requestBody?.expectedHeadRequestId,
+          rollRequestId,
+          "second Try expected head is Roll",
+        );
+        assert.deepEqual(
+          try2Ui.requestBody?.action,
+          { kind: "try", text: try2ActionText },
+          "second Try UI action payload",
+        );
+        await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
+        const try2Detail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === try2TurnId &&
+            detail.progress?.headRequestId === try2RequestId &&
+            detail.progress?.inflightJobId === null,
+          "second Try offer head",
+        );
+        assert.equal(try2Detail.progress?.nodeCount, 8, "second Try added the eighth Progress node");
+        assert.equal(try2Detail.headTurn?.kind, "act", "second Try head kind");
+        const try2StoryPoint = try2Detail.headTurn?.storyPoint;
+        assert.equal(try2StoryPoint, tryStoryPoint + 2, "second Try story point");
+        assert.deepEqual(
+          try2Detail.headTurn?.action,
+          { kind: "try", text: try2ActionText },
+          "second Try head action",
+        );
+        const try2Raw = await readStoredTurn(try2TurnId, "second Try offer");
+        assert.equal(try2Raw.model?.repairAttempted, false, "second Try did not repair");
+        const try2RngKey = deriveRngKey(seed, try2TurnId);
+        const try2CheckId = checkIdFor(try2StoryPoint, try2RngKey);
+        const try2Pending = try2Raw.stateAfter.pendingCheck;
+        assert.ok(try2Pending, "raw second offering stores pendingCheck");
+        assert.equal(try2Pending.id, try2CheckId, "second check id derives from the second Try key");
+        assert.notEqual(try2Pending.id, tryCheckId, "second check id differs from the first");
+        assert.deepEqual(
+          try2Pending.offer,
+          SCRIPTED_RESPONSES.tryBackOff.check,
+          "second offer is the canned marker response",
+        );
+        const try2ExpectedResult = rollCheck({
+          seed,
+          checkId: try2CheckId,
+          offer: try2Pending.offer,
+          sha256: sha256Hex,
+        });
+        assert.deepEqual(
+          try2Pending.result,
+          try2ExpectedResult,
+          "second hidden result equals the deterministic rules roll",
+        );
+        assert.notDeepEqual(
+          try2Pending.result,
+          rawPending.result,
+          "second hidden result differs from the first result",
+        );
+        assert.equal(try2Pending.result.dice.length, 2, "second check uses two dice");
+
+        const try2DetailResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+        );
+        const try2TurnViewResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(try2TurnId)}`,
+        );
+        const try2PlansResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/plans`,
+        );
+        const try2JobResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/jobs/${encodeURIComponent(try2JobId)}`,
+        );
+        const try2ListResponse = await apiFetch(engineBase, "/api/tavola/campaigns");
+        const secondOfferPublicResponses = [
+          ["second Try detail", try2DetailResponse],
+          ["second Try turn view", try2TurnViewResponse],
+          ["second Try plans", try2PlansResponse],
+          ["second Try job", try2JobResponse],
+          ["second Try list", try2ListResponse],
+        ];
+        for (const [label, response] of secondOfferPublicResponses) {
+          assertNoHiddenCheckLeak(label, response);
+        }
+        const try2PublicPending = try2DetailResponse.json?.headTurn?.stateAfter?.pendingCheck;
+        assert.ok(try2PublicPending, "second public pending check is present");
+        assert.equal(try2PublicPending.id, try2CheckId, "second public pending check id");
+        assert.equal(try2PublicPending.formula, "2d6", "second public formula");
+        assert.deepEqual(
+          try2PublicPending.offer,
+          SCRIPTED_RESPONSES.tryBackOff.check,
+          "second public offer matches the canned offer",
+        );
+        const try2ExpectedProbabilities = {
+          denominator: "36",
+          success: "6",
+          cost: "15",
+          miss: "15",
+          successPercentApprox: 17,
+          costPercentApprox: 42,
+          missPercentApprox: 42,
+        };
+        assert.deepEqual(
+          try2PublicPending.probabilities,
+          try2ExpectedProbabilities,
+          "2d6 exact band probabilities for the second offer",
+        );
+        assert.equal(await textOf("check-formula"), "2d6", "UI second formula");
+        assert.equal(await textOf("check-fraction-miss"), "15/36", "UI second miss fraction");
+        assert.equal(await textOf("check-approx-miss"), "(approx. 42%)", "UI second miss percent");
+        assert.equal(
+          await textOf("check-stake"),
+          SCRIPTED_RESPONSES.tryBackOff.check.stake,
+          "UI second stake",
+        );
+        assert.equal(
+          await textOf("check-pressure"),
+          "The Dark Tower (pressure:2)",
+          "UI second linked pressure",
+        );
+        assert.equal(
+          scenarioCount("tryBackOff"),
+          countBefore.tryBackOff + 1,
+          "second Try made one provider call",
+        );
+        const try2ProviderCall = scriptedProvider.callsForScenario("tryBackOff").at(-1);
+        assert.ok(try2ProviderCall, "second Try provider call is recorded");
+        assert.equal(try2ProviderCall.outcome, "completed", "second Try provider call completed");
+        assert.deepEqual(
+          try2ProviderCall.signals?.revealedDice,
+          [],
+          "second Try prompt has no revealed dice block",
+        );
+        assert.deepEqual(
+          try2ProviderCall.signals?.rollSummaries,
+          [{ dice: rawPending.result.dice, total: rawPending.result.total, bandLabel: "Miss" }],
+          "second Try prompt observes the first revealed Roll summary",
+        );
+
+        const backOffResponsePromise = page.waitForResponse(
+          (candidate) => {
+            const pathname = new URL(candidate.url()).pathname;
+            return (
+              candidate.request().method() === "POST" &&
+              /^\/api\/tavola\/campaigns\/[^/]+\/back-off$/u.test(pathname)
+            );
+          },
+          { timeout: 30_000 },
+        );
+        const secondBackOffButton = element.locator('[data-testid="check-back-off"]');
+        assert.equal(
+          ((await secondBackOffButton.textContent()) ?? "").trim(),
+          "Back off",
+          "Back off control label",
+        );
+        await secondBackOffButton.click();
+        const backOffResponse = await backOffResponsePromise;
+        const backOffResponseBody = await backOffResponse.json();
+        const backOffRequest = backOffResponse.request().postDataJSON();
+        assert.equal(
+          backOffResponse.status(),
+          202,
+          `UI Back off start status: ${backOffResponse.status()} ${JSON.stringify(backOffResponseBody)}`,
+        );
+        const backOffTurnId = backOffResponseBody.turnId;
+        const backOffRequestId = backOffResponseBody.requestId;
+        const backOffJobId = backOffResponseBody.jobId;
+        assert.equal(backOffRequest?.requestId, backOffRequestId, "Back off UI request id");
+        assert.equal(
+          backOffRequest?.expectedHeadRequestId,
+          try2RequestId,
+          "Back off expected head is the second Try offer",
+        );
+        assert.equal(backOffRequest?.checkId, try2CheckId, "Back off UI check id");
+        await element
+          .locator('[data-testid="back-off-result"]')
+          .waitFor({ state: "visible", timeout: 40_000 });
+        const backOffDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === backOffTurnId &&
+            detail.progress?.headRequestId === backOffRequestId &&
+            detail.progress?.inflightJobId === null,
+          "Back off head",
+        );
+        assert.equal(backOffDetail.progress?.nodeCount, 9, "Back off added the ninth Progress node");
+        assert.equal(backOffDetail.headTurn?.kind, "back_off", "Back off head kind");
+        assert.equal(backOffDetail.headTurn?.storyPoint, try2StoryPoint + 1, "Back off story point");
+        assert.equal(backOffDetail.headTurn?.parentId, try2TurnId, "Back off parent is the second Try offer");
+        assert.equal(
+          backOffDetail.headTurn?.stateAfter?.pendingCheck,
+          null,
+          "Back off clears pendingCheck publicly",
+        );
+        assert.deepEqual(
+          backOffDetail.headTurn?.backOff,
+          { checkId: try2CheckId },
+          "public Back off identity",
+        );
+        assert.equal(backOffDetail.headTurn?.roll, null, "public Back off has no roll");
+        assert.equal(
+          backOffDetail.headTurn?.beats?.length,
+          SCRIPTED_RESPONSES.backOff.beats.length,
+          "public Back off carries narration beats",
+        );
+        const backOffRaw = await readStoredTurn(backOffTurnId, "Back off");
+        assert.equal(backOffRaw.kind, "back_off", "raw Back off kind");
+        assert.deepEqual(backOffRaw.backOff, { checkId: try2CheckId }, "raw Back off marker");
+        assert.equal(backOffRaw.roll, null, "raw Back off roll is null");
+        assert.equal(backOffRaw.response.check, undefined, "raw Back off response has no check");
+        assert.equal(backOffRaw.stateAfter.pendingCheck, null, "raw Back off clears pendingCheck");
+        assert.deepEqual(
+          findKeysDeep(backOffRaw, hiddenCheckKeys),
+          [],
+          "raw Back off Turn has no dice, total, band, or result keys",
+        );
+        for (const literal of ['"dice"', '"total"', '"band"']) {
+          assert.equal(
+            JSON.stringify(backOffRaw).includes(literal),
+            false,
+            `raw Back off Turn JSON has no ${literal}`,
+          );
+        }
+        assert.deepEqual(
+          backOffRaw.stateAfter.causeLog,
+          rollRaw.stateAfter.causeLog,
+          "Back off adds no cause log entry",
+        );
+        assert.deepEqual(
+          backOffRaw.stateAfter.pressures.map((entry) => ({
+            id: entry.id,
+            clock: entry.clock,
+            status: entry.status,
+          })),
+          rollRaw.stateAfter.pressures.map((entry) => ({
+            id: entry.id,
+            clock: entry.clock,
+            status: entry.status,
+          })),
+          "Back off changes no pressure clocks",
+        );
+        assert.deepEqual(backOffRaw.stateAfter.carriedEvents, [], "Back off carries no triggered event");
+        const try2RawAfterBackOff = await readStoredTurn(try2TurnId, "second Try offer after Back off");
+        assert.equal(
+          canonicalJson(try2RawAfterBackOff.stateAfter.pendingCheck),
+          canonicalJson(try2Pending),
+          "raw parent offering Turn still stores the abandoned hidden result",
+        );
+        const try1RawAfterBackOff = await readStoredTurn(tryTurnId, "first Try offer after Back off");
+        assert.equal(
+          canonicalJson(try1RawAfterBackOff.stateAfter.pendingCheck),
+          canonicalJson(rawPending),
+          "raw first offering Turn still stores its revealed result",
+        );
+        const correctionRawAfterBackOff = await readStoredTurn(
+          pendingCorrectionTurnId,
+          "pending correction after Back off",
+        );
+        assert.equal(
+          canonicalJson(correctionRawAfterBackOff.stateAfter.pendingCheck),
+          canonicalJson(rawPending),
+          "raw correction Turn still stores its copied result",
+        );
+
+        const backOffTurnViewResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(backOffTurnId)}`,
+        );
+        const backOffDetailResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+        );
+        const backOffPlansResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/plans`,
+        );
+        const backOffJobResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/jobs/${encodeURIComponent(backOffJobId)}`,
+        );
+        const backOffListResponse = await apiFetch(engineBase, "/api/tavola/campaigns");
+        const try2TurnAfterBackOffView = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(try2TurnId)}`,
+        );
+        const backOffPublicResponses = [
+          ["Back off turn view", backOffTurnViewResponse],
+          ["campaign detail after Back off", backOffDetailResponse],
+          ["plans after Back off", backOffPlansResponse],
+          ["Back off job", backOffJobResponse],
+          ["campaign list after Back off", backOffListResponse],
+          ["second Try turn view after Back off", try2TurnAfterBackOffView],
+        ];
+        for (const [label, response] of backOffPublicResponses) {
+          assertNoHiddenCheckLeak(label, response);
+        }
+        assert.equal(backOffTurnViewResponse.json?.turn?.kind, "back_off", "Back off view kind");
+        assert.equal(backOffTurnViewResponse.json?.turn?.roll, null, "Back off view roll is null");
+        assert.deepEqual(
+          backOffTurnViewResponse.json?.turn?.backOff,
+          { checkId: try2CheckId },
+          "Back off view carries only the check id",
+        );
+        assert.equal(
+          backOffTurnViewResponse.json?.turn?.stateAfter?.pendingCheck,
+          null,
+          "Back off view pendingCheck is null",
+        );
+        const publicTry2Pending = try2TurnAfterBackOffView.json?.turn?.stateAfter?.pendingCheck;
+        assert.ok(publicTry2Pending, "historic second offering view keeps only the public offer");
+        assert.deepEqual(
+          Object.keys(publicTry2Pending).sort(),
+          ["formula", "id", "offer", "probabilities", "rulesVersion", "storyPoint"],
+          "historic offering public pending check uses the allow-list",
+        );
+        assert.equal(
+          JSON.stringify(try2TurnAfterBackOffView.json).includes(JSON.stringify(try2Pending.result.dice)),
+          false,
+          "historic offering public view hides the abandoned dice",
+        );
+
+        assert.equal(
+          await element.locator('[data-testid="pending-check"]').count(),
+          0,
+          "pending check panel is gone after Back off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="roll-result"]').count(),
+          0,
+          "no roll reveal after Back off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="roll-dice"]').count(),
+          0,
+          "no dice shown after Back off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="roll-total"]').count(),
+          0,
+          "no total shown after Back off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="roll-band"]').count(),
+          0,
+          "no band shown after Back off",
+        );
+        const backOffSectionText = (
+          (await element.locator('[data-testid="back-off-result"]').textContent()) ?? ""
+        ).trim();
+        assert.ok(backOffSectionText.includes("Backed off"), "UI Back off heading");
+        assert.ok(
+          backOffSectionText.includes("You withdrew from the check. No dice were revealed."),
+          "UI Back off no-dice narration",
+        );
+        const backOffBeatTexts = await element.locator('[data-testid="beats"] li').allTextContents();
+        assert.equal(
+          backOffBeatTexts.length,
+          SCRIPTED_RESPONSES.backOff.beats.length,
+          "UI Back off beat count",
+        );
+        for (const beat of SCRIPTED_RESPONSES.backOff.beats) {
+          assert.ok(
+            backOffBeatTexts.some((text) => text.includes(beat.text)),
+            `UI Back off shows beat: ${beat.text}`,
+          );
+        }
+        assert.equal(await textOf("play-recap"), SCRIPTED_RESPONSES.backOff.recap, "UI Back off recap");
+        assert.equal(
+          await element.locator('[data-testid="turn-action"]').count(),
+          0,
+          "Back off has no action line",
+        );
+        assert.equal(
+          await element.locator('[data-testid="composer-blocked"]').count(),
+          0,
+          "composer unblocked after Back off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="composer-text"]').isDisabled(),
+          false,
+          "composer text enabled after Back off",
+        );
+        for (const kind of ["say", "do", "try"]) {
+          assert.equal(
+            await element.locator(`[data-testid="composer-kind-${kind}"]`).isDisabled(),
+            false,
+            `composer ${kind} enabled after Back off`,
+          );
+        }
+        assert.equal(scenarioCount("backOff"), countBefore.backOff + 1, "Back off made one provider call");
+        const backOffProviderCall = scriptedProvider.callsForScenario("backOff").at(-1);
+        assert.ok(backOffProviderCall, "Back off provider call is recorded");
+        assert.equal(backOffProviderCall.outcome, "completed", "Back off provider call completed");
+        assert.deepEqual(
+          backOffProviderCall.signals?.revealedDice,
+          [],
+          "Back off prompt has no revealed dice block",
+        );
+        assert.deepEqual(
+          backOffProviderCall.signals?.rollSummaries,
+          [{ dice: rawPending.result.dice, total: rawPending.result.total, bandLabel: "Miss" }],
+          "Back off prompt contains only the earlier resolved Roll summary",
+        );
+        assert.deepEqual(
+          backOffProviderCall.signals?.checkIds,
+          [try2CheckId],
+          "Back off prompt names only the pending check id",
+        );
+
+        await capture("platform-m2-check-backoff-wide.png", '[data-testid="play-turn"]', {
+          block: "start",
+          mustBeVisible: ['[data-testid="back-off-result"]', '[data-testid="beats"]'],
+        });
+
+        await browserProof.reloadTavola(page);
+        const backOffReloadScreen = await browserProof.waitForTavolaScreen(page);
+        assert.equal(backOffReloadScreen.screen, "play", "reload after Back off restored Play");
+        await browserProof.waitForPlay(page);
+        await element
+          .locator('[data-testid="back-off-result"]')
+          .waitFor({ state: "visible", timeout: 30_000 });
+        assert.equal(
+          await element.locator('[data-testid="pending-check"]').count(),
+          0,
+          "pending check stays cleared after Back off reload",
+        );
+        assert.equal(
+          await element.locator('[data-testid="roll-result"]').count(),
+          0,
+          "Back off reload shows no roll result",
+        );
+        const reloadedBackOffText = (
+          (await element.locator('[data-testid="back-off-result"]').textContent()) ?? ""
+        ).trim();
+        assert.ok(reloadedBackOffText.includes("Backed off"), "Back off result persists after reload");
+        assert.equal(
+          await textOf("play-recap"),
+          SCRIPTED_RESPONSES.backOff.recap,
+          "Back off recap persists after reload",
+        );
+        const backOffBeatTextsAfterReload = await element
+          .locator('[data-testid="beats"] li')
+          .allTextContents();
+        assert.equal(
+          backOffBeatTextsAfterReload.length,
+          SCRIPTED_RESPONSES.backOff.beats.length,
+          "Back off narration persists after reload",
+        );
+        const detailAfterReload = await readCampaignDetail();
+        assert.equal(
+          detailAfterReload.progress?.headTurnId,
+          backOffTurnId,
+          "Back off head persists after reload",
+        );
+        assert.equal(detailAfterReload.progress?.nodeCount, 9, "Back off node count persists after reload");
+
+        // Same-ID Back off replay after an Engine restart.
+        const backOffRawBeforeRestart = canonicalJson(backOffRaw);
+        const backOffCallsBeforeReplay = scriptedProvider.totalCalls();
+        const backOffRestart = await restartEngine(engineBase, engineProcess);
+        assert.equal(backOffRestart.bootIdChanged, true, "Engine restart after Back off changed bootId");
+        delete backOffRestart.bootIdBefore;
+        delete backOffRestart.bootIdAfter;
+        const backOffReplay = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/back-off`,
+          { method: "POST", body: backOffRequest },
+        );
+        assert.equal(backOffReplay.status, 200, `Back off replay HTTP status: ${backOffReplay.status}`);
+        assert.deepEqual(
+          backOffReplay.json,
+          { status: "committed", turnId: backOffTurnId },
+          "Back off replay returns the same Turn",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          backOffCallsBeforeReplay,
+          "Back off replay made no provider call",
+        );
+        const detailAfterBackOffReplay = await readCampaignDetail();
+        assert.equal(
+          detailAfterBackOffReplay.progress?.headTurnId,
+          backOffTurnId,
+          "Back off replay kept the head",
+        );
+        assert.equal(
+          detailAfterBackOffReplay.progress?.nodeCount,
+          9,
+          "Back off replay added no Progress node",
+        );
+        const backOffRawAfterReplay = await readStoredTurn(backOffTurnId, "Back off after replay");
+        assert.equal(
+          canonicalJson(backOffRawAfterReplay),
+          backOffRawBeforeRestart,
+          "raw Back off Turn is byte-identical after replay",
+        );
+
+        assert.equal(countPageRequests("POST", turnsPathPattern), 2, "Play UI sent two Try actions");
+        assert.equal(countPageRequests("POST", correctionsPathPattern), 1, "Play UI sent one correction");
+        assert.equal(countPageRequests("POST", rollPathPattern), 1, "Play UI sent one Roll");
+        assert.equal(countPageRequests("POST", backOffPathPattern), 1, "Play UI sent one Back off");
+        for (const name of ["opening", "delay", "invalid", "act1", "act2"]) {
+          assert.equal(scenarioCount(name), countBefore[name], `${name} provider calls are unchanged`);
+        }
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          countBefore.total + 4,
+          "scripted checks made four provider calls",
+        );
+        page.off("request", onPageRequest);
+        const providerSummary = scriptedProvider.summary();
+        const promptObservation = {
+          rollMiss: {
+            scenario: "rollMiss",
+            checkIds: rollProviderCall.signals?.checkIds ?? [],
+            revealedDice: rollProviderCall.signals?.revealedDice ?? [],
+          },
+          tryBackOff: {
+            scenario: "tryBackOff",
+            checkIds: try2ProviderCall.signals?.checkIds ?? [],
+            revealedDice: try2ProviderCall.signals?.revealedDice ?? [],
+            rollSummaries: try2ProviderCall.signals?.rollSummaries ?? [],
+          },
+          backOff: {
+            scenario: "backOff",
+            checkIds: backOffProviderCall.signals?.checkIds ?? [],
+            revealedDice: backOffProviderCall.signals?.revealedDice ?? [],
+            rollSummaries: backOffProviderCall.signals?.rollSummaries ?? [],
+          },
+        };
+        return {
+          summary:
+            "On the same scripted campaign, Play sent a Try action and committed a valid stored check offer with exact BigInt band fractions and approximate percentages before Roll. Normal responses hid dice, total, and band while the raw offering Turn kept them. Pending Say, Do, and Try were refused with check_pending and the composer was disabled. A UI correction copied pendingCheck byte-for-byte with no model call and stayed redacted; Roll then ran from the correction head by keyboard, revealed the stored Miss result, cleared pendingCheck, advanced the linked pressure once with a cause entry, survived reload and same-ID replay after an Engine restart, and appeared in the next provider prompt. A second distinct Try offer was then resolved through Back off with no hidden result leak in raw or public views, the reload view, or the Back off provider prompt.",
+          campaignId,
+          campaignTitle,
+          connection: {
+            id: connection.id,
+            displayName: connection.displayName,
+            model: SCRIPTED_MODEL_ID,
+          },
+          tryOffer: {
+            turnId: tryTurnId,
+            requestId: tryRequestId,
+            jobId: tryJobId,
+            storyPoint: tryStoryPoint,
+            checkId: tryCheckId,
+            offer: { ...tryOffer },
+            formula: publicPending.formula,
+            probabilities: { ...publicPending.probabilities },
+            rawStorage: {
+              resultStoredInRawOffer: rawResultStoredInOffer,
+              rulesRollMatchesRaw,
+              band: rawPending.result.band,
+              diceCount: rawPending.result.dice.length,
+            },
+            ui: {
+              formula: publicPending.formula,
+              successAt: `${tryOffer.successAt} or higher`,
+              costAt: `${tryOffer.costAt} or higher`,
+              stake: tryOffer.stake,
+              onCost: tryOffer.onCost,
+              onMiss: tryOffer.onMiss,
+              linkedPressure: linkedPressureText,
+              probabilityRows: probabilityExpectations.map(([key, label, numerator, percent]) => ({
+                key,
+                label,
+                fraction: `${numerator}/${expectedProbabilities.denominator}`,
+                approxPercent: `(approx. ${percent}%)`,
+              })),
+              composerBlocked: true,
+              controlsLabeled: true,
+            },
+          },
+          pendingRedaction: {
+            responses: pendingPublicResponses.map(([label]) => label),
+            hiddenKeys: hiddenCheckKeys,
+            foundPaths: [],
+          },
+          blocking: {
+            attempts: blockedAttempts,
+            providerCallsUnchanged: true,
+            headUnchanged: true,
+            nodeCountUnchanged: true,
+          },
+          pendingCorrection: {
+            turnId: pendingCorrectionTurnId,
+            requestId: pendingCorrectionRequestId,
+            edit: { kind: "npc", id: "npc:2", field: "summary" },
+            providerCalls: correctionProviderCalls,
+            rawPendingCheckDeepEqual: true,
+            rawPendingCheckBytesEqual: true,
+            publicRedacted: true,
+            storyPoint: pendingCorrectionRaw.storyPoint,
+            inheritedRngKey: pendingCorrectionRaw.stateAfter.rngKey === tryRaw.stateAfter.rngKey,
+            headRolledFromCorrection: true,
+          },
+          roll: {
+            turnId: rollTurnId,
+            requestId: rollRequestId,
+            jobId: rollJobId,
+            storyPoint: rollRaw.storyPoint,
+            parentId: rollRaw.parentId,
+            revealed: {
+              dice: [...rawPending.result.dice],
+              total: rawPending.result.total,
+              band: rawPending.result.band,
+              bandLabel: "Miss",
+            },
+            expectedFromStoredRawRules: rollMatchesStoredRawRules,
+            clearedPendingCheck: true,
+            linkedPressure: {
+              id: linkedPressure.id,
+              name: linkedPressure.name,
+              clockBefore: { ...parentLinkedPressure.clock },
+              clockAfter: { ...advancedPressure.clock },
+              statusAfter: advancedPressure.status,
+            },
+            causeLogEntry: { ...expectedCauseEntry },
+            carriedEvents: [],
+            fullClockTriggerCoveredByHostTests: [
+              "tests/check.test.mjs: roll reveals the stored result exactly, advances a linked miss once, and carries a full clock",
+              "tests/turns-host.test.mjs: a linked Miss advances the pressure clock once and carries a full-clock trigger to the next Act",
+            ],
+            ui: {
+              rollDice: rollExpectedDiceText,
+              rollTotal: String(rawPending.result.total),
+              rollBand: "Miss",
+              beatsCount: rollBeatTexts.length,
+              keyboardActivated: true,
+              reloadPersisted: true,
+            },
+            providerPromptObservation: promptObservation.rollMiss,
+          },
+          rollReplay: {
+            bootIdChanged: true,
+            status: rollReplay.status,
+            body: rollReplay.json,
+            sameTurnId: rollReplay.json?.turnId === rollTurnId,
+            providerCallsUnchanged: true,
+            nodeCountUnchanged: true,
+            rawTurnByteIdentical: true,
+          },
+          secondOffer: {
+            turnId: try2TurnId,
+            requestId: try2RequestId,
+            jobId: try2JobId,
+            storyPoint: try2StoryPoint,
+            checkId: try2CheckId,
+            distinctCheckId: try2CheckId !== tryCheckId,
+            distinctHiddenResult: true,
+            offer: { ...SCRIPTED_RESPONSES.tryBackOff.check },
+            probabilities: { ...try2PublicPending.probabilities },
+            rawPendingStored: true,
+            publicRedacted: true,
+            providerPromptObservation: promptObservation.tryBackOff,
+          },
+          backOff: {
+            turnId: backOffTurnId,
+            requestId: backOffRequestId,
+            jobId: backOffJobId,
+            storyPoint: backOffRaw.storyPoint,
+            parentId: backOffRaw.parentId,
+            clearedPendingCheck: true,
+            rawTurnLeakScan: {
+              hiddenKeys: hiddenCheckKeys,
+              foundPaths: [],
+              rawTextHasResultKeys: false,
+            },
+            publicResponsesScanned: backOffPublicResponses.map(([label]) => label),
+            publicLeakFoundPaths: [],
+            rawOfferingRetainsHiddenResult: true,
+            rawCorrectionRetainsHiddenResult: true,
+            pressuresUnchanged: true,
+            causeLogUnchanged: true,
+            providerPromptObservation: promptObservation.backOff,
+            ui: {
+              backedOffHeadingVisible: true,
+              noDiceRows: true,
+              beatsCount: backOffBeatTexts.length,
+              composerUnblocked: true,
+              reloadPersisted: true,
+            },
+          },
+          backOffReplay: {
+            bootIdChanged: true,
+            status: backOffReplay.status,
+            body: backOffReplay.json,
+            sameTurnId: backOffReplay.json?.turnId === backOffTurnId,
+            providerCallsUnchanged: true,
+            rawTurnByteIdentical: true,
           },
           providerCalls: providerSummary,
           screenshotChecks,

@@ -4,8 +4,8 @@ export type BeatKind = (typeof BEAT_KINDS)[number];
 export const CHOICE_KINDS = ["say", "do", "try"] as const;
 export type ChoiceKind = (typeof CHOICE_KINDS)[number];
 
-// Ordinary turn actions. Try turns arrive in a later checkpoint.
-export const ACT_ACTION_KINDS = ["say", "do"] as const;
+// Ordinary turn actions. A Try action requires one valid top-level check.
+export const ACT_ACTION_KINDS = ["say", "do", "try"] as const;
 export type ActActionKind = (typeof ACT_ACTION_KINDS)[number];
 
 export const MOVE_ACK_OUTCOMES = ["shown", "changed", "deferred"] as const;
@@ -44,6 +44,7 @@ export const PROBE_LIMITS = Object.freeze({
   checkCountMax: 12,
   checkSidesMin: 2,
   checkSidesMax: 100,
+  // Stake, onCost, and onMiss use at most 300 Unicode code points.
   checkTextMax: 300,
   moveIdMax: 120,
   opsPerKindMax: 4,

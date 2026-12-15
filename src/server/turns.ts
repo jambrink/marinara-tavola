@@ -5,6 +5,15 @@ import { createEmptyWorldSnapshot, type WorldSnapshot } from "../core/world.ts";
 import { boundNotices, makeNotice } from "../core/notices.ts";
 import { evaluateOpeningResponse, openingRepairIssues, type OpeningOutcome } from "../core/opening.ts";
 import { evaluateActResponse, actRepairIssues, type ActOutcome } from "../core/act.ts";
+import { CHECK_ID_PATTERN } from "../core/check.ts";
+import {
+  evaluateBackOffResponse,
+  evaluateRollResponse,
+  backOffRepairIssues,
+  rollRepairIssues,
+  type BackOffOutcome,
+  type RollOutcome,
+} from "../core/check-turns.ts";
 import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } from "../core/correction.ts";
 import {
   checkCorrectionCommitBudget,
@@ -47,7 +56,13 @@ import type {
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
 import { invalidInput, issue, type RouteResult } from "./http.ts";
-import { REQUEST_ID_PATTERN, deriveRngKey, openingRequestTuple, requestHashForTuple } from "./identity.ts";
+import {
+  REQUEST_ID_PATTERN,
+  deriveRngKey,
+  openingRequestTuple,
+  requestHashForTuple,
+  sha256Hex,
+} from "./identity.ts";
 import { ProbeJobManager, type ProbeJobError, type TurnJobKind, type TurnJobLookup } from "./jobs.ts";
 import { resolveNarratorModel } from "./model-resolve.ts";
 import { CampaignQueue } from "./queue.ts";
@@ -57,16 +72,23 @@ import {
   TURN_SCHEMA_VERSION,
   validateTurnDocument,
   type TurnActRequestTuple,
+  type TurnBackOffRequestTuple,
   type TurnCorrectionRequestTuple,
   type TurnDocument,
   type TurnModelInfo,
   type TurnOpeningRequestTuple,
   type TurnRequestTuple,
+  type TurnRollRequestTuple,
 } from "../core/turn.ts";
 
 export type OpeningSuccessOutcome = Extract<OpeningOutcome, { ok: true }>;
 export type ActSuccessOutcome = Extract<ActOutcome, { ok: true }>;
-type ModelSuccessOutcome = OpeningSuccessOutcome | ActSuccessOutcome;
+export type RollSuccessOutcome = Extract<RollOutcome, { ok: true }>;
+export type BackOffSuccessOutcome = Extract<BackOffOutcome, { ok: true }>;
+type ModelSuccessOutcome =
+  OpeningSuccessOutcome | ActSuccessOutcome | RollSuccessOutcome | BackOffSuccessOutcome;
+type ModelRequestTuple =
+  TurnOpeningRequestTuple | TurnActRequestTuple | TurnRollRequestTuple | TurnBackOffRequestTuple;
 
 // Result of publishing one Turn document into Progress. Only "committed" and
 // "ambiguous" are distinct for callers: "ambiguous" means the Progress write
@@ -102,7 +124,7 @@ interface ModelJobContext {
   campaignId: string;
   requestId: string;
   requestHash: string;
-  requestTuple: TurnOpeningRequestTuple | TurnActRequestTuple;
+  requestTuple: ModelRequestTuple;
   turnId: string;
   rngKey: string;
   storyPoint: number;
@@ -127,8 +149,11 @@ export type ActBodyValidation =
       expectedHeadRequestId: string;
       action: { kind: ActActionKind; text: string };
     }
-  | { ok: false; issues: ValidationIssue[] }
-  | { ok: false; unsupported: true };
+  | { ok: false; issues: ValidationIssue[] };
+
+export type ResolvingBodyValidation =
+  | { ok: true; requestId: string; expectedHeadRequestId: string; checkId: string }
+  | { ok: false; issues: ValidationIssue[] };
 
 export type CorrectionBodyValidation =
   | { ok: true; requestId: string; expectedHeadRequestId: string; edits: CorrectionEdit[] }
@@ -184,7 +209,6 @@ export function validateActBody(body: unknown): ActBodyValidation {
     expectedHeadRequestId = body.expectedHeadRequestId;
   }
   let action: { kind: ActActionKind; text: string } | null = null;
-  let unsupported = false;
   if (!isPlainObject(body.action)) {
     issues.push(issue("action", "action.type"));
   } else {
@@ -193,10 +217,11 @@ export function validateActBody(body: unknown): ActBodyValidation {
     }
     const kind = body.action.kind;
     const text = body.action.text;
+    let kindValid = false;
     if (typeof kind !== "string" || (kind !== "say" && kind !== "do" && kind !== "try")) {
       issues.push(issue("action.kind", "action.kind"));
-    } else if (kind === "try") {
-      unsupported = true;
+    } else {
+      kindValid = true;
     }
     if (typeof text !== "string") {
       issues.push(issue("action.text", "action.text"));
@@ -206,17 +231,52 @@ export function validateActBody(body: unknown): ActBodyValidation {
         issues.push(issue("action.text", "action.text.required"));
       } else if (trimmed.length > PROBE_LIMITS.actionTextMax) {
         issues.push(issue("action.text", "action.text.too_long"));
-      } else if (!unsupported && (kind === "say" || kind === "do")) {
-        action = { kind, text: trimmed };
+      } else if (kindValid) {
+        action = { kind: kind as ActActionKind, text: trimmed };
       }
     }
   }
   if (issues.length > 0) return { ok: false, issues };
-  if (unsupported) return { ok: false, unsupported: true };
   if (!requestId || !expectedHeadRequestId || !action) {
     return { ok: false, issues: [issue("", "input.type")] };
   }
   return { ok: true, requestId, expectedHeadRequestId, action };
+}
+
+export function validateResolvingBody(body: unknown): ResolvingBodyValidation {
+  if (!isPlainObject(body)) {
+    return { ok: false, issues: [issue("", "input.type")] };
+  }
+  const allowed = ["requestId", "expectedHeadRequestId", "checkId"];
+  const issues: ValidationIssue[] = [];
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
+  }
+  let requestId: string | null = null;
+  if (typeof body.requestId !== "string" || !REQUEST_ID_PATTERN.test(body.requestId)) {
+    issues.push(issue("requestId", "requestId.invalid"));
+  } else {
+    requestId = body.requestId;
+  }
+  let expectedHeadRequestId: string | null = null;
+  if (
+    typeof body.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(body.expectedHeadRequestId)
+  ) {
+    issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
+  } else {
+    expectedHeadRequestId = body.expectedHeadRequestId;
+  }
+  let checkId: string | null = null;
+  if (typeof body.checkId !== "string" || !CHECK_ID_PATTERN.test(body.checkId)) {
+    issues.push(issue("checkId", "checkId.invalid"));
+  } else {
+    checkId = body.checkId;
+  }
+  if (issues.length > 0 || !requestId || !expectedHeadRequestId || !checkId) {
+    return { ok: false, issues: issues.length > 0 ? issues : [issue("", "input.type")] };
+  }
+  return { ok: true, requestId, expectedHeadRequestId, checkId };
 }
 
 export function validateCorrectionBody(body: unknown): CorrectionBodyValidation {
@@ -286,12 +346,19 @@ function modelInfoFromMetrics(metrics: ProbeMetrics): TurnModelInfo {
   };
 }
 
+function kindLabel(kind: TurnJobKind): string {
+  if (kind === "opening") return "opening";
+  if (kind === "act") return "act";
+  if (kind === "roll") return "roll";
+  return "back off";
+}
+
 function mapGenerationError(error: unknown, kind: TurnJobKind): ProbeJobError {
   if (error instanceof ProbeError) {
     if (error.code === "cancelled") {
       return {
         code: "cancelled",
-        message: kind === "opening" ? "The opening was cancelled." : "The act was cancelled.",
+        message: kind === "opening" ? "The opening was cancelled." : `The ${kindLabel(kind)} was cancelled.`,
       };
     }
     if (error.code === "semantic_invalid") {
@@ -305,7 +372,7 @@ function mapGenerationError(error: unknown, kind: TurnJobKind): ProbeJobError {
     }
     return { code: error.code, message: error.message };
   }
-  return { code: "internal", message: kind === "opening" ? "The opening failed." : "The act failed." };
+  return { code: "internal", message: `The ${kindLabel(kind)} failed.` };
 }
 
 function openingEvaluate(
@@ -340,6 +407,9 @@ function actEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<Ac
     parent: ctx.parentSnapshot,
     storyPoint: ctx.storyPoint,
     rulesVersion: ctx.rulesVersion,
+    ...(ctx.action ? { actionKind: ctx.action.kind } : {}),
+    seed: ctx.campaign.seed,
+    sha256: sha256Hex,
   });
   if (outcome.ok) {
     return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
@@ -350,6 +420,57 @@ function actEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<Ac
     formatErrors: outcome.formatErrors,
     semanticErrors: outcome.semanticErrors,
     repairIssues: actRepairIssues(outcome),
+  };
+}
+
+function resolvingCheckId(ctx: ModelJobContext): string {
+  if (ctx.requestTuple.kind === "roll" || ctx.requestTuple.kind === "back_off") {
+    return ctx.requestTuple.checkId;
+  }
+  throw new Error("A resolving turn needs a check id.");
+}
+
+function rollEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<RollSuccessOutcome> {
+  const outcome = evaluateRollResponse({
+    raw,
+    probeId: ctx.requestId,
+    rngKey: ctx.rngKey,
+    parent: ctx.parentSnapshot,
+    storyPoint: ctx.storyPoint,
+    rulesVersion: ctx.rulesVersion,
+    checkId: resolvingCheckId(ctx),
+  });
+  if (outcome.ok) {
+    return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
+  }
+  return {
+    ok: false,
+    failure: outcome.failure === "invalid_request" ? "response_semantic" : outcome.failure,
+    formatErrors: outcome.formatErrors,
+    semanticErrors: outcome.semanticErrors,
+    repairIssues: rollRepairIssues(outcome),
+  };
+}
+
+function backOffEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<BackOffSuccessOutcome> {
+  const outcome = evaluateBackOffResponse({
+    raw,
+    probeId: ctx.requestId,
+    rngKey: ctx.rngKey,
+    parent: ctx.parentSnapshot,
+    storyPoint: ctx.storyPoint,
+    rulesVersion: ctx.rulesVersion,
+    checkId: resolvingCheckId(ctx),
+  });
+  if (outcome.ok) {
+    return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
+  }
+  return {
+    ok: false,
+    failure: outcome.failure === "invalid_request" ? "response_semantic" : outcome.failure,
+    formatErrors: outcome.formatErrors,
+    semanticErrors: outcome.semanticErrors,
+    repairIssues: backOffRepairIssues(outcome),
   };
 }
 
@@ -437,6 +558,40 @@ export class TurnPipeline {
     return this.queue.run(campaignId, () => this.admit(campaignId, requestId, requestTuple, requestHash));
   }
 
+  startRoll(
+    campaignId: string,
+    requestId: string,
+    expectedHeadRequestId: string,
+    checkId: string,
+  ): Promise<RouteResult> {
+    const requestTuple: TurnRollRequestTuple = {
+      kind: "roll",
+      parentRequestId: expectedHeadRequestId,
+      expectedHeadRequestId,
+      regenerateTargetRequestId: null,
+      checkId,
+    };
+    const requestHash = requestHashForTuple(requestTuple);
+    return this.queue.run(campaignId, () => this.admit(campaignId, requestId, requestTuple, requestHash));
+  }
+
+  startBackOff(
+    campaignId: string,
+    requestId: string,
+    expectedHeadRequestId: string,
+    checkId: string,
+  ): Promise<RouteResult> {
+    const requestTuple: TurnBackOffRequestTuple = {
+      kind: "back_off",
+      parentRequestId: expectedHeadRequestId,
+      expectedHeadRequestId,
+      regenerateTargetRequestId: null,
+      checkId,
+    };
+    const requestHash = requestHashForTuple(requestTuple);
+    return this.queue.run(campaignId, () => this.admit(campaignId, requestId, requestTuple, requestHash));
+  }
+
   private async admit(
     campaignId: string,
     requestId: string,
@@ -499,8 +654,8 @@ export class TurnPipeline {
         progress,
       );
     }
-    if (requestTuple.kind === "act") {
-      return this.admitAct(
+    if (requestTuple.kind === "act" || requestTuple.kind === "roll" || requestTuple.kind === "back_off") {
+      return this.admitModelTurn(
         campaignId,
         requestId,
         requestTuple,
@@ -876,10 +1031,10 @@ export class TurnPipeline {
     return { ok: true, turn: read.turn };
   }
 
-  private async admitAct(
+  private async admitModelTurn(
     campaignId: string,
     requestId: string,
-    requestTuple: TurnActRequestTuple,
+    requestTuple: TurnActRequestTuple | TurnRollRequestTuple | TurnBackOffRequestTuple,
     requestHash: string,
     campaign: Campaign,
     read: Extract<CampaignRecordRead, { ok: true }>,
@@ -901,6 +1056,27 @@ export class TurnPipeline {
         body: { error: "no_opening", message: "Start the opening before playing a turn." },
       };
     }
+    const pendingCheck = headTurn.stateAfter.pendingCheck;
+    if (requestTuple.kind === "act") {
+      if (pendingCheck !== null) {
+        return {
+          status: 409,
+          body: {
+            error: "check_pending",
+            message: "Resolve the pending check with Roll or Back off before playing another action.",
+            checkId: pendingCheck.id,
+          },
+        };
+      }
+    } else if (pendingCheck === null || pendingCheck.id !== requestTuple.checkId) {
+      return {
+        status: 409,
+        body: {
+          error: "check_not_pending",
+          message: "The requested check is not pending on the current head.",
+        },
+      };
+    }
 
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
@@ -919,11 +1095,12 @@ export class TurnPipeline {
     const rulesVersion = headTurn.stateAfter.rulesVersion;
     const startedAt = this.now();
     const guardHeadTurnId = headNode.turnId;
+    const kind = requestTuple.kind;
     const inflight: ProgressInflight = {
       requestId,
       requestHash,
       turnId,
-      kind: "act",
+      kind,
       parentId: headNode.turnId,
       guardHeadTurnId,
       regenerateTargetId: null,
@@ -954,9 +1131,9 @@ export class TurnPipeline {
       guardHeadTurnId,
       campaign: settingsSnapshot,
       model: resolved.model,
-      kind: "act",
+      kind,
       parentSnapshot: headTurn.stateAfter,
-      action: requestTuple.action,
+      action: requestTuple.kind === "act" ? requestTuple.action : null,
       pathNodes: pathNodesFromHead(progress, headNode.turnId),
     };
 
@@ -966,7 +1143,7 @@ export class TurnPipeline {
       requestId,
       requestHash,
       turnId,
-      kind: "act",
+      kind,
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -979,7 +1156,7 @@ export class TurnPipeline {
         body: { error: "busy", message: "Too many jobs. Try again after a job expires." },
       };
     }
-    this.logger.info("Tavola act started for campaign %s", campaignId);
+    this.logger.info("Tavola %s started for campaign %s", kind, campaignId);
     return { status: 202, body: { jobId, turnId, requestId } };
   }
 
@@ -1043,6 +1220,8 @@ export class TurnPipeline {
         recap,
         choices: [],
       },
+      roll: null,
+      backOff: null,
       operations: { npcs: [], quests: [], facts: [], pressures: [] },
       notices: boundNotices([makeNotice("correction_applied", "", "Player correction applied.")]),
       model: null,
@@ -1231,7 +1410,7 @@ export class TurnPipeline {
       outcome =
         ctx.kind === "opening"
           ? await this.generateOpening(ctx, signal)
-          : await this.generateAct(ctx, signal);
+          : await this.generateModelTurn(ctx, signal);
     } catch (error) {
       await this.handleGenerationFailure(ctx, error);
       return;
@@ -1277,62 +1456,105 @@ export class TurnPipeline {
     });
   }
 
-  private async buildActPromptInput(ctx: ModelJobContext): Promise<ActPromptInput> {
-    const action = ctx.action;
-    if (!action) {
-      throw new Error("An act job needs an action.");
-    }
+  private async buildModelPromptInput(ctx: ModelJobContext): Promise<ActPromptInput> {
     const storyNodes = ctx.pathNodes.filter((node) => node.kind !== "correction");
     const recentNodes = storyNodes.slice(-ACT_RECENT_TURN_WINDOW);
     const loadedRecentIds = new Set<string>();
     const recentTurns: ActPromptTurn[] = [];
     for (const node of recentNodes) {
-      if (node.kind !== "opening" && node.kind !== "act") continue;
       const read = await this.store.readTurn(node.turnId);
       if (!read.ok || read.turn.campaignId !== ctx.campaignId) continue;
-      if (node.kind === "opening") {
-        if (read.turn.request.kind !== "opening") continue;
+      const turn = read.turn;
+      if (node.kind === "opening" && turn.request.kind === "opening") {
         recentTurns.push({
-          storyPoint: read.turn.storyPoint,
+          storyPoint: turn.storyPoint,
           action: null,
-          beats: read.turn.response.beats,
+          beats: turn.response.beats,
         });
         loadedRecentIds.add(node.turnId);
         continue;
       }
-      if (read.turn.request.kind !== "act") continue;
-      recentTurns.push({
-        storyPoint: read.turn.storyPoint,
-        action: read.turn.request.action,
-        beats: read.turn.response.beats,
-      });
-      loadedRecentIds.add(node.turnId);
+      if (node.kind === "act" && turn.request.kind === "act") {
+        recentTurns.push({
+          storyPoint: turn.storyPoint,
+          action: turn.request.action,
+          beats: turn.response.beats,
+        });
+        loadedRecentIds.add(node.turnId);
+        continue;
+      }
+      if (node.kind === "roll" && turn.request.kind === "roll" && turn.roll) {
+        recentTurns.push({
+          storyPoint: turn.storyPoint,
+          action: null,
+          beats: turn.response.beats,
+          roll: {
+            dice: [...turn.roll.dice],
+            total: turn.roll.total,
+            band: turn.roll.band,
+          },
+        });
+        loadedRecentIds.add(node.turnId);
+        continue;
+      }
+      if (node.kind === "back_off" && turn.request.kind === "back_off" && turn.backOff) {
+        recentTurns.push({
+          storyPoint: turn.storyPoint,
+          action: null,
+          beats: turn.response.beats,
+          backOff: true,
+        });
+        loadedRecentIds.add(node.turnId);
+      }
     }
     // A recent node whose body could not be loaded keeps its Progress recap so
     // the story point is never lost from the prompt.
     const pathRecaps: ActPromptRecap[] = storyNodes
       .filter((node) => !loadedRecentIds.has(node.turnId))
       .map((node) => ({ storyPoint: node.storyPoint, recap: node.recap }));
-    return {
+    const promptInput: ActPromptInput = {
       campaign: ctx.campaign,
       snapshot: ctx.parentSnapshot,
       pathRecaps,
       recentTurns,
-      action,
+      carriedEvents: ctx.parentSnapshot.carriedEvents,
     };
+    if (ctx.kind === "roll") {
+      const pending = ctx.parentSnapshot.pendingCheck;
+      if (!pending) throw new Error("A roll job needs a pending check.");
+      promptInput.roll = { checkId: pending.id, offer: pending.offer, result: pending.result };
+    } else if (ctx.kind === "back_off") {
+      const pending = ctx.parentSnapshot.pendingCheck;
+      if (!pending) throw new Error("A back off job needs a pending check.");
+      promptInput.backOff = { checkId: pending.id, offer: pending.offer };
+    } else {
+      if (!ctx.action) throw new Error("An act job needs an action.");
+      promptInput.action = ctx.action;
+    }
+    return promptInput;
   }
 
-  private async generateAct(
+  private async generateModelTurn(
     ctx: ModelJobContext,
     signal: AbortSignal,
   ): Promise<GeneratorOutcome<ModelSuccessOutcome>> {
-    const promptInput = await this.buildActPromptInput(ctx);
+    const promptInput = await this.buildModelPromptInput(ctx);
     const maxCharacters = promptCharacterBudget(ctx.model);
     const fitted = fitActMessages(promptInput, maxCharacters);
     if (!fitted.ok) {
       throw new ProbeError("capacity", CAPACITY_ERROR_MESSAGE, createInitialMetrics(ctx.model, null, "turn"));
     }
-    return generateWithRepair<ActSuccessOutcome>({
+    const evaluate = (
+      raw: unknown,
+    ):
+      | GeneratorEvaluation<ActSuccessOutcome>
+      | GeneratorEvaluation<RollSuccessOutcome>
+      | GeneratorEvaluation<BackOffSuccessOutcome> => {
+      if (ctx.kind === "roll") return rollEvaluate(raw, ctx);
+      if (ctx.kind === "back_off") return backOffEvaluate(raw, ctx);
+      return actEvaluate(raw, ctx);
+    };
+    return generateWithRepair<ModelSuccessOutcome>({
       model: ctx.model,
       signal,
       reasoningEffort: null,
@@ -1353,7 +1575,7 @@ export class TurnPipeline {
         }
         return repair.messages;
       },
-      evaluate: (raw) => actEvaluate(raw, ctx),
+      evaluate: evaluate as (raw: unknown) => GeneratorEvaluation<ModelSuccessOutcome>,
     });
   }
 
@@ -1418,6 +1640,8 @@ export class TurnPipeline {
     metrics: ProbeMetrics,
   ): Promise<void> {
     const createdAt = this.now();
+    const roll = "roll" in result ? result.roll : null;
+    const backOff = ctx.requestTuple.kind === "back_off" ? { checkId: ctx.requestTuple.checkId } : null;
     const turn: TurnDocument = {
       schemaVersion: TURN_SCHEMA_VERSION,
       id: ctx.turnId,
@@ -1433,7 +1657,10 @@ export class TurnPipeline {
         beats: result.response.beats,
         recap: result.response.recap,
         choices: result.response.choices,
+        ...(result.response.check !== undefined ? { check: result.response.check } : {}),
       },
+      roll,
+      backOff,
       operations: result.operations,
       notices: boundNotices(result.notices),
       model: modelInfoFromMetrics(metrics),
@@ -1478,7 +1705,7 @@ export class TurnPipeline {
       case "interrupted":
         this.jobs.markFailed(ctx.jobId, {
           code: "interrupted",
-          message: `${ctx.kind === "opening" ? "The opening" : "The act"} was interrupted before publication.`,
+          message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
         });
         this.logger.warn("Tavola %s publication stopped because the inflight marker changed.", ctx.kind);
         return;
@@ -1510,6 +1737,11 @@ export class TurnPipeline {
 // The Progress node for a validated Turn. Every field is taken from the stored
 // document, so the node and the Turn cannot drift apart.
 function progressNodeFromTurn(turn: TurnDocument): ProgressNode {
+  const offeredCheckId =
+    turn.kind === "act" && turn.response.check !== undefined && turn.stateAfter.pendingCheck !== null
+      ? turn.stateAfter.pendingCheck.id
+      : null;
+  const revealedCheckId = turn.kind === "roll" && turn.roll !== null ? turn.roll.checkId : null;
   return {
     turnId: turn.id,
     parentId: turn.parentId,
@@ -1522,5 +1754,7 @@ function progressNodeFromTurn(turn: TurnDocument): ProgressNode {
     createdAt: turn.createdAt,
     schemaVersion: 1,
     rulesVersion: turn.rulesVersion,
+    offeredCheckId,
+    revealedCheckId,
   };
 }

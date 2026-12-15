@@ -14,6 +14,12 @@ import {
   type QuestStatus,
 } from "./limits.ts";
 import { tryCanonicalJson } from "./canonical.ts";
+import {
+  CHECK_ID_PATTERN,
+  validatePendingCheck,
+  type PendingCheck,
+  type ValidatePendingCheckOptions,
+} from "./check.ts";
 import { PLAYER_REF } from "./proof-scene.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 
@@ -82,6 +88,29 @@ export interface WorldScene {
   presentIds: string[];
 }
 
+export const CAUSE_LOG_CAUSES = ["check_miss"] as const;
+export type WorldCauseLogCause = (typeof CAUSE_LOG_CAUSES)[number];
+
+export interface WorldCauseLogEntry {
+  storyPoint: number;
+  pressureId: string;
+  ref: string;
+  cause: WorldCauseLogCause;
+  filled: number;
+  segments: number;
+}
+
+export const CARRIED_EVENT_KINDS = ["pressure_triggered"] as const;
+export type WorldCarriedEventKind = (typeof CARRIED_EVENT_KINDS)[number];
+
+export interface WorldCarriedEvent {
+  kind: WorldCarriedEventKind;
+  pressureId: string;
+  consequence: string;
+  storyPoint: number;
+  ref: string;
+}
+
 export interface WorldSnapshot {
   schemaVersion: typeof WORLD_SCHEMA_VERSION;
   rulesVersion: number;
@@ -93,10 +122,10 @@ export interface WorldSnapshot {
   pressures: WorldPressure[];
   facts: WorldFact[];
   scene: WorldScene;
-  pendingCheck: null;
+  pendingCheck: PendingCheck | null;
   pendingMove: null;
-  carriedEvents: unknown[];
-  causeLog: unknown[];
+  carriedEvents: WorldCarriedEvent[];
+  causeLog: WorldCauseLogEntry[];
 }
 
 export type WorldValidationResult =
@@ -162,6 +191,8 @@ const PRESSURE_KEYS = [
 ] as const;
 const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
 const SCENE_KEYS = ["location", "presentIds"] as const;
+const CAUSE_LOG_ENTRY_KEYS = ["storyPoint", "pressureId", "ref", "cause", "filled", "segments"] as const;
+const CARRIED_EVENT_KEYS = ["kind", "pressureId", "consequence", "storyPoint", "ref"] as const;
 
 function checkString(
   value: unknown,
@@ -239,8 +270,21 @@ export function validateWorldSnapshot(
       }
     }
   }
+  let pendingCheck: PendingCheck | null = null;
   if (input.pendingCheck !== null) {
-    errors.push(issue("pendingCheck", "pendingCheck.invalid", "Pending check must be null in schema 1."));
+    const pendingOptions: ValidatePendingCheckOptions = { path: "pendingCheck" };
+    if (isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
+      pendingOptions.storyPoint = input.storyPoint;
+    }
+    if (typeof input.rngKey === "string" && RNG_KEY_PATTERN.test(input.rngKey)) {
+      pendingOptions.rngKey = input.rngKey;
+    }
+    if (isIntegerInRange(input.rulesVersion, 1, 1_000_000)) {
+      pendingOptions.rulesVersion = input.rulesVersion;
+    }
+    const validatedCheck = validatePendingCheck(input.pendingCheck, pendingOptions);
+    if (!validatedCheck.ok) errors.push(...validatedCheck.errors);
+    else pendingCheck = validatedCheck.value;
   }
   if (input.pendingMove !== null) {
     errors.push(issue("pendingMove", "pendingMove.invalid", "Pending move must be null in schema 1."));
@@ -636,7 +680,7 @@ export function validateWorldSnapshot(
     }
   }
 
-  const carriedEvents: unknown[] = [];
+  const carriedEvents: WorldCarriedEvent[] = [];
   if (!Array.isArray(input.carriedEvents)) {
     errors.push(issue("carriedEvents", "carriedEvents.type", "Carried events must be an array."));
   } else {
@@ -644,27 +688,128 @@ export function validateWorldSnapshot(
       errors.push(issue("carriedEvents", "carriedEvents.cap", "The snapshot has too many carried events."));
     }
     for (const [index, entry] of input.carriedEvents.entries()) {
-      if (tryCanonicalJson(entry).ok === false) {
-        errors.push(
-          issue(`carriedEvents[${index}]`, "carriedEvents.invalid", "A carried event is not valid JSON."),
+      const path = `carriedEvents[${index}]`;
+      if (!isPlainObject(entry)) {
+        errors.push(issue(path, "carriedEvents.invalid", "A carried event must be an object."));
+        continue;
+      }
+      const entryErrors: ValidationIssue[] = [];
+      for (const key of Object.keys(entry)) {
+        if (!(CARRIED_EVENT_KEYS as readonly string[]).includes(key)) {
+          entryErrors.push(
+            issue(`${path}.${key}`, "carriedEvents.invalid", "This carried event field is not accepted."),
+          );
+        }
+      }
+      if (entry.kind !== "pressure_triggered") {
+        entryErrors.push(issue(`${path}.kind`, "carriedEvents.invalid", "Carried event kind is not valid."));
+      }
+      if (typeof entry.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(entry.pressureId)) {
+        entryErrors.push(
+          issue(`${path}.pressureId`, "carriedEvents.invalid", "Carried event pressure id is not valid."),
         );
+      }
+      if (
+        typeof entry.consequence !== "string" ||
+        entry.consequence.trim().length === 0 ||
+        entry.consequence.length > PROBE_LIMITS.consequenceMax
+      ) {
+        entryErrors.push(
+          issue(`${path}.consequence`, "carriedEvents.invalid", "Carried event consequence is not valid."),
+        );
+      }
+      if (!isIntegerInRange(entry.storyPoint, 1, 1_000_000_000)) {
+        entryErrors.push(
+          issue(`${path}.storyPoint`, "carriedEvents.invalid", "Carried event story point is not valid."),
+        );
+      } else if (
+        isIntegerInRange(input.storyPoint, 1, 1_000_000_000) &&
+        entry.storyPoint > input.storyPoint
+      ) {
+        entryErrors.push(
+          issue(`${path}.storyPoint`, "carriedEvents.invalid", "Carried event story point is in the future."),
+        );
+      }
+      if (typeof entry.ref !== "string" || !CHECK_ID_PATTERN.test(entry.ref)) {
+        entryErrors.push(issue(`${path}.ref`, "carriedEvents.invalid", "Carried event ref is not valid."));
+      }
+      if (entryErrors.length > 0) {
+        errors.push(...entryErrors);
       } else {
-        carriedEvents.push(entry);
+        carriedEvents.push({
+          kind: "pressure_triggered",
+          pressureId: entry.pressureId as string,
+          consequence: entry.consequence as string,
+          storyPoint: entry.storyPoint as number,
+          ref: entry.ref as string,
+        });
       }
     }
   }
-  const causeLog: unknown[] = [];
+  const causeLog: WorldCauseLogEntry[] = [];
   if (!Array.isArray(input.causeLog)) {
     errors.push(issue("causeLog", "causeLog.type", "Cause log must be an array."));
   } else {
     if (rules && input.causeLog.length > rules.caps.causeLog) {
       errors.push(issue("causeLog", "causeLog.cap", "The snapshot cause log is too long."));
     }
+    const expectedSegments = rules?.clockSegments ?? 4;
     for (const [index, entry] of input.causeLog.entries()) {
-      if (tryCanonicalJson(entry).ok === false) {
-        errors.push(issue(`causeLog[${index}]`, "causeLog.invalid", "A cause entry is not valid JSON."));
+      const path = `causeLog[${index}]`;
+      if (!isPlainObject(entry)) {
+        errors.push(issue(path, "causeLog.invalid", "A cause entry must be an object."));
+        continue;
+      }
+      const entryErrors: ValidationIssue[] = [];
+      for (const key of Object.keys(entry)) {
+        if (!(CAUSE_LOG_ENTRY_KEYS as readonly string[]).includes(key)) {
+          entryErrors.push(
+            issue(`${path}.${key}`, "causeLog.invalid", "This cause entry field is not accepted."),
+          );
+        }
+      }
+      if (!isIntegerInRange(entry.storyPoint, 1, 1_000_000_000)) {
+        entryErrors.push(issue(`${path}.storyPoint`, "causeLog.invalid", "Cause story point is not valid."));
+      } else if (
+        isIntegerInRange(input.storyPoint, 1, 1_000_000_000) &&
+        entry.storyPoint > input.storyPoint
+      ) {
+        entryErrors.push(
+          issue(`${path}.storyPoint`, "causeLog.invalid", "Cause story point is in the future."),
+        );
+      }
+      if (typeof entry.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(entry.pressureId)) {
+        entryErrors.push(issue(`${path}.pressureId`, "causeLog.invalid", "Cause pressure id is not valid."));
+      }
+      if (typeof entry.ref !== "string" || !CHECK_ID_PATTERN.test(entry.ref)) {
+        entryErrors.push(issue(`${path}.ref`, "causeLog.invalid", "Cause ref is not valid."));
+      }
+      if (typeof entry.cause !== "string" || !(CAUSE_LOG_CAUSES as readonly string[]).includes(entry.cause)) {
+        entryErrors.push(issue(`${path}.cause`, "causeLog.invalid", "Cause kind is not valid."));
+      }
+      if (entry.segments !== expectedSegments) {
+        entryErrors.push(issue(`${path}.segments`, "causeLog.invalid", "Cause segments are not valid."));
+      }
+      if (
+        !isIntegerInRange(
+          entry.filled,
+          0,
+          Number.isInteger(entry.segments) ? (entry.segments as number) : expectedSegments,
+        )
+      ) {
+        entryErrors.push(issue(`${path}.filled`, "causeLog.invalid", "Cause filled count is not valid."));
+      }
+      if (entryErrors.length > 0) {
+        errors.push(...entryErrors);
       } else {
-        causeLog.push(entry);
+        causeLog.push({
+          storyPoint: entry.storyPoint as number,
+          pressureId: entry.pressureId as string,
+          ref: entry.ref as string,
+          cause: entry.cause as WorldCauseLogCause,
+          filled: entry.filled as number,
+          segments: entry.segments as number,
+        });
       }
     }
   }
@@ -682,7 +827,7 @@ export function validateWorldSnapshot(
     pressures,
     facts,
     scene,
-    pendingCheck: null,
+    pendingCheck,
     pendingMove: null,
     carriedEvents,
     causeLog,
@@ -736,6 +881,34 @@ export function validateWorldSnapshot(
   for (const entry of scene.presentIds) {
     if (entry !== PLAYER_REF && !npcIds.has(entry)) {
       errors.push(issue("scene.presentIds", "scene.presentIds.unknown", "A present NPC does not exist."));
+    }
+  }
+  if (pendingCheck && pendingCheck.offer.pressureId !== undefined) {
+    const linked = pressures.find((entry) => entry.id === pendingCheck.offer.pressureId);
+    if (!linked || (linked.status !== "active" && linked.status !== "dormant")) {
+      errors.push(
+        issue(
+          "pendingCheck.offer.pressureId",
+          "pendingCheck.pressureId",
+          "A pending check link must point to an active or dormant pressure.",
+        ),
+      );
+    }
+  }
+  for (const entry of carriedEvents) {
+    if (!pressureIds.has(entry.pressureId)) {
+      errors.push(
+        issue(
+          `carriedEvents.${entry.ref}`,
+          "carriedEvents.invalid",
+          "A carried event pressure does not exist.",
+        ),
+      );
+    }
+  }
+  for (const entry of causeLog) {
+    if (!pressureIds.has(entry.pressureId)) {
+      errors.push(issue(`causeLog.${entry.ref}`, "causeLog.invalid", "A cause log pressure does not exist."));
     }
   }
   if (errors.length > 0) return { ok: false, errors };

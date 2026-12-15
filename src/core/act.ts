@@ -9,12 +9,15 @@ import {
   type ReduceSnapshotSuccess,
 } from "./reducer.ts";
 import {
+  responseSemanticFailures,
   validateModelResponse,
   type ExistingRecords,
   type ProbeResponse,
   type ValidatedChanges,
 } from "./response.ts";
 import { tagSemanticIssue } from "./semantic-effects.ts";
+import type { CheckSha256 } from "./check.ts";
+import type { ChoiceKind } from "./limits.ts";
 import type { WorldSnapshot } from "./world.ts";
 
 export interface ActReduceOptions {
@@ -23,6 +26,8 @@ export interface ActReduceOptions {
   storyPoint?: number;
   rulesVersion?: number;
   notices?: readonly Notice[];
+  seed?: string | null;
+  sha256?: CheckSha256;
 }
 
 export type ActSuccess = ReduceSnapshotSuccess;
@@ -41,6 +46,9 @@ export interface ActOutcomeOptions {
   storyPoint?: number;
   rulesVersion?: number;
   existing?: ExistingRecords;
+  actionKind?: ChoiceKind;
+  seed?: string | null;
+  sha256?: CheckSha256;
 }
 
 export type ActOutcome =
@@ -73,6 +81,7 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
     opening: false,
     act: true,
     existing,
+    ...(options.actionKind !== undefined ? { actionKind: options.actionKind } : {}),
   });
   if (!validation.ok) {
     return {
@@ -84,11 +93,32 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
       failureCodes: validation.formatErrors.map((entry) => entry.code),
     };
   }
+  const responseFailures = responseSemanticFailures(validation.value, {
+    opening: false,
+    ...(options.actionKind !== undefined ? { actionKind: options.actionKind } : {}),
+  });
+  if (responseFailures.length > 0) {
+    const failureCodes = responseFailures.map((entry) => entry.code);
+    return {
+      ok: false,
+      failure: "response_semantic",
+      formatErrors: [],
+      semanticErrors: failureSemanticIssues(
+        failureCodes,
+        validation.semanticErrors,
+        "The turn response could not be committed.",
+      ).map(tagSemanticIssue),
+      notices: validation.notices,
+      failureCodes,
+    };
+  }
   const reduced = reduceAct(validation.value, {
     rngKey: options.rngKey,
     parent: options.parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     notices: validation.notices,
   });
   if (!reduced.ok) {
@@ -111,7 +141,9 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
   }
   return {
     ok: true,
-    response: validation.value,
+    response: reduced.snapshot.pendingCheck
+      ? { ...validation.value, check: reduced.snapshot.pendingCheck.offer }
+      : validation.value,
     snapshot: reduced.snapshot,
     operations: reduced.operations,
     notices: reduced.notices,

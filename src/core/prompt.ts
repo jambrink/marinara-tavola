@@ -1,9 +1,10 @@
 import type { Campaign } from "./campaign.ts";
+import type { CheckBand, CheckOffer, CheckResult } from "./check.ts";
 import type { ValidationIssue } from "./issues.ts";
 import type { ActActionKind } from "./limits.ts";
 import type { ProbeAction, ValidatedBeat } from "./response.ts";
 import { PLAYER_REF, PROOF_SCENE, type ProbeMode } from "./proof-scene.ts";
-import type { WorldSnapshot } from "./world.ts";
+import type { WorldCarriedEvent, WorldSnapshot } from "./world.ts";
 
 export interface PromptMessage {
   role: "system" | "user" | "assistant";
@@ -19,7 +20,7 @@ export const GM_CONTRACT_TEXT = [
   `Use ${PLAYER_REF} only in a fact about value or in scene present. Do not use it as a giver, actor, involved entry, or pressure link.`,
   "Use response-local references new:npc:0, new:quest:0, or new:pressure:0 for records created in the same response. The number is the create index in its response array.",
   "Pressure creation is allowed in the opening response only.",
-  "Put choices only in the top-level choices array with kind and text. Never put a check inside a choice. Put a check only in the top-level check field.",
+  "Put choices only in the top-level choices array with kind and text. Never put a check inside a choice, a beat, or changes. Put a check only in the top-level check field.",
   "For a Try action, include one valid top-level check. Say and Do actions do not need a check.",
   "Use pressure nextMove for a pressure's next action. Use NPC nextAction for an NPC's intended action.",
   "Use exact record ids from Current records in updates and references. Only code allocates new record ids.",
@@ -60,6 +61,7 @@ export const RESPONSE_SCHEMA_TEXT = [
   "Only the listed fields are allowed. Unknown fields are rejected.",
   "Limits: 1 to 24 beats, at most 4 choices, at most 4 operations per kind, at most 12 operations total.",
   "A check must satisfy count < costAt < successAt <= count * sides.",
+  "A Try action response must include one valid top-level check.",
 ].join("\n");
 
 export const PROBE_ACTION_INSTRUCTION =
@@ -224,8 +226,22 @@ export const ACT_INSTRUCTION = [
   "Use nextMove for a pressure's next action and nextAction for an NPC's intended action.",
   "Use response-local references new:npc:N and new:quest:N only for records created in this same response.",
   `Use ${PLAYER_REF} only in a fact about value or in scene present.`,
+  "For a Try action, include one valid top-level check in the check field. Do not put a check in a choice or in prose.",
   "Normally write 4 to 8 beats and 2 to 4 choices. These are targets, not hard limits.",
 ].join("\n");
+
+export const TRY_INSTRUCTION = [
+  "This is a Try action. You must include exactly one valid top-level check object.",
+  "Put the check in the top-level check field, never inside a choice, a beat, or changes.",
+  "The check needs count, sides, successAt, costAt, stake, onCost, onMiss, and an optional pressureId.",
+  "Show the stake, the cost of success, and the miss consequence before the roll. Do not decide the outcome in the beats.",
+].join("\n");
+
+export const ROLL_INSTRUCTION =
+  "Resolve the check result below as an established fact. Narrate the story beats and changes around it. Do not change the dice, total, band, stake, or consequences. Do not add a new check.";
+
+export const BACK_OFF_INSTRUCTION =
+  "The player withdraws from the stake instead of resolving the check. Narrate the withdrawal, the refusal, and what it changes in the scene. Do not add a new check or invent any check resolution.";
 
 export interface ActPromptRecap {
   storyPoint: number;
@@ -236,6 +252,20 @@ export interface ActPromptTurn {
   storyPoint: number;
   action: { kind: ActActionKind; text: string } | null;
   beats: readonly ValidatedBeat[];
+  // A revealed roll stays in the recent-turn window for later GM prompts.
+  roll?: { dice: readonly number[]; total: number; band: CheckBand } | null;
+  backOff?: boolean;
+}
+
+export interface ActPromptRoll {
+  checkId: string;
+  offer: CheckOffer;
+  result: CheckResult;
+}
+
+export interface ActPromptBackOff {
+  checkId: string;
+  offer: CheckOffer;
 }
 
 export interface ActPromptInput {
@@ -243,7 +273,10 @@ export interface ActPromptInput {
   snapshot: WorldSnapshot;
   pathRecaps: readonly ActPromptRecap[];
   recentTurns: readonly ActPromptTurn[];
-  action: { kind: ActActionKind; text: string };
+  action?: { kind: ActActionKind; text: string } | null;
+  carriedEvents?: readonly WorldCarriedEvent[];
+  roll?: ActPromptRoll | null;
+  backOff?: ActPromptBackOff | null;
 }
 
 export interface ActPromptCut {
@@ -330,7 +363,14 @@ function recentTurnsSection(turns: readonly ActPromptTurn[]): string {
   if (turns.length === 0) return "";
   const lines = ["Recent turns:"];
   for (const turn of turns) {
-    if (turn.action === null) {
+    if (turn.roll) {
+      lines.push(`- Story point ${turn.storyPoint} (Roll): resolved check`);
+      lines.push(
+        `  Roll: dice ${turn.roll.dice.join(", ")}. Total: ${turn.roll.total}. Band: ${bandLabel(turn.roll.band)}.`,
+      );
+    } else if (turn.backOff) {
+      lines.push(`- Story point ${turn.storyPoint} (Back off): withdrew from the stake`);
+    } else if (turn.action === null) {
       lines.push(`- Story point ${turn.storyPoint} (Opening): Opening scene`);
     } else {
       lines.push(
@@ -349,6 +389,78 @@ function actActionSection(action: { kind: ActActionKind; text: string }): string
   return [`Player action (${actionKindLabel(action.kind)}):`, action.text].join("\n");
 }
 
+function carriedEventsSection(events: readonly WorldCarriedEvent[] | undefined): string {
+  if (!events || events.length === 0) return "";
+  const lines = [
+    "Carried events (established must-address facts. Include each one in the story and do not change or ignore it):",
+  ];
+  for (const event of events) {
+    if (event.kind === "pressure_triggered") {
+      lines.push(
+        `- Pressure ${event.pressureId} triggered at story point ${event.storyPoint} (ref ${event.ref}). Stored consequence: ${event.consequence}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+function bandLabel(band: CheckBand): string {
+  if (band === "success") return "Success";
+  if (band === "cost") return "Success with a cost";
+  return "Miss";
+}
+
+function rollSection(roll: ActPromptRoll, snapshot: WorldSnapshot): string {
+  const { offer, result } = roll;
+  const lines = [
+    "Resolving check (established facts; do not change them):",
+    `- Check id: ${roll.checkId}`,
+    `- Formula: ${offer.count}d${offer.sides}`,
+    `- Thresholds: Success at ${offer.successAt} or more; Success with a cost at ${offer.costAt} or more.`,
+    `- Stake: ${offer.stake}`,
+    `- Revealed dice: ${result.dice.join(", ")}. Total: ${result.total}. Band: ${bandLabel(result.band)}.`,
+  ];
+  if (result.band === "success") {
+    lines.push(
+      "- The result is Success. Narrate the stake achieved. Do not change the result or thresholds.",
+    );
+  } else if (result.band === "cost") {
+    lines.push(
+      `- The result is Success with a cost. You must include the declared cost: ${offer.onCost}. Do not change the result or thresholds.`,
+    );
+  } else {
+    lines.push(
+      `- The result is Miss. You must include the declared miss consequence: ${offer.onMiss}. Do not change the result or thresholds.`,
+    );
+    if (offer.pressureId !== undefined) {
+      const pressure = snapshot.pressures.find((entry) => entry.id === offer.pressureId);
+      if (pressure && (pressure.status === "active" || pressure.status === "dormant")) {
+        const segments = pressure.clock.segments;
+        const filled = Math.min(segments, pressure.clock.filled + 1);
+        lines.push(
+          `- Linked pressure ${pressure.id} (${pressure.name}) advances its clock from ${pressure.clock.filled}/${segments} to ${filled}/${segments}.`,
+        );
+        if (filled === segments) {
+          lines.push(
+            `- Linked pressure ${pressure.id} triggers. Its stored consequence is: ${pressure.consequence}`,
+          );
+        }
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
+function backOffSection(backOff: ActPromptBackOff): string {
+  return [
+    "Back off from the pending check (established):",
+    `- Check id: ${backOff.checkId}`,
+    `- Stake: ${backOff.offer.stake}`,
+    "- The player withdraws from the stake and does not resolve the check. Narrate the withdrawal, the refusal, and what it changes in the scene.",
+    "- State no resolution and invent nothing about the check.",
+  ].join("\n");
+}
+
 function sortRecaps(recaps: readonly ActPromptRecap[]): ActPromptRecap[] {
   return [...recaps].sort((left, right) => left.storyPoint - right.storyPoint);
 }
@@ -358,13 +470,29 @@ function sortRecentTurns(turns: readonly ActPromptTurn[]): ActPromptTurn[] {
 }
 
 function renderActMessages(input: ActPromptInput, view: ActPromptView): PromptMessage[] {
+  const events = input.carriedEvents ?? input.snapshot.carriedEvents;
+  let resolutionSection = "";
+  let instruction = ACT_INSTRUCTION;
+  let trySection = "";
+  if (input.roll) {
+    resolutionSection = rollSection(input.roll, input.snapshot);
+    instruction = ROLL_INSTRUCTION;
+  } else if (input.backOff) {
+    resolutionSection = backOffSection(input.backOff);
+    instruction = BACK_OFF_INSTRUCTION;
+  } else if (input.action) {
+    resolutionSection = actActionSection(input.action);
+    if (input.action.kind === "try") trySection = TRY_INSTRUCTION;
+  }
   const sections = [
     campaignSection(input.campaign),
+    carriedEventsSection(events),
     recapsSection(view.recaps),
     recentTurnsSection(view.recentTurns),
     snapshotRecordsSection(input.snapshot, view.inactiveNpcMode),
-    actActionSection(input.action),
-    ACT_INSTRUCTION,
+    resolutionSection,
+    trySection,
+    instruction,
   ].filter((entry) => entry.length > 0);
   return [
     { role: "system", content: GM_CONTRACT_TEXT },

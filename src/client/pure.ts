@@ -1,4 +1,5 @@
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
+import { CHECK_ID_PATTERN, type CheckBand, type PublicPendingCheck } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { FACT_KINDS, PROBE_LIMITS, type ActActionKind, type ChoiceKind } from "../core/limits.ts";
@@ -295,8 +296,14 @@ export function emptyComposerDraft(): ComposerDraftState {
   return { kind: "say", text: "" };
 }
 
+function parseComposerKind(value: unknown): ActActionKind {
+  if (value === "do") return "do";
+  if (value === "try") return "try";
+  return "say";
+}
+
 export function serializeComposerDraft(state: ComposerDraftState): string {
-  const kind: ActActionKind = state.kind === "do" ? "do" : "say";
+  const kind = parseComposerKind(state.kind);
   const text = typeof state.text === "string" ? state.text.slice(0, PROBE_LIMITS.actionTextMax) : "";
   return JSON.stringify({ kind, text });
 }
@@ -310,7 +317,7 @@ export function parseStoredComposer(raw: string | null): ComposerDraftState | nu
     return null;
   }
   if (!isRecord(parsed)) return null;
-  const kind: ActActionKind = parsed.kind === "do" ? "do" : "say";
+  const kind = parseComposerKind(parsed.kind);
   const text = typeof parsed.text === "string" ? parsed.text.slice(0, PROBE_LIMITS.actionTextMax) : "";
   return { kind, text };
 }
@@ -318,22 +325,27 @@ export function parseStoredComposer(raw: string | null): ComposerDraftState | nu
 export interface ComposerFill {
   kind: ActActionKind;
   text: string;
-  tryUnsupported: boolean;
 }
 
 // Choice buttons fill the composer for review. They never send a request.
-// Try is not available in this checkpoint, so a Try choice fills as Do.
 export function applyChoiceToComposer(choice: { kind: ChoiceKind | string; text: string }): ComposerFill {
   const text = (typeof choice.text === "string" ? choice.text : "").slice(0, PROBE_LIMITS.actionTextMax);
-  if (choice.kind === "say") return { kind: "say", text, tryUnsupported: false };
-  if (choice.kind === "do") return { kind: "do", text, tryUnsupported: false };
-  return { kind: "do", text, tryUnsupported: true };
+  if (choice.kind === "do") return { kind: "do", text };
+  if (choice.kind === "try") return { kind: "try", text };
+  return { kind: "say", text };
 }
 
 export function choiceKindLabel(kind: string): string {
   if (kind === "say") return "Say";
   if (kind === "do") return "Do";
-  if (kind === "try") return "Try (fills as Do)";
+  if (kind === "try") return "Try";
+  return kind;
+}
+
+export function actActionVerb(kind: string): string {
+  if (kind === "say") return "say";
+  if (kind === "do") return "do";
+  if (kind === "try") return "try";
   return kind;
 }
 
@@ -342,11 +354,39 @@ export interface ActAction {
   text: string;
 }
 
+export interface ResolvingAction {
+  kind: "roll" | "back_off";
+  checkId: string;
+}
+
+export type StoredTurnAction = ActAction | ResolvingAction;
+
+export type TurnJobKind = "act" | "roll" | "back_off";
+
+export function isResolvingAction(action: StoredTurnAction | null | undefined): action is ResolvingAction {
+  return action !== null && action !== undefined && (action.kind === "roll" || action.kind === "back_off");
+}
+
+export function isOrdinaryActAction(action: StoredTurnAction | null | undefined): action is ActAction {
+  return (
+    action !== null &&
+    action !== undefined &&
+    (action.kind === "say" || action.kind === "do" || action.kind === "try") &&
+    "text" in action
+  );
+}
+
+export function turnJobKindForAction(action: StoredTurnAction): TurnJobKind {
+  if (action.kind === "roll") return "roll";
+  if (action.kind === "back_off") return "back_off";
+  return "act";
+}
+
 export interface ActStorageState {
   requestId: string | null;
   jobId: string | null;
   expectedHeadRequestId: string | null;
-  action: ActAction | null;
+  action: StoredTurnAction | null;
 }
 
 export const EMPTY_ACT_STATE: Readonly<ActStorageState> = Object.freeze({
@@ -365,9 +405,13 @@ export function isEmptyActState(state: ActStorageState): boolean {
   );
 }
 
-function parseActAction(raw: unknown): ActAction | null {
+function parseActAction(raw: unknown): StoredTurnAction | null {
   if (!isRecord(raw)) return null;
-  if (raw.kind !== "say" && raw.kind !== "do") return null;
+  if (raw.kind === "roll" || raw.kind === "back_off") {
+    if (typeof raw.checkId !== "string" || !CHECK_ID_PATTERN.test(raw.checkId)) return null;
+    return { kind: raw.kind, checkId: raw.checkId };
+  }
+  if (raw.kind !== "say" && raw.kind !== "do" && raw.kind !== "try") return null;
   if (typeof raw.text !== "string") return null;
   const text = raw.text.trim();
   if (text.length === 0 || text.length > PROBE_LIMITS.actionTextMax) return null;
@@ -525,6 +569,8 @@ export type MappedErrorKind =
   | "head_conflict"
   | "over_budget"
   | "no_opening"
+  | "check_pending"
+  | "check_not_pending"
   | "unsupported_action"
   | "not_draft"
   | "not_ready"
@@ -670,6 +716,21 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       message: serverMessage ?? "Start the opening before playing a turn.",
     };
   }
+  if (status === 409 && code === "check_pending") {
+    return {
+      ...base,
+      kind: "check_pending",
+      message:
+        serverMessage ?? "Resolve the pending check with Roll or Back off before playing another action.",
+    };
+  }
+  if (status === 409 && code === "check_not_pending") {
+    return {
+      ...base,
+      kind: "check_not_pending",
+      message: serverMessage ?? "The requested check is not pending on the current head.",
+    };
+  }
   if (status === 409 && code === "not_draft") {
     return {
       ...base,
@@ -717,7 +778,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
     return {
       ...base,
       kind: "unsupported_action",
-      message: serverMessage ?? "Try actions are not available yet.",
+      message: serverMessage ?? "The action is not supported.",
     };
   }
   if (status === 400 && code === "connection_missing") {
@@ -814,6 +875,8 @@ const ACT_FRESH_ERROR_KINDS: ReadonlySet<MappedErrorKind> = new Set([
   "validation",
   "request_mismatch",
   "no_opening",
+  "check_pending",
+  "check_not_pending",
   "unsupported_action",
   "over_budget",
   "not_ready",
@@ -839,6 +902,14 @@ export function decideActStartError(error: MappedError): ActStartDecision {
       freshRequestId: true,
     };
   }
+  if (error.kind === "check_not_pending") {
+    return {
+      action: "head_conflict",
+      message: "The pending check changed. Your draft is kept. Review the current head and try again.",
+      clearStored: true,
+      freshRequestId: true,
+    };
+  }
   if (error.kind === "unsupported") {
     return { action: "error", error, clearStored: true, freshRequestId: false };
   }
@@ -857,7 +928,7 @@ export type ActEntryDecision =
       action: "replay";
       requestId: string;
       expectedHeadRequestId: string;
-      actAction: ActAction;
+      actAction: StoredTurnAction;
     }
   | { action: "show_head" }
   | { action: "read_only"; state: "invalid" | "unsupported" };
@@ -892,7 +963,7 @@ export type ActJobGoneDecision =
       action: "replay";
       requestId: string;
       expectedHeadRequestId: string;
-      actAction: ActAction;
+      actAction: StoredTurnAction;
     }
   | { action: "lost" };
 
@@ -917,6 +988,144 @@ export function decideActJobGone(input: {
     };
   }
   return { action: "lost" };
+}
+
+export function actSubmissionAvailable(input: {
+  pendingCheckPresent: boolean;
+  locked: boolean;
+  text: string;
+  hasHeadRequestId: boolean;
+}): boolean {
+  return (
+    !input.locked && !input.pendingCheckPresent && input.hasHeadRequestId && input.text.trim().length > 0
+  );
+}
+
+export function resolutionActionAvailable(input: {
+  pendingCheckId: string | null;
+  checkId: string;
+  hasHeadRequestId: boolean;
+  busy: boolean;
+}): boolean {
+  return (
+    !input.busy &&
+    input.hasHeadRequestId &&
+    input.pendingCheckId !== null &&
+    input.pendingCheckId === input.checkId
+  );
+}
+
+export function checkBandLabel(band: CheckBand | string): string {
+  if (band === "success") return "Success";
+  if (band === "cost") return "Success with cost";
+  if (band === "miss") return "Miss";
+  return band;
+}
+
+export function formatCheckFraction(numerator: string, denominator: string): string {
+  return `${numerator}/${denominator}`;
+}
+
+export function formatApproxPercent(percentApprox: number): string {
+  const safe = Number.isFinite(percentApprox) ? Math.max(0, Math.min(100, Math.round(percentApprox))) : 0;
+  return `approx. ${safe}%`;
+}
+
+export interface CheckProbabilityRow {
+  key: "success" | "cost" | "miss";
+  label: string;
+  numerator: string;
+  denominator: string;
+  fraction: string;
+  approxPercent: string;
+}
+
+export function checkProbabilityRows(
+  probabilities: PublicPendingCheck["probabilities"],
+): CheckProbabilityRow[] {
+  const denominator = typeof probabilities.denominator === "string" ? probabilities.denominator : "";
+  const entries: Array<{
+    key: "success" | "cost" | "miss";
+    label: string;
+    numerator: string;
+    percent: number;
+  }> = [
+    {
+      key: "success",
+      label: checkBandLabel("success"),
+      numerator: typeof probabilities.success === "string" ? probabilities.success : "",
+      percent: probabilities.successPercentApprox,
+    },
+    {
+      key: "cost",
+      label: checkBandLabel("cost"),
+      numerator: typeof probabilities.cost === "string" ? probabilities.cost : "",
+      percent: probabilities.costPercentApprox,
+    },
+    {
+      key: "miss",
+      label: checkBandLabel("miss"),
+      numerator: typeof probabilities.miss === "string" ? probabilities.miss : "",
+      percent: probabilities.missPercentApprox,
+    },
+  ];
+  return entries.map((entry) => ({
+    key: entry.key,
+    label: entry.label,
+    numerator: entry.numerator,
+    denominator,
+    fraction: formatCheckFraction(entry.numerator, denominator),
+    approxPercent: formatApproxPercent(entry.percent),
+  }));
+}
+
+export interface TurnRollDisplay {
+  dice: number[];
+  diceText: string;
+  total: number;
+  band: CheckBand;
+  bandLabel: string;
+}
+
+export type TurnResolutionDisplay =
+  { kind: "roll"; roll: TurnRollDisplay } | { kind: "back_off"; checkId: string } | null;
+
+// A Roll turn exposes its revealed dice, total, and band. A Back off turn shows
+// only the withdrawal identity and never exposes die or outcome fields.
+export function turnResolutionDisplay(turn: {
+  kind: string;
+  roll?: { dice?: unknown; total?: unknown; band?: unknown } | null;
+  backOff?: { checkId?: unknown } | null;
+}): TurnResolutionDisplay {
+  if (turn.kind === "roll") {
+    const roll = turn.roll;
+    if (!roll || !Array.isArray(roll.dice) || typeof roll.total !== "number") return null;
+    if (typeof roll.band !== "string") return null;
+    const dice: number[] = [];
+    for (const die of roll.dice) {
+      if (typeof die !== "number" || !Number.isFinite(die)) return null;
+      dice.push(die);
+    }
+    const band = roll.band as CheckBand;
+    return {
+      kind: "roll",
+      roll: {
+        dice,
+        diceText: dice.join(", "),
+        total: roll.total,
+        band,
+        bandLabel: checkBandLabel(band),
+      },
+    };
+  }
+  if (turn.kind === "back_off") {
+    const backOff = turn.backOff;
+    if (!backOff || typeof backOff.checkId !== "string" || backOff.checkId.length === 0) {
+      return null;
+    }
+    return { kind: "back_off", checkId: backOff.checkId };
+  }
+  return null;
 }
 
 export interface OpeningEntryInput {

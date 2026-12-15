@@ -1,4 +1,5 @@
 import { canonicalJsonLength } from "./canonical.ts";
+import { clonePendingCheck } from "./check.ts";
 import { RULES_V1, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
 import { validateWorldSnapshot, type WorldFact, type WorldQuest, type WorldSnapshot } from "./world.ts";
 
@@ -66,10 +67,10 @@ function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
     pressures: snapshot.pressures.map((entry) => ({ ...entry, clock: { ...entry.clock } })),
     facts: snapshot.facts.map((entry) => ({ ...entry })),
     scene: { location: snapshot.scene.location, presentIds: [...snapshot.scene.presentIds] },
-    pendingCheck: snapshot.pendingCheck,
+    pendingCheck: snapshot.pendingCheck === null ? null : clonePendingCheck(snapshot.pendingCheck),
     pendingMove: snapshot.pendingMove,
-    carriedEvents: [...snapshot.carriedEvents],
-    causeLog: [...snapshot.causeLog],
+    carriedEvents: snapshot.carriedEvents.map((entry) => ({ ...entry })),
+    causeLog: snapshot.causeLog.map((entry) => ({ ...entry })),
   };
 }
 

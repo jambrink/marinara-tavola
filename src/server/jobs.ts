@@ -3,7 +3,7 @@ import { ProbeError, type ProbeMetrics } from "./probe-runner.ts";
 
 export type ProbeJobStatus = "running" | "succeeded" | "failed" | "cancelled";
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
-export type TurnJobKind = "opening" | "act";
+export type TurnJobKind = "opening" | "act" | "roll" | "back_off";
 export type JobKind = "probe" | TurnJobKind;
 export type JobStatus = ProbeJobStatus | TurnJobStatus;
 
@@ -77,13 +77,15 @@ export interface TurnJobLookup {
   error?: ProbeJobError;
 }
 
-function isTurnJobKind(kind: JobKind): kind is TurnJobKind {
-  return kind === "opening" || kind === "act";
+export function isTurnJobKind(kind: JobKind): kind is TurnJobKind {
+  return kind === "opening" || kind === "act" || kind === "roll" || kind === "back_off";
 }
 
 function cancelMessageFor(kind: JobKind): string {
   if (kind === "probe") return "The probe was cancelled.";
   if (kind === "opening") return "The opening was cancelled.";
+  if (kind === "roll") return "The roll was cancelled.";
+  if (kind === "back_off") return "The back off was cancelled.";
   return "The act was cancelled.";
 }
 
