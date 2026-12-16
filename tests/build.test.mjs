@@ -393,7 +393,7 @@ test("release:prepare writes deterministic release assets from a mirror file", a
         [
           "scripts/release-prepare.mjs",
           "--tag",
-          "v0.1.0",
+          "v0.2.0",
           "--mirror",
           mirrorPath,
           "--owner",
@@ -409,11 +409,11 @@ test("release:prepare writes deterministic release assets from a mirror file", a
       );
     run();
     const firstCatalog = await readFile(path.join(releaseDir, "catalog.json"));
-    const firstZip = await readFile(path.join(releaseDir, "tavola-0.1.0.zip"));
+    const firstZip = await readFile(path.join(releaseDir, "tavola-0.2.0.zip"));
     const firstSums = await readFile(path.join(releaseDir, "SHA256SUMS"), "utf8");
     run();
     assert.deepEqual(await readFile(path.join(releaseDir, "catalog.json")), firstCatalog);
-    assert.deepEqual(await readFile(path.join(releaseDir, "tavola-0.1.0.zip")), firstZip);
+    assert.deepEqual(await readFile(path.join(releaseDir, "tavola-0.2.0.zip")), firstZip);
     assert.equal(await readFile(path.join(releaseDir, "SHA256SUMS"), "utf8"), firstSums);
     const catalog = JSON.parse(firstCatalog.toString("utf8"));
     assert.equal(
@@ -422,11 +422,11 @@ test("release:prepare writes deterministic release assets from a mirror file", a
     );
     assert.equal(
       catalog.packages.find((entry) => entry.manifest.id === "tavola").artifact.url,
-      "https://github.com/jambrink/marinara-tavola/releases/download/v0.1.0/tavola-0.1.0.zip",
+      "https://github.com/jambrink/marinara-tavola/releases/download/v0.2.0/tavola-0.2.0.zip",
     );
     const mir = catalog.packages.find((entry) => entry.manifest.id === "other-pkg");
     assert.equal(JSON.stringify(mir), JSON.stringify(otherEntry));
-    assert.equal(firstSums, `${sha256(firstCatalog)}  catalog.json\n${sha256(firstZip)}  tavola-0.1.0.zip\n`);
+    assert.equal(firstSums, `${sha256(firstCatalog)}  catalog.json\n${sha256(firstZip)}  tavola-0.2.0.zip\n`);
     assert.equal(
       catalog.packages.find((entry) => entry.manifest.id === "tavola").artifact.sha256,
       sha256(firstZip),
@@ -452,7 +452,7 @@ test("build and release tests write only to --out and leave the real output dire
       [
         "scripts/release-prepare.mjs",
         "--tag",
-        "v0.1.0",
+        "v0.2.0",
         "--mirror",
         mirrorPath,
         "--owner",
@@ -582,7 +582,7 @@ test("build and release prepare refuse an unrelated non-empty output directory w
     assert.equal(await readFile(sentinel, "utf8"), "keep\n");
     const releaseOutput = runExpectingRefusal("scripts/release-prepare.mjs", [
       "--tag",
-      "v0.1.0",
+      "v0.2.0",
       "--mirror",
       mirrorPath,
       "--owner",
@@ -684,11 +684,11 @@ test("build writes a hash-complete package, deterministic zip and valid catalog"
       });
     build();
     const firstManifest = await readFile(path.join(buildDir, "package", "manifest.json"));
-    const firstZip = await readFile(path.join(buildDir, "tavola-0.1.0.zip"));
+    const firstZip = await readFile(path.join(buildDir, "tavola-0.2.0.zip"));
     const firstCatalog = await readFile(path.join(buildDir, "catalog.json"));
     build();
     const secondManifest = await readFile(path.join(buildDir, "package", "manifest.json"));
-    const secondZip = await readFile(path.join(buildDir, "tavola-0.1.0.zip"));
+    const secondZip = await readFile(path.join(buildDir, "tavola-0.2.0.zip"));
     const secondCatalog = await readFile(path.join(buildDir, "catalog.json"));
     assert.deepEqual(firstManifest, secondManifest);
     assert.deepEqual(firstZip, secondZip);
@@ -727,7 +727,7 @@ test("build writes a hash-complete package, deterministic zip and valid catalog"
       assert.equal(sha256(bytes), file.sha256);
       assert.equal(bytes.length, file.bytes);
     }
-    const zipStats = await stat(path.join(buildDir, "tavola-0.1.0.zip"));
+    const zipStats = await stat(path.join(buildDir, "tavola-0.2.0.zip"));
     assert.ok(zipStats.size > 0);
     const builtClient = await readFile(path.join(packageDir, "client.js"), "utf8");
     assert.ok(builtClient.includes("__MARINARA_HOST__"));

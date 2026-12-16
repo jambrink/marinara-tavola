@@ -2,13 +2,14 @@
 
 Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It provides a Home tab for campaign setup, play, world state, and history.
 
-A saved Marinara Connection supplies the Narrator model. Tavola manages the campaign rules and stores the results in Engine document storage.
+A saved Marinara Connection supplies the Narrator model. Tavola uses the Connection that you select in campaign setup or Settings. It does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-> **Release status:** Published version 0.1.0 is a setup and model-proof preview. It does not include campaign play, checks, world moves, or History. Those features are in development in this source tree.
+Current release: Tavola 0.2.0. This release contains the complete campaign loop: campaign setup, durable openings, turns, checks, world moves, corrections, history, and backup import.
 
 ## What you can do
 
 - Create a campaign with a premise, tone, writing directions, player details, and content limits.
+- Start a durable opening. Reload the page or restart the Engine without losing committed campaign progress.
 - Play with Say, Do, and Try actions. The Narrator writes the story around your actions.
 - Review a check's stakes and exact probabilities before you roll. You can also back off without revealing the result.
 - Track NPCs, quests, facts, scene details, pressure clocks, and world moves.
@@ -16,7 +17,7 @@ A saved Marinara Connection supplies the Narrator model. Tavola manages the camp
 - Regenerate a response without changing its stored dice or world move.
 - Open earlier versions, branch from an earlier turn, and create named save points.
 - Export a campaign backup from Setup or Settings and import it from Campaigns.
-- Reload the page or restart the Engine without losing committed campaign progress.
+- Use Tavola in a narrow browser window, on a phone, or through an HTTP LAN address.
 
 Tavola uses a plain text interface. It does not require a separate account or application.
 
@@ -26,8 +27,6 @@ Tavola uses a plain text interface. It does not require a separate account or ap
 - Capability API 1.341 or newer.
 - A saved Connection that the Narrator can use.
 - Engine administrator access to install, update, or remove the package.
-
-The feature list describes this source tree. Published version 0.1.0 contains only the preview features described in its release notes.
 
 ## Install Tavola
 
@@ -42,7 +41,7 @@ If Tavola is not listed, use the project catalog or ask the server administrator
 
 ### From the Tavola project catalog
 
-The project catalog currently serves published version 0.1.0, which is the setup and model-proof preview. It is available at:
+The project catalog serves published version 0.2.0. It is available at:
 
 ```text
 https://raw.githubusercontent.com/jambrink/marinara-tavola/catalog/catalog.json
@@ -59,6 +58,8 @@ The project catalog includes a snapshot of the official packages. Official packa
 Remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine to use the latest official catalog.
 
 Published packages and release notes are available from [GitHub Releases](https://github.com/jambrink/marinara-tavola/releases).
+
+To upgrade from Tavola 0.1.0, install the 0.2.0 package and restart the Engine. Tavola migrates Campaign schema 1 documents to schema 2 when the campaign is first changed. Campaign IDs and Connections stay the same. You cannot downgrade to Tavola 0.1.0 after Tavola 0.2.0 writes Campaign schema 2.
 
 ## Start a campaign
 

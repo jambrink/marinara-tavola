@@ -8,7 +8,7 @@ The repository contains the package source, build scripts, and tests. The build 
 
 ## Current scope
 
-Tavola is in Milestone 2, Checkpoint 6. The Home tab provides:
+Tavola 0.2.0 completes Milestone 2. The Home tab provides:
 
 - a campaign list with an honest state label, the latest recap, the last activity time, and Resume setup or Continue. The states are Draft, Active, Turn in progress, Stored data is not valid, and Newer version, read only. It also has an Import campaign form with a native JSON file input, local size and JSON checks, bounded errors, and a message that the imported campaign needs a Narrator connection.
 - a campaign setup screen for a new or draft campaign. It shows all text fields, the Engine connection picker, revision-checked saves with a visible conflict notice, and Start campaign.
@@ -25,7 +25,7 @@ The response contract refers to existing records by their short IDs, to records 
 
 The turn routes accept Say, Do, and Try actions. Try needs one valid top-level check. If a response has no valid check, the server makes one repair call. A second failure commits no Turn. While a head Turn has a pending check, Say, Do, and Try return 409 `check_pending`. The Roll route (`POST /campaigns/:id/roll`) reveals the stored result once. The Back off route (`POST /campaigns/:id/back-off`) clears the check without revealing the result. Public Turn and snapshot views show the check offer, formula, and exact probability strings. They do not show the stored dice, total, or band before Roll.
 
-The Play screen shows dice and Roll or Back off results for the current head Turn. The History routes expose `GET /campaigns/:id/history`, `POST /campaigns/:id/regenerate`, `POST /campaigns/:id/head`, and the save-point routes. Regenerate returns a 202 job or a 200 committed replay with the Turn ID. Head move mode is `version`, `branch`, or `save_point`. Save points use `POST /campaigns/:id/save-points`, `PATCH /campaigns/:id/save-points/:savePointId`, and `POST /campaigns/:id/save-points/:savePointId/remove`. Backup export uses `GET /campaigns/:id/backup`. Hidden import uses `POST /campaigns/import` with a 128 MiB body limit. The backup file keeps hidden stored state such as dice and world moves and contains no credentials. Interrupted-import cleanup faults and write-boundary failures are covered by host tests. Maps, travel, tactical combat, and display settings are not part of this checkpoint.
+The Play screen shows dice and Roll or Back off results for the current head Turn. The History routes expose `GET /campaigns/:id/history`, `POST /campaigns/:id/regenerate`, `POST /campaigns/:id/head`, and the save-point routes. Regenerate returns a 202 job or a 200 committed replay with the Turn ID. Head move mode is `version`, `branch`, or `save_point`. Save points use `POST /campaigns/:id/save-points`, `PATCH /campaigns/:id/save-points/:savePointId`, and `POST /campaigns/:id/save-points/:savePointId/remove`. Backup export uses `GET /campaigns/:id/backup`. Hidden import uses `POST /campaigns/import` with a 128 MiB body limit. The backup file keeps hidden stored state such as dice and world moves and contains no credentials. Interrupted-import cleanup faults and write-boundary failures are covered by host tests. Maps, travel, tactical combat, and display settings are not part of this release.
 
 ## Requirements
 
@@ -43,7 +43,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.1.0
+npm run release:prepare -- --tag v0.2.0
 npm run evaluate:model -- --connection <connection-id> --count 20
 npm run evaluate:rescore -- <evaluation-report.json>
 ```
@@ -76,7 +76,7 @@ npm run build -- --base-url https://example.com/tavola --mirror official-catalog
 
 The mirror build copies each other entry without changes to its URL, hash, or size. It adds the Tavola entry or replaces the Tavola entry in place.
 
-The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.1.0 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
+The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.2.0 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
 
 Set the build output directory with `--out <dir>` or `TAVOLA_BUILD_OUT`. The default is `dist`. The build tests use this option with temporary directories. The build refuses a non-empty output directory that has no staging marker from an earlier build. The default `dist` directory is the only output directory inside the repository that the build accepts. The build tests use temporary directories and do not change `dist` or `release`.
 
@@ -87,7 +87,7 @@ npm run build -- --out C:\temp\tavola-build
 Set the catalog provenance URL with `--catalog-url`. It accepts an `https://` URL only. When omitted, the provenance URL is `<base-url>/catalog.json`.
 
 ```powershell
-npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.1.0 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
+npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.2.0 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
 ```
 
 The build output is deterministic. The same source and options give byte-identical files and hashes.
@@ -97,7 +97,7 @@ The build output is deterministic. The same source and options give byte-identic
 `npm run release:prepare` builds the release assets for a public GitHub Release and a raw GitHub catalog branch.
 
 ```powershell
-npm run release:prepare -- --tag v0.1.0
+npm run release:prepare -- --tag v0.2.0
 ```
 
 The command builds in a temporary directory and writes these files to `release`:
@@ -183,7 +183,7 @@ The script records these steps with timings in `platform-results.json`:
 6. A same-host non-loopback access check uses this machine's LAN address, not a separate remote device. An unsigned request gets an access response with no campaign data. A browser signed in through `/login` from the same LAN address gets the campaigns.
 7. One small official package installs an older version from a historical official catalog, then updates to the current mirror with the same catalog URL. The step checks `updates/pending`, applies the update through the install API, and checks that an older catalog entry is not offered as a downgrade. The historical catalog URL comes from `TAVOLA_PLATFORM_OFFICIAL_HISTORY_CATALOG_URL`.
 8. Uninstall removes the Tavola routes and keeps the Campaign documents. Reinstall and restart restore access to the same campaigns and revisions.
-9. The M1 upgrade step downloads the published 0.1.0 artifact from its GitHub Release URL, verifies its pinned SHA-256 and byte count, and installs it through the local catalog and Engine install API. The step creates an M1 Campaign and sets its real saved scripted-provider Connection through the 0.1.0 routes, updates to the current build through the install API, checks lazy schema version 2 migration and no-write reads, performs the first Connection-only mutation, and commits an opening on the migrated campaign. See "M1 Campaign upgrade" below.
+9. The M1 upgrade step removes the installed current package, downloads the published 0.1.0 artifact from its GitHub Release URL, verifies its pinned SHA-256 and byte count, and installs it through the local catalog and Engine install API. The step creates an M1 Campaign and sets its real saved scripted-provider Connection through the 0.1.0 routes, checks that `updates/pending` offers the 0.1.0 to current upgrade and no downgrade, installs the tested current artifact through the install API, checks lazy schema version 2 migration and no-write reads, performs the first Connection-only mutation, and commits an opening on the migrated campaign. See "M1 Campaign upgrade" below.
 10. The required scripted opening provider proof. It creates campaigns through Setup, starts openings through the real host provider facade, reloads and rejoins, checks the committed Turn and world snapshot through the API, replays the request before and after an Engine restart, and checks cancellation, failure, and screenshots. See "Scripted opening provider" below.
 11. The scripted turns proof. It opens a scripted campaign through the UI, checks that a choice fills the composer without sending, commits two Acts (Say then Do) and checks the stored Turns and snapshots, checks Show plans and response redaction, saves a UI correction with no model call, checks request replay, mismatch, and head conflict before and after an Engine restart, reloads the page, and captures desktop and 390px screenshots of Play after each Act, People with plans and correction open, World, Facts, and Campaigns. See "Scripted turns, corrections, and replay" below.
 12. The scripted checks proof continues the scripted turns campaign. It sends a Try action through Play, checks the pre-roll offer display and hidden result, checks pending-check blocking, copies the pending check in a no-model UI correction, rolls the stored result from the correction head, checks reload and restart replay, and resolves a second Try offer with Back off. It captures desktop and 390px screenshots of the check views. See "Scripted checks, Roll, and Back off" below.
@@ -228,11 +228,11 @@ The isolated Engine binds to `0.0.0.0` and uses Basic Auth with random per-run c
 
 ### M1 Campaign upgrade
 
-Step 9 downloads the published `tavola-0.1.0.zip` artifact from its GitHub Release URL into the platform work directory. It verifies the pinned SHA-256 `aef3eb3e7043765c05e8dc22bb8a0ab2fca7fb158c9787a971821d7efd58ddab` and the pinned byte count 36545 before it uses the artifact. It reads the manifest from inside the verified ZIP and builds the historical catalog entry from that manifest. It does not read repository `release/` files. `release/` is ignored by Git and is not required by the platform proof. Step 9 serves the historical Tavola entry from the local HTTPS catalog with the artifact URL on the local test host, installs it through the Engine install API, restarts the Engine, and checks that the active client bundle matches the released manifest.
+Step 9 downloads the published `tavola-0.1.0.zip` artifact from its GitHub Release URL into the platform work directory. It verifies the pinned SHA-256 `aef3eb3e7043765c05e8dc22bb8a0ab2fca7fb158c9787a971821d7efd58ddab` and the pinned byte count 36545 before it uses the artifact. It reads the manifest from inside the verified ZIP and builds the historical catalog entry from that manifest. It does not read repository `release/` files. `release/` is ignored by Git and is not required by the platform proof. Step 9 removes the installed current package first because the Engine refuses an older catalog version over a newer installed version. Uninstall keeps campaign documents. Step 9 then serves the historical Tavola entry from the local HTTPS catalog with the artifact URL on the local test host, installs it through the Engine install API, restarts the Engine, and checks that the active client bundle matches the released manifest.
 
 The step creates a Campaign through the released 0.1.0 route with Campaign schema version 1, sets its Narrator Connection to a real saved scripted-provider Connection through the 0.1.0 PATCH route, and records the id, revision, `createdAt`, and connection id. It then serves the current build catalog and installs the current build through the same Engine install API.
 
-The current repository version is still 0.1.0, so `updates/pending` does not offer the current build because the Engine update list ignores versions equal to or older than the installed version. The Engine install API accepts a same-version replacement with different artifact bytes because its downgrade guard refuses only lower versions. The harness uses that normal install path and verifies the active client bundle matches the current build manifest.
+The repository version is 0.2.0. The installed 0.1.0 artifact is older than the current build, so `updates/pending` offers the 0.2.0 update. The harness checks that `updates/pending` lists exactly one Tavola entry with installed version 0.1.0, offered version 0.2.0, and the current artifact SHA-256, and that no pending entry offers a version older than or equal to its installed version. The harness installs the tested current artifact through the normal Engine install API and verifies the active client bundle matches the current build manifest.
 
 After the update, repeated list and detail reads must return the campaign as `draft` with the same id and revision, schema version 2 view fields with empty `writingDirections`, `contentSetting`, and `contentLimits` defaults, the same `narratorConnectionId` and `createdAt`, and no `seed` key in any response. The stored document must still have schema version 1, so reads do not write. The first mutation is a Connection-only PATCH with `expectedRevision`; it must bump the revision, keep the M1 fields and `createdAt`, set the new real saved Connection, and persist schema version 2 with a 32-hex-character seed on disk. An opening started on the migrated campaign with the scripted `[tavola-scripted:opening]` marker must commit one root Turn with the same campaign id.
 

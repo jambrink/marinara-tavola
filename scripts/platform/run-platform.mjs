@@ -295,7 +295,12 @@ function summaryMarkdown(results) {
     }
     if (details.currentUpdate) {
       lines.push(
-        `- Switched the served catalog back to the current build and installed it through the Engine install API. The current repository version is still ${details.currentUpdate.version}, so updates/pending did not offer the same version; the install API replaces the same version with different artifact bytes. Current artifact sha256 \`${details.currentUpdate.sha256}\`.`,
+        `- Switched the served catalog back to the current build. updates/pending offered the Tavola ${details.currentUpdate.pendingUpdatesInstalledVersion} to ${details.currentUpdate.pendingUpdatesOfferedVersion} upgrade with the current artifact sha256 (${details.currentUpdate.pendingUpdatesOfferedArtifactSha256}), and no pending entry offered a version older than or equal to its installed version. The harness installed the tested current artifact directly through the Engine install API. Current artifact sha256 \`${details.currentUpdate.sha256}\`.`,
+      );
+    }
+    if (details.preInstallUninstall) {
+      lines.push(
+        `- Removed the installed current package before the historical 0.1.0 install because the Engine refuses an older catalog version over a newer installed version. Uninstall returned restartRequired (${details.preInstallUninstall.restartRequired}), the restart changed bootId, and the installed list no longer contained Tavola. Uninstall keeps campaign documents, as checked in step 8.`,
       );
     }
     if (details.reads) {
@@ -816,6 +821,20 @@ async function waitForCondition(check, timeoutMs, message) {
     await delay(200);
   }
   throw new Error(message);
+}
+
+function compareDottedVersions(left, right) {
+  const leftParts = String(left)
+    .split(".")
+    .map((part) => Number(part));
+  const rightParts = String(right)
+    .split(".")
+    .map((part) => Number(part));
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index += 1) {
+    const difference = (leftParts[index] ?? 0) - (rightParts[index] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
 }
 
 async function ensureSetupOpen(page, title) {
@@ -2588,6 +2607,38 @@ async function main() {
           "released and current client bundles differ",
         );
 
+        // Earlier steps installed the current build, which is newer than the historical 0.1.0
+        // artifact. The Engine refuses to install an older catalog version over a newer installed
+        // version, so remove the current package first. Uninstall keeps campaign documents, and
+        // this step creates its own M1 campaign.
+        const m1Uninstall = await apiFetch(engineBase, `/api/capability-packages/${PACKAGE_ID}`, {
+          method: "DELETE",
+        });
+        assert.equal(
+          m1Uninstall.status,
+          200,
+          `uninstall before the M1 install HTTP status: ${m1Uninstall.status} ${m1Uninstall.text.slice(0, 200)}`,
+        );
+        assert.equal(
+          m1Uninstall.json?.restartRequired,
+          true,
+          "uninstall before the M1 install reports restartRequired",
+        );
+        const m1UninstallRestart = await restartEngine(engineBase, engineProcess);
+        assert.equal(
+          m1UninstallRestart.bootIdChanged,
+          true,
+          "restart after uninstall before the M1 install changed bootId",
+        );
+        delete m1UninstallRestart.bootIdBefore;
+        delete m1UninstallRestart.bootIdAfter;
+        const installedBeforeM1 = await apiFetch(engineBase, "/api/capability-packages/installed");
+        assert.equal(
+          installedBeforeM1.json.some((entry) => entry.id === PACKAGE_ID),
+          false,
+          "tavola is absent from the installed list before the historical 0.1.0 install",
+        );
+
         const m1TavolaEntry = {
           ...releasedEntry,
           artifact: { ...releasedEntry.artifact, url: `${CATALOG_BASE_URL}/${artifactName}` },
@@ -2756,14 +2807,38 @@ async function main() {
           artifactSha,
           "current catalog serves current sha256",
         );
+        // The served catalog now holds the current build, which is newer than the installed 0.1.0
+        // artifact. updates/pending must offer the 0.1.0 to current upgrade and no downgrade.
         const pendingBeforeUpdate = await apiFetch(engineBase, "/api/capability-packages/updates/pending");
         assert.equal(pendingBeforeUpdate.status, 200, "updates/pending HTTP status");
-        const pendingOffersSameVersion = pendingBeforeUpdate.json.some((entry) => entry.id === PACKAGE_ID);
+        assert.ok(Array.isArray(pendingBeforeUpdate.json), "updates/pending is an array");
+        const pendingTavolaEntries = pendingBeforeUpdate.json.filter((entry) => entry?.id === PACKAGE_ID);
+        assert.equal(pendingTavolaEntries.length, 1, "updates/pending lists exactly one tavola entry");
+        const pendingTavolaUpdate = pendingTavolaEntries[0];
         assert.equal(
-          pendingOffersSameVersion,
-          false,
-          "a same-version build is not offered in updates/pending",
+          pendingTavolaUpdate.installedVersion,
+          releasedEntry.manifest.version,
+          "pending tavola update installed version is the released 0.1.0 version",
         );
+        assert.equal(
+          pendingTavolaUpdate.version,
+          manifest.version,
+          "pending tavola update offers the current manifest version",
+        );
+        assert.equal(
+          pendingTavolaUpdate.artifactSha256,
+          artifactSha,
+          "pending tavola update artifact sha256 matches the current build artifact",
+        );
+        for (const entry of pendingBeforeUpdate.json) {
+          assert.ok(
+            compareDottedVersions(entry.version, entry.installedVersion) > 0,
+            `pending update for ${entry.id} offers a version newer than the installed version`,
+          );
+        }
+        // The pending list proves the 0.1.0 to current upgrade is offered. Install the tested
+        // current artifact directly through the install API to pin the exact artifact bytes under
+        // test, then confirm the active client bundle matches the current build manifest.
         const currentInstallLogStart = catalogServer.requestLog.length;
         const updateInstall = await apiFetch(engineBase, `/api/capability-packages/${PACKAGE_ID}/install`, {
           method: "POST",
@@ -3009,7 +3084,7 @@ async function main() {
 
         return {
           summary:
-            "The published 0.1.0 artifact was downloaded from the GitHub Release URL, verified by pinned sha256 and byte count, and installed through the local HTTPS catalog and Engine install API. An M1 campaign and its real saved scripted Connection were created through the 0.1.0 routes. After updating to the current build, reads listed the campaign as draft with the same id and revision and returned schemaVersion 2 defaults with no seed key; the stored document stayed schemaVersion 1. The first Connection-only mutation bumped the revision and persisted schemaVersion 2 with a seed. An opening on the migrated campaign committed one root Turn with the same campaign id.",
+            "The current package was removed first because the Engine refuses to downgrade to the published 0.1.0 artifact. The published 0.1.0 artifact was downloaded from the GitHub Release URL, verified by pinned sha256 and byte count, and installed through the local HTTPS catalog and Engine install API. An M1 campaign and its real saved scripted Connection were created through the 0.1.0 routes. After the served catalog returned the current build, updates/pending offered the 0.1.0 to current upgrade and no downgrade, and the harness installed the tested current artifact through the Engine install API. Reads listed the campaign as draft with the same id and revision and returned schemaVersion 2 defaults with no seed key; the stored document stayed schemaVersion 1. The first Connection-only mutation bumped the revision and persisted schemaVersion 2 with a seed. An opening on the migrated campaign committed one root Turn with the same campaign id.",
           releaseArtifact: {
             version: releasedEntry.manifest.version,
             file: `m1-fixture/${m1Fixture.artifactName}`,
@@ -3019,6 +3094,12 @@ async function main() {
             installedStatus: installedM1.status,
             installedReadiness: installedM1.readiness,
             routeStatus: oldRouteCheck.status,
+          },
+          preInstallUninstall: {
+            status: m1Uninstall.status,
+            restartRequired: m1Uninstall.json.restartRequired,
+            restartBootIdChanged: true,
+            removedFromInstalledList: true,
           },
           m1Campaign: {
             id: m1CampaignId,
@@ -3031,7 +3112,9 @@ async function main() {
             sha256: artifactSha,
             bytes: artifactBytes.length,
             clientSha256: currentClientFile.sha256,
-            pendingUpdatesOfferedSameVersion: pendingOffersSameVersion,
+            pendingUpdatesInstalledVersion: pendingTavolaUpdate.installedVersion,
+            pendingUpdatesOfferedVersion: pendingTavolaUpdate.version,
+            pendingUpdatesOfferedArtifactSha256: pendingTavolaUpdate.artifactSha256,
             installStatus: updateInstall.status,
             installedStatus: installedCurrent.status,
             installedReadiness: installedCurrent.readiness,
