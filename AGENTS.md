@@ -18,7 +18,7 @@ npm run evaluate:rescore -- <evaluation-report.json>
 
 `npm run evaluate:rescore` reads a raw-v1 evaluation report, derives the new metric fields with the core semantic effect table, and writes the report and summary in place without new model calls. Keep raw-v1 input files byte-identical. The rescored output must keep the raw-v1 values except for rescore metadata.
 
-Read the model evaluation section in `README.md` for the exact options, environment variables, report fields, excluded data, and access rules. Loopback URLs need no credentials. For non-loopback URLs, the CLI reads `TAVOLA_ENGINE_USERNAME` and `TAVOLA_ENGINE_PASSWORD` from the environment only. The CLI sends the CSRF header and never stores the credentials.
+Read the model evaluation section in `CONTRIBUTING.md` for the exact options, environment variables, report fields, excluded data, and access rules. Loopback URLs need no credentials. For non-loopback URLs, the CLI reads `TAVOLA_ENGINE_USERNAME` and `TAVOLA_ENGINE_PASSWORD` from the environment only. The CLI sends the CSRF header and never stores the credentials.
 
 Evaluation files:
 
@@ -31,7 +31,7 @@ Evaluation files:
 
 ## Platform proof
 
-`npm run test:platform` needs `TAVOLA_ENGINE_DIR` set to a built Engine checkout at commit `c5a55b0e430a8a80b68fce284edc54a90cfdc7ac`. Do not change the Engine checkout. The README lists the Engine preparation commands and the optional environment overrides.
+`npm run test:platform` needs `TAVOLA_ENGINE_DIR` set to a built Engine checkout at commit `c5a55b0e430a8a80b68fce284edc54a90cfdc7ac`. Do not change the Engine checkout. `CONTRIBUTING.md` lists the Engine preparation commands and the optional environment overrides.
 
 The platform proof uses these parts:
 
