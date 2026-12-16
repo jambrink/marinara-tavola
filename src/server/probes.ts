@@ -177,7 +177,7 @@ export class ProbePipeline {
       campaignId: campaign.id,
       requestId,
       initialMetrics,
-      execute: (signal) =>
+      execute: (signal, raw) =>
         runProbe({
           model: resolved.model,
           campaign,
@@ -186,6 +186,7 @@ export class ProbePipeline {
           signal,
           reasoningEffort,
           mode,
+          raw,
         }),
     });
     if (!created.ok) {

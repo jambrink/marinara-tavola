@@ -1,11 +1,15 @@
 // Pure helpers for the model evaluation CLI, rescoring, and Markdown summaries.
-// This module has no network, file system, or process access.
+// This module has no network or file system access.
 
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   SEMANTIC_ITEM_KINDS,
   SEMANTIC_VIOLATION_EFFECTS,
   emptyRejectedItemCountByKind,
 } from "../../src/core/semantic-effects.ts";
+
+export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export const EVAL_REASONING_EFFORTS = ["none", "low", "medium", "high"];
 export const EVAL_REF_SHAPES = [
@@ -40,6 +44,7 @@ export const USAGE = [
   "  --count <n>              Number of scripted prompts to run (default 20)",
   "  --engine-url <url>       Engine base URL (env TAVOLA_ENGINE_URL, default http://127.0.0.1:7860)",
   "  --out <dir>              Report directory (env TAVOLA_EVAL_OUT, default ./reports)",
+  "  --retain-raw <dir>       Directory for raw first and repair responses",
   "  --campaign <id>          Reuse an existing campaign instead of creating one",
   "  --reasoning-effort <v>   none | low | medium | high (default unset)",
   "  --label <text>           Non-secret note stored in the report header",
@@ -115,21 +120,78 @@ export function normalizeEngineUrl(raw) {
   return url.origin;
 }
 
+function pathKey(value) {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+// A child named like "..raw" is inside its parent. Only the parent entry
+// itself ("..") or a ".." path segment is outside. A different drive is
+// reported as an absolute relative path on Windows.
+export function isPathInsideOrEqual(child, parent) {
+  const relative = path.relative(pathKey(parent), pathKey(child));
+  if (relative === "") return true;
+  if (path.isAbsolute(relative)) return false;
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`);
+}
+
+export function isFilesystemRoot(target) {
+  const resolved = path.resolve(target);
+  return path.parse(resolved).root === resolved;
+}
+
+// Simple prefix check for Windows UNC and device paths. Other platforms have no
+// such path forms.
+export function isUncOrDevicePath(target) {
+  if (process.platform !== "win32") return false;
+  const value = String(target ?? "");
+  return value.startsWith("\\\\") || value.startsWith("//");
+}
+
+export const RAW_RESPONSES_MISSING_WARNING =
+  "Warning: the installed Tavola package does not return probe raw responses. Raw retention writes no raw text for this run.";
+
+// Older installed packages omit rawResponses from the finished probe view.
+// An outcome without any probe view (for example, an early cancel) does not warn.
+export function shouldWarnMissingRawResponses(rawRetentionEnabled, outcome) {
+  return rawRetentionEnabled === true && outcome?.rawResponsesMissing === true;
+}
+
+export function sanitizeRawLabel(value, maxLength = 40) {
+  const limit = Number.isInteger(maxLength) && maxLength > 0 ? maxLength : 40;
+  const cleaned = String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/gu, "-")
+    .replace(/-+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, limit)
+    .replace(/-+$/gu, "");
+  return cleaned || "probe";
+}
+
+export function rawProbeFileNames(index) {
+  const safeIndex = Number.isInteger(index) && index >= 0 && index <= 9999 ? index : 0;
+  const prefix = `probe-${String(safeIndex).padStart(2, "0")}`;
+  return { first: `${prefix}-first.txt`, repair: `${prefix}-repair.txt` };
+}
+
 export function parseEvaluateArgs(argv, env = {}, options = {}) {
   const maxCount = Number.isInteger(options.maxCount) ? options.maxCount : DEFAULT_EVAL_COUNT;
+  const cwd = options.cwd ?? ".";
   const parsed = {
     help: false,
     connection: null,
     count: DEFAULT_EVAL_COUNT,
     engineUrl: env.TAVOLA_ENGINE_URL?.trim() || DEFAULT_ENGINE_URL,
     outDir: env.TAVOLA_EVAL_OUT?.trim() || DEFAULT_EVAL_OUT_DIR,
+    retainRaw: null,
     campaign: null,
     reasoningEffort: null,
     label: null,
     probeTimeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
     allowInsecureHttp: false,
   };
-  const raw = { count: undefined, reasoningEffort: undefined, probeTimeout: undefined };
+  const raw = { count: undefined, reasoningEffort: undefined, probeTimeout: undefined, retainRaw: undefined };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") {
@@ -155,6 +217,7 @@ export function parseEvaluateArgs(argv, env = {}, options = {}) {
         "count",
         "engine-url",
         "out",
+        "retain-raw",
         "campaign",
         "reasoning-effort",
         "label",
@@ -172,6 +235,7 @@ export function parseEvaluateArgs(argv, env = {}, options = {}) {
     else if (name === "count") raw.count = value;
     else if (name === "engine-url") parsed.engineUrl = value;
     else if (name === "out") parsed.outDir = value;
+    else if (name === "retain-raw") raw.retainRaw = value;
     else if (name === "campaign") parsed.campaign = value;
     else if (name === "reasoning-effort") raw.reasoningEffort = value;
     else if (name === "label") parsed.label = value;
@@ -204,6 +268,28 @@ export function parseEvaluateArgs(argv, env = {}, options = {}) {
   }
   parsed.outDir = typeof parsed.outDir === "string" ? parsed.outDir.trim() : "";
   if (!parsed.outDir) throw new Error("--out must not be empty.");
+  if (raw.retainRaw !== undefined) {
+    const value = raw.retainRaw.trim();
+    if (!value) throw new Error("--retain-raw must not be empty.");
+    if (isUncOrDevicePath(value)) {
+      throw new Error("--retain-raw must not be a UNC or device path.");
+    }
+    const resolved = path.resolve(cwd, value);
+    if (isUncOrDevicePath(resolved)) {
+      throw new Error("--retain-raw must not be a UNC or device path.");
+    }
+    if (isFilesystemRoot(resolved)) {
+      throw new Error("--retain-raw must not be a filesystem root.");
+    }
+    if (isPathInsideOrEqual(resolved, REPO_ROOT) || isPathInsideOrEqual(REPO_ROOT, resolved)) {
+      throw new Error("--retain-raw must be outside the repository directory.");
+    }
+    const outDir = path.resolve(cwd, parsed.outDir);
+    if (isPathInsideOrEqual(resolved, outDir) || isPathInsideOrEqual(outDir, resolved)) {
+      throw new Error("--retain-raw must be outside the --out report directory.");
+    }
+    parsed.retainRaw = resolved;
+  }
   if (parsed.campaign !== null) {
     parsed.campaign = parsed.campaign.trim();
     if (!parsed.campaign) throw new Error("--campaign must not be empty.");
@@ -643,6 +729,7 @@ export function buildReport(input) {
     },
     label: boundedString(input.label, MAX_LABEL_LENGTH),
     reasoningEffort: boundedString(input.reasoningEffort, 20),
+    ...(input.rawRetentionEnabled === true ? { rawRetentionEnabled: true } : {}),
     requestedCount: Number.isInteger(input.requestedCount) ? input.requestedCount : entries.length,
     count: entries.length,
     rescore: sanitizeRescore(input.rescore),
@@ -731,6 +818,7 @@ export function renderReportMarkdown(report) {
   lines.push(`- Provider implementation: ${report.model?.providerImplementation ?? "not reported"}`);
   lines.push(`- Label: ${report.label ?? "(none)"}`);
   lines.push(`- Reasoning effort: ${report.reasoningEffort ?? "unset"}`);
+  if (report.rawRetentionEnabled === true) lines.push("- Raw retention enabled: yes");
   lines.push(`- Probes: ${report.count} of ${report.requestedCount}`, "");
   lines.push("## Aggregate", "");
   lines.push(`- Succeeded: ${summary.statusCounts?.succeeded ?? 0}`);

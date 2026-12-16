@@ -1,5 +1,5 @@
 import type { ProbeResponse } from "../core/probe.ts";
-import { ProbeError, type ProbeMetrics } from "./probe-runner.ts";
+import { ProbeError, type ProbeMetrics, type ProbeRawResponses } from "./probe-runner.ts";
 
 export type ProbeJobStatus = "running" | "succeeded" | "failed" | "cancelled";
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
@@ -20,6 +20,7 @@ export interface ProbeJobView {
   startedAt: string;
   finishedAt: string | null;
   metrics: ProbeMetrics;
+  rawResponses: ProbeRawResponses;
   result?: ProbeResponse;
   error?: ProbeJobError;
 }
@@ -37,7 +38,7 @@ export interface JobView {
 }
 
 export interface ExecuteProbe {
-  (signal: AbortSignal): Promise<{ result: ProbeResponse; metrics: ProbeMetrics }>;
+  (signal: AbortSignal, raw: ProbeRawResponses): Promise<{ result: ProbeResponse; metrics: ProbeMetrics }>;
 }
 
 export interface CreateJobInput {
@@ -102,6 +103,7 @@ interface InternalJob {
   finishedMs: number | null;
   controller: AbortController;
   metrics?: ProbeMetrics;
+  rawResponses?: ProbeRawResponses;
   result?: ProbeResponse;
   plannedTurnId: string | null;
   committedTurnId: string | null;
@@ -223,6 +225,11 @@ export class ProbeJobManager {
     if (rejected) return rejected;
     const controller = new AbortController();
     const startedMs = this.now();
+    const rawResponses: ProbeRawResponses = {
+      first: null,
+      repair: null,
+      truncated: { first: false, repair: false },
+    };
     const job: InternalJob = {
       jobId: input.jobId,
       campaignId: input.campaignId,
@@ -236,13 +243,14 @@ export class ProbeJobManager {
       finishedMs: null,
       controller,
       metrics: input.initialMetrics,
+      rawResponses,
       plannedTurnId: null,
       committedTurnId: null,
       promise: Promise.resolve(),
     };
     this.jobs.set(input.jobId, job);
     const promise = Promise.resolve()
-      .then(() => input.execute(controller.signal))
+      .then(() => input.execute(controller.signal, rawResponses))
       .then((outcome) => {
         if (job.status !== "running") return;
         job.status = "succeeded";
@@ -356,6 +364,14 @@ export class ProbeJobManager {
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
       metrics: { ...(job.metrics as ProbeMetrics) },
+      rawResponses: {
+        first: job.rawResponses?.first ?? null,
+        repair: job.rawResponses?.repair ?? null,
+        truncated: {
+          first: job.rawResponses?.truncated?.first === true,
+          repair: job.rawResponses?.truncated?.repair === true,
+        },
+      },
       ...(job.status === "succeeded" && job.result ? { result: job.result } : {}),
       ...(bounded ? { error: bounded } : {}),
     };

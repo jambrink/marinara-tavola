@@ -170,6 +170,8 @@ export interface GeneratorRequest<T> {
     formatErrors: ValidationIssue[];
   }) => CapabilityLanguageModelMessage[];
   evaluate: (raw: unknown) => GeneratorEvaluation<T>;
+  // Probe-only sink for raw response text. Normal play routes do not pass it.
+  captureRaw?: (stage: "first" | "repair", content: string) => void;
 }
 
 export interface GeneratorOutcome<T> {
@@ -333,6 +335,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   const firstMessages = request.buildFirstMessages();
   const firstPrepared = prepare(firstMessages);
   const firstCompletion = await callModel(firstPrepared.messages, firstPrepared.maxTokens);
+  request.captureRaw?.("first", typeof firstCompletion.content === "string" ? firstCompletion.content : "");
   const firstExtraction = extractJsonObject(firstCompletion.content);
 
   let firstRepairIssues: ValidationIssue[];
@@ -379,6 +382,10 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   });
   const repairPrepared = prepare(repairMessages);
   const repairCompletion = await callModel(repairPrepared.messages, repairPrepared.maxTokens);
+  request.captureRaw?.(
+    "repair",
+    typeof repairCompletion.content === "string" ? repairCompletion.content : "",
+  );
   const repairExtraction = extractJsonObject(repairCompletion.content);
   if (!repairExtraction.ok) {
     metrics.repairSucceeded = false;

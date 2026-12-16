@@ -7,9 +7,17 @@ import {
   buildReport,
   isLoopbackHost,
   parseEvaluateArgs,
+  RAW_RESPONSES_MISSING_WARNING,
+  rawProbeFileNames,
   renderReportMarkdown,
+  shouldWarnMissingRawResponses,
   USAGE,
 } from "./lib/evaluate.mjs";
+import {
+  prepareRawRetentionDir,
+  writeRawRetentionIndex,
+  writeRawRetentionProbe,
+} from "./lib/raw-retention.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CSRF_HEADER = { "x-marinara-csrf": "1" };
@@ -193,6 +201,8 @@ function makeOutcome(status, errorCode, view) {
     errorCode,
     metrics: view?.metrics ?? null,
     result: status === "succeeded" ? (view?.result ?? null) : null,
+    rawResponses: view?.rawResponses ?? null,
+    rawResponsesMissing: view != null && typeof view === "object" && !Object.hasOwn(view, "rawResponses"),
   };
 }
 
@@ -311,7 +321,7 @@ async function main(argv) {
   const prompts = EVAL_PROMPTS;
   let args;
   try {
-    args = parseEvaluateArgs(argv, process.env, { maxCount: prompts.length });
+    args = parseEvaluateArgs(argv, process.env, { maxCount: prompts.length, cwd: process.cwd() });
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     console.error("");
@@ -347,12 +357,26 @@ async function main(argv) {
   const selected = prompts.slice(0, args.count);
   const entries = [];
   let modelInfo = { name: null, providerImplementation: null };
+  let rawDir = null;
+  let rawWarningPrinted = false;
+  const rawIndexEntries = [];
 
   try {
+    if (args.retainRaw) {
+      const targetFileNames = [];
+      for (let index = 1; index <= selected.length; index += 1) {
+        const names = rawProbeFileNames(index);
+        targetFileNames.push(names.first, names.repair);
+      }
+      rawDir = await prepareRawRetentionDir(args.retainRaw, targetFileNames, {
+        repoRoot: ROOT,
+        outDir: path.resolve(process.cwd(), args.outDir),
+      });
+    }
     const engine = await readEngineHealth(client);
     const tavolaVersion = await readPackageVersion();
     const { campaignId } = await prepareCampaign(client, args, generatedAt);
-    for (const prompt of selected) {
+    for (const [position, prompt] of selected.entries()) {
       if (interrupted.value) break;
       const outcome = await runOneProbe(client, {
         campaignId,
@@ -366,6 +390,21 @@ async function main(argv) {
       if (info?.name && !modelInfo.name) modelInfo.name = info.name;
       if (info?.providerImplementation && !modelInfo.providerImplementation) {
         modelInfo.providerImplementation = info.providerImplementation;
+      }
+      if (rawDir) {
+        if (!rawWarningPrinted && shouldWarnMissingRawResponses(true, outcome)) {
+          rawWarningPrinted = true;
+          console.warn(RAW_RESPONSES_MISSING_WARNING);
+        }
+        rawIndexEntries.push(
+          await writeRawRetentionProbe(rawDir, {
+            index: position + 1,
+            promptId: prompt.id,
+            mode: prompt.mode,
+            raw: outcome.rawResponses,
+          }),
+        );
+        await writeRawRetentionIndex(rawDir, rawIndexEntries);
       }
       const entry = buildPromptReportEntry(
         { id: prompt.id, category: prompt.category, mode: prompt.mode },
@@ -397,6 +436,7 @@ async function main(argv) {
       model: modelInfo,
       label: args.label,
       reasoningEffort: args.reasoningEffort,
+      rawRetentionEnabled: args.retainRaw !== null,
       requestedCount: args.count,
       previous,
       entries,
@@ -410,6 +450,7 @@ async function main(argv) {
     );
     console.log(`Report: ${reportPath}`);
     console.log(`Summary: ${summaryPath}`);
+    if (rawDir) console.log(`Raw responses: ${rawDir}`);
   } catch (error) {
     if (state.activeJobId) {
       await cancelJob(client, state.activeJobId).catch(() => null);

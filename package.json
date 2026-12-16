@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/make-icons.mjs",
     "test": "node --test tests/core.test.mjs tests/world.test.mjs tests/act.test.mjs tests/check.test.mjs tests/moves.test.mjs tests/history.test.mjs tests/backup.test.mjs tests/client.test.mjs tests/build.test.mjs tests/evaluate.test.mjs",
-    "test:host": "node --test tests/host.test.mjs tests/opening-host.test.mjs tests/turns-host.test.mjs tests/history-host.test.mjs tests/backup-host.test.mjs",
+    "test:host": "node --test tests/host.test.mjs tests/opening-host.test.mjs tests/turns-host.test.mjs tests/history-host.test.mjs tests/backup-host.test.mjs tests/growth-host.test.mjs",
     "build": "node scripts/build.mjs",
     "catalog": "node scripts/build.mjs --catalog-only",
     "release:prepare": "node scripts/release-prepare.mjs",

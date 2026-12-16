@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -119,6 +119,11 @@ const PROOF_STEPS = [
   {
     id: "release_asset_interception",
     title: "Release-prepared catalog and ZIP served at exact planned GitHub URLs through proxy interception",
+  },
+  {
+    id: "responsive_accessibility",
+    title:
+      "Browser width restriction at 390px and 200% host text size accessibility checks (not physical phone)",
   },
   { id: "secrets_scan", title: "Secret scan of platform evidence and repository files" },
 ];
@@ -719,7 +724,76 @@ function summaryMarkdown(results) {
     }
     lines.push("");
   }
-  lines.push("## Secrets and cleanup (step 18)", "");
+  const responsiveStep = stepsById.get("responsive_accessibility");
+  if (
+    pushSectionStatus(
+      lines,
+      "## Browser width restriction and 200% host text size (step 18)",
+      responsiveStep,
+      results,
+    ) &&
+    responsiveStep?.status === "passed"
+  ) {
+    const details = responsiveStep.details ?? {};
+    const summarizeMeasurement = (entry) => {
+      const focus = entry.focus
+        ? {
+            focusableCount: entry.focus.focusableCount,
+            expectedTabStopCount: entry.focus.expectedTabStopCount,
+            visitedCount: entry.focus.visitedCount,
+            keyboardTabCount: entry.focus.keyboardTabCount,
+            indicatorCount: entry.focus.indicatorCount,
+            exceptions: entry.focus.exceptions,
+            skipped: entry.focus.skipped,
+            stoppedOn: entry.focus.stoppedOn,
+            missing: entry.focus.missing,
+            withoutVisibleStyle: entry.focus.withoutVisibleStyle,
+            visited: entry.focus.visited,
+          }
+        : null;
+      return { ...entry, focus };
+    };
+    lines.push(
+      `- Label: browser width restriction, not physical phone. Viewport checks used Chrome at 390x844 CSS px, with 390x600 CSS px only for the focused-textarea scroll checks. Physical keyboard, touch, sleep/resume, and remote-path checks remain pending on a real phone.`,
+      `- 200% host text size method: ${details.zoom?.method}`,
+      `- Browser default-font preference only text metrics: ${JSON.stringify(details.zoom?.browserPreferenceOnly)}`,
+      `- Host persisted font size storage write: ${JSON.stringify(details.zoom?.fontSizeStorageWrite)}`,
+      `- Engine storage coupling: ${JSON.stringify(details.zoom?.coupling)}`,
+      `- Baseline text metrics: ${JSON.stringify(details.zoom?.baseline)}`,
+      `- Zoomed text metrics: ${JSON.stringify(details.zoom?.zoomed)}`,
+      `- Default font size preference proof on a blank page: ${JSON.stringify(details.zoom?.defaultFontSizeProof)}`,
+      `- Host text size ratios: root font-size ${details.zoom?.rootFontSizeRatio}, heading font-size ${details.zoom?.headingFontSizeRatio}, paragraph font-size ${details.zoom?.paragraphFontSizeRatio}, button font-size (Play) ${details.zoom?.buttonFontSizeRatio}, textarea font-size (Play) ${details.zoom?.textareaFontSizeRatio}. Limits: ${details.zoom?.limits}`,
+      `- Play baseline text metrics for button and textarea: ${JSON.stringify(details.zoom?.playBaseline)}`,
+      `- Play zoomed text metrics for button and textarea: ${JSON.stringify(details.zoom?.playZoomed)}`,
+      `- Import form: ${JSON.stringify(details.importForm)}`,
+      `- Open Correct forms: ${JSON.stringify(details.correctionForms)}`,
+      `- Long unbroken fact text: ${JSON.stringify(details.longTextWrap ?? details.longText)}`,
+      `- Play screenshots: ${JSON.stringify(details.playScreenshotTargets)}`,
+      `- Keyboard operability: ${JSON.stringify(details.keyboard)}`,
+      `- Focused textarea scroll at 390x600: ${JSON.stringify(details.textareaScroll)}`,
+      `- Local drafts: ${JSON.stringify(details.drafts)}`,
+    );
+    for (const entry of details.measurements ?? []) {
+      lines.push(`- 390px measurement ${entry.screen}: ${JSON.stringify(summarizeMeasurement(entry))}`);
+    }
+    for (const entry of details.zoom?.measurements ?? []) {
+      lines.push(
+        `- 200% host text size measurement ${entry.screen}: ${JSON.stringify(summarizeMeasurement(entry))}`,
+      );
+    }
+    if (details.screenshotChecks) {
+      lines.push(
+        `- Screenshots: ${details.screenshotChecks
+          .map((entry) => `\`${entry.name}\` (${entry.viewport.width}x${entry.viewport.height})`)
+          .join(", ")}.`,
+      );
+    }
+    if (details.notes) {
+      for (const note of details.notes) lines.push(`- Note: ${note}`);
+    }
+    lines.push("");
+  }
+  lines.push("## Secrets and cleanup (step 19)", "");
   const scan = results.secretsScan;
   lines.push(
     `- Secret scan of platform evidence and repository files: ${scan?.passed ? "passed" : "failed"} over ${scan?.scannedFiles ?? 0} files.`,
@@ -11622,6 +11696,1276 @@ async function main() {
         releaseDetails.releaseEngineCleanup = releaseCleanup;
         results.releaseInterception = releaseDetails;
         return releaseDetails;
+      },
+    );
+
+    await runStep(
+      "responsive_accessibility",
+      "Browser width restriction at 390px and 200% host text size accessibility checks (not physical phone)",
+      async () => {
+        const page = browserState.page;
+        assert.ok(page, "browser page is open");
+        const element = page.locator("marinara-capability-tavola").first();
+        const screenshotChecks = [];
+        const screenshots = [];
+        const captureOn = async (targetPage, name, selector, options = {}) => {
+          const check = await browserProof.captureTavolaScreenshot(
+            targetPage,
+            path.join(evidenceDir, name),
+            selector,
+            options,
+          );
+          screenshotChecks.push({ name, selector, ...check });
+          screenshots.push(name);
+          return check;
+        };
+        const capture = (name, selector, options = {}) => captureOn(page, name, selector, options);
+        const measurements = [];
+        const measureScreen = async (targetPage, id, label, options = {}) => {
+          const overflow = await browserProof.measureTavolaOverflow(targetPage);
+          const visibility = await browserProof.measureTavolaVisibility(targetPage);
+          const targets = await browserProof.measureTavolaTargets(targetPage);
+          const focus =
+            options.focus === false
+              ? null
+              : await browserProof.measureTavolaFocusWalk(targetPage, options.focusOptions ?? {});
+          const innerHeight = await targetPage.evaluate(() => window.innerHeight);
+          const record = {
+            screen: id,
+            label,
+            viewport: { width: overflow.viewportWidth, height: innerHeight },
+            overflow,
+            visibility,
+            targets,
+            focus,
+          };
+          if (options.record !== false) measurements.push(record);
+          assert.equal(
+            overflow.ok,
+            true,
+            `${label}: horizontal overflow at ${overflow.viewportWidth}px: ${JSON.stringify(overflow)}`,
+          );
+          assert.equal(
+            visibility.ok,
+            true,
+            `${label}: labels, buttons, and errors must be visible: ${JSON.stringify({
+              violations: visibility.violations,
+              labelsWithoutControl: visibility.labelsWithoutControl,
+              emptyNameButtons: visibility.emptyNameButtons,
+            })}`,
+          );
+          assert.equal(
+            targets.ok,
+            true,
+            `${label}: interactive targets smaller than 44x44: ${JSON.stringify(targets.failures)}`,
+          );
+          if (focus) {
+            assert.equal(
+              focus.ok,
+              true,
+              `${label}: focused controls need a visible focus indicator: ${JSON.stringify({
+                expectedTabStopCount: focus.expectedTabStopCount,
+                visitedCount: focus.visitedCount,
+                skipped: focus.skipped,
+                stoppedOn: focus.stoppedOn,
+                missing: focus.missing,
+                withoutVisibleStyle: focus.withoutVisibleStyle,
+              })}`,
+            );
+          }
+          return record;
+        };
+        const setViewport = async (targetPage, width, height) => {
+          await targetPage.setViewportSize({ width, height });
+          await delay(400);
+          await browserProof.closeMobileSidebar(targetPage);
+        };
+        const correctionForms = { normal: [], zoom200: [] };
+        const correctionTargets = {
+          people: {
+            detailsTestId: "npc-1",
+            fields: [
+              "correction-field-npc-1-name",
+              "correction-field-npc-1-summary",
+              "correction-field-npc-1-status",
+            ],
+            saveTestId: "correction-save-npc-1",
+            label: "People Correct form (npc:1)",
+          },
+          world: {
+            detailsTestId: "pressure-1",
+            fields: [
+              "correction-field-pressure-1-name",
+              "correction-field-pressure-1-sign",
+              "correction-field-pressure-1-status",
+            ],
+            saveTestId: "correction-save-pressure-1",
+            label: "World Correct form (pressure:1)",
+          },
+          facts: {
+            detailsTestId: "fact-1",
+            fields: [
+              "correction-field-fact-1-text",
+              "correction-field-fact-1-kind",
+              "correction-field-fact-1-status",
+            ],
+            saveTestId: "correction-save-fact-1",
+            label: "Facts Correct form (fact:1)",
+          },
+        };
+        const openCorrectionForm = async (targetElement, target) => {
+          const details = targetElement.locator(`[data-testid="correction-details-${target.detailsTestId}"]`);
+          await details.waitFor({ state: "attached", timeout: 10_000 });
+          if (!(await details.evaluate((node) => node.open === true))) {
+            await details.locator("summary").click();
+          }
+          await waitForCondition(
+            async () => await details.evaluate((node) => node.open === true),
+            5_000,
+            `${target.label}: Correct disclosure opens`,
+          );
+          for (const fieldTestId of target.fields) {
+            await details
+              .locator(`[data-testid="${fieldTestId}"]`)
+              .waitFor({ state: "visible", timeout: 10_000 });
+          }
+          await details
+            .locator(`[data-testid="${target.saveTestId}"]`)
+            .waitFor({ state: "visible", timeout: 10_000 });
+          const state = await details.evaluate((node) => {
+            const form = node.querySelector("form");
+            const controls = [...(form?.querySelectorAll("input, textarea, select, button") ?? [])];
+            return {
+              open: node.open,
+              controls: controls.map((element) => {
+                const rect = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                return {
+                  tag: element.tagName.toLowerCase(),
+                  testId: element.getAttribute("data-testid"),
+                  visible:
+                    style.display !== "none" &&
+                    style.visibility !== "hidden" &&
+                    rect.width > 0 &&
+                    rect.height > 0,
+                };
+              }),
+            };
+          });
+          assert.equal(state.open, true, `${target.label}: Correct form is open`);
+          assert.ok(state.controls.length > 0, `${target.label}: Correct form controls exist`);
+          assert.equal(
+            state.controls.every((entry) => entry.visible),
+            true,
+            `${target.label}: Correct form controls are visible: ${JSON.stringify(state.controls)}`,
+          );
+          return {
+            label: target.label,
+            detailsTestId: target.detailsTestId,
+            open: state.open,
+            controlCount: state.controls.length,
+            inputs: state.controls.filter((entry) => entry.tag === "input").map((entry) => entry.testId),
+            textareas: state.controls
+              .filter((entry) => entry.tag === "textarea")
+              .map((entry) => entry.testId),
+            selects: state.controls.filter((entry) => entry.tag === "select").map((entry) => entry.testId),
+            saveButton: state.controls.find((entry) => entry.testId === target.saveTestId) ?? null,
+          };
+        };
+
+        await setViewport(page, 390, 844);
+        await browserProof.waitForTavolaScreen(page);
+        await browserProof.backToCampaigns(page);
+        await browserProof.waitForList(page);
+
+        const listResponse = await apiFetch(engineBase, "/api/tavola/campaigns");
+        assert.equal(listResponse.status, 200, "campaign list API status for responsive check");
+        const campaignSummaries = Array.isArray(listResponse.json?.campaigns)
+          ? listResponse.json.campaigns
+          : [];
+        const m1CampaignTitle = "M1 Harbor Bell Campaign";
+        const m1Summary = campaignSummaries.find((entry) => entry?.title === m1CampaignTitle);
+        assert.ok(m1Summary?.id, "M1 campaign is listed for the responsive check");
+        const m1CampaignId = m1Summary.id;
+        assert.ok(campaignA?.title, "campaign A title is available for Setup");
+        assert.equal(
+          campaignSummaries.some((entry) => entry?.title === campaignA.title),
+          true,
+          "campaign A is listed for Setup",
+        );
+
+        const baselineText = await browserProof.measureTavolaTextMetrics(page);
+        assert.ok(Number.parseFloat(baselineText.rootFontSize) > 0, "baseline root font-size is measurable");
+
+        // Campaigns and the Import campaign form.
+        const importOpenButton = element.locator('[data-testid="import-campaign"]');
+        await importOpenButton.waitFor({ state: "visible", timeout: 15_000 });
+        await importOpenButton.focus();
+        await page.keyboard.press("Enter");
+        const importForm = element.locator('[data-testid="import-form"]');
+        await importForm.waitFor({ state: "visible", timeout: 10_000 });
+        const fileInput = element.locator('[data-testid="import-file"]');
+        await fileInput.waitFor({ state: "visible", timeout: 10_000 });
+        const fileInputState = await fileInput.evaluate((input) => {
+          const rect = input.getBoundingClientRect();
+          const label = input.labels?.[0] ?? null;
+          return {
+            type: input.type,
+            accept: input.accept,
+            labelText: label ? (label.textContent ?? "").trim() : null,
+            labelFor: label ? label.getAttribute("for") : null,
+            width: Math.round(rect.width * 100) / 100,
+            height: Math.round(rect.height * 100) / 100,
+            left: Math.round(rect.left * 100) / 100,
+            right: Math.round(rect.right * 100) / 100,
+            insideViewportWidth: rect.left >= -1 && rect.right <= window.innerWidth + 1,
+          };
+        });
+        assert.equal(fileInputState.type, "file", "import file input is a native file input");
+        assert.equal(fileInputState.labelText, "Backup file", "import file input has a label");
+        assert.equal(fileInputState.insideViewportWidth, true, "import file input fits viewport width");
+        assert.ok(
+          fileInputState.width >= 44 && fileInputState.height >= 44,
+          `import file input target size: ${fileInputState.width}x${fileInputState.height}`,
+        );
+        const invalidFileName = "not-a-backup.json";
+        await fileInput.setInputFiles({
+          name: invalidFileName,
+          mimeType: "application/json",
+          buffer: Buffer.from("{ not valid json", "utf8"),
+        });
+        const selectedFile = await fileInput.evaluate((input) => ({
+          count: input.files?.length ?? 0,
+          name: input.files?.[0]?.name ?? null,
+          size: input.files?.[0]?.size ?? null,
+        }));
+        assert.equal(selectedFile.count, 1, "invalid import file is selected");
+        assert.equal(selectedFile.name, invalidFileName, "selected import file name");
+        const importSubmit = element.locator('[data-testid="import-submit"]');
+        await waitForCondition(
+          async () => !(await importSubmit.isDisabled()),
+          10_000,
+          "import submit enabled after file selection",
+        );
+        await importSubmit.focus();
+        await page.keyboard.press("Enter");
+        const importError = element.locator('[data-testid="import-error"]');
+        await importError.waitFor({ state: "visible", timeout: 10_000 });
+        const importErrorState = await importError.evaluate((node) => {
+          const rect = node.getBoundingClientRect();
+          return {
+            visible: rect.width > 0 && rect.height > 0,
+            reason: node.getAttribute("data-reason"),
+            testId: node.getAttribute("data-testid"),
+            width: Math.round(rect.width * 100) / 100,
+            height: Math.round(rect.height * 100) / 100,
+            left: Math.round(rect.left * 100) / 100,
+            right: Math.round(rect.right * 100) / 100,
+            insideViewportWidth: rect.left >= -1 && rect.right <= window.innerWidth + 1,
+            text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 200),
+          };
+        });
+        assert.equal(importErrorState.visible, true, "invalid import error box is visible");
+        assert.equal(importErrorState.insideViewportWidth, true, "import error fits viewport width");
+        const formState = await importForm.evaluate((form) => {
+          const input = form.querySelector('[data-testid="import-file"]');
+          const fileName = form.querySelector('[data-testid="import-file-name"]');
+          return {
+            open: form.getBoundingClientRect().height > 0,
+            fileCount: input?.files?.length ?? 0,
+            fileName: input?.files?.[0]?.name ?? null,
+            fileNameText: fileName ? (fileName.textContent ?? "").trim() : null,
+            submitDisabled: Boolean(form.querySelector('[data-testid="import-submit"]')?.disabled),
+          };
+        });
+        assert.equal(formState.open, true, "import form stays open after the invalid file error");
+        assert.equal(formState.fileCount, 1, "import form keeps the selected file on error");
+        assert.equal(formState.fileName, invalidFileName, "import form keeps the selected file name");
+        assert.equal(formState.fileNameText, invalidFileName, "import file name stays visible");
+        assert.equal(formState.submitDisabled, false, "import submit stays enabled on error");
+        const importFormRecord = {
+          label: "Backup file",
+          input: fileInputState,
+          selectedFile,
+          error: importErrorState,
+          formStateAfterError: formState,
+          selectionMethod: "setInputFiles with an invalid JSON file",
+          keyboardOpen: { button: "Import campaign", key: "Enter" },
+          keyboardSubmit: { button: "Import", key: "Enter" },
+        };
+
+        const campaignsRecord = await measureScreen(
+          page,
+          "campaigns_import",
+          "Campaigns with Import campaign form",
+        );
+        await capture("final-390-campaigns-import.png", '[data-testid="import-form"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="import-error"]', '[data-testid="import-file-name"]'],
+        });
+
+        // Setup screen.
+        const setupOpened = await browserProof.openCampaignViaUi(page, campaignA.title);
+        assert.equal(setupOpened.screen, "setup", "campaign A opens in Setup");
+        await browserProof.waitForSetup(page);
+        for (const testId of [
+          "setup-title",
+          "setup-premise",
+          "setup-tone",
+          "setup-writing-directions",
+          "setup-player-name",
+          "setup-player-description",
+          "setup-content-setting",
+          "setup-content-limits",
+        ]) {
+          await element.locator(`[data-testid="${testId}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        }
+        const setupRecord = await measureScreen(page, "setup", "Campaign setup");
+
+        // Play and the Campaign tabs on the M1 campaign.
+        await browserProof.backToCampaigns(page);
+        const openedM1 = await browserProof.openCampaignViaUi(page, m1CampaignTitle);
+        assert.equal(openedM1.screen, "play", "M1 campaign opens in Play");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="choice-0"]').waitFor({ state: "visible", timeout: 20_000 });
+        for (const tab of ["play", "people", "quests", "world", "facts", "history", "settings"]) {
+          await element.locator(`[data-testid="tab-${tab}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        }
+        const sayRadio = element.locator('[data-testid="composer-kind-say"]');
+        const doRadio = element.locator('[data-testid="composer-kind-do"]');
+        const tryRadio = element.locator('[data-testid="composer-kind-try"]');
+        const sayDoTry = {
+          sayVisible: await sayRadio.isVisible(),
+          doVisible: await doRadio.isVisible(),
+          tryVisible: await tryRadio.isVisible(),
+          sayChecked: await sayRadio.isChecked(),
+        };
+        assert.equal(
+          sayDoTry.sayVisible && sayDoTry.doVisible && sayDoTry.tryVisible,
+          true,
+          "Say, Do, Try radios visible",
+        );
+
+        const composerTextarea = element.locator('[data-testid="composer-text"]');
+        const composerBeforeChoice = await composerTextarea.inputValue();
+        const choiceButton = element.locator('[data-testid="choice-0"]');
+        const choiceButtonText = ((await choiceButton.textContent()) ?? "").replace(/\s+/gu, " ").trim();
+        await choiceButton.focus();
+        await page.keyboard.press("Enter");
+        await waitForCondition(
+          async () => (await composerTextarea.inputValue()) !== composerBeforeChoice,
+          5_000,
+          "choice button keyboard activation fills the composer",
+        );
+        const composerAfterChoice = await composerTextarea.inputValue();
+        assert.ok(composerAfterChoice.length > 0, "choice button keyboard activation filled composer text");
+
+        await doRadio.focus();
+        await page.keyboard.press("Space");
+        await waitForCondition(async () => await doRadio.isChecked(), 5_000, "Do radio keyboard activation");
+        const composerDraftText = "Draft action kept across a reload.";
+        await composerTextarea.focus();
+        await page.keyboard.press("Control+A");
+        await page.keyboard.type(composerDraftText);
+        const composerTyped = await composerTextarea.inputValue();
+        assert.equal(composerTyped, composerDraftText, "composer draft typed by keyboard");
+        const playKeyboard = {
+          button: "choice-0",
+          key: "Enter",
+          choiceButtonText: choiceButtonText.slice(0, 80),
+          composerAfterChoice: composerAfterChoice.slice(0, 80),
+          radio: "Do",
+          radioKey: "Space",
+          radioChecked: await doRadio.isChecked(),
+          textField: "composer-text",
+          typedValue: composerTyped,
+        };
+        const playRecord = await measureScreen(page, "play", "Play with composer, choices, and Say/Do/Try");
+        const baselinePlayText = await browserProof.measureTavolaTextMetrics(page);
+        assert.ok(
+          Number.parseFloat(baselinePlayText.button?.fontSize ?? "0") > 0,
+          "baseline Play button font-size is measurable",
+        );
+        assert.ok(
+          Number.parseFloat(baselinePlayText.textarea?.fontSize ?? "0") > 0,
+          "baseline Play textarea font-size is measurable",
+        );
+        const playScreenshot = await capture("final-390-play.png", '[data-testid="composer"]', {
+          block: "end",
+          mustBeVisible: ['[data-testid="choices"]'],
+        });
+        const composerFullyVisible = (check) =>
+          check.targetRect.y >= 0 &&
+          check.targetRect.y + check.targetRect.height <= check.viewport.height &&
+          check.targetRect.x >= 0 &&
+          check.targetRect.x + check.targetRect.width <= check.viewport.width;
+        assert.equal(
+          composerFullyVisible(playScreenshot),
+          true,
+          `final-390-play.png composer fully visible: ${JSON.stringify(playScreenshot.targetRect)}`,
+        );
+        const playScreenshotTargets = {
+          normal: {
+            file: "final-390-play.png",
+            selector: '[data-testid="composer"]',
+            choicesPartlyInViewport: true,
+            composerRect: playScreenshot.targetRect,
+            viewport: playScreenshot.viewport,
+          },
+        };
+
+        for (const tab of ["people", "quests", "world", "facts"]) {
+          await browserProof.openCampaignTab(page, tab);
+          await delay(250);
+          const expected =
+            tab === "people"
+              ? "people-list"
+              : tab === "quests"
+                ? "quests-list"
+                : tab === "world"
+                  ? "world-list"
+                  : "active-facts-list";
+          await element.locator(`[data-testid="${expected}"]`).waitFor({ state: "visible", timeout: 15_000 });
+          const correctionTarget = correctionTargets[tab];
+          let correctionForm = null;
+          if (correctionTarget) {
+            correctionForm = await openCorrectionForm(element, correctionTarget);
+            correctionForms.normal.push({ tab, ...correctionForm });
+          }
+          const tabRecord = await measureScreen(
+            page,
+            `campaign_${tab}`,
+            correctionForm ? `Campaign ${tab} tab with Correct form open` : `Campaign ${tab} tab`,
+          );
+          if (correctionForm) tabRecord.correctionForm = correctionForm;
+        }
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="composer"]').waitFor({ state: "visible", timeout: 15_000 });
+        await delay(250);
+
+        // History.
+        await element.locator('[data-testid="tab-history"]').click();
+        await element
+          .locator('[data-testid="history-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element.locator('[data-testid="history-path"]').waitFor({ state: "visible", timeout: 15_000 });
+        const historyRecord = await measureScreen(page, "history", "History");
+        await capture("final-390-history.png", '[data-testid="history-screen"]', { block: "center" });
+
+        // Settings full form.
+        await element.locator('[data-testid="tab-settings"]').click();
+        await element
+          .locator('[data-testid="settings-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        for (const field of [
+          "title",
+          "premise",
+          "tone",
+          "writingDirections",
+          "playerName",
+          "playerDescription",
+          "contentSetting",
+          "contentLimits",
+        ]) {
+          await element
+            .locator(`[data-testid="settings-field-${field}"]`)
+            .waitFor({ state: "visible", timeout: 10_000 });
+        }
+        for (const testId of [
+          "settings-connection-picker",
+          "settings-save-connection",
+          "settings-save-fields",
+          "export-backup",
+        ]) {
+          await element.locator(`[data-testid="${testId}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        }
+        const settingsRecord = await measureScreen(page, "settings", "Settings full form");
+        await capture("final-390-settings.png", '[data-testid="settings-screen"]', {
+          block: "center",
+        });
+
+        const toneField = element.locator('[data-testid="settings-field-tone"]');
+        const savedTone = await toneField.inputValue();
+        const keyboardTone = "Tone typed by keyboard.";
+        assert.notEqual(keyboardTone, savedTone, "keyboard tone differs from saved tone");
+        await toneField.focus();
+        await page.keyboard.press("Control+A");
+        await page.keyboard.type(keyboardTone);
+        assert.equal(await toneField.inputValue(), keyboardTone, "Settings field typed by keyboard");
+        const discardFieldsButton = element.locator('[data-testid="settings-discard-fields"]');
+        await discardFieldsButton.waitFor({ state: "visible", timeout: 10_000 });
+        await discardFieldsButton.focus();
+        await page.keyboard.press("Enter");
+        await waitForCondition(
+          async () => (await toneField.inputValue()) === savedTone,
+          5_000,
+          "Settings discard button restores the saved tone",
+        );
+        const settingsKeyboard = {
+          textField: "settings-field-tone",
+          typedValue: keyboardTone,
+          valueAfterType: keyboardTone,
+          button: "Discard field edits",
+          key: "Enter",
+          valueAfterDiscard: await toneField.inputValue(),
+          savedTone,
+        };
+
+        // Local drafts: composer draft in session storage, Settings pending edits in memory.
+        const unsavedTone = "Unsaved settings tone for the reload check.";
+        await toneField.focus();
+        await page.keyboard.press("Control+A");
+        await page.keyboard.type(unsavedTone);
+        assert.equal(await toneField.inputValue(), unsavedTone, "unsaved Settings tone entered");
+        const composerStorageKey = `tavola:v1:composer:${m1CampaignId}`;
+        const storageState = await page.evaluate((composerKey) => {
+          const entries = {};
+          for (let index = 0; index < sessionStorage.length; index += 1) {
+            const key = sessionStorage.key(index);
+            if (!key || !key.startsWith("tavola:v1:")) continue;
+            entries[key] = sessionStorage.getItem(key);
+          }
+          return {
+            keys: Object.keys(entries).sort(),
+            composer: entries[composerKey] ?? null,
+            route: entries["tavola:v1:route"] ?? null,
+            settingsKeys: Object.keys(entries).filter((key) => /setting/u.test(key)),
+          };
+        }, composerStorageKey);
+        assert.ok(storageState.composer, "composer draft is stored in session storage");
+        assert.equal(
+          storageState.composer.includes(composerDraftText),
+          true,
+          "session storage composer draft contains the typed draft text",
+        );
+        assert.equal(
+          storageState.settingsKeys.length,
+          0,
+          "Settings pending edits are not stored in session storage",
+        );
+
+        await browserProof.reloadTavola(page);
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="composer-text"]').waitFor({ state: "visible", timeout: 15_000 });
+        await delay(300);
+        const restoredComposerText = await element.locator('[data-testid="composer-text"]').inputValue();
+        const restoredComposerKindDo = await element.locator('[data-testid="composer-kind-do"]').isChecked();
+        assert.equal(restoredComposerText, composerDraftText, "composer draft restored after reload");
+        assert.equal(restoredComposerKindDo, true, "composer kind restored after reload");
+        await element.locator('[data-testid="tab-settings"]').click();
+        await element
+          .locator('[data-testid="settings-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const toneAfterReload = await element.locator('[data-testid="settings-field-tone"]').inputValue();
+        assert.equal(toneAfterReload, savedTone, "unsaved Settings edit is not kept across reload");
+        const drafts = {
+          composerStorageKey,
+          composerSessionKeys: storageState.keys,
+          routeSessionValue: storageState.route,
+          composerStoredBeforeReload: storageState.composer,
+          composerDraftTyped: composerDraftText,
+          composerRestoredAfterReload: restoredComposerText,
+          composerKindDoRestoredAfterReload: restoredComposerKindDo,
+          settingsPendingInSessionStorage: storageState.settingsKeys,
+          settingsEditBeforeReload: unsavedTone,
+          settingsToneAfterReload: toneAfterReload,
+          savedTone,
+          settingsPendingPersisted: toneAfterReload === unsavedTone,
+          behavior: {
+            keptAcrossReload:
+              "Composer text and action kind stay in session storage per campaign. Setup draft and correction drafts also use session storage.",
+            notKeptAcrossReload:
+              "Pending Settings field edits are in memory only. A reload resets them to the saved campaign value. Pending Settings edits stay across tab switches until Save or Discard.",
+          },
+        };
+
+        // Focused textarea scrolling at 390x600.
+        await setViewport(page, 390, 600);
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="composer"]').waitFor({ state: "visible", timeout: 15_000 });
+        const composerAtShort = element.locator('[data-testid="composer-text"]');
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await delay(150);
+        const composerScrollBefore = await page.evaluate(() => window.scrollY);
+        await composerAtShort.focus();
+        await delay(250);
+        const composerFocusState = await composerAtShort.evaluate((node) => {
+          const rect = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return {
+            top: Math.round(rect.top * 100) / 100,
+            bottom: Math.round(rect.bottom * 100) / 100,
+            left: Math.round(rect.left * 100) / 100,
+            right: Math.round(rect.right * 100) / 100,
+            height: Math.round(rect.height * 100) / 100,
+            inViewport:
+              rect.top >= 0 &&
+              rect.bottom <= window.innerHeight &&
+              rect.left >= 0 &&
+              rect.right <= window.innerWidth,
+            scrollY: window.scrollY,
+            scrollMarginBlock: style.scrollMarginBlock,
+            scrollHeight: node.scrollHeight,
+            clientHeight: node.clientHeight,
+            scrollTop: node.scrollTop,
+          };
+        });
+        assert.equal(composerFocusState.inViewport, true, "focused Play composer is scrolled into view");
+        const longComposerText =
+          "Long composer draft for focused textarea scrolling at the restricted width. ".repeat(5).trim();
+        await page.keyboard.press("Control+A");
+        await page.keyboard.insertText(longComposerText);
+        await page.keyboard.type(" tail");
+        await delay(200);
+        const composerInternalScroll = await composerAtShort.evaluate((node) => ({
+          valueLength: node.value.length,
+          scrollHeight: node.scrollHeight,
+          clientHeight: node.clientHeight,
+          scrollTop: node.scrollTop,
+          selectionStart: node.selectionStart,
+          atEnd: node.selectionStart === node.value.length,
+          inViewport: (() => {
+            const rect = node.getBoundingClientRect();
+            return rect.top >= 0 && rect.bottom <= window.innerHeight;
+          })(),
+        }));
+        assert.ok(
+          composerInternalScroll.scrollHeight > composerInternalScroll.clientHeight,
+          "Play composer textarea scrolls a long value internally",
+        );
+        assert.ok(composerInternalScroll.scrollTop > 0, "Play composer textarea scrollTop moves to the end");
+        assert.equal(composerInternalScroll.atEnd, true, "Play composer caret moves to the end when typing");
+        assert.equal(composerInternalScroll.inViewport, true, "Play composer stays in view while typing");
+
+        await element.locator('[data-testid="tab-settings"]').click();
+        await element
+          .locator('[data-testid="settings-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const settingsTextarea = element.locator('[data-testid="settings-field-contentLimits"]');
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await delay(150);
+        const settingsScrollBefore = await page.evaluate(() => window.scrollY);
+        await settingsTextarea.focus();
+        await delay(250);
+        const settingsFocusState = await settingsTextarea.evaluate((node) => {
+          const rect = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return {
+            top: Math.round(rect.top * 100) / 100,
+            bottom: Math.round(rect.bottom * 100) / 100,
+            left: Math.round(rect.left * 100) / 100,
+            right: Math.round(rect.right * 100) / 100,
+            height: Math.round(rect.height * 100) / 100,
+            inViewport:
+              rect.top >= 0 &&
+              rect.bottom <= window.innerHeight &&
+              rect.left >= 0 &&
+              rect.right <= window.innerWidth,
+            scrollY: window.scrollY,
+            scrollMarginBlock: style.scrollMarginBlock,
+            scrollHeight: node.scrollHeight,
+            clientHeight: node.clientHeight,
+            scrollTop: node.scrollTop,
+          };
+        });
+        assert.equal(settingsFocusState.inViewport, true, "focused Settings textarea is scrolled into view");
+        const longSettingsText =
+          "Long content limits note for focused textarea scrolling at the restricted width. "
+            .repeat(5)
+            .trim();
+        await page.keyboard.press("Control+A");
+        await page.keyboard.insertText(longSettingsText);
+        await page.keyboard.type(" tail");
+        await delay(200);
+        const settingsInternalScroll = await settingsTextarea.evaluate((node) => ({
+          valueLength: node.value.length,
+          scrollHeight: node.scrollHeight,
+          clientHeight: node.clientHeight,
+          scrollTop: node.scrollTop,
+          selectionStart: node.selectionStart,
+          atEnd: node.selectionStart === node.value.length,
+          inViewport: (() => {
+            const rect = node.getBoundingClientRect();
+            return rect.top >= 0 && rect.bottom <= window.innerHeight;
+          })(),
+        }));
+        assert.ok(
+          settingsInternalScroll.scrollHeight > settingsInternalScroll.clientHeight,
+          "Settings textarea scrolls a long value internally",
+        );
+        assert.ok(settingsInternalScroll.scrollTop > 0, "Settings textarea scrollTop moves to the end");
+        assert.equal(
+          settingsInternalScroll.atEnd,
+          true,
+          "Settings textarea caret moves to the end when typing",
+        );
+        assert.equal(settingsInternalScroll.inViewport, true, "Settings textarea stays in view while typing");
+        const textareaScroll = {
+          viewport: { width: 390, height: 600 },
+          playComposer: {
+            scrollYBefore: composerScrollBefore,
+            focus: composerFocusState,
+            internalScroll: composerInternalScroll,
+          },
+          settingsContentLimits: {
+            scrollYBefore: settingsScrollBefore,
+            focus: settingsFocusState,
+            internalScroll: settingsInternalScroll,
+          },
+        };
+
+        // 200% host text size: prove the browser default-font preference, then write
+        // the host persisted fontSize storage value directly in the isolated profile.
+        await setViewport(page, 390, 844);
+        const zoomProfileDir = path.join(workDir, "text-zoom-profile");
+        const zoomMeasurements = [];
+        let zoomContext = null;
+        let zoomDetails = null;
+        let longTextWrap = null;
+        try {
+          zoomContext = await browserProof.launchTextZoomContext({
+            profileDir: zoomProfileDir,
+            preferredChannel: browserState.label,
+            viewport: { width: 390, height: 844 },
+          });
+          const zoomPage = zoomContext.pages()[0] ?? (await zoomContext.newPage());
+          // Prove the profile default font size preference took effect before the
+          // host page sets its own explicit root font size.
+          const blankPageDefaultFontSize = await zoomPage.evaluate(() => {
+            const probe = document.createElement("p");
+            probe.textContent = "Default font size probe";
+            probe.style.fontSize = "medium";
+            (document.body ?? document.documentElement).appendChild(probe);
+            const size = getComputedStyle(probe).fontSize;
+            probe.remove();
+            return size;
+          });
+          assert.equal(
+            blankPageDefaultFontSize,
+            "32px",
+            `Chromium profile default font size preference on a blank page: ${blankPageDefaultFontSize}`,
+          );
+          const zoomStarted = Date.now();
+          // First paint of the fresh profile shows the host tutorial and release
+          // announcement. Dismiss onboarding and let the host record the release
+          // announcement as seen, then reload into a clean Home page.
+          await zoomPage.goto(`${engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+          await browserProof.dismissOnboarding(zoomPage);
+          await delay(800);
+          await zoomPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
+          let zoomElement = await browserProof.ensureTavolaOpen(zoomPage);
+          await browserProof.waitForList(zoomPage);
+          await browserProof.closeMobileSidebar(zoomPage);
+          const browserPreferenceOnly = await browserProof.measureTavolaTextMetrics(zoomPage);
+          assert.equal(
+            browserPreferenceOnly.rootFontSize,
+            baselineText.rootFontSize,
+            "browser profile default font size is overridden by the host root font size",
+          );
+          const hostFontSizeBefore = await zoomPage.evaluate(() => {
+            try {
+              const raw = localStorage.getItem("marinara-engine-ui");
+              if (!raw) return null;
+              const parsed = JSON.parse(raw);
+              return parsed?.state?.fontSize ?? null;
+            } catch {
+              return null;
+            }
+          });
+          await zoomContext.addInitScript(() => {
+            try {
+              for (const key of ["marinara-engine-ui", "marinara-engine-ui:host"]) {
+                const raw = localStorage.getItem(key);
+                if (!raw) continue;
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.state && typeof parsed.state === "object") {
+                  parsed.state.fontSize = 34;
+                  localStorage.setItem(key, JSON.stringify(parsed));
+                }
+              }
+            } catch {
+              // Storage may be unavailable in a restricted profile.
+            }
+          });
+          await zoomPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
+          zoomElement = await browserProof.ensureTavolaOpen(zoomPage);
+          await browserProof.waitForList(zoomPage);
+          await browserProof.closeMobileSidebar(zoomPage);
+          const zoomOpenMs = Date.now() - zoomStarted;
+          const zoomMessage = await zoomElement
+            .locator('[data-testid="import-campaign"]')
+            .evaluate((node) => (node.textContent ?? "").trim());
+          assert.equal(zoomMessage, "Import campaign", "zoom Campaigns screen loaded");
+          const zoomTextMetrics = await browserProof.measureTavolaTextMetrics(zoomPage);
+          const rootFontSizeAfter = await zoomPage.evaluate(
+            () => getComputedStyle(document.documentElement).fontSize,
+          );
+          assert.equal(
+            rootFontSizeAfter,
+            "34px",
+            `host persisted fontSize storage write sets the root font size: ${rootFontSizeAfter}`,
+          );
+          assert.equal(
+            hostFontSizeBefore,
+            17,
+            `host persisted marinara-engine-ui state.fontSize default before the write: ${hostFontSizeBefore}`,
+          );
+          const baselineRoot = Number.parseFloat(baselineText.rootFontSize);
+          const zoomRoot = Number.parseFloat(zoomTextMetrics.rootFontSize);
+          const baselineHeading = Number.parseFloat(baselineText.heading?.fontSize ?? "0");
+          const zoomHeading = Number.parseFloat(zoomTextMetrics.heading?.fontSize ?? "0");
+          const baselineParagraph = Number.parseFloat(baselineText.paragraph?.fontSize ?? "0");
+          const zoomParagraph = Number.parseFloat(zoomTextMetrics.paragraph?.fontSize ?? "0");
+          assert.ok(
+            zoomRoot >= baselineRoot * 1.9,
+            `200% host text size root font-size: baseline ${baselineText.rootFontSize}, zoomed ${zoomTextMetrics.rootFontSize}`,
+          );
+          assert.ok(
+            baselineHeading > 0 && zoomHeading >= baselineHeading * 1.9,
+            `200% host text size heading font-size: baseline ${baselineText.heading?.fontSize}, zoomed ${zoomTextMetrics.heading?.fontSize}`,
+          );
+          assert.ok(
+            baselineParagraph > 0 && zoomParagraph >= baselineParagraph * 1.9,
+            `200% host text size paragraph font-size: baseline ${baselineText.paragraph?.fontSize}, zoomed ${zoomTextMetrics.paragraph?.fontSize}`,
+          );
+
+          const zoomMeasureScreen = async (id, label) => {
+            const record = await measureScreen(zoomPage, id, label, { record: false });
+            zoomMeasurements.push(record);
+            return record;
+          };
+
+          // Zoom Campaigns and Import form.
+          const zoomImportButton = zoomElement.locator('[data-testid="import-campaign"]');
+          await zoomImportButton.click();
+          await zoomElement
+            .locator('[data-testid="import-form"]')
+            .waitFor({ state: "visible", timeout: 10_000 });
+          const zoomFileInput = zoomElement.locator('[data-testid="import-file"]');
+          await zoomFileInput.setInputFiles({
+            name: "not-a-backup.json",
+            mimeType: "application/json",
+            buffer: Buffer.from("{ not valid json", "utf8"),
+          });
+          const zoomSubmit = zoomElement.locator('[data-testid="import-submit"]');
+          await waitForCondition(
+            async () => !(await zoomSubmit.isDisabled()),
+            10_000,
+            "zoom import submit enabled",
+          );
+          await zoomSubmit.click();
+          await zoomElement
+            .locator('[data-testid="import-error"]')
+            .waitFor({ state: "visible", timeout: 10_000 });
+          await zoomMeasureScreen(
+            "zoom200_campaigns_import",
+            "Campaigns with Import form at 200% host text size",
+          );
+          await captureOn(zoomPage, "final-390-zoom200-campaigns.png", '[data-testid="import-form"]', {
+            block: "center",
+            mustBeVisible: ['[data-testid="import-error"]', '[data-testid="import-file-name"]'],
+          });
+
+          // Zoom Setup.
+          const zoomSetupOpened = await browserProof.openCampaignViaUi(zoomPage, campaignA.title);
+          assert.equal(zoomSetupOpened.screen, "setup", "zoom campaign A opens in Setup");
+          await browserProof.waitForSetup(zoomPage);
+          for (const testId of [
+            "setup-title",
+            "setup-premise",
+            "setup-tone",
+            "setup-writing-directions",
+            "setup-player-name",
+            "setup-player-description",
+            "setup-content-setting",
+            "setup-content-limits",
+          ]) {
+            await zoomElement
+              .locator(`[data-testid="${testId}"]`)
+              .waitFor({ state: "visible", timeout: 10_000 });
+          }
+          await zoomMeasureScreen("zoom200_setup", "Campaign setup at 200% host text size");
+          await browserProof.backToCampaigns(zoomPage);
+
+          // Zoom Play.
+          const zoomOpened = await browserProof.openCampaignViaUi(zoomPage, m1CampaignTitle);
+          assert.equal(zoomOpened.screen, "play", "zoom M1 campaign opens in Play");
+          await browserProof.waitForPlay(zoomPage);
+          await zoomElement
+            .locator('[data-testid="choice-0"]')
+            .waitFor({ state: "visible", timeout: 20_000 });
+          await zoomMeasureScreen("zoom200_play", "Play at 200% host text size");
+          const zoomPlayText = await browserProof.measureTavolaTextMetrics(zoomPage);
+          const baselinePlayButton = Number.parseFloat(baselinePlayText.button?.fontSize ?? "0");
+          const zoomPlayButton = Number.parseFloat(zoomPlayText.button?.fontSize ?? "0");
+          const baselinePlayTextarea = Number.parseFloat(baselinePlayText.textarea?.fontSize ?? "0");
+          const zoomPlayTextarea = Number.parseFloat(zoomPlayText.textarea?.fontSize ?? "0");
+          assert.ok(
+            baselinePlayButton > 0 && zoomPlayButton >= baselinePlayButton * 1.9,
+            `200% host text size Play button font-size: baseline ${baselinePlayText.button?.fontSize}, zoomed ${zoomPlayText.button?.fontSize}`,
+          );
+          assert.ok(
+            baselinePlayTextarea > 0 && zoomPlayTextarea >= baselinePlayTextarea * 1.9,
+            `200% host text size Play textarea font-size: baseline ${baselinePlayText.textarea?.fontSize}, zoomed ${zoomPlayText.textarea?.fontSize}`,
+          );
+          const zoomPlayScreenshot = await captureOn(
+            zoomPage,
+            "final-390-zoom200-play.png",
+            '[data-testid="composer"]',
+            {
+              block: "end",
+              mustBeVisible: ['[data-testid="choices"]'],
+            },
+          );
+          assert.equal(
+            composerFullyVisible(zoomPlayScreenshot),
+            true,
+            `final-390-zoom200-play.png composer fully visible: ${JSON.stringify(zoomPlayScreenshot.targetRect)}`,
+          );
+          playScreenshotTargets.zoom200 = {
+            file: "final-390-zoom200-play.png",
+            selector: '[data-testid="composer"]',
+            choicesPartlyInViewport: true,
+            composerRect: zoomPlayScreenshot.targetRect,
+            viewport: zoomPlayScreenshot.viewport,
+          };
+
+          // Zoom Campaign tabs, with Correct forms on People, World, and Facts.
+          for (const tab of ["people", "quests", "world", "facts"]) {
+            await browserProof.openCampaignTab(zoomPage, tab);
+            await delay(250);
+            const expected =
+              tab === "people"
+                ? "people-list"
+                : tab === "quests"
+                  ? "quests-list"
+                  : tab === "world"
+                    ? "world-list"
+                    : "active-facts-list";
+            await zoomElement
+              .locator(`[data-testid="${expected}"]`)
+              .waitFor({ state: "visible", timeout: 15_000 });
+            const correctionTarget = correctionTargets[tab];
+            let correctionForm = null;
+            if (correctionTarget) {
+              correctionForm = await openCorrectionForm(zoomElement, correctionTarget);
+              correctionForms.zoom200.push({ tab, ...correctionForm });
+            }
+            const tabRecord = await zoomMeasureScreen(
+              `zoom200_campaign_${tab}`,
+              correctionForm
+                ? `Campaign ${tab} tab with Correct form open at 200% host text size`
+                : `Campaign ${tab} tab at 200% host text size`,
+            );
+            if (correctionForm) tabRecord.correctionForm = correctionForm;
+          }
+
+          // Zoom History.
+          await zoomElement.locator('[data-testid="tab-history"]').click();
+          await zoomElement
+            .locator('[data-testid="history-screen"]')
+            .waitFor({ state: "visible", timeout: 15_000 });
+          await zoomElement
+            .locator('[data-testid="history-path"]')
+            .waitFor({ state: "visible", timeout: 15_000 });
+          await zoomMeasureScreen("zoom200_history", "History at 200% host text size");
+
+          // Zoom Settings.
+          await zoomElement.locator('[data-testid="tab-settings"]').click();
+          await zoomElement
+            .locator('[data-testid="settings-screen"]')
+            .waitFor({ state: "visible", timeout: 15_000 });
+          for (const field of [
+            "title",
+            "premise",
+            "tone",
+            "writingDirections",
+            "playerName",
+            "playerDescription",
+            "contentSetting",
+            "contentLimits",
+          ]) {
+            await zoomElement
+              .locator(`[data-testid="settings-field-${field}"]`)
+              .waitFor({ state: "visible", timeout: 10_000 });
+          }
+          for (const testId of [
+            "settings-connection-picker",
+            "settings-save-connection",
+            "settings-save-fields",
+            "export-backup",
+          ]) {
+            await zoomElement
+              .locator(`[data-testid="${testId}"]`)
+              .waitFor({ state: "visible", timeout: 10_000 });
+          }
+          await zoomMeasureScreen("zoom200_settings", "Settings full form at 200% host text size");
+          await captureOn(zoomPage, "final-390-zoom200-settings.png", '[data-testid="settings-screen"]', {
+            block: "center",
+          });
+
+          // Long unbroken fact text: submit a UI correction on the Facts tab, then
+          // check wrapping at 390px and at 200% host text size.
+          const longFactText = "UnbrokenHarborFact".repeat(8);
+          assert.ok(
+            longFactText.length === 144 && !/\s/u.test(longFactText),
+            `long unbroken fact text length and shape: ${longFactText.length}`,
+          );
+          await element.locator('[data-testid="tab-facts"]').click();
+          await element
+            .locator('[data-testid="campaign-facts"]')
+            .waitFor({ state: "visible", timeout: 15_000 });
+          await element
+            .locator('[data-testid="active-facts-list"]')
+            .waitFor({ state: "visible", timeout: 15_000 });
+          const longCorrectionForm = await openCorrectionForm(element, correctionTargets.facts);
+          correctionForms.normal.push({
+            tab: "facts_long_text",
+            ...longCorrectionForm,
+            purpose: "long unbroken fact text correction",
+          });
+          const longFactField = element.locator('[data-testid="correction-field-fact-1-text"]');
+          await longFactField.fill(longFactText);
+          assert.equal(
+            await longFactField.inputValue(),
+            longFactText,
+            "long unbroken fact text entered in the Correct form",
+          );
+          const longCorrectionResponsePromise = page.waitForResponse(
+            (candidate) => {
+              const pathname = new URL(candidate.url()).pathname;
+              return (
+                candidate.request().method() === "POST" &&
+                /^\/api\/tavola\/campaigns\/[^/]+\/corrections$/u.test(pathname)
+              );
+            },
+            { timeout: 30_000 },
+          );
+          await element.locator('[data-testid="correction-save-fact-1"]').click();
+          const longCorrectionResponse = await longCorrectionResponsePromise;
+          const longCorrectionBody = await longCorrectionResponse.json();
+          assert.equal(
+            longCorrectionResponse.status(),
+            200,
+            `long fact correction status: ${longCorrectionResponse.status()} ${JSON.stringify(longCorrectionBody)}`,
+          );
+          assert.equal(longCorrectionBody?.status, "committed", "long fact correction committed");
+          const longCorrectionRequest = longCorrectionResponse.request().postDataJSON();
+          await waitForCondition(
+            async () => {
+              const heading = await element
+                .locator('[data-testid="fact-record"][data-record-id="fact:1"] h4')
+                .textContent()
+                .catch(() => null);
+              return (heading ?? "").includes(longFactText);
+            },
+            15_000,
+            "long unbroken fact text appears in the Facts view",
+          );
+          const longTextNormalRecord = await measureScreen(
+            page,
+            "campaign_facts_long_text",
+            "Campaign Facts tab with long unbroken fact text",
+          );
+          const measureLongTextWrap = async (targetPage) =>
+            targetPage.evaluate((expectedText) => {
+              const host = document.querySelector("marinara-capability-tavola");
+              const root = host?.shadowRoot;
+              const heading = root?.querySelector('[data-testid="fact-record"][data-record-id="fact:1"] h4');
+              const rect = heading?.getBoundingClientRect();
+              const style = heading ? getComputedStyle(heading) : null;
+              const viewportWidth = window.innerWidth;
+              return {
+                viewportWidth,
+                innerWidth: window.innerWidth,
+                documentScrollWidth: document.documentElement.scrollWidth,
+                hostClientWidth: host?.clientWidth ?? 0,
+                hostScrollWidth: host?.scrollWidth ?? 0,
+                rootFontSize: getComputedStyle(document.documentElement).fontSize,
+                headingContainsExpected: (heading?.textContent ?? "").includes(expectedText),
+                headingTextLength: heading?.textContent?.length ?? 0,
+                headingLeft: rect ? Math.round(rect.left * 100) / 100 : null,
+                headingRight: rect ? Math.round(rect.right * 100) / 100 : null,
+                headingWidth: rect ? Math.round(rect.width * 100) / 100 : null,
+                headingScrollWidth: heading?.scrollWidth ?? null,
+                headingClientWidth: heading?.clientWidth ?? null,
+                overflowWrap: style?.overflowWrap ?? null,
+                widthWithinViewport: rect
+                  ? rect.left >= -1 && rect.right <= viewportWidth + 1 && rect.width <= viewportWidth
+                  : false,
+                wrapsWithoutOverflow: heading ? heading.scrollWidth <= heading.clientWidth + 1 : false,
+              };
+            }, longFactText);
+          const assertLongTextWrap = (wrap, label, expectedRootFontSize) => {
+            assert.equal(wrap.rootFontSize, expectedRootFontSize, `${label}: root font size`);
+            assert.equal(wrap.headingContainsExpected, true, `${label}: fact heading shows the long text`);
+            assert.equal(
+              wrap.widthWithinViewport,
+              true,
+              `${label}: fact heading width stays within the viewport: ${JSON.stringify({
+                left: wrap.headingLeft,
+                right: wrap.headingRight,
+                width: wrap.headingWidth,
+                viewportWidth: wrap.viewportWidth,
+              })}`,
+            );
+            assert.equal(
+              wrap.wrapsWithoutOverflow,
+              true,
+              `${label}: fact heading wraps without internal horizontal scroll: ${JSON.stringify({
+                scrollWidth: wrap.headingScrollWidth,
+                clientWidth: wrap.headingClientWidth,
+              })}`,
+            );
+            assert.equal(
+              wrap.documentScrollWidth,
+              wrap.innerWidth,
+              `${label}: document scroll width equals inner width`,
+            );
+            assert.ok(
+              wrap.hostScrollWidth <= wrap.hostClientWidth + 1,
+              `${label}: host scroll width matches client width: ${wrap.hostScrollWidth}/${wrap.hostClientWidth}`,
+            );
+          };
+          const normalLongWrap = await measureLongTextWrap(page);
+          assertLongTextWrap(normalLongWrap, "long fact text at 390px", baselineText.rootFontSize);
+          await browserProof.reloadTavola(zoomPage);
+          await browserProof.waitForPlay(zoomPage);
+          await zoomElement.locator('[data-testid="tab-facts"]').click();
+          await zoomElement
+            .locator('[data-testid="campaign-facts"]')
+            .waitFor({ state: "visible", timeout: 15_000 });
+          await zoomElement
+            .locator('[data-testid="active-facts-list"]')
+            .waitFor({ state: "visible", timeout: 15_000 });
+          await delay(250);
+          const zoomLongRecord = await zoomMeasureScreen(
+            "zoom200_campaign_facts_long_text",
+            "Campaign Facts tab with long unbroken fact text at 200% host text size",
+          );
+          const zoomLongWrap = await measureLongTextWrap(zoomPage);
+          assertLongTextWrap(zoomLongWrap, "long fact text at 200% host text size", "34px");
+          longTextWrap = {
+            text: longFactText,
+            length: longFactText.length,
+            noWhitespace: !/\s/u.test(longFactText),
+            correction: {
+              status: longCorrectionResponse.status(),
+              result: longCorrectionBody?.status,
+              turnId: longCorrectionBody?.turnId ?? null,
+              requestId: longCorrectionRequest?.requestId ?? null,
+              edits: longCorrectionRequest?.edits ?? null,
+            },
+            normal390: {
+              screen: "campaign_facts_long_text",
+              wrap: normalLongWrap,
+              overflow: longTextNormalRecord.overflow,
+            },
+            zoom200: {
+              screen: "zoom200_campaign_facts_long_text",
+              wrap: zoomLongWrap,
+              overflow: zoomLongRecord.overflow,
+            },
+          };
+
+          zoomDetails = {
+            method:
+              "One Chromium persistent context with a fresh profile at 390x844 CSS px (browser width restriction, not physical phone). The profile directory is removed before launch and again after the context closes. The profile Preferences set webkit.webprefs.default_font_size=32 and webkit.webprefs.default_fixed_font_size=26. A blank page in that profile measured a font-size: medium element at 32px, which proves the Chromium profile default-font preference is active in that profile. Home overrides that preference with its own root font size: on the loaded Home page the computed root font size stayed at 17px, so the browser default-font preference is not the effective 200% source. The effective 200% host text size was set by a context init script that parses the isolated profile localStorage keys marinara-engine-ui and marinara-engine-ui:host, and for each present JSON object with a state object sets state.fontSize = 34; the marinara-engine-ui stored JSON state.fontSize value changed from 17 to 34, which is 200% of the default 17. The step did not use the host Settings UI and did not use browser default-font zoom. This write depends on the host storage key name and shape (marinara-engine-ui JSON with a top-level state object and state.fontSize) at Engine commit c5a55b0e430a8a80b68fce284edc54a90cfdc7ac; the step asserts that the computed root font size is 34px to detect host storage drift. No deviceScaleFactor, CSS transform, or page zoom was used.",
+            profileRelativeDir: "text-zoom-profile",
+            openMs: zoomOpenMs,
+            baseline: baselineText,
+            defaultFontSizeProof: {
+              page: "about:blank in the text-zoom-profile context",
+              elementStyle: "font-size: medium",
+              measuredFontSize: blankPageDefaultFontSize,
+              preferenceTakeEffect: blankPageDefaultFontSize === "32px",
+            },
+            browserPreferenceOnly,
+            fontSizeStorageWrite: {
+              storageKey: "marinara-engine-ui",
+              storageShape: "JSON object with top-level state object and state.fontSize number",
+              stateField: "fontSize",
+              engineCommit: PINNED_ENGINE_COMMIT,
+              defaultSize: hostFontSizeBefore,
+              appliedSize: 34,
+              writeMechanism:
+                "context.addInitScript parses localStorage keys marinara-engine-ui and marinara-engine-ui:host, then sets state.fontSize = 34 on each present JSON object with a state object",
+              usedHostSettingsUi: false,
+              usedBrowserDefaultFontZoom: false,
+              rootFontSizeBefore: browserPreferenceOnly.rootFontSize,
+              rootFontSizeAfter,
+              note: "The host app overrides the browser default font size with its own persisted root font size value. The effective 200% size is the direct storage write of 17 to 34, not the host Settings UI and not browser default-font zoom.",
+            },
+            coupling: {
+              hostStorageKey: "marinara-engine-ui",
+              hostStorageShape: "JSON with state.fontSize",
+              engineCommit: PINNED_ENGINE_COMMIT,
+              driftDetection: "asserts computed documentElement font size is 34px",
+            },
+            zoomed: zoomTextMetrics,
+            rootFontSizeRatio: zoomRoot / baselineRoot,
+            headingFontSizeRatio: zoomHeading / baselineHeading,
+            paragraphFontSizeRatio: zoomParagraph / baselineParagraph,
+            playBaseline: baselinePlayText,
+            playZoomed: zoomPlayText,
+            buttonFontSizeRatio: zoomPlayButton / baselinePlayButton,
+            textareaFontSizeRatio: zoomPlayTextarea / baselinePlayTextarea,
+            limits:
+              "Font sizes in rem and inherited text scale with the host root font size. Home CSS sizes written in px (16px padding, 1px borders, 44px minimum targets, 2px focus outline) do not scale. The browser profile default-font preference is active in the profile but has no effect on the host page because the host sets an explicit root font size.",
+            measurements: zoomMeasurements,
+          };
+        } finally {
+          if (zoomContext) await zoomContext.close().catch(() => undefined);
+          await rm(zoomProfileDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+
+        const keyboard = {
+          campaignsImport: {
+            button: importFormRecord.keyboardOpen,
+            submit: importFormRecord.keyboardSubmit,
+            field:
+              "Campaigns/Import has one native file input. It was focused and selected with setInputFiles (a native file input does not accept typed text).",
+            fileSelected: selectedFile,
+          },
+          setup: {
+            fields: 8,
+            note: "Setup fields were present and labeled; keyboard typing was checked on Play and Settings.",
+          },
+          play: playKeyboard,
+          settings: settingsKeyboard,
+        };
+
+        const notes = [
+          "Browser width restriction, not physical phone. Physical keyboard, touch, sleep/resume, and remote-path checks remain pending for a real phone.",
+          "Host Engine chrome outside the Tavola element is out of scope for the overflow measurement.",
+          "Pending Settings field edits stay across tab switches in memory and are not kept across a page reload; the composer draft is kept in session storage.",
+          "The 200% host text size is produced by directly writing the host persisted marinara-engine-ui localStorage state.fontSize value from 17 to 34 in the isolated profile through an init script that also checks the marinara-engine-ui:host key shape. It is not set through the host Settings UI and is not browser default-font zoom.",
+        ];
+
+        return {
+          summary:
+            "Browser width restriction, not physical phone. At 390x844 CSS px, Campaigns with Import form, Setup, Play, People, Quests, World, Facts, History, and the full Settings form showed no horizontal overflow, visible and labeled controls, every interactive target at least 44x44 CSS px, keyboard activation and text entry, preserved composer draft, and focused-textarea scrolling at 390x600. The People, World, and Facts tabs were also measured with their Correct forms open, including form textareas, selects, inputs, and the Save control in overflow, visibility, target, and focus checks. A UI correction set a fact text to a 144-character value with no spaces; at 390px and at 200% host text size the fact heading stayed within the viewport, wrapped without internal horizontal scroll, left document scroll width equal to window inner width, and produced no overflow offenders. Each visited focus-walk control matched :focus-visible and had a focused outline or box-shadow that differed from its own unfocused style. The walk visited every expected Tab stop; non-checked radios in the native Say/Do/Try group are listed exceptions. For 200% host text size, a blank page in the Chromium profile computed a font-size: medium element as 32px, which proves the browser default-font preference is active in that profile, but Home overrides it with its own root font size and the loaded Home page stayed at 17px. The effective 200% size came from directly writing the host persisted marinara-engine-ui localStorage fontSize value from 17 to 34 in the isolated profile through an init script, not through the host Settings UI and not through browser default-font zoom. That write depends on the host storage key name and shape (marinara-engine-ui JSON with state.fontSize) at Engine c5a55b0, and the step asserts the computed root font size is 34px to detect drift. Computed root, heading, paragraph, and Play button and textarea font sizes were at least 1.9 times the baseline. Every screen covered at 390px, including Campaigns with Import form, Setup, Play, People, Quests, World, Facts with open Correct forms on People, World, and Facts, History, Settings, and the long unbroken fact text case, was rechecked at 200% host text size for overflow, visibility, 44px targets, and the full focus walk. Raw measurements are in the step details and platform summary.",
+          label: "browser width restriction, not physical phone",
+          viewport: { normal: { width: 390, height: 844 }, textareaScroll: { width: 390, height: 600 } },
+          importForm: importFormRecord,
+          measurements,
+          correctionForms,
+          longTextWrap,
+          playScreenshotTargets,
+          keyboard,
+          drafts,
+          textareaScroll,
+          zoom: zoomDetails,
+          screenshotChecks,
+          screenshots,
+          notes,
+          pendingForRealPhone: [
+            "on-screen keyboard",
+            "touch input and gestures",
+            "sleep and resume",
+            "remote network path",
+          ],
+        };
       },
     );
 

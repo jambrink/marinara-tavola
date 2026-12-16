@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { activate } from "../src/server/index.ts";
+import { MAX_RAW_RESPONSE_CHARS } from "../src/server/probe-runner.ts";
 import { createTavolaService } from "../src/server/service.ts";
 import { registerTavolaRoutes } from "../src/server/routes.ts";
 import {
@@ -13,6 +14,7 @@ import {
   defaultProbeResponse,
   turnListCalls,
   waitForJob,
+  waitForOpeningJob,
 } from "./fake-host.mjs";
 
 async function setup(connectionDefinitions = { "conn-1": {} }) {
@@ -355,6 +357,11 @@ test("probe success returns validated beats and metrics without changing campaig
   );
   assert.deepEqual(metrics.semanticErrorCodes, []);
   assert.equal(metrics.capacityFailure, false);
+  assert.deepEqual(settled.body.rawResponses, {
+    first: defaultProbeResponse(),
+    repair: null,
+    truncated: { first: false, repair: false },
+  });
 
   assert.deepEqual(host.models.calls.resolveRequests, [{ connectionId: "conn-1" }]);
   assert.equal(host.models.calls.fitContext, 1);
@@ -414,6 +421,145 @@ test("a format failure gets one repair call and can succeed", async (t) => {
   assert.ok(settled.body.result.beats.length > 0);
   assert.ok(JSON.stringify(host.models.calls.chatInputs[1].messages).includes("This is not JSON."));
   assert.ok(JSON.stringify(host.models.calls.chatInputs[1].messages).includes("json.not_json"));
+  assert.deepEqual(settled.body.rawResponses, {
+    first: "This is not JSON.",
+    repair: defaultProbeResponse(),
+    truncated: { first: false, repair: false },
+  });
+});
+
+test("probe raw responses stay on the probe view and are bounded", async (t) => {
+  const longText = "x".repeat(MAX_RAW_RESPONSE_CHARS + 500);
+  const host = await setup({
+    "conn-1": {
+      chat: () => ({ content: longText, finishReason: "stop" }),
+    },
+  });
+  t.after(() => host.cleanup());
+  const created = await createCampaign(host.invoke);
+  const started = await host.invoke("POST", `/campaigns/${created.campaign.id}/probes`, {
+    action: { kind: "say", text: "Hello." },
+  });
+  const settled = await waitForJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "failed");
+  assert.equal(settled.body.error.code, "format_invalid");
+  assert.equal(settled.body.rawResponses.first.length, MAX_RAW_RESPONSE_CHARS);
+  assert.equal(settled.body.rawResponses.repair.length, MAX_RAW_RESPONSE_CHARS);
+  assert.deepEqual(settled.body.rawResponses.truncated, { first: true, repair: true });
+  const detail = await host.invoke("GET", `/campaigns/${created.campaign.id}`);
+  assert.equal(JSON.stringify(detail.body).includes(longText), false);
+  assert.equal(Object.hasOwn(detail.body, "rawResponses"), false);
+});
+
+test("a raw response cap boundary does not split a surrogate pair", async (t) => {
+  const prefix = "a".repeat(MAX_RAW_RESPONSE_CHARS - 1);
+  const content = `${prefix}\u{1f600}b`;
+  const host = await setup({
+    "conn-1": {
+      chat: () => ({ content, finishReason: "stop" }),
+    },
+  });
+  t.after(() => host.cleanup());
+  const created = await createCampaign(host.invoke);
+  const started = await host.invoke("POST", `/campaigns/${created.campaign.id}/probes`, {
+    action: { kind: "say", text: "Hello." },
+  });
+  const settled = await waitForJob(host.invoke, started.body.jobId);
+  assert.equal(settled.status, 200);
+  assert.equal(settled.body.rawResponses.first, prefix);
+  assert.equal(settled.body.rawResponses.first.length, MAX_RAW_RESPONSE_CHARS - 1);
+  const lastCode = settled.body.rawResponses.first.charCodeAt(settled.body.rawResponses.first.length - 1);
+  assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false);
+  assert.deepEqual(settled.body.rawResponses.truncated, { first: true, repair: true });
+});
+
+test("the generic job view omits raw responses and the probe cancel view returns the probe view", async (t) => {
+  // Turn and opening jobs use GET /jobs/:jobId. That generic JobView has no
+  // metrics, result, or rawResponses keys.
+  const openHost = await setup();
+  t.after(() => openHost.cleanup());
+  const openedCampaign = await createCampaign(openHost.invoke);
+  const opened = await openHost.invoke("POST", `/campaigns/${openedCampaign.campaign.id}/opening`, {
+    requestId: "req-generic-job-view",
+    expectedHeadRequestId: null,
+  });
+  assert.equal(opened.status, 202, JSON.stringify(opened.body));
+  const openingJob = await waitForOpeningJob(openHost.invoke, opened.body.jobId);
+  assert.equal(openingJob.status, 200);
+  assert.equal(openingJob.body.kind, "opening");
+  assert.equal(openingJob.body.status, "committed");
+  assert.equal(Object.hasOwn(openingJob.body, "rawResponses"), false);
+  assert.equal(Object.hasOwn(openingJob.body, "metrics"), false);
+  assert.equal(Object.hasOwn(openingJob.body, "result"), false);
+
+  // POST /probes/:jobId/cancel is a privileged probe route. It returns the same
+  // ProbeJobView shape as GET /probes/:jobId, with rawResponses always present
+  // as { first, repair, truncated } and no result on a cancelled job.
+  let resolveChat;
+  const pending = new Promise((resolve) => {
+    resolveChat = resolve;
+  });
+  const probeHost = await setup({ "conn-1": { chat: () => pending } });
+  t.after(() => probeHost.cleanup());
+  const probeCampaign = await createCampaign(probeHost.invoke);
+  const started = await probeHost.invoke("POST", `/campaigns/${probeCampaign.campaign.id}/probes`, {
+    action: { kind: "say", text: "Hello." },
+  });
+  assert.equal(started.status, 202);
+  const deadline = Date.now() + 500;
+  while (probeHost.models.calls.chatComplete < 1 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(probeHost.models.calls.chatComplete, 1);
+  const cancelled = await probeHost.invoke("POST", `/probes/${started.body.jobId}/cancel`);
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(Object.keys(cancelled.body).sort(), [
+    "campaignId",
+    "error",
+    "finishedAt",
+    "jobId",
+    "metrics",
+    "rawResponses",
+    "requestId",
+    "startedAt",
+    "status",
+  ]);
+  assert.equal(cancelled.body.status, "cancelled");
+  assert.deepEqual(cancelled.body.rawResponses, {
+    first: null,
+    repair: null,
+    truncated: { first: false, repair: false },
+  });
+  assert.equal(cancelled.body.result, undefined);
+  const genericProbeJob = await probeHost.invoke("GET", `/jobs/${started.body.jobId}`);
+  assert.equal(genericProbeJob.status, 200);
+  assert.equal(Object.hasOwn(genericProbeJob.body, "rawResponses"), false);
+  resolveChat({
+    content: defaultProbeResponse(),
+    finishReason: "stop",
+    usage: { promptTokens: 1, completionTokens: 1 },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+});
+
+test("a raw response exactly at the 64 Ki limit is not marked truncated", async (t) => {
+  const base = defaultProbeResponse();
+  const padded = base + " ".repeat(MAX_RAW_RESPONSE_CHARS - base.length);
+  assert.equal(padded.length, MAX_RAW_RESPONSE_CHARS);
+  const host = await setup({
+    "conn-1": {
+      chat: () => ({ content: padded, finishReason: "stop" }),
+    },
+  });
+  t.after(() => host.cleanup());
+  const created = await createCampaign(host.invoke);
+  const started = await host.invoke("POST", `/campaigns/${created.campaign.id}/probes`, {
+    action: { kind: "say", text: "Hello." },
+  });
+  const settled = await waitForJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "succeeded", JSON.stringify(settled.body.error));
+  assert.equal(settled.body.rawResponses.first.length, MAX_RAW_RESPONSE_CHARS);
+  assert.deepEqual(settled.body.rawResponses.truncated, { first: false, repair: false });
 });
 
 test("a failed repair fails the job with format_invalid", async (t) => {

@@ -1,6 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { EVAL_PROMPTS } from "../scripts/eval-prompts.mjs";
 import {
   DEFAULT_ENGINE_URL,
@@ -9,18 +24,30 @@ import {
   buildPromptReportEntry,
   buildReport,
   isLoopbackHost,
+  isPathInsideOrEqual,
   normalizeEngineUrl,
   numericStats,
   parseEvaluateArgs,
+  RAW_RESPONSES_MISSING_WARNING,
+  rawProbeFileNames,
+  shouldWarnMissingRawResponses,
   renderReportMarkdown,
+  sanitizeRawLabel,
   summarizeResultStructure,
 } from "../scripts/lib/evaluate.mjs";
+import {
+  assertOutputOutsideRepository,
+  prepareRawRetentionDir,
+  writeRawRetentionIndex,
+  writeRawRetentionProbe,
+} from "../scripts/lib/raw-retention.mjs";
 import { rescoreReport } from "../scripts/lib/rescore.mjs";
 import { REF_SHAPES } from "../src/core/ref-shape.ts";
 import { SEMANTIC_ITEM_KINDS, SEMANTIC_VIOLATION_EFFECTS } from "../src/core/semantic-effects.ts";
 import { REASONING_EFFORTS } from "../src/server/probe-runner.ts";
 
 const CONNECTION = "conn-eval-1";
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function emptyRejectedByKind() {
   const counts = {};
@@ -1040,4 +1067,570 @@ test("structure summary ignores prose fields and missing results", () => {
   assert.equal(structure.changes.scene, true);
   assert.equal(structure.checkPresent, true);
   assert.equal(JSON.stringify(structure).includes("PROSE"), false);
+});
+
+test("retain-raw arguments require a value and refuse repository and report paths", async () => {
+  assert.equal(parseEvaluateArgs(["--connection", CONNECTION], {}, { maxCount: 20 }).retainRaw, null);
+  assert.throws(
+    () => parseEvaluateArgs(["--connection", CONNECTION, "--retain-raw"], {}, { maxCount: 20 }),
+    /needs a value/,
+  );
+  assert.throws(
+    () => parseEvaluateArgs(["--connection", CONNECTION, "--retain-raw="], {}, { maxCount: 20 }),
+    /must not be empty/,
+  );
+  assert.throws(
+    () =>
+      parseEvaluateArgs(["--connection", CONNECTION, "--retain-raw", "raw-output"], {}, { cwd: REPO_ROOT }),
+    /outside the repository directory/,
+  );
+  assert.throws(
+    () =>
+      parseEvaluateArgs(
+        ["--connection", CONNECTION, "--retain-raw", path.join(REPO_ROOT, "raw-output")],
+        {},
+        { cwd: REPO_ROOT },
+      ),
+    /outside the repository directory/,
+  );
+
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-args-"));
+  try {
+    assert.throws(
+      () =>
+        parseEvaluateArgs(
+          ["--connection", CONNECTION, "--out", "reports", "--retain-raw", "reports/raw"],
+          {},
+          { cwd: temp },
+        ),
+      /outside the --out report directory/,
+    );
+    assert.throws(
+      () =>
+        parseEvaluateArgs(
+          ["--connection", CONNECTION, "--out", "reports", "--retain-raw", "reports"],
+          {},
+          { cwd: temp },
+        ),
+      /outside the --out report directory/,
+    );
+    // A child named like "..raw" is inside the repository or report directory.
+    assert.equal(isPathInsideOrEqual(path.join(REPO_ROOT, "..raw"), REPO_ROOT), true);
+    assert.equal(isPathInsideOrEqual(path.join(REPO_ROOT, "..", "sibling"), REPO_ROOT), false);
+    assert.throws(
+      () => parseEvaluateArgs(["--connection", CONNECTION, "--retain-raw", "..raw"], {}, { cwd: REPO_ROOT }),
+      /outside the repository directory/,
+    );
+    assert.throws(
+      () =>
+        parseEvaluateArgs(
+          ["--connection", CONNECTION, "--out", "reports", "--retain-raw", path.join("reports", "..raw")],
+          {},
+          { cwd: temp },
+        ),
+      /outside the --out report directory/,
+    );
+    const namedLikeParent = parseEvaluateArgs(
+      ["--connection", CONNECTION, "--out", "reports", "--retain-raw", "..raw"],
+      {},
+      { cwd: temp },
+    );
+    assert.equal(namedLikeParent.retainRaw, path.resolve(temp, "..raw"));
+    const absolute = path.join(temp, "private-raw");
+    const parsed = parseEvaluateArgs(
+      ["--connection", CONNECTION, "--retain-raw", absolute],
+      {},
+      { cwd: temp },
+    );
+    assert.equal(parsed.retainRaw, path.resolve(absolute));
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("raw retention file names and labels stay safe and bounded", () => {
+  assert.deepEqual(rawProbeFileNames(7), {
+    first: "probe-07-first.txt",
+    repair: "probe-07-repair.txt",
+  });
+  assert.deepEqual(rawProbeFileNames(1), {
+    first: "probe-01-first.txt",
+    repair: "probe-01-repair.txt",
+  });
+  assert.equal(rawProbeFileNames(-1).first, "probe-00-first.txt");
+  assert.equal(sanitizeRawLabel("p01-Opening_Narration!!!"), "p01-opening-narration");
+  assert.equal(sanitizeRawLabel("../../Evil Path.PROMPT"), "evil-path-prompt");
+  assert.equal(sanitizeRawLabel("***"), "probe");
+  const longLabel = sanitizeRawLabel(`p01-${"a".repeat(500)}`, 40);
+  assert.equal(longLabel.length, 40);
+  assert.match(longLabel, /^[a-z0-9-]+$/u);
+});
+
+test("raw retention writes first and repair files with a bounded index and refuses overwrite", async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-raw-"));
+  try {
+    const target = path.join(temp, "raw");
+    const names = rawProbeFileNames(1);
+    const prepared = await prepareRawRetentionDir(target, [names.first, names.repair]);
+    assert.equal(prepared, path.resolve(target));
+    const entry = await writeRawRetentionProbe(prepared, {
+      index: 1,
+      promptId: "p01-opening-narration",
+      mode: "opening",
+      raw: { first: "FIRST_RAW_TEXT", repair: "REPAIR_RAW_TEXT" },
+    });
+    await writeRawRetentionIndex(prepared, [entry]);
+    assert.equal(await readFile(path.join(prepared, "probe-01-first.txt"), "utf8"), "FIRST_RAW_TEXT");
+    assert.equal(await readFile(path.join(prepared, "probe-01-repair.txt"), "utf8"), "REPAIR_RAW_TEXT");
+    const index = JSON.parse(await readFile(path.join(prepared, "index.json"), "utf8"));
+    assert.equal(index.probes.length, 1);
+    assert.equal(index.probes[0].index, 1);
+    assert.equal(index.probes[0].promptId, "p01-opening-narration");
+    assert.equal(index.probes[0].mode, "opening");
+    assert.deepEqual(index.probes[0].files, {
+      first: "probe-01-first.txt",
+      repair: "probe-01-repair.txt",
+    });
+    assert.deepEqual(index.probes[0].bytes, { first: 14, repair: 15 });
+
+    assert.deepEqual(index.probes[0].truncated, { first: false, repair: false });
+
+    const noRepair = await writeRawRetentionProbe(prepared, {
+      index: 2,
+      promptId: "p02-no-repair",
+      mode: "turn",
+      raw: {
+        first: "ONLY_FIRST",
+        repair: null,
+        truncated: { first: true, repair: false },
+      },
+    });
+    assert.deepEqual(noRepair.files, { first: "probe-02-first.txt", repair: null });
+    assert.deepEqual(noRepair.bytes, { first: 10, repair: null });
+    assert.deepEqual(noRepair.truncated, { first: true, repair: false });
+    await writeRawRetentionIndex(prepared, [entry, noRepair]);
+    const updatedIndex = JSON.parse(await readFile(path.join(prepared, "index.json"), "utf8"));
+    assert.deepEqual(
+      updatedIndex.probes.map((probe) => probe.truncated),
+      [
+        { first: false, repair: false },
+        { first: true, repair: false },
+      ],
+    );
+
+    await assert.rejects(
+      () => prepareRawRetentionDir(prepared, [names.first, names.repair]),
+      /Refusing to overwrite/,
+    );
+    await assert.rejects(
+      () =>
+        writeRawRetentionProbe(prepared, {
+          index: 1,
+          promptId: "p01-opening-narration",
+          mode: "opening",
+          raw: { first: "OTHER", repair: null },
+        }),
+      /EEXIST|already exists/i,
+    );
+    const notDirectory = path.join(temp, "not-a-dir.txt");
+    await writeFile(notDirectory, "x", "utf8");
+    await assert.rejects(() => prepareRawRetentionDir(notDirectory), /not a directory/);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("raw retention refuses links, junctions, and real paths inside the repository or report directory", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-links-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  const repoJunction = path.join(temp, "repo-junction");
+  try {
+    await symlink(path.join(REPO_ROOT, "src"), repoJunction, linkType);
+  } catch (error) {
+    t.skip(`could not create a directory link on this machine: ${error?.code ?? error}`);
+    return;
+  }
+  await assert.rejects(
+    () => prepareRawRetentionDir(repoJunction, [], { repoRoot: REPO_ROOT }),
+    /symbolic link or junction/,
+  );
+  const childThroughJunction = path.join(repoJunction, "raw-retention-child");
+  await assert.rejects(
+    () => prepareRawRetentionDir(childThroughJunction, [], { repoRoot: REPO_ROOT }),
+    /outside the repository directory/,
+  );
+  await assert.rejects(() => lstat(path.join(REPO_ROOT, "src", "raw-retention-child")), /ENOENT/);
+
+  const realOut = path.join(temp, "real-out");
+  await mkdir(realOut);
+  const outAlias = path.join(temp, "out-alias");
+  await symlink(realOut, outAlias, linkType);
+  const rawThroughOutAlias = path.join(outAlias, "run");
+  await assert.rejects(
+    () =>
+      prepareRawRetentionDir(rawThroughOutAlias, [], {
+        repoRoot: path.join(temp, "unrelated-repo"),
+        outDir: realOut,
+      }),
+    /outside the --out report directory/,
+  );
+  await assert.rejects(() => lstat(path.join(realOut, "run")), /ENOENT/);
+});
+
+test("raw retention warns once when a finished probe view has no raw responses", () => {
+  assert.equal(
+    shouldWarnMissingRawResponses(true, {
+      status: "succeeded",
+      rawResponses: null,
+      rawResponsesMissing: true,
+    }),
+    true,
+  );
+  assert.equal(shouldWarnMissingRawResponses(true, { status: "failed", rawResponsesMissing: true }), true);
+  // A cancelled probe with no view has rawResponses null but must not warn.
+  assert.equal(
+    shouldWarnMissingRawResponses(true, {
+      status: "cancelled",
+      rawResponses: null,
+      rawResponsesMissing: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldWarnMissingRawResponses(true, {
+      status: "succeeded",
+      rawResponses: { first: null, repair: null, truncated: { first: false, repair: false } },
+    }),
+    false,
+  );
+  assert.equal(shouldWarnMissingRawResponses(false, { status: "succeeded", rawResponses: null }), false);
+  assert.match(RAW_RESPONSES_MISSING_WARNING, /^Warning: /u);
+});
+
+test("retain-raw arguments refuse filesystem roots and ancestors of the repository or report directory", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-guards-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+
+  const root = path.parse(REPO_ROOT).root;
+  assert.throws(
+    () => parseEvaluateArgs(["--connection", CONNECTION, "--retain-raw", root], {}, { cwd: temp }),
+    /filesystem root/,
+  );
+  await assert.rejects(() => prepareRawRetentionDir(root, [], { repoRoot: REPO_ROOT }), /filesystem root/);
+
+  const repoParent = path.dirname(REPO_ROOT);
+  assert.throws(
+    () => parseEvaluateArgs(["--connection", CONNECTION, "--retain-raw", repoParent], {}, { cwd: temp }),
+    /outside the repository directory/,
+  );
+  await assert.rejects(
+    () => prepareRawRetentionDir(repoParent, [], { repoRoot: REPO_ROOT }),
+    /outside the repository directory/,
+  );
+
+  assert.throws(
+    () =>
+      parseEvaluateArgs(
+        ["--connection", CONNECTION, "--out", "reports", "--retain-raw", "."],
+        {},
+        { cwd: temp },
+      ),
+    /outside the --out report directory/,
+  );
+  await assert.rejects(
+    () => prepareRawRetentionDir(temp, [], { outDir: path.join(temp, "reports") }),
+    /outside the --out report directory/,
+  );
+});
+
+test("retain-raw arguments refuse UNC and device paths on Windows", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("UNC and device path refusal applies on Windows only");
+    return;
+  }
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-unc-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const uncPaths = [
+    "\\\\server\\share\\raw",
+    "\\\\?\\UNC\\server\\share\\raw",
+    "\\\\?\\C:\\raw",
+    "\\\\.\\C:\\raw",
+  ];
+  for (const unc of uncPaths) {
+    assert.throws(
+      () => parseEvaluateArgs(["--connection", CONNECTION, "--retain-raw", unc], {}, { cwd: temp }),
+      /UNC or device path/,
+      unc,
+    );
+    await assert.rejects(
+      () => prepareRawRetentionDir(unc, [], { repoRoot: REPO_ROOT }),
+      /UNC or device path/,
+      unc,
+    );
+  }
+});
+
+test("raw retention uses restricted permissions on POSIX", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("POSIX file modes are not enforced on Windows");
+    return;
+  }
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-modes-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const target = path.join(temp, "raw");
+  const names = rawProbeFileNames(1);
+  const prepared = await prepareRawRetentionDir(target, [names.first, names.repair]);
+  const entry = await writeRawRetentionProbe(prepared, {
+    index: 1,
+    promptId: "p01-opening-narration",
+    mode: "opening",
+    raw: { first: "FIRST", repair: "REPAIR" },
+  });
+  await writeRawRetentionIndex(prepared, [entry]);
+  assert.equal((await stat(prepared)).mode & 0o777, 0o700);
+  for (const name of [names.first, names.repair, "index.json"]) {
+    assert.equal((await stat(path.join(prepared, name))).mode & 0o777, 0o600, name);
+  }
+});
+
+test("raw retention writes index.json with a temporary file and rename", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-index-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const target = path.join(temp, "raw");
+  const names = rawProbeFileNames(1);
+  const prepared = await prepareRawRetentionDir(target, [names.first, names.repair]);
+  const first = await writeRawRetentionProbe(prepared, {
+    index: 1,
+    promptId: "p01",
+    mode: "opening",
+    raw: { first: "ONE", repair: null },
+  });
+  await writeRawRetentionIndex(prepared, [first]);
+  const firstIndex = await stat(path.join(prepared, "index.json"));
+  const second = await writeRawRetentionProbe(prepared, {
+    index: 2,
+    promptId: "p02",
+    mode: "turn",
+    raw: { first: "TWO", repair: null },
+  });
+  await writeRawRetentionIndex(prepared, [first, second]);
+  const index = JSON.parse(await readFile(path.join(prepared, "index.json"), "utf8"));
+  assert.equal(index.probes.length, 2);
+  assert.equal(index.probes[1].promptId, "p02");
+  const entries = await readdir(prepared);
+  assert.deepEqual(
+    entries.filter((name) => name.startsWith(".index-") && name.endsWith(".tmp")),
+    [],
+  );
+  assert.deepEqual(entries.sort(), ["index.json", "probe-01-first.txt", "probe-02-first.txt"]);
+  if (process.platform !== "win32") {
+    const secondIndex = await stat(path.join(prepared, "index.json"));
+    assert.notEqual(secondIndex.ino, firstIndex.ino);
+  }
+});
+
+test("raw retention cleans up the temporary index file when rename fails", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-index-rename-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const target = path.join(temp, "raw");
+  const names = rawProbeFileNames(1);
+  const prepared = await prepareRawRetentionDir(target, [names.first, names.repair]);
+  const first = await writeRawRetentionProbe(prepared, {
+    index: 1,
+    promptId: "p01",
+    mode: "opening",
+    raw: { first: "PROBE_ONE", repair: null },
+  });
+  await writeRawRetentionIndex(prepared, [first]);
+  const indexPath = path.join(prepared, "index.json");
+  const indexBefore = await readFile(indexPath, "utf8");
+  const second = await writeRawRetentionProbe(prepared, {
+    index: 2,
+    promptId: "p02",
+    mode: "turn",
+    raw: { first: "PROBE_TWO", repair: null },
+  });
+  let tempBeforeRename = [];
+  await assert.rejects(
+    () =>
+      writeRawRetentionIndex(prepared, [first, second], {
+        rename: async () => {
+          tempBeforeRename = (await readdir(prepared)).filter(
+            (name) => name.startsWith(".index-") && name.endsWith(".tmp"),
+          );
+          throw Object.assign(new Error("injected rename failure"), { code: "EACCES" });
+        },
+      }),
+    /injected rename failure/,
+  );
+  // The rename branch ran with a temp file present, then removed it.
+  assert.equal(tempBeforeRename.length, 1);
+  const entries = await readdir(prepared);
+  assert.deepEqual(
+    entries.filter((name) => name.startsWith(".index-") && name.endsWith(".tmp")),
+    [],
+  );
+  assert.deepEqual(entries.sort(), ["index.json", "probe-01-first.txt", "probe-02-first.txt"]);
+  assert.equal(await readFile(indexPath, "utf8"), indexBefore);
+  assert.equal(await readFile(path.join(prepared, "probe-01-first.txt"), "utf8"), "PROBE_ONE");
+  assert.equal(await readFile(path.join(prepared, "probe-02-first.txt"), "utf8"), "PROBE_TWO");
+});
+
+test("raw retention retries a transient index rename failure", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-index-retry-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const names = rawProbeFileNames(1);
+  const prepared = await prepareRawRetentionDir(path.join(temp, "raw"), [names.first, names.repair]);
+  const first = await writeRawRetentionProbe(prepared, {
+    index: 1,
+    promptId: "p01",
+    mode: "opening",
+    raw: { first: "PROBE_ONE", repair: null },
+  });
+  let calls = 0;
+  await writeRawRetentionIndex(prepared, [first], {
+    rename: async (from, to) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      await rename(from, to);
+    },
+  });
+  assert.equal(calls, 2);
+  const entries = (await readdir(prepared)).sort();
+  assert.deepEqual(entries, ["index.json", "probe-01-first.txt"]);
+  assert.equal(JSON.parse(await readFile(path.join(prepared, "index.json"), "utf8")).probes.length, 1);
+});
+
+test("raw retention refuses an index.json file not created by this run", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-existing-index-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const target = path.join(temp, "raw");
+  const prepared = await prepareRawRetentionDir(target, []);
+  await writeFile(path.join(prepared, "index.json"), "EXISTING", "utf8");
+  await assert.rejects(() => writeRawRetentionIndex(prepared, []), /this run did not create/);
+  assert.equal(await readFile(path.join(prepared, "index.json"), "utf8"), "EXISTING");
+  assert.deepEqual(await readdir(prepared), ["index.json"]);
+});
+
+test("raw retention refuses a symlink index.json placed after preflight", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-index-link-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const target = path.join(temp, "raw");
+  const prepared = await prepareRawRetentionDir(target, []);
+  await writeRawRetentionIndex(prepared, []);
+  const targetFile = path.join(temp, "keep.txt");
+  await writeFile(targetFile, "KEEP", "utf8");
+  const indexPath = path.join(prepared, "index.json");
+  await rm(indexPath);
+  try {
+    await symlink(targetFile, indexPath, "file");
+  } catch (error) {
+    t.skip(`could not create a file symlink on this machine: ${error?.code ?? error}`);
+    return;
+  }
+  await assert.rejects(() => writeRawRetentionIndex(prepared, []), /this run did not create/);
+  assert.equal(await readFile(targetFile, "utf8"), "KEEP");
+  assert.equal((await lstat(indexPath)).isSymbolicLink(), true);
+  assert.deepEqual(await readdir(prepared), ["index.json"]);
+});
+
+test("raw retention writes no probe files when raw responses are missing", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-missing-raw-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const target = path.join(temp, "raw");
+  const names = rawProbeFileNames(1);
+  const prepared = await prepareRawRetentionDir(target, [names.first, names.repair]);
+  const entry = await writeRawRetentionProbe(prepared, {
+    index: 1,
+    promptId: "p01-opening-narration",
+    mode: "opening",
+  });
+  await writeRawRetentionIndex(prepared, [entry]);
+  assert.deepEqual(await readdir(prepared), ["index.json"]);
+  assert.deepEqual(entry.files, { first: null, repair: null });
+  assert.deepEqual(entry.bytes, { first: null, repair: null });
+  const index = JSON.parse(await readFile(path.join(prepared, "index.json"), "utf8"));
+  assert.deepEqual(index.probes[0].files, { first: null, repair: null });
+});
+
+test("raw retention refuses a directory link to a directory outside the repository", async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-eval-outside-link-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const outside = path.join(temp, "outside");
+  await mkdir(outside);
+  const link = path.join(temp, "outside-link");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  try {
+    await symlink(outside, link, linkType);
+  } catch (error) {
+    t.skip(`could not create a directory link on this machine: ${error?.code ?? error}`);
+    return;
+  }
+  await assert.rejects(
+    () => prepareRawRetentionDir(link, [], { repoRoot: REPO_ROOT }),
+    /symbolic link or junction/,
+  );
+  await assert.rejects(() => lstat(path.join(outside, "raw-child")), /ENOENT/);
+});
+
+test("growth output guard refuses paths inside the repository", async (t) => {
+  await assert.rejects(
+    () => assertOutputOutsideRepository(path.join(REPO_ROOT, "growth.json")),
+    /outside the repository directory/,
+  );
+  await assert.rejects(
+    () => assertOutputOutsideRepository(path.join(REPO_ROOT, "nested", "growth.json")),
+    /outside the repository directory/,
+  );
+  if (process.platform === "win32") {
+    await assert.rejects(
+      () => assertOutputOutsideRepository(path.join(REPO_ROOT.toUpperCase(), "growth.json")),
+      /outside the repository directory/,
+    );
+  }
+  const temp = await mkdtemp(path.join(os.tmpdir(), "tavola-growth-guard-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const allowed = await assertOutputOutsideRepository(path.join(temp, "growth.json"));
+  assert.equal(allowed, path.resolve(temp, "growth.json"));
+
+  const link = path.join(temp, "repo-link");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  try {
+    await symlink(REPO_ROOT, link, linkType);
+  } catch (error) {
+    t.diagnostic(`could not create a directory link on this machine: ${error?.code ?? error}`);
+    return;
+  }
+  await assert.rejects(
+    () => assertOutputOutsideRepository(path.join(link, "growth.json")),
+    /outside the repository directory/,
+  );
+});
+
+test("public report records only the raw retention flag and no raw text or path", () => {
+  const outcome = fixtureOutcome({
+    rawResponses: { first: "RAW_FIRST_SECRET", repair: "RAW_REPAIR_SECRET" },
+  });
+  const entry = buildPromptReportEntry(
+    { id: "p01-opening-narration", category: "a", mode: "opening" },
+    outcome,
+  );
+  const report = buildSingleReport(entry, {
+    rawRetentionEnabled: true,
+    retainRaw: "/private/raw-directory",
+    rawDir: "/private/raw-directory",
+  });
+  const reportText = JSON.stringify(report);
+  const markdown = renderReportMarkdown(report);
+  for (const secret of ["RAW_FIRST_SECRET", "RAW_REPAIR_SECRET", "/private/raw-directory"]) {
+    assert.equal(reportText.includes(secret), false, `report contains ${secret}`);
+    assert.equal(markdown.includes(secret), false, `markdown contains ${secret}`);
+  }
+  assert.equal(report.rawRetentionEnabled, true);
+  assert.ok(markdown.includes("Raw retention enabled: yes"));
+
+  const reportWithoutRaw = buildSingleReport(entry);
+  assert.equal(Object.hasOwn(reportWithoutRaw, "rawRetentionEnabled"), false);
+  assert.equal(JSON.stringify(reportWithoutRaw).includes("RAW_FIRST_SECRET"), false);
 });

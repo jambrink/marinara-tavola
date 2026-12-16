@@ -11,6 +11,22 @@ const PROBE_OPENING_RNG_KEY = "00000000000000000000000000000000";
 
 export * from "./generator.ts";
 
+export const MAX_RAW_RESPONSE_CHARS = 64 * 1024;
+
+export interface ProbeRawResponses {
+  first: string | null;
+  repair: string | null;
+  truncated: { first: boolean; repair: boolean };
+}
+
+function boundRawResponse(text: string): string {
+  if (text.length <= MAX_RAW_RESPONSE_CHARS) return text;
+  let end = MAX_RAW_RESPONSE_CHARS;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
 export interface RunProbeOptions {
   model: import("./host-types.ts").CapabilityResolvedLanguageModel;
   campaign: Campaign;
@@ -20,6 +36,7 @@ export interface RunProbeOptions {
   reasoningEffort?: ReasoningEffort | null;
   mode?: ProbeMode;
   now?: () => number;
+  raw?: ProbeRawResponses;
 }
 
 export interface RunProbeResult {
@@ -86,12 +103,21 @@ export async function runProbe(options: RunProbeOptions): Promise<RunProbeResult
     mode === "turn"
       ? { probeId, opening: false, existing: PROOF_SCENE_EXISTING, actionKind: action.kind }
       : { probeId, opening: true, actionKind: action.kind };
+  const raw = options.raw;
   return generateWithRepair<ProbeResponse>({
     model,
     signal,
     reasoningEffort,
     mode,
     ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(raw
+      ? {
+          captureRaw: (stage: "first" | "repair", content: string) => {
+            raw[stage] = boundRawResponse(content);
+            raw.truncated[stage] = content.length > MAX_RAW_RESPONSE_CHARS;
+          },
+        }
+      : {}),
     buildFirstMessages: () => buildProbeMessages(campaign, action, { mode }),
     buildRepairMessages: ({ previousOutput, formatErrors }) =>
       buildRepairMessages({ campaign, action, previousOutput, formatErrors, mode }),
