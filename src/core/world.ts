@@ -1,4 +1,14 @@
-import { isPlainObject, issue, isIntegerInRange, unknownKeys, type ValidationIssue } from "./issues.ts";
+import {
+  errorLimitOf,
+  isBoundedValidation,
+  isPlainObject,
+  issue,
+  isIntegerInRange,
+  pushValidationIssues,
+  unknownKeys,
+  type ValidationIssue,
+  type ValidationOptions,
+} from "./issues.ts";
 import {
   FACT_ID_PATTERN,
   FACT_KINDS,
@@ -164,7 +174,7 @@ export interface WorldSnapshot {
 export type WorldValidationResult =
   { ok: true; value: WorldSnapshot } | { ok: false; errors: ValidationIssue[] };
 
-export interface WorldValidationOptions {
+export interface WorldValidationOptions extends ValidationOptions {
   // Trimming needs to inspect a structurally valid snapshot before the final
   // character budget check runs.
   enforceBudget?: boolean;
@@ -278,62 +288,86 @@ export function validateWorldSnapshot(
   input: unknown,
   options: WorldValidationOptions = {},
 ): WorldValidationResult {
+  const errorLimit = errorLimitOf(options);
+  if (errorLimit <= 0) return { ok: false, errors: [] };
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "snapshot.type", "World snapshot must be an object.")] };
   }
-  const errors: ValidationIssue[] = unknownKeys(input, SNAPSHOT_KEYS, "");
+  const bounded = isBoundedValidation(options);
+  const errors: ValidationIssue[] = unknownKeys(input, SNAPSHOT_KEYS, "", errorLimit);
+  const pushIssues = (entries: readonly ValidationIssue[]) => {
+    pushValidationIssues(errors, entries, errorLimit);
+  };
+  const pushError = (entry: ValidationIssue) => {
+    if (errors.length < errorLimit) errors.push(entry);
+  };
+  const recordBudget = (recordErrors: ValidationIssue[]) =>
+    Math.max(0, errorLimit - errors.length - recordErrors.length);
   if (input.schemaVersion !== WORLD_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
   if (!rules || input.rulesVersion !== RULES_VERSION) {
-    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
+    pushError(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
+    if (bounded) return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   if (!isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
-    errors.push(issue("storyPoint", "storyPoint.invalid", "Story point must be a positive integer."));
+    pushError(issue("storyPoint", "storyPoint.invalid", "Story point must be a positive integer."));
   }
   if (typeof input.rngKey !== "string" || !RNG_KEY_PATTERN.test(input.rngKey)) {
-    errors.push(issue("rngKey", "rngKey.invalid", "Rng key must be 32 lowercase hex characters."));
+    pushError(issue("rngKey", "rngKey.invalid", "Rng key must be 32 lowercase hex characters."));
   }
   const counters: WorldCounters = { npc: 0, quest: 0, pressure: 0, fact: 0 };
   if (!isPlainObject(input.counters)) {
-    errors.push(issue("counters", "counters.type", "Counters must be an object."));
+    pushError(issue("counters", "counters.type", "Counters must be an object."));
   } else {
-    for (const entry of unknownKeys(input.counters, COUNTER_KEYS, "counters")) errors.push(entry);
+    const remaining = Math.max(0, errorLimit - errors.length);
+    if (remaining > 0) {
+      pushIssues(unknownKeys(input.counters, COUNTER_KEYS, "counters", remaining));
+    }
     for (const kind of COUNTER_KEYS) {
       const value = input.counters[kind];
       if (!isIntegerInRange(value, 0, 1_000_000)) {
-        errors.push(
-          issue(`counters.${kind}`, "counters.invalid", "A counter must be a non-negative integer."),
-        );
+        pushError(issue(`counters.${kind}`, "counters.invalid", "A counter must be a non-negative integer."));
       } else {
         counters[kind] = value;
       }
     }
   }
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   let pendingCheck: PendingCheck | null = null;
   if (input.pendingCheck !== null) {
-    const pendingOptions: ValidatePendingCheckOptions = { path: "pendingCheck" };
-    if (isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
-      pendingOptions.storyPoint = input.storyPoint;
+    const remaining = Math.max(0, errorLimit - errors.length);
+    if (remaining > 0) {
+      const pendingOptions: ValidatePendingCheckOptions = {
+        path: "pendingCheck",
+        ...(bounded ? { errorLimit: remaining } : {}),
+      };
+      if (isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
+        pendingOptions.storyPoint = input.storyPoint;
+      }
+      if (typeof input.rngKey === "string" && RNG_KEY_PATTERN.test(input.rngKey)) {
+        pendingOptions.rngKey = input.rngKey;
+      }
+      if (isIntegerInRange(input.rulesVersion, 1, 1_000_000)) {
+        pendingOptions.rulesVersion = input.rulesVersion;
+      }
+      const validatedCheck = validatePendingCheck(input.pendingCheck, pendingOptions);
+      if (!validatedCheck.ok) pushIssues(validatedCheck.errors);
+      else pendingCheck = validatedCheck.value;
     }
-    if (typeof input.rngKey === "string" && RNG_KEY_PATTERN.test(input.rngKey)) {
-      pendingOptions.rngKey = input.rngKey;
-    }
-    if (isIntegerInRange(input.rulesVersion, 1, 1_000_000)) {
-      pendingOptions.rulesVersion = input.rulesVersion;
-    }
-    const validatedCheck = validatePendingCheck(input.pendingCheck, pendingOptions);
-    if (!validatedCheck.ok) errors.push(...validatedCheck.errors);
-    else pendingCheck = validatedCheck.value;
   }
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   let pendingMove: PendingMove | null = null;
   if (input.pendingMove !== null) {
     if (!isPlainObject(input.pendingMove)) {
-      errors.push(issue("pendingMove", "pendingMove.invalid", "A pending move must be an object."));
+      pushError(issue("pendingMove", "pendingMove.invalid", "A pending move must be an object."));
     } else {
       const path = "pendingMove";
-      for (const entry of unknownKeys(input.pendingMove, PENDING_MOVE_KEYS, path)) errors.push(entry);
+      const remaining = Math.max(0, errorLimit - errors.length);
+      if (remaining > 0) {
+        pushIssues(unknownKeys(input.pendingMove, PENDING_MOVE_KEYS, path, remaining));
+      }
       const moveErrors: ValidationIssue[] = [];
       const pressureId = input.pendingMove.pressureId;
       const selectedStoryPoint = input.pendingMove.selectedStoryPoint;
@@ -392,7 +426,7 @@ export function validateWorldSnapshot(
         );
       }
       if (moveErrors.length > 0) {
-        errors.push(...moveErrors);
+        pushIssues(moveErrors);
       } else {
         pendingMove = {
           id: id as string,
@@ -406,19 +440,27 @@ export function validateWorldSnapshot(
   }
   const npcs: WorldNpc[] = [];
   if (!Array.isArray(input.npcs)) {
-    errors.push(issue("npcs", "npcs.type", "Npcs must be an array."));
+    pushError(issue("npcs", "npcs.type", "Npcs must be an array."));
   } else {
-    if (input.npcs.length > (rules?.caps.npcs ?? Number.POSITIVE_INFINITY)) {
-      errors.push(issue("npcs", "npcs.cap", "The snapshot has too many NPC records."));
+    const overCap = input.npcs.length > (rules?.caps.npcs ?? Number.POSITIVE_INFINITY);
+    if (overCap) {
+      pushError(issue("npcs", "npcs.cap", "The snapshot has too many NPC records."));
     }
+    const scanLength = bounded && overCap ? 0 : input.npcs.length;
     const seen = new Set<string>();
-    input.npcs.forEach((raw, index) => {
+    for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
+      const raw = input.npcs[index];
       const path = `npcs[${index}]`;
       if (!isPlainObject(raw)) {
         errors.push(issue(path, "npc.type", "An NPC record must be an object."));
-        return;
+        continue;
       }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, NPC_KEYS, path);
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        NPC_KEYS,
+        path,
+        Math.max(0, errorLimit - errors.length),
+      );
       if (typeof raw.id !== "string" || !NPC_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "npc.id.invalid", "NPC id must look like npc:1."));
       } else {
@@ -469,8 +511,8 @@ export function validateWorldSnapshot(
           status: raw.status as string,
         });
       }
-      errors.push(...recordErrors);
-    });
+      pushIssues(recordErrors);
+    }
     if (input.npcs.length > 0 && npcs.length !== input.npcs.length) {
       // Errors were already recorded per record.
     }
@@ -479,16 +521,22 @@ export function validateWorldSnapshot(
   const quests: WorldQuest[] = [];
   let openQuestCount = 0;
   if (!Array.isArray(input.quests)) {
-    errors.push(issue("quests", "quests.type", "Quests must be an array."));
+    pushError(issue("quests", "quests.type", "Quests must be an array."));
   } else {
     const seen = new Set<string>();
-    input.quests.forEach((raw, index) => {
+    for (let index = 0; index < input.quests.length && errors.length < errorLimit; index += 1) {
+      const raw = input.quests[index];
       const path = `quests[${index}]`;
       if (!isPlainObject(raw)) {
         errors.push(issue(path, "quest.type", "A quest record must be an object."));
-        return;
+        continue;
       }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, QUEST_KEYS, path);
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        QUEST_KEYS,
+        path,
+        Math.max(0, errorLimit - errors.length),
+      );
       if (typeof raw.id !== "string" || !QUEST_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "quest.id.invalid", "Quest id must look like quest:1."));
       } else {
@@ -565,26 +613,32 @@ export function validateWorldSnapshot(
           ...(raw.pressureId !== undefined ? { pressureId: raw.pressureId as string } : {}),
         });
       }
-      errors.push(...recordErrors);
-    });
+      pushIssues(recordErrors);
+    }
     if (rules && openQuestCount > rules.caps.openQuests) {
-      errors.push(issue("quests", "quests.cap", "The snapshot has too many open quests."));
+      pushError(issue("quests", "quests.cap", "The snapshot has too many open quests."));
     }
   }
 
   const pressures: WorldPressure[] = [];
   let unresolvedPressureCount = 0;
   if (!Array.isArray(input.pressures)) {
-    errors.push(issue("pressures", "pressures.type", "Pressures must be an array."));
+    pushError(issue("pressures", "pressures.type", "Pressures must be an array."));
   } else {
     const seen = new Set<string>();
-    input.pressures.forEach((raw, index) => {
+    for (let index = 0; index < input.pressures.length && errors.length < errorLimit; index += 1) {
+      const raw = input.pressures[index];
       const path = `pressures[${index}]`;
       if (!isPlainObject(raw)) {
         errors.push(issue(path, "pressure.type", "A pressure record must be an object."));
-        return;
+        continue;
       }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, PRESSURE_KEYS, path);
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        PRESSURE_KEYS,
+        path,
+        Math.max(0, errorLimit - errors.length),
+      );
       if (typeof raw.id !== "string" || !PRESSURE_ID_PATTERN.test(raw.id)) {
         recordErrors.push(
           issue(`${path}.id`, "pressure.id.invalid", "Pressure id must look like pressure:1."),
@@ -633,8 +687,13 @@ export function validateWorldSnapshot(
       if (!isPlainObject(raw.clock)) {
         recordErrors.push(issue(`${path}.clock`, "pressure.clock.type", "Clock must be an object."));
       } else {
-        for (const entry of unknownKeys(raw.clock, ["segments", "filled"], `${path}.clock`)) {
-          recordErrors.push(entry);
+        const remaining = recordBudget(recordErrors);
+        if (remaining > 0) {
+          pushValidationIssues(
+            recordErrors,
+            unknownKeys(raw.clock, ["segments", "filled"], `${path}.clock`, remaining),
+            recordErrors.length + remaining,
+          );
         }
         const expectedSegments = rules?.clockSegments ?? 4;
         if (raw.clock.segments !== expectedSegments) {
@@ -747,10 +806,10 @@ export function validateWorldSnapshot(
           nudgedStoryPoint: raw.nudgedStoryPoint as number | null,
         });
       }
-      errors.push(...recordErrors);
-    });
+      pushIssues(recordErrors);
+    }
     if (rules && unresolvedPressureCount > rules.caps.pressures) {
-      errors.push(issue("pressures", "pressures.cap", "The snapshot has too many unresolved pressures."));
+      pushError(issue("pressures", "pressures.cap", "The snapshot has too many unresolved pressures."));
     }
     if (pressures.length > 0 && pressures.length !== input.pressures.length) {
       // Errors were already recorded per record.
@@ -760,16 +819,22 @@ export function validateWorldSnapshot(
   const facts: WorldFact[] = [];
   let activeFactCount = 0;
   if (!Array.isArray(input.facts)) {
-    errors.push(issue("facts", "facts.type", "Facts must be an array."));
+    pushError(issue("facts", "facts.type", "Facts must be an array."));
   } else {
     const seen = new Set<string>();
-    input.facts.forEach((raw, index) => {
+    for (let index = 0; index < input.facts.length && errors.length < errorLimit; index += 1) {
+      const raw = input.facts[index];
       const path = `facts[${index}]`;
       if (!isPlainObject(raw)) {
         errors.push(issue(path, "fact.type", "A fact record must be an object."));
-        return;
+        continue;
       }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, FACT_KEYS, path);
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        FACT_KEYS,
+        path,
+        Math.max(0, errorLimit - errors.length),
+      );
       if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "fact.id.invalid", "Fact id must look like fact:1."));
       } else {
@@ -812,21 +877,25 @@ export function validateWorldSnapshot(
           status: raw.status as WorldFactStatus,
         });
       }
-      errors.push(...recordErrors);
-    });
+      pushIssues(recordErrors);
+    }
     if (rules && activeFactCount > rules.caps.activeFacts) {
-      errors.push(issue("facts", "facts.cap", "The snapshot has too many active facts."));
+      pushError(issue("facts", "facts.cap", "The snapshot has too many active facts."));
     }
     if (facts.length > 0 && facts.length !== input.facts.length) {
       // Errors were already recorded per record.
     }
   }
 
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   let scene: WorldScene = { location: "", presentIds: [] };
   if (!isPlainObject(input.scene)) {
-    errors.push(issue("scene", "scene.type", "Scene must be an object."));
+    pushError(issue("scene", "scene.type", "Scene must be an object."));
   } else {
-    errors.push(...unknownKeys(input.scene, SCENE_KEYS, "scene"));
+    const remaining = Math.max(0, errorLimit - errors.length);
+    if (remaining > 0) {
+      pushIssues(unknownKeys(input.scene, SCENE_KEYS, "scene", remaining));
+    }
     checkString(
       input.scene.location,
       "scene.location",
@@ -835,26 +904,34 @@ export function validateWorldSnapshot(
       errors,
     );
     if (!Array.isArray(input.scene.presentIds)) {
-      errors.push(issue("scene.presentIds", "scene.presentIds.type", "Present ids must be an array."));
+      pushError(issue("scene.presentIds", "scene.presentIds.type", "Present ids must be an array."));
     } else {
-      if (input.scene.presentIds.length > PROBE_LIMITS.scenePresentMax) {
-        errors.push(
+      const tooManyPresent = input.scene.presentIds.length > PROBE_LIMITS.scenePresentMax;
+      if (tooManyPresent) {
+        pushError(
           issue("scene.presentIds", "scene.presentIds.too_long", "A scene can list at most 12 NPCs."),
         );
       }
-      for (const [index, entry] of input.scene.presentIds.entries()) {
-        if (typeof entry !== "string" || (entry !== PLAYER_REF && !NPC_ID_PATTERN.test(entry))) {
-          errors.push(
-            issue(
-              `scene.presentIds[${index}]`,
-              "scene.presentIds.invalid",
-              "Present ids must be NPC ids or player.",
-            ),
-          );
+      if (!bounded || !tooManyPresent) {
+        for (let index = 0; index < input.scene.presentIds.length && errors.length < errorLimit; index += 1) {
+          const entry = input.scene.presentIds[index];
+          if (typeof entry !== "string" || (entry !== PLAYER_REF && !NPC_ID_PATTERN.test(entry))) {
+            errors.push(
+              issue(
+                `scene.presentIds[${index}]`,
+                "scene.presentIds.invalid",
+                "Present ids must be NPC ids or player.",
+              ),
+            );
+          }
         }
       }
     }
-    if (typeof input.scene.location === "string" && Array.isArray(input.scene.presentIds)) {
+    if (
+      typeof input.scene.location === "string" &&
+      Array.isArray(input.scene.presentIds) &&
+      (!bounded || input.scene.presentIds.length <= PROBE_LIMITS.scenePresentMax)
+    ) {
       scene = {
         location: input.scene.location,
         presentIds: input.scene.presentIds.filter((entry): entry is string => typeof entry === "string"),
@@ -864,12 +941,15 @@ export function validateWorldSnapshot(
 
   const carriedEvents: WorldCarriedEvent[] = [];
   if (!Array.isArray(input.carriedEvents)) {
-    errors.push(issue("carriedEvents", "carriedEvents.type", "Carried events must be an array."));
+    pushError(issue("carriedEvents", "carriedEvents.type", "Carried events must be an array."));
   } else {
-    if (rules && input.carriedEvents.length > rules.caps.carriedEvents) {
-      errors.push(issue("carriedEvents", "carriedEvents.cap", "The snapshot has too many carried events."));
+    const overCap = Boolean(rules && input.carriedEvents.length > rules.caps.carriedEvents);
+    if (overCap) {
+      pushError(issue("carriedEvents", "carriedEvents.cap", "The snapshot has too many carried events."));
     }
-    for (const [index, entry] of input.carriedEvents.entries()) {
+    const scanLength = bounded && overCap ? 0 : input.carriedEvents.length;
+    for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
+      const entry = input.carriedEvents[index];
       const path = `carriedEvents[${index}]`;
       if (!isPlainObject(entry)) {
         errors.push(issue(path, "carriedEvents.invalid", "A carried event must be an object."));
@@ -886,10 +966,11 @@ export function validateWorldSnapshot(
       if (allowedKeys === null) {
         entryErrors.push(issue(`${path}.kind`, "carriedEvents.invalid", "Carried event kind is not valid."));
       } else {
-        for (const key of Object.keys(entry)) {
-          if (!(allowedKeys as readonly string[]).includes(key)) {
+        const remaining = Math.max(0, errorLimit - errors.length - entryErrors.length);
+        if (remaining > 0) {
+          for (const extra of unknownKeys(entry, allowedKeys, path, remaining)) {
             entryErrors.push(
-              issue(`${path}.${key}`, "carriedEvents.invalid", "This carried event field is not accepted."),
+              issue(extra.path, "carriedEvents.invalid", "This carried event field is not accepted."),
             );
           }
         }
@@ -941,7 +1022,7 @@ export function validateWorldSnapshot(
         );
       }
       if (entryErrors.length > 0) {
-        errors.push(...entryErrors);
+        pushIssues(entryErrors);
       } else if (kind === "pressure_triggered") {
         carriedEvents.push({
           kind: "pressure_triggered",
@@ -963,24 +1044,26 @@ export function validateWorldSnapshot(
   }
   const causeLog: WorldCauseLogEntry[] = [];
   if (!Array.isArray(input.causeLog)) {
-    errors.push(issue("causeLog", "causeLog.type", "Cause log must be an array."));
+    pushError(issue("causeLog", "causeLog.type", "Cause log must be an array."));
   } else {
-    if (rules && input.causeLog.length > rules.caps.causeLog) {
-      errors.push(issue("causeLog", "causeLog.cap", "The snapshot cause log is too long."));
+    const overCap = Boolean(rules && input.causeLog.length > rules.caps.causeLog);
+    if (overCap) {
+      pushError(issue("causeLog", "causeLog.cap", "The snapshot cause log is too long."));
     }
+    const scanLength = bounded && overCap ? 0 : input.causeLog.length;
     const expectedSegments = rules?.clockSegments ?? 4;
-    for (const [index, entry] of input.causeLog.entries()) {
+    for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
+      const entry = input.causeLog[index];
       const path = `causeLog[${index}]`;
       if (!isPlainObject(entry)) {
         errors.push(issue(path, "causeLog.invalid", "A cause entry must be an object."));
         continue;
       }
       const entryErrors: ValidationIssue[] = [];
-      for (const key of Object.keys(entry)) {
-        if (!(CAUSE_LOG_ENTRY_KEYS as readonly string[]).includes(key)) {
-          entryErrors.push(
-            issue(`${path}.${key}`, "causeLog.invalid", "This cause entry field is not accepted."),
-          );
+      const remaining = Math.max(0, errorLimit - errors.length - entryErrors.length);
+      if (remaining > 0) {
+        for (const extra of unknownKeys(entry, CAUSE_LOG_ENTRY_KEYS, path, remaining)) {
+          entryErrors.push(issue(extra.path, "causeLog.invalid", "This cause entry field is not accepted."));
         }
       }
       if (!isIntegerInRange(entry.storyPoint, 1, 1_000_000_000)) {
@@ -1025,7 +1108,7 @@ export function validateWorldSnapshot(
         entryErrors.push(issue(`${path}.filled`, "causeLog.invalid", "Cause filled count is not valid."));
       }
       if (entryErrors.length > 0) {
-        errors.push(...entryErrors);
+        pushIssues(entryErrors);
       } else {
         causeLog.push({
           storyPoint: entry.storyPoint as number,
@@ -1039,7 +1122,7 @@ export function validateWorldSnapshot(
     }
   }
 
-  if (errors.length > 0) return { ok: false, errors };
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
 
   const snapshot: WorldSnapshot = {
     schemaVersion: WORLD_SCHEMA_VERSION,
@@ -1063,10 +1146,12 @@ export function validateWorldSnapshot(
   const pressureIds = new Set(pressures.map((entry) => entry.id));
   const factIds = new Set(facts.map((entry) => entry.id));
   for (const quest of quests) {
+    if (errors.length >= errorLimit) break;
     if (quest.giverId !== undefined && !npcIds.has(quest.giverId)) {
       errors.push(issue(`quests.${quest.id}.giverId`, "quest.giverId.unknown", "Giver does not exist."));
     }
     for (const entry of quest.involvedIds) {
+      if (errors.length >= errorLimit) break;
       if (!npcIds.has(entry)) {
         errors.push(
           issue(
@@ -1077,6 +1162,7 @@ export function validateWorldSnapshot(
         );
       }
     }
+    if (errors.length >= errorLimit) break;
     if (quest.pressureId !== undefined && !pressureIds.has(quest.pressureId)) {
       errors.push(
         issue(`quests.${quest.id}.pressureId`, "quest.pressureId.unknown", "Pressure does not exist."),
@@ -1084,6 +1170,7 @@ export function validateWorldSnapshot(
     }
   }
   for (const pressure of pressures) {
+    if (errors.length >= errorLimit) break;
     if (pressure.actorId !== undefined && !npcIds.has(pressure.actorId)) {
       errors.push(
         issue(`pressures.${pressure.id}.actorId`, "pressure.actorId.unknown", "Actor does not exist."),
@@ -1091,6 +1178,7 @@ export function validateWorldSnapshot(
     }
   }
   for (const fact of facts) {
+    if (errors.length >= errorLimit) break;
     if (fact.aboutId === undefined || fact.aboutId === PLAYER_REF) continue;
     if (
       !npcIds.has(fact.aboutId) &&
@@ -1104,6 +1192,7 @@ export function validateWorldSnapshot(
     }
   }
   for (const entry of scene.presentIds) {
+    if (errors.length >= errorLimit) break;
     if (entry !== PLAYER_REF && !npcIds.has(entry)) {
       errors.push(issue("scene.presentIds", "scene.presentIds.unknown", "A present NPC does not exist."));
     }
@@ -1133,6 +1222,7 @@ export function validateWorldSnapshot(
     }
   }
   for (const entry of carriedEvents) {
+    if (errors.length >= errorLimit) break;
     if (!pressureIds.has(entry.pressureId)) {
       errors.push(
         issue(
@@ -1144,11 +1234,12 @@ export function validateWorldSnapshot(
     }
   }
   for (const entry of causeLog) {
+    if (errors.length >= errorLimit) break;
     if (!pressureIds.has(entry.pressureId)) {
       errors.push(issue(`causeLog.${entry.ref}`, "causeLog.invalid", "A cause log pressure does not exist."));
     }
   }
-  if (errors.length > 0) return { ok: false, errors };
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
 
   const serialized = tryCanonicalJson(snapshot);
   if (!serialized.ok) {

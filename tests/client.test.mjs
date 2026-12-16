@@ -7,8 +7,17 @@ import {
   actSubmissionAvailable,
   activeRouteStorageKey,
   applyChoiceToComposer,
+  applyPendingConnectionChange,
+  applyPendingFieldChange,
+  BACKUP_ISSUE_DISPLAY_LIMIT,
+  BACKUP_MAX_BYTES,
+  backupFileName,
+  backupFileSlug,
+  backupIssueSummary,
   branchAvailable,
   buildCorrectionEdit,
+  buildSettingsConnectionPatch,
+  buildSettingsFieldPatch,
   CAMPAIGN_FIELD_LIMITS,
   CAMPAIGN_TEXT_FIELDS,
   campaignDraftStorageKey,
@@ -20,6 +29,10 @@ import {
   checkBandLabel,
   checkProbabilityRows,
   choiceKindLabel,
+  clearPendingConnectionEdits,
+  clearPendingFieldEdits,
+  clearSavedConnectionEdit,
+  clearSavedFieldEdits,
   clipText,
   clientError,
   composerLocked,
@@ -47,6 +60,7 @@ import {
   emptyCampaignFields,
   emptyComposerDraft,
   formatApproxPercent,
+  formatByteLimit,
   formatCheckFraction,
   formatElapsedTime,
   formatIssue,
@@ -91,7 +105,10 @@ import {
   isTerminalJobStatus,
   isValidRequestId,
   mapApiError,
+  mapImportBackupError,
   newCampaignDraftStorageKey,
+  normalizeBackupError,
+  parseBackupFileText,
   nextCorrectionRequestId,
   nextPollDelayMs,
   openingStorageKey,
@@ -107,6 +124,9 @@ import {
   plansForHead,
   POLL_BACKOFF_MS,
   pollDelayMs,
+  settingsDisplayValues,
+  settingsHasConnectionChange,
+  settingsHasFieldChanges,
   resolutionActionAvailable,
   serializeActState,
   serializeCampaignDraft,
@@ -117,6 +137,7 @@ import {
   shouldSchedulePoll,
   turnJobKindForAction,
   turnResolutionDisplay,
+  validateBackupFileSize,
   versionEntries,
   versionLabel,
 } from "../src/client/pure.ts";
@@ -129,10 +150,13 @@ import {
   withoutPlanFields,
 } from "../src/client/pure.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../src/core/transitions.ts";
+import { BACKUP_MAX_BYTES as CORE_BACKUP_MAX_BYTES } from "../src/core/backup.ts";
 import {
   addSavePoint,
+  exportCampaignBackup,
   getHistory,
   getTurn,
+  importCampaignBackup,
   moveHead,
   removeSavePoint,
   renameSavePoint,
@@ -140,6 +164,7 @@ import {
   startBackOff,
   startRegenerate,
   startRoll,
+  toMappedError,
 } from "../src/client/api.ts";
 
 const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
@@ -384,6 +409,178 @@ test("campaign field comparison and change detection cover all text fields", () 
   assert.deepEqual(changes, { tone: "urgent", writingDirections: "", contentSetting: "Darker." });
   assert.deepEqual(Object.keys(changedCampaignFields(base, base)), []);
   assert.equal(CAMPAIGN_TEXT_FIELDS.length, 8);
+});
+
+test("settings pending fields keep local text and untouched values across a conflict refresh", () => {
+  const storedBefore = { ...fullFields(), narratorConnectionId: "conn-saved" };
+  let pending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Local title");
+  pending = applyPendingConnectionChange(pending, CAMPAIGN_ID, "conn-picked");
+  assert.deepEqual(pending.fieldEdits, { title: "Local title" });
+  assert.deepEqual(pending.connection, { connectionId: "conn-picked" });
+  assert.equal(settingsHasFieldChanges(storedBefore, pending), true);
+  assert.equal(settingsHasConnectionChange(storedBefore, pending), true);
+
+  // A remote change discovered on conflict refreshes stored values but keeps the
+  // local field text and the pending connection selection.
+  const storedAfter = {
+    ...fullFields({ title: "Remote title", premise: "Remote premise changed elsewhere." }),
+    narratorConnectionId: "conn-remote",
+  };
+  const display = settingsDisplayValues(storedAfter, pending);
+  assert.equal(display.fields.title, "Local title");
+  assert.equal(display.fields.premise, "Remote premise changed elsewhere.");
+  assert.equal(display.narratorConnectionId, "conn-picked");
+  // The latest saved values stay available for the current-value hint.
+  const saved = campaignToDraft(storedAfter);
+  assert.equal(saved.fields.title, "Remote title");
+  assert.equal(saved.fields.tone, fullFields().tone);
+  assert.equal(saved.narratorConnectionId, "conn-remote");
+  assert.equal(settingsHasFieldChanges(storedAfter, pending), true);
+  assert.equal(settingsHasConnectionChange(storedAfter, pending), true);
+});
+
+test("settings touched-but-equal values are not edits and a pending clear sends null", () => {
+  const stored = { ...fullFields(), narratorConnectionId: "conn-saved" };
+  let equalPending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", fullFields().title);
+  equalPending = applyPendingConnectionChange(equalPending, CAMPAIGN_ID, "conn-saved");
+  assert.equal(settingsHasFieldChanges(stored, equalPending), false);
+  assert.equal(settingsHasConnectionChange(stored, equalPending), false);
+  assert.equal(buildSettingsFieldPatch(stored, equalPending, 7), null);
+  assert.equal(buildSettingsConnectionPatch(stored, equalPending, 7), null);
+
+  // After a conflict refresh, a pending value that equals the latest stored value
+  // is no longer an edit.
+  let pending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Same title");
+  pending = applyPendingConnectionChange(pending, CAMPAIGN_ID, "conn-picked");
+  const refreshedStored = {
+    ...fullFields({ title: "Same title" }),
+    narratorConnectionId: "conn-picked",
+  };
+  assert.equal(settingsHasFieldChanges(refreshedStored, pending), false);
+  assert.equal(settingsHasConnectionChange(refreshedStored, pending), false);
+
+  // Clearing a stored connection keeps a pending null and sends null.
+  const clearedPending = applyPendingConnectionChange(null, CAMPAIGN_ID, null);
+  const display = settingsDisplayValues(stored, clearedPending);
+  assert.equal(display.narratorConnectionId, null);
+  assert.equal(settingsHasConnectionChange(stored, clearedPending), true);
+  assert.deepEqual(buildSettingsConnectionPatch(stored, clearedPending, 5), {
+    expectedRevision: 5,
+    narratorConnectionId: null,
+  });
+});
+
+test("settings saves build field-only and connection-only patches from changed values", () => {
+  const stored = { ...fullFields(), narratorConnectionId: "conn-saved" };
+  let pending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Changed title");
+  pending = applyPendingFieldChange(pending, CAMPAIGN_ID, "tone", fullFields().tone);
+  pending = applyPendingConnectionChange(pending, CAMPAIGN_ID, "conn-saved");
+  assert.deepEqual(buildSettingsFieldPatch(stored, pending, 7), {
+    expectedRevision: 7,
+    title: "Changed title",
+  });
+  assert.equal(buildSettingsConnectionPatch(stored, pending, 7), null);
+  assert.equal(buildSettingsFieldPatch(stored, null, 7), null);
+  assert.equal(
+    buildSettingsFieldPatch(
+      stored,
+      applyPendingFieldChange(null, CAMPAIGN_ID, "title", fullFields().title),
+      7,
+    ),
+    null,
+  );
+
+  let conflictPending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Local title");
+  conflictPending = applyPendingConnectionChange(conflictPending, CAMPAIGN_ID, "conn-picked");
+  const latestStored = {
+    ...fullFields({ title: "Remote title", premise: "Remote premise" }),
+    narratorConnectionId: "conn-remote",
+  };
+  assert.deepEqual(buildSettingsFieldPatch(latestStored, conflictPending, 9), {
+    expectedRevision: 9,
+    title: "Local title",
+  });
+  assert.deepEqual(buildSettingsConnectionPatch(latestStored, conflictPending, 9), {
+    expectedRevision: 9,
+    narratorConnectionId: "conn-picked",
+  });
+
+  const connectionOnly = applyPendingConnectionChange(null, CAMPAIGN_ID, "conn-picked");
+  assert.equal(buildSettingsFieldPatch(stored, connectionOnly, 7), null);
+  assert.deepEqual(buildSettingsConnectionPatch(stored, connectionOnly, 7), {
+    expectedRevision: 7,
+    narratorConnectionId: "conn-picked",
+  });
+});
+
+test("settings clears field edits and connection selection only on their own save or discard", () => {
+  let pending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Local title");
+  pending = applyPendingConnectionChange(pending, CAMPAIGN_ID, "conn-picked");
+  const stored = { ...fullFields(), narratorConnectionId: "conn-saved" };
+
+  const afterFieldSave = clearPendingFieldEdits(pending, CAMPAIGN_ID);
+  assert.equal(settingsHasFieldChanges(stored, afterFieldSave), false);
+  assert.equal(settingsHasConnectionChange(stored, afterFieldSave), true);
+  assert.equal(settingsDisplayValues(stored, afterFieldSave).fields.title, fullFields().title);
+  assert.equal(settingsDisplayValues(stored, afterFieldSave).narratorConnectionId, "conn-picked");
+
+  const afterConnectionSave = clearPendingConnectionEdits(pending, CAMPAIGN_ID);
+  assert.equal(settingsHasFieldChanges(stored, afterConnectionSave), true);
+  assert.equal(settingsHasConnectionChange(stored, afterConnectionSave), false);
+  assert.equal(settingsDisplayValues(stored, afterConnectionSave).fields.title, "Local title");
+  assert.equal(settingsDisplayValues(stored, afterConnectionSave).narratorConnectionId, "conn-saved");
+
+  assert.equal(clearPendingFieldEdits(clearPendingConnectionEdits(pending, CAMPAIGN_ID), CAMPAIGN_ID), null);
+  assert.equal(clearPendingConnectionEdits(clearPendingFieldEdits(pending, CAMPAIGN_ID), CAMPAIGN_ID), null);
+  assert.equal(clearPendingFieldEdits(pending, OTHER_CAMPAIGN_ID), pending);
+  assert.equal(clearPendingConnectionEdits(pending, OTHER_CAMPAIGN_ID), pending);
+});
+
+test("settings save success clears only sent edits that did not change during the save", () => {
+  let pending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Sent title");
+  pending = applyPendingFieldChange(pending, CAMPAIGN_ID, "premise", "Sent premise");
+  pending = applyPendingConnectionChange(pending, CAMPAIGN_ID, "conn-sent");
+  // The user changes premise and picks a new connection while the save is in flight.
+  let during = applyPendingFieldChange(pending, CAMPAIGN_ID, "premise", "Typed later");
+  during = applyPendingConnectionChange(during, CAMPAIGN_ID, "conn-later");
+
+  const sentFields = { expectedRevision: 3, title: "Sent title", premise: "Sent premise" };
+  const afterFieldSave = clearSavedFieldEdits(during, CAMPAIGN_ID, sentFields);
+  assert.deepEqual(afterFieldSave.fieldEdits, { premise: "Typed later" });
+  assert.deepEqual(afterFieldSave.connection, { connectionId: "conn-later" });
+
+  const afterConnectionSave = clearSavedConnectionEdit(during, CAMPAIGN_ID, "conn-sent");
+  assert.deepEqual(afterConnectionSave.fieldEdits, {
+    title: "Sent title",
+    premise: "Typed later",
+  });
+  assert.deepEqual(afterConnectionSave.connection, { connectionId: "conn-later" });
+
+  // An unchanged sent connection is cleared, including a pending clear to null.
+  const clearedConnection = clearSavedConnectionEdit(pending, CAMPAIGN_ID, "conn-sent");
+  assert.equal(clearedConnection.connection, null);
+  assert.deepEqual(clearedConnection.fieldEdits, {
+    title: "Sent title",
+    premise: "Sent premise",
+  });
+  const clearedToNull = clearSavedConnectionEdit(
+    applyPendingConnectionChange(null, CAMPAIGN_ID, null),
+    CAMPAIGN_ID,
+    null,
+  );
+  assert.equal(clearedToNull, null);
+
+  // An unchanged sent field is removed, while a field changed during the save stays.
+  const changedTitle = applyPendingFieldChange(pending, CAMPAIGN_ID, "title", "Typed later");
+  const afterChangedTitleSave = clearSavedFieldEdits(changedTitle, CAMPAIGN_ID, {
+    title: "Sent title",
+  });
+  assert.deepEqual(afterChangedTitleSave.fieldEdits, {
+    title: "Typed later",
+    premise: "Sent premise",
+  });
+  assert.equal(clearSavedFieldEdits(pending, OTHER_CAMPAIGN_ID, sentFields), pending);
+  assert.equal(clearSavedConnectionEdit(pending, OTHER_CAMPAIGN_ID, "conn-sent"), pending);
 });
 
 test("opening start payloads parse and map to replay decisions", () => {
@@ -2466,4 +2663,197 @@ test("history API helpers send canonical payloads", async () => {
   assert.equal(calls[6].url, `${base}/save-points/${encodeURIComponent("tavola:savepoint:one")}/remove`);
   assert.equal(calls[6].init.method, "POST");
   assert.deepEqual(JSON.parse(calls[6].init.body), { expectedRevision: 6 });
+});
+
+test("backup client helpers bound sizes, filenames, and local JSON errors", () => {
+  assert.equal(BACKUP_MAX_BYTES, 128 * 1024 * 1024);
+  assert.equal(BACKUP_MAX_BYTES, CORE_BACKUP_MAX_BYTES);
+  assert.equal(formatByteLimit(BACKUP_MAX_BYTES), "128 MiB");
+  assert.equal(formatByteLimit(1024 * 1024), "1 MiB");
+  assert.equal(formatByteLimit(2048), "2 KiB");
+
+  assert.equal(validateBackupFileSize(0), null);
+  assert.equal(validateBackupFileSize(BACKUP_MAX_BYTES), null);
+  assert.match(validateBackupFileSize(BACKUP_MAX_BYTES + 1), /too large.*128 MiB/);
+  assert.match(validateBackupFileSize(-1), /Choose a backup file/);
+  assert.match(validateBackupFileSize(Number.NaN), /Choose a backup file/);
+
+  assert.deepEqual(parseBackupFileText("{}"), { ok: true });
+  const badJson = parseBackupFileText("{not json");
+  assert.equal(badJson.ok, false);
+  if (!badJson.ok) assert.match(badJson.message, /not valid JSON/);
+  const empty = parseBackupFileText("   ");
+  assert.equal(empty.ok, false);
+  if (!empty.ok) assert.match(empty.message, /empty/);
+  const array = parseBackupFileText("[]");
+  assert.equal(array.ok, false);
+  if (!array.ok) assert.match(array.message, /backup object/);
+
+  assert.equal(backupFileSlug("Flooded City: Part 2!"), "flooded-city-part-2");
+  assert.equal(backupFileSlug("Café Noir"), "cafe-noir");
+  assert.equal(backupFileSlug("   "), "campaign");
+  assert.equal(backupFileSlug(null), "campaign");
+  const longSlug = backupFileSlug("word-".repeat(40));
+  assert.ok(longSlug.length <= 60);
+  assert.ok(!longSlug.endsWith("-"));
+
+  assert.equal(
+    backupFileName("Flooded City", "2026-12-15T23:00:00.000Z"),
+    "tavola-flooded-city-2026-12-15.json",
+  );
+  assert.equal(backupFileName("", "2026-12-15T00:00:00.000Z"), "tavola-campaign-2026-12-15.json");
+});
+
+test("backup error mapping is bounded and shows counts, limits, and issue codes", () => {
+  const incompleteMany = mapApiError(409, {
+    error: "backup_incomplete",
+    lostTurnIds: ["tavola:turn:one"],
+    count: 3,
+  });
+  assert.equal(incompleteMany.kind, "backup_incomplete");
+  assert.match(incompleteMany.message, /3 stored turns are missing or invalid/);
+
+  const incompleteOne = mapApiError(409, { error: "backup_incomplete", count: 1 });
+  assert.equal(incompleteOne.kind, "backup_incomplete");
+  assert.match(incompleteOne.message, /1 stored turn is missing or invalid/);
+
+  const incompleteUnknown = mapApiError(409, {
+    error: "backup_incomplete",
+    message: "raw stored content must not leak",
+  });
+  assert.equal(incompleteUnknown.kind, "backup_incomplete");
+  assert.ok(!incompleteUnknown.message.includes("raw stored content"));
+
+  const tooLarge = mapApiError(413, {
+    error: "backup_too_large",
+    bytes: 2048,
+    maxBytes: 1024 * 1024,
+  });
+  assert.equal(tooLarge.kind, "backup_too_large");
+  assert.match(tooLarge.message, /size limit is 1 MiB/);
+
+  const hostTooLarge = mapApiError(413, {
+    statusCode: 413,
+    error: "Payload Too Large",
+    message: "Request body is too large",
+  });
+  assert.equal(hostTooLarge.status, 413);
+  const normalized = normalizeBackupError(hostTooLarge);
+  assert.equal(normalized.kind, "backup_too_large");
+  assert.match(normalized.message, /size limit is 128 MiB/);
+  assert.equal(mapImportBackupError(hostTooLarge).kind, "backup_too_large");
+
+  const invalid = mapApiError(400, {
+    error: "invalid_backup",
+    issues: [
+      { path: "campaign.title", code: "backup.format" },
+      { path: "turns[0].requestHash", code: "backup.request_hash" },
+      { path: "turns[1].requestHash", code: "backup.request_hash" },
+      { path: "turns[2]", code: "backup.rng_key" },
+      { path: "turns[3]", code: "backup.secret_extra" },
+    ],
+  });
+  assert.equal(invalid.kind, "invalid_backup");
+  assert.match(invalid.message, /backup\.format/);
+  assert.match(invalid.message, /backup\.request_hash/);
+  assert.ok(!invalid.message.includes("backup.secret_extra"));
+  assert.ok(!invalid.message.includes("turns["));
+  assert.ok(!invalid.message.includes("campaign.title"));
+  assert.equal(invalid.issues.length, 0);
+  assert.ok(invalid.message.length <= 300);
+  assert.equal(BACKUP_ISSUE_DISPLAY_LIMIT, 3);
+  assert.equal(
+    backupIssueSummary([
+      { path: "a", code: "code_one" },
+      { path: "b", code: "code_one" },
+      { path: "c", code: "code_two" },
+    ]),
+    "code_one, code_two",
+  );
+
+  const importFailed = mapApiError(500, { error: "import_failed", message: "raw detail" });
+  assert.equal(importFailed.kind, "import_failed");
+  assert.match(importFailed.message, /could not be imported/i);
+  assert.ok(!importFailed.message.includes("raw detail"));
+
+  const conflict = mapApiError(409, {
+    error: "conflict",
+    message: "A campaign with this id already exists.",
+  });
+  assert.equal(conflict.kind, "conflict");
+  const importConflict = mapImportBackupError(conflict);
+  assert.match(importConflict.message, /already exists/);
+});
+
+test("backup API helpers send raw import text and return export text", async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  let importStatus = 201;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const path = String(url);
+    if (path.endsWith("/backup")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '{"format":"tavola-campaign-backup"}',
+      };
+    }
+    if (path.endsWith("/campaigns/import")) {
+      if (importStatus === 413) {
+        return {
+          ok: false,
+          status: 413,
+          json: async () => ({
+            statusCode: 413,
+            error: "Payload Too Large",
+            message: "Request body is too large",
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ campaign: { id: CAMPAIGN_ID, title: "Imported" }, revision: 3 }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  try {
+    const rawText = '{ "format": "tavola-campaign-backup", "turns": [] }';
+    const exported = await exportCampaignBackup(CAMPAIGN_ID);
+    assert.equal(exported, '{"format":"tavola-campaign-backup"}');
+
+    const imported = await importCampaignBackup(rawText);
+    assert.equal(imported.revision, 3);
+    assert.equal(imported.campaign.title, "Imported");
+
+    const base = `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`;
+    assert.equal(calls[0].url, `${base}/backup`);
+    assert.equal(calls[0].init.method, "GET");
+    assert.equal(calls[0].init.credentials, "same-origin");
+    assert.equal(calls[0].init.headers["x-marinara-csrf"], "1");
+
+    assert.equal(calls[1].url, "/api/tavola/campaigns/import");
+    assert.equal(calls[1].init.method, "POST");
+    assert.equal(calls[1].init.credentials, "same-origin");
+    assert.equal(calls[1].init.headers["x-marinara-csrf"], "1");
+    assert.equal(calls[1].init.headers["Content-Type"], "application/json");
+    assert.equal(calls[1].init.body, rawText);
+
+    importStatus = 413;
+    let caught = null;
+    try {
+      await importCampaignBackup(rawText);
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught);
+    const mapped = toMappedError(caught);
+    assert.equal(mapped.kind, "backup_too_large");
+    assert.match(mapped.message, /128 MiB/);
+    assert.equal(mapImportBackupError(mapped).kind, "backup_too_large");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

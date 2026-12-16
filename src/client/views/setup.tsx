@@ -1,4 +1,4 @@
-import type { ChangeEvent, FormEvent } from "react";
+import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import {
   createCampaign,
@@ -13,8 +13,7 @@ import {
 import type { TavolaCapabilityProps } from "../props.ts";
 import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
-  CAMPAIGN_FIELD_LABELS,
-  CAMPAIGN_FIELD_LIMITS,
+  CAMPAIGN_FIELD_LAYOUT,
   campaignDraftStorageKey,
   campaignStateLabel,
   campaignToDraft,
@@ -40,36 +39,18 @@ import {
   type OpeningStartDecision,
   type StoredRoute,
 } from "../pure.ts";
-import { ErrorBox } from "./shared.tsx";
+import { CampaignFieldInput, ErrorBox, ExportBackupSection } from "./shared.tsx";
 
-const FIELD_ORDER: Array<{
-  field: CampaignTextField;
-  multiline: boolean;
-  rows?: number;
-  required: boolean;
-  testId: string;
-}> = [
-  { field: "title", multiline: false, required: true, testId: "setup-title" },
-  { field: "premise", multiline: true, rows: 5, required: true, testId: "setup-premise" },
-  { field: "tone", multiline: false, required: true, testId: "setup-tone" },
-  {
-    field: "writingDirections",
-    multiline: true,
-    rows: 4,
-    required: false,
-    testId: "setup-writing-directions",
-  },
-  { field: "playerName", multiline: false, required: true, testId: "setup-player-name" },
-  {
-    field: "playerDescription",
-    multiline: true,
-    rows: 3,
-    required: false,
-    testId: "setup-player-description",
-  },
-  { field: "contentSetting", multiline: true, rows: 2, required: false, testId: "setup-content-setting" },
-  { field: "contentLimits", multiline: true, rows: 3, required: false, testId: "setup-content-limits" },
-];
+const SETUP_FIELD_TEST_IDS: Readonly<Record<CampaignTextField, string>> = Object.freeze({
+  title: "setup-title",
+  premise: "setup-premise",
+  tone: "setup-tone",
+  writingDirections: "setup-writing-directions",
+  playerName: "setup-player-name",
+  playerDescription: "setup-player-description",
+  contentSetting: "setup-content-setting",
+  contentLimits: "setup-content-limits",
+});
 
 function readStoredDraft(campaignId: string | null): CampaignDraftState | null {
   const key = campaignId ? campaignDraftStorageKey(campaignId) : newCampaignDraftStorageKey();
@@ -420,16 +401,14 @@ export function SetupView({
     setReloadKey((value) => value + 1);
   };
 
-  const updateField =
-    (field: CampaignTextField) => (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      if (busy) return;
-      const value = event.target.value;
-      setDraft((previous) => ({ ...previous, fields: { ...previous.fields, [field]: value } }));
-      setErrorBox(null);
-      setSaveNotice(null);
-      setConnectionError(null);
-      setConnectionNotice(null);
-    };
+  const updateField = (field: CampaignTextField, value: string) => {
+    if (busy) return;
+    setDraft((previous) => ({ ...previous, fields: { ...previous.fields, [field]: value } }));
+    setErrorBox(null);
+    setSaveNotice(null);
+    setConnectionError(null);
+    setConnectionNotice(null);
+  };
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -532,44 +511,18 @@ export function SetupView({
               </div>
             ) : null}
 
-            {FIELD_ORDER.map(({ field, multiline, rows, required, testId }) => {
-              const label = CAMPAIGN_FIELD_LABELS[field];
-              const inputId = `tavola-setup-${field}`;
-              const invalid = hasIssue(field) || undefined;
-              return (
-                <div className="tavola-field" key={field}>
-                  <label htmlFor={inputId}>{label}</label>
-                  {multiline ? (
-                    <textarea
-                      id={inputId}
-                      name={field}
-                      data-testid={testId}
-                      value={draft.fields[field]}
-                      onChange={updateField(field)}
-                      readOnly={busy}
-                      maxLength={CAMPAIGN_FIELD_LIMITS[field]}
-                      rows={rows}
-                      required={required}
-                      aria-invalid={invalid}
-                    />
-                  ) : (
-                    <input
-                      id={inputId}
-                      name={field}
-                      data-testid={testId}
-                      type="text"
-                      value={draft.fields[field]}
-                      onChange={updateField(field)}
-                      readOnly={busy}
-                      maxLength={CAMPAIGN_FIELD_LIMITS[field]}
-                      required={required}
-                      aria-invalid={invalid}
-                    />
-                  )}
-                  {!required ? <p className="tavola-muted">Optional.</p> : null}
-                </div>
-              );
-            })}
+            {CAMPAIGN_FIELD_LAYOUT.map(({ field }) => (
+              <CampaignFieldInput
+                key={field}
+                field={field}
+                inputId={`tavola-setup-${field}`}
+                testId={SETUP_FIELD_TEST_IDS[field]}
+                value={draft.fields[field]}
+                onChange={(value) => updateField(field, value)}
+                readOnly={busy}
+                invalid={hasIssue(field) || undefined}
+              />
+            ))}
 
             <div className="tavola-section" aria-labelledby="tavola-setup-narrator-heading">
               <h3 id="tavola-setup-narrator-heading">Narrator connection</h3>
@@ -647,6 +600,19 @@ export function SetupView({
             ) : null}
           </form>
         </>
+      ) : null}
+
+      {status === "ready" && blockedState === null && activeCampaignId !== null && campaign !== null ? (
+        <div className="tavola-section" aria-labelledby="tavola-setup-backup-heading">
+          <h3 id="tavola-setup-backup-heading">Backup</h3>
+          <p>Export the campaign, its turns, progress, checks, and world state as a JSON file.</p>
+          <ExportBackupSection
+            campaignId={activeCampaignId}
+            campaignTitle={campaign.title}
+            onAnnounce={onAnnounce}
+            testIdPrefix="setup"
+          />
+        </div>
       ) : null}
     </section>
   );

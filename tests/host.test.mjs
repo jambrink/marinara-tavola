@@ -53,6 +53,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
     [
       "GET /campaigns",
       "GET /campaigns/:id",
+      "GET /campaigns/:id/backup",
       "GET /campaigns/:id/history",
       "GET /campaigns/:id/plans",
       "GET /campaigns/:id/turns/:turnId",
@@ -71,6 +72,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "POST /campaigns/:id/save-points",
       "POST /campaigns/:id/save-points/:savePointId/remove",
       "POST /campaigns/:id/turns",
+      "POST /campaigns/import",
       "POST /jobs/:jobId/cancel",
       "POST /probes/:jobId/cancel",
     ],

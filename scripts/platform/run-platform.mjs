@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -107,6 +108,11 @@ const PROOF_STEPS = [
       "Scripted provider: regeneration, Previous version, Branch, save points, revealed guard, replay, and screenshots",
   },
   {
+    id: "scripted_backup",
+    title:
+      "Scripted provider: backup export, invalid and oversize import refusal, hidden import, and post-import behavior",
+  },
+  {
     id: "github_release_urls",
     title: "GitHub Release URL acceptance for catalog, artifact, and derived URLs",
   },
@@ -148,7 +154,7 @@ function pushSectionStatus(lines, heading, step, results) {
 
 function summaryMarkdown(results) {
   const lines = [];
-  lines.push("# Tavola Milestone 2 Checkpoint 5: stock-Engine platform proof", "");
+  lines.push("# Tavola Milestone 2 Checkpoint 6: stock-Engine platform proof", "");
   lines.push(`Date: ${results.generatedAt.slice(0, 10)}`, "");
   lines.push(`Status: ${results.status}`, "");
   lines.push(
@@ -236,7 +242,7 @@ function summaryMarkdown(results) {
   }
   const githubStep = stepsById.get("github_release_urls");
   if (
-    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 15)", githubStep, results) &&
+    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 16)", githubStep, results) &&
     results.githubRelease
   ) {
     lines.push(
@@ -257,7 +263,7 @@ function summaryMarkdown(results) {
   }
   const releaseStep = stepsById.get("release_asset_interception");
   if (
-    pushSectionStatus(lines, "## Release asset interception proof (step 16)", releaseStep, results) &&
+    pushSectionStatus(lines, "## Release asset interception proof (step 17)", releaseStep, results) &&
     releaseStep?.status === "passed"
   ) {
     lines.push(
@@ -673,7 +679,47 @@ function summaryMarkdown(results) {
     }
     lines.push("");
   }
-  lines.push("## Secrets and cleanup (step 17)", "");
+  const scriptedBackupStep = stepsById.get("scripted_backup");
+  if (
+    pushSectionStatus(
+      lines,
+      "## Scripted backup export and hidden import (step 15)",
+      scriptedBackupStep,
+      results,
+    ) &&
+    scriptedBackupStep?.status === "passed"
+  ) {
+    const details = scriptedBackupStep.details ?? {};
+    lines.push(
+      `- Exported campaign ${details.campaignId} through the real Settings tab download. The file \`${details.export?.suggestedFileName}\` was saved as \`${details.export?.evidenceFile}\` (${details.export?.bytes} bytes). The raw envelope had format \`${details.export?.format}\` version ${details.export?.formatVersion}, a 32-hex seed matching the source (${details.export?.seedMatchesSource}), a null Narrator connection id (${details.export?.narratorConnectionIdNull}), no inflight, interrupted, or turnLost fields (${details.export?.noInflightInterruptedTurnLost}), ${details.export?.nodeCount} Progress nodes and ${details.export?.turnCount} Turns matching the source raw Progress (${details.export?.sourceNodeCount} nodes, head matched: ${details.export?.sourceHeadMatches}, nodes equal: ${details.export?.nodesEqualSource}, turns equal: ${details.export?.turnsEqualSource}), and no connection id (${details.export?.connectionIdAbsent}), prompt text (${details.export?.promptTextAbsent}), or provider key (${details.export?.providerKeyAbsent}).`,
+      `- Re-exported the imported campaign through its Settings tab download as \`${details.reexport?.evidenceFile}\` (${details.reexport?.bytes} bytes). The second export had format \`${details.reexport?.format}\` version ${details.reexport?.formatVersion}, the source seed (${details.reexport?.seedMatchesSource}), a null Narrator connection id (${details.reexport?.narratorConnectionIdNull}), ${details.reexport?.nodeCount} Progress nodes and ${details.reexport?.turnCount} Turns matching the first export (${details.reexport?.firstExportNodeCount}/${details.reexport?.firstExportTurnCount}), the imported raw Progress head (${details.reexport?.headMatchesImportedHead}), equal request ids, request hashes, rngKeys and versionKeys, snapshots, and save points (${details.reexport?.requestIdsRequestHashesKeysAndSnapshotsEqual}, ${details.reexport?.savePointsEqual}), and canonical equality with the first export after mapping imported ids back to source ids (${details.reexport?.equalsFirstExportAfterIdMapping}).`,
+      `- Invalid import through the real Campaigns form used \`${details.invalidImport?.fileName}\` with one stored die changed consistently. The server returned HTTP ${details.invalidImport?.status} \`${details.invalidImport?.error}\` with issue codes ${JSON.stringify(details.invalidImport?.issueCodes)} (stored dice mismatch reported: ${details.invalidImport?.storedDiceErrorReported}). The UI showed the bounded \`import-error\` box with reason \`${details.invalidImport?.errorReason}\`, kept the form open and the file selection (${JSON.stringify(details.invalidImport?.fileSelectionStays)}), and raw Tavola documents were unchanged (${details.invalidImport?.rawDocumentsUnchanged}) with counts ${JSON.stringify(details.invalidImport?.rawCountsBefore)} to ${JSON.stringify(details.invalidImport?.rawCountsAfter)}.`,
+      `- Oversize raw import POST: a body of ${details.oversizeImport?.declaredBytes} bytes returned HTTP ${details.oversizeImport?.status} and wrote no Tavola document (${details.oversizeImport?.rawDocumentsUnchanged}), kept counts ${JSON.stringify(details.oversizeImport?.rawCountsBefore)} to ${JSON.stringify(details.oversizeImport?.rawCountsAfter)}, and made no provider call (${details.oversizeImport?.providerCallsUnchanged}).`,
+      `- Valid import of the downloaded file through the Campaigns form returned HTTP ${details.validImport?.status} with new campaign id ${details.validImport?.importedCampaignId} (revision ${details.validImport?.revision}). The UI showed \`import-success\` (${details.validImport?.importSuccessVisible}) and listed the imported campaign (${details.validImport?.campaignListShowsImported}). Raw documents showed lifecycle ready (${details.validImport?.lifecycleReady}), null Narrator connection id (${details.validImport?.narratorConnectionIdNull}), ${details.validImport?.nodeCount} mapped Progress nodes and ${details.validImport?.turnCount} Turns equal to the source after id remap (${details.validImport?.turnBodiesEqualAfterRemap}), ${details.validImport?.savePointCount} save points remapped (${details.validImport?.savePointsRemapped}), no source turn ids (${details.validImport?.noSourceTurnIds}), and no source campaign id (${details.validImport?.noSourceCampaignId}).`,
+      `- Second-generation raw import of the re-export returned HTTP ${details.secondImport?.status} with new campaign id ${details.secondImport?.secondCampaignId} (revision ${details.secondImport?.revision}). Raw document counts moved ${JSON.stringify(details.secondImport?.rawCountsBefore)} to ${JSON.stringify(details.secondImport?.rawCountsAfter)}, adding exactly one campaign's documents (${details.secondImport?.addedDocuments} of ${details.secondImport?.expectedAddedDocuments}). Raw campaign fields, Progress nodes, save points, and Turn bodies equaled the first import after id mapping (${details.secondImport?.rawEqualsFirstImportAfterIdMapping}, ${details.secondImport?.progressNodesEqualAfterMapping}, ${details.secondImport?.turnsEqualAfterRemap}), with no first-import turn ids (${details.secondImport?.noFirstImportTurnIds}) and no provider call (${details.secondImport?.providerCallsUnchanged}).`,
+      `- Imported no-Connection state: Play showed \`play-no-connection\` (${details.noConnection?.noticeVisible}) with Send disabled (${details.noConnection?.sendDisabled}); History Regenerate was disabled (${details.noConnection?.regenerateDisabled}); after loading the correction save point, Roll and Back off were disabled (${details.noConnection?.rollDisabled}, ${details.noConnection?.backOffDisabled}). A raw model turn POST returned HTTP ${details.noConnection?.rawModelTurn?.status} \`${details.noConnection?.rawModelTurn?.error}\` with no raw write (${details.noConnection?.rawModelTurn?.rawDocumentsUnchanged}), unchanged Progress revision ${details.noConnection?.rawModelTurn?.progressRevisionBefore} (${details.noConnection?.rawModelTurn?.progressRevisionAfter}), and no provider call (${details.noConnection?.rawModelTurn?.providerCallsUnchanged}).`,
+      `- Settings field save edited tone through the fields form and sent a PATCH with only ${JSON.stringify(details.fieldSave?.requestKeys)} (expectedRevision ${details.fieldSave?.expectedRevision}, tone "${details.fieldSave?.value}"), returning HTTP ${details.fieldSave?.status} and raising the campaign revision from ${details.fieldSave?.revisionBefore} to ${details.fieldSave?.revisionAfter}. The \`settings-fields-notice\` read "${details.fieldSave?.noticeText}", other fields and the null Narrator connection stayed unchanged (${details.fieldSave?.otherFieldsUnchanged}, ${details.fieldSave?.narratorConnectionIdNull}), and the raw stored tone matched (${details.fieldSave?.rawStored}). The Settings picker then selected the scripted Connection and Save connection sent only ${JSON.stringify(details.connectionSave?.requestKeys)} with expectedRevision ${details.connectionSave?.expectedRevision}, returned HTTP ${details.connectionSave?.status}, raised the campaign revision from ${details.connectionSave?.revisionBefore} to ${details.connectionSave?.revisionAfter}, and stored the connection id in the raw campaign (${details.connectionSave?.rawStored}). Regenerating the imported revealed regeneration target returned HTTP ${details.revealedGuard?.status} \`${details.revealedGuard?.error}\` with no raw write (${details.revealedGuard?.rawDocumentsUnchanged}) and no provider call (${details.revealedGuard?.providerCallsUnchanged}).`,
+      `- Regenerating the imported fresh-key branch Act through History committed Turn ${details.freshActRegeneration?.newSiblingTurnId} (request ${details.freshActRegeneration?.requestId}, target ${details.freshActRegeneration?.targetTurnId}). The new sibling has mapped parent ${details.freshActRegeneration?.parentId}, story point ${details.freshActRegeneration?.storyPoint} (source ${details.freshActRegeneration?.sourceStoryPoint}), rngKey and versionKey equal to the source Act (${details.freshActRegeneration?.keyEqualsSource}, ${details.freshActRegeneration?.versionKey}), check policy none (${details.freshActRegeneration?.checkPolicyNone}), the same move outcome ${JSON.stringify(details.freshActRegeneration?.move)} (${details.freshActRegeneration?.moveOutcomeMatches}), and snapshot equal to the source Act (${details.freshActRegeneration?.snapshotEqualsSource}). The key was preserved through import and not re-derived from the new Turn id (${details.freshActRegeneration?.importedKeyPreserved}, ${details.freshActRegeneration?.keyNotDerivedFromNewTurnId}). The provider used scenario \`${details.freshActRegeneration?.providerScenario}\` (${details.freshActRegeneration?.providerCallOutcome}) and copied the source move facts ${JSON.stringify(details.freshActRegeneration?.copiedMoveFactsMatch)}.`,
+      `- Same-request-ID replay of source Act request ${details.replay?.requestId} returned HTTP ${details.replay?.status} with ${JSON.stringify(details.replay?.body)} (imported Turn: ${details.replay?.returnsImportedTurn}), wrote no raw document (${details.replay?.rawDocumentsUnchanged}), and made no provider call (${details.replay?.providerCallsUnchanged}).`,
+    );
+    if (details.screenshotChecks) {
+      lines.push(
+        `- Screenshots: ${details.screenshotChecks.map((entry) => `\`${entry.name}\` (${entry.viewport.width}x${entry.viewport.height})`).join(", ")}.`,
+      );
+    }
+    if (details.providerCalls) {
+      const p = details.providerCalls;
+      lines.push(
+        `- Scripted provider calls through step 15: ${p.totalCalls} total (${Object.entries(
+          p.byScenario ?? {},
+        )
+          .map(([name, entry]) => `${name}: ${entry.calls}`)
+          .join(", ")}).`,
+      );
+    }
+    lines.push("");
+  }
+  lines.push("## Secrets and cleanup (step 18)", "");
   const scan = results.secretsScan;
   lines.push(
     `- Secret scan of platform evidence and repository files: ${scan?.passed ? "passed" : "failed"} over ${scan?.scannedFiles ?? 0} files.`,
@@ -7589,7 +7635,7 @@ async function main() {
       },
     );
 
-    await runStep(
+    const scriptedHistoryResult = await runStep(
       "scripted_history",
       "Scripted provider: regeneration, Previous version, Branch, save points, revealed guard, replay, and screenshots",
       async () => {
@@ -9274,6 +9320,1886 @@ async function main() {
     );
 
     await runStep(
+      "scripted_backup",
+      "Scripted provider: backup export, invalid and oversize import refusal, hidden import, and post-import behavior",
+      async () => {
+        const page = browserState.page;
+        assert.ok(page, "browser page is open");
+        const element = page.locator("marinara-capability-tavola").first();
+        const connection = await ensureScriptedProviderAndConnection();
+        const connectionId = connection.id;
+        const connectionDisplayName = connection.displayName;
+
+        const screenshotChecks = [];
+        const screenshots = [];
+        const capture = async (name, selector, options = {}) => {
+          const check = await browserProof.captureTavolaScreenshot(
+            page,
+            path.join(evidenceDir, name),
+            selector,
+            options,
+          );
+          screenshotChecks.push({ name, selector, ...check });
+          screenshots.push(name);
+          return check;
+        };
+        const waitEnabled = async (locator, label, timeoutMs = 20_000) => {
+          await locator.waitFor({ state: "visible", timeout: timeoutMs });
+          await waitForCondition(async () => !(await locator.isDisabled()), timeoutMs, label);
+        };
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await delay(300);
+
+        const sourceCampaignId = scriptedHistoryResult?.campaignId;
+        assert.ok(
+          typeof sourceCampaignId === "string" && sourceCampaignId.length > 0,
+          "scripted_history campaign id is available",
+        );
+        const sourceCampaignTitle = scriptedHistoryResult.campaignTitle;
+        const sourceTargetTurnId = scriptedHistoryResult.target?.turnId;
+        const sourceTargetRequestId = scriptedHistoryResult.target?.requestId;
+        const sourceCorrectionTurnId = scriptedHistoryResult.correction?.turnId;
+        const sourceCorrectionRequestId = scriptedHistoryResult.correction?.requestId;
+        const sourceRollTurnId = scriptedHistoryResult.roll?.turnId;
+        const sourceSiblingTurnId = scriptedHistoryResult.regeneration?.turnId;
+        const sourceActTurnId = scriptedHistoryResult.act?.turnId;
+        const sourceActRequestId = scriptedHistoryResult.act?.requestId;
+        const sourceFreshActTurnId = scriptedHistoryResult.freshAct?.turnId;
+        const sourceFreshActRequestId = scriptedHistoryResult.freshAct?.requestId;
+        const sourceSavePointId = scriptedHistoryResult.savePoint?.id;
+        assert.ok(
+          typeof sourceTargetTurnId === "string" &&
+            typeof sourceCorrectionTurnId === "string" &&
+            typeof sourceRollTurnId === "string" &&
+            typeof sourceSiblingTurnId === "string" &&
+            typeof sourceActTurnId === "string" &&
+            typeof sourceFreshActTurnId === "string" &&
+            typeof sourceSavePointId === "string",
+          "scripted_history turn ids and save point are available",
+        );
+
+        const sourceProgressId = sourceCampaignId.replace("tavola:campaign:", "tavola:progress:");
+        const readRawDocument = async (kind, id, label) => {
+          let row = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument(kind, id);
+              return Boolean(row);
+            },
+            10_000,
+            `${label}: raw ${kind} document was not found on disk`,
+          );
+          return { row, data: parseStoredData(row) };
+        };
+
+        const scanRawTavolaRows = async () => {
+          const names = (await readdir(storedDocumentsDir).catch(() => [])).filter((name) =>
+            /^[^.].*\.json$/u.test(name),
+          );
+          const rows = [];
+          for (const name of names) {
+            let parsed;
+            try {
+              parsed = JSON.parse(await readFile(path.join(storedDocumentsDir, name), "utf8"));
+            } catch {
+              continue;
+            }
+            const entries = Array.isArray(parsed) ? parsed : [parsed];
+            for (const entry of entries) {
+              if (!entry || entry.packageId !== PACKAGE_ID) continue;
+              rows.push(entry);
+            }
+          }
+          return rows;
+        };
+        const rawTavolaSnapshot = async () => {
+          const rows = await scanRawTavolaRows();
+          const snapshot = rows
+            .map((row) => ({
+              kind: row.kind ?? null,
+              id: row.id ?? null,
+              revision: row.revision ?? null,
+              updatedAt: row.updatedAt ?? null,
+              data: typeof row.data === "string" ? row.data : canonicalJson(row.data),
+            }))
+            .sort((left, right) => `${left.kind}:${left.id}`.localeCompare(`${right.kind}:${right.id}`));
+          return snapshot;
+        };
+        const rawTavolaCounts = (snapshot) => {
+          const counts = { campaign: 0, progress: 0, turn: 0 };
+          for (const entry of snapshot) {
+            if (Object.prototype.hasOwnProperty.call(counts, entry.kind)) counts[entry.kind] += 1;
+          }
+          return counts;
+        };
+
+        const sourceCampaignRow = await readRawDocument("campaign", sourceCampaignId, "source campaign");
+        const sourceProgressRow = await readRawDocument("progress", sourceProgressId, "source progress");
+        const sourceCampaignRaw = sourceCampaignRow.data;
+        const sourceProgressRaw = sourceProgressRow.data;
+        const sourceSeed = sourceCampaignRaw.seed;
+        assert.match(sourceSeed, /^[0-9a-f]{32}$/u, "source campaign seed is 32 hex characters");
+        const sourceNodes = sourceProgressRaw.nodes;
+        const sourceTurns = [];
+        for (const node of sourceNodes) {
+          const row = await readRawDocument("turn", node.turnId, `source turn ${node.turnId}`);
+          sourceTurns.push(row.data);
+        }
+        assert.ok(sourceTurns.length === sourceNodes.length, "source raw turns match source Progress nodes");
+        const sourceFreshActIndex = sourceNodes.findIndex((node) => node.turnId === sourceFreshActTurnId);
+        assert.ok(sourceFreshActIndex >= 0, "source Progress indexes the branch Act");
+        const sourceFreshAct = sourceTurns[sourceFreshActIndex];
+        assert.ok(sourceFreshAct.move, "source branch Act stored a world move outcome");
+        assert.equal(
+          sourceFreshAct.stateAfter.pendingCheck,
+          null,
+          "source branch Act stored no pending check",
+        );
+        assert.equal(
+          sourceFreshAct.stateAfter.rngKey,
+          deriveRngKey(sourceSeed, sourceFreshActTurnId),
+          "source branch Act key derived from its source turn id",
+        );
+
+        // Export through the real Settings UI and save the downloaded file into evidence.
+        await element.locator('[data-testid="tab-settings"]').waitFor({ state: "visible", timeout: 20_000 });
+        await element.locator('[data-testid="tab-settings"]').click();
+        await element
+          .locator('[data-testid="settings-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const backupEvidenceName = "platform-m2-backup-export.json";
+        const backupEvidencePath = path.join(evidenceDir, backupEvidenceName);
+        const downloadPromise = page.waitForEvent("download", { timeout: 30_000 });
+        await element.locator('[data-testid="export-backup"]').click();
+        const download = await downloadPromise;
+        const suggestedFileName = download.suggestedFilename();
+        await download.saveAs(backupEvidencePath);
+        assert.match(
+          suggestedFileName,
+          /^tavola-the-lantern-tower-history-\d{4}-\d{2}-\d{2}\.json$/u,
+          "Export backup download filename",
+        );
+        await element
+          .locator('[data-testid="export-done"]')
+          .filter({ hasText: `Backup downloaded: ${suggestedFileName}` })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const backupText = await readFile(backupEvidencePath, "utf8");
+        const envelope = JSON.parse(backupText);
+        assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
+        assert.equal(envelope.formatVersion, 1, "backup format version");
+        assert.ok(
+          typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
+          "backup exportedAt is an ISO date string",
+        );
+        assert.equal(envelope.campaign.seed, sourceSeed, "backup keeps the campaign seed");
+        assert.match(envelope.campaign.seed, /^[0-9a-f]{32}$/u, "backup includes a 32-hex seed");
+        assert.equal(envelope.campaign.narratorConnectionId, null, "backup connection id is null");
+        assert.equal(envelope.campaign.lifecycle, "ready", "backup campaign lifecycle is ready");
+        assert.equal(envelope.progress.schemaVersion, 1, "backup progress schema version");
+        assert.equal(
+          envelope.progress.headTurnId,
+          sourceProgressRaw.headTurnId,
+          "backup head matches source",
+        );
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(envelope.progress, "inflight"),
+          false,
+          "backup envelope progress has no inflight key",
+        );
+        for (const field of ["inflight", "interrupted", "turnLost"]) {
+          assert.equal(hasKeyDeep(envelope, field), false, `backup envelope has no ${field} key anywhere`);
+        }
+        assert.equal(
+          envelope.progress.nodes.length,
+          sourceNodes.length,
+          "backup node count equals source raw Progress node count",
+        );
+        assert.equal(
+          envelope.turns.length,
+          sourceNodes.length,
+          "backup turn count equals source raw Progress node count",
+        );
+        assert.equal(
+          canonicalJson(envelope.progress.nodes),
+          canonicalJson(sourceNodes),
+          "backup Progress nodes equal source raw Progress nodes",
+        );
+        assert.equal(
+          canonicalJson(envelope.turns),
+          canonicalJson(sourceTurns),
+          "backup Turns equal source raw Turns in node order",
+        );
+        for (const promptSample of [
+          "You are the Game Master for a tabletop campaign.",
+          "Return one JSON object only.",
+          "Response JSON shape:",
+          "Current records (use these short ids",
+          "Player action (Say):",
+          "Player action (Do):",
+          "Player action (Try):",
+          "Regeneration facts (established; do not change them):",
+        ]) {
+          assert.equal(
+            backupText.includes(promptSample),
+            false,
+            `backup file contains no prompt text sample: ${promptSample}`,
+          );
+        }
+        assert.equal(
+          backupText.includes(connectionId),
+          false,
+          "backup file contains no Narrator connection id string",
+        );
+        assert.equal(backupText.includes(scriptedApiKey), false, "backup file contains no provider API key");
+        await capture("platform-m2-backup-settings.png", '[data-testid="export-done"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="export-done"]'],
+        });
+
+        // Invalid import through the real Campaigns UI.
+        await browserProof.backToCampaigns(page);
+        await browserProof.waitForList(page);
+        const invalidDocsBefore = await rawTavolaSnapshot();
+        const invalidCountsBefore = rawTavolaCounts(invalidDocsBefore);
+        const tampered = JSON.parse(JSON.stringify(envelope));
+        const tamperedIndex = tampered.turns.findIndex((turn) => turn.requestId === sourceTargetRequestId);
+        assert.ok(tamperedIndex >= 0, "downloaded backup contains the source target Turn");
+        const tamperedPending = tampered.turns[tamperedIndex].stateAfter.pendingCheck;
+        assert.ok(tamperedPending, "source target Turn stores a pending check");
+        const originalResult = canonicalJson(tamperedPending.result);
+        const originalDice = tamperedPending.result.dice;
+        const tamperedFirstDie = originalDice[0] === 1 ? 2 : 1;
+        const tamperedDice = [tamperedFirstDie, ...originalDice.slice(1)];
+        const tamperedTotal = tamperedDice.reduce((sum, die) => sum + die, 0);
+        tamperedPending.result = {
+          dice: tamperedDice,
+          total: tamperedTotal,
+          band: bandForTotal(tamperedPending.offer, tamperedTotal),
+        };
+        assert.notEqual(
+          canonicalJson(tamperedPending.result),
+          originalResult,
+          "tampered backup changes one stored die consistently",
+        );
+        const tamperedFileText = JSON.stringify(tampered);
+        await element.locator('[data-testid="import-campaign"]').click();
+        await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 15_000 });
+        const tamperedFileName = "tampered-backup.json";
+        await element.locator('[data-testid="import-file"]').setInputFiles({
+          name: tamperedFileName,
+          mimeType: "application/json",
+          buffer: Buffer.from(tamperedFileText, "utf8"),
+        });
+        await element
+          .locator('[data-testid="import-file-name"]')
+          .filter({ hasText: tamperedFileName })
+          .waitFor({ state: "visible", timeout: 10_000 });
+        const tamperedResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "POST" &&
+            new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="import-submit"]').click();
+        const tamperedResponse = await tamperedResponsePromise;
+        const tamperedBody = await tamperedResponse.json();
+        assert.equal(
+          tamperedResponse.status(),
+          400,
+          `invalid import status: ${tamperedResponse.status()} ${JSON.stringify(tamperedBody)}`,
+        );
+        assert.equal(tamperedBody?.error, "invalid_backup", "invalid import error code");
+        assert.ok(
+          Array.isArray(tamperedBody?.issues) &&
+            tamperedBody.issues.some((entry) => entry?.code === "backup.check_roll"),
+          `invalid import reports the stored dice mismatch: ${JSON.stringify(tamperedBody?.issues)}`,
+        );
+        const importErrorBox = element.locator('[data-testid="import-error"]');
+        await importErrorBox.waitFor({ state: "visible", timeout: 15_000 });
+        const importErrorReason = await importErrorBox.getAttribute("data-reason");
+        assert.equal(importErrorReason, "invalid_backup", "invalid import ErrorBox reason");
+        const importErrorText = (
+          (await element.locator('[data-testid="import-error-message"]').textContent()) ?? ""
+        ).trim();
+        assert.ok(
+          importErrorText.length > 0 && importErrorText.length <= 500,
+          "invalid import ErrorBox shows a bounded message",
+        );
+        assert.equal(
+          await element.locator('[data-testid="import-form"]').isVisible(),
+          true,
+          "invalid import keeps the import form open",
+        );
+        const tamperedFileState = await element.locator('[data-testid="import-file"]').evaluate((input) => ({
+          count: input.files?.length ?? 0,
+          name: input.files?.[0]?.name ?? null,
+        }));
+        assert.deepEqual(
+          tamperedFileState,
+          { count: 1, name: tamperedFileName },
+          "invalid import keeps the selected file",
+        );
+        assert.equal(
+          await element.locator('[data-testid="import-file-name"]').textContent(),
+          tamperedFileName,
+          "invalid import keeps the selected file name visible",
+        );
+        assert.equal(
+          await element.locator('[data-testid="import-success"]').count(),
+          0,
+          "invalid import shows no success message",
+        );
+        const invalidDocsAfter = await rawTavolaSnapshot();
+        assert.deepEqual(invalidDocsAfter, invalidDocsBefore, "invalid import writes no Tavola document");
+        assert.deepEqual(
+          rawTavolaCounts(invalidDocsAfter),
+          invalidCountsBefore,
+          "invalid import keeps raw campaign, progress, and turn counts",
+        );
+
+        // Oversize raw POST just over 128 MiB gets HTTP 413 and writes nothing.
+        const oversizeBytes = 128 * 1024 * 1024 + 1024;
+        const oversizeBody = Buffer.alloc(oversizeBytes, 0x20);
+        const oversizeDocsBefore = await rawTavolaSnapshot();
+        const oversizeCallsBefore = scriptedProvider.totalCalls();
+        const oversizeResult = await new Promise((resolve, reject) => {
+          const url = new URL("/api/tavola/campaigns/import", engineBase);
+          let responseReceived = false;
+          const request = httpRequest(
+            {
+              protocol: url.protocol,
+              hostname: url.hostname,
+              port: url.port,
+              path: url.pathname,
+              method: "POST",
+              headers: {
+                Accept: "application/json",
+                "Content-Type": "application/json",
+                "Content-Length": String(oversizeBody.length),
+                "x-marinara-csrf": "1",
+              },
+            },
+            (response) => {
+              responseReceived = true;
+              const chunks = [];
+              response.on("data", (chunk) => chunks.push(chunk));
+              response.on("end", () => {
+                resolve({
+                  status: response.statusCode ?? 0,
+                  text: Buffer.concat(chunks).toString("utf8"),
+                });
+              });
+              response.on("error", (error) => {
+                if (!responseReceived) reject(error);
+              });
+            },
+          );
+          request.on("error", (error) => {
+            if (!responseReceived) reject(error);
+          });
+          request.setTimeout(90_000, () => request.destroy(new Error("Oversize import upload timed out.")));
+          request.end(oversizeBody);
+        });
+        assert.equal(
+          oversizeResult.status,
+          413,
+          `oversize import status: ${oversizeResult.status} ${oversizeResult.text.slice(0, 200)}`,
+        );
+        const oversizeDocsAfter = await rawTavolaSnapshot();
+        assert.deepEqual(oversizeDocsAfter, oversizeDocsBefore, "oversize import writes no Tavola document");
+        assert.deepEqual(
+          rawTavolaCounts(oversizeDocsAfter),
+          rawTavolaCounts(oversizeDocsBefore),
+          "oversize import keeps raw document counts",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          oversizeCallsBefore,
+          "oversize import makes no provider call",
+        );
+
+        // Valid import through the real Campaigns UI with the downloaded file.
+        const validDocsBefore = await rawTavolaSnapshot();
+        await element.locator('[data-testid="import-file"]').setInputFiles(backupEvidencePath);
+        await element
+          .locator('[data-testid="import-file-name"]')
+          .filter({ hasText: backupEvidenceName })
+          .waitFor({ state: "visible", timeout: 10_000 });
+        const importResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "POST" &&
+            new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="import-submit"]').click();
+        const importResponse = await importResponsePromise;
+        const importBody = await importResponse.json();
+        assert.equal(
+          importResponse.status(),
+          201,
+          `valid import status: ${importResponse.status()} ${JSON.stringify(importBody)}`,
+        );
+        const importedCampaignId = importBody?.campaign?.id;
+        assert.ok(
+          typeof importedCampaignId === "string" && importedCampaignId.startsWith("tavola:campaign:"),
+          "valid import returns a campaign id",
+        );
+        assert.notEqual(importedCampaignId, sourceCampaignId, "imported campaign id differs from source");
+        assert.equal(importBody?.campaign?.lifecycle, "ready", "imported campaign lifecycle ready");
+        assert.equal(
+          importBody?.campaign?.narratorConnectionId,
+          null,
+          "imported campaign has no Narrator connection",
+        );
+        assert.ok(
+          Number.isInteger(importBody?.revision) && importBody.revision >= 1,
+          "imported campaign revision is returned",
+        );
+        const importSuccess = element.locator('[data-testid="import-success"]');
+        await importSuccess.waitFor({ state: "visible", timeout: 20_000 });
+        const importSuccessText = ((await importSuccess.textContent()) ?? "").trim();
+        assert.ok(
+          importSuccessText.includes(`Imported "${sourceCampaignTitle}".`),
+          `import success names the campaign: ${importSuccessText}`,
+        );
+        assert.ok(
+          importSuccessText.includes("Choose a Narrator connection in Setup or Settings before you play."),
+          "import success says the campaign needs a Narrator connection",
+        );
+        await element.locator('[data-testid="import-form"]').waitFor({ state: "detached", timeout: 15_000 });
+        await browserProof.waitForList(page);
+        const importedRow = element.locator(
+          `[data-testid="campaign-row"][data-campaign-id="${importedCampaignId}"]`,
+        );
+        await importedRow.waitFor({ state: "visible", timeout: 20_000 });
+        assert.equal(
+          ((await importedRow.locator("strong").textContent()) ?? "").trim(),
+          sourceCampaignTitle,
+          "campaign list shows the imported campaign title",
+        );
+        await capture("platform-m2-backup-imported-campaigns.png", '[data-testid="import-success"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="import-success"]'],
+        });
+
+        // Raw assertions for the imported campaign.
+        const importedProgressId = importedCampaignId.replace("tavola:campaign:", "tavola:progress:");
+        const importedCampaignRow = await readRawDocument(
+          "campaign",
+          importedCampaignId,
+          "imported campaign",
+        );
+        const importedProgressRow = await readRawDocument(
+          "progress",
+          importedProgressId,
+          "imported progress",
+        );
+        const importedCampaignRaw = importedCampaignRow.data;
+        const importedProgressRaw = importedProgressRow.data;
+        assert.equal(importedCampaignRaw.lifecycle, "ready", "raw imported campaign lifecycle ready");
+        assert.equal(
+          importedCampaignRaw.narratorConnectionId,
+          null,
+          "raw imported campaign narratorConnectionId is null",
+        );
+        assert.equal(importedCampaignRaw.seed, sourceSeed, "raw imported campaign keeps the seed");
+        assert.equal(importedProgressRaw.campaignId, importedCampaignId, "raw imported progress campaignId");
+        assert.equal(importedProgressRaw.inflight, null, "raw imported progress has no inflight marker");
+        assert.deepEqual(
+          importedProgressRaw.interrupted,
+          [],
+          "raw imported progress has no interrupted entries",
+        );
+        assert.equal(importedProgressRaw.turnLost, null, "raw imported progress has no turnLost");
+        const importedNodes = importedProgressRaw.nodes;
+        assert.equal(importedNodes.length, sourceNodes.length, "imported Progress node count matches source");
+        const turnIdMap = new Map();
+        for (let index = 0; index < sourceNodes.length; index += 1) {
+          const sourceNode = sourceNodes[index];
+          const importedNode = importedNodes[index];
+          assert.equal(
+            turnIdMap.has(sourceNode.turnId),
+            false,
+            "imported progress maps each source node once",
+          );
+          turnIdMap.set(sourceNode.turnId, importedNode.turnId);
+          assert.notEqual(importedNode.turnId, sourceNode.turnId, "imported node has a new turn id");
+        }
+        assert.equal(
+          new Set(turnIdMap.values()).size,
+          sourceNodes.length,
+          "imported node turn ids are unique",
+        );
+        for (let index = 0; index < sourceNodes.length; index += 1) {
+          const sourceNode = sourceNodes[index];
+          const importedNode = importedNodes[index];
+          assert.equal(importedNode.kind, sourceNode.kind, `imported node ${index} kind`);
+          assert.equal(importedNode.requestId, sourceNode.requestId, `imported node ${index} requestId`);
+          assert.equal(
+            importedNode.requestHash,
+            sourceNode.requestHash,
+            `imported node ${index} requestHash`,
+          );
+          assert.equal(importedNode.versionKey, sourceNode.versionKey, `imported node ${index} versionKey`);
+          assert.equal(importedNode.storyPoint, sourceNode.storyPoint, `imported node ${index} storyPoint`);
+          assert.equal(importedNode.recap, sourceNode.recap, `imported node ${index} recap`);
+          assert.equal(importedNode.createdAt, sourceNode.createdAt, `imported node ${index} createdAt`);
+          assert.equal(
+            importedNode.rulesVersion,
+            sourceNode.rulesVersion,
+            `imported node ${index} rulesVersion`,
+          );
+          assert.equal(
+            importedNode.offeredCheckId,
+            sourceNode.offeredCheckId,
+            `imported node ${index} offeredCheckId`,
+          );
+          assert.equal(
+            importedNode.revealedCheckId,
+            sourceNode.revealedCheckId,
+            `imported node ${index} revealedCheckId`,
+          );
+          assert.equal(
+            importedNode.parentId,
+            sourceNode.parentId === null ? null : turnIdMap.get(sourceNode.parentId),
+            `imported node ${index} parentId is remapped`,
+          );
+        }
+        assert.equal(
+          importedProgressRaw.headTurnId,
+          turnIdMap.get(sourceProgressRaw.headTurnId),
+          "imported Progress head maps to the new head turn id",
+        );
+        assert.deepEqual(
+          importedCampaignRaw.savePoints.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            turnId: entry.turnId,
+            createdAt: entry.createdAt,
+          })),
+          sourceCampaignRaw.savePoints.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            turnId: turnIdMap.get(entry.turnId),
+            createdAt: entry.createdAt,
+          })),
+          "imported save points keep ids, names, and createdAt and remap turnIds",
+        );
+        for (const savePoint of importedCampaignRaw.savePoints) {
+          assert.ok(
+            importedNodes.some((node) => node.turnId === savePoint.turnId),
+            `imported save point ${savePoint.id} references an imported node`,
+          );
+        }
+        const importedTurns = [];
+        for (const node of importedNodes) {
+          const row = await readRawDocument("turn", node.turnId, `imported turn ${node.turnId}`);
+          importedTurns.push(row.data);
+        }
+        for (let index = 0; index < sourceNodes.length; index += 1) {
+          const sourceNode = sourceNodes[index];
+          const sourceTurn = sourceTurns[index];
+          const importedNode = importedNodes[index];
+          const importedTurn = importedTurns[index];
+          const expectedParentId = sourceTurn.parentId === null ? null : turnIdMap.get(sourceTurn.parentId);
+          assert.equal(importedTurn.id, importedNode.turnId, `imported turn ${index} id`);
+          assert.equal(importedTurn.campaignId, importedCampaignId, `imported turn ${index} campaignId`);
+          assert.equal(importedTurn.parentId, expectedParentId, `imported turn ${index} parentId`);
+          assert.equal(
+            canonicalJson(importedTurn),
+            canonicalJson({
+              ...sourceTurn,
+              id: importedNode.turnId,
+              campaignId: importedCampaignId,
+              parentId: expectedParentId,
+            }),
+            `imported turn ${index} body equals the source body except id, parentId, campaignId`,
+          );
+          assert.notEqual(sourceNode.turnId, importedNode.turnId, "source and imported turn ids differ");
+        }
+        const importedDocsSerialized = JSON.stringify([
+          importedCampaignRaw,
+          importedProgressRaw,
+          ...importedTurns,
+        ]);
+        for (const sourceTurn of sourceTurns) {
+          assert.equal(
+            importedDocsSerialized.includes(sourceTurn.id),
+            false,
+            `imported documents contain no source turn id ${sourceTurn.id}`,
+          );
+        }
+        assert.equal(
+          importedDocsSerialized.includes(sourceCampaignId),
+          false,
+          "imported documents contain no source campaign id",
+        );
+        assert.ok(validDocsBefore.length > 0, "valid import raw snapshot baseline exists");
+
+        const importedTurnIdFor = (sourceTurnId) => turnIdMap.get(sourceTurnId);
+        const importedActId = importedTurnIdFor(sourceActTurnId);
+        const importedFreshActId = importedTurnIdFor(sourceFreshActTurnId);
+        const importedTargetId = importedTurnIdFor(sourceTargetTurnId);
+        const importedCorrectionId = importedTurnIdFor(sourceCorrectionTurnId);
+        const importedRollId = importedTurnIdFor(sourceRollTurnId);
+        const importedFreshAct = importedTurns[sourceFreshActIndex];
+
+        const readImportedDetail = async () => {
+          const response = await apiFetch(
+            engineBase,
+            `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}`,
+          );
+          assert.equal(response.status, 200, `imported campaign detail status: ${response.status}`);
+          return response.json;
+        };
+        const waitForImportedDetail = async (predicate, label, timeoutMs = 25_000) => {
+          const deadline = Date.now() + timeoutMs;
+          let last = null;
+          while (Date.now() < deadline) {
+            last = await readImportedDetail();
+            if (predicate(last)) return last;
+            await delay(200);
+          }
+          throw new Error(
+            `Imported campaign detail did not reach ${label}; head ${last?.progress?.headTurnId}`,
+          );
+        };
+
+        // Open the imported campaign: no-Connection UI state and refused model turn.
+        await importedRow.locator('[data-testid="campaign-action"]').click();
+        await browserProof.waitForPlay(page);
+        const noConnectionNotice = element.locator('[data-testid="play-no-connection"]');
+        await noConnectionNotice.waitFor({ state: "visible", timeout: 20_000 });
+        const noConnectionText = ((await noConnectionNotice.textContent()) ?? "").trim();
+        assert.ok(
+          noConnectionText.includes("No Narrator connection"),
+          "imported Play shows the no-Connection notice",
+        );
+        const sendButton = element.locator('[data-testid="composer-send"]');
+        await sendButton.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(await sendButton.isDisabled(), true, "imported no-Connection Send is disabled");
+        await capture("platform-m2-backup-imported-no-connection.png", '[data-testid="play-no-connection"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="play-no-connection"]'],
+        });
+
+        // Re-export the imported campaign through its Settings tab before any mutation.
+        await element.locator('[data-testid="tab-settings"]').click();
+        await element
+          .locator('[data-testid="settings-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const reexportEvidenceName = "platform-m2-backup-reexport.json";
+        const reexportEvidencePath = path.join(evidenceDir, reexportEvidenceName);
+        const reexportDownloadPromise = page.waitForEvent("download", { timeout: 30_000 });
+        await element.locator('[data-testid="export-backup"]').click();
+        const reexportDownload = await reexportDownloadPromise;
+        const reexportSuggestedFileName = reexportDownload.suggestedFilename();
+        await reexportDownload.saveAs(reexportEvidencePath);
+        assert.match(
+          reexportSuggestedFileName,
+          /^tavola-the-lantern-tower-history-\d{4}-\d{2}-\d{2}\.json$/u,
+          "Re-export backup download filename",
+        );
+        await element
+          .locator('[data-testid="export-done"]')
+          .filter({ hasText: `Backup downloaded: ${reexportSuggestedFileName}` })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const reexportText = await readFile(reexportEvidencePath, "utf8");
+        const reexportEnvelope = JSON.parse(reexportText);
+        assert.equal(reexportEnvelope.format, envelope.format, "re-export backup format");
+        assert.equal(
+          reexportEnvelope.formatVersion,
+          envelope.formatVersion,
+          "re-export backup format version",
+        );
+        assert.equal(reexportEnvelope.campaign.seed, sourceSeed, "re-export keeps the source seed");
+        assert.equal(
+          reexportEnvelope.campaign.narratorConnectionId,
+          null,
+          "re-export Narrator connection id is null",
+        );
+        assert.equal(
+          reexportEnvelope.progress.nodes.length,
+          envelope.progress.nodes.length,
+          "re-export node count equals the first export",
+        );
+        assert.equal(
+          reexportEnvelope.turns.length,
+          envelope.turns.length,
+          "re-export turn count equals the first export",
+        );
+        assert.equal(
+          reexportEnvelope.progress.headTurnId,
+          importedProgressRaw.headTurnId,
+          "re-export head equals the imported raw Progress head",
+        );
+        const importedTurnToSource = new Map(
+          [...turnIdMap.entries()].map(([sourceTurnId, importedTurnId]) => [importedTurnId, sourceTurnId]),
+        );
+        const mapImportedTurnIdToSource = (turnId, label) => {
+          if (turnId === null) return null;
+          const mapped = importedTurnToSource.get(turnId);
+          assert.ok(mapped, `${label}: imported turn id ${turnId} maps back to a source turn id`);
+          return mapped;
+        };
+        const mapSourceTurnId = (turnId, label) => {
+          if (turnId === null) return null;
+          assert.ok(turnIdMap.has(turnId), `${label}: source turn id ${turnId} is indexed`);
+          return turnId;
+        };
+        const comparableBackup = (value, mapTurnId, mapCampaignId) => ({
+          format: value.format,
+          formatVersion: value.formatVersion,
+          campaign: {
+            ...value.campaign,
+            id: mapCampaignId(value.campaign.id, "campaign id"),
+            updatedAt: "<normalized>",
+            savePoints: value.campaign.savePoints.map((savePoint) => ({
+              ...savePoint,
+              turnId: mapTurnId(savePoint.turnId, `save point ${savePoint.id}`),
+            })),
+          },
+          progress: {
+            schemaVersion: value.progress.schemaVersion,
+            headTurnId: mapTurnId(value.progress.headTurnId, "progress head"),
+            nodes: value.progress.nodes.map((node, index) => ({
+              ...node,
+              turnId: mapTurnId(node.turnId, `progress node ${index}`),
+              parentId: mapTurnId(node.parentId, `progress node ${index} parent`),
+            })),
+          },
+          turns: value.turns.map((turn, index) => ({
+            ...turn,
+            id: mapTurnId(turn.id, `turn ${index}`),
+            parentId: mapTurnId(turn.parentId, `turn ${index} parent`),
+            campaignId: mapCampaignId(turn.campaignId, `turn ${index} campaignId`),
+          })),
+        });
+        const comparableFirstExport = comparableBackup(
+          envelope,
+          (turnId, label) => mapSourceTurnId(turnId, label),
+          (campaignId, label) => {
+            assert.equal(campaignId, sourceCampaignId, `${label}: source campaign id`);
+            return sourceCampaignId;
+          },
+        );
+        const comparableReexport = comparableBackup(
+          reexportEnvelope,
+          (turnId, label) => mapImportedTurnIdToSource(turnId, label),
+          (campaignId, label) => {
+            assert.equal(campaignId, importedCampaignId, `${label}: imported campaign id`);
+            return sourceCampaignId;
+          },
+        );
+        for (let index = 0; index < sourceNodes.length; index += 1) {
+          const sourceNode = sourceNodes[index];
+          const sourceTurn = sourceTurns[index];
+          const reexportNode = reexportEnvelope.progress.nodes[index];
+          const reexportTurn = reexportEnvelope.turns[index];
+          assert.equal(
+            mapImportedTurnIdToSource(reexportNode.turnId, `re-export node ${index}`),
+            sourceNode.turnId,
+            `re-export node ${index} maps back to the source node`,
+          );
+          assert.equal(
+            mapImportedTurnIdToSource(reexportTurn.id, `re-export turn ${index}`),
+            sourceTurn.id,
+            `re-export turn ${index} maps back to the source turn`,
+          );
+          assert.equal(reexportNode.requestId, sourceNode.requestId, `re-export node ${index} requestId`);
+          assert.equal(
+            reexportNode.requestHash,
+            sourceNode.requestHash,
+            `re-export node ${index} requestHash`,
+          );
+          assert.equal(reexportNode.versionKey, sourceNode.versionKey, `re-export node ${index} versionKey`);
+          assert.equal(reexportTurn.requestId, sourceTurn.requestId, `re-export turn ${index} requestId`);
+          assert.equal(
+            reexportTurn.requestHash,
+            sourceTurn.requestHash,
+            `re-export turn ${index} requestHash`,
+          );
+          assert.equal(
+            reexportTurn.stateAfter.rngKey,
+            sourceTurn.stateAfter.rngKey,
+            `re-export turn ${index} rngKey`,
+          );
+          assert.equal(
+            canonicalJson(reexportTurn.stateAfter),
+            canonicalJson(sourceTurn.stateAfter),
+            `re-export turn ${index} snapshot equals the source snapshot`,
+          );
+        }
+        assert.deepEqual(
+          reexportEnvelope.campaign.savePoints.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            turnId: importedTurnToSource.get(entry.turnId) ?? null,
+            createdAt: entry.createdAt,
+          })),
+          sourceCampaignRaw.savePoints.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            turnId: entry.turnId,
+            createdAt: entry.createdAt,
+          })),
+          "re-export save points equal source save points after mapping turnIds back",
+        );
+        const reexportEqualsFirstExport =
+          canonicalJson(comparableReexport) === canonicalJson(comparableFirstExport);
+        assert.equal(
+          reexportEqualsFirstExport,
+          true,
+          "re-export equals the first export canonically after mapping imported ids back to source ids",
+        );
+
+        // Import the re-export through the raw route for a second-generation check.
+        const secondImportDocsBefore = await rawTavolaSnapshot();
+        const secondImportCountsBefore = rawTavolaCounts(secondImportDocsBefore);
+        const secondImportCallsBefore = scriptedProvider.totalCalls();
+        const secondImportResponse = await apiFetch(engineBase, "/api/tavola/campaigns/import", {
+          method: "POST",
+          body: reexportEnvelope,
+          timeoutMs: 60_000,
+        });
+        assert.equal(
+          secondImportResponse.status,
+          201,
+          `second-generation import status: ${secondImportResponse.status} ${JSON.stringify(secondImportResponse.json)}`,
+        );
+        const secondCampaignId = secondImportResponse.json?.campaign?.id;
+        assert.ok(
+          typeof secondCampaignId === "string" && secondCampaignId.startsWith("tavola:campaign:"),
+          "second-generation import returns a campaign id",
+        );
+        assert.notEqual(secondCampaignId, importedCampaignId, "second-generation campaign id is new");
+        assert.notEqual(
+          secondCampaignId,
+          sourceCampaignId,
+          "second-generation campaign id differs from the source campaign id",
+        );
+        assert.equal(
+          secondImportResponse.json?.campaign?.lifecycle,
+          "ready",
+          "second-generation campaign lifecycle ready",
+        );
+        assert.equal(
+          secondImportResponse.json?.campaign?.narratorConnectionId,
+          null,
+          "second-generation campaign has no Narrator connection",
+        );
+        assert.ok(
+          Number.isInteger(secondImportResponse.json?.revision) && secondImportResponse.json.revision >= 1,
+          "second-generation campaign revision is returned",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          secondImportCallsBefore,
+          "second-generation import makes no provider call",
+        );
+        const secondProgressId = secondCampaignId.replace("tavola:campaign:", "tavola:progress:");
+        const secondCampaignRow = await readRawDocument(
+          "campaign",
+          secondCampaignId,
+          "second-generation campaign",
+        );
+        const secondProgressRow = await readRawDocument(
+          "progress",
+          secondProgressId,
+          "second-generation progress",
+        );
+        const secondCampaignRaw = secondCampaignRow.data;
+        const secondProgressRaw = secondProgressRow.data;
+        const secondNodes = secondProgressRaw.nodes;
+        assert.equal(
+          secondNodes.length,
+          importedNodes.length,
+          "second-generation Progress node count matches the first import",
+        );
+        const secondTurns = [];
+        for (const node of secondNodes) {
+          const row = await readRawDocument("turn", node.turnId, `second-generation turn ${node.turnId}`);
+          secondTurns.push(row.data);
+        }
+        const secondImportDocsAfter = await rawTavolaSnapshot();
+        assert.deepEqual(
+          rawTavolaCounts(secondImportDocsAfter),
+          {
+            campaign: secondImportCountsBefore.campaign + 1,
+            progress: secondImportCountsBefore.progress + 1,
+            turn: secondImportCountsBefore.turn + importedNodes.length,
+          },
+          "second-generation import adds exactly one campaign's documents",
+        );
+        const secondImportKeysBefore = new Set(
+          secondImportDocsBefore.map((entry) => `${entry.kind}:${entry.id}`),
+        );
+        const addedSecondImportDocs = secondImportDocsAfter
+          .map((entry) => `${entry.kind}:${entry.id}`)
+          .filter((key) => !secondImportKeysBefore.has(key))
+          .sort();
+        assert.deepEqual(
+          addedSecondImportDocs,
+          [
+            `campaign:${secondCampaignId}`,
+            `progress:${secondProgressId}`,
+            ...secondNodes.map((node) => `turn:${node.turnId}`),
+          ].sort(),
+          "second-generation import writes only the new campaign, progress, and turn documents",
+        );
+        assert.equal(secondCampaignRaw.lifecycle, "ready", "second-generation raw campaign lifecycle ready");
+        assert.equal(
+          secondCampaignRaw.narratorConnectionId,
+          null,
+          "second-generation raw campaign narratorConnectionId is null",
+        );
+        assert.equal(secondCampaignRaw.seed, sourceSeed, "second-generation raw campaign keeps the seed");
+        assert.equal(
+          secondCampaignRaw.createdAt,
+          importedCampaignRaw.createdAt,
+          "second-generation raw campaign keeps the first import createdAt",
+        );
+        for (const field of [
+          "schemaVersion",
+          "title",
+          "premise",
+          "tone",
+          "writingDirections",
+          "playerName",
+          "playerDescription",
+          "contentSetting",
+          "contentLimits",
+          "narratorConnectionId",
+          "seed",
+          "rulesVersion",
+          "lifecycle",
+          "createdAt",
+        ]) {
+          assert.equal(
+            canonicalJson(secondCampaignRaw[field]),
+            canonicalJson(importedCampaignRaw[field]),
+            `second-generation raw campaign ${field} equals the first import`,
+          );
+        }
+        const firstToSecondTurnId = new Map();
+        for (let index = 0; index < importedNodes.length; index += 1) {
+          const firstNode = importedNodes[index];
+          const secondNode = secondNodes[index];
+          assert.notEqual(
+            secondNode.turnId,
+            firstNode.turnId,
+            `second-generation node ${index} has a new turn id`,
+          );
+          firstToSecondTurnId.set(firstNode.turnId, secondNode.turnId);
+        }
+        assert.equal(
+          new Set(firstToSecondTurnId.values()).size,
+          importedNodes.length,
+          "second-generation node turn ids are unique",
+        );
+        const secondToFirstTurnId = new Map(
+          [...firstToSecondTurnId.entries()].map(([firstId, secondId]) => [secondId, firstId]),
+        );
+        const mapFirstTurnToSecond = (turnId, label) => {
+          if (turnId === null) return null;
+          const mapped = firstToSecondTurnId.get(turnId);
+          assert.ok(mapped, `${label}: first-import turn id ${turnId} maps to a second-generation turn id`);
+          return mapped;
+        };
+        assert.equal(
+          secondProgressRaw.campaignId,
+          secondCampaignId,
+          "second-generation raw progress campaignId",
+        );
+        assert.equal(
+          secondProgressRaw.inflight,
+          null,
+          "second-generation raw progress has no inflight marker",
+        );
+        assert.deepEqual(
+          secondProgressRaw.interrupted,
+          [],
+          "second-generation raw progress has no interrupted entries",
+        );
+        assert.equal(secondProgressRaw.turnLost, null, "second-generation raw progress has no turnLost");
+        assert.equal(
+          secondProgressRaw.headTurnId,
+          mapFirstTurnToSecond(importedProgressRaw.headTurnId, "second-generation progress head"),
+          "second-generation Progress head maps the first import head",
+        );
+        for (let index = 0; index < importedNodes.length; index += 1) {
+          const firstNode = importedNodes[index];
+          const secondNode = secondNodes[index];
+          for (const field of [
+            "kind",
+            "requestId",
+            "requestHash",
+            "storyPoint",
+            "recap",
+            "createdAt",
+            "rulesVersion",
+            "offeredCheckId",
+            "revealedCheckId",
+            "versionKey",
+          ]) {
+            assert.equal(
+              canonicalJson(secondNode[field]),
+              canonicalJson(firstNode[field]),
+              `second-generation node ${index} ${field} equals the first import`,
+            );
+          }
+          assert.equal(
+            secondNode.parentId,
+            mapFirstTurnToSecond(firstNode.parentId, `second-generation node ${index} parent`),
+            `second-generation node ${index} parentId is remapped`,
+          );
+        }
+        assert.deepEqual(
+          secondCampaignRaw.savePoints.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            turnId: secondToFirstTurnId.get(entry.turnId) ?? null,
+            createdAt: entry.createdAt,
+          })),
+          importedCampaignRaw.savePoints.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            turnId: entry.turnId,
+            createdAt: entry.createdAt,
+          })),
+          "second-generation save points equal the first import after mapping turnIds",
+        );
+        for (let index = 0; index < importedNodes.length; index += 1) {
+          const firstTurn = importedTurns[index];
+          const secondTurn = secondTurns[index];
+          const mappedId = mapFirstTurnToSecond(firstTurn.id, `second-generation turn ${index}`);
+          const expectedParentId = mapFirstTurnToSecond(
+            firstTurn.parentId,
+            `second-generation turn ${index} parent`,
+          );
+          assert.equal(secondTurn.id, secondNodes[index].turnId, `second-generation turn ${index} id`);
+          assert.equal(secondTurn.campaignId, secondCampaignId, `second-generation turn ${index} campaignId`);
+          assert.equal(secondTurn.parentId, expectedParentId, `second-generation turn ${index} parentId`);
+          assert.equal(
+            canonicalJson(secondTurn),
+            canonicalJson({
+              ...firstTurn,
+              id: mappedId,
+              campaignId: secondCampaignId,
+              parentId: expectedParentId,
+            }),
+            `second-generation turn ${index} body equals the first import body except id, parentId, campaignId`,
+          );
+        }
+        const secondDocsSerialized = JSON.stringify([secondCampaignRaw, secondProgressRaw, ...secondTurns]);
+        for (const firstNode of importedNodes) {
+          assert.equal(
+            secondDocsSerialized.includes(firstNode.turnId),
+            false,
+            `second-generation documents contain no first-import turn id ${firstNode.turnId}`,
+          );
+        }
+        assert.equal(
+          secondDocsSerialized.includes(importedCampaignId),
+          false,
+          "second-generation documents contain no first-import campaign id",
+        );
+        await element.locator('[data-testid="tab-play"]').click();
+        await element
+          .locator('[data-testid="play-no-connection"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const importedDetailBefore = await readImportedDetail();
+        const importedHeadRequestId = importedDetailBefore?.progress?.headRequestId ?? null;
+        assert.equal(
+          importedHeadRequestId,
+          sourceNodes.find((node) => node.turnId === sourceProgressRaw.headTurnId)?.requestId,
+          "imported head request id matches source head request id",
+        );
+        const nullDocsBefore = await rawTavolaSnapshot();
+        const nullProgressBefore = await readStoredDocument("progress", importedProgressId);
+        const nullCallsBefore = scriptedProvider.totalCalls();
+        const nullAttemptRequestId = randomCredential(8, "backup-null-");
+        const nullAttempt = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}/turns`,
+          {
+            method: "POST",
+            body: {
+              requestId: nullAttemptRequestId,
+              expectedHeadRequestId: importedHeadRequestId,
+              action: { kind: "say", text: "No connection." },
+            },
+          },
+        );
+        assert.equal(
+          nullAttempt.status,
+          400,
+          `imported no-Connection model turn status: ${nullAttempt.status} ${JSON.stringify(nullAttempt.json)}`,
+        );
+        assert.equal(nullAttempt.json?.error, "connection_missing", "model turn refusal error code");
+        const nullDocsAfter = await rawTavolaSnapshot();
+        const nullProgressAfter = await readStoredDocument("progress", importedProgressId);
+        assert.equal(
+          nullProgressAfter?.revision,
+          nullProgressBefore?.revision,
+          "refused no-Connection model turn keeps the Progress revision",
+        );
+        assert.deepEqual(
+          nullDocsAfter,
+          nullDocsBefore,
+          "refused no-Connection model turn writes no Tavola document",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          nullCallsBefore,
+          "refused no-Connection model turn makes no provider call",
+        );
+
+        // History Regenerate is disabled without a Connection.
+        await element.locator('[data-testid="tab-history"]').click();
+        await element
+          .locator('[data-testid="history-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator('[data-testid="history-loading"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
+        await element
+          .locator(`[data-testid="history-entry-${importedRollId}"]`)
+          .waitFor({ state: "visible", timeout: 20_000 });
+        await element.locator(`[data-testid="history-entry-${importedRollId}"]`).click();
+        await element
+          .locator('[data-testid="history-selected-turn"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const noConnectionRegenerate = element.locator('[data-testid="history-regenerate"]');
+        await noConnectionRegenerate.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(
+          await noConnectionRegenerate.isDisabled(),
+          true,
+          "imported no-Connection History Regenerate is disabled",
+        );
+
+        // Load the save point to a correction head with a pending check: Roll and Back off are disabled.
+        const loadSavePointButton = element.locator(`[data-testid="savepoint-load-${sourceSavePointId}"]`);
+        await waitEnabled(loadSavePointButton, "imported save point Load button is enabled");
+        await loadSavePointButton.click();
+        await waitForImportedDetail(
+          (detail) =>
+            detail.progress?.headTurnId === importedCorrectionId &&
+            detail.progress?.headRequestId === sourceCorrectionRequestId &&
+            detail.progress?.inflightJobId === null,
+          "imported correction save point head",
+        );
+        await waitForCondition(
+          async () => {
+            const row = await readStoredDocument("progress", importedProgressId);
+            const data = parseStoredData(row);
+            return data?.headTurnId === importedCorrectionId && data?.inflight === null;
+          },
+          10_000,
+          "imported raw Progress save point head flush",
+        );
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 15_000 });
+        const noConnectionRoll = element.locator('[data-testid="check-roll"]');
+        await noConnectionRoll.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(await noConnectionRoll.isDisabled(), true, "imported no-Connection Roll is disabled");
+        const noConnectionBackOff = element.locator('[data-testid="check-back-off"]');
+        assert.equal(
+          await noConnectionBackOff.isDisabled(),
+          true,
+          "imported no-Connection Back off is disabled",
+        );
+        assert.equal(
+          await element.locator('[data-testid="play-no-connection"]').isVisible(),
+          true,
+          "imported Play keeps the no-Connection notice at the pending check head",
+        );
+
+        // Select the scripted Connection in Settings and save it.
+        await element.locator('[data-testid="tab-settings"]').click();
+        await element
+          .locator('[data-testid="settings-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const settingsConnectionValue = element.locator('[data-testid="settings-connection-value"]');
+        await settingsConnectionValue.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(
+          ((await settingsConnectionValue.textContent()) ?? "").trim(),
+          "No Narrator connection selected.",
+          "imported Settings starts with no Narrator connection",
+        );
+        // Save one Settings field through the field form: only tone plus expectedRevision.
+        const newImportedTone = "Tone edited through Settings fields.";
+        assert.notEqual(newImportedTone, sourceCampaignRaw.tone, "Settings field edit changes the tone");
+        const revisionBeforeFields = (await readImportedDetail()).revision;
+        const toneInput = element.locator('[data-testid="settings-field-tone"]');
+        await toneInput.waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(
+          await toneInput.inputValue(),
+          sourceCampaignRaw.tone,
+          "Settings tone starts at the imported campaign tone",
+        );
+        await toneInput.fill(newImportedTone);
+        const saveFieldsResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "PATCH" &&
+            new URL(candidate.url()).pathname ===
+              `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}`,
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="settings-save-fields"]').click();
+        const saveFieldsResponse = await saveFieldsResponsePromise;
+        const saveFieldsBody = await saveFieldsResponse.json();
+        const saveFieldsRequest = saveFieldsResponse.request().postDataJSON();
+        assert.equal(
+          saveFieldsResponse.status(),
+          200,
+          `Settings Save fields status: ${saveFieldsResponse.status()} ${JSON.stringify(saveFieldsBody)}`,
+        );
+        assert.deepEqual(
+          saveFieldsRequest,
+          { expectedRevision: revisionBeforeFields, tone: newImportedTone },
+          "Settings Save fields PATCH carries only the changed field plus expectedRevision",
+        );
+        assert.equal(
+          saveFieldsBody?.campaign?.tone,
+          newImportedTone,
+          "Settings Save fields response has the new tone",
+        );
+        assert.equal(
+          saveFieldsBody?.revision,
+          revisionBeforeFields + 1,
+          "Settings Save fields bumps the campaign revision by one",
+        );
+        for (const field of [
+          "title",
+          "premise",
+          "writingDirections",
+          "playerName",
+          "playerDescription",
+          "contentSetting",
+          "contentLimits",
+        ]) {
+          assert.equal(
+            saveFieldsBody?.campaign?.[field],
+            importedCampaignRaw[field],
+            `Settings Save fields response keeps ${field} unchanged`,
+          );
+        }
+        assert.equal(
+          saveFieldsBody?.campaign?.narratorConnectionId,
+          null,
+          "Settings Save fields leaves the Narrator connection unset",
+        );
+        const fieldsNotice = element.locator('[data-testid="settings-fields-notice"]');
+        await fieldsNotice
+          .filter({ hasText: "Campaign fields saved." })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const fieldsNoticeText = ((await fieldsNotice.textContent()) ?? "").trim();
+        let rawCampaignAfterFieldSave = null;
+        await waitForCondition(
+          async () => {
+            const row = await readStoredDocument("campaign", importedCampaignId);
+            const data = parseStoredData(row);
+            if (data?.tone !== newImportedTone || !(row?.revision >= saveFieldsBody.revision)) {
+              return false;
+            }
+            rawCampaignAfterFieldSave = data;
+            return true;
+          },
+          10_000,
+          "imported raw campaign field save flush",
+        );
+        for (const field of [
+          "title",
+          "premise",
+          "writingDirections",
+          "playerName",
+          "playerDescription",
+          "contentSetting",
+          "contentLimits",
+          "seed",
+          "lifecycle",
+          "createdAt",
+        ]) {
+          assert.equal(
+            canonicalJson(rawCampaignAfterFieldSave[field]),
+            canonicalJson(importedCampaignRaw[field]),
+            `raw campaign keeps ${field} unchanged after the field save`,
+          );
+        }
+        assert.equal(
+          rawCampaignAfterFieldSave.narratorConnectionId,
+          null,
+          "raw campaign keeps the Narrator connection unset after the field save",
+        );
+        assert.equal(
+          canonicalJson(rawCampaignAfterFieldSave.savePoints),
+          canonicalJson(importedCampaignRaw.savePoints),
+          "raw campaign keeps save points unchanged after the field save",
+        );
+        const pickedSettings = await browserProof.selectSettingsConnectionViaUi(page, connectionDisplayName);
+        assert.ok(
+          pickedSettings.notice.includes("Narrator connection selected. Select Save connection to keep it."),
+          "Settings picker shows the selected notice",
+        );
+        assert.ok(
+          pickedSettings.selectedText.includes(connectionId),
+          "Settings picker keeps the selected connection id",
+        );
+        const revisionBeforeConnection = (await readImportedDetail()).revision;
+        const saveConnectionResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "PATCH" &&
+            /^\/api\/tavola\/campaigns\/[^/]+$/u.test(new URL(candidate.url()).pathname),
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="settings-save-connection"]').click();
+        const saveConnectionResponse = await saveConnectionResponsePromise;
+        const saveConnectionBody = await saveConnectionResponse.json();
+        const saveConnectionRequest = saveConnectionResponse.request().postDataJSON();
+        assert.equal(
+          saveConnectionResponse.status(),
+          200,
+          `Settings Save connection status: ${saveConnectionResponse.status()} ${JSON.stringify(saveConnectionBody)}`,
+        );
+        assert.deepEqual(
+          saveConnectionRequest,
+          { expectedRevision: revisionBeforeConnection, narratorConnectionId: connectionId },
+          "Settings Save connection PATCH carries only the connection plus expectedRevision",
+        );
+        assert.equal(
+          saveConnectionBody?.campaign?.narratorConnectionId,
+          connectionId,
+          "Settings Save connection sets the scripted Connection",
+        );
+        assert.ok(
+          saveConnectionBody?.revision > revisionBeforeConnection,
+          "Settings Save connection bumps the campaign revision",
+        );
+        await element
+          .locator('[data-testid="settings-save-notice"]')
+          .filter({ hasText: "Narrator connection saved." })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        assert.ok(
+          ((await settingsConnectionValue.textContent()) ?? "").includes(connectionId),
+          "Settings shows the saved Narrator connection id",
+        );
+        await waitForCondition(
+          async () => {
+            const row = await readStoredDocument("campaign", importedCampaignId);
+            const data = parseStoredData(row);
+            return (
+              data?.narratorConnectionId === connectionId && row?.revision >= saveConnectionBody.revision
+            );
+          },
+          10_000,
+          "imported raw campaign connection save flush",
+        );
+
+        // Global revealed-check refusal survives import.
+        const currentDetailBeforeGuard = await readImportedDetail();
+        const currentHeadRequestId = currentDetailBeforeGuard?.progress?.headRequestId ?? null;
+        assert.equal(
+          currentHeadRequestId,
+          sourceCorrectionRequestId,
+          "imported head request id before the revealed guard attempt",
+        );
+        const guardDocsBefore = await rawTavolaSnapshot();
+        const guardCallsBefore = scriptedProvider.totalCalls();
+        const revealedAttemptRequestId = randomCredential(8, "backup-revealed-");
+        const revealedAttempt = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}/regenerate`,
+          {
+            method: "POST",
+            body: {
+              requestId: revealedAttemptRequestId,
+              targetTurnId: importedTargetId,
+              expectedHeadRequestId: currentHeadRequestId,
+            },
+          },
+        );
+        assert.equal(
+          revealedAttempt.status,
+          409,
+          `imported revealed regenerate status: ${revealedAttempt.status} ${JSON.stringify(revealedAttempt.json)}`,
+        );
+        assert.equal(
+          revealedAttempt.json?.error,
+          "regenerate_revealed",
+          "imported revealed regenerate error",
+        );
+        const guardDocsAfter = await rawTavolaSnapshot();
+        assert.deepEqual(
+          guardDocsAfter,
+          guardDocsBefore,
+          "revealed regenerate attempt writes no Tavola document",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          guardCallsBefore,
+          "revealed regenerate attempt makes no provider call",
+        );
+
+        // Deterministic post-import regenerate of the imported fresh-key branch Act.
+        await element.locator('[data-testid="tab-history"]').click();
+        await element
+          .locator('[data-testid="history-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator('[data-testid="history-loading"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
+        const freshActEntry = element.locator(`[data-testid="history-entry-${importedFreshActId}"]`);
+        await freshActEntry.waitFor({ state: "visible", timeout: 20_000 });
+        await freshActEntry.click();
+        const freshActActionText = sourceFreshAct.request.action.text;
+        await element
+          .locator('[data-testid="history-turn-action"]')
+          .filter({ hasText: freshActActionText })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const freshActRegenerateButton = element.locator('[data-testid="history-regenerate"]');
+        await waitEnabled(freshActRegenerateButton, "imported fresh Act Regenerate button is enabled");
+        await freshActRegenerateButton.click();
+        await element
+          .locator('[data-testid="history-regenerate-confirm-panel"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        const regenerateCallsBefore = scriptedProvider.totalCalls();
+        const regenerateResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "POST" &&
+            /^\/api\/tavola\/campaigns\/[^/]+\/regenerate$/u.test(new URL(candidate.url()).pathname),
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="history-regenerate-confirm"]').click();
+        const regenerateResponse = await regenerateResponsePromise;
+        const regenerateBody = await regenerateResponse.json();
+        const regenerateRequestBody = regenerateResponse.request().postDataJSON();
+        assert.equal(
+          regenerateResponse.status(),
+          202,
+          `imported fresh Act regenerate status: ${regenerateResponse.status()} ${JSON.stringify(regenerateBody)}`,
+        );
+        const newSiblingTurnId = regenerateBody.turnId;
+        const regenerateRequestId = regenerateBody.requestId;
+        assert.ok(
+          typeof newSiblingTurnId === "string" && newSiblingTurnId.length > 0,
+          "imported fresh Act regeneration returns a new turn id",
+        );
+        assert.equal(
+          regenerateRequestBody.targetTurnId,
+          importedFreshActId,
+          "UI regenerate targets the imported fresh Act",
+        );
+        assert.equal(
+          regenerateRequestBody.expectedHeadRequestId,
+          currentHeadRequestId,
+          "UI regenerate expects the current imported head",
+        );
+        assert.equal(
+          regenerateRequestBody.requestId,
+          regenerateRequestId,
+          "UI regenerate request id matches the response",
+        );
+        await waitForImportedDetail(
+          (detail) =>
+            detail.progress?.headTurnId === newSiblingTurnId &&
+            detail.progress?.headRequestId === regenerateRequestId &&
+            detail.progress?.inflightJobId === null,
+          "imported regenerated fresh Act head",
+          45_000,
+        );
+        let progressAfterRegenRaw = null;
+        await waitForCondition(
+          async () => {
+            const row = await readStoredDocument("progress", importedProgressId);
+            const data = parseStoredData(row);
+            if (data?.inflight !== null || !data?.nodes?.some((node) => node.turnId === newSiblingTurnId)) {
+              return false;
+            }
+            progressAfterRegenRaw = data;
+            return true;
+          },
+          10_000,
+          "imported regenerated Progress node flush",
+        );
+        const newSiblingRow = await readRawDocument("turn", newSiblingTurnId, "regenerated sibling turn");
+        const newSiblingRaw = newSiblingRow.data;
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          regenerateCallsBefore + 1,
+          "imported fresh Act regeneration made one provider call",
+        );
+        const regenCalls = scriptedProvider.getCalls().slice(regenerateCallsBefore);
+        assert.equal(regenCalls.length, 1, "one provider call was recorded for regeneration");
+        const regenCall = regenCalls[0];
+        assert.equal(regenCall.outcome, "completed", "regeneration provider call completed");
+        assert.equal(
+          regenCall.scenario,
+          "historyFresh",
+          "regeneration used the existing canned response selection",
+        );
+        assert.equal(
+          regenCall.signals?.regenerationFacts?.copiedCheck ?? null,
+          null,
+          "regeneration prompt copied no check for the fresh Act",
+        );
+        const copiedMoveFacts = regenCall.signals?.regenerationFacts?.copiedMove ?? null;
+        assert.ok(copiedMoveFacts, "regeneration prompt carried the copied move fact");
+        assert.equal(copiedMoveFacts.id, sourceFreshAct.move.id, "regeneration prompt copied the move id");
+        assert.equal(
+          copiedMoveFacts.pressureId,
+          sourceFreshAct.move.pressureId,
+          "regeneration prompt copied the move pressure",
+        );
+        assert.equal(
+          copiedMoveFacts.outcome,
+          sourceFreshAct.move.outcome,
+          "regeneration prompt copied the move outcome",
+        );
+        assert.equal(
+          copiedMoveFacts.delivery,
+          sourceFreshAct.move.delivery,
+          "regeneration prompt copied the move delivery",
+        );
+        const newSiblingNode = progressAfterRegenRaw.nodes.find((node) => node.turnId === newSiblingTurnId);
+        assert.ok(newSiblingNode, "regenerated sibling node is indexed");
+        assert.equal(newSiblingRaw.kind, "act", "regenerated sibling kind");
+        assert.equal(newSiblingRaw.campaignId, importedCampaignId, "regenerated sibling campaign id");
+        assert.equal(
+          newSiblingRaw.parentId,
+          importedActId,
+          "regenerated sibling parent maps source Act parent",
+        );
+        assert.equal(
+          importedFreshAct.parentId,
+          importedActId,
+          "imported fresh Act parent maps source Act parent",
+        );
+        assert.equal(
+          newSiblingNode.parentId,
+          importedActId,
+          "regenerated sibling node parent maps source parent",
+        );
+        assert.equal(newSiblingRaw.storyPoint, sourceFreshAct.storyPoint, "regenerated sibling story point");
+        assert.equal(
+          newSiblingNode.storyPoint,
+          sourceFreshAct.storyPoint,
+          "regenerated sibling node story point",
+        );
+        assert.equal(
+          newSiblingRaw.request.regenerateTargetRequestId,
+          sourceFreshActRequestId,
+          "regenerated sibling names the imported fresh Act request as its target",
+        );
+        assert.equal(
+          newSiblingRaw.stateAfter.rngKey,
+          sourceFreshAct.stateAfter.rngKey,
+          "regenerated sibling rngKey equals the source Act key",
+        );
+        assert.equal(
+          importedFreshAct.stateAfter.rngKey,
+          sourceFreshAct.stateAfter.rngKey,
+          "imported fresh Act rngKey equals the source Act key",
+        );
+        assert.equal(
+          importedFreshAct.stateAfter.rngKey,
+          deriveRngKey(sourceSeed, sourceFreshActTurnId),
+          "source fresh Act key derived from the old source turn id",
+        );
+        assert.notEqual(
+          importedFreshAct.stateAfter.rngKey,
+          deriveRngKey(sourceSeed, importedFreshActId),
+          "imported fresh Act key was preserved, not re-derived from the new turn id",
+        );
+        assert.equal(
+          newSiblingNode.versionKey,
+          sourceNodes[sourceFreshActIndex].versionKey,
+          "regenerated sibling versionKey equals the source Act versionKey",
+        );
+        assert.equal(
+          newSiblingNode.versionKey,
+          sourceFreshAct.stateAfter.rngKey,
+          "regenerated sibling versionKey equals the source Act rngKey",
+        );
+        assert.notEqual(
+          newSiblingRaw.stateAfter.rngKey,
+          deriveRngKey(sourceSeed, newSiblingTurnId),
+          "regenerated sibling key was preserved, not re-derived from the new Turn id",
+        );
+        assert.equal(
+          newSiblingRaw.stateAfter.pendingCheck,
+          null,
+          "regenerated sibling copies no pending check",
+        );
+        assert.equal(newSiblingNode.offeredCheckId, null, "regenerated sibling node offers no check");
+        assert.deepEqual(
+          newSiblingRaw.response.check,
+          sourceFreshAct.response.check,
+          "regenerated sibling keeps the source Act check policy",
+        );
+        assert.equal(
+          canonicalJson(newSiblingRaw.move),
+          canonicalJson(sourceFreshAct.move),
+          "regenerated sibling keeps the source Act move outcome",
+        );
+        assert.equal(
+          canonicalJson(newSiblingRaw.stateAfter.pendingMove),
+          canonicalJson(sourceFreshAct.stateAfter.pendingMove),
+          "regenerated sibling keeps the source Act pending move outcome",
+        );
+        assert.equal(
+          canonicalJson(newSiblingRaw.stateAfter),
+          canonicalJson(sourceFreshAct.stateAfter),
+          "regenerated sibling snapshot equals the source Act snapshot",
+        );
+
+        // Same-request-ID replay of a source request returns the imported Turn with no write.
+        const replayDocsBefore = await rawTavolaSnapshot();
+        const replayCallsBefore = scriptedProvider.totalCalls();
+        const replayResponse = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}/turns`,
+          {
+            method: "POST",
+            body: {
+              requestId: sourceFreshActRequestId,
+              expectedHeadRequestId: sourceActRequestId,
+              action: sourceFreshAct.request.action,
+            },
+          },
+        );
+        assert.equal(
+          replayResponse.status,
+          200,
+          `imported source request replay status: ${replayResponse.status} ${JSON.stringify(replayResponse.json)}`,
+        );
+        assert.deepEqual(
+          replayResponse.json,
+          { status: "committed", turnId: importedFreshActId },
+          "imported source request replay returns the imported Turn",
+        );
+        const replayDocsAfter = await rawTavolaSnapshot();
+        assert.deepEqual(
+          replayDocsAfter,
+          replayDocsBefore,
+          "imported source request replay writes no Tavola document",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          replayCallsBefore,
+          "imported source request replay makes no provider call",
+        );
+
+        const providerSummary = scriptedProvider.summary();
+        return {
+          summary:
+            "Exported the history campaign through the real Settings tab download and verified the backup envelope against raw source documents: format version 1, seed present, null connection id, no inflight, interrupted, or turnLost fields, matching node and turn counts, no connection id or prompt text in the file. A tampered backup through the real Campaigns import form returned 400 invalid_backup with backup.check_roll, showed the bounded import error, kept the form and selected file, and wrote no Tavola document. A raw import POST of 128 MiB plus 1024 bytes returned HTTP 413 and wrote nothing. The downloaded backup imported through the Campaigns form returned 201 and import-success; raw documents showed a new campaign id, ready lifecycle, null connection id, remapped save points, one-to-one mapped Progress nodes, identical source Turn bodies except id, parentId, and campaignId, and no source turn ids. The imported campaign re-exported through its Settings tab download to platform-m2-backup-reexport.json with the same format version, source seed, null connection id, node and turn counts, and canonical equality with the first export after mapping imported ids back to source ids, including request ids, request hashes, rngKeys, versionKeys, snapshots, and save points. Importing that re-export through the raw route returned 201, added exactly one campaign's documents, and matched the first import after id mapping for campaign, Progress nodes, save points, and Turn bodies. The imported campaign opened with the no-Connection notice, disabled Send, History Regenerate, Roll, and Back off, and refused a raw model turn with 400 connection_missing and no write. A Settings field save sent a PATCH with only tone and expectedRevision, showed settings-fields-notice, kept the other fields, and bumped the revision by one; selecting and saving the scripted Connection then sent only narratorConnectionId and expectedRevision. After the Connection save in Settings, regenerating the imported copy of the revealed regeneration target returned 409 regenerate_revealed with no writes. Regenerating the imported fresh-key branch Act through History committed a sibling with the same mapped parent, story point, source rngKey and versionKey, no copied check, and the same move outcome and snapshot as the source Act; its key was preserved through import and not re-derived from the new Turn id. Replaying the source Act request ID returned the imported Turn with no new write.",
+          campaignId: sourceCampaignId,
+          importedCampaignId,
+          connection: {
+            id: connectionId,
+            displayName: connectionDisplayName,
+            model: SCRIPTED_MODEL_ID,
+          },
+          export: {
+            suggestedFileName,
+            evidenceFile: backupEvidenceName,
+            bytes: Buffer.byteLength(backupText, "utf8"),
+            format: envelope.format,
+            formatVersion: envelope.formatVersion,
+            seedPresent: /^[0-9a-f]{32}$/u.test(envelope.campaign.seed ?? ""),
+            seedMatchesSource: envelope.campaign.seed === sourceSeed,
+            narratorConnectionIdNull: envelope.campaign.narratorConnectionId === null,
+            noInflightInterruptedTurnLost:
+              !hasKeyDeep(envelope, "inflight") &&
+              !hasKeyDeep(envelope, "interrupted") &&
+              !hasKeyDeep(envelope, "turnLost"),
+            nodeCount: envelope.progress.nodes.length,
+            sourceNodeCount: sourceNodes.length,
+            turnCount: envelope.turns.length,
+            sourceHeadMatches: envelope.progress.headTurnId === sourceProgressRaw.headTurnId,
+            nodesEqualSource: canonicalJson(envelope.progress.nodes) === canonicalJson(sourceNodes),
+            turnsEqualSource: canonicalJson(envelope.turns) === canonicalJson(sourceTurns),
+            connectionIdAbsent: !backupText.includes(connectionId),
+            promptTextAbsent: true,
+            providerKeyAbsent: !backupText.includes(scriptedApiKey),
+          },
+          reexport: {
+            suggestedFileName: reexportSuggestedFileName,
+            evidenceFile: reexportEvidenceName,
+            bytes: Buffer.byteLength(reexportText, "utf8"),
+            format: reexportEnvelope.format,
+            formatVersion: reexportEnvelope.formatVersion,
+            seedMatchesSource: reexportEnvelope.campaign.seed === sourceSeed,
+            narratorConnectionIdNull: reexportEnvelope.campaign.narratorConnectionId === null,
+            nodeCount: reexportEnvelope.progress.nodes.length,
+            firstExportNodeCount: envelope.progress.nodes.length,
+            turnCount: reexportEnvelope.turns.length,
+            firstExportTurnCount: envelope.turns.length,
+            headMatchesImportedHead: reexportEnvelope.progress.headTurnId === importedProgressRaw.headTurnId,
+            requestIdsRequestHashesKeysAndSnapshotsEqual: true,
+            savePointsEqual: true,
+            equalsFirstExportAfterIdMapping: reexportEqualsFirstExport,
+          },
+          invalidImport: {
+            fileName: tamperedFileName,
+            status: tamperedResponse.status,
+            error: tamperedBody?.error ?? null,
+            issueCodes: (tamperedBody?.issues ?? []).map((entry) => entry.code).slice(0, 10),
+            storedDiceErrorReported: (tamperedBody?.issues ?? []).some(
+              (entry) => entry.code === "backup.check_roll",
+            ),
+            errorBoxVisible: true,
+            errorReason: importErrorReason,
+            formStaysOpen: true,
+            fileSelectionStays: tamperedFileState,
+            rawDocumentsUnchanged: true,
+            rawCountsBefore: invalidCountsBefore,
+            rawCountsAfter: rawTavolaCounts(invalidDocsAfter),
+          },
+          oversizeImport: {
+            declaredBytes: oversizeBytes,
+            status: oversizeResult.status,
+            responseText: oversizeResult.text.slice(0, 160),
+            rawDocumentsUnchanged: true,
+            rawCountsBefore: rawTavolaCounts(oversizeDocsBefore),
+            rawCountsAfter: rawTavolaCounts(oversizeDocsAfter),
+            providerCallsUnchanged: true,
+          },
+          validImport: {
+            status: importResponse.status,
+            importedCampaignId,
+            revision: importBody.revision,
+            lifecycleReady: importedCampaignRaw.lifecycle === "ready",
+            narratorConnectionIdNull: importedCampaignRaw.narratorConnectionId === null,
+            importSuccessVisible: true,
+            campaignListShowsImported: true,
+            nodeCount: importedNodes.length,
+            turnCount: importedTurns.length,
+            savePointCount: importedCampaignRaw.savePoints.length,
+            savePointsRemapped: true,
+            nodesMapped: true,
+            turnBodiesEqualAfterRemap: true,
+            noSourceTurnIds: true,
+            noSourceCampaignId: true,
+          },
+          secondImport: {
+            status: secondImportResponse.status,
+            secondCampaignId,
+            revision: secondImportResponse.json?.revision ?? null,
+            rawCountsBefore: secondImportCountsBefore,
+            rawCountsAfter: rawTavolaCounts(secondImportDocsAfter),
+            addedDocuments: addedSecondImportDocs.length,
+            expectedAddedDocuments: 2 + importedNodes.length,
+            rawEqualsFirstImportAfterIdMapping: true,
+            progressNodesEqualAfterMapping: true,
+            turnsEqualAfterRemap: true,
+            noFirstImportTurnIds: true,
+            providerCallsUnchanged: true,
+          },
+          noConnection: {
+            noticeVisible: true,
+            sendDisabled: true,
+            regenerateDisabled: true,
+            rollDisabled: true,
+            backOffDisabled: true,
+            savePointHeadLoaded: true,
+            rawModelTurn: {
+              requestId: nullAttemptRequestId,
+              status: nullAttempt.status,
+              error: nullAttempt.json?.error ?? null,
+              rawDocumentsUnchanged: true,
+              progressRevisionBefore: nullProgressBefore?.revision ?? null,
+              progressRevisionAfter: nullProgressAfter?.revision ?? null,
+              providerCallsUnchanged: true,
+            },
+          },
+          fieldSave: {
+            field: "tone",
+            value: newImportedTone,
+            requestKeys: Object.keys(saveFieldsRequest).sort(),
+            expectedRevision: revisionBeforeFields,
+            status: saveFieldsResponse.status,
+            revisionBefore: revisionBeforeFields,
+            revisionAfter: saveFieldsBody?.revision ?? null,
+            noticeText: fieldsNoticeText,
+            noticeVisible: true,
+            otherFieldsUnchanged: true,
+            narratorConnectionIdNull: rawCampaignAfterFieldSave.narratorConnectionId === null,
+            rawStored: true,
+          },
+          connectionSave: {
+            status: saveConnectionResponse.status,
+            requestKeys: Object.keys(saveConnectionRequest).sort(),
+            expectedRevision: revisionBeforeConnection,
+            revisionBefore: revisionBeforeConnection,
+            revisionAfter: saveConnectionBody?.revision ?? null,
+            connectionId,
+            rawStored: true,
+          },
+          revealedGuard: {
+            requestId: revealedAttemptRequestId,
+            targetTurnId: importedTargetId,
+            status: revealedAttempt.status,
+            error: revealedAttempt.json?.error ?? null,
+            rawDocumentsUnchanged: true,
+            providerCallsUnchanged: true,
+          },
+          freshActRegeneration: {
+            newSiblingTurnId,
+            requestId: regenerateRequestId,
+            targetTurnId: importedFreshActId,
+            parentId: importedActId,
+            storyPoint: newSiblingRaw.storyPoint,
+            sourceStoryPoint: sourceFreshAct.storyPoint,
+            rngKey: newSiblingRaw.stateAfter.rngKey,
+            sourceRngKey: sourceFreshAct.stateAfter.rngKey,
+            versionKey: newSiblingNode.versionKey,
+            sourceVersionKey: sourceNodes[sourceFreshActIndex].versionKey,
+            keyEqualsSource: newSiblingRaw.stateAfter.rngKey === sourceFreshAct.stateAfter.rngKey,
+            keyNotDerivedFromNewTurnId:
+              newSiblingRaw.stateAfter.rngKey !== deriveRngKey(sourceSeed, newSiblingTurnId),
+            importedKeyPreserved:
+              importedFreshAct.stateAfter.rngKey === sourceFreshAct.stateAfter.rngKey &&
+              importedFreshAct.stateAfter.rngKey !== deriveRngKey(sourceSeed, importedFreshActId),
+            checkPolicyNone: newSiblingRaw.stateAfter.pendingCheck === null,
+            moveOutcomeMatches: canonicalJson(newSiblingRaw.move) === canonicalJson(sourceFreshAct.move),
+            move: {
+              id: newSiblingRaw.move?.id ?? null,
+              pressureId: newSiblingRaw.move?.pressureId ?? null,
+              delivery: newSiblingRaw.move?.delivery ?? null,
+              outcome: newSiblingRaw.move?.outcome ?? null,
+            },
+            snapshotEqualsSource:
+              canonicalJson(newSiblingRaw.stateAfter) === canonicalJson(sourceFreshAct.stateAfter),
+            providerScenario: regenCall.scenario,
+            providerCallOutcome: regenCall.outcome,
+            copiedMoveFactsMatch: {
+              id: copiedMoveFacts.id === sourceFreshAct.move.id,
+              pressureId: copiedMoveFacts.pressureId === sourceFreshAct.move.pressureId,
+              outcome: copiedMoveFacts.outcome === sourceFreshAct.move.outcome,
+              delivery: copiedMoveFacts.delivery === sourceFreshAct.move.delivery,
+            },
+            providerCalls: scriptedProvider.totalCalls() - regenerateCallsBefore,
+          },
+          replay: {
+            requestId: sourceFreshActRequestId,
+            status: replayResponse.status,
+            body: replayResponse.json,
+            returnsImportedTurn: replayResponse.json?.turnId === importedFreshActId,
+            rawDocumentsUnchanged: true,
+            providerCallsUnchanged: true,
+          },
+          providerCalls: providerSummary,
+          screenshotChecks,
+          screenshots,
+          evidenceFiles: [backupEvidenceName, reexportEvidenceName],
+        };
+      },
+    );
+
+    await runStep(
       "github_release_urls",
       "GitHub Release URL acceptance for catalog, artifact, and derived URLs",
       async () => {
@@ -9774,7 +11700,7 @@ async function main() {
         "platform-tavola-390.png",
       ].filter((name) => results.steps.some((step) => (step.details?.screenshots ?? []).includes(name))),
       ...results.steps
-        .flatMap((step) => step.details?.screenshots ?? [])
+        .flatMap((step) => [...(step.details?.screenshots ?? []), ...(step.details?.evidenceFiles ?? [])])
         .filter(
           (name, index, list) =>
             ![

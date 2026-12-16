@@ -22,9 +22,15 @@ import {
   actStorageKey,
   actSubmissionAvailable,
   applyChoiceToComposer,
+  applyPendingConnectionChange,
+  applyPendingFieldChange,
   campaignStateLabel,
   checkProbabilityRows,
   choiceKindLabel,
+  clearPendingConnectionEdits,
+  clearPendingFieldEdits,
+  clearSavedConnectionEdit,
+  clearSavedFieldEdits,
   clipText,
   clientError,
   composerLocked as composerLockedFor,
@@ -83,12 +89,15 @@ import {
   type ComposerDraftState,
   type MappedError,
   type OpeningStartDecision,
+  type PendingSettings,
   type RegenerateStorageState,
   type ResolvingAction,
   type TurnJobKind,
 } from "../pure.ts";
+import type { TavolaCapabilityProps } from "../props.ts";
 import { CampaignView, type CampaignTab } from "./campaign.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
+import { SettingsView } from "./settings.tsx";
 import { ErrorBox } from "./shared.tsx";
 
 const BEAT_KIND_LABELS: Record<string, string> = {
@@ -100,7 +109,7 @@ const BEAT_KIND_LABELS: Record<string, string> = {
 
 type ActiveJobKind = "opening" | TurnJobKind | "regenerate";
 
-type PlayTab = CampaignTab | "play" | "history";
+type PlayTab = CampaignTab | "play" | "history" | "settings";
 
 const TABS: ReadonlyArray<{ id: PlayTab; label: string }> = [
   { id: "play", label: "Play" },
@@ -109,6 +118,7 @@ const TABS: ReadonlyArray<{ id: PlayTab; label: string }> = [
   { id: "world", label: "World" },
   { id: "facts", label: "Facts" },
   { id: "history", label: "History" },
+  { id: "settings", label: "Settings" },
 ];
 
 interface PlayOutcome {
@@ -228,16 +238,21 @@ function actOutcomeForError(error: MappedError): ActOutcome {
 
 export function PlayView({
   campaignId,
+  capabilityProps,
   onBack,
   onOpenSetup,
   onAnnounce,
 }: {
   campaignId: string;
+  capabilityProps: TavolaCapabilityProps;
   onBack: () => void;
   onOpenSetup: (campaignId: string) => void;
   onAnnounce: (message: string) => void;
 }) {
   const [detail, setDetail] = useState<CampaignDetailResponse | null>(null);
+  const [pendingSettings, setPendingSettings] = useState<PendingSettings | null>(null);
+  const [settingsSavingFields, setSettingsSavingFields] = useState(false);
+  const [settingsSavingConnection, setSettingsSavingConnection] = useState(false);
   const [detailStatus, setDetailStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -833,6 +848,10 @@ export function PlayView({
 
   const startRegenerateRequest = useCallback(
     async (targetTurnId: string) => {
+      if (detail?.campaign && detail.campaign.narratorConnectionId === null) {
+        onAnnounce("Choose a Narrator connection in Settings before you regenerate.");
+        return;
+      }
       if (
         regenerateRequestLocked({
           activeJobId,
@@ -879,12 +898,23 @@ export function PlayView({
       clearAct(campaignId);
       await submitRegenerate(state);
     },
-    [campaignId, detail?.progress?.headRequestId, activeJobId, submitRegenerate, onAnnounce],
+    [
+      campaignId,
+      detail?.progress?.headRequestId,
+      detail?.campaign?.narratorConnectionId,
+      activeJobId,
+      submitRegenerate,
+      onAnnounce,
+    ],
   );
 
   const retryRegenerateRequest = useCallback(
     async (targetTurnId: string) => {
       if (activeJobId !== null) return;
+      if (detail?.campaign && detail.campaign.narratorConnectionId === null) {
+        onAnnounce("Choose a Narrator connection in Settings before you regenerate.");
+        return;
+      }
       if (!beginRegeneratePending()) return;
       let handedOff = false;
       try {
@@ -949,6 +979,7 @@ export function PlayView({
     },
     [
       campaignId,
+      detail?.campaign?.narratorConnectionId,
       refreshDetail,
       activeJobId,
       regenerateOutcome,
@@ -960,6 +991,10 @@ export function PlayView({
   );
 
   const checkAgainRegenerate = useCallback(async () => {
+    if (detail?.campaign && detail.campaign.narratorConnectionId === null) {
+      onAnnounce("Choose a Narrator connection in Settings before you regenerate.");
+      return;
+    }
     if (
       regenerateRequestLocked({
         activeJobId,
@@ -975,7 +1010,14 @@ export function PlayView({
       return;
     }
     await submitRegenerate(stored);
-  }, [campaignId, refreshDetail, activeJobId, submitRegenerate]);
+  }, [
+    campaignId,
+    detail?.campaign?.narratorConnectionId,
+    refreshDetail,
+    activeJobId,
+    submitRegenerate,
+    onAnnounce,
+  ]);
 
   const replayRegenerate = useCallback(
     async (state: RegenerateStorageState) => {
@@ -1649,6 +1691,15 @@ export function PlayView({
 
   const startActRequest = async () => {
     if (sending || regeneratePendingLock.current.pending) return;
+    if (detail?.campaign && detail.campaign.narratorConnectionId === null) {
+      setActOutcome({
+        reason: "connection_missing",
+        title: "Choose a Narrator connection",
+        error: clientError("Choose a Narrator connection in Settings before you send actions."),
+      });
+      onAnnounce("Choose a Narrator connection in Settings before you send actions.");
+      return;
+    }
     const headRequestId = detail?.progress?.headRequestId ?? null;
     const pendingCheckNow = detail?.headTurn?.stateAfter.pendingCheck ?? null;
     if (pendingCheckNow) {
@@ -1688,6 +1739,15 @@ export function PlayView({
 
   const startResolutionRequest = async (kind: "roll" | "back_off", checkId: string) => {
     if (sending || activeJobId !== null || regeneratePendingLock.current.pending) return;
+    if (detail?.campaign && detail.campaign.narratorConnectionId === null) {
+      setActOutcome({
+        reason: "connection_missing",
+        title: "Choose a Narrator connection",
+        error: clientError("Choose a Narrator connection in Settings before you resolve the check."),
+      });
+      onAnnounce("Choose a Narrator connection in Settings before you resolve the check.");
+      return;
+    }
     const headRequestIdNow = detail?.progress?.headRequestId ?? null;
     const pendingNow = detail?.headTurn?.stateAfter.pendingCheck ?? null;
     if (!headRequestIdNow || !pendingNow || pendingNow.id !== checkId) return;
@@ -1734,6 +1794,7 @@ export function PlayView({
   const pendingCheck = turn?.stateAfter.pendingCheck ?? null;
   const turnLost = detail?.progress?.turnLost ?? null;
   const headMissingActive = detail?.state === "active" && detail.headTurn === null;
+  const connectionMissing = detail?.campaign != null && detail.campaign.narratorConnectionId === null;
   const openingActive = activeJobId !== null && activeJobKind === "opening";
   const turnJobActive = activeJobId !== null && activeJobKind !== null && activeJobKind !== "opening";
   const actJobActive = activeJobId !== null && activeJobKind === "act";
@@ -1746,12 +1807,14 @@ export function PlayView({
     pendingCheck: pendingCheck !== null,
     regeneratePending: regeneratePending || regeneratePendingLock.current.pending,
   });
-  const canSend = actSubmissionAvailable({
-    pendingCheckPresent: pendingCheck !== null,
-    locked: composerLocked,
-    text: composer.text,
-    hasHeadRequestId: headRequestId !== null,
-  });
+  const canSend =
+    !connectionMissing &&
+    actSubmissionAvailable({
+      pendingCheckPresent: pendingCheck !== null,
+      locked: composerLocked,
+      text: composer.text,
+      hasHeadRequestId: headRequestId !== null,
+    });
   const resolutionBusy =
     sending ||
     regenerateRequestLocked({
@@ -1759,6 +1822,7 @@ export function PlayView({
       regeneratePending: regeneratePending || regeneratePendingLock.current.pending,
     });
   const canResolve =
+    !connectionMissing &&
     pendingCheck !== null &&
     resolutionActionAvailable({
       pendingCheckId: pendingCheck.id,
@@ -1767,6 +1831,7 @@ export function PlayView({
       busy: resolutionBusy,
     });
   const canRetryResolution =
+    !connectionMissing &&
     retryResolution !== null &&
     pendingCheck !== null &&
     resolutionActionAvailable({
@@ -2192,6 +2257,7 @@ export function PlayView({
       headRequestId={detail.progress?.headRequestId ?? null}
       historyEpoch={historyEpoch}
       jobActive={activeJobId !== null || regenerateWaiting}
+      connectionReady={!connectionMissing}
       regenerateProgress={regenerateProgressElement}
       regenerateOutcome={visibleRegenerateOutcome}
       onStartRegenerate={(targetTurnId) => void startRegenerateRequest(targetTurnId)}
@@ -2200,6 +2266,41 @@ export function PlayView({
       onHeadMoved={applyHeadMoved}
       onRefreshHead={refreshDetail}
       onCampaignUpdated={applyCampaignWrite}
+      onAnnounce={onAnnounce}
+    />
+  ) : null;
+  const settingsPending =
+    pendingSettings !== null && pendingSettings.campaignId === campaignId ? pendingSettings : null;
+  const settingsView = detail?.campaign ? (
+    <SettingsView
+      campaign={detail.campaign}
+      revision={detail.revision}
+      pending={settingsPending}
+      savingFields={settingsSavingFields}
+      savingConnection={settingsSavingConnection}
+      onSavingFieldsChange={setSettingsSavingFields}
+      onSavingConnectionChange={setSettingsSavingConnection}
+      onFieldChange={(field, value) =>
+        setPendingSettings((previous) => applyPendingFieldChange(previous, campaignId, field, value))
+      }
+      onConnectionChange={(connectionId) =>
+        setPendingSettings((previous) => applyPendingConnectionChange(previous, campaignId, connectionId))
+      }
+      onFieldEditsSaved={(patch) =>
+        setPendingSettings((previous) => clearSavedFieldEdits(previous, campaignId, patch))
+      }
+      onConnectionSaved={(connectionId) =>
+        setPendingSettings((previous) => clearSavedConnectionEdit(previous, campaignId, connectionId))
+      }
+      onDiscardFieldEdits={() =>
+        setPendingSettings((previous) => clearPendingFieldEdits(previous, campaignId))
+      }
+      onDiscardConnection={() =>
+        setPendingSettings((previous) => clearPendingConnectionEdits(previous, campaignId))
+      }
+      capabilityProps={capabilityProps}
+      onCampaignUpdated={applyCampaignWrite}
+      onRefreshCampaign={refreshDetail}
       onAnnounce={onAnnounce}
     />
   ) : null;
@@ -2363,6 +2464,23 @@ export function PlayView({
               </div>
               {campaignTab === "play" ? (
                 <>
+                  {connectionMissing ? (
+                    <div className="tavola-notice" data-testid="play-no-connection">
+                      <p className="tavola-label">No Narrator connection</p>
+                      <p>
+                        Choose a Narrator connection in Settings before you play turns, Roll, or Regenerate.
+                      </p>
+                      <div className="tavola-actions">
+                        <button
+                          type="button"
+                          data-testid="play-open-settings"
+                          onClick={() => setCampaignTab("settings")}
+                        >
+                          Open Settings
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                   {turn.action ? (
                     <p className="tavola-label" data-testid="turn-action">
                       You {actActionVerb(turn.action.kind)}: {turn.action.text}
@@ -2489,6 +2607,8 @@ export function PlayView({
                 </>
               ) : campaignTab === "history" ? (
                 historyView
+              ) : campaignTab === "settings" ? (
+                settingsView
               ) : (
                 <CampaignView
                   campaignId={campaignId}
@@ -2521,7 +2641,9 @@ export function PlayView({
                   </button>
                 ))}
               </div>
-              {campaignTab === "history" ? (
+              {campaignTab === "settings" ? (
+                settingsView
+              ) : campaignTab === "history" ? (
                 historyView
               ) : (
                 <>

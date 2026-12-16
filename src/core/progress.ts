@@ -1,8 +1,19 @@
-import { isPlainObject, issue, isIntegerInRange, unknownKeys, type ValidationIssue } from "./issues.ts";
+import { codePointsAtMost } from "./canonical.ts";
+import {
+  errorLimitOf,
+  isBoundedValidation,
+  isPlainObject,
+  issue,
+  isIntegerInRange,
+  pushValidationIssues,
+  unknownKeys,
+  type ValidationIssue,
+  type ValidationOptions,
+} from "./issues.ts";
 import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
 import { PROBE_LIMITS, RNG_KEY_PATTERN, SAFE_REQUEST_ID_PATTERN, SHA256_HEX_PATTERN } from "./limits.ts";
 import { CHECK_ID_PATTERN } from "./check.ts";
-import { TURN_KINDS, type TurnKind } from "./turn.ts";
+import { TURN_KINDS, type TurnDocument, type TurnKind } from "./turn.ts";
 
 export const PROGRESS_SCHEMA_VERSION = 1 as const;
 export const PROGRESS_DOCUMENT_KIND = "progress";
@@ -27,6 +38,31 @@ export interface ProgressNode {
   offeredCheckId: string | null;
   revealedCheckId: string | null;
   lost?: true;
+}
+
+// The Progress node for a validated Turn. Every field is taken from the stored
+// document, so the node and the Turn cannot drift apart.
+export function progressNodeFromTurn(turn: TurnDocument): ProgressNode {
+  const offeredCheckId =
+    turn.kind === "act" && turn.response.check !== undefined && turn.stateAfter.pendingCheck !== null
+      ? turn.stateAfter.pendingCheck.id
+      : null;
+  const revealedCheckId = turn.kind === "roll" && turn.roll !== null ? turn.roll.checkId : null;
+  return {
+    turnId: turn.id,
+    parentId: turn.parentId,
+    kind: turn.kind,
+    requestId: turn.requestId,
+    requestHash: turn.requestHash,
+    versionKey: turn.stateAfter.rngKey,
+    storyPoint: turn.storyPoint,
+    recap: turn.response.recap,
+    createdAt: turn.createdAt,
+    schemaVersion: 1,
+    rulesVersion: turn.rulesVersion,
+    offeredCheckId,
+    revealedCheckId,
+  };
 }
 
 export interface ProgressInflight {
@@ -63,6 +99,8 @@ export interface Progress {
 
 export type ProgressValidationResult =
   { ok: true; value: Progress } | { ok: false; errors: ValidationIssue[] };
+
+export interface ProgressValidationOptions extends ValidationOptions {}
 
 const PROGRESS_KEYS = [
   "schemaVersion",
@@ -121,39 +159,54 @@ function checkRequestHash(value: unknown, path: string, errors: ValidationIssue[
 }
 
 function checkRecap(value: unknown, path: string, errors: ValidationIssue[]) {
-  if (typeof value !== "string" || Array.from(value).length > PROBE_LIMITS.recapMax) {
+  if (typeof value !== "string" || !codePointsAtMost(value, PROBE_LIMITS.recapMax)) {
     errors.push(issue(path, "recap.invalid", "Recap must be a string of at most 300 code points."));
   }
 }
 
-export function validateProgressDocument(input: unknown): ProgressValidationResult {
+export function validateProgressDocument(
+  input: unknown,
+  options: ProgressValidationOptions = {},
+): ProgressValidationResult {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (errorLimit <= 0) return { ok: false, errors: [] };
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "progress.type", "Progress must be an object.")] };
   }
-  const errors: ValidationIssue[] = unknownKeys(input, PROGRESS_KEYS, "");
+  const errors: ValidationIssue[] = unknownKeys(input, PROGRESS_KEYS, "", errorLimit);
+  const pushError = (entry: ValidationIssue) => {
+    if (errors.length < errorLimit) errors.push(entry);
+  };
   if (input.schemaVersion !== PROGRESS_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
   }
   if (!isValidCampaignDocumentId(input.campaignId)) {
-    errors.push(issue("campaignId", "campaignId.invalid", "Campaign id is not valid."));
+    pushError(issue("campaignId", "campaignId.invalid", "Campaign id is not valid."));
   }
   if (input.headTurnId !== null && !isValidTurnId(input.headTurnId)) {
-    errors.push(issue("headTurnId", "headTurnId.invalid", "Head turn id must be null or a turn id."));
+    pushError(issue("headTurnId", "headTurnId.invalid", "Head turn id must be null or a turn id."));
   }
 
   const nodes: ProgressNode[] = [];
   const nodeIds = new Set<string>();
   const nodeRequestIds = new Set<string>();
   if (!Array.isArray(input.nodes)) {
-    errors.push(issue("nodes", "nodes.type", "Nodes must be an array."));
+    pushError(issue("nodes", "nodes.type", "Nodes must be an array."));
   } else {
-    input.nodes.forEach((raw, index) => {
+    for (let index = 0; index < input.nodes.length && errors.length < errorLimit; index += 1) {
+      const raw = input.nodes[index];
       const path = `nodes[${index}]`;
       if (!isPlainObject(raw)) {
         errors.push(issue(path, "node.type", "A node must be an object."));
-        return;
+        continue;
       }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, NODE_KEYS, path);
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        NODE_KEYS,
+        path,
+        Math.max(0, errorLimit - errors.length),
+      );
       if (!isValidTurnId(raw.turnId)) {
         recordErrors.push(issue(`${path}.turnId`, "turnId.invalid", "Turn id is not valid."));
       } else if (nodeIds.has(raw.turnId)) {
@@ -259,28 +312,44 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
         nodeIds.add(raw.turnId as string);
         if (typeof raw.requestId === "string") nodeRequestIds.add(raw.requestId);
       }
-      errors.push(...recordErrors);
-    });
-    for (const node of nodes) {
-      if (node.parentId !== null && !nodeIds.has(node.parentId)) {
-        errors.push(
-          issue(`nodes.${node.turnId}.parentId`, "parentId.unknown", "Parent node is not indexed."),
-        );
+      for (const entry of recordErrors) {
+        if (errors.length >= errorLimit) break;
+        errors.push(entry);
+      }
+    }
+    if (errors.length < errorLimit) {
+      for (const node of nodes) {
+        if (errors.length >= errorLimit) break;
+        if (node.parentId !== null && !nodeIds.has(node.parentId)) {
+          errors.push(
+            issue(`nodes.${node.turnId}.parentId`, "parentId.unknown", "Parent node is not indexed."),
+          );
+        }
       }
     }
   }
 
-  if (input.headTurnId !== null && typeof input.headTurnId === "string" && !nodeIds.has(input.headTurnId)) {
+  if (
+    errors.length < errorLimit &&
+    input.headTurnId !== null &&
+    typeof input.headTurnId === "string" &&
+    !nodeIds.has(input.headTurnId)
+  ) {
     errors.push(issue("headTurnId", "headTurnId.unknown", "Head turn must be indexed in nodes."));
   }
 
   let inflight: ProgressInflight | null = null;
-  if (input.inflight !== null) {
+  if (errors.length < errorLimit && input.inflight !== null) {
     if (!isPlainObject(input.inflight)) {
       errors.push(issue("inflight", "inflight.type", "Inflight must be null or an object."));
     } else {
       const raw = input.inflight;
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, INFLIGHT_KEYS, "inflight");
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        INFLIGHT_KEYS,
+        "inflight",
+        Math.max(0, errorLimit - errors.length),
+      );
       checkRequestId(raw.requestId, "inflight.requestId", recordErrors);
       checkRequestHash(raw.requestHash, "inflight.requestHash", recordErrors);
       if (!isValidTurnId(raw.turnId)) {
@@ -338,61 +407,91 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           startedAt: raw.startedAt as string,
         };
       }
-      errors.push(...recordErrors);
+      for (const entry of recordErrors) {
+        if (errors.length >= errorLimit) break;
+        errors.push(entry);
+      }
     }
   }
 
   const interrupted: ProgressInterruptedEntry[] = [];
-  if (!Array.isArray(input.interrupted)) {
-    errors.push(issue("interrupted", "interrupted.type", "Interrupted list must be an array."));
-  } else {
-    if (input.interrupted.length > PROGRESS_LIMITS.interruptedMax) {
-      errors.push(issue("interrupted", "interrupted.too_long", "Interrupted list is too long."));
+  if (errors.length < errorLimit) {
+    if (!Array.isArray(input.interrupted)) {
+      errors.push(issue("interrupted", "interrupted.type", "Interrupted list must be an array."));
+    } else {
+      const overLong = input.interrupted.length > PROGRESS_LIMITS.interruptedMax;
+      if (overLong) {
+        errors.push(issue("interrupted", "interrupted.too_long", "Interrupted list is too long."));
+      }
+      if (!bounded || !overLong) {
+        for (let index = 0; index < input.interrupted.length && errors.length < errorLimit; index += 1) {
+          const raw = input.interrupted[index];
+          const path = `interrupted[${index}]`;
+          if (!isPlainObject(raw)) {
+            errors.push(issue(path, "interrupted.type", "An interrupted entry must be an object."));
+            continue;
+          }
+          const recordErrors: ValidationIssue[] = unknownKeys(
+            raw,
+            INTERRUPTED_KEYS,
+            path,
+            Math.max(0, errorLimit - errors.length),
+          );
+          checkRequestId(raw.requestId, `${path}.requestId`, recordErrors);
+          checkRequestHash(raw.requestHash, `${path}.requestHash`, recordErrors);
+          checkTimestamp(raw.at, `${path}.at`, recordErrors);
+          if (recordErrors.length === 0) {
+            interrupted.push({
+              requestId: raw.requestId as string,
+              requestHash: raw.requestHash as string,
+              at: raw.at as string,
+            });
+          }
+          for (const entry of recordErrors) {
+            if (errors.length >= errorLimit) break;
+            errors.push(entry);
+          }
+        }
+      }
     }
-    input.interrupted.forEach((raw, index) => {
-      const path = `interrupted[${index}]`;
-      if (!isPlainObject(raw)) {
-        errors.push(issue(path, "interrupted.type", "An interrupted entry must be an object."));
-        return;
-      }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, INTERRUPTED_KEYS, path);
-      checkRequestId(raw.requestId, `${path}.requestId`, recordErrors);
-      checkRequestHash(raw.requestHash, `${path}.requestHash`, recordErrors);
-      checkTimestamp(raw.at, `${path}.at`, recordErrors);
-      if (recordErrors.length === 0) {
-        interrupted.push({
-          requestId: raw.requestId as string,
-          requestHash: raw.requestHash as string,
-          at: raw.at as string,
-        });
-      }
-      errors.push(...recordErrors);
-    });
   }
 
   let turnLost: ProgressTurnLost | null = null;
-  if (input.turnLost !== null) {
+  if (errors.length < errorLimit && input.turnLost !== null) {
     if (!isPlainObject(input.turnLost)) {
       errors.push(issue("turnLost", "turnLost.type", "Turn-lost notice must be null or an object."));
     } else {
       const raw = input.turnLost;
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, TURN_LOST_KEYS, "turnLost");
+      const remaining = Math.max(0, errorLimit - errors.length);
+      const recordErrors: ValidationIssue[] = [];
+      if (remaining > 0) {
+        pushValidationIssues(
+          recordErrors,
+          unknownKeys(raw, TURN_LOST_KEYS, "turnLost", remaining),
+          remaining,
+        );
+      }
       checkTimestamp(raw.at, "turnLost.at", recordErrors);
       if (!Array.isArray(raw.lostTurnIds)) {
         recordErrors.push(
           issue("turnLost.lostTurnIds", "turnLost.lostTurnIds.type", "Lost ids must be an array."),
         );
       } else {
-        if (raw.lostTurnIds.length > PROGRESS_LIMITS.lostTurnIdsMax) {
+        const overLong = raw.lostTurnIds.length > PROGRESS_LIMITS.lostTurnIdsMax;
+        if (overLong) {
           recordErrors.push(
             issue("turnLost.lostTurnIds", "turnLost.lostTurnIds.too_long", "Lost turn id list is too long."),
           );
         }
-        for (const [index, entry] of raw.lostTurnIds.entries()) {
-          if (!isValidTurnId(entry)) {
-            recordErrors.push(
-              issue(`turnLost.lostTurnIds[${index}]`, "turnId.invalid", "Turn id is not valid."),
-            );
+        if (!bounded || !overLong) {
+          for (let index = 0; index < raw.lostTurnIds.length; index += 1) {
+            if (recordErrors.length >= Math.max(0, errorLimit - errors.length)) break;
+            const entry = raw.lostTurnIds[index];
+            if (!isValidTurnId(entry)) {
+              recordErrors.push(
+                issue(`turnLost.lostTurnIds[${index}]`, "turnId.invalid", "Turn id is not valid."),
+              );
+            }
           }
         }
       }
@@ -402,11 +501,14 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           lostTurnIds: raw.lostTurnIds as string[],
         };
       }
-      errors.push(...recordErrors);
+      for (const entry of recordErrors) {
+        if (errors.length >= errorLimit) break;
+        errors.push(entry);
+      }
     }
   }
 
-  if (errors.length > 0) return { ok: false, errors };
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
   return {
     ok: true,
     value: {

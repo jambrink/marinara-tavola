@@ -78,6 +78,7 @@ export function HistoryView({
   headRequestId,
   historyEpoch,
   jobActive,
+  connectionReady = true,
   regenerateProgress,
   regenerateOutcome,
   onStartRegenerate,
@@ -95,6 +96,7 @@ export function HistoryView({
   headRequestId: string | null;
   historyEpoch: number;
   jobActive: boolean;
+  connectionReady?: boolean;
   regenerateProgress: ReactNode;
   regenerateOutcome: RegenerateOutcome | null;
   onStartRegenerate: (targetTurnId: string) => void;
@@ -309,8 +311,9 @@ export function HistoryView({
   };
   const availability = historyAvailability(availabilityInput);
   const idleAvailability = historyAvailability({ ...availabilityInput, busy: false });
+  const connectionMissing = connectionReady === false;
   const canShowRegenerate = availability.regenerateVisible;
-  const canRegenerate = availability.regenerate;
+  const canRegenerate = availability.regenerate && !connectionMissing;
   const canShowBranch = idleAvailability.branch;
   const canBranch = availability.branch;
   const canOfferPrevious = idleAvailability.previousVersion;
@@ -667,7 +670,7 @@ export function HistoryView({
                 type="button"
                 className="tavola-primary"
                 data-testid="history-regenerate-check-again"
-                disabled={busy}
+                disabled={busy || connectionMissing}
                 onClick={onCheckAgainRegenerate}
               >
                 Check again
@@ -677,8 +680,9 @@ export function HistoryView({
                 type="button"
                 className="tavola-primary"
                 data-testid="history-regenerate-retry"
-                disabled={busy}
+                disabled={busy || connectionMissing}
                 onClick={() => {
+                  if (connectionMissing) return;
                   if (regenerateOutcome.targetTurnId) onRetryRegenerate(regenerateOutcome.targetTurnId);
                 }}
               >
@@ -897,7 +901,10 @@ export function HistoryView({
                     type="button"
                     data-testid="history-regenerate"
                     disabled={!canRegenerate}
-                    onClick={() => setRegenerateConfirmOpen(true)}
+                    onClick={() => {
+                      if (connectionMissing) return;
+                      setRegenerateConfirmOpen(true);
+                    }}
                   >
                     Regenerate
                   </button>
@@ -914,6 +921,7 @@ export function HistoryView({
                       disabled={!canRegenerate}
                       onClick={() => {
                         setRegenerateConfirmOpen(false);
+                        if (connectionMissing) return;
                         if (selectedTurnId) onStartRegenerate(selectedTurnId);
                       }}
                     >

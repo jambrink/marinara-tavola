@@ -138,10 +138,17 @@ export type CapabilityRouteHandler = (
   reply: CapabilityRouteReply,
 ) => Promise<unknown> | unknown;
 
+export interface CapabilityRouteOptions {
+  bodyLimit?: number;
+}
+
 export interface CapabilityRouteApp {
   get(path: string, handler: CapabilityRouteHandler): unknown;
+  get(path: string, options: CapabilityRouteOptions, handler: CapabilityRouteHandler): unknown;
   post(path: string, handler: CapabilityRouteHandler): unknown;
+  post(path: string, options: CapabilityRouteOptions, handler: CapabilityRouteHandler): unknown;
   patch(path: string, handler: CapabilityRouteHandler): unknown;
+  patch(path: string, options: CapabilityRouteOptions, handler: CapabilityRouteHandler): unknown;
 }
 
 export type CapabilityRoutePlugin = (

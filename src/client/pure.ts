@@ -9,6 +9,9 @@ export const POLL_INTERVAL_MS = 1000;
 export const POLL_BACKOFF_MS = Object.freeze([1000, 2000, 5000]);
 export const DISPLAY_ERROR_MAX = 300;
 export const SESSION_KEY_PREFIX = "tavola:v1:";
+export const BACKUP_MAX_BYTES = 128 * 1024 * 1024;
+export const BACKUP_ISSUE_DISPLAY_LIMIT = 3;
+export const BACKUP_SLUG_MAX = 60;
 
 export const CAMPAIGN_TEXT_FIELDS = [
   "title",
@@ -65,6 +68,24 @@ export const CAMPAIGN_FIELD_LABELS: Readonly<Record<CampaignTextField, string>> 
   contentLimits: "Content limits",
 });
 
+export interface CampaignFieldLayoutEntry {
+  field: CampaignTextField;
+  multiline: boolean;
+  rows?: number;
+  required: boolean;
+}
+
+export const CAMPAIGN_FIELD_LAYOUT: readonly CampaignFieldLayoutEntry[] = Object.freeze([
+  { field: "title", multiline: false, required: true },
+  { field: "premise", multiline: true, rows: 5, required: true },
+  { field: "tone", multiline: false, required: true },
+  { field: "writingDirections", multiline: true, rows: 4, required: false },
+  { field: "playerName", multiline: false, required: true },
+  { field: "playerDescription", multiline: true, rows: 3, required: false },
+  { field: "contentSetting", multiline: true, rows: 2, required: false },
+  { field: "contentLimits", multiline: true, rows: 3, required: false },
+]);
+
 export function emptyCampaignFields(): CampaignFieldsShape {
   return {
     title: "",
@@ -101,18 +122,18 @@ function clampField(field: CampaignTextField, value: string): string {
   return value.slice(0, CAMPAIGN_FIELD_LIMITS[field]);
 }
 
+export function normalizeCampaignConnectionId(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 && value.length <= CAMPAIGN_LIMITS.connectionIdMax
+    ? value
+    : null;
+}
+
 export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState {
   const fields = emptyCampaignFields();
   for (const field of CAMPAIGN_TEXT_FIELDS) {
     fields[field] = clampField(field, typeof source[field] === "string" ? source[field] : "");
   }
-  const connection =
-    typeof source.narratorConnectionId === "string" &&
-    source.narratorConnectionId.length > 0 &&
-    source.narratorConnectionId.length <= CAMPAIGN_LIMITS.connectionIdMax
-      ? source.narratorConnectionId
-      : null;
-  return { fields, narratorConnectionId: connection };
+  return { fields, narratorConnectionId: normalizeCampaignConnectionId(source.narratorConnectionId) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -122,12 +143,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function serializeCampaignDraft(draft: CampaignDraftState): string {
   const fields = emptyCampaignFields();
   for (const field of CAMPAIGN_TEXT_FIELDS) fields[field] = clampField(field, draft.fields[field] ?? "");
-  const connection =
-    typeof draft.narratorConnectionId === "string" &&
-    draft.narratorConnectionId.length > 0 &&
-    draft.narratorConnectionId.length <= CAMPAIGN_LIMITS.connectionIdMax
-      ? draft.narratorConnectionId
-      : null;
+  const connection = normalizeCampaignConnectionId(draft.narratorConnectionId);
   return JSON.stringify({ fields, narratorConnectionId: connection });
 }
 
@@ -147,14 +163,188 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     if (typeof value !== "string") return null;
     fields[field] = clampField(field, value);
   }
-  const rawConnection = parsed.narratorConnectionId;
+  return { fields, narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId) };
+}
+
+// Pending Settings edits for one campaign. Field edits are sparse so untouched
+// fields follow the latest saved campaign after a refresh or conflict. The
+// connection is optional and keeps a pending clear (null) distinct from no edit.
+export interface PendingSettings {
+  campaignId: string;
+  fieldEdits: Partial<CampaignFieldsShape>;
+  connection: { connectionId: string | null } | null;
+}
+
+function pendingSettingsBase(pending: PendingSettings | null, campaignId: string): PendingSettings {
+  return pending !== null && pending.campaignId === campaignId
+    ? pending
+    : { campaignId, fieldEdits: {}, connection: null };
+}
+
+export function applyPendingFieldChange(
+  pending: PendingSettings | null,
+  campaignId: string,
+  field: CampaignTextField,
+  value: string,
+): PendingSettings {
+  const base = pendingSettingsBase(pending, campaignId);
+  return {
+    ...base,
+    fieldEdits: { ...base.fieldEdits, [field]: clampField(field, value) },
+  };
+}
+
+export function applyPendingConnectionChange(
+  pending: PendingSettings | null,
+  campaignId: string,
+  connectionId: string | null,
+): PendingSettings {
+  const base = pendingSettingsBase(pending, campaignId);
+  return {
+    ...base,
+    connection: { connectionId: normalizeCampaignConnectionId(connectionId) },
+  };
+}
+
+export interface SettingsDisplayValues {
+  fields: CampaignFieldsShape;
+  narratorConnectionId: string | null;
+}
+
+// Values shown in Settings: local field text and pending connection where set,
+// and the latest saved values for untouched fields.
+export function settingsDisplayValues(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): SettingsDisplayValues {
+  const base = campaignToDraft(stored);
+  const fields = { ...base.fields };
+  if (pending) {
+    for (const field of CAMPAIGN_TEXT_FIELDS) {
+      if (!Object.prototype.hasOwnProperty.call(pending.fieldEdits, field)) continue;
+      const value = pending.fieldEdits[field];
+      if (typeof value === "string") fields[field] = clampField(field, value);
+    }
+  }
+  const narratorConnectionId = pending?.connection
+    ? normalizeCampaignConnectionId(pending.connection.connectionId)
+    : base.narratorConnectionId;
+  return { fields, narratorConnectionId };
+}
+
+// Field changes are computed from the displayed values against the latest
+// stored campaign, so a touched-but-equal entry is not an edit.
+export function settingsFieldChanges(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): Partial<CampaignFieldsShape> {
+  const base = campaignToDraft(stored).fields;
+  const next = settingsDisplayValues(stored, pending).fields;
+  return changedCampaignFields(base, next);
+}
+
+export function settingsHasFieldChanges(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): boolean {
+  return Object.keys(settingsFieldChanges(stored, pending)).length > 0;
+}
+
+export function settingsHasConnectionChange(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): boolean {
+  const base = campaignToDraft(stored).narratorConnectionId;
+  return settingsDisplayValues(stored, pending).narratorConnectionId !== base;
+}
+
+export interface SettingsFieldPatch extends Partial<CampaignFieldsShape> {
+  expectedRevision: number;
+}
+
+export interface SettingsConnectionPatch {
+  expectedRevision: number;
+  narratorConnectionId: string | null;
+}
+
+// Builds a field-only PATCH with the changed fields against the latest saved
+// campaign. Returns null when no field changed.
+export function buildSettingsFieldPatch(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+  expectedRevision: number,
+): SettingsFieldPatch | null {
+  if (!pending) return null;
+  const changes = settingsFieldChanges(stored, pending);
+  if (Object.keys(changes).length === 0) return null;
+  return { expectedRevision, ...changes };
+}
+
+// Builds a connection-only PATCH. Returns null when no pending connection
+// differs from the latest saved campaign.
+export function buildSettingsConnectionPatch(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+  expectedRevision: number,
+): SettingsConnectionPatch | null {
+  if (!pending || !pending.connection) return null;
+  const base = campaignToDraft(stored).narratorConnectionId;
+  const connectionId = normalizeCampaignConnectionId(pending.connection.connectionId);
+  if (connectionId === base) return null;
+  return { expectedRevision, narratorConnectionId: connectionId };
+}
+
+export function clearPendingFieldEdits(
+  pending: PendingSettings | null,
+  campaignId: string,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  if (pending.connection === null) return null;
+  return { campaignId, fieldEdits: {}, connection: pending.connection };
+}
+
+export function clearPendingConnectionEdits(
+  pending: PendingSettings | null,
+  campaignId: string,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  if (Object.keys(pending.fieldEdits).length === 0) return null;
+  return { campaignId, fieldEdits: pending.fieldEdits, connection: null };
+}
+
+// Clears only the field edits that were sent and still match the sent value.
+// A field changed again while the save was in flight stays pending.
+export function clearSavedFieldEdits(
+  pending: PendingSettings | null,
+  campaignId: string,
+  sent: Partial<CampaignFieldsShape>,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  const fieldEdits: Partial<CampaignFieldsShape> = { ...pending.fieldEdits };
+  for (const field of CAMPAIGN_TEXT_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(sent, field)) continue;
+    const sentValue = sent[field];
+    if (typeof sentValue === "string" && fieldEdits[field] === sentValue) delete fieldEdits[field];
+  }
+  if (Object.keys(fieldEdits).length === 0 && pending.connection === null) return null;
+  return { campaignId, fieldEdits, connection: pending.connection };
+}
+
+// Clears the connection edit only if it still equals the sent connection id.
+// A new selection made while the save was in flight stays pending.
+export function clearSavedConnectionEdit(
+  pending: PendingSettings | null,
+  campaignId: string,
+  sentConnectionId: string | null,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  const sent = normalizeCampaignConnectionId(sentConnectionId);
   const connection =
-    typeof rawConnection === "string" &&
-    rawConnection.length > 0 &&
-    rawConnection.length <= CAMPAIGN_LIMITS.connectionIdMax
-      ? rawConnection
-      : null;
-  return { fields, narratorConnectionId: connection };
+    pending.connection !== null && normalizeCampaignConnectionId(pending.connection.connectionId) === sent
+      ? null
+      : pending.connection;
+  if (connection === null && Object.keys(pending.fieldEdits).length === 0) return null;
+  return { campaignId, fieldEdits: pending.fieldEdits, connection };
 }
 
 const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
@@ -809,7 +999,11 @@ export type MappedErrorKind =
   | "save_points_full"
   | "turn_not_indexed"
   | "save_point_not_found"
-  | "unverified";
+  | "unverified"
+  | "backup_incomplete"
+  | "backup_too_large"
+  | "invalid_backup"
+  | "import_failed";
 
 export interface ServerIssue {
   path: string;
@@ -860,6 +1054,108 @@ export function clientError(
   };
 }
 
+export function formatByteLimit(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+  if (safe >= 1024 * 1024) {
+    const value = safe / (1024 * 1024);
+    return Number.isInteger(value) ? `${value} MiB` : `${value.toFixed(1)} MiB`;
+  }
+  if (safe >= 1024) return `${Math.round(safe / 1024)} KiB`;
+  return `${safe} bytes`;
+}
+
+// The import error shows a few issue codes only. Paths and content stay out of
+// the message.
+export function backupIssueSummary(
+  issues: readonly ServerIssue[],
+  limit = BACKUP_ISSUE_DISPLAY_LIMIT,
+): string {
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : BACKUP_ISSUE_DISPLAY_LIMIT;
+  if (max === 0) return "";
+  const codes: string[] = [];
+  for (const entry of Array.isArray(issues) ? issues : []) {
+    const code = typeof entry.code === "string" ? clipText(entry.code, 60) : "";
+    if (!code || codes.includes(code)) continue;
+    codes.push(code);
+    if (codes.length >= max) break;
+  }
+  return codes.join(", ");
+}
+
+export function validateBackupFileSize(bytes: number, maxBytes = BACKUP_MAX_BYTES): string | null {
+  const safeMax = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : BACKUP_MAX_BYTES;
+  const size = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (size > safeMax) {
+    return `The backup file is too large. The size limit is ${formatByteLimit(safeMax)}.`;
+  }
+  if (!Number.isFinite(bytes) || bytes < 0) return "Choose a backup file to import.";
+  return null;
+}
+
+export type BackupTextCheck = { ok: true } | { ok: false; message: string };
+
+// Local JSON check for a friendly message before upload. The server still runs
+// the full backup validator.
+export function parseBackupFileText(text: string): BackupTextCheck {
+  if (typeof text !== "string" || text.trim().length === 0) {
+    return { ok: false, message: "The backup file is empty." };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, message: "The backup file is not valid JSON." };
+  }
+  if (!isRecord(parsed)) {
+    return { ok: false, message: "The backup file must contain a backup object." };
+  }
+  return { ok: true };
+}
+
+export function backupFileSlug(title: string): string {
+  const raw = typeof title === "string" ? title : "";
+  const slug = raw
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, BACKUP_SLUG_MAX)
+    .replace(/-+$/gu, "");
+  return slug || "campaign";
+}
+
+export function backupFileName(title: string, date: Date | string = new Date()): string {
+  const parsed = date instanceof Date ? date : new Date(date);
+  const stamp = Number.isNaN(parsed.getTime()) ? "1970-01-01" : parsed.toISOString().slice(0, 10);
+  return `tavola-${backupFileSlug(title)}-${stamp}.json`;
+}
+
+// Any 413, including a host body-limit response with a non-Tavola shape, maps
+// to a clear too-large message for backup flows.
+export function normalizeBackupError(error: MappedError): MappedError {
+  if (error.kind === "backup_too_large") return error;
+  if (error.status === 413 || error.code === "body_too_large") {
+    const limit = formatByteLimit(BACKUP_MAX_BYTES);
+    const message = error.message.includes("size limit")
+      ? error.message
+      : `The backup is too large. The size limit is ${limit}.`;
+    return { ...error, kind: "backup_too_large", message: clipText(message) };
+  }
+  return error;
+}
+
+export function mapImportBackupError(error: MappedError): MappedError {
+  const normalized = normalizeBackupError(error);
+  if (normalized.kind === "conflict") {
+    return {
+      ...normalized,
+      message: "A campaign with this id already exists. Refresh the campaign list and try again.",
+    };
+  }
+  return normalized;
+}
+
 export function mapApiError(status: number, body: unknown, network = false): MappedError {
   const record = isRecord(body) ? body : {};
   const code = typeof record.error === "string" ? record.error.slice(0, 80) : null;
@@ -895,6 +1191,20 @@ export function mapApiError(status: number, body: unknown, network = false): Map
         currentRevision !== null
           ? "This campaign changed elsewhere. Your edits were not saved."
           : (serverMessage ?? "This campaign changed elsewhere. Reload the latest version."),
+    };
+  }
+  if (status === 409 && code === "backup_incomplete") {
+    const count =
+      typeof record.count === "number" && Number.isFinite(record.count) && record.count > 0
+        ? Math.floor(record.count)
+        : null;
+    return {
+      ...base,
+      kind: "backup_incomplete",
+      message:
+        count !== null
+          ? `The backup is incomplete. ${count} stored turn${count === 1 ? " is" : "s are"} missing or invalid.`
+          : "The backup is incomplete. Some stored turns are missing or invalid.",
     };
   }
   if (status === 409 && code === "job_running") {
@@ -1048,6 +1358,15 @@ export function mapApiError(status: number, body: unknown, network = false): Map
         "The result is not known yet. Save again to check it. The same request is reused, so the correction is not applied twice.",
     };
   }
+  if (status === 400 && code === "invalid_backup") {
+    const summary = backupIssueSummary(issues);
+    return {
+      ...base,
+      kind: "invalid_backup",
+      issues: [],
+      message: summary ? `The backup is not valid. Issues: ${summary}.` : "The backup is not valid.",
+    };
+  }
   if (status === 400 && code === "invalid_input") {
     return {
       ...base,
@@ -1079,6 +1398,17 @@ export function mapApiError(status: number, body: unknown, network = false): Map
   if (status === 404) {
     return { ...base, kind: "not_found", message: serverMessage ?? "The requested item was not found." };
   }
+  if (status === 413 && code === "backup_too_large") {
+    const maxBytes =
+      typeof record.maxBytes === "number" && Number.isFinite(record.maxBytes) && record.maxBytes > 0
+        ? Math.floor(record.maxBytes)
+        : null;
+    return {
+      ...base,
+      kind: "backup_too_large",
+      message: `The backup is too large to export. The size limit is ${formatByteLimit(maxBytes ?? BACKUP_MAX_BYTES)}.`,
+    };
+  }
   if (status === 413 || code === "body_too_large") {
     return {
       ...base,
@@ -1088,6 +1418,13 @@ export function mapApiError(status: number, body: unknown, network = false): Map
   }
   if (status === 429) {
     return { ...base, kind: "busy", message: serverMessage ?? "Tavola is busy. Try again shortly." };
+  }
+  if (status === 500 && code === "import_failed") {
+    return {
+      ...base,
+      kind: "import_failed",
+      message: "The campaign could not be imported. Try again.",
+    };
   }
   if (status >= 500) {
     return {

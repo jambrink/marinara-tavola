@@ -1,6 +1,16 @@
-import { useEffect, useState } from "react";
-import { listCampaigns, toMappedError, type CampaignSummary } from "../api.ts";
-import { campaignRowAction, campaignStateLabel, formatUpdatedAt, type MappedError } from "../pure.ts";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { importCampaignBackup, listCampaigns, toMappedError, type CampaignSummary } from "../api.ts";
+import {
+  campaignRowAction,
+  campaignStateLabel,
+  clientError,
+  clipText,
+  formatUpdatedAt,
+  mapImportBackupError,
+  parseBackupFileText,
+  validateBackupFileSize,
+  type MappedError,
+} from "../pure.ts";
 import { ErrorBox } from "./shared.tsx";
 
 export function CampaignsView({
@@ -18,6 +28,12 @@ export function CampaignsView({
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importKey, setImportKey] = useState(0);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<MappedError | null>(null);
+  const [importSuccess, setImportSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,6 +59,81 @@ export function CampaignsView({
     };
   }, [reloadKey, onAnnounce]);
 
+  const openImport = () => {
+    setImportOpen(true);
+    setImportError(null);
+    setImportSuccess(null);
+  };
+
+  const closeImport = () => {
+    if (importBusy) return;
+    setImportOpen(false);
+    setImportFile(null);
+    setImportKey((value) => value + 1);
+    setImportError(null);
+  };
+
+  const selectImportFile = (event: ChangeEvent<HTMLInputElement>) => {
+    setImportFile(event.target.files?.[0] ?? null);
+    setImportError(null);
+    setImportSuccess(null);
+  };
+
+  const submitImport = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (importBusy) return;
+    setImportSuccess(null);
+    const file = importFile;
+    if (!file) {
+      const mapped = clientError("Choose a backup file to import.", "validation");
+      setImportError(mapped);
+      onAnnounce(mapped.message);
+      return;
+    }
+    const sizeMessage = validateBackupFileSize(file.size);
+    if (sizeMessage) {
+      const mapped = clientError(sizeMessage, "backup_too_large");
+      setImportError(mapped);
+      onAnnounce(clipText(sizeMessage));
+      return;
+    }
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      const text = await file.text();
+      const parsed = parseBackupFileText(text);
+      if (!parsed.ok) {
+        const mapped = clientError(parsed.message, "invalid_backup");
+        setImportError(mapped);
+        onAnnounce(mapped.message);
+        return;
+      }
+      try {
+        const response = await importCampaignBackup(text);
+        const title = response.campaign.title || "Untitled campaign";
+        setImportSuccess(
+          `Imported "${title}". Choose a Narrator connection in Setup or Settings before you play.`,
+        );
+        setImportOpen(false);
+        setImportFile(null);
+        setImportKey((value) => value + 1);
+        setImportError(null);
+        onAnnounce("Campaign imported. Choose a Narrator connection in Setup or Settings before you play.");
+        setReloadKey((value) => value + 1);
+      } catch (error: unknown) {
+        const mapped = mapImportBackupError(toMappedError(error));
+        setImportError(mapped);
+        onAnnounce(`Could not import the campaign. ${clipText(mapped.message)}`);
+      }
+    } catch {
+      const mapped = clientError("The backup file could not be read. Try again.");
+      setImportError(mapped);
+      onAnnounce(mapped.message);
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   return (
     <section
       className="tavola-section"
@@ -52,11 +143,68 @@ export function CampaignsView({
       <div className="tavola-header">
         <h2 id="tavola-campaigns-heading">Campaigns</h2>
         <div className="tavola-actions">
+          <button type="button" data-testid="import-campaign" onClick={openImport} disabled={importBusy}>
+            Import campaign
+          </button>
           <button type="button" className="tavola-primary" data-testid="new-campaign" onClick={onNewCampaign}>
             New campaign
           </button>
         </div>
       </div>
+
+      {importOpen ? (
+        <form
+          className="tavola-form"
+          onSubmit={(event) => void submitImport(event)}
+          data-testid="import-form"
+          aria-busy={importBusy || undefined}
+        >
+          <div className="tavola-field">
+            <label htmlFor="tavola-import-file">Backup file</label>
+            <input
+              key={importKey}
+              id="tavola-import-file"
+              type="file"
+              accept="application/json,.json"
+              data-testid="import-file"
+              onChange={selectImportFile}
+              disabled={importBusy}
+            />
+            {importFile ? (
+              <p className="tavola-muted" data-testid="import-file-name">
+                {importFile.name}
+              </p>
+            ) : null}
+          </div>
+          {importError ? (
+            <ErrorBox
+              title="Could not import the campaign"
+              error={importError}
+              testId="import-error"
+              reason={importError.code ?? importError.kind}
+            />
+          ) : null}
+          <div className="tavola-actions">
+            <button
+              type="submit"
+              className="tavola-primary"
+              data-testid="import-submit"
+              disabled={importBusy || !importFile}
+            >
+              {importBusy ? "Importing..." : "Import"}
+            </button>
+            <button type="button" data-testid="import-cancel" onClick={closeImport} disabled={importBusy}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {importSuccess ? (
+        <div className="tavola-notice" data-testid="import-success">
+          <p>{importSuccess}</p>
+        </div>
+      ) : null}
 
       {loadState === "loading" ? <p>Loading campaigns.</p> : null}
 

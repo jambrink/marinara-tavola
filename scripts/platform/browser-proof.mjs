@@ -383,6 +383,41 @@ export async function selectConnectionViaUi(page, connectionName) {
   return { notice: (await notice.textContent())?.trim() ?? "", connectionText };
 }
 
+export async function selectSettingsConnectionViaUi(page, connectionName) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="settings-connection-picker"]').click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  try {
+    await row.waitFor({ state: "visible", timeout: 20_000 });
+  } catch (error) {
+    const snapshot = await dialog.evaluate((node) => ({
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1200),
+      buttons: [...node.querySelectorAll("button")]
+        .map((button) => ({
+          label: button.getAttribute("aria-label"),
+          text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+        }))
+        .slice(0, 40),
+    }));
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Settings Connection picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
+    );
+  }
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const notice = element.locator('[data-testid="settings-connection-notice"]');
+  await notice
+    .filter({ hasText: "Narrator connection selected. Select Save connection to keep it." })
+    .waitFor({ timeout: 15_000 });
+  const selectedText = (
+    (await element.locator('[data-testid="settings-selected-connection"]').textContent()) ?? ""
+  ).trim();
+  return { notice: (await notice.textContent())?.trim() ?? "", selectedText };
+}
+
 export async function startCampaignViaUi(page) {
   const element = tavolaElement(page);
   const createPromise = page.waitForResponse(

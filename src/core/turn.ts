@@ -1,4 +1,14 @@
-import { isPlainObject, isIntegerInRange, issue, unknownKeys, type ValidationIssue } from "./issues.ts";
+import {
+  errorLimitOf,
+  isBoundedValidation,
+  isPlainObject,
+  isIntegerInRange,
+  issue,
+  pushValidationIssues,
+  unknownKeys,
+  type ValidationIssue,
+  type ValidationOptions,
+} from "./issues.ts";
 import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
 import {
   ACT_ACTION_KINDS,
@@ -32,7 +42,7 @@ import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
 import { PLAYER_REF } from "./proof-scene.ts";
 import type { ValidatedBeat, ValidatedChanges, ValidatedChoice } from "./response.ts";
 import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
-import { canonicalJson, canonicalJsonLength } from "./canonical.ts";
+import { canonicalJson, canonicalJsonLength, codePointsAtMost } from "./canonical.ts";
 import {
   CHECK_BANDS,
   CHECK_ID_PATTERN,
@@ -41,7 +51,7 @@ import {
   type CheckBand,
   type CheckOffer,
 } from "./check.ts";
-import { rulesForVersion, RULES_VERSION } from "./rules.ts";
+import { RULES_V1, rulesForVersion, RULES_VERSION } from "./rules.ts";
 import { TURN_MOVE_OUTCOMES, type TurnMove, type TurnMoveOutcome } from "./moves.ts";
 import { canonicalizeCorrectionEdits, type CorrectionEdit } from "./correction.ts";
 
@@ -160,6 +170,8 @@ export interface TurnDocument {
 export type TurnValidationResult =
   { ok: true; value: TurnDocument } | { ok: false; errors: ValidationIssue[] };
 
+export interface TurnValidationOptions extends ValidationOptions {}
+
 const TURN_KEYS = [
   "schemaVersion",
   "id",
@@ -261,27 +273,45 @@ function checkResponse(
   input: unknown,
   errors: ValidationIssue[],
   kind: TurnKind | null,
+  options: TurnValidationOptions = {},
 ): TurnResponse | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
   if (!isPlainObject(input)) {
     errors.push(issue("response", "response.type", "Response must be an object."));
     return null;
   }
-  errors.push(...unknownKeys(input, RESPONSE_KEYS, "response"));
+  pushValidationIssues(
+    errors,
+    unknownKeys(input, RESPONSE_KEYS, "response", Math.max(0, errorLimit - errors.length)),
+    errorLimit,
+  );
   const beats: ValidatedBeat[] = [];
   const minBeats = kind === "correction" ? 0 : 1;
   if (!Array.isArray(input.beats)) {
     errors.push(issue("response.beats", "beats.type", "Beats must be an array."));
   } else {
-    if (input.beats.length < minBeats || input.beats.length > PROBE_LIMITS.beatsMax) {
-      errors.push(issue("response.beats", "beats.count", `A response needs ${minBeats} to 24 beats.`));
+    const tooMany = input.beats.length > PROBE_LIMITS.beatsMax;
+    if (input.beats.length < minBeats || tooMany) {
+      if (errors.length < errorLimit) {
+        errors.push(issue("response.beats", "beats.count", `A response needs ${minBeats} to 24 beats.`));
+      }
     }
-    input.beats.forEach((raw, index) => {
+    const scanLength = bounded && tooMany ? 0 : input.beats.length;
+    for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
+      const raw = input.beats[index];
       const path = `response.beats[${index}]`;
       if (!isPlainObject(raw)) {
         errors.push(issue(path, "beat.type", "A beat must be an object."));
-        return;
+        continue;
       }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, BEAT_KEYS, path);
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        BEAT_KEYS,
+        path,
+        Math.max(0, errorLimit - errors.length),
+      );
       if (typeof raw.kind !== "string" || !BEAT_KINDS.includes(raw.kind as BeatKind)) {
         recordErrors.push(issue(`${path}.kind`, "beat.kind", "Beat kind is not valid."));
       }
@@ -296,42 +326,63 @@ function checkResponse(
           ...(raw.expression !== undefined ? { expression: raw.expression as string } : {}),
         });
       }
-      errors.push(...recordErrors);
-    });
+      for (const entry of recordErrors) {
+        if (errors.length >= errorLimit) break;
+        errors.push(entry);
+      }
+    }
   }
-  if (typeof input.recap !== "string" || Array.from(input.recap).length > PROBE_LIMITS.recapMax) {
-    errors.push(issue("response.recap", "recap.invalid", "Recap must be at most 300 code points."));
+  if (typeof input.recap !== "string" || !codePointsAtMost(input.recap, PROBE_LIMITS.recapMax)) {
+    if (errors.length < errorLimit) {
+      errors.push(issue("response.recap", "recap.invalid", "Recap must be at most 300 code points."));
+    }
   }
   const choices: ValidatedChoice[] = [];
   if (!Array.isArray(input.choices)) {
-    errors.push(issue("response.choices", "choices.type", "Choices must be an array."));
+    if (errors.length < errorLimit) {
+      errors.push(issue("response.choices", "choices.type", "Choices must be an array."));
+    }
   } else {
-    if (input.choices.length > PROBE_LIMITS.choicesMax) {
+    const tooMany = input.choices.length > PROBE_LIMITS.choicesMax;
+    if (tooMany && errors.length < errorLimit) {
       errors.push(issue("response.choices", "choices.count", "A response can offer at most 4 choices."));
     }
-    input.choices.forEach((raw, index) => {
+    const scanLength = bounded && tooMany ? 0 : input.choices.length;
+    for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
+      const raw = input.choices[index];
       const path = `response.choices[${index}]`;
       if (!isPlainObject(raw)) {
         errors.push(issue(path, "choice.type", "A choice must be an object."));
-        return;
+        continue;
       }
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, CHOICE_KEYS, path);
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        CHOICE_KEYS,
+        path,
+        Math.max(0, errorLimit - errors.length),
+      );
       if (typeof raw.kind !== "string" || !CHOICE_KINDS.includes(raw.kind as ChoiceKind)) {
         recordErrors.push(issue(`${path}.kind`, "choice.kind", "Choice kind is not valid."));
       }
       checkString(raw.text, `${path}.text`, PROBE_LIMITS.choiceTextMax, recordErrors);
       if (recordErrors.length === 0) choices.push({ kind: raw.kind as ChoiceKind, text: raw.text as string });
-      errors.push(...recordErrors);
-    });
+      for (const entry of recordErrors) {
+        if (errors.length >= errorLimit) break;
+        errors.push(entry);
+      }
+    }
   }
   let check: CheckOffer | undefined;
   if (input.check !== undefined && input.check !== null) {
+    if (bounded && errors.length >= errorLimit) return null;
+    const remaining = Math.max(0, errorLimit - errors.length);
     const offerResult = validateCheckOffer(input.check, {
       path: "response.check",
       allowLocalPressure: false,
+      ...(bounded ? { errorLimit: remaining } : {}),
     });
     if (!offerResult.ok || !offerResult.value) {
-      errors.push(...offerResult.errors);
+      pushValidationIssues(errors, offerResult.errors, errorLimit);
     } else {
       check = offerResult.value;
     }
@@ -340,28 +391,83 @@ function checkResponse(
   return { beats, recap: input.recap as string, choices, ...(check !== undefined ? { check } : {}) };
 }
 
+function pushIssuesBounded(
+  errors: ValidationIssue[],
+  entries: readonly ValidationIssue[],
+  errorLimit: number,
+): void {
+  pushValidationIssues(errors, entries, errorLimit);
+}
+
+function recordBudget(
+  errors: ValidationIssue[],
+  recordErrors: ValidationIssue[],
+  errorLimit: number,
+): number {
+  return Math.max(0, errorLimit - errors.length - recordErrors.length);
+}
+
+function addRecordUnknownKeys(
+  recordErrors: ValidationIssue[],
+  errors: ValidationIssue[],
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  path: string,
+  errorLimit: number,
+): void {
+  const budget = recordBudget(errors, recordErrors, errorLimit);
+  if (budget <= 0) return;
+  pushValidationIssues(recordErrors, unknownKeys(value, allowed, path, budget), recordErrors.length + budget);
+}
+
 function checkOps(
   input: unknown,
   errors: ValidationIssue[],
   snapshot: WorldSnapshot | null,
+  options: TurnValidationOptions = {},
 ): ValidatedChanges | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
   if (!isPlainObject(input)) {
     errors.push(issue("operations", "operations.type", "Operations must be an object."));
     return null;
   }
-  errors.push(...unknownKeys(input, OPERATIONS_KEYS, "operations"));
+  pushIssuesBounded(
+    errors,
+    unknownKeys(input, OPERATIONS_KEYS, "operations", Math.max(0, errorLimit - errors.length)),
+    errorLimit,
+  );
   const arrays: Record<"npcs" | "quests" | "facts" | "pressures", unknown[]> = {
     npcs: [],
     quests: [],
     facts: [],
     pressures: [],
   };
+  let totalOps = 0;
   for (const kind of ["npcs", "quests", "facts", "pressures"] as const) {
     if (!Array.isArray(input[kind])) {
-      errors.push(issue(`operations.${kind}`, "operations.type", "Operations must be an array."));
+      if (errors.length < errorLimit) {
+        errors.push(issue(`operations.${kind}`, "operations.type", "Operations must be an array."));
+      }
     } else {
-      arrays[kind] = input[kind] as unknown[];
+      const list = input[kind] as unknown[];
+      totalOps += list.length;
+      const tooMany = bounded && list.length > PROBE_LIMITS.opsPerKindMax;
+      if (tooMany && errors.length < errorLimit) {
+        errors.push(
+          issue(
+            `operations.${kind}`,
+            "operations.count",
+            "Operations can include at most 4 records of one kind.",
+          ),
+        );
+      }
+      arrays[kind] = tooMany ? list.slice(0, PROBE_LIMITS.opsPerKindMax) : list;
     }
+  }
+  if (bounded && totalOps > PROBE_LIMITS.opsTotalMax && errors.length < errorLimit) {
+    errors.push(issue("operations", "operations.count", "Operations can include at most 12 records."));
   }
   const npcIds = new Set(snapshot?.npcs.map((entry) => entry.id) ?? []);
   const questIds = new Set(snapshot?.quests.map((entry) => entry.id) ?? []);
@@ -377,20 +483,22 @@ function checkOps(
   const pressureExists = (value: string) => pressureIds.has(value);
 
   const npcs: ValidatedChanges["npcs"] = [];
-  arrays.npcs.forEach((raw, index) => {
+  for (let index = 0; index < arrays.npcs.length && errors.length < errorLimit; index += 1) {
+    const raw = arrays.npcs[index];
     const path = `operations.npcs[${index}]`;
     if (!isPlainObject(raw)) {
       errors.push(issue(path, "type", "Expected an operation object."));
-      return;
+      continue;
     }
     const recordErrors: ValidationIssue[] = [];
     if (raw.op === "create") {
-      recordErrors.push(
-        ...unknownKeys(
-          raw,
-          ["op", "id", "name", "role", "summary", "appearance", "speech", "want", "nextAction", "status"],
-          path,
-        ),
+      addRecordUnknownKeys(
+        recordErrors,
+        errors,
+        raw,
+        ["op", "id", "name", "role", "summary", "appearance", "speech", "want", "nextAction", "status"],
+        path,
+        errorLimit,
       );
       if (typeof raw.id !== "string" || !NPC_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.invalid", "NPC id is not valid."));
@@ -420,7 +528,7 @@ function checkOps(
         });
       }
     } else if (raw.op === "update") {
-      recordErrors.push(...unknownKeys(raw, ["op", "id", "changes"], path));
+      addRecordUnknownKeys(recordErrors, errors, raw, ["op", "id", "changes"], path, errorLimit);
       if (typeof raw.id !== "string" || !NPC_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.invalid", "NPC id is not valid."));
       } else if (snapshot && !npcExists(raw.id)) {
@@ -441,7 +549,7 @@ function checkOps(
           "nextAction",
           "status",
         ];
-        recordErrors.push(...unknownKeys(changes, changeKeys, `${path}.changes`));
+        addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
         let fieldCount = 0;
         for (const key of changeKeys) {
           const value = changes[key];
@@ -480,20 +588,26 @@ function checkOps(
     } else {
       recordErrors.push(issue(`${path}.op`, "enum", "Expected create or update."));
     }
-    errors.push(...recordErrors);
-  });
+    pushIssuesBounded(errors, recordErrors, errorLimit);
+  }
 
   const pressures: ValidatedChanges["pressures"] = [];
-  arrays.pressures.forEach((raw, index) => {
+  for (let index = 0; index < arrays.pressures.length && errors.length < errorLimit; index += 1) {
+    const raw = arrays.pressures[index];
     const path = `operations.pressures[${index}]`;
     if (!isPlainObject(raw)) {
       errors.push(issue(path, "type", "Expected an operation object."));
-      return;
+      continue;
     }
     const recordErrors: ValidationIssue[] = [];
     if (raw.op === "create") {
-      recordErrors.push(
-        ...unknownKeys(raw, ["op", "id", "name", "goal", "nextMove", "sign", "consequence", "actor"], path),
+      addRecordUnknownKeys(
+        recordErrors,
+        errors,
+        raw,
+        ["op", "id", "name", "goal", "nextMove", "sign", "consequence", "actor"],
+        path,
+        errorLimit,
       );
       if (typeof raw.id !== "string" || !PRESSURE_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.invalid", "Pressure id is not valid."));
@@ -525,7 +639,7 @@ function checkOps(
         });
       }
     } else if (raw.op === "update") {
-      recordErrors.push(...unknownKeys(raw, ["op", "id", "changes"], path));
+      addRecordUnknownKeys(recordErrors, errors, raw, ["op", "id", "changes"], path, errorLimit);
       if (typeof raw.id !== "string" || !PRESSURE_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.invalid", "Pressure id is not valid."));
       } else if (snapshot && !pressureExists(raw.id)) {
@@ -537,7 +651,7 @@ function checkOps(
         recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
       } else {
         const changeKeys = ["goal", "nextMove", "sign", "consequence", "status"];
-        recordErrors.push(...unknownKeys(changes, changeKeys, `${path}.changes`));
+        addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
         let fieldCount = 0;
         for (const key of ["goal", "nextMove", "sign", "consequence"] as const) {
           const value = changes[key];
@@ -579,24 +693,26 @@ function checkOps(
     } else {
       recordErrors.push(issue(`${path}.op`, "enum", "Expected create or update."));
     }
-    errors.push(...recordErrors);
-  });
+    pushIssuesBounded(errors, recordErrors, errorLimit);
+  }
 
   const quests: ValidatedChanges["quests"] = [];
-  arrays.quests.forEach((raw, index) => {
+  for (let index = 0; index < arrays.quests.length && errors.length < errorLimit; index += 1) {
+    const raw = arrays.quests[index];
     const path = `operations.quests[${index}]`;
     if (!isPlainObject(raw)) {
       errors.push(issue(path, "type", "Expected an operation object."));
-      return;
+      continue;
     }
     const recordErrors: ValidationIssue[] = [];
     if (raw.op === "create") {
-      recordErrors.push(
-        ...unknownKeys(
-          raw,
-          ["op", "id", "title", "kind", "objective", "stakes", "giver", "involved", "pressureId"],
-          path,
-        ),
+      addRecordUnknownKeys(
+        recordErrors,
+        errors,
+        raw,
+        ["op", "id", "title", "kind", "objective", "stakes", "giver", "involved", "pressureId"],
+        path,
+        errorLimit,
       );
       if (typeof raw.id !== "string" || !QUEST_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.invalid", "Quest id is not valid."));
@@ -660,7 +776,7 @@ function checkOps(
         });
       }
     } else if (raw.op === "update") {
-      recordErrors.push(...unknownKeys(raw, ["op", "id", "changes"], path));
+      addRecordUnknownKeys(recordErrors, errors, raw, ["op", "id", "changes"], path, errorLimit);
       if (typeof raw.id !== "string" || !QUEST_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.invalid", "Quest id is not valid."));
       } else if (snapshot && !questIds.has(raw.id)) {
@@ -672,7 +788,7 @@ function checkOps(
         recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
       } else {
         const changeKeys = ["title", "objective", "stakes", "status", "pressureId"];
-        recordErrors.push(...unknownKeys(changes, changeKeys, `${path}.changes`));
+        addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
         let fieldCount = 0;
         if (changes.title !== undefined) {
           if (checkString(changes.title, `${path}.changes.title`, PROBE_LIMITS.questTitleMax, recordErrors)) {
@@ -734,28 +850,31 @@ function checkOps(
     } else {
       recordErrors.push(issue(`${path}.op`, "enum", "Expected create or update."));
     }
-    errors.push(...recordErrors);
-  });
+    pushIssuesBounded(errors, recordErrors, errorLimit);
+  }
 
   const facts: ValidatedChanges["facts"] = [];
-  arrays.facts.forEach((raw, index) => {
+  for (let index = 0; index < arrays.facts.length && errors.length < errorLimit; index += 1) {
+    const raw = arrays.facts[index];
     const path = `operations.facts[${index}]`;
     if (!isPlainObject(raw)) {
       errors.push(issue(path, "type", "Expected an operation object."));
-      return;
+      continue;
     }
     if (raw.op === "close") {
-      const recordErrors: ValidationIssue[] = unknownKeys(raw, ["op", "id"], path);
+      const recordErrors: ValidationIssue[] = [];
+      addRecordUnknownKeys(recordErrors, errors, raw, ["op", "id"], path, errorLimit);
       if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.invalid", "Fact id is not valid."));
       } else if (snapshot && !factIds.has(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.unknown", "Fact id is not in the snapshot."));
       }
       if (recordErrors.length === 0) facts.push({ op: "close", id: raw.id as string });
-      errors.push(...recordErrors);
-      return;
+      pushIssuesBounded(errors, recordErrors, errorLimit);
+      continue;
     }
-    const recordErrors: ValidationIssue[] = unknownKeys(raw, ["op", "id", "text", "kind", "about"], path);
+    const recordErrors: ValidationIssue[] = [];
+    addRecordUnknownKeys(recordErrors, errors, raw, ["op", "id", "text", "kind", "about"], path, errorLimit);
     if (raw.op !== "add") recordErrors.push(issue(`${path}.op`, "enum", "Expected add or close."));
     if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
       recordErrors.push(issue(`${path}.id`, "id.invalid", "Fact id is not valid."));
@@ -784,18 +903,24 @@ function checkOps(
         ...(raw.about !== undefined ? { about: raw.about as string } : {}),
       });
     }
-    errors.push(...recordErrors);
-  });
+    pushIssuesBounded(errors, recordErrors, errorLimit);
+  }
 
   let scene: ValidatedChanges["scene"];
   if (input.scene !== undefined) {
     if (!isPlainObject(input.scene)) {
-      errors.push(issue("operations.scene", "scene.type", "Scene must be an object."));
+      if (errors.length < errorLimit) {
+        errors.push(issue("operations.scene", "scene.type", "Scene must be an object."));
+      }
     } else {
-      const recordErrors: ValidationIssue[] = unknownKeys(
+      const recordErrors: ValidationIssue[] = [];
+      addRecordUnknownKeys(
+        recordErrors,
+        errors,
         input.scene,
         ["location", "present"],
         "operations.scene",
+        errorLimit,
       );
       checkString(
         input.scene.location,
@@ -847,7 +972,7 @@ function checkOps(
           ...(present !== undefined ? { present } : {}),
         };
       }
-      errors.push(...recordErrors);
+      pushIssuesBounded(errors, recordErrors, errorLimit);
     }
   }
 
@@ -861,19 +986,29 @@ function checkOps(
   };
 }
 
-function checkModel(input: unknown, errors: ValidationIssue[]): TurnModelInfo | null {
+function checkModel(
+  input: unknown,
+  errors: ValidationIssue[],
+  options: TurnValidationOptions = {},
+): TurnModelInfo | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
   if (!isPlainObject(input)) {
-    errors.push(issue("model", "model.type", "Model info must be an object."));
+    if (errors.length < errorLimit) {
+      errors.push(issue("model", "model.type", "Model info must be an object."));
+    }
     return null;
   }
-  const recordErrors: ValidationIssue[] = unknownKeys(input, MODEL_KEYS, "model");
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(recordErrors, errors, input, MODEL_KEYS, "model", errorLimit);
   checkString(input.modelName, "model.modelName", 200, recordErrors);
   checkString(input.providerImplementation, "model.providerImplementation", 200, recordErrors);
   let usage: TurnModelUsage = { promptTokens: null, outputTokens: null, reasoningTokens: null };
   if (!isPlainObject(input.usage)) {
     recordErrors.push(issue("model.usage", "model.usage.type", "Usage must be an object."));
   } else {
-    recordErrors.push(...unknownKeys(input.usage, USAGE_KEYS, "model.usage"));
+    addRecordUnknownKeys(recordErrors, errors, input.usage, USAGE_KEYS, "model.usage", errorLimit);
     for (const key of USAGE_KEYS) {
       const value = input.usage[key];
       if (value !== null && !isIntegerInRange(value, 0, 1_000_000_000)) {
@@ -912,7 +1047,7 @@ function checkModel(input: unknown, errors: ValidationIssue[]): TurnModelInfo | 
       issue("model.repairSucceeded", "model.repairSucceeded", "Repair succeeded must be boolean."),
     );
   }
-  errors.push(...recordErrors);
+  pushValidationIssues(errors, recordErrors, errorLimit);
   if (recordErrors.length > 0) return null;
   return {
     modelName: input.modelName as string,
@@ -925,14 +1060,25 @@ function checkModel(input: unknown, errors: ValidationIssue[]): TurnModelInfo | 
   };
 }
 
-function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequestTuple | null {
+function parseRequestTuple(
+  raw: unknown,
+  errors: ValidationIssue[],
+  options: TurnValidationOptions = {},
+): TurnRequestTuple | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  const requestLimit = Math.max(0, errorLimit - errors.length);
+  if (bounded && requestLimit <= 0) return null;
   if (!isPlainObject(raw)) {
-    errors.push(issue("request", "request.type", "Request tuple must be an object."));
+    if (errors.length < errorLimit) {
+      errors.push(issue("request", "request.type", "Request tuple must be an object."));
+    }
     return null;
   }
   const rawKind = raw.kind;
   if (rawKind === "opening") {
-    const requestErrors = unknownKeys(raw, ACT_REQUEST_KEYS, "request");
+    const requestErrors: ValidationIssue[] = [];
+    addRecordUnknownKeys(requestErrors, errors, raw, ACT_REQUEST_KEYS, "request", errorLimit);
     if (raw.parentRequestId !== null) {
       requestErrors.push(
         issue("request.parentRequestId", "request.parentRequestId", "Parent request must be null."),
@@ -995,7 +1141,7 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
         issue("request.action", "request.action.invalid", "An opening request action must be null."),
       );
     }
-    errors.push(...requestErrors);
+    pushValidationIssues(errors, requestErrors, errorLimit);
     if (requestErrors.length > 0) return null;
     return {
       kind: "opening",
@@ -1006,7 +1152,8 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
     };
   }
   if (rawKind === "roll" || rawKind === "back_off") {
-    const requestErrors = unknownKeys(raw, RESOLVING_REQUEST_KEYS, "request");
+    const requestErrors: ValidationIssue[] = [];
+    addRecordUnknownKeys(requestErrors, errors, raw, RESOLVING_REQUEST_KEYS, "request", errorLimit);
     for (const key of ["parentRequestId", "expectedHeadRequestId"] as const) {
       const value = raw[key];
       if (typeof value !== "string" || !SAFE_REQUEST_ID_PATTERN.test(value)) {
@@ -1038,7 +1185,7 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
     } else {
       checkId = raw.checkId;
     }
-    errors.push(...requestErrors);
+    pushValidationIssues(errors, requestErrors, errorLimit);
     if (requestErrors.length > 0 || !checkId) return null;
     return {
       kind: rawKind,
@@ -1049,10 +1196,15 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
     };
   }
   if (rawKind === "act" || rawKind === "correction") {
-    const requestErrors =
-      rawKind === "act"
-        ? unknownKeys(raw, ACT_REQUEST_KEYS, "request")
-        : unknownKeys(raw, CORRECTION_REQUEST_KEYS, "request");
+    const requestErrors: ValidationIssue[] = [];
+    addRecordUnknownKeys(
+      requestErrors,
+      errors,
+      raw,
+      rawKind === "act" ? ACT_REQUEST_KEYS : CORRECTION_REQUEST_KEYS,
+      "request",
+      errorLimit,
+    );
     for (const key of ["parentRequestId", "expectedHeadRequestId"] as const) {
       const value = raw[key];
       if (typeof value !== "string" || !SAFE_REQUEST_ID_PATTERN.test(value)) {
@@ -1091,7 +1243,15 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
       if (!isPlainObject(raw.action)) {
         requestErrors.push(issue("request.action", "request.action.type", "Action must be an object."));
       } else {
-        const actionErrors = unknownKeys(raw.action, ["kind", "text"], "request.action");
+        const actionErrors: ValidationIssue[] = [];
+        addRecordUnknownKeys(
+          actionErrors,
+          errors,
+          raw.action,
+          ["kind", "text"],
+          "request.action",
+          errorLimit,
+        );
         if (
           typeof raw.action.kind !== "string" ||
           !ACT_ACTION_KINDS.includes(raw.action.kind as ActActionKind)
@@ -1099,7 +1259,7 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
           actionErrors.push(issue("request.action.kind", "request.action.kind", "Action kind is not valid."));
         }
         checkString(raw.action.text, "request.action.text", PROBE_LIMITS.actionTextMax, actionErrors);
-        requestErrors.push(...actionErrors);
+        pushValidationIssues(requestErrors, actionErrors, requestLimit);
         if (actionErrors.length === 0) {
           action = {
             kind: raw.action.kind as ActActionKind,
@@ -1107,7 +1267,7 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
           };
         }
       }
-      errors.push(...requestErrors);
+      pushValidationIssues(errors, requestErrors, errorLimit);
       if (requestErrors.length > 0 || !action) return null;
       return {
         kind: "act",
@@ -1117,10 +1277,26 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
         action,
       };
     }
-    const parsedEdits = canonicalizeCorrectionEdits(raw.edits);
+    if (bounded && Array.isArray(raw.edits) && raw.edits.length > RULES_V1.budgets.turnCharacters) {
+      if (requestErrors.length < requestLimit) {
+        requestErrors.push(issue("request.edits", "correction.too_many", "A correction has too many edits."));
+      }
+      pushValidationIssues(errors, requestErrors, errorLimit);
+      return null;
+    }
+    const editRemaining = Math.max(0, requestLimit - requestErrors.length);
+    if (bounded && editRemaining <= 0) {
+      pushValidationIssues(errors, requestErrors, errorLimit);
+      return null;
+    }
+    const parsedEdits = canonicalizeCorrectionEdits(
+      raw.edits,
+      bounded ? { errorLimit: editRemaining } : undefined,
+    );
     let edits: CorrectionEdit[] | null = null;
     if (!parsedEdits.ok) {
       for (const entry of parsedEdits.errors) {
+        if (requestErrors.length >= requestLimit) break;
         requestErrors.push({
           ...entry,
           path: entry.path ? `request.${entry.path}` : "request.edits",
@@ -1139,7 +1315,7 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
         edits = parsedEdits.edits;
       }
     }
-    errors.push(...requestErrors);
+    pushValidationIssues(errors, requestErrors, errorLimit);
     if (requestErrors.length > 0 || !edits) return null;
     return {
       kind: "correction",
@@ -1159,7 +1335,11 @@ function checkTurnMove(
   kind: TurnKind | null,
   storyPoint: number | null,
   snapshot: WorldSnapshot | null,
+  options: TurnValidationOptions = {},
 ): TurnMove | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
   if (kind === "opening" || kind === "correction") {
     if (input !== null) {
       errors.push(issue("move", "move.invalid", "This turn kind cannot carry a world move."));
@@ -1186,7 +1366,8 @@ function checkTurnMove(
     errors.push(issue("move", "move.type", "A world move must be an object or null."));
     return null;
   }
-  const recordErrors = unknownKeys(input, TURN_MOVE_KEYS, "move");
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(recordErrors, errors, input, TURN_MOVE_KEYS, "move", errorLimit);
   const id = input.id;
   const pressureId = input.pressureId;
   if (typeof id !== "string" || !MOVE_ID_PATTERN.test(id)) {
@@ -1281,7 +1462,7 @@ function checkTurnMove(
       }
     }
   }
-  errors.push(...recordErrors);
+  pushValidationIssues(errors, recordErrors, errorLimit);
   if (recordErrors.length > 0) return null;
   return {
     id: id as string,
@@ -1293,11 +1474,17 @@ function checkTurnMove(
   };
 }
 
-export function validateTurnDocument(input: unknown): TurnValidationResult {
+export function validateTurnDocument(
+  input: unknown,
+  options: TurnValidationOptions = {},
+): TurnValidationResult {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (errorLimit <= 0) return { ok: false, errors: [] };
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "turn.type", "Turn must be an object.")] };
   }
-  const errors: ValidationIssue[] = unknownKeys(input, TURN_KEYS, "");
+  const errors: ValidationIssue[] = unknownKeys(input, TURN_KEYS, "", errorLimit);
   if (input.schemaVersion !== TURN_SCHEMA_VERSION) {
     errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
   }
@@ -1331,10 +1518,12 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
   if (typeof input.requestHash !== "string" || !SHA256_HEX_PATTERN.test(input.requestHash)) {
     errors.push(issue("requestHash", "requestHash.invalid", "Request hash is not valid."));
   }
-  const request = parseRequestTuple(input.request, errors);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const request = parseRequestTuple(input.request, errors, options);
   if (kind !== null && request !== null && request.kind !== kind) {
     errors.push(issue("request.kind", "request.kind", "Request kind must match the turn kind."));
   }
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   if (!isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
     errors.push(issue("storyPoint", "storyPoint.invalid", "Story point must be positive."));
   } else if (kind === "opening" && input.storyPoint !== 1) {
@@ -1350,70 +1539,95 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     errors.push(issue("createdAt", "timestamp.invalid", "Timestamp must be an ISO date string."));
   }
 
-  const response = checkResponse(input.response, errors, kind);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const response = checkResponse(input.response, errors, kind, options);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   let snapshot: WorldSnapshot | null = null;
-  const snapshotValidation = validateWorldSnapshot(input.stateAfter, {
-    enforceBudget: kind !== "correction",
-  });
-  if (!snapshotValidation.ok) {
-    for (const entry of snapshotValidation.errors) {
-      errors.push({ ...entry, path: entry.path ? `stateAfter.${entry.path}` : "stateAfter" });
-    }
-  } else {
-    snapshot = snapshotValidation.value;
-    if (snapshot.storyPoint !== input.storyPoint) {
-      errors.push(
-        issue("stateAfter.storyPoint", "stateAfter.storyPoint", "Snapshot story point must match."),
-      );
-    }
-    if (snapshot.rulesVersion !== input.rulesVersion) {
-      errors.push(
-        issue("stateAfter.rulesVersion", "stateAfter.rulesVersion", "Snapshot rules version must match."),
-      );
+  const worldRemaining = bounded ? Math.max(0, errorLimit - errors.length) : Number.POSITIVE_INFINITY;
+  if (worldRemaining > 0) {
+    const snapshotValidation = validateWorldSnapshot(input.stateAfter, {
+      enforceBudget: kind !== "correction",
+      ...(bounded ? { errorLimit: worldRemaining } : {}),
+    });
+    if (!snapshotValidation.ok) {
+      for (const entry of snapshotValidation.errors) {
+        if (errors.length >= errorLimit) break;
+        errors.push({ ...entry, path: entry.path ? `stateAfter.${entry.path}` : "stateAfter" });
+      }
+    } else {
+      snapshot = snapshotValidation.value;
+      if (snapshot.storyPoint !== input.storyPoint) {
+        errors.push(
+          issue("stateAfter.storyPoint", "stateAfter.storyPoint", "Snapshot story point must match."),
+        );
+      }
+      if (snapshot.rulesVersion !== input.rulesVersion) {
+        errors.push(
+          issue("stateAfter.rulesVersion", "stateAfter.rulesVersion", "Snapshot rules version must match."),
+        );
+      }
     }
   }
-  const operations = checkOps(input.operations, errors, snapshot);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const operations = checkOps(input.operations, errors, snapshot, options);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   const move = checkTurnMove(
     input.move,
     errors,
     kind,
     isIntegerInRange(input.storyPoint, 1, 1_000_000_000) ? input.storyPoint : null,
     snapshot,
+    options,
   );
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   const notices: Notice[] = [];
   if (!Array.isArray(input.notices)) {
-    errors.push(issue("notices", "notices.type", "Notices must be an array."));
+    if (errors.length < errorLimit) {
+      errors.push(issue("notices", "notices.type", "Notices must be an array."));
+    }
   } else {
-    if (input.notices.length > NOTICE_LIMITS.countMax) {
+    const tooMany = input.notices.length > NOTICE_LIMITS.countMax;
+    if (tooMany && errors.length < errorLimit) {
       errors.push(issue("notices", "notices.too_long", "The notice list is too long."));
     }
-    input.notices.forEach((entry, index) => {
+    const scanLength = bounded && tooMany ? 0 : input.notices.length;
+    for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
+      const entry = input.notices[index];
       if (!isNotice(entry)) {
         errors.push(issue(`notices[${index}]`, "notice.invalid", "A notice is not valid."));
       } else {
         notices.push({ code: entry.code, path: entry.path, message: entry.message });
       }
-    });
+    }
   }
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   let model: TurnModelInfo | null = null;
   if (kind === "correction") {
     if (input.model !== null) {
-      errors.push(issue("model", "model.invalid", "A correction turn must have a null model block."));
+      if (errors.length < errorLimit) {
+        errors.push(issue("model", "model.invalid", "A correction turn must have a null model block."));
+      }
     }
   } else {
-    model = checkModel(input.model, errors);
+    model = checkModel(input.model, errors, options);
   }
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
 
   let roll: TurnRoll | null = null;
   let backOff: TurnBackOff | null = null;
   if (kind === "roll") {
     if (input.backOff !== undefined && input.backOff !== null) {
-      errors.push(issue("backOff", "backOff.invalid", "A roll turn cannot carry back off data."));
+      if (errors.length < errorLimit) {
+        errors.push(issue("backOff", "backOff.invalid", "A roll turn cannot carry back off data."));
+      }
     }
     if (!isPlainObject(input.roll)) {
-      errors.push(issue("roll", "roll.type", "A roll turn needs a roll object."));
+      if (errors.length < errorLimit) {
+        errors.push(issue("roll", "roll.type", "A roll turn needs a roll object."));
+      }
     } else {
-      const rollErrors = unknownKeys(input.roll, ROLL_KEYS, "roll");
+      const rollErrors: ValidationIssue[] = [];
+      addRecordUnknownKeys(rollErrors, errors, input.roll, ROLL_KEYS, "roll", errorLimit);
       const rollCheckId = input.roll.checkId;
       if (typeof rollCheckId !== "string" || !CHECK_ID_PATTERN.test(rollCheckId)) {
         rollErrors.push(issue("roll.checkId", "roll.checkId.invalid", "Roll check id is not valid."));
@@ -1429,14 +1643,21 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
         diceValid = false;
       } else {
         const maxSides = response?.check?.sides ?? PROBE_LIMITS.checkSidesMax;
-        input.roll.dice.forEach((value, index) => {
+        const tooManyDice = bounded && input.roll.dice.length > PROBE_LIMITS.checkCountMax;
+        if (tooManyDice) {
+          rollErrors.push(issue("roll.dice", "roll.dice.invalid", "A roll cannot hold that many dice."));
+          diceValid = false;
+        }
+        const scanDice = tooManyDice ? 0 : input.roll.dice.length;
+        for (let index = 0; index < scanDice; index += 1) {
+          const value = input.roll.dice[index];
           if (!isIntegerInRange(value, 1, maxSides)) {
             rollErrors.push(issue(`roll.dice[${index}]`, "roll.dice.invalid", "A rolled die is not valid."));
             diceValid = false;
           } else {
             dice.push(value);
           }
-        });
+        }
         if (response?.check && input.roll.dice.length !== response.check.count) {
           rollErrors.push(issue("roll.dice", "roll.dice.count", "Roll dice must match the check count."));
           diceValid = false;
@@ -1458,7 +1679,7 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
       ) {
         rollErrors.push(issue("roll.band", "roll.band.mismatch", "Roll band must match the thresholds."));
       }
-      errors.push(...rollErrors);
+      pushValidationIssues(errors, rollErrors, errorLimit);
       if (rollErrors.length === 0) {
         roll = {
           checkId: rollCheckId as string,
@@ -1470,12 +1691,17 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     }
   } else if (kind === "back_off") {
     if (input.roll !== undefined && input.roll !== null) {
-      errors.push(issue("roll", "roll.invalid", "A back off turn cannot carry roll data."));
+      if (errors.length < errorLimit) {
+        errors.push(issue("roll", "roll.invalid", "A back off turn cannot carry roll data."));
+      }
     }
     if (!isPlainObject(input.backOff)) {
-      errors.push(issue("backOff", "backOff.type", "A back off turn needs a back off object."));
+      if (errors.length < errorLimit) {
+        errors.push(issue("backOff", "backOff.type", "A back off turn needs a back off object."));
+      }
     } else {
-      const backOffErrors = unknownKeys(input.backOff, BACK_OFF_KEYS, "backOff");
+      const backOffErrors: ValidationIssue[] = [];
+      addRecordUnknownKeys(backOffErrors, errors, input.backOff, BACK_OFF_KEYS, "backOff", errorLimit);
       const backOffCheckId = input.backOff.checkId;
       if (typeof backOffCheckId !== "string" || !CHECK_ID_PATTERN.test(backOffCheckId)) {
         backOffErrors.push(
@@ -1486,7 +1712,7 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
           issue("backOff.checkId", "backOff.checkId.mismatch", "Back off check id must match the request."),
         );
       }
-      errors.push(...backOffErrors);
+      pushValidationIssues(errors, backOffErrors, errorLimit);
       if (backOffErrors.length === 0) backOff = { checkId: backOffCheckId as string };
     }
   } else {
@@ -1571,7 +1797,7 @@ export function validateTurnDocument(input: unknown): TurnValidationResult {
     (kind === "roll" && !roll) ||
     (kind === "back_off" && !backOff)
   ) {
-    return { ok: false, errors };
+    return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   const turn: TurnDocument = {
     schemaVersion: TURN_SCHEMA_VERSION,

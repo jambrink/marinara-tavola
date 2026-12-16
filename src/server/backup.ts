@@ -1,0 +1,437 @@
+import {
+  BACKUP_FORMAT,
+  BACKUP_LOST_TURN_IDS_MAX,
+  BACKUP_MAX_BYTES,
+  buildBackupEnvelope,
+  remapBackup,
+  validateBackupEnvelope,
+  type BackupEnvelope,
+} from "../core/backup.ts";
+import {
+  CAMPAIGN_ID_PREFIX,
+  campaignView,
+  isValidCampaignId,
+  validateCampaignDocument,
+  type Campaign,
+} from "../core/campaign.ts";
+import { TURN_ID_PREFIX } from "../core/ids.ts";
+import { isPlainObject } from "../core/issues.ts";
+import type { CheckSha256 } from "../core/check.ts";
+import type { Progress } from "../core/progress.ts";
+import type { TurnDocument } from "../core/turn.ts";
+import type { CapabilityRuntimeLogger } from "./host-types.ts";
+import { bodyTooLarge, jsonByteLength, type RouteResult } from "./http.ts";
+import type { CampaignQueue } from "./queue.ts";
+import type { TavolaDocumentStore } from "./store.ts";
+
+export type CleanupResult = "removed" | "kept" | "not_importing";
+
+export interface BackupManagerDeps {
+  store: TavolaDocumentStore;
+  queue: CampaignQueue;
+  now: () => string;
+  uuid: () => string;
+  nextSeed: () => string;
+  logger: CapabilityRuntimeLogger;
+  sha256: CheckSha256;
+  maxBytes?: number;
+  recoverFirstTouch: (campaign: Campaign) => Promise<void>;
+}
+
+function isDuplicateError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /unique|duplicate|constraint|already exists/i.test(message);
+}
+
+const BACKUP_ISSUE_LIMIT = 20;
+
+function backupIssues(
+  errors: readonly { path: string; code: string }[],
+): Array<{ path: string; code: string }> {
+  return errors.slice(0, BACKUP_ISSUE_LIMIT).map((entry) => ({
+    path: entry.path,
+    code: entry.code,
+  }));
+}
+
+function safeIssueCodes(errors: readonly { code: string }[]): string {
+  const codes = new Set<string>();
+  for (const entry of errors.slice(0, BACKUP_ISSUE_LIMIT)) codes.add(entry.code);
+  return [...codes].join(",");
+}
+
+function notReady(): RouteResult {
+  return {
+    status: 409,
+    body: { error: "not_ready", message: "This campaign is not ready to start." },
+  };
+}
+
+function importFailed(): RouteResult {
+  return {
+    status: 500,
+    body: { error: "import_failed", message: "The campaign could not be imported." },
+  };
+}
+
+function conflictResult(): RouteResult {
+  return {
+    status: 409,
+    body: { error: "conflict", message: "A campaign with this id already exists." },
+  };
+}
+
+// Export, hidden import writing, and interrupted-import cleanup. Turn documents
+// are always accessed by known id; this module never lists Turns.
+export class BackupManager {
+  private readonly store: TavolaDocumentStore;
+  private readonly queue: CampaignQueue;
+  private readonly now: () => string;
+  private readonly uuid: () => string;
+  private readonly nextSeed: () => string;
+  private readonly logger: CapabilityRuntimeLogger;
+  private readonly sha256: CheckSha256;
+  private readonly maxBytes: number;
+  private readonly recoverFirstTouch: (campaign: Campaign) => Promise<void>;
+  private readonly importsInProgress = new Set<string>();
+
+  constructor(deps: BackupManagerDeps) {
+    this.store = deps.store;
+    this.queue = deps.queue;
+    this.now = deps.now;
+    this.uuid = deps.uuid;
+    this.nextSeed = deps.nextSeed;
+    this.logger = deps.logger;
+    this.sha256 = deps.sha256;
+    this.maxBytes = deps.maxBytes ?? BACKUP_MAX_BYTES;
+    this.recoverFirstTouch = deps.recoverFirstTouch;
+  }
+
+  isOwned(campaignId: string): boolean {
+    return this.importsInProgress.has(campaignId);
+  }
+
+  exportCampaign(campaignId: string): Promise<RouteResult> {
+    return this.queue.run(campaignId, () => this.exportCampaignInQueue(campaignId));
+  }
+
+  private async exportCampaignInQueue(campaignId: string): Promise<RouteResult> {
+    const read = await this.store.readCampaignRecord(campaignId);
+    if (!read.ok) {
+      if (read.reason === "not_found") {
+        return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+      }
+      if (read.reason === "unsupported") {
+        return {
+          status: 409,
+          body: { error: "unsupported", message: "This campaign uses a newer schema version." },
+        };
+      }
+      return {
+        status: 500,
+        body: { error: "stored_invalid", message: "The stored campaign document is not valid." },
+      };
+    }
+    const campaign = read.campaign;
+    if (campaign.lifecycle === "importing") return notReady();
+    await this.recoverFirstTouch(campaign);
+    const progressRead = await this.store.readProgress(campaignId);
+    if (!progressRead.ok) {
+      return {
+        status: 500,
+        body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+      };
+    }
+    const nodes = progressRead.progress?.nodes ?? [];
+    const turns: TurnDocument[] = [];
+    const lostTurnIds: string[] = [];
+    for (const node of nodes) {
+      if (node.lost === true) {
+        lostTurnIds.push(node.turnId);
+        continue;
+      }
+      let turnRead;
+      try {
+        turnRead = await this.store.readTurn(node.turnId);
+      } catch {
+        lostTurnIds.push(node.turnId);
+        continue;
+      }
+      if (!turnRead.ok || turnRead.turn.campaignId !== campaign.id) {
+        lostTurnIds.push(node.turnId);
+        continue;
+      }
+      turns.push(turnRead.turn);
+    }
+    if (lostTurnIds.length > 0) {
+      return {
+        status: 409,
+        body: {
+          error: "backup_incomplete",
+          message: "The campaign backup is incomplete because some stored turns are missing or invalid.",
+          lostTurnIds: lostTurnIds.slice(0, BACKUP_LOST_TURN_IDS_MAX),
+          count: lostTurnIds.length,
+        },
+      };
+    }
+    const exportedAt = this.now();
+    const envelope = buildBackupEnvelope({
+      campaign,
+      progress: progressRead.progress,
+      turns,
+      exportedAt,
+    });
+    const selfCheck = validateBackupEnvelope(envelope, { sha256: this.sha256 });
+    if (!selfCheck.ok) {
+      this.logger.error(
+        new Error("backup_invalid"),
+        "Tavola backup self-check failed (%s)",
+        safeIssueCodes(selfCheck.errors),
+      );
+      return {
+        status: 500,
+        body: {
+          error: "backup_invalid",
+          message: "The campaign backup could not be validated.",
+          issues: backupIssues(selfCheck.errors),
+        },
+      };
+    }
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(envelope);
+    } catch {
+      this.logger.error(new Error("backup_invalid"), "Tavola backup serialization failed");
+      return {
+        status: 500,
+        body: {
+          error: "backup_invalid",
+          message: "The campaign backup could not be validated.",
+          issues: [],
+        },
+      };
+    }
+    const bytes = Buffer.byteLength(serialized, "utf8");
+    if (bytes > this.maxBytes) {
+      return {
+        status: 413,
+        body: {
+          error: "backup_too_large",
+          message: "The campaign backup is too large to export.",
+          bytes,
+          maxBytes: this.maxBytes,
+        },
+      };
+    }
+    return { status: 200, body: envelope };
+  }
+
+  importCampaign(body: unknown): Promise<RouteResult> {
+    return this.importCampaignInner(body);
+  }
+
+  private async importCampaignInner(body: unknown): Promise<RouteResult> {
+    if (jsonByteLength(body) > this.maxBytes) return bodyTooLarge();
+    const validation = validateBackupEnvelope(body, { sha256: this.sha256 });
+    if (!validation.ok) {
+      return {
+        status: 400,
+        body: {
+          error: "invalid_backup",
+          issues: backupIssues(validation.errors),
+        },
+      };
+    }
+    const value: BackupEnvelope = validation.value;
+    const newCampaignId = `${CAMPAIGN_ID_PREFIX}${this.uuid()}`;
+    if (!isValidCampaignId(newCampaignId)) return importFailed();
+    let existing;
+    try {
+      existing = await this.store.readCampaignRecord(newCampaignId);
+    } catch {
+      return importFailed();
+    }
+    if (!(!existing.ok && existing.reason === "not_found")) {
+      return conflictResult();
+    }
+    this.importsInProgress.add(newCampaignId);
+    try {
+      return await this.queue.run(newCampaignId, async () => {
+        try {
+          return await this.writeImportedCampaign(value, newCampaignId);
+        } catch {
+          await this.safeCleanup(newCampaignId, true);
+          return importFailed();
+        }
+      });
+    } finally {
+      this.importsInProgress.delete(newCampaignId);
+    }
+  }
+
+  private async writeImportedCampaign(value: BackupEnvelope, newCampaignId: string): Promise<RouteResult> {
+    const now = this.now();
+    let seed: string | undefined;
+    if (value.campaign.seed === null) {
+      seed = this.nextSeed();
+      if (typeof seed !== "string" || !/^[0-9a-f]{32}$/u.test(seed)) {
+        await this.safeCleanup(newCampaignId, true);
+        return importFailed();
+      }
+    }
+    let remapped;
+    try {
+      remapped = remapBackup(value, {
+        newCampaignId,
+        newTurnId: () => `${TURN_ID_PREFIX}${this.uuid()}`,
+        ...(seed !== undefined ? { seed } : {}),
+        now,
+      });
+    } catch {
+      await this.safeCleanup(newCampaignId, true);
+      return importFailed();
+    }
+
+    let campaignRecord;
+    try {
+      campaignRecord = await this.store.createCampaign(remapped.campaign, now);
+    } catch (error) {
+      if (isDuplicateError(error)) return conflictResult();
+      await this.safeCleanup(newCampaignId, true);
+      return importFailed();
+    }
+
+    try {
+      if (remapped.progress !== null) {
+        await this.store.createProgress(remapped.progress, now);
+      }
+      for (const turn of remapped.turns) {
+        await this.store.createTurn(turn);
+      }
+      const ready = validateCampaignDocument({
+        ...remapped.campaign,
+        lifecycle: "ready",
+        updatedAt: now,
+      });
+      if (!ready.ok) {
+        await this.safeCleanup(newCampaignId, true);
+        return importFailed();
+      }
+      const readyRecord = await this.store.updateCampaign(ready.value, campaignRecord.revision, now);
+      if (!readyRecord) {
+        await this.safeCleanup(newCampaignId, true);
+        return importFailed();
+      }
+      return {
+        status: 201,
+        body: { campaign: campaignView(ready.value), revision: readyRecord.revision },
+      };
+    } catch {
+      await this.safeCleanup(newCampaignId, true);
+      return importFailed();
+    }
+  }
+
+  private async safeCleanup(campaignId: string, force: boolean): Promise<void> {
+    try {
+      const result = await this.cleanupImport(campaignId, { force });
+      if (result === "kept") {
+        this.logger.warn("Tavola could not clean up an interrupted import for campaign %s", campaignId);
+      }
+    } catch {
+      this.logger.warn("Tavola could not clean up an interrupted import for campaign %s", campaignId);
+    }
+  }
+
+  // Cleanup walks only known indexed Turn ids. A missing Turn is fine, a Turn
+  // owned by another campaign is never removed, and a failed removal stops so
+  // the Progress manifest and hidden Campaign stay for a later retry.
+  async cleanupImport(campaignId: string, options: { force?: boolean } = {}): Promise<CleanupResult> {
+    let campaignRead;
+    try {
+      campaignRead = await this.store.readCampaignRecord(campaignId);
+    } catch {
+      return "kept";
+    }
+    if (!campaignRead.ok) {
+      return campaignRead.reason === "not_found" ? "removed" : "kept";
+    }
+    if (options.force !== true && campaignRead.campaign.lifecycle !== "importing") {
+      return "not_importing";
+    }
+
+    let progressRead;
+    try {
+      progressRead = await this.store.readProgress(campaignId);
+    } catch {
+      return "kept";
+    }
+    if (!progressRead.ok) return "kept";
+
+    if (progressRead.record !== null && progressRead.progress !== null) {
+      const progress: Progress = progressRead.progress;
+      for (const node of progress.nodes) {
+        let record;
+        try {
+          record = await this.store.getTurnRecord(node.turnId);
+        } catch {
+          return "kept";
+        }
+        if (record === null) continue;
+        const data = record.data;
+        if (!isPlainObject(data) || data.campaignId !== campaignId) continue;
+        let removed;
+        try {
+          removed = await this.store.removeTurnById(node.turnId);
+        } catch {
+          return "kept";
+        }
+        if (!removed) return "kept";
+      }
+      let progressRemoved;
+      try {
+        progressRemoved = await this.store.removeProgress(campaignId);
+      } catch {
+        return "kept";
+      }
+      if (!progressRemoved) return "kept";
+    }
+
+    let campaignRemoved;
+    try {
+      campaignRemoved = await this.store.removeCampaign(campaignId);
+    } catch {
+      return "kept";
+    }
+    if (!campaignRemoved) {
+      let after;
+      try {
+        after = await this.store.readCampaignRecord(campaignId);
+      } catch {
+        return "kept";
+      }
+      if (after.ok) return "kept";
+      if (!after.ok && after.reason !== "not_found") return "kept";
+    }
+    return "removed";
+  }
+
+  // Lazy trigger from the campaign list. Live imports own their campaign id and
+  // are skipped. Errors are logged and never fail listing.
+  async cleanupIfInterrupted(campaignId: string): Promise<void> {
+    if (this.importsInProgress.has(campaignId)) return;
+    try {
+      await this.queue.run(campaignId, async () => {
+        if (this.importsInProgress.has(campaignId)) return;
+        const result = await this.cleanupImport(campaignId);
+        if (result === "kept") {
+          this.logger.warn("Tavola could not clean up an interrupted import for campaign %s", campaignId);
+        }
+      });
+    } catch {
+      this.logger.warn("Tavola could not clean up an interrupted import for campaign %s", campaignId);
+    }
+  }
+}
+
+export { BACKUP_FORMAT, BACKUP_MAX_BYTES };

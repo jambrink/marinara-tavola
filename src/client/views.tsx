@@ -91,6 +91,7 @@ export function TavolaView({
         <PlayView
           key={route.campaignId}
           campaignId={route.campaignId}
+          capabilityProps={capabilityProps}
           onBack={backToCampaigns}
           onOpenSetup={openSetup}
           onAnnounce={announce}

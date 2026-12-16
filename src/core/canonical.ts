@@ -75,12 +75,53 @@ export function utf16Length(value: string): number {
   return value.length;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function codePointWidth(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  if (isHighSurrogate(code) && index + 1 < value.length) {
+    const next = value.charCodeAt(index + 1);
+    if (isLowSurrogate(next)) return 2;
+  }
+  return 1;
+}
+
 export function codePointLength(value: string): number {
-  return Array.from(value).length;
+  let count = 0;
+  for (let index = 0; index < value.length; index += codePointWidth(value, index)) {
+    count += 1;
+  }
+  return count;
+}
+
+export function codePointsAtMost(value: string, maxCodePoints: number): boolean {
+  if (value.length <= maxCodePoints) return true;
+  if (!(maxCodePoints >= 0)) return false;
+  let count = 0;
+  for (let index = 0; index < value.length; index += codePointWidth(value, index)) {
+    count += 1;
+    if (count > maxCodePoints) return false;
+  }
+  return true;
 }
 
 export function truncateCodePoints(value: string, maxCodePoints: number): string {
-  const points = Array.from(value);
-  if (points.length <= maxCodePoints) return value;
-  return points.slice(0, maxCodePoints).join("");
+  if (value.length <= maxCodePoints) return value;
+  if (Number.isNaN(maxCodePoints)) return "";
+  const numeric = Math.trunc(maxCodePoints);
+  if (numeric === Number.POSITIVE_INFINITY) return value;
+  const limit = numeric < 0 ? Math.max(0, codePointLength(value) + numeric) : numeric;
+  let count = 0;
+  let index = 0;
+  while (index < value.length && count < limit) {
+    index += codePointWidth(value, index);
+    count += 1;
+  }
+  return value.slice(0, index);
 }

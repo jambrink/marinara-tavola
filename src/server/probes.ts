@@ -132,6 +132,24 @@ export class ProbePipeline {
     return { ok: true, campaign: read.campaign };
   }
 
+  private notReady(): RouteResult {
+    return {
+      status: 409,
+      body: { error: "not_ready", message: "This campaign is not ready to start." },
+    };
+  }
+
+  private async loadReadyCampaignForProbe(
+    campaignId: string,
+  ): Promise<{ ok: true; campaign: Campaign } | { ok: false; result: RouteResult }> {
+    const loaded = await this.loadCampaignForProbe(campaignId);
+    if (!loaded.ok) return loaded;
+    if (loaded.campaign.lifecycle === "importing") {
+      return { ok: false, result: this.notReady() };
+    }
+    return loaded;
+  }
+
   private async startJob(
     campaign: Campaign,
     action: ProbeAction,
@@ -202,7 +220,7 @@ export class ProbePipeline {
     if (jsonByteLength(body) > PROBE_BODY_MAX_BYTES) return bodyTooLarge();
     const validation = validateProbeBody(body);
     if (!validation.ok) return invalidInput(validation.issues);
-    const loaded = await this.loadCampaignForProbe(campaignId);
+    const loaded = await this.loadReadyCampaignForProbe(campaignId);
     if (!loaded.ok) return loaded.result;
     const started = await this.startJob(
       loaded.campaign,

@@ -16,6 +16,7 @@ import {
   type Campaign,
   type CampaignSavePoint,
 } from "../core/campaign.ts";
+import { BACKUP_MAX_BYTES } from "../core/backup.ts";
 import { isNodeInVersionGroup } from "../core/history.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { isPlainObject, isPositiveInteger, type ValidationIssue } from "../core/issues.ts";
@@ -26,9 +27,10 @@ import type {
   CapabilityLanguageModelHost,
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
+import { BackupManager } from "./backup.ts";
 import { historyViewFor, type HistoryBusyView } from "./history.ts";
 import { bodyTooLarge, invalidInput, issue, jsonByteLength, type RouteResult } from "./http.ts";
-import { REQUEST_ID_PATTERN, isValidJobId } from "./identity.ts";
+import { REQUEST_ID_PATTERN, isValidJobId, sha256Hex } from "./identity.ts";
 import { ProbeJobManager, isTurnJobKind, type ProbeJobManagerOptions, type ProbeJobView } from "./jobs.ts";
 import { PROBE_BODY_MAX_BYTES, ProbePipeline } from "./probes.ts";
 import { CampaignQueue } from "./queue.ts";
@@ -74,6 +76,7 @@ export interface TavolaServiceOptions {
   now?: () => string;
   jobManager?: ProbeJobManager;
   jobManagerOptions?: ProbeJobManagerOptions;
+  backupMaxBytes?: number;
 }
 
 interface CampaignSummary {
@@ -273,6 +276,7 @@ export class TavolaService {
   readonly jobs: ProbeJobManager;
   private readonly probes: ProbePipeline;
   private readonly turns: TurnPipeline;
+  private readonly backups: BackupManager;
 
   constructor(deps: TavolaServiceDeps, options: TavolaServiceOptions = {}) {
     this.store = new TavolaDocumentStore(deps.documents);
@@ -299,6 +303,17 @@ export class TavolaService {
       uuid: this.uuid,
       nextSeed: () => this.nextSeed(),
     });
+    this.backups = new BackupManager({
+      store: this.store,
+      queue: this.queue,
+      now: this.nowIso,
+      uuid: this.uuid,
+      nextSeed: () => this.nextSeed(),
+      logger: this.logger,
+      sha256: sha256Hex,
+      maxBytes: options.backupMaxBytes ?? BACKUP_MAX_BYTES,
+      recoverFirstTouch: (campaign) => this.recoverFirstTouchWithCampaign(campaign),
+    });
   }
 
   private nextSeed(): string {
@@ -309,12 +324,11 @@ export class TavolaService {
   // Runs once per process per campaign under the campaign queue.
   private async recoverFirstTouchWithCampaign(campaign: Campaign): Promise<void> {
     if (this.recovered.has(campaign.id)) return;
-    if (campaign.lifecycle !== "importing") {
-      const outcome = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
-      if (!outcome.ok) {
-        if (outcome.reason === "conflict") return;
-        this.logger.warn("Tavola could not recover progress for campaign %s", campaign.id);
-      }
+    if (campaign.lifecycle === "importing") return;
+    const outcome = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
+    if (!outcome.ok) {
+      if (outcome.reason === "conflict") return;
+      this.logger.warn("Tavola could not recover progress for campaign %s", campaign.id);
     }
     this.recovered.add(campaign.id);
   }
@@ -337,6 +351,10 @@ export class TavolaService {
         continue;
       }
       const campaign = parsed.campaign;
+      if (campaign.lifecycle === "importing") {
+        await this.backups.cleanupIfInterrupted(campaign.id);
+        continue;
+      }
       const progressRead = await this.queue.run(campaign.id, async () => {
         await this.recoverFirstTouchWithCampaign(campaign);
         return this.store.readProgress(campaign.id);
@@ -440,6 +458,9 @@ export class TavolaService {
         };
       }
       const campaign = read.campaign;
+      if (campaign.lifecycle === "importing") {
+        return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+      }
       await this.recoverFirstTouchWithCampaign(campaign);
       const progressRead = await this.store.readProgress(id);
       if (!progressRead.ok) {
@@ -531,6 +552,7 @@ export class TavolaService {
         return storedInvalid();
       }
       const current = read.campaign;
+      if (current.lifecycle === "importing") return campaignNotReady();
       await this.recoverFirstTouchWithCampaign(current);
       if (read.record.revision !== validation.value.expectedRevision) {
         return {
@@ -1181,6 +1203,7 @@ export class TavolaService {
         }
         return storedInvalid();
       }
+      if (read.campaign.lifecycle === "importing") return campaignNotReady();
       await this.recoverFirstTouchWithCampaign(read.campaign);
       const progressRead = await this.store.readProgress(campaignId);
       if (!progressRead.ok) {
@@ -1229,6 +1252,9 @@ export class TavolaService {
       if (!read.ok) {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
+      if (read.campaign.lifecycle === "importing") {
+        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+      }
       await this.recoverFirstTouchWithCampaign(read.campaign);
       const progressRead = await this.store.readProgress(cid);
       if (!progressRead.ok || !progressRead.progress) {
@@ -1244,6 +1270,17 @@ export class TavolaService {
       }
       return { status: 200, body: { turn: turnView(turnRead.turn) } };
     });
+  }
+
+  async handleExportCampaign(campaignId: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    return this.backups.exportCampaign(campaignId);
+  }
+
+  async handleImportCampaign(body: unknown): Promise<RouteResult> {
+    return this.backups.importCampaign(body);
   }
 
   async handleStartProbe(campaignId: unknown, body: unknown): Promise<RouteResult> {

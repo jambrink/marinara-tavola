@@ -1,0 +1,436 @@
+import { useState } from "react";
+import {
+  patchCampaign,
+  toMappedError,
+  type Campaign,
+  type CampaignDetailResponse,
+  type CampaignWriteResponse,
+} from "../api.ts";
+import type { TavolaCapabilityProps } from "../props.ts";
+import {
+  CAMPAIGN_FIELD_LAYOUT,
+  buildSettingsConnectionPatch,
+  buildSettingsFieldPatch,
+  campaignToDraft,
+  clipText,
+  clientError,
+  settingsDisplayValues,
+  settingsHasConnectionChange,
+  settingsHasFieldChanges,
+  type CampaignTextField,
+  type MappedError,
+  type PendingSettings,
+  type SettingsFieldPatch,
+} from "../pure.ts";
+import { CampaignFieldInput, ErrorBox, ExportBackupSection } from "./shared.tsx";
+
+function conflictMessage(part: "fields" | "connection", revision: number | null, reloaded: boolean): string {
+  const kept =
+    part === "fields"
+      ? "Your field edits are kept and were not saved."
+      : "Your connection selection is kept and was not saved.";
+  const revisionText = revision !== null ? ` The current revision is ${revision}.` : "";
+  if (!reloaded) {
+    return `${kept} The latest campaign could not be reloaded.${revisionText}`;
+  }
+  const saveLabel = part === "fields" ? "Save fields" : "Save connection";
+  return `${kept} The latest saved campaign is loaded.${revisionText} Select ${saveLabel} to try again.`;
+}
+
+export function SettingsView({
+  campaign,
+  revision,
+  pending,
+  savingFields,
+  savingConnection,
+  onSavingFieldsChange,
+  onSavingConnectionChange,
+  onFieldChange,
+  onConnectionChange,
+  onFieldEditsSaved,
+  onConnectionSaved,
+  onDiscardFieldEdits,
+  onDiscardConnection,
+  capabilityProps,
+  onCampaignUpdated,
+  onRefreshCampaign,
+  onAnnounce,
+}: {
+  campaign: Campaign;
+  revision: number;
+  pending: PendingSettings | null;
+  savingFields: boolean;
+  savingConnection: boolean;
+  onSavingFieldsChange: (saving: boolean) => void;
+  onSavingConnectionChange: (saving: boolean) => void;
+  onFieldChange: (field: CampaignTextField, value: string) => void;
+  onConnectionChange: (connectionId: string | null) => void;
+  onFieldEditsSaved: (patch: SettingsFieldPatch) => void;
+  onConnectionSaved: (connectionId: string | null) => void;
+  onDiscardFieldEdits: () => void;
+  onDiscardConnection: () => void;
+  capabilityProps: TavolaCapabilityProps;
+  onCampaignUpdated: (response: CampaignWriteResponse) => void;
+  onRefreshCampaign: () => Promise<CampaignDetailResponse | null>;
+  onAnnounce: (message: string) => void;
+}) {
+  const [picking, setPicking] = useState(false);
+  const [fieldsError, setFieldsError] = useState<MappedError | null>(null);
+  const [saveError, setSaveError] = useState<MappedError | null>(null);
+  const [pickerError, setPickerError] = useState<MappedError | null>(null);
+  const [fieldsNotice, setFieldsNotice] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const [fieldsConflict, setFieldsConflict] = useState<string | null>(null);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+
+  const pickConnection = capabilityProps.ui?.pickConnection;
+  const busy = savingFields || savingConnection;
+  const stored = campaignToDraft(campaign);
+  const display = settingsDisplayValues(campaign, pending);
+  const hasFieldEdits = settingsHasFieldChanges(campaign, pending);
+  const hasConnectionEdit = settingsHasConnectionChange(campaign, pending);
+  const issuePaths = new Set(fieldsError?.issues.map((issue) => issue.path) ?? []);
+
+  const updateField = (field: CampaignTextField, value: string) => {
+    onFieldChange(field, value);
+    setFieldsError(null);
+    setFieldsConflict(null);
+    setFieldsNotice(null);
+  };
+
+  const reloadAfterConflict = async (part: "fields" | "connection", mapped: MappedError): Promise<string> => {
+    const refreshed = await onRefreshCampaign();
+    if (refreshed) {
+      onAnnounce(
+        part === "fields"
+          ? "This campaign changed elsewhere. Reloaded the latest campaign. Your field edits are kept."
+          : "This campaign changed elsewhere. Reloaded the latest campaign. Your connection selection is kept.",
+      );
+      return conflictMessage(part, refreshed.revision, true);
+    }
+    onAnnounce(
+      part === "fields"
+        ? "This campaign changed elsewhere. The latest campaign could not be reloaded. Your field edits are kept."
+        : "This campaign changed elsewhere. The latest campaign could not be reloaded. Your connection selection is kept.",
+    );
+    return conflictMessage(part, mapped.currentRevision, false);
+  };
+
+  const discardFieldEdits = () => {
+    if (busy) return;
+    onDiscardFieldEdits();
+    setFieldsError(null);
+    setFieldsConflict(null);
+    setFieldsNotice(null);
+    onAnnounce("Field edits discarded.");
+  };
+
+  const saveFields = async () => {
+    if (busy) return;
+    setFieldsError(null);
+    setFieldsConflict(null);
+    setFieldsNotice(null);
+    const patch = buildSettingsFieldPatch(campaign, pending, revision);
+    if (!patch) {
+      setFieldsNotice("No changes to save.");
+      onAnnounce("No changes to save.");
+      return;
+    }
+    onSavingFieldsChange(true);
+    try {
+      const response = await patchCampaign(campaign.id, patch);
+      onCampaignUpdated(response);
+      onFieldEditsSaved(patch);
+      setFieldsNotice("Campaign fields saved.");
+      onAnnounce("Campaign fields saved.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        setFieldsConflict(await reloadAfterConflict("fields", mapped));
+        return;
+      }
+      setFieldsError(mapped);
+      onAnnounce(`Campaign fields were not saved. ${clipText(mapped.message)}`);
+    } finally {
+      onSavingFieldsChange(false);
+    }
+  };
+
+  const chooseConnection = async () => {
+    if (typeof pickConnection !== "function" || picking || busy) return;
+    setPicking(true);
+    setSaveError(null);
+    setPickerError(null);
+    setSaveNotice(null);
+    setConnectionNotice(null);
+    setConflictNotice(null);
+    try {
+      const result = await pickConnection({
+        kind: "chat",
+        value: display.narratorConnectionId,
+        title: "Choose Narrator connection",
+        includeDefault: false,
+        includeLocalSidecar: false,
+      });
+      if (result.status === "selected") {
+        const value = typeof result.value === "string" && result.value ? result.value : null;
+        if (value === stored.narratorConnectionId) {
+          onDiscardConnection();
+          setConnectionNotice("Narrator connection is unchanged.");
+          onAnnounce("Narrator connection is unchanged.");
+          return;
+        }
+        onConnectionChange(value);
+        setConnectionNotice(
+          value
+            ? "Narrator connection selected. Select Save connection to keep it."
+            : "No Narrator connection selected. Select Save connection to clear it.",
+        );
+        onAnnounce(value ? "Narrator connection selected." : "No Narrator connection selected.");
+      }
+    } catch {
+      const mapped = clientError("The connection picker could not open. Try again.");
+      setPickerError(mapped);
+      onAnnounce(mapped.message);
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  const discardConnection = () => {
+    if (busy) return;
+    onDiscardConnection();
+    setSaveError(null);
+    setPickerError(null);
+    setSaveNotice(null);
+    setConnectionNotice(null);
+    setConflictNotice(null);
+    onAnnounce("Connection selection discarded.");
+  };
+
+  const saveConnection = async () => {
+    if (busy) return;
+    setSaveError(null);
+    setPickerError(null);
+    setSaveNotice(null);
+    setConnectionNotice(null);
+    setConflictNotice(null);
+    const patch = buildSettingsConnectionPatch(campaign, pending, revision);
+    if (!patch) {
+      setConnectionNotice("No changes to save.");
+      onAnnounce("No changes to save.");
+      return;
+    }
+    onSavingConnectionChange(true);
+    try {
+      const response = await patchCampaign(campaign.id, patch);
+      onCampaignUpdated(response);
+      onConnectionSaved(patch.narratorConnectionId);
+      setSaveNotice("Narrator connection saved.");
+      onAnnounce("Narrator connection saved.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        setConflictNotice(await reloadAfterConflict("connection", mapped));
+        return;
+      }
+      setSaveError(mapped);
+      onAnnounce(`Narrator connection was not saved. ${clipText(mapped.message)}`);
+    } finally {
+      onSavingConnectionChange(false);
+    }
+  };
+
+  return (
+    <section
+      className="tavola-section"
+      aria-labelledby="tavola-settings-heading"
+      data-testid="settings-screen"
+    >
+      <h3 id="tavola-settings-heading">Settings</h3>
+
+      <section className="tavola-card" aria-labelledby="tavola-settings-fields-heading">
+        <h4 id="tavola-settings-fields-heading">Campaign fields</h4>
+        <p>Edit the campaign text. Save fields sends only the fields that changed.</p>
+        {fieldsConflict ? (
+          <div className="tavola-notice tavola-conflict" data-testid="settings-fields-conflict">
+            <p className="tavola-error-title">This campaign changed elsewhere</p>
+            <p>{fieldsConflict}</p>
+          </div>
+        ) : null}
+        <form
+          className="tavola-form"
+          noValidate
+          aria-busy={savingFields || undefined}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveFields();
+          }}
+        >
+          {fieldsError ? (
+            <ErrorBox
+              title="Could not save the campaign fields"
+              error={fieldsError}
+              testId="settings-fields-error"
+              reason={fieldsError.code ?? fieldsError.kind}
+            />
+          ) : null}
+          {CAMPAIGN_FIELD_LAYOUT.map(({ field }) => {
+            const storedValue = stored.fields[field];
+            const localValue = display.fields[field];
+            return (
+              <CampaignFieldInput
+                key={field}
+                field={field}
+                inputId={`tavola-settings-${field}`}
+                testId={`settings-field-${field}`}
+                value={localValue}
+                onChange={(value) => updateField(field, value)}
+                readOnly={false}
+                invalid={issuePaths.has(field) || undefined}
+                hint={
+                  localValue !== storedValue ? (
+                    <p className="tavola-muted" data-testid={`settings-current-${field}`}>
+                      Current saved value: {storedValue === "" ? "(empty)" : storedValue}
+                    </p>
+                  ) : null
+                }
+              />
+            );
+          })}
+          <div className="tavola-actions">
+            <button
+              type="submit"
+              className="tavola-primary"
+              data-testid="settings-save-fields"
+              disabled={busy}
+            >
+              {savingFields ? "Saving..." : "Save fields"}
+            </button>
+            {hasFieldEdits ? (
+              <button
+                type="button"
+                data-testid="settings-discard-fields"
+                onClick={discardFieldEdits}
+                disabled={busy}
+              >
+                Discard field edits
+              </button>
+            ) : null}
+          </div>
+          {fieldsNotice ? (
+            <p className="tavola-muted" data-testid="settings-fields-notice">
+              {fieldsNotice}
+            </p>
+          ) : null}
+        </form>
+      </section>
+
+      <section className="tavola-card" aria-labelledby="tavola-settings-connection-heading">
+        <h4 id="tavola-settings-connection-heading">Narrator connection</h4>
+        <p>
+          <span className="tavola-label">Current connection: </span>
+          <span data-testid="settings-connection-value">
+            {campaign.narratorConnectionId ? (
+              <code>{campaign.narratorConnectionId}</code>
+            ) : (
+              "No Narrator connection selected."
+            )}
+          </span>
+        </p>
+        {display.narratorConnectionId !== campaign.narratorConnectionId ? (
+          <p className="tavola-muted" data-testid="settings-selected-connection">
+            {display.narratorConnectionId ? (
+              <>
+                Selected connection: <code>{display.narratorConnectionId}</code>. Select Save connection to
+                keep it.
+              </>
+            ) : (
+              "No Narrator connection selected. Select Save connection to clear it."
+            )}
+          </p>
+        ) : null}
+        {typeof pickConnection !== "function" ? (
+          <p className="tavola-notice">
+            Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara Engine
+            to choose a Narrator connection.
+          </p>
+        ) : null}
+        <div className="tavola-actions">
+          {typeof pickConnection === "function" ? (
+            <button
+              type="button"
+              data-testid="settings-connection-picker"
+              onClick={() => void chooseConnection()}
+              disabled={picking || busy}
+            >
+              {picking ? "Choosing..." : "Choose connection"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="tavola-primary"
+            data-testid="settings-save-connection"
+            onClick={() => void saveConnection()}
+            disabled={busy}
+          >
+            {savingConnection ? "Saving..." : "Save connection"}
+          </button>
+          {hasConnectionEdit ? (
+            <button
+              type="button"
+              data-testid="settings-discard-connection"
+              onClick={discardConnection}
+              disabled={busy}
+            >
+              Discard selection
+            </button>
+          ) : null}
+        </div>
+        {connectionNotice ? (
+          <p className="tavola-muted" data-testid="settings-connection-notice">
+            {connectionNotice}
+          </p>
+        ) : null}
+        {conflictNotice ? (
+          <div className="tavola-notice tavola-conflict" data-testid="settings-conflict">
+            <p className="tavola-error-title">This campaign changed elsewhere</p>
+            <p>{conflictNotice}</p>
+          </div>
+        ) : null}
+        {pickerError ? (
+          <ErrorBox
+            title="Could not open the connection picker"
+            error={pickerError}
+            testId="settings-picker-error"
+            reason={pickerError.code ?? pickerError.kind}
+          />
+        ) : null}
+        {saveError ? (
+          <ErrorBox
+            title="Could not save the Narrator connection"
+            error={saveError}
+            testId="settings-error"
+            reason={saveError.code ?? saveError.kind}
+          />
+        ) : null}
+        {saveNotice ? (
+          <p className="tavola-muted" data-testid="settings-save-notice">
+            {saveNotice}
+          </p>
+        ) : null}
+      </section>
+
+      <section className="tavola-card" aria-labelledby="tavola-settings-backup-heading">
+        <h4 id="tavola-settings-backup-heading">Backup</h4>
+        <p>Export the campaign, its turns, progress, checks, and world state as a JSON file.</p>
+        <ExportBackupSection
+          campaignId={campaign.id}
+          campaignTitle={campaign.title}
+          onAnnounce={onAnnounce}
+        />
+      </section>
+    </section>
+  );
+}

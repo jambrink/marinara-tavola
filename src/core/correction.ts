@@ -1,4 +1,11 @@
-import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
+import {
+  errorLimitOf,
+  isBoundedValidation,
+  isPlainObject,
+  issue,
+  type ValidationIssue,
+  type ValidationOptions,
+} from "./issues.ts";
 import {
   FACT_ID_PATTERN,
   FACT_KINDS,
@@ -219,10 +226,15 @@ function validateFields(
   snapshot: WorldSnapshot | null,
   recordId: string | undefined,
   errors: ValidationIssue[],
+  options: ValidationOptions = {},
 ): Record<string, unknown> | undefined {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
   const allowedFields = KIND_FIELDS[kind];
   let fieldCount = 0;
-  for (const key of Object.keys(rawChanges)) {
+  for (const key in rawChanges) {
+    if (!Object.prototype.hasOwnProperty.call(rawChanges, key)) continue;
+    if (bounded && errors.length >= errorLimit) break;
     if (allowedFields.includes(key)) continue;
     const fieldPath = `${path}.changes.${key}`;
     if (CORRECTION_PROTECTED_FIELDS.has(key)) {
@@ -479,7 +491,14 @@ function validateFields(
   return built;
 }
 
-function parseEdits(input: unknown, snapshot: WorldSnapshot | null): CorrectionEditsResult {
+function parseEdits(
+  input: unknown,
+  snapshot: WorldSnapshot | null,
+  options: ValidationOptions = {},
+): CorrectionEditsResult {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (errorLimit <= 0) return { ok: false, errors: [] };
   const errors: ValidationIssue[] = [];
   if (!Array.isArray(input)) {
     return {
@@ -495,20 +514,24 @@ function parseEdits(input: unknown, snapshot: WorldSnapshot | null): CorrectionE
   }
   const seen = new Set<string>();
   const parsed: CorrectionEdit[] = [];
-  input.forEach((raw, index) => {
+  for (let index = 0; index < input.length; index += 1) {
+    if (bounded && errors.length >= errorLimit) break;
+    const raw = input[index];
     const path = `edits[${index}]`;
     if (!isPlainObject(raw)) {
       errors.push(issue(path, "type", "A correction edit must be an object."));
-      return;
+      continue;
     }
     const kindRaw = raw.kind;
     if (typeof kindRaw !== "string" || !(CORRECTION_RECORD_KINDS as readonly string[]).includes(kindRaw)) {
       errors.push(issue(`${path}.kind`, "correction.kind", "Correction kind is not valid."));
-      return;
+      continue;
     }
     const kind = kindRaw as CorrectionRecordKind;
     const allowedKeys = kind === "scene" ? ["kind", "changes"] : ["kind", "id", "changes"];
-    for (const key of Object.keys(raw)) {
+    for (const key in raw) {
+      if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+      if (bounded && errors.length >= errorLimit) break;
       if (allowedKeys.includes(key)) continue;
       const fieldPath = `${path}.${key}`;
       if (CORRECTION_PROTECTED_FIELDS.has(key)) {
@@ -517,6 +540,7 @@ function parseEdits(input: unknown, snapshot: WorldSnapshot | null): CorrectionE
         errors.push(issue(fieldPath, "unknown_field", "This field is not allowed on a correction edit."));
       }
     }
+    if (bounded && errors.length >= errorLimit) break;
     let id: string | undefined;
     if (kind !== "scene") {
       const pattern =
@@ -555,17 +579,17 @@ function parseEdits(input: unknown, snapshot: WorldSnapshot | null): CorrectionE
     }
     if (!isPlainObject(raw.changes)) {
       errors.push(issue(`${path}.changes`, "type", "Changes must be an object."));
-      return;
+      continue;
     }
-    const built = validateFields(kind, raw.changes, path, snapshot, id, errors);
-    if (!built) return;
+    const built = validateFields(kind, raw.changes, path, snapshot, id, errors, options);
+    if (!built) continue;
     if (kind === "scene") {
       parsed.push({ kind: "scene", changes: built as SceneCorrectionChanges });
     } else if (id !== undefined) {
       parsed.push({ kind, id, changes: built } as CorrectionEdit);
     }
-  });
-  if (errors.length > 0) return { ok: false, errors };
+  }
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
   parsed.sort((left, right) => {
     const leftOrder = CORRECTION_KIND_ORDER.indexOf(left.kind);
     const rightOrder = CORRECTION_KIND_ORDER.indexOf(right.kind);
@@ -588,12 +612,19 @@ function parseEdits(input: unknown, snapshot: WorldSnapshot | null): CorrectionE
 // Structural validation only. The Turn validator and request tuple builder use
 // this path; snapshot-dependent checks (record existence, status transitions,
 // pending pressure guards) require validateCorrectionEdits with a snapshot.
-export function canonicalizeCorrectionEdits(input: unknown): CorrectionEditsResult {
-  return parseEdits(input, null);
+export function canonicalizeCorrectionEdits(
+  input: unknown,
+  options?: ValidationOptions,
+): CorrectionEditsResult {
+  return parseEdits(input, null, options);
 }
 
-export function validateCorrectionEdits(input: unknown, snapshot: WorldSnapshot): CorrectionEditsResult {
-  return parseEdits(input, snapshot);
+export function validateCorrectionEdits(
+  input: unknown,
+  snapshot: WorldSnapshot,
+  options?: ValidationOptions,
+): CorrectionEditsResult {
+  return parseEdits(input, snapshot, options);
 }
 
 // A correction only closes records when every edit changes one status field to
@@ -697,11 +728,18 @@ export function applyValidatedCorrection(
   };
 }
 
-export function applyCorrection(parent: WorldSnapshot, input: unknown): CorrectionApplyResult {
-  const parsed = validateCorrectionEdits(input, parent);
+export function applyCorrection(
+  parent: WorldSnapshot,
+  input: unknown,
+  options: ValidationOptions = {},
+): CorrectionApplyResult {
+  const parsed = validateCorrectionEdits(input, parent, options);
   if (!parsed.ok) return parsed;
   const candidate = applyValidatedCorrection(parent, parsed.edits);
-  const validation = validateWorldSnapshot(candidate, { enforceBudget: false });
+  const validation = validateWorldSnapshot(candidate, {
+    enforceBudget: false,
+    ...(options.errorLimit !== undefined ? { errorLimit: options.errorLimit } : {}),
+  });
   if (!validation.ok) return { ok: false, errors: validation.errors };
   return {
     ok: true,

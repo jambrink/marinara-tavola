@@ -38,6 +38,7 @@ import {
 import { PROBE_LIMITS, type ActActionKind } from "../core/limits.ts";
 import {
   PROGRESS_SCHEMA_VERSION,
+  progressNodeFromTurn,
   type Progress,
   type ProgressInflight,
   type ProgressNode,
@@ -936,11 +937,11 @@ export class TurnPipeline {
           : null;
     }
 
+    const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
+    if (!resolved.ok) return resolved.result;
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
-    const resolved = await resolveNarratorModel(this.languageModels, this.logger, settingsSnapshot);
-    if (!resolved.ok) return resolved.result;
 
     const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
     const jobId = this.uuid();
@@ -1374,12 +1375,11 @@ export class TurnPipeline {
       };
     }
 
+    const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
+    if (!resolved.ok) return resolved.result;
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
-
-    const resolved = await resolveNarratorModel(this.languageModels, this.logger, settingsSnapshot);
-    if (!resolved.ok) return resolved.result;
 
     const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
     const jobId = this.uuid();
@@ -1554,12 +1554,11 @@ export class TurnPipeline {
       };
     }
 
+    const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
+    if (!resolved.ok) return resolved.result;
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
-
-    const resolved = await resolveNarratorModel(this.languageModels, this.logger, settingsSnapshot);
-    if (!resolved.ok) return resolved.result;
 
     const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
     const jobId = this.uuid();
@@ -2237,29 +2236,4 @@ export class TurnPipeline {
         return;
     }
   }
-}
-
-// The Progress node for a validated Turn. Every field is taken from the stored
-// document, so the node and the Turn cannot drift apart.
-function progressNodeFromTurn(turn: TurnDocument): ProgressNode {
-  const offeredCheckId =
-    turn.kind === "act" && turn.response.check !== undefined && turn.stateAfter.pendingCheck !== null
-      ? turn.stateAfter.pendingCheck.id
-      : null;
-  const revealedCheckId = turn.kind === "roll" && turn.roll !== null ? turn.roll.checkId : null;
-  return {
-    turnId: turn.id,
-    parentId: turn.parentId,
-    kind: turn.kind,
-    requestId: turn.requestId,
-    requestHash: turn.requestHash,
-    versionKey: turn.stateAfter.rngKey,
-    storyPoint: turn.storyPoint,
-    recap: turn.response.recap,
-    createdAt: turn.createdAt,
-    schemaVersion: 1,
-    rulesVersion: turn.rulesVersion,
-    offeredCheckId,
-    revealedCheckId,
-  };
 }

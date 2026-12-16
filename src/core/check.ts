@@ -1,4 +1,15 @@
-import { isIntegerInRange, isPlainObject, issue, unknownKeys, type ValidationIssue } from "./issues.ts";
+import { codePointsAtMost } from "./canonical.ts";
+import {
+  errorLimitOf,
+  isBoundedValidation,
+  isIntegerInRange,
+  isPlainObject,
+  issue,
+  pushValidationIssues,
+  unknownKeys,
+  type ValidationIssue,
+  type ValidationOptions,
+} from "./issues.ts";
 import { LOCAL_REF_PATTERN, PRESSURE_ID_PATTERN, PROBE_LIMITS, RNG_KEY_PATTERN } from "./limits.ts";
 
 // Narrative checks are pure game rules. This module has no I/O and no Node
@@ -72,7 +83,7 @@ export interface PendingCheckValidation {
   errors: ValidationIssue[];
 }
 
-export interface ValidateCheckOfferOptions {
+export interface ValidateCheckOfferOptions extends ValidationOptions {
   path?: string;
   allowLocalPressure?: boolean;
 }
@@ -177,12 +188,11 @@ function checkText(
     errors.push(issue(`${path}.${key}`, `check.${key}.required`, "The value must not be empty."));
     return undefined;
   }
-  const codePoints = Array.from(value).length;
-  if (codePoints < 1) {
+  if (value.length < 1) {
     errors.push(issue(`${path}.${key}`, `check.${key}.too_short`, "The value is too short."));
     return undefined;
   }
-  if (codePoints > CHECK_LIMITS.textCodePointsMax) {
+  if (!codePointsAtMost(value, CHECK_LIMITS.textCodePointsMax)) {
     errors.push(issue(`${path}.${key}`, `check.${key}.too_long`, "The value is too long."));
     return undefined;
   }
@@ -194,6 +204,8 @@ export function validateCheckOffer(
   options: ValidateCheckOfferOptions = {},
 ): CheckOfferValidation {
   const path = options.path ?? "check";
+  const errorLimit = errorLimitOf(options);
+  if (errorLimit <= 0) return { ok: false, value: null, errors: [] };
   if (!isPlainObject(input)) {
     return {
       ok: false,
@@ -202,7 +214,7 @@ export function validateCheckOffer(
     };
   }
   const errors: ValidationIssue[] = [];
-  for (const entry of unknownKeys(input, CHECK_OFFER_KEYS, path)) errors.push(entry);
+  pushValidationIssues(errors, unknownKeys(input, CHECK_OFFER_KEYS, path, errorLimit), errorLimit);
   let valid = true;
 
   if (!isIntegerInRange(input.count, CHECK_LIMITS.countMin, CHECK_LIMITS.countMax)) {
@@ -265,7 +277,7 @@ export function validateCheckOffer(
   }
 
   if (!valid || errors.length > 0) {
-    return { ok: false, value: null, errors };
+    return { ok: false, value: null, errors: errors.slice(0, errorLimit) };
   }
   return {
     ok: true,
@@ -288,12 +300,16 @@ function checkResultFor(
   offer: CheckOffer,
   path: string,
   errors: ValidationIssue[],
+  errorLimit: number,
 ): CheckResult | null {
+  if (errors.length >= errorLimit) return null;
   if (!isPlainObject(input)) {
     errors.push(issue(path, "pendingCheck.result", "A check result must be an object."));
     return null;
   }
-  for (const key of Object.keys(input)) {
+  for (const key in input) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+    if (errors.length >= errorLimit) break;
     if (key !== "dice" && key !== "total" && key !== "band") {
       errors.push(issue(`${path}.${key}`, "pendingCheck.result", "This result field is not accepted."));
     }
@@ -343,6 +359,9 @@ export function validatePendingCheck(
   options: ValidatePendingCheckOptions = {},
 ): PendingCheckValidation {
   const path = options.path ?? "pendingCheck";
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (errorLimit <= 0) return { ok: false, value: null, errors: [] };
   if (!isPlainObject(input)) {
     return {
       ok: false,
@@ -352,7 +371,9 @@ export function validatePendingCheck(
   }
   const allowed = ["id", "rulesVersion", "storyPoint", "offer", "result"] as const;
   const errors: ValidationIssue[] = [];
-  for (const key of Object.keys(input)) {
+  for (const key in input) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+    if (bounded && errors.length >= errorLimit) break;
     if (!(allowed as readonly string[]).includes(key)) {
       errors.push(
         issue(`${path}.${key}`, "pendingCheck.invalid", "This pending check field is not accepted."),
@@ -397,13 +418,18 @@ export function validatePendingCheck(
       }
     }
   }
-  const offerResult = validateCheckOffer(input.offer, {
-    path: `${path}.offer`,
-    allowLocalPressure: false,
-  });
+  const offerRemaining = Math.max(0, errorLimit - errors.length);
+  const offerResult =
+    bounded && offerRemaining === 0
+      ? { ok: false, value: null, errors: [] }
+      : validateCheckOffer(input.offer, {
+          path: `${path}.offer`,
+          allowLocalPressure: false,
+          ...(bounded ? { errorLimit: offerRemaining } : {}),
+        });
   let offer: CheckOffer | null = null;
   if (!offerResult.ok) {
-    errors.push(...offerResult.errors);
+    pushValidationIssues(errors, offerResult.errors, errorLimit);
     valid = false;
   } else {
     offer = offerResult.value;
@@ -414,12 +440,14 @@ export function validatePendingCheck(
       errors.push(issue(`${path}.result`, "pendingCheck.result", "A check result must be an object."));
     }
     valid = false;
-  } else {
-    result = checkResultFor(input.result, offer, `${path}.result`, errors);
+  } else if (!bounded || errors.length < errorLimit) {
+    result = checkResultFor(input.result, offer, `${path}.result`, errors, errorLimit);
     if (!result) valid = false;
+  } else {
+    valid = false;
   }
   if (!valid || errors.length > 0 || !offer || !result) {
-    return { ok: false, value: null, errors };
+    return { ok: false, value: null, errors: errors.slice(0, errorLimit) };
   }
   return {
     ok: true,

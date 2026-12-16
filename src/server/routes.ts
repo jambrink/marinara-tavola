@@ -1,3 +1,4 @@
+import { BACKUP_MAX_BYTES } from "../core/backup.ts";
 import type {
   CapabilityRouteApp,
   CapabilityRouteHandler,
@@ -37,9 +38,18 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     "/campaigns",
     wrap((request) => service.handleCreateCampaign(request.body)),
   );
+  app.post(
+    "/campaigns/import",
+    { bodyLimit: BACKUP_MAX_BYTES },
+    wrap((request) => service.handleImportCampaign(request.body)),
+  );
   app.get(
     "/campaigns/:id",
     wrap((request) => service.handleGetCampaign(request.params?.id)),
+  );
+  app.get(
+    "/campaigns/:id/backup",
+    wrap((request) => service.handleExportCampaign(request.params?.id)),
   );
   app.patch(
     "/campaigns/:id",

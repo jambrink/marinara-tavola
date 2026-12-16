@@ -347,9 +347,12 @@ export function createFakeLanguageModels(definitions = {}) {
 
 export function createFakeApp() {
   const routes = [];
-  const add = (method) => (routePath, handler) => {
+  const add = (method) => (routePath, optionsOrHandler, maybeHandler) => {
     const segments = routePath.split("/").filter(Boolean);
-    routes.push({ method, path: routePath, segments, handler });
+    const hasOptions = typeof optionsOrHandler !== "function";
+    const options = hasOptions ? (optionsOrHandler ?? {}) : {};
+    const handler = hasOptions ? maybeHandler : optionsOrHandler;
+    routes.push({ method, path: routePath, segments, options, handler });
   };
   const app = { get: add("GET"), post: add("POST"), patch: add("PATCH") };
 

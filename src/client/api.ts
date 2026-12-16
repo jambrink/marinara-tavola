@@ -6,6 +6,8 @@ import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
 import {
   clientError,
   mapApiError,
+  mapImportBackupError,
+  normalizeBackupError,
   parseActStartPayload,
   parseOpeningStartPayload,
   type CampaignFieldsShape,
@@ -32,10 +34,11 @@ interface RequestOptions {
   method: "GET" | "POST" | "PATCH";
   path: string;
   body?: unknown;
+  rawBody?: string;
   signal?: AbortSignal;
 }
 
-async function requestJson<T>(options: RequestOptions): Promise<T> {
+async function requestRaw(options: RequestOptions): Promise<Response> {
   const headers: Record<string, string> = {
     Accept: "application/json",
     [CSRF_HEADER]: CSRF_VALUE,
@@ -47,25 +50,33 @@ async function requestJson<T>(options: RequestOptions): Promise<T> {
     headers,
   };
   if (options.signal) init.signal = options.signal;
-  if (options.body !== undefined) {
+  if (options.rawBody !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = options.rawBody;
+  } else if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
 
-  let response: Response;
   try {
-    response = await fetch(`${API_BASE}${options.path}`, init);
+    return await fetch(`${API_BASE}${options.path}`, init);
   } catch (error) {
     if (options.signal?.aborted) throw error;
     throw new TavolaApiError(mapApiError(0, null, true));
   }
+}
 
-  let payload: unknown = null;
+async function readJsonPayload(response: Response): Promise<unknown> {
   try {
-    payload = await response.json();
+    return await response.json();
   } catch {
-    payload = null;
+    return null;
   }
+}
+
+async function requestJson<T>(options: RequestOptions): Promise<T> {
+  const response = await requestRaw(options);
+  const payload = await readJsonPayload(response);
   if (!response.ok) throw new TavolaApiError(mapApiError(response.status, payload));
   return payload as T;
 }
@@ -459,6 +470,58 @@ export function patchCampaign(id: string, patch: CampaignPatchInput): Promise<Ca
     path: `/campaigns/${encodeURIComponent(id)}`,
     body: patch,
   });
+}
+
+export async function exportCampaignBackup(campaignId: string, signal?: AbortSignal): Promise<string> {
+  try {
+    const response = await requestRaw({
+      method: "GET",
+      path: `/campaigns/${encodeURIComponent(campaignId)}/backup`,
+      signal,
+    });
+    if (!response.ok) {
+      const payload = await readJsonPayload(response);
+      throw new TavolaApiError(mapApiError(response.status, payload));
+    }
+    return await response.text();
+  } catch (error: unknown) {
+    if (error instanceof TavolaApiError) {
+      throw new TavolaApiError(normalizeBackupError(error.mapped));
+    }
+    throw error;
+  }
+}
+
+export async function importCampaignBackup(
+  text: string,
+  signal?: AbortSignal,
+): Promise<CampaignWriteResponse> {
+  try {
+    const payload = await requestJson<unknown>({
+      method: "POST",
+      path: "/campaigns/import",
+      rawBody: text,
+      signal,
+    });
+    const record =
+      typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
+    const campaign = record?.campaign;
+    if (
+      !record ||
+      typeof campaign !== "object" ||
+      campaign === null ||
+      typeof (campaign as { id?: unknown }).id !== "string" ||
+      typeof record.revision !== "number"
+    ) {
+      throw new TavolaApiError(clientError("The import response was not valid."));
+    }
+    return payload as CampaignWriteResponse;
+  } catch (error: unknown) {
+    if (error instanceof TavolaApiError) {
+      throw new TavolaApiError(mapImportBackupError(error.mapped));
+    }
+    throw error;
+  }
 }
 
 export function addSavePoint(campaignId: string, input: SavePointAddInput): Promise<CampaignWriteResponse> {

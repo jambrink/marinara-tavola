@@ -16,7 +16,7 @@ import type {
   ValidatedQuestUpdate,
   ValidatedSceneChange,
 } from "./response.ts";
-import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
+import { pressureCadenceForVersion, rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 import { fitSnapshotToBudget, recordIdsIn } from "./budget.ts";
 import {
@@ -32,6 +32,7 @@ import {
   applyStoredMoveOutcome,
   deliveredMoveForTurn,
   processMoveResolution,
+  type MoveAckInput,
   type PressureEffectState,
   type TurnMove,
 } from "./moves.ts";
@@ -116,6 +117,102 @@ const OPENING_FAILURE_PATHS: Record<string, string> = {
 
 export function failurePathForCode(code: string): string {
   return OPENING_FAILURE_PATHS[code] ?? "changes";
+}
+
+// The pending move delivered by a regenerated sibling, copied from the stored
+// target move exactly as commit and backup validation both expect.
+export function storedMoveDelivery(
+  parent: WorldSnapshot,
+  storedMove: TurnMove | null,
+  storyPoint: number,
+): PendingMove | null {
+  if (storedMove === null) return null;
+  const selectedStoryPoint =
+    parent.pendingMove !== null && parent.pendingMove.id === storedMove.id
+      ? parent.pendingMove.selectedStoryPoint
+      : storyPoint;
+  return {
+    id: storedMove.id,
+    pressureId: storedMove.pressureId,
+    text: storedMove.text,
+    selectedStoryPoint,
+    deliveries: storedMove.delivery === 1 ? 0 : 1,
+  };
+}
+
+// Minimum playable opening state. Both the opening reducer and backup validation
+// use these same checks and failure codes.
+export function openingMinimumFailureCodes(
+  beats: readonly unknown[],
+  snapshot: Pick<WorldSnapshot, "npcs" | "quests" | "pressures" | "scene">,
+): string[] {
+  const failureCodes: string[] = [];
+  if (beats.length === 0) failureCodes.push("zero_valid_beats");
+  if (snapshot.npcs.length === 0) failureCodes.push("no_npc");
+  const hasMainQuest = snapshot.quests.some(
+    (entry) => entry.kind === "main" && !["resolved", "failed", "abandoned"].includes(entry.status),
+  );
+  if (!hasMainQuest) failureCodes.push("no_main_quest");
+  const activePressureCount = snapshot.pressures.filter((entry) => entry.status === "active").length;
+  if (activePressureCount === 0) failureCodes.push("no_active_pressure");
+  if (snapshot.scene.location.trim().length === 0) failureCodes.push("no_scene_location");
+  return failureCodes;
+}
+
+// A linked Miss is an established world effect resolved before model record
+// operations apply. The reducer and backup validation call this same helper.
+export function applyLinkedMissEffect(
+  state: PressureEffectState,
+  input: {
+    pendingCheck: PendingCheck | null;
+    storyPoint: number;
+    rules: RulesTable;
+  },
+): void {
+  const pending = input.pendingCheck;
+  if (pending === null || pending.result.band !== "miss" || pending.offer.pressureId === undefined) return;
+  advancePressureClock(state, {
+    pressureId: pending.offer.pressureId,
+    storyPoint: input.storyPoint,
+    ref: pending.id,
+    cause: "check_miss",
+    rules: input.rules,
+  });
+}
+
+// The delivered world move resolution: a fresh model acknowledgement for an
+// ordinary model Turn, or the copied stored outcome for regeneration. Both
+// commit and validation call this same helper.
+export function resolveDeliveredMoveEffect(input: {
+  state: PressureEffectState;
+  delivered: PendingMove | null;
+  responseAck: MoveAckInput | null;
+  regeneration?: RegenerationPolicy;
+  storyPoint: number;
+  rules: RulesTable;
+}): TurnMove | null {
+  if (input.regeneration) {
+    const stored = input.regeneration.storedMove;
+    if (stored === null) return null;
+    return applyStoredMoveOutcome({
+      state: input.state,
+      stored,
+      storyPoint: input.storyPoint,
+      selectedStoryPoint: input.delivered?.selectedStoryPoint ?? input.storyPoint,
+      rules: input.rules,
+    });
+  }
+  const ack =
+    input.responseAck !== null && input.delivered !== null && input.responseAck.moveId === input.delivered.id
+      ? input.responseAck
+      : null;
+  return processMoveResolution({
+    state: input.state,
+    delivered: input.delivered,
+    ack,
+    storyPoint: input.storyPoint,
+    rules: input.rules,
+  });
 }
 
 export function existingFromSnapshot(snapshot: WorldSnapshot): ExistingRecords {
@@ -224,20 +321,7 @@ export function reduceSnapshotResponse(
     parent.schemaVersion === WORLD_SCHEMA_VERSION
   ) {
     if (options.regeneration) {
-      const stored = options.regeneration.storedMove;
-      if (stored !== null) {
-        const selectedStoryPoint =
-          parent.pendingMove !== null && parent.pendingMove.id === stored.id
-            ? parent.pendingMove.selectedStoryPoint
-            : storyPoint;
-        deliveredMove = {
-          id: stored.id,
-          pressureId: stored.pressureId,
-          text: stored.text,
-          selectedStoryPoint,
-          deliveries: stored.delivery === 1 ? 0 : 1,
-        };
-      }
+      deliveredMove = storedMoveDelivery(parent, options.regeneration.storedMove, storyPoint);
     } else {
       const delivered = deliveredMoveForTurn({
         parent,
@@ -335,16 +419,7 @@ export function reduceSnapshotResponse(
   // carries its consequence before the model can change that pressure.
   // Resolved and triggered pressures never advance or return.
   if (options.kind === "roll") {
-    const pending = parent.pendingCheck;
-    if (pending && pending.result.band === "miss" && pending.offer.pressureId !== undefined) {
-      advancePressureClock(effectState, {
-        pressureId: pending.offer.pressureId,
-        storyPoint,
-        ref: pending.id,
-        cause: "check_miss",
-        rules,
-      });
-    }
+    applyLinkedMissEffect(effectState, { pendingCheck: parent.pendingCheck, storyPoint, rules });
   }
 
   // NPCs first.
@@ -411,8 +486,8 @@ export function reduceSnapshotResponse(
         reject(path, "operation_rejected", "The unresolved pressure cap was reached.");
         continue;
       }
-      const cadence = rules.pressureCadence[acceptedPressureCount];
-      if (cadence === undefined) {
+      const cadence = pressureCadenceForVersion(rules.version, acceptedPressureCount);
+      if (cadence === null) {
         return {
           ok: false,
           code: "snapshot_over_cap",
@@ -715,30 +790,14 @@ export function reduceSnapshotResponse(
   // The delivered move is acknowledged after record and check effects apply.
   let moveResolution: TurnMove | null = null;
   if (options.kind !== "opening") {
-    if (options.regeneration) {
-      const stored = options.regeneration.storedMove;
-      if (stored !== null) {
-        moveResolution = applyStoredMoveOutcome({
-          state: effectState,
-          stored,
-          storyPoint,
-          selectedStoryPoint: deliveredMove?.selectedStoryPoint ?? storyPoint,
-          rules,
-        });
-      }
-    } else {
-      const ack =
-        response.moveAck && deliveredMove !== null && response.moveAck.moveId === deliveredMove.id
-          ? response.moveAck
-          : null;
-      moveResolution = processMoveResolution({
-        state: effectState,
-        delivered: deliveredMove,
-        ack,
-        storyPoint,
-        rules,
-      });
-    }
+    moveResolution = resolveDeliveredMoveEffect({
+      state: effectState,
+      delivered: deliveredMove,
+      responseAck: options.regeneration ? null : (response.moveAck ?? null),
+      ...(options.regeneration ? { regeneration: options.regeneration } : {}),
+      storyPoint,
+      rules,
+    });
   }
 
   // An offering act checks its optional pressure link after record operations.
@@ -811,16 +870,12 @@ export function reduceSnapshotResponse(
   }
 
   if (options.kind === "opening") {
-    const failureCodes: string[] = [];
-    if (response.beats.length === 0) failureCodes.push("zero_valid_beats");
-    if (npcs.length === 0) failureCodes.push("no_npc");
-    const hasMainQuest = quests.some(
-      (entry) => entry.kind === "main" && !["resolved", "failed", "abandoned"].includes(entry.status),
-    );
-    if (!hasMainQuest) failureCodes.push("no_main_quest");
-    const activePressureCount = pressures.filter((entry) => entry.status === "active").length;
-    if (activePressureCount === 0) failureCodes.push("no_active_pressure");
-    if (scene.location.trim().length === 0) failureCodes.push("no_scene_location");
+    const failureCodes = openingMinimumFailureCodes(response.beats, {
+      npcs,
+      quests,
+      pressures,
+      scene,
+    });
     if (failureCodes.length > 0) {
       return {
         ok: false,
@@ -831,6 +886,7 @@ export function reduceSnapshotResponse(
         reducerIssues,
       };
     }
+    const activePressureCount = pressures.filter((entry) => entry.status === "active").length;
     if (activePressureCount === 1) {
       notices.push(
         makeNotice(

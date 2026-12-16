@@ -15,6 +15,7 @@ A saved Marinara Connection supplies the Narrator model. Tavola manages the camp
 - Correct campaign records without a model call. Hidden plans stay hidden until you select Show plans.
 - Regenerate a response without changing its stored dice or world move.
 - Open earlier versions, branch from an earlier turn, and create named save points.
+- Export a campaign backup from Setup or Settings and import it from Campaigns.
 - Reload the page or restart the Engine without losing committed campaign progress.
 
 Tavola uses a plain text interface. It does not require a separate account or application.
@@ -131,6 +132,21 @@ Save-point names can contain 1 to 80 characters after trimming. A campaign can h
 
 Loading a save point does not call the model or apply world effects again.
 
+## Change campaign settings
+
+Open the **Settings** tab to edit the campaign fields, change the Narrator connection, or export a backup.
+
+- **Title**, **Premise**, **Tone**, **Writing directions**, **Player name**, **Player description**, **Content setting**, and **Content limits** use the same labels and limits as campaign setup.
+- **Save fields** sends only the fields that changed. If another session changed the campaign, Tavola loads the latest campaign, keeps your text, shows the current saved values, and shows a conflict notice. Select **Save fields** again to save with the new revision. Select **Discard field edits** to drop your local text.
+- Select **Choose connection**, select a saved Connection, then select **Save connection**. If the campaign changed elsewhere, Tavola keeps your selection and loads the latest campaign. Select **Save connection** again to save it. Select **Discard selection** to drop your selection.
+- Pending field text and connection selection stay in the Play screen when you switch tabs. They are cleared after a successful save or a discard.
+
+## Export and import a campaign
+
+Select **Export backup** in **Setup** for a draft campaign. Select **Export backup** in **Settings** for a started campaign. Tavola downloads a JSON backup file. To import it, open **Campaigns** and select **Import campaign**.
+
+A backup file contains hidden game state, including stored dice and world moves. It contains no credentials. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
+
 ## Package access and updates
 
 Tavola requests `ui`, `routes`, `storage`, and `network` permissions. These permissions support the Home tab, package APIs, campaign storage, and Narrator model calls.
@@ -149,7 +165,7 @@ Tavola permits one active turn job per campaign. Wait for the job or cancel it b
 
 ## Troubleshooting
 
-- **No Narrator Connection:** select a saved Connection in campaign setup.
+- **No Narrator Connection:** select a saved Connection in the Settings tab (Setup for a draft).
 - **A turn failed:** use Retry. Tavola keeps the action text.
 - **The result is unconfirmed:** use Check again to replay the same request.
 - **The story moved:** review the current head before you send again.
@@ -159,7 +175,7 @@ Tavola permits one active turn job per campaign. Wait for the job or cancel it b
 
 ## Current limitations
 
-Tavola does not yet provide maps, travel systems, tactical combat, campaign import or export, or generated NPC portraits. Presentation is limited to the plain text Home interface.
+Tavola does not yet provide maps, travel systems, tactical combat, or generated NPC portraits. Presentation is limited to the plain text Home interface.
 
 ## Development
 

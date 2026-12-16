@@ -1,4 +1,5 @@
 import { canonicalJsonLength } from "./canonical.ts";
+import type { ValidationOptions } from "./issues.ts";
 import { clonePendingCheck } from "./check.ts";
 import { RULES_V1, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
 import {
@@ -148,6 +149,7 @@ export function fitSnapshotToBudget(
   snapshot: WorldSnapshot,
   maxCharacters: number = snapshotBudgetCharacters(snapshot.rulesVersion),
   protectedIds: ReadonlySet<string> = new Set<string>(),
+  options: ValidationOptions = {},
 ): SnapshotBudgetResult {
   const initialLength = canonicalJsonLength(snapshot);
   if (initialLength === null) {
@@ -198,7 +200,7 @@ export function fitSnapshotToBudget(
   if (length > maxCharacters) {
     return { ok: false, code: "snapshot_over_budget", length, maxCharacters };
   }
-  const validation = validateWorldSnapshot(working, { enforceBudget: false });
+  const validation = validateWorldSnapshot(working, { enforceBudget: false, ...options });
   if (!validation.ok) {
     return { ok: false, code: "snapshot_over_budget", length, maxCharacters };
   }

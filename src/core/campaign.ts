@@ -1,4 +1,14 @@
-import { isPlainObject, isPositiveInteger, issue, unknownKeys, type ValidationIssue } from "./issues.ts";
+import {
+  errorLimitOf,
+  isBoundedValidation,
+  isPlainObject,
+  isPositiveInteger,
+  issue,
+  pushValidationIssues,
+  unknownKeys,
+  type ValidationIssue,
+  type ValidationOptions,
+} from "./issues.ts";
 import { RNG_KEY_PATTERN } from "./limits.ts";
 import { isValidTurnId } from "./ids.ts";
 
@@ -90,6 +100,8 @@ export interface CampaignPatchChange {
 }
 
 export type CampaignValidationResult<T> = { ok: true; value: T } | { ok: false; errors: ValidationIssue[] };
+
+export interface CampaignValidationOptions extends ValidationOptions {}
 
 export type CampaignReadResult =
   | {
@@ -317,58 +329,81 @@ export function validateSavePointName(value: unknown, path = "name"): SavePointN
   return { ok: true, name };
 }
 
-function validateSavePoints(
+export function validateSavePoints(
   value: unknown,
   path: string,
   errors: ValidationIssue[],
+  options: CampaignValidationOptions = {},
 ): value is CampaignSavePoint[] {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  const pushIssue = (entry: ValidationIssue) => {
+    if (errors.length < errorLimit) errors.push(entry);
+  };
   if (!Array.isArray(value)) {
-    errors.push(issue(path, "savePoints.type", "Save points must be an array."));
+    pushIssue(issue(path, "savePoints.type", "Save points must be an array."));
     return false;
   }
   if (value.length > CAMPAIGN_LIMITS.savePointsMax) {
-    errors.push(issue(path, "savePoints.too_long", "A campaign can keep at most 100 save points."));
+    pushIssue(issue(path, "savePoints.too_long", "A campaign can keep at most 100 save points."));
+    // A bounded caller does not scan an oversized list entry by entry.
+    if (bounded) return true;
   }
   const seen = new Set<string>();
-  value.forEach((raw, index) => {
+  for (let index = 0; index < value.length && errors.length < errorLimit; index += 1) {
+    const raw = value[index];
     const entryPath = `${path}[${index}]`;
     if (!isPlainObject(raw)) {
       errors.push(issue(entryPath, "savePoint.type", "A save point must be an object."));
-      return;
+      continue;
     }
-    errors.push(...unknownKeys(raw, SAVE_POINT_KEYS, entryPath));
+    const remaining = Math.max(0, errorLimit - errors.length);
+    if (remaining > 0) {
+      pushValidationIssues(errors, unknownKeys(raw, SAVE_POINT_KEYS, entryPath, remaining), errorLimit);
+    }
+    if (errors.length >= errorLimit) break;
     if (
       typeof raw.id !== "string" ||
       raw.id.trim().length === 0 ||
       raw.id.length > CAMPAIGN_LIMITS.savePointIdMax
     ) {
-      errors.push(issue(`${entryPath}.id`, "savePoint.id.invalid", "Save point id is not valid."));
+      pushIssue(issue(`${entryPath}.id`, "savePoint.id.invalid", "Save point id is not valid."));
     } else if (seen.has(raw.id)) {
-      errors.push(issue(`${entryPath}.id`, "savePoint.id.duplicate", "Save point id is not unique."));
+      pushIssue(issue(`${entryPath}.id`, "savePoint.id.duplicate", "Save point id is not unique."));
     } else {
       seen.add(raw.id);
     }
+    if (errors.length >= errorLimit) break;
     const nameResult = validateSavePointName(raw.name, `${entryPath}.name`);
     if (!nameResult.ok) {
-      errors.push(...nameResult.errors);
+      pushValidationIssues(errors, nameResult.errors, errorLimit);
     } else if (raw.name !== nameResult.name) {
-      errors.push(issue(`${entryPath}.name`, "savePoint.name.untrimmed", "Save point name must be trimmed."));
+      pushIssue(issue(`${entryPath}.name`, "savePoint.name.untrimmed", "Save point name must be trimmed."));
     }
+    if (errors.length >= errorLimit) break;
     if (!isValidTurnId(raw.turnId)) {
-      errors.push(
-        issue(`${entryPath}.turnId`, "savePoint.turnId.invalid", "Save point turn id is not valid."),
-      );
+      pushIssue(issue(`${entryPath}.turnId`, "savePoint.turnId.invalid", "Save point turn id is not valid."));
     }
+    if (errors.length >= errorLimit) break;
     validateTimestamp(raw.createdAt, `${entryPath}.createdAt`, errors);
-  });
+  }
   return true;
 }
 
-export function validateCampaignDocument(input: unknown): CampaignValidationResult<Campaign> {
+export function validateCampaignDocument(
+  input: unknown,
+  options: CampaignValidationOptions = {},
+): CampaignValidationResult<Campaign> {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (errorLimit <= 0) return { ok: false, errors: [] };
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "campaign.type", "Campaign must be an object.")] };
   }
-  const errors: ValidationIssue[] = unknownKeys(input, CAMPAIGN_KEYS, "");
+  const errors: ValidationIssue[] = unknownKeys(input, CAMPAIGN_KEYS, "", errorLimit);
+  if (bounded && errors.length >= errorLimit) {
+    return { ok: false, errors: errors.slice(0, errorLimit) };
+  }
   if (input.schemaVersion !== CAMPAIGN_SCHEMA_VERSION) {
     errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2."));
   }
@@ -414,12 +449,18 @@ export function validateCampaignDocument(input: unknown): CampaignValidationResu
   ) {
     errors.push(issue("lifecycle", "lifecycle.invalid", "Lifecycle must be ready or importing."));
   }
-  if (!validateSavePoints(input.savePoints, "savePoints", errors)) {
+  if (bounded && errors.length >= errorLimit) {
+    return { ok: false, errors: errors.slice(0, errorLimit) };
+  }
+  if (!validateSavePoints(input.savePoints, "savePoints", errors, options)) {
     // Errors were recorded above.
+  }
+  if (bounded && errors.length >= errorLimit) {
+    return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   validateTimestamp(input.createdAt, "createdAt", errors);
   validateTimestamp(input.updatedAt, "updatedAt", errors);
-  if (errors.length > 0) return { ok: false, errors };
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
   return {
     ok: true,
     value: {
