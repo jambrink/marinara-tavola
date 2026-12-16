@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PROBE_LIMITS, type ActActionKind } from "../../core/limits.ts";
 import {
   cancelJob,
@@ -7,13 +7,17 @@ import {
   startAct,
   startBackOff,
   startOpening,
+  startRegenerate,
   startRoll,
   toMappedError,
   type CampaignDetailResponse,
+  type CampaignWriteResponse,
+  type HeadMoveResponse,
   type OpeningJobView,
 } from "../api.ts";
 import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
+  acquirePendingLock,
   actActionVerb,
   actStorageKey,
   actSubmissionAvailable,
@@ -23,7 +27,10 @@ import {
   choiceKindLabel,
   clipText,
   clientError,
+  composerLocked as composerLockedFor,
   composerStorageKey,
+  correctionFormsLocked,
+  createRegenerateState,
   decideActEntry,
   decideActJobGone,
   decideActStartError,
@@ -32,8 +39,12 @@ import {
   decideOpeningEntry,
   decideOpeningStartError,
   decideOpeningStartPayload,
+  decideRegenerateEntry,
+  decideRegenerateJobGone,
+  decideRegenerateStartError,
   decideTerminalFailure,
   elapsedMsForJob,
+  historyErrorMessage,
   isOrdinaryActAction,
   isResolvingAction,
   jobFailureTitle,
@@ -43,16 +54,26 @@ import {
   isActiveJobStatus,
   isEmptyActState,
   isEmptyOpeningState,
+  isEmptyRegenerateState,
   isForeignJob,
   nextPollDelayMs,
   openingStorageKey,
+  outcomeForHead,
   parseStoredActState,
   parseStoredComposer,
   parseStoredOpeningState,
+  parseStoredRegenerateState,
+  regenerateErrorOffersCheckAgain,
+  regenerateRequestLocked,
+  regenerateRequestPayload,
+  regenerateStorageKey,
+  releasePendingLock,
   resolutionActionAvailable,
+  retryRegenerateState,
   serializeActState,
   serializeComposerDraft,
   serializeOpeningState,
+  serializeRegenerateState,
   turnJobKindForAction,
   turnMoveLine,
   turnResolutionDisplay,
@@ -62,10 +83,12 @@ import {
   type ComposerDraftState,
   type MappedError,
   type OpeningStartDecision,
+  type RegenerateStorageState,
   type ResolvingAction,
   type TurnJobKind,
 } from "../pure.ts";
 import { CampaignView, type CampaignTab } from "./campaign.tsx";
+import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { ErrorBox } from "./shared.tsx";
 
 const BEAT_KIND_LABELS: Record<string, string> = {
@@ -75,12 +98,17 @@ const BEAT_KIND_LABELS: Record<string, string> = {
   whisper: "Whisper",
 };
 
-const TABS: ReadonlyArray<{ id: CampaignTab | "play"; label: string }> = [
+type ActiveJobKind = "opening" | TurnJobKind | "regenerate";
+
+type PlayTab = CampaignTab | "play" | "history";
+
+const TABS: ReadonlyArray<{ id: PlayTab; label: string }> = [
   { id: "play", label: "Play" },
   { id: "people", label: "People" },
   { id: "quests", label: "Quests" },
   { id: "world", label: "World" },
   { id: "facts", label: "Facts" },
+  { id: "history", label: "History" },
 ];
 
 interface PlayOutcome {
@@ -120,6 +148,21 @@ function writeAct(campaignId: string, state: ActStorageState): void {
 
 function clearAct(campaignId: string): void {
   writeSessionValue(actStorageKey(campaignId), null);
+}
+
+function readRegenerate(campaignId: string): RegenerateStorageState {
+  return parseStoredRegenerateState(readSessionValue(regenerateStorageKey(campaignId)));
+}
+
+function writeRegenerate(campaignId: string, state: RegenerateStorageState): void {
+  writeSessionValue(
+    regenerateStorageKey(campaignId),
+    isEmptyRegenerateState(state) ? null : serializeRegenerateState(state),
+  );
+}
+
+function clearRegenerate(campaignId: string): void {
+  writeSessionValue(regenerateStorageKey(campaignId), null);
 }
 
 function readComposer(campaignId: string): ComposerDraftState {
@@ -199,7 +242,7 @@ export function PlayView({
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [activeJobKind, setActiveJobKind] = useState<"opening" | TurnJobKind | null>(null);
+  const [activeJobKind, setActiveJobKind] = useState<ActiveJobKind | null>(null);
   const [retryResolution, setRetryResolution] = useState<ResolvingAction | null>(null);
   const [job, setJob] = useState<OpeningJobView | null>(null);
   const [jobSyncedAt, setJobSyncedAt] = useState<number>(() => Date.now());
@@ -207,13 +250,30 @@ export function PlayView({
   const [pollError, setPollError] = useState<MappedError | null>(null);
   const [outcome, setOutcome] = useState<PlayOutcome | null>(null);
   const [actOutcome, setActOutcome] = useState<ActOutcome | null>(null);
+  const [regenerateOutcome, setRegenerateOutcome] = useState<RegenerateOutcome | null>(null);
+  const [regeneratePending, setRegeneratePending] = useState(false);
+  const regeneratePendingLock = useRef({ pending: false });
+  const [historyEpoch, setHistoryEpoch] = useState(0);
   const [checking, setChecking] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [sending, setSending] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
-  const [campaignTab, setCampaignTab] = useState<CampaignTab | "play">("play");
+  const [campaignTab, setCampaignTab] = useState<PlayTab>("play");
   const [composer, setComposer] = useState<ComposerDraftState>(() => readComposer(campaignId));
+  const currentHeadRequestIdRef = useRef<string | null>(null);
+  currentHeadRequestIdRef.current = detail?.progress?.headRequestId ?? null;
+
+  const beginRegeneratePending = useCallback((): boolean => {
+    if (!acquirePendingLock(regeneratePendingLock.current)) return false;
+    setRegeneratePending(true);
+    return true;
+  }, []);
+
+  const endRegeneratePending = useCallback(() => {
+    releasePendingLock(regeneratePendingLock.current);
+    setRegeneratePending(false);
+  }, []);
 
   useEffect(() => {
     writeComposer(campaignId, composer);
@@ -225,6 +285,7 @@ export function PlayView({
       setDetail(response);
       setDetailStatus("ready");
       setLoadError(null);
+      setHistoryEpoch((value) => value + 1);
       return response;
     } catch (error: unknown) {
       setLoadError(toMappedError(error));
@@ -232,6 +293,38 @@ export function PlayView({
       return null;
     }
   }, [campaignId]);
+
+  const applyHeadMoved = useCallback((result: HeadMoveResponse) => {
+    setDetail((previous) => {
+      if (!previous) return previous;
+      return {
+        ...previous,
+        progress: previous.progress
+          ? {
+              ...previous.progress,
+              headTurnId: result.headTurnId,
+              headRequestId: result.headRequestId,
+            }
+          : previous.progress,
+        headTurn: result.headTurn,
+      };
+    });
+    setRegenerateOutcome(null);
+    setHistoryEpoch((value) => value + 1);
+  }, []);
+
+  const applyCampaignWrite = useCallback((response: CampaignWriteResponse) => {
+    setDetail((previous) =>
+      previous ? { ...previous, campaign: response.campaign, revision: response.revision } : previous,
+    );
+  }, []);
+
+  useEffect(() => {
+    const current = detail?.progress?.headRequestId ?? null;
+    setRegenerateOutcome((previous) =>
+      previous && outcomeForHead(previous, current) === null ? null : previous,
+    );
+  }, [detail?.progress?.headRequestId]);
 
   const applyDecision = useCallback(
     async (decision: OpeningStartDecision, requestId: string | null, targetCampaignId: string) => {
@@ -418,6 +511,7 @@ export function PlayView({
           return;
         }
         setRetryResolution(isResolvingAction(state.action) ? state.action : null);
+        setHistoryEpoch((value) => value + 1);
         setActOutcome({
           reason: decision.status,
           title:
@@ -439,6 +533,7 @@ export function PlayView({
         setJob(null);
         setPollError(null);
         setRetryResolution(isResolvingAction(state.action) ? state.action : null);
+        setHistoryEpoch((value) => value + 1);
         setActOutcome({
           reason: "interrupted",
           title: "The turn was interrupted",
@@ -473,6 +568,7 @@ export function PlayView({
           title: "The turn was lost",
           error: clientError(decision.message),
         });
+        setHistoryEpoch((value) => value + 1);
         await refreshDetail();
         onAnnounce("The turn was lost. Your action text is kept.");
         return;
@@ -489,6 +585,7 @@ export function PlayView({
           title: "The story moved",
           error: clientError(decision.message),
         });
+        setHistoryEpoch((value) => value + 1);
         onAnnounce("The story moved. Your draft is kept.");
         await refreshDetail();
         return;
@@ -514,6 +611,381 @@ export function PlayView({
       onAnnounce(`The turn did not start. ${clipText(decision.error.message)}`);
     },
     [campaignId, refreshDetail, onAnnounce],
+  );
+
+  const applyRegenerateDecision = useCallback(
+    async (decision: ActStartDecision, state: RegenerateStorageState) => {
+      if (decision.action === "poll") {
+        writeRegenerate(campaignId, {
+          ...state,
+          requestId: decision.requestId ?? state.requestId,
+          jobId: decision.jobId,
+        });
+        setActiveJobId(decision.jobId);
+        setActiveJobKind("regenerate");
+        setJob(null);
+        setRegenerateOutcome(null);
+        setPollError(null);
+        setDetailStatus("ready");
+        const refreshed = await refreshDetail();
+        if (!refreshed) setHistoryEpoch((value) => value + 1);
+        onAnnounce("Regenerate in progress.");
+        return;
+      }
+      if (decision.action === "committed") {
+        clearRegenerate(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        setRegenerateOutcome(null);
+        const refreshed = await refreshDetail();
+        if (!refreshed) setHistoryEpoch((value) => value + 1);
+        onAnnounce("Turn regenerated.");
+        return;
+      }
+      if (decision.action === "terminal") {
+        // An unverified result keeps the stored request id, so Check again can replay it.
+        const confirm = decideTerminalFailure(decision.code).action === "confirm";
+        if (!confirm) clearRegenerate(campaignId);
+        const targetTurnId = state.targetTurnId;
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        const refreshed = await refreshDetail();
+        const outcomeHeadRequestId = refreshed?.progress?.headRequestId ?? currentHeadRequestIdRef.current;
+        if (confirm) {
+          setRegenerateOutcome({
+            reason: "unverified",
+            title: "The result is not confirmed yet",
+            message: decision.message,
+            targetTurnId,
+            retryable: false,
+            unverified: true,
+            headRequestId: outcomeHeadRequestId,
+          });
+          onAnnounce("The result is not confirmed yet. Check again to see whether the turn was saved.");
+          return;
+        }
+        if (!refreshed) setHistoryEpoch((value) => value + 1);
+        setRegenerateOutcome({
+          reason: decision.status,
+          title:
+            jobFailureTitle(decision.code) ??
+            (decision.status === "cancelled" ? "The regenerate was cancelled" : "The regenerate failed"),
+          message: decision.message,
+          targetTurnId,
+          retryable: targetTurnId !== null,
+          unverified: false,
+          headRequestId: outcomeHeadRequestId,
+        });
+        onAnnounce(
+          decision.status === "cancelled"
+            ? "The regenerate was cancelled. The head stayed at the earlier turn."
+            : `The regenerate failed. ${clipText(decision.message)}`,
+        );
+        return;
+      }
+      if (decision.action === "interrupted") {
+        clearRegenerate(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        const refreshed = await refreshDetail();
+        if (!refreshed) setHistoryEpoch((value) => value + 1);
+        setRegenerateOutcome({
+          reason: "interrupted",
+          title: "The regenerate was interrupted",
+          message: decision.message,
+          targetTurnId: state.targetTurnId,
+          retryable: state.targetTurnId !== null,
+          unverified: false,
+          headRequestId: refreshed?.progress?.headRequestId ?? currentHeadRequestIdRef.current,
+        });
+        onAnnounce("The regenerate was interrupted. Retry sends a new request for the same turn.");
+        return;
+      }
+      if (decision.action === "head_conflict") {
+        clearRegenerate(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        const refreshed = await refreshDetail();
+        if (!refreshed) setHistoryEpoch((value) => value + 1);
+        setRegenerateOutcome({
+          reason: "head_conflict",
+          title: "The story moved",
+          message: decision.message,
+          targetTurnId: null,
+          retryable: false,
+          unverified: false,
+          headRequestId: refreshed?.progress?.headRequestId ?? currentHeadRequestIdRef.current,
+        });
+        onAnnounce("The story moved. History and Play now show the current head.");
+        return;
+      }
+      if (decision.action === "turn_lost") {
+        clearRegenerate(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        const refreshed = await refreshDetail();
+        if (!refreshed) setHistoryEpoch((value) => value + 1);
+        setRegenerateOutcome({
+          reason: "turn_lost",
+          title: "The turn was lost",
+          message: decision.message,
+          targetTurnId: null,
+          retryable: false,
+          unverified: false,
+          headRequestId: refreshed?.progress?.headRequestId ?? currentHeadRequestIdRef.current,
+        });
+        onAnnounce("The turn was lost and cannot be regenerated.");
+        return;
+      }
+      if (decision.action === "rejoin") {
+        // The busy job may belong to another request. Its id is tracked in
+        // memory only, so this tab's stored regenerate identity is kept.
+        setActiveJobId(decision.jobId);
+        setActiveJobKind("regenerate");
+        setJob(null);
+        setRegenerateOutcome(null);
+        setPollError(null);
+        setDetailStatus("ready");
+        onAnnounce("Regenerate in progress.");
+        return;
+      }
+      const keepsStored = regenerateErrorOffersCheckAgain(decision);
+      if (decision.clearStored) clearRegenerate(campaignId);
+      setActiveJobId(null);
+      setActiveJobKind(null);
+      setJob(null);
+      setPollError(null);
+      const message = historyErrorMessage(decision.error);
+      const running = decision.error.kind === "job_running";
+      let refreshed: CampaignDetailResponse | null = null;
+      if (decision.error.kind === "conflict") {
+        refreshed = await refreshDetail();
+        if (!refreshed) setHistoryEpoch((value) => value + 1);
+      }
+      setRegenerateOutcome({
+        reason: decision.error.code ?? decision.error.kind,
+        title: running
+          ? "A turn is in progress"
+          : keepsStored
+            ? "The result is not confirmed yet"
+            : "The turn was not regenerated",
+        message,
+        targetTurnId: keepsStored ? state.targetTurnId : null,
+        retryable: false,
+        unverified: keepsStored,
+        headRequestId: refreshed?.progress?.headRequestId ?? currentHeadRequestIdRef.current,
+      });
+      if (running && state.targetTurnId) {
+        setHistoryEpoch((value) => value + 1);
+      }
+      if (running) {
+        onAnnounce("A turn is in progress.");
+      } else if (keepsStored && decision.error.kind === "conflict") {
+        onAnnounce("The campaign changed elsewhere. Reloaded the latest campaign. Check again.");
+      } else if (keepsStored) {
+        onAnnounce("The result is not confirmed yet. Check again with the same request.");
+      } else {
+        onAnnounce(`The turn was not regenerated. ${clipText(message)}`);
+      }
+    },
+    [campaignId, refreshDetail, onAnnounce],
+  );
+
+  const submitRegenerate = useCallback(
+    async (state: RegenerateStorageState, lockHeld = false) => {
+      if (!lockHeld && !beginRegeneratePending()) return;
+      try {
+        const payload = regenerateRequestPayload(state);
+        if (!payload) {
+          clearRegenerate(campaignId);
+          return;
+        }
+        writeRegenerate(campaignId, state);
+        setRegenerateOutcome(null);
+        setPollError(null);
+        try {
+          const response = await startRegenerate(
+            campaignId,
+            payload.requestId,
+            payload.targetTurnId,
+            payload.expectedHeadRequestId,
+          );
+          await applyRegenerateDecision(decideActStartPayload(response), state);
+        } catch (error: unknown) {
+          await applyRegenerateDecision(decideRegenerateStartError(toMappedError(error)), state);
+        }
+      } finally {
+        endRegeneratePending();
+      }
+    },
+    [campaignId, applyRegenerateDecision, beginRegeneratePending, endRegeneratePending],
+  );
+
+  const startRegenerateRequest = useCallback(
+    async (targetTurnId: string) => {
+      if (
+        regenerateRequestLocked({
+          activeJobId,
+          regeneratePending: regeneratePendingLock.current.pending,
+        })
+      ) {
+        return;
+      }
+      const headRequestId = detail?.progress?.headRequestId ?? null;
+      if (!headRequestId) {
+        setRegenerateOutcome({
+          reason: "head_conflict",
+          title: "The campaign head is not ready",
+          message: "Refresh History and try again.",
+          targetTurnId: null,
+          retryable: false,
+          unverified: false,
+          headRequestId: null,
+        });
+        onAnnounce("The campaign head is not ready to regenerate.");
+        return;
+      }
+      let state: RegenerateStorageState;
+      try {
+        state = createRegenerateState({
+          targetTurnId,
+          expectedHeadRequestId: headRequestId,
+          createId: () => generateRequestId(),
+        });
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : "A request id could not be created.";
+        setRegenerateOutcome({
+          reason: "request",
+          title: "The turn was not regenerated",
+          message,
+          targetTurnId: null,
+          retryable: false,
+          unverified: false,
+          headRequestId,
+        });
+        onAnnounce(`The turn was not regenerated. ${clipText(message)}`);
+        return;
+      }
+      clearAct(campaignId);
+      await submitRegenerate(state);
+    },
+    [campaignId, detail?.progress?.headRequestId, activeJobId, submitRegenerate, onAnnounce],
+  );
+
+  const retryRegenerateRequest = useCallback(
+    async (targetTurnId: string) => {
+      if (activeJobId !== null) return;
+      if (!beginRegeneratePending()) return;
+      let handedOff = false;
+      try {
+        const currentLocalHead = currentHeadRequestIdRef.current;
+        const expectedOutcomeHead =
+          outcomeForHead(regenerateOutcome, currentLocalHead)?.headRequestId ?? null;
+        if (!expectedOutcomeHead) {
+          onAnnounce("The story moved. Refresh History and try again.");
+          return;
+        }
+        const fresh = await refreshDetail();
+        if (!fresh) {
+          onAnnounce("Could not refresh the campaign head. Try again.");
+          return;
+        }
+        const currentHeadRequestId = fresh.progress?.headRequestId ?? null;
+        if (!currentHeadRequestId) {
+          onAnnounce("The campaign head is not ready to regenerate.");
+          return;
+        }
+        if (currentHeadRequestId !== expectedOutcomeHead) {
+          setRegenerateOutcome(null);
+          onAnnounce("The story moved. History and Play now show the current head.");
+          return;
+        }
+        let state: RegenerateStorageState;
+        try {
+          const previousBase = readRegenerate(campaignId);
+          const previous: RegenerateStorageState = {
+            ...previousBase,
+            targetTurnId,
+          };
+          state = retryRegenerateState({
+            previous,
+            currentHeadRequestId,
+            createId: () => generateRequestId(),
+          });
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : "A request id could not be created.";
+          setRegenerateOutcome((previous) =>
+            previous
+              ? { ...previous, message, headRequestId: currentHeadRequestId }
+              : {
+                  reason: "request",
+                  title: "The turn was not regenerated",
+                  message,
+                  targetTurnId,
+                  retryable: true,
+                  unverified: false,
+                  headRequestId: currentHeadRequestId,
+                },
+          );
+          onAnnounce(`The turn was not regenerated. ${clipText(message)}`);
+          return;
+        }
+        clearAct(campaignId);
+        handedOff = true;
+        await submitRegenerate(state, true);
+      } finally {
+        if (!handedOff) endRegeneratePending();
+      }
+    },
+    [
+      campaignId,
+      refreshDetail,
+      activeJobId,
+      regenerateOutcome,
+      submitRegenerate,
+      beginRegeneratePending,
+      endRegeneratePending,
+      onAnnounce,
+    ],
+  );
+
+  const checkAgainRegenerate = useCallback(async () => {
+    if (
+      regenerateRequestLocked({
+        activeJobId,
+        regeneratePending: regeneratePendingLock.current.pending,
+      })
+    ) {
+      return;
+    }
+    const stored = readRegenerate(campaignId);
+    if (!regenerateRequestPayload(stored)) {
+      setRegenerateOutcome(null);
+      await refreshDetail();
+      return;
+    }
+    await submitRegenerate(stored);
+  }, [campaignId, refreshDetail, activeJobId, submitRegenerate]);
+
+  const replayRegenerate = useCallback(
+    async (state: RegenerateStorageState) => {
+      if (!regenerateRequestPayload(state)) {
+        clearRegenerate(campaignId);
+        return;
+      }
+      await submitRegenerate(state);
+    },
+    [campaignId, submitRegenerate],
   );
 
   const replayStoredOpening = useCallback(
@@ -571,6 +1043,9 @@ export function PlayView({
     setLoadError(null);
     setOutcome(null);
     setActOutcome(null);
+    setRegenerateOutcome(null);
+    releasePendingLock(regeneratePendingLock.current);
+    setRegeneratePending(false);
     setPollError(null);
     setActiveJobId(null);
     setActiveJobKind(null);
@@ -594,6 +1069,32 @@ export function PlayView({
         if (decision.action === "show_turn") {
           clearOpening(campaignId);
           setDetailStatus("ready");
+          const storedRegen = readRegenerate(campaignId);
+          const regenDecision = decideRegenerateEntry({
+            inflightJobId: response.progress?.inflightJobId ?? null,
+            stored: storedRegen,
+          });
+          if (regenDecision.action === "poll") {
+            setActiveJobId(regenDecision.jobId);
+            setActiveJobKind("regenerate");
+            setPollError(null);
+            setRegenerateOutcome(null);
+            onAnnounce("Regenerate in progress.");
+            return;
+          }
+          if (regenDecision.action === "replay") {
+            void replayRegenerate({
+              kind: "regenerate",
+              targetTurnId: regenDecision.targetTurnId,
+              requestId: regenDecision.requestId,
+              jobId: null,
+              expectedHeadRequestId: regenDecision.expectedHeadRequestId,
+            });
+            return;
+          }
+          if (!isEmptyRegenerateState(storedRegen) && !storedRegen.requestId) {
+            clearRegenerate(campaignId);
+          }
           const storedAct = readAct(campaignId);
           const actDecision = decideActEntry({
             state: response.state,
@@ -651,7 +1152,15 @@ export function PlayView({
       cancelled = true;
       controller.abort();
     };
-  }, [campaignId, reloadKey, applyDecision, replayStoredOpening, replayStoredAct, onAnnounce]);
+  }, [
+    campaignId,
+    reloadKey,
+    applyDecision,
+    replayStoredOpening,
+    replayStoredAct,
+    replayRegenerate,
+    onAnnounce,
+  ]);
 
   useEffect(() => {
     if (!activeJobId || !activeJobKind) return;
@@ -723,6 +1232,40 @@ export function PlayView({
         return;
       }
       const storedAct = readAct(campaignId);
+      if (activeJobKind === "regenerate") {
+        const storedRegen = readRegenerate(campaignId);
+        const gone = decideRegenerateJobGone(storedRegen);
+        if (gone.action === "replay") {
+          setActiveJobId(null);
+          setActiveJobKind(null);
+          setJob(null);
+          setPollError(null);
+          void submitRegenerate({
+            ...storedRegen,
+            jobId: null,
+            requestId: gone.requestId,
+            targetTurnId: gone.targetTurnId,
+            expectedHeadRequestId: gone.expectedHeadRequestId,
+          });
+          return;
+        }
+        clearRegenerate(campaignId);
+        setActiveJobId(null);
+        setActiveJobKind(null);
+        setJob(null);
+        setPollError(null);
+        setRegenerateOutcome({
+          reason: "interrupted",
+          title: "The regenerate was interrupted",
+          message: "The regenerate job was lost. Retry sends a new request for the same turn.",
+          targetTurnId: storedRegen.targetTurnId,
+          retryable: storedRegen.targetTurnId !== null,
+          unverified: false,
+          headRequestId: fresh.progress?.headRequestId ?? currentHeadRequestIdRef.current,
+        });
+        onAnnounce("The regenerate was interrupted. Retry sends a new request for the same turn.");
+        return;
+      }
       const gone = decideActJobGone({
         headRequestId: fresh.progress?.headRequestId ?? null,
         inflightJobId: fresh.progress?.inflightJobId ?? null,
@@ -770,6 +1313,8 @@ export function PlayView({
     const finishForeignJob = async () => {
       if (activeJobKind === "opening") {
         clearOpening(campaignId);
+      } else if (activeJobKind === "regenerate") {
+        clearRegenerate(campaignId);
       } else {
         clearAct(campaignId);
       }
@@ -795,6 +1340,19 @@ export function PlayView({
           message: "Wait until the other job finishes, then try again.",
         });
         onAnnounce("Another job is using this campaign.");
+      } else if (activeJobKind === "regenerate") {
+        const storedRegen = readRegenerate(campaignId);
+        clearRegenerate(campaignId);
+        setRegenerateOutcome({
+          reason: "busy",
+          title: "Another job is using this campaign",
+          message: "Wait until the other job finishes, then try again.",
+          targetTurnId: storedRegen.targetTurnId,
+          retryable: false,
+          unverified: false,
+          headRequestId: currentHeadRequestIdRef.current,
+        });
+        onAnnounce("Another job is using this campaign.");
       } else {
         clearAct(campaignId);
         setActOutcome({
@@ -804,6 +1362,7 @@ export function PlayView({
         });
         onAnnounce("Another job is using this campaign.");
       }
+      setHistoryEpoch((value) => value + 1);
     };
 
     const poll = async () => {
@@ -820,12 +1379,23 @@ export function PlayView({
         const synced = Date.now();
         setJobSyncedAt(synced);
         setNowMs(synced);
-        if (view.kind !== activeJobKind) {
+        const jobKindMatches =
+          activeJobKind === "regenerate"
+            ? view.kind === "opening" ||
+              view.kind === "act" ||
+              view.kind === "roll" ||
+              view.kind === "back_off"
+            : view.kind === activeJobKind;
+        if (!jobKindMatches) {
           handleOtherJob();
           return;
         }
         const storedRequestId =
-          activeJobKind === "opening" ? readOpening(campaignId).requestId : readAct(campaignId).requestId;
+          activeJobKind === "opening"
+            ? readOpening(campaignId).requestId
+            : activeJobKind === "regenerate"
+              ? readRegenerate(campaignId).requestId
+              : readAct(campaignId).requestId;
         if (isForeignJob(storedRequestId, view.requestId)) {
           // Another request's job: track it for display and polling only.
           if (!isActiveJobStatus(view.status)) {
@@ -835,6 +1405,13 @@ export function PlayView({
         } else if (view.requestId && isActiveJobStatus(view.status)) {
           if (activeJobKind === "opening") {
             writeOpening(campaignId, { requestId: view.requestId, jobId: view.jobId });
+          } else if (activeJobKind === "regenerate") {
+            const storedRegen = readRegenerate(campaignId);
+            writeRegenerate(campaignId, {
+              ...storedRegen,
+              requestId: view.requestId,
+              jobId: view.jobId,
+            });
           } else {
             const storedAct = readAct(campaignId);
             writeAct(campaignId, {
@@ -850,6 +1427,11 @@ export function PlayView({
               { action: "committed", turnId: view.turnId ?? "" },
               view.requestId,
               campaignId,
+            );
+          } else if (activeJobKind === "regenerate") {
+            await applyRegenerateDecision(
+              { action: "committed", turnId: view.turnId ?? "" },
+              readRegenerate(campaignId),
             );
           } else {
             await applyActDecision({ action: "committed", turnId: view.turnId ?? "" }, readAct(campaignId));
@@ -869,6 +1451,21 @@ export function PlayView({
               },
               view.requestId,
               campaignId,
+            );
+          } else if (activeJobKind === "regenerate") {
+            await applyRegenerateDecision(
+              {
+                action: "terminal",
+                status: view.status,
+                message:
+                  view.status === "cancelled"
+                    ? "The regenerate was cancelled before it finished."
+                    : (view.error?.message ?? "The regenerate failed."),
+                code: view.error?.code ?? null,
+                clearStored: true,
+                freshRequestId: true,
+              },
+              readRegenerate(campaignId),
             );
           } else {
             await applyActDecision(
@@ -937,7 +1534,9 @@ export function PlayView({
     pollAttempt,
     applyDecision,
     applyActDecision,
+    applyRegenerateDecision,
     replayStoredAct,
+    submitRegenerate,
     refreshDetail,
     onAnnounce,
   ]);
@@ -975,6 +1574,21 @@ export function PlayView({
             view.requestId,
             campaignId,
           );
+        } else if (kind === "regenerate") {
+          await applyRegenerateDecision(
+            {
+              action: "terminal",
+              status: view.status,
+              message:
+                view.status === "cancelled"
+                  ? "The regenerate was cancelled before it finished."
+                  : (view.error?.message ?? "The regenerate failed."),
+              code: view.error?.code ?? null,
+              clearStored: true,
+              freshRequestId: true,
+            },
+            readRegenerate(campaignId),
+          );
         } else {
           await applyActDecision(
             {
@@ -993,6 +1607,11 @@ export function PlayView({
       } else if (view.status === "committed") {
         if (kind === "opening") {
           await applyDecision({ action: "committed", turnId: view.turnId ?? "" }, view.requestId, campaignId);
+        } else if (kind === "regenerate") {
+          await applyRegenerateDecision(
+            { action: "committed", turnId: view.turnId ?? "" },
+            readRegenerate(campaignId),
+          );
         } else {
           await applyActDecision({ action: "committed", turnId: view.turnId ?? "" }, readAct(campaignId));
         }
@@ -1003,7 +1622,7 @@ export function PlayView({
       const mapped = toMappedError(error);
       setPollError(mapped);
       onAnnounce(
-        `Could not cancel the ${kind === "opening" ? "opening" : "turn"}. ${clipText(mapped.message)}`,
+        `Could not cancel the ${kind === "opening" ? "opening" : kind === "regenerate" ? "regenerate" : "turn"}. ${clipText(mapped.message)}`,
       );
     } finally {
       setCancelling(false);
@@ -1029,7 +1648,7 @@ export function PlayView({
   };
 
   const startActRequest = async () => {
-    if (sending) return;
+    if (sending || regeneratePendingLock.current.pending) return;
     const headRequestId = detail?.progress?.headRequestId ?? null;
     const pendingCheckNow = detail?.headTurn?.stateAfter.pendingCheck ?? null;
     if (pendingCheckNow) {
@@ -1051,6 +1670,7 @@ export function PlayView({
       expectedHeadRequestId: headRequestId,
       action,
     };
+    clearRegenerate(campaignId);
     writeAct(campaignId, state);
     setSending(true);
     setActOutcome(null);
@@ -1067,7 +1687,7 @@ export function PlayView({
   };
 
   const startResolutionRequest = async (kind: "roll" | "back_off", checkId: string) => {
-    if (sending || activeJobId !== null) return;
+    if (sending || activeJobId !== null || regeneratePendingLock.current.pending) return;
     const headRequestIdNow = detail?.progress?.headRequestId ?? null;
     const pendingNow = detail?.headTurn?.stateAfter.pendingCheck ?? null;
     if (!headRequestIdNow || !pendingNow || pendingNow.id !== checkId) return;
@@ -1079,6 +1699,7 @@ export function PlayView({
       expectedHeadRequestId: headRequestIdNow,
       action,
     };
+    clearRegenerate(campaignId);
     writeAct(campaignId, state);
     setSending(true);
     setActOutcome(null);
@@ -1119,14 +1740,24 @@ export function PlayView({
   const resolutionJobActive =
     activeJobId !== null && (activeJobKind === "roll" || activeJobKind === "back_off");
   const headRequestId = detail?.progress?.headRequestId ?? null;
-  const composerLocked = turnJobActive || sending || pendingCheck !== null;
+  const composerLocked = composerLockedFor({
+    turnJobActive,
+    sending,
+    pendingCheck: pendingCheck !== null,
+    regeneratePending: regeneratePending || regeneratePendingLock.current.pending,
+  });
   const canSend = actSubmissionAvailable({
     pendingCheckPresent: pendingCheck !== null,
     locked: composerLocked,
     text: composer.text,
     hasHeadRequestId: headRequestId !== null,
   });
-  const resolutionBusy = activeJobId !== null || sending;
+  const resolutionBusy =
+    sending ||
+    regenerateRequestLocked({
+      activeJobId,
+      regeneratePending: regeneratePending || regeneratePendingLock.current.pending,
+    });
   const canResolve =
     pendingCheck !== null &&
     resolutionActionAvailable({
@@ -1337,6 +1968,79 @@ export function PlayView({
     );
   };
 
+  const renderRegenerateProgress = () => {
+    if (activeJobKind !== "regenerate" && !regeneratePending) return null;
+    if (regeneratePending && activeJobKind !== "regenerate") {
+      return (
+        <div className="tavola-notice" data-testid="history-regenerate-running" data-state="pending">
+          <p className="tavola-label" data-testid="history-regenerate-pending">
+            Regenerating…
+          </p>
+          <p data-testid="history-regenerate-starting">Starting the regenerate.</p>
+        </div>
+      );
+    }
+    return (
+      <div className="tavola-notice" data-testid="history-regenerate-running">
+        {job?.status === "committing" ? (
+          <>
+            <p className="tavola-label" data-testid="history-regenerate-finishing">
+              Finishing
+            </p>
+            <p>
+              Elapsed time:{" "}
+              <span data-testid="history-regenerate-elapsed">{formatElapsedTime(elapsedMs)}</span>
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="tavola-label">Regenerate in progress</p>
+            {job ? (
+              <p>
+                Elapsed time:{" "}
+                <span data-testid="history-regenerate-elapsed">{formatElapsedTime(elapsedMs)}</span>
+              </p>
+            ) : (
+              <p data-testid="history-regenerate-starting">Starting the regenerate.</p>
+            )}
+            {job?.status === "running" ? (
+              <div className="tavola-actions">
+                <button
+                  type="button"
+                  data-testid="history-regenerate-cancel"
+                  onClick={() => void cancelRunning()}
+                  disabled={cancelling}
+                >
+                  {cancelling ? "Cancelling..." : "Cancel"}
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
+        {pollError ? (
+          <ErrorBox
+            title="Could not get the regenerate status"
+            error={pollError}
+            testId="history-regenerate-poll-error"
+          >
+            <div className="tavola-actions">
+              <button
+                type="button"
+                data-testid="history-regenerate-poll-retry"
+                onClick={() => {
+                  setPollError(null);
+                  setPollAttempt((value) => value + 1);
+                }}
+              >
+                Retry
+              </button>
+            </div>
+          </ErrorBox>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderComposer = () => (
     <section className="tavola-section" aria-labelledby="tavola-composer-heading" data-testid="composer">
       <h3 id="tavola-composer-heading">Your action</h3>
@@ -1475,6 +2179,30 @@ export function PlayView({
     : null;
   const moveLine = turn ? turnMoveLine(turn.move, turn.stateAfter.pressures) : null;
   const triggeredConsequences = turn ? turnTriggeredConsequences(turn.stateAfter, turn.kind) : [];
+  const regenerateWaiting = regeneratePending || regeneratePendingLock.current.pending;
+  const regenerateProgressElement =
+    activeJobKind === "regenerate" || regenerateWaiting ? renderRegenerateProgress() : null;
+  const visibleRegenerateOutcome = outcomeForHead(regenerateOutcome, detail?.progress?.headRequestId ?? null);
+  const historyView = detail ? (
+    <HistoryView
+      campaignId={campaignId}
+      campaignState={detail.state}
+      campaignRevision={detail.revision}
+      headTurnId={detail.progress?.headTurnId ?? null}
+      headRequestId={detail.progress?.headRequestId ?? null}
+      historyEpoch={historyEpoch}
+      jobActive={activeJobId !== null || regenerateWaiting}
+      regenerateProgress={regenerateProgressElement}
+      regenerateOutcome={visibleRegenerateOutcome}
+      onStartRegenerate={(targetTurnId) => void startRegenerateRequest(targetTurnId)}
+      onRetryRegenerate={(targetTurnId) => void retryRegenerateRequest(targetTurnId)}
+      onCheckAgainRegenerate={() => void checkAgainRegenerate()}
+      onHeadMoved={applyHeadMoved}
+      onRefreshHead={refreshDetail}
+      onCampaignUpdated={applyCampaignWrite}
+      onAnnounce={onAnnounce}
+    />
+  ) : null;
 
   return (
     <section className="tavola-section" aria-labelledby="tavola-play-heading" data-testid="play-screen">
@@ -1756,17 +2484,66 @@ export function PlayView({
                     </section>
                   ) : null}
                   {renderPendingCheck()}
+                  {regenerateProgressElement}
                   {renderComposer()}
                 </>
+              ) : campaignTab === "history" ? (
+                historyView
               ) : (
                 <CampaignView
                   campaignId={campaignId}
                   tab={campaignTab}
                   headTurn={turn}
                   headRequestId={headRequestId}
+                  locked={correctionFormsLocked({ turnJobActive, regeneratePending: regenerateWaiting })}
                   onRefreshHead={refreshDetail}
                   onAnnounce={onAnnounce}
                 />
+              )}
+            </div>
+          ) : (turnLost || headMissingActive) && (detail.progress?.nodeCount ?? 0) > 0 ? (
+            <div className="tavola-stack" data-testid="play-turn">
+              <div
+                className="tavola-tabs"
+                role="group"
+                aria-label="Campaign sections"
+                data-testid="campaign-tabs"
+              >
+                {TABS.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    data-testid={`tab-${entry.id}`}
+                    aria-pressed={campaignTab === entry.id}
+                    onClick={() => setCampaignTab(entry.id)}
+                  >
+                    {entry.label}
+                  </button>
+                ))}
+              </div>
+              {campaignTab === "history" ? (
+                historyView
+              ) : (
+                <>
+                  {!turnLost ? (
+                    <div className="tavola-notice" data-testid="turn-lost-notice">
+                      <p className="tavola-label">Turn lost</p>
+                      <p>The stored opening turn could not be loaded. It is marked as lost.</p>
+                    </div>
+                  ) : null}
+                  <div className="tavola-actions">
+                    <button
+                      type="button"
+                      data-testid="play-open-setup"
+                      onClick={() => onOpenSetup(campaignId)}
+                    >
+                      Open setup
+                    </button>
+                  </div>
+                  <p className="tavola-muted" data-testid="play-head-unavailable">
+                    Play and record tabs need a loaded head turn. Open History to branch or load a save point.
+                  </p>
+                </>
               )}
             </div>
           ) : turnLost || headMissingActive ? (

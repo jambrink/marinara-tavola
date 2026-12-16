@@ -447,6 +447,231 @@ export function parseStoredActState(raw: string | null): ActStorageState {
   };
 }
 
+export function regenerateStorageKey(campaignId: string): string {
+  return `${SESSION_KEY_PREFIX}regenerate:${campaignId}`;
+}
+
+export interface RegenerateStorageState {
+  kind: "regenerate";
+  targetTurnId: string | null;
+  requestId: string | null;
+  jobId: string | null;
+  expectedHeadRequestId: string | null;
+}
+
+export const EMPTY_REGENERATE_STATE: Readonly<RegenerateStorageState> = Object.freeze({
+  kind: "regenerate",
+  targetTurnId: null,
+  requestId: null,
+  jobId: null,
+  expectedHeadRequestId: null,
+});
+
+export function isEmptyRegenerateState(state: RegenerateStorageState): boolean {
+  return (
+    state.targetTurnId === null &&
+    state.requestId === null &&
+    state.jobId === null &&
+    state.expectedHeadRequestId === null
+  );
+}
+
+export function serializeRegenerateState(state: RegenerateStorageState): string {
+  return JSON.stringify({
+    kind: "regenerate",
+    targetTurnId: isValidTurnId(state.targetTurnId) ? state.targetTurnId : null,
+    requestId: isValidRequestId(state.requestId) ? state.requestId : null,
+    jobId: parseStoredJobId(state.jobId),
+    expectedHeadRequestId: isValidRequestId(state.expectedHeadRequestId) ? state.expectedHeadRequestId : null,
+  });
+}
+
+export function parseStoredRegenerateState(raw: string | null): RegenerateStorageState {
+  if (!raw) return { ...EMPTY_REGENERATE_STATE };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ...EMPTY_REGENERATE_STATE };
+  }
+  if (!isRecord(parsed) || parsed.kind !== "regenerate") return { ...EMPTY_REGENERATE_STATE };
+  return {
+    kind: "regenerate",
+    targetTurnId: isValidTurnId(parsed.targetTurnId) ? parsed.targetTurnId : null,
+    requestId: isValidRequestId(parsed.requestId) ? parsed.requestId : null,
+    jobId: parseStoredJobId(typeof parsed.jobId === "string" ? parsed.jobId : null),
+    expectedHeadRequestId: isValidRequestId(parsed.expectedHeadRequestId)
+      ? parsed.expectedHeadRequestId
+      : null,
+  };
+}
+
+export function createRegenerateState(input: {
+  targetTurnId: string;
+  expectedHeadRequestId: string;
+  createId: () => string;
+}): RegenerateStorageState {
+  if (!isValidTurnId(input.targetTurnId)) {
+    throw new Error("A turn id is required to regenerate.");
+  }
+  if (!isValidRequestId(input.expectedHeadRequestId)) {
+    throw new Error("The campaign head request id is not ready.");
+  }
+  const requestId = input.createId();
+  if (!isValidRequestId(requestId)) {
+    throw new Error("A secure random source is not available.");
+  }
+  return {
+    kind: "regenerate",
+    targetTurnId: input.targetTurnId,
+    requestId,
+    jobId: null,
+    expectedHeadRequestId: input.expectedHeadRequestId,
+  };
+}
+
+// Retry after a failed, cancelled, or interrupted regenerate targets the same
+// turn with a fresh request id. The expected head is the current rewound head.
+export function retryRegenerateState(input: {
+  previous: RegenerateStorageState;
+  currentHeadRequestId: string;
+  createId: () => string;
+}): RegenerateStorageState {
+  const targetTurnId = input.previous.targetTurnId;
+  if (!targetTurnId || !isValidTurnId(targetTurnId)) {
+    throw new Error("A regenerate target is required to retry.");
+  }
+  return createRegenerateState({
+    targetTurnId,
+    expectedHeadRequestId: input.currentHeadRequestId,
+    createId: input.createId,
+  });
+}
+
+export function regenerateRequestPayload(
+  state: RegenerateStorageState,
+): { requestId: string; targetTurnId: string; expectedHeadRequestId: string } | null {
+  if (!state.requestId || !state.targetTurnId || !state.expectedHeadRequestId) return null;
+  return {
+    requestId: state.requestId,
+    targetTurnId: state.targetTurnId,
+    expectedHeadRequestId: state.expectedHeadRequestId,
+  };
+}
+
+export type RegenerateEntryDecision =
+  | { action: "poll"; jobId: string; requestId: string | null }
+  | { action: "replay"; requestId: string; targetTurnId: string; expectedHeadRequestId: string }
+  | { action: "none" };
+
+export function decideRegenerateEntry(input: {
+  inflightJobId: string | null;
+  stored: RegenerateStorageState;
+}): RegenerateEntryDecision {
+  const { stored } = input;
+  if (stored.jobId) return { action: "poll", jobId: stored.jobId, requestId: stored.requestId };
+  if (stored.requestId && stored.targetTurnId && stored.expectedHeadRequestId) {
+    if (input.inflightJobId) {
+      return { action: "poll", jobId: input.inflightJobId, requestId: stored.requestId };
+    }
+    return {
+      action: "replay",
+      requestId: stored.requestId,
+      targetTurnId: stored.targetTurnId,
+      expectedHeadRequestId: stored.expectedHeadRequestId,
+    };
+  }
+  return { action: "none" };
+}
+
+export type RegenerateJobGoneDecision =
+  | { action: "replay"; requestId: string; targetTurnId: string; expectedHeadRequestId: string }
+  | { action: "lost" };
+
+export function decideRegenerateJobGone(stored: RegenerateStorageState): RegenerateJobGoneDecision {
+  if (stored.requestId && stored.targetTurnId && stored.expectedHeadRequestId) {
+    return {
+      action: "replay",
+      requestId: stored.requestId,
+      targetTurnId: stored.targetTurnId,
+      expectedHeadRequestId: stored.expectedHeadRequestId,
+    };
+  }
+  return { action: "lost" };
+}
+
+export function decideRegenerateStartError(error: MappedError): ActStartDecision {
+  if (error.kind === "interrupted") {
+    return { action: "interrupted", message: error.message, clearStored: true, freshRequestId: true };
+  }
+  if (error.kind === "turn_lost" || error.kind === "regenerate_lost") {
+    return { action: "turn_lost", message: error.message, clearStored: true, freshRequestId: true };
+  }
+  if (error.kind === "head_conflict") {
+    return {
+      action: "head_conflict",
+      message: "The story moved. History and Play now show the current head.",
+      clearStored: true,
+      freshRequestId: true,
+    };
+  }
+  if (error.kind === "job_running") {
+    // The busy job may be this tab's own regenerate. Rejoin by its job id and
+    // keep the stored request identity so polling can confirm ownership.
+    if (error.jobId) return { action: "rejoin", jobId: error.jobId };
+    return { action: "error", error, clearStored: true, freshRequestId: true };
+  }
+  if (error.kind === "network" || error.kind === "conflict" || error.kind === "unverified") {
+    return { action: "error", error, clearStored: false, freshRequestId: false };
+  }
+  // Definite failures clear the stored request and show a plain error. A retry
+  // uses a fresh request id.
+  return { action: "error", error, clearStored: true, freshRequestId: true };
+}
+
+export function regenerateErrorOffersCheckAgain(decision: ActStartDecision): boolean {
+  return decision.action === "error" && decision.clearStored === false;
+}
+
+export interface PendingLockState {
+  pending: boolean;
+}
+
+// Synchronous guard for a pending retry/start request. A second click before
+// React re-renders sees pending true and is refused.
+export function acquirePendingLock(state: PendingLockState): boolean {
+  if (state.pending) return false;
+  state.pending = true;
+  return true;
+}
+
+export function releasePendingLock(state: PendingLockState): void {
+  state.pending = false;
+}
+
+export function regenerateRequestLocked(input: {
+  activeJobId: string | null;
+  regeneratePending: boolean;
+}): boolean {
+  return input.regeneratePending === true || input.activeJobId !== null;
+}
+
+export function composerLocked(input: {
+  turnJobActive: boolean;
+  sending: boolean;
+  pendingCheck: boolean;
+  regeneratePending: boolean;
+}): boolean {
+  return input.turnJobActive || input.sending || input.pendingCheck || input.regeneratePending === true;
+}
+
+export function correctionFormsLocked(input: {
+  turnJobActive: boolean;
+  regeneratePending: boolean;
+}): boolean {
+  return input.turnJobActive === true || input.regeneratePending === true;
+}
+
 export type OpeningStartPayload =
   | { kind: "job"; jobId: string; requestId: string | null; turnId: string | null }
   | { kind: "committed"; turnId: string }
@@ -577,6 +802,13 @@ export type MappedErrorKind =
   | "unsupported"
   | "connection_unavailable"
   | "turn_lost"
+  | "regenerate_correction"
+  | "regenerate_lost"
+  | "regenerate_revealed"
+  | "not_in_version_group"
+  | "save_points_full"
+  | "turn_not_indexed"
+  | "save_point_not_found"
   | "unverified";
 
 export interface ServerIssue {
@@ -757,6 +989,55 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       ...base,
       kind: "turn_lost",
       message: serverMessage ?? "The stored turn for this request was lost.",
+    };
+  }
+  if (status === 409 && code === "regenerate_correction") {
+    return {
+      ...base,
+      kind: "regenerate_correction",
+      message: "A correction turn cannot be regenerated.",
+    };
+  }
+  if (status === 409 && code === "regenerate_lost") {
+    return {
+      ...base,
+      kind: "regenerate_lost",
+      message: "This turn was lost and cannot be regenerated.",
+    };
+  }
+  if (status === 409 && code === "regenerate_revealed") {
+    return {
+      ...base,
+      kind: "regenerate_revealed",
+      message: "A version of this turn already revealed its check result, so it cannot be regenerated.",
+    };
+  }
+  if (status === 409 && code === "not_in_version_group") {
+    return {
+      ...base,
+      kind: "not_in_version_group",
+      message: "The turn is not another version of the current head.",
+    };
+  }
+  if (status === 409 && code === "save_points_full") {
+    return {
+      ...base,
+      kind: "save_points_full",
+      message: "A campaign can keep at most 100 save points.",
+    };
+  }
+  if (status === 409 && code === "turn_not_indexed") {
+    return {
+      ...base,
+      kind: "turn_not_indexed",
+      message: "The turn is not in campaign history.",
+    };
+  }
+  if (status === 404 && code === "save_point_not_found") {
+    return {
+      ...base,
+      kind: "save_point_not_found",
+      message: "Save point not found.",
     };
   }
   if (status === 503 && code === "publication_unverified") {
@@ -1977,4 +2258,345 @@ export function formatUpdatedAt(iso: string, locale = "en"): string {
   } catch {
     return date.toISOString();
   }
+}
+
+export function turnKindLabel(kind: string): string {
+  if (kind === "opening") return "Opening";
+  if (kind === "act") return "Act";
+  if (kind === "correction") return "Correction";
+  if (kind === "roll") return "Roll";
+  if (kind === "back_off") return "Back off";
+  return kind;
+}
+
+export interface VersionEntryInput {
+  turnId: string;
+  createdAt?: string | null;
+}
+
+export interface VersionLabelEntry {
+  turnId: string;
+  position: number;
+  total: number;
+  label: string;
+  isSelected: boolean;
+}
+
+export function versionLabel(position: number, total: number): string {
+  const safeTotal = Number.isFinite(total) ? Math.max(1, Math.floor(total)) : 1;
+  const safePosition = Number.isFinite(position) ? Math.min(safeTotal, Math.max(1, Math.floor(position))) : 1;
+  return `Version ${safePosition} of ${safeTotal}`;
+}
+
+// Orders versions oldest first by createdAt. If any timestamp is missing or
+// invalid, keep the server's recorded order, which is insertion/commit order.
+export function orderVersionEntries<T extends VersionEntryInput>(entries: readonly T[]): T[] {
+  const timed = entries.map((entry) => {
+    const value = entry.createdAt ? Date.parse(entry.createdAt) : Number.NaN;
+    return Number.isFinite(value) ? value : null;
+  });
+  if (timed.some((value) => value === null)) return [...entries];
+  const indexed = entries.map((entry, index) => ({ entry, index, time: timed[index] as number }));
+  indexed.sort((left, right) => {
+    if (left.time !== right.time) return left.time - right.time;
+    return left.index - right.index;
+  });
+  return indexed.map((item) => item.entry);
+}
+
+export function versionEntries(
+  versionTurnIds: readonly string[],
+  createdAtById: Readonly<Record<string, string | null | undefined>>,
+  selectedTurnId: string | null,
+): VersionLabelEntry[] {
+  const seen = new Set<string>();
+  const entries: VersionEntryInput[] = [];
+  for (const turnId of versionTurnIds) {
+    if (typeof turnId !== "string" || turnId.length === 0 || seen.has(turnId)) continue;
+    seen.add(turnId);
+    const createdAt = createdAtById[turnId] ?? null;
+    entries.push({ turnId, createdAt });
+  }
+  const ordered = orderVersionEntries(entries);
+  const total = ordered.length;
+  return ordered.map((entry, index) => ({
+    turnId: entry.turnId,
+    position: index + 1,
+    total,
+    label: versionLabel(index + 1, total),
+    isSelected: selectedTurnId !== null && entry.turnId === selectedTurnId,
+  }));
+}
+
+export function regenerateVisible(input: { kind: string | null; lost: boolean; loadable: boolean }): boolean {
+  return input.kind !== null && input.kind !== "correction" && !input.lost && input.loadable;
+}
+
+export function regenerateAvailable(input: {
+  kind: string | null;
+  lost: boolean;
+  loadable: boolean;
+  busy: boolean;
+}): boolean {
+  return !input.busy && regenerateVisible(input);
+}
+
+export function branchAvailable(input: {
+  turnId: string | null;
+  headTurnId: string | null;
+  lost: boolean;
+  loadable: boolean;
+  busy: boolean;
+}): boolean {
+  return (
+    !input.busy &&
+    input.loadable &&
+    !input.lost &&
+    typeof input.turnId === "string" &&
+    input.turnId.length > 0 &&
+    input.turnId !== input.headTurnId
+  );
+}
+
+export function previousVersionAvailable(input: {
+  selectedTurnId: string | null;
+  headTurnId: string | null;
+  headVersionTurnIds: readonly string[];
+  busy: boolean;
+}): boolean {
+  if (input.busy || !input.selectedTurnId || input.selectedTurnId !== input.headTurnId) return false;
+  if (!input.headVersionTurnIds.includes(input.selectedTurnId)) return false;
+  return input.headVersionTurnIds.some((turnId) => turnId !== input.selectedTurnId);
+}
+
+export function headMoveControlAvailable(input: {
+  busy: boolean;
+  hasHeadRequestId?: boolean;
+  allowNullExpectedHead?: boolean;
+}): boolean {
+  return !input.busy && (input.hasHeadRequestId !== false || input.allowNullExpectedHead === true);
+}
+
+export interface HeadKeyedOutcome {
+  headRequestId: string | null;
+}
+
+export interface HistorySelectionInput {
+  previousHeadTurnId: string | null;
+  nextHeadTurnId: string | null;
+  selectedTurnId: string | null;
+  selectedExplicitly: boolean;
+  selectableTurnIds: readonly string[];
+  fallbackTurnId: string | null;
+}
+
+export interface HistorySelectionResult {
+  selectedTurnId: string | null;
+  selectedExplicitly: boolean;
+}
+
+export function nextHistorySelection(input: HistorySelectionInput): HistorySelectionResult {
+  const selectable = new Set(input.selectableTurnIds);
+  const headChanged = input.previousHeadTurnId !== input.nextHeadTurnId;
+  let selected = input.selectedTurnId;
+  let explicit = input.selectedExplicitly === true;
+  if (headChanged && (selected === null || !explicit || selected === input.previousHeadTurnId)) {
+    selected = input.nextHeadTurnId;
+    explicit = false;
+  }
+  if (selected !== null && selectable.has(selected)) {
+    return { selectedTurnId: selected, selectedExplicitly: explicit };
+  }
+  const fallback =
+    input.fallbackTurnId !== null && selectable.has(input.fallbackTurnId) ? input.fallbackTurnId : null;
+  return { selectedTurnId: fallback, selectedExplicitly: false };
+}
+
+// A regenerate outcome belongs to the head request id it was created against.
+// Once a refresh shows a different head, the stale outcome is ignored so an
+// old Retry can never rewind a newer head.
+export function outcomeForHead<T extends HeadKeyedOutcome>(
+  outcome: T | null,
+  headRequestId: string | null,
+): T | null {
+  if (!outcome) return null;
+  return outcome.headRequestId === headRequestId ? outcome : null;
+}
+
+export interface HeadMoveErrorDecision {
+  title: string;
+  message: string;
+  refreshHead: boolean;
+  refreshHistory: boolean;
+}
+
+export function decideHeadMoveError(error: MappedError): HeadMoveErrorDecision {
+  if (error.kind === "head_conflict") {
+    return {
+      title: "The story moved",
+      message: historyErrorMessage(error),
+      refreshHead: true,
+      refreshHistory: true,
+    };
+  }
+  if (error.kind === "conflict") {
+    return {
+      title: "The campaign changed elsewhere",
+      message: historyErrorMessage(error),
+      refreshHead: true,
+      refreshHistory: true,
+    };
+  }
+  if (error.kind === "job_running") {
+    return {
+      title: "A turn is in progress",
+      message: historyErrorMessage(error),
+      refreshHead: false,
+      refreshHistory: true,
+    };
+  }
+  if (error.kind === "turn_lost" || error.kind === "not_found" || error.kind === "save_point_not_found") {
+    return {
+      title: "The head did not move",
+      message: historyErrorMessage(error),
+      refreshHead: true,
+      refreshHistory: true,
+    };
+  }
+  return {
+    title: "The head did not move",
+    message: historyErrorMessage(error),
+    refreshHead: false,
+    refreshHistory: false,
+  };
+}
+
+export type SavePointNameCheck = { ok: true; name: string } | { ok: false; message: string };
+
+export function normalizeSavePointName(value: unknown): SavePointNameCheck {
+  if (typeof value !== "string") return { ok: false, message: "Enter a save point name." };
+  const name = value.trim();
+  if (name.length === 0) return { ok: false, message: "Enter a save point name." };
+  if (name.length > CAMPAIGN_LIMITS.savePointNameMax) {
+    return {
+      ok: false,
+      message: `Save point names can have at most ${CAMPAIGN_LIMITS.savePointNameMax} characters.`,
+    };
+  }
+  return { ok: true, name };
+}
+
+// Save-point naming is a Campaign document edit, so it stays available while a
+// model job runs. It only needs a valid name, an indexed turn, and room under
+// the campaign save-point cap.
+export function savePointAddAvailable(input: {
+  name: string;
+  turnId: string | null;
+  lost: boolean;
+  savePointCount: number;
+}): boolean {
+  if (!input.turnId || input.lost) return false;
+  if (input.savePointCount >= CAMPAIGN_LIMITS.savePointsMax) return false;
+  return normalizeSavePointName(input.name).ok;
+}
+
+export function savePointLoadAvailable(input: { busy: boolean; lost: boolean; missing: boolean }): boolean {
+  return !input.busy && !input.lost && !input.missing;
+}
+
+export interface HistoryAvailabilityInput {
+  busy: boolean;
+  selectedTurnId: string | null;
+  selectedKind: string | null;
+  selectedLost: boolean;
+  selectedLoadable: boolean;
+  branchLoadable?: boolean;
+  headTurnId: string | null;
+  headRequestId?: string | null;
+  headless?: boolean;
+  headVersionTurnIds: readonly string[];
+  savePointName: string;
+  savePointTurnId: string | null;
+  savePointTurnLost: boolean;
+  savePointCount: number;
+  savePointLoadLost?: boolean;
+  savePointLoadMissing?: boolean;
+}
+
+export interface HistoryAvailability {
+  regenerateVisible: boolean;
+  regenerate: boolean;
+  branch: boolean;
+  previousVersion: boolean;
+  headMove: boolean;
+  savePointAdd: boolean;
+  savePointLoad: boolean;
+}
+
+export function historyAvailability(input: HistoryAvailabilityInput): HistoryAvailability {
+  const busy = input.busy === true;
+  const headReady = input.headRequestId !== null;
+  const headMoveReady =
+    headReady || (input.headless === true && input.headTurnId === null && input.headRequestId === null);
+  const branchLoadable = input.branchLoadable ?? input.selectedLoadable;
+  const regenerateVisibleNow = regenerateVisible({
+    kind: input.selectedKind,
+    lost: input.selectedLost,
+    loadable: input.selectedLoadable,
+  });
+  return {
+    regenerateVisible: regenerateVisibleNow && headReady,
+    regenerate: headReady && !busy && regenerateVisibleNow,
+    branch:
+      headMoveReady &&
+      branchAvailable({
+        turnId: input.selectedTurnId,
+        headTurnId: input.headTurnId,
+        lost: input.selectedLost,
+        loadable: branchLoadable,
+        busy,
+      }),
+    previousVersion:
+      headReady &&
+      previousVersionAvailable({
+        selectedTurnId: input.selectedTurnId,
+        headTurnId: input.headTurnId,
+        headVersionTurnIds: input.headVersionTurnIds,
+        busy,
+      }),
+    headMove: headMoveControlAvailable({ busy, hasHeadRequestId: headMoveReady }),
+    savePointAdd: savePointAddAvailable({
+      name: input.savePointName,
+      turnId: input.savePointTurnId,
+      lost: input.savePointTurnLost,
+      savePointCount: input.savePointCount,
+    }),
+    savePointLoad:
+      headMoveReady &&
+      savePointLoadAvailable({
+        busy,
+        lost: input.savePointLoadLost === true,
+        missing: input.savePointLoadMissing === true,
+      }),
+  };
+}
+
+export function historyErrorMessage(error: MappedError): string {
+  const byKind: Partial<Record<MappedErrorKind, string>> = {
+    job_running: "A turn is in progress. Wait for it to finish, then try again.",
+    head_conflict: "The story moved. History and Play now show the current head.",
+    regenerate_correction: "A correction turn cannot be regenerated.",
+    regenerate_lost: "This turn was lost and cannot be regenerated.",
+    regenerate_revealed:
+      "A version of this turn already revealed its check result, so it cannot be regenerated.",
+    not_in_version_group: "The turn is not another version of the current head.",
+    turn_lost: "The turn was lost and cannot be opened.",
+    turn_not_indexed: "The turn is not in campaign history.",
+    save_point_not_found: "The save point no longer exists.",
+    save_points_full: "A campaign can keep at most 100 save points.",
+    conflict: "The campaign changed elsewhere. Reloaded the latest campaign. Try again.",
+    request_mismatch: "This request was already used for a different action. Start again.",
+    not_found: "The requested item was not found.",
+  };
+  return clipText(byKind[error.kind] ?? error.message);
 }

@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  acquirePendingLock,
   actActionVerb,
   actStorageKey,
   actSubmissionAvailable,
   activeRouteStorageKey,
   applyChoiceToComposer,
+  branchAvailable,
   buildCorrectionEdit,
   CAMPAIGN_FIELD_LIMITS,
   CAMPAIGN_TEXT_FIELDS,
@@ -20,20 +22,27 @@ import {
   choiceKindLabel,
   clipText,
   clientError,
+  composerLocked,
   composerStorageKey,
+  correctionFormsLocked,
   correctionDraftKey,
   correctionDraftsStorageKey,
   correctionFactKindOptions,
   correctionFields,
   correctionStatusOptions,
+  createRegenerateState,
   decideActEntry,
   decideActJobGone,
   decideActStartError,
   decideActStartPayload,
+  decideHeadMoveError,
   decideJobGone,
   decideOpeningEntry,
   decideOpeningStartError,
   decideOpeningStartPayload,
+  decideRegenerateEntry,
+  decideRegenerateJobGone,
+  decideRegenerateStartError,
   elapsedMsForJob,
   emptyCampaignFields,
   emptyComposerDraft,
@@ -45,9 +54,31 @@ import {
   formatUpdatedAt,
   causeLabel,
   CAUSE_LOG_DISPLAY_LIMIT,
+  headMoveControlAvailable,
+  historyAvailability,
+  historyErrorMessage,
+  isEmptyRegenerateState,
+  nextHistorySelection,
+  normalizeSavePointName,
+  orderVersionEntries,
+  outcomeForHead,
+  parseStoredRegenerateState,
   pendingMoveNotice,
   pressureDisplayName,
+  previousVersionAvailable,
   recentCauseEntries,
+  regenerateAvailable,
+  regenerateErrorOffersCheckAgain,
+  regenerateRequestLocked,
+  regenerateRequestPayload,
+  regenerateStorageKey,
+  regenerateVisible,
+  releasePendingLock,
+  retryRegenerateState,
+  savePointAddAvailable,
+  savePointLoadAvailable,
+  serializeRegenerateState,
+  turnKindLabel,
   turnMoveLine,
   turnTriggeredConsequences,
   generateRequestId,
@@ -86,6 +117,8 @@ import {
   shouldSchedulePoll,
   turnJobKindForAction,
   turnResolutionDisplay,
+  versionEntries,
+  versionLabel,
 } from "../src/client/pure.ts";
 import {
   applyCorrectionFieldChange,
@@ -96,7 +129,18 @@ import {
   withoutPlanFields,
 } from "../src/client/pure.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../src/core/transitions.ts";
-import { startAct, startBackOff, startRoll } from "../src/client/api.ts";
+import {
+  addSavePoint,
+  getHistory,
+  getTurn,
+  moveHead,
+  removeSavePoint,
+  renameSavePoint,
+  startAct,
+  startBackOff,
+  startRegenerate,
+  startRoll,
+} from "../src/client/api.ts";
 
 const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
@@ -1705,4 +1749,721 @@ test("Roll turns reveal dice while Back off turns never expose die or outcome fi
 
   assert.equal(turnResolutionDisplay({ kind: "back_off", roll: null, backOff: { checkId: "" } }), null);
   assert.equal(turnResolutionDisplay({ kind: "act", roll: null, backOff: null }), null);
+});
+
+const HISTORY_HEAD_TURN_ID = "tavola:turn:00000000-0000-4000-8000-00000000000a";
+const HISTORY_OTHER_TURN_ID = "tavola:turn:00000000-0000-4000-8000-00000000000b";
+const HISTORY_FRESH_REQUEST_ID = "22222222-3333-4444-8555-666666666666";
+const HISTORY_REWOUND_REQUEST_ID = "33333333-4444-4555-8666-777777777777";
+
+test("regenerate storage round-trips and retry keeps the target with a fresh request id", () => {
+  const state = {
+    kind: "regenerate",
+    targetTurnId: TURN_ID,
+    requestId: REQUEST_ID,
+    jobId: "job-regen",
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+  };
+  assert.notEqual(regenerateStorageKey(CAMPAIGN_ID), regenerateStorageKey(OTHER_CAMPAIGN_ID));
+  assert.equal(
+    new Set([
+      regenerateStorageKey(CAMPAIGN_ID),
+      actStorageKey(CAMPAIGN_ID),
+      openingStorageKey(CAMPAIGN_ID),
+      composerStorageKey(CAMPAIGN_ID),
+    ]).size,
+    4,
+  );
+  const serialized = serializeRegenerateState(state);
+  assert.equal(JSON.parse(serialized).kind, "regenerate");
+  assert.deepEqual(parseStoredRegenerateState(serialized), state);
+  assert.equal(isEmptyRegenerateState(parseStoredRegenerateState(null)), true);
+  assert.equal(isEmptyRegenerateState(state), false);
+  assert.deepEqual(
+    parseStoredRegenerateState(
+      JSON.stringify({
+        kind: "act",
+        targetTurnId: TURN_ID,
+        requestId: REQUEST_ID,
+        jobId: "job-regen",
+        expectedHeadRequestId: HEAD_REQUEST_ID,
+      }),
+    ),
+    { kind: "regenerate", targetTurnId: null, requestId: null, jobId: null, expectedHeadRequestId: null },
+  );
+  const invalid = parseStoredRegenerateState(
+    JSON.stringify({
+      kind: "regenerate",
+      targetTurnId: "bad turn",
+      requestId: "bad id",
+      jobId: "bad job",
+      expectedHeadRequestId: 3,
+    }),
+  );
+  assert.equal(invalid.targetTurnId, null);
+  assert.equal(invalid.requestId, null);
+  assert.equal(invalid.jobId, null);
+  assert.equal(invalid.expectedHeadRequestId, null);
+
+  const created = createRegenerateState({
+    targetTurnId: TURN_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+    createId: () => REQUEST_ID,
+  });
+  assert.deepEqual(created, {
+    kind: "regenerate",
+    targetTurnId: TURN_ID,
+    requestId: REQUEST_ID,
+    jobId: null,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+  });
+  const retry = retryRegenerateState({
+    previous: created,
+    currentHeadRequestId: HISTORY_REWOUND_REQUEST_ID,
+    createId: () => HISTORY_FRESH_REQUEST_ID,
+  });
+  assert.equal(retry.kind, "regenerate");
+  assert.notEqual(retry.kind, "act");
+  assert.equal(retry.targetTurnId, TURN_ID);
+  assert.equal(retry.requestId, HISTORY_FRESH_REQUEST_ID);
+  assert.notEqual(retry.requestId, created.requestId);
+  assert.equal(retry.expectedHeadRequestId, HISTORY_REWOUND_REQUEST_ID);
+  assert.equal(retry.jobId, null);
+  assert.deepEqual(regenerateRequestPayload(retry), {
+    requestId: HISTORY_FRESH_REQUEST_ID,
+    targetTurnId: TURN_ID,
+    expectedHeadRequestId: HISTORY_REWOUND_REQUEST_ID,
+  });
+
+  const replayStored = { ...created, jobId: null };
+  assert.deepEqual(decideRegenerateEntry({ inflightJobId: null, stored: replayStored }), {
+    action: "replay",
+    requestId: REQUEST_ID,
+    targetTurnId: TURN_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+  });
+  assert.deepEqual(decideRegenerateEntry({ inflightJobId: "job-live", stored: replayStored }), {
+    action: "poll",
+    jobId: "job-live",
+    requestId: REQUEST_ID,
+  });
+  assert.deepEqual(decideRegenerateEntry({ inflightJobId: null, stored: state }), {
+    action: "poll",
+    jobId: "job-regen",
+    requestId: REQUEST_ID,
+  });
+  assert.deepEqual(decideRegenerateJobGone(replayStored), {
+    action: "replay",
+    requestId: REQUEST_ID,
+    targetTurnId: TURN_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+  });
+  assert.deepEqual(
+    decideRegenerateJobGone({
+      kind: "regenerate",
+      targetTurnId: TURN_ID,
+      requestId: null,
+      jobId: "job-regen",
+      expectedHeadRequestId: HEAD_REQUEST_ID,
+    }),
+    { action: "lost" },
+  );
+
+  const emptyRegenerate = parseStoredRegenerateState(null);
+  assert.deepEqual(decideRegenerateEntry({ inflightJobId: null, stored: emptyRegenerate }), {
+    action: "none",
+  });
+  assert.deepEqual(decideRegenerateEntry({ inflightJobId: "job-live", stored: emptyRegenerate }), {
+    action: "none",
+  });
+  const partialRegenerate = { ...emptyRegenerate, requestId: REQUEST_ID };
+  assert.deepEqual(decideRegenerateEntry({ inflightJobId: null, stored: partialRegenerate }), {
+    action: "none",
+  });
+  assert.deepEqual(
+    decideRegenerateEntry({
+      inflightJobId: "job-live",
+      stored: { ...emptyRegenerate, requestId: REQUEST_ID },
+    }),
+    { action: "none" },
+  );
+  const partialJobOnly = { ...emptyRegenerate, jobId: "job-1" };
+  assert.deepEqual(decideRegenerateEntry({ inflightJobId: null, stored: partialJobOnly }), {
+    action: "poll",
+    jobId: "job-1",
+    requestId: null,
+  });
+});
+
+test("history eligibility hides regenerate for corrections and lost turns, blocks head moves while busy, and allows save-point naming while busy", () => {
+  assert.equal(turnKindLabel("opening"), "Opening");
+  assert.equal(turnKindLabel("act"), "Act");
+  assert.equal(turnKindLabel("correction"), "Correction");
+  assert.equal(turnKindLabel("roll"), "Roll");
+  assert.equal(turnKindLabel("back_off"), "Back off");
+
+  assert.equal(regenerateVisible({ kind: "act", lost: false, loadable: true }), true);
+  assert.equal(regenerateVisible({ kind: "correction", lost: false, loadable: true }), false);
+  assert.equal(regenerateVisible({ kind: "act", lost: true, loadable: true }), false);
+  assert.equal(regenerateVisible({ kind: "act", lost: false, loadable: false }), false);
+  assert.equal(regenerateVisible({ kind: null, lost: false, loadable: true }), false);
+  assert.equal(regenerateAvailable({ kind: "act", lost: false, loadable: true, busy: false }), true);
+  assert.equal(regenerateAvailable({ kind: "act", lost: false, loadable: true, busy: true }), false);
+  assert.equal(regenerateAvailable({ kind: "correction", lost: false, loadable: true, busy: false }), false);
+  assert.equal(regenerateAvailable({ kind: "act", lost: true, loadable: true, busy: false }), false);
+
+  const branchBase = {
+    turnId: TURN_ID,
+    headTurnId: HISTORY_HEAD_TURN_ID,
+    lost: false,
+    loadable: true,
+    busy: false,
+  };
+  assert.equal(branchAvailable(branchBase), true);
+  assert.equal(branchAvailable({ ...branchBase, busy: true }), false);
+  assert.equal(branchAvailable({ ...branchBase, turnId: HISTORY_HEAD_TURN_ID }), false);
+  assert.equal(branchAvailable({ ...branchBase, lost: true }), false);
+  assert.equal(branchAvailable({ ...branchBase, loadable: false }), false);
+  assert.equal(branchAvailable({ ...branchBase, turnId: null }), false);
+
+  const previousBase = {
+    selectedTurnId: HISTORY_HEAD_TURN_ID,
+    headTurnId: HISTORY_HEAD_TURN_ID,
+    headVersionTurnIds: [HISTORY_HEAD_TURN_ID, HISTORY_OTHER_TURN_ID],
+    busy: false,
+  };
+  assert.equal(previousVersionAvailable(previousBase), true);
+  assert.equal(previousVersionAvailable({ ...previousBase, busy: true }), false);
+  assert.equal(previousVersionAvailable({ ...previousBase, selectedTurnId: HISTORY_OTHER_TURN_ID }), false);
+  assert.equal(
+    previousVersionAvailable({ ...previousBase, headVersionTurnIds: [HISTORY_HEAD_TURN_ID] }),
+    false,
+  );
+  assert.equal(
+    previousVersionAvailable({ ...previousBase, headVersionTurnIds: [HISTORY_OTHER_TURN_ID] }),
+    false,
+  );
+  assert.equal(previousVersionAvailable({ ...previousBase, selectedTurnId: null }), false);
+
+  const busyAvailability = historyAvailability({
+    busy: true,
+    selectedTurnId: HISTORY_HEAD_TURN_ID,
+    selectedKind: "act",
+    selectedLost: false,
+    selectedLoadable: true,
+    headTurnId: HISTORY_HEAD_TURN_ID,
+    headVersionTurnIds: [HISTORY_HEAD_TURN_ID, HISTORY_OTHER_TURN_ID],
+    savePointName: "  Gate  ",
+    savePointTurnId: HISTORY_HEAD_TURN_ID,
+    savePointTurnLost: false,
+    savePointCount: 0,
+    savePointLoadLost: false,
+    savePointLoadMissing: false,
+  });
+  assert.equal(busyAvailability.regenerateVisible, true);
+  assert.equal(busyAvailability.regenerate, false);
+  assert.equal(busyAvailability.branch, false);
+  assert.equal(busyAvailability.previousVersion, false);
+  assert.equal(busyAvailability.headMove, false);
+  assert.equal(busyAvailability.savePointAdd, true);
+  assert.equal(busyAvailability.savePointLoad, false);
+
+  const idleAvailability = historyAvailability({
+    busy: false,
+    selectedTurnId: TURN_ID,
+    selectedKind: "act",
+    selectedLost: false,
+    selectedLoadable: true,
+    headTurnId: HISTORY_HEAD_TURN_ID,
+    headVersionTurnIds: [HISTORY_HEAD_TURN_ID, HISTORY_OTHER_TURN_ID],
+    savePointName: "Gate",
+    savePointTurnId: TURN_ID,
+    savePointTurnLost: false,
+    savePointCount: 99,
+    savePointLoadLost: false,
+    savePointLoadMissing: false,
+  });
+  assert.equal(idleAvailability.regenerate, true);
+  assert.equal(idleAvailability.branch, true);
+  assert.equal(idleAvailability.previousVersion, false);
+  assert.equal(idleAvailability.savePointAdd, true);
+  assert.equal(idleAvailability.savePointLoad, true);
+
+  const headlessAvailability = historyAvailability({
+    busy: false,
+    selectedTurnId: TURN_ID,
+    selectedKind: "act",
+    selectedLost: false,
+    selectedLoadable: true,
+    branchLoadable: true,
+    headTurnId: null,
+    headRequestId: null,
+    headless: true,
+    headVersionTurnIds: [],
+    savePointName: "Gate",
+    savePointTurnId: TURN_ID,
+    savePointTurnLost: false,
+    savePointCount: 0,
+    savePointLoadLost: false,
+    savePointLoadMissing: false,
+  });
+  assert.equal(headlessAvailability.regenerateVisible, false);
+  assert.equal(headlessAvailability.regenerate, false);
+  assert.equal(headlessAvailability.branch, true);
+  assert.equal(headlessAvailability.previousVersion, false);
+  assert.equal(headlessAvailability.headMove, true);
+  assert.equal(headlessAvailability.savePointLoad, true);
+
+  assert.equal(
+    savePointAddAvailable({ name: "Gate", turnId: TURN_ID, lost: false, savePointCount: 0 }),
+    true,
+  );
+  assert.equal(
+    savePointAddAvailable({ name: "Gate", turnId: TURN_ID, lost: false, savePointCount: 100 }),
+    false,
+  );
+  assert.equal(
+    savePointAddAvailable({ name: "Gate", turnId: TURN_ID, lost: true, savePointCount: 0 }),
+    false,
+  );
+  assert.equal(savePointAddAvailable({ name: "Gate", turnId: null, lost: false, savePointCount: 0 }), false);
+  assert.equal(savePointLoadAvailable({ busy: false, lost: false, missing: false }), true);
+  assert.equal(savePointLoadAvailable({ busy: true, lost: false, missing: false }), false);
+  assert.equal(savePointLoadAvailable({ busy: false, lost: true, missing: false }), false);
+  assert.equal(savePointLoadAvailable({ busy: false, lost: false, missing: true }), false);
+});
+
+test("version labels follow createdAt order and read Version N of M", () => {
+  const versions = versionEntries(
+    ["v3", "v1", "v2"],
+    {
+      v1: "2026-12-15T00:00:01.000Z",
+      v2: "2026-12-15T00:00:02.000Z",
+      v3: "2026-12-15T00:00:03.000Z",
+    },
+    "v2",
+  );
+  assert.deepEqual(
+    versions.map((entry) => [entry.turnId, entry.label, entry.isSelected]),
+    [
+      ["v1", "Version 1 of 3", false],
+      ["v2", "Version 2 of 3", true],
+      ["v3", "Version 3 of 3", false],
+    ],
+  );
+  assert.equal(versionLabel(1, 2), "Version 1 of 2");
+  assert.equal(versionLabel(2, 2), "Version 2 of 2");
+  assert.equal(versionLabel(9, 3), "Version 3 of 3");
+
+  const fallback = versionEntries(["a", "a", "b"], {}, null);
+  assert.deepEqual(
+    fallback.map((entry) => [entry.turnId, entry.label]),
+    [
+      ["a", "Version 1 of 2"],
+      ["b", "Version 2 of 2"],
+    ],
+  );
+  assert.deepEqual(
+    orderVersionEntries([
+      { turnId: "late", createdAt: "2026-12-15T00:00:03.000Z" },
+      { turnId: "unknown" },
+      { turnId: "early", createdAt: "2026-12-15T00:00:01.000Z" },
+    ]).map((entry) => entry.turnId),
+    ["late", "unknown", "early"],
+  );
+  assert.deepEqual(
+    orderVersionEntries([
+      { turnId: "late", createdAt: "2026-12-15T00:00:03.000Z" },
+      { turnId: "early", createdAt: "2026-12-15T00:00:01.000Z" },
+    ]).map((entry) => entry.turnId),
+    ["early", "late"],
+  );
+  assert.deepEqual(versionEntries([], {}, null), []);
+});
+
+test("history error mapping gives plain bounded messages for regenerate and head moves", () => {
+  const revealed = mapApiError(409, { error: "regenerate_revealed" });
+  assert.equal(revealed.kind, "regenerate_revealed");
+  assert.match(revealed.message, /check result/);
+  assert.equal(historyErrorMessage(revealed), revealed.message);
+
+  const correction = mapApiError(409, { error: "regenerate_correction" });
+  assert.equal(correction.kind, "regenerate_correction");
+  assert.match(historyErrorMessage(correction), /correction turn cannot be regenerated/i);
+
+  const lost = mapApiError(409, { error: "regenerate_lost" });
+  assert.equal(lost.kind, "regenerate_lost");
+  assert.match(historyErrorMessage(lost), /lost/i);
+
+  assert.match(
+    historyErrorMessage(mapApiError(409, { error: "job_running", jobId: "job-1" })),
+    /turn is in progress/i,
+  );
+  assert.match(historyErrorMessage(mapApiError(409, { error: "head_conflict" })), /story moved/i);
+  assert.match(
+    historyErrorMessage(mapApiError(409, { error: "conflict", currentRevision: 3 })),
+    /campaign changed elsewhere/i,
+  );
+
+  assert.equal(mapApiError(409, { error: "not_in_version_group" }).kind, "not_in_version_group");
+  assert.equal(mapApiError(409, { error: "save_points_full" }).kind, "save_points_full");
+  assert.equal(mapApiError(409, { error: "turn_not_indexed" }).kind, "turn_not_indexed");
+  assert.equal(mapApiError(404, { error: "save_point_not_found" }).kind, "save_point_not_found");
+  assert.match(historyErrorMessage(mapApiError(404, { error: "save_point_not_found" })), /no longer exists/i);
+
+  const startedError = decideRegenerateStartError(mapApiError(409, { error: "job_running", jobId: "job-9" }));
+  assert.equal(startedError.action, "rejoin");
+  assert.equal(startedError.jobId, "job-9");
+  const conflict = decideRegenerateStartError(mapApiError(409, { error: "head_conflict" }));
+  assert.equal(conflict.action, "head_conflict");
+  assert.equal(conflict.clearStored, true);
+  const failed = decideActStartPayload({
+    kind: "failed",
+    jobId: "job-1",
+    requestId: REQUEST_ID,
+    message: "Boom",
+    code: null,
+  });
+  assert.equal(failed.action, "terminal");
+  assert.equal(failed.freshRequestId, true);
+  assert.ok(
+    historyErrorMessage(mapApiError(500, { error: "internal", message: "x".repeat(600) })).length <= 300,
+  );
+});
+
+test("regenerate pending locks block a double retry and lock the composer and resolver", () => {
+  const lock = { pending: false };
+  assert.equal(acquirePendingLock(lock), true);
+  assert.equal(lock.pending, true);
+  assert.equal(acquirePendingLock(lock), false);
+  assert.equal(regenerateRequestLocked({ activeJobId: null, regeneratePending: lock.pending }), true);
+  releasePendingLock(lock);
+  assert.equal(lock.pending, false);
+  assert.equal(acquirePendingLock(lock), true);
+  releasePendingLock(lock);
+  assert.equal(regenerateRequestLocked({ activeJobId: null, regeneratePending: lock.pending }), false);
+  assert.equal(regenerateRequestLocked({ activeJobId: "job-1", regeneratePending: false }), true);
+  assert.equal(
+    composerLocked({
+      turnJobActive: false,
+      sending: false,
+      pendingCheck: false,
+      regeneratePending: true,
+    }),
+    true,
+  );
+  assert.equal(
+    composerLocked({
+      turnJobActive: false,
+      sending: false,
+      pendingCheck: true,
+      regeneratePending: false,
+    }),
+    true,
+  );
+  assert.equal(
+    composerLocked({
+      turnJobActive: false,
+      sending: true,
+      pendingCheck: false,
+      regeneratePending: false,
+    }),
+    true,
+  );
+  assert.equal(
+    composerLocked({
+      turnJobActive: true,
+      sending: false,
+      pendingCheck: false,
+      regeneratePending: false,
+    }),
+    true,
+  );
+  assert.equal(correctionFormsLocked({ turnJobActive: false, regeneratePending: false }), false);
+  assert.equal(correctionFormsLocked({ turnJobActive: true, regeneratePending: false }), true);
+  assert.equal(correctionFormsLocked({ turnJobActive: false, regeneratePending: true }), true);
+  assert.equal(correctionFormsLocked({ turnJobActive: true, regeneratePending: true }), true);
+  assert.equal(
+    composerLocked({
+      turnJobActive: false,
+      sending: false,
+      pendingCheck: false,
+      regeneratePending: false,
+    }),
+    false,
+  );
+});
+
+test("regenerate start errors keep Check again only for network, conflict, and unverified cases", () => {
+  const network = decideRegenerateStartError(mapApiError(0, null, true));
+  assert.equal(network.action, "error");
+  assert.equal(network.clearStored, false);
+  assert.equal(regenerateErrorOffersCheckAgain(network), true);
+
+  const conflict = decideRegenerateStartError(mapApiError(409, { error: "conflict", currentRevision: 2 }));
+  assert.equal(conflict.action, "error");
+  assert.equal(conflict.clearStored, false);
+  assert.equal(regenerateErrorOffersCheckAgain(conflict), true);
+
+  const validation = decideRegenerateStartError(mapApiError(400, { error: "invalid_input", issues: [] }));
+  assert.equal(validation.action, "error");
+  assert.equal(validation.clearStored, true);
+  assert.equal(regenerateErrorOffersCheckAgain(validation), false);
+
+  const unavailable = decideRegenerateStartError(mapApiError(409, { error: "connection_unavailable" }));
+  assert.equal(unavailable.action, "error");
+  assert.equal(unavailable.clearStored, true);
+  assert.equal(unavailable.freshRequestId, true);
+  assert.equal(regenerateErrorOffersCheckAgain(unavailable), false);
+
+  const busy = decideRegenerateStartError(mapApiError(429, { error: "busy" }));
+  assert.equal(busy.action, "error");
+  assert.equal(busy.clearStored, true);
+  assert.equal(busy.freshRequestId, true);
+  assert.equal(regenerateErrorOffersCheckAgain(busy), false);
+
+  const storedInvalid = decideRegenerateStartError(mapApiError(500, { error: "stored_invalid" }));
+  assert.equal(storedInvalid.action, "error");
+  assert.equal(storedInvalid.error.kind, "server");
+  assert.equal(storedInvalid.clearStored, true);
+  assert.equal(storedInvalid.freshRequestId, true);
+  assert.equal(regenerateErrorOffersCheckAgain(storedInvalid), false);
+
+  const stored = createRegenerateState({
+    targetTurnId: TURN_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+    createId: () => REQUEST_ID,
+  });
+  assert.deepEqual(regenerateRequestPayload(stored), {
+    requestId: REQUEST_ID,
+    targetTurnId: TURN_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+  });
+});
+
+test("history selection follows the head across rewind and commit", () => {
+  const priorHead = "tavola:turn:head-old";
+  const target = "tavola:turn:target";
+  const parent = "tavola:turn:parent";
+  const sibling = "tavola:turn:sibling";
+  const newHead = "tavola:turn:new-head";
+  const rewind = nextHistorySelection({
+    previousHeadTurnId: priorHead,
+    nextHeadTurnId: parent,
+    selectedTurnId: target,
+    selectedExplicitly: true,
+    selectableTurnIds: [parent],
+    fallbackTurnId: parent,
+  });
+  assert.deepEqual(rewind, { selectedTurnId: parent, selectedExplicitly: false });
+  const commit = nextHistorySelection({
+    previousHeadTurnId: parent,
+    nextHeadTurnId: sibling,
+    selectedTurnId: rewind.selectedTurnId,
+    selectedExplicitly: rewind.selectedExplicitly,
+    selectableTurnIds: [parent, sibling],
+    fallbackTurnId: sibling,
+  });
+  assert.deepEqual(commit, { selectedTurnId: sibling, selectedExplicitly: false });
+  const keepOther = nextHistorySelection({
+    previousHeadTurnId: sibling,
+    nextHeadTurnId: newHead,
+    selectedTurnId: parent,
+    selectedExplicitly: true,
+    selectableTurnIds: [parent, newHead],
+    fallbackTurnId: newHead,
+  });
+  assert.deepEqual(keepOther, { selectedTurnId: parent, selectedExplicitly: true });
+  const followPreviousHead = nextHistorySelection({
+    previousHeadTurnId: sibling,
+    nextHeadTurnId: newHead,
+    selectedTurnId: sibling,
+    selectedExplicitly: true,
+    selectableTurnIds: [sibling, newHead],
+    fallbackTurnId: newHead,
+  });
+  assert.deepEqual(followPreviousHead, { selectedTurnId: newHead, selectedExplicitly: false });
+});
+
+test("regenerate outcomes are ignored after a head change and head-move conflicts refresh", () => {
+  const outcome = { headRequestId: HEAD_REQUEST_ID, title: "Failed" };
+  assert.equal(outcomeForHead(outcome, HEAD_REQUEST_ID), outcome);
+  assert.equal(outcomeForHead(outcome, HISTORY_REWOUND_REQUEST_ID), null);
+  assert.equal(outcomeForHead(outcome, null), null);
+  assert.equal(outcomeForHead(null, HEAD_REQUEST_ID), null);
+
+  const storyMoved = decideHeadMoveError(mapApiError(409, { error: "head_conflict" }));
+  assert.equal(storyMoved.refreshHead, true);
+  assert.equal(storyMoved.refreshHistory, true);
+  assert.match(storyMoved.title, /story moved/i);
+
+  const changed = decideHeadMoveError(mapApiError(409, { error: "conflict", currentRevision: 4 }));
+  assert.equal(changed.refreshHead, true);
+  assert.equal(changed.refreshHistory, true);
+  assert.match(changed.message, /Reloaded the latest campaign/);
+
+  const running = decideHeadMoveError(mapApiError(409, { error: "job_running", jobId: "job-1" }));
+  assert.equal(running.refreshHead, false);
+  assert.equal(running.refreshHistory, true);
+  assert.match(running.title, /turn is in progress/i);
+
+  assert.equal(headMoveControlAvailable({ busy: false }), true);
+  assert.equal(headMoveControlAvailable({ busy: true }), false);
+  assert.equal(headMoveControlAvailable({ busy: false, hasHeadRequestId: false }), false);
+  assert.equal(
+    headMoveControlAvailable({ busy: false, hasHeadRequestId: false, allowNullExpectedHead: true }),
+    true,
+  );
+  assert.equal(
+    headMoveControlAvailable({ busy: true, hasHeadRequestId: false, allowNullExpectedHead: true }),
+    false,
+  );
+});
+
+test("save point names trim, require 1 to 80 characters, and cap the list at 100", () => {
+  assert.deepEqual(normalizeSavePointName("  Gate  "), { ok: true, name: "Gate" });
+  assert.equal(normalizeSavePointName("   ").ok, false);
+  assert.equal(normalizeSavePointName("").ok, false);
+  assert.equal(normalizeSavePointName(3).ok, false);
+  assert.equal(normalizeSavePointName("x".repeat(80)).ok, true);
+  assert.equal(normalizeSavePointName("  " + "x".repeat(80) + "  ").ok, true);
+  assert.equal(normalizeSavePointName("x".repeat(81)).ok, false);
+  const tooLong = normalizeSavePointName("x".repeat(81));
+  assert.equal(tooLong.ok, false);
+  if (!tooLong.ok) assert.match(tooLong.message, /80/);
+
+  assert.equal(
+    savePointAddAvailable({ name: " Gate ", turnId: TURN_ID, lost: false, savePointCount: 99 }),
+    true,
+  );
+  assert.equal(
+    savePointAddAvailable({ name: "Gate", turnId: TURN_ID, lost: false, savePointCount: 100 }),
+    false,
+  );
+  assert.equal(
+    savePointAddAvailable({ name: "   ", turnId: TURN_ID, lost: false, savePointCount: 0 }),
+    false,
+  );
+  assert.equal(savePointAddAvailable({ name: "Gate", turnId: null, lost: false, savePointCount: 0 }), false);
+  assert.equal(
+    savePointAddAvailable({ name: "Gate", turnId: TURN_ID, lost: true, savePointCount: 0 }),
+    false,
+  );
+});
+
+test("history API helpers send canonical payloads", async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const path = String(url);
+    if (path.endsWith("/regenerate")) {
+      return {
+        ok: true,
+        status: 202,
+        json: async () => ({ jobId: "job-regen", turnId: TURN_ID, requestId: REQUEST_ID }),
+      };
+    }
+    if (path.endsWith("/head")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "moved",
+          headTurnId: TURN_ID,
+          headRequestId: REQUEST_ID,
+          headTurn: { id: TURN_ID },
+        }),
+      };
+    }
+    if (path.endsWith("/history")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          headTurnId: TURN_ID,
+          headRequestId: REQUEST_ID,
+          path: [],
+          versionGroups: [],
+          branches: [],
+          savePoints: [],
+          busy: null,
+          inflight: null,
+          turnLost: null,
+        }),
+      };
+    }
+    if (path.includes("/turns/")) {
+      return { ok: true, status: 200, json: async () => ({ turn: { id: TURN_ID } }) };
+    }
+    if (path.includes("/save-points/") && path.endsWith("/remove")) {
+      return { ok: true, status: 200, json: async () => ({ campaign: {}, revision: 7 }) };
+    }
+    if (path.includes("/save-points/")) {
+      return { ok: true, status: 200, json: async () => ({ campaign: {}, revision: 6 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ campaign: {}, revision: 5 }) };
+  };
+  try {
+    const regenerate = await startRegenerate(CAMPAIGN_ID, REQUEST_ID, TURN_ID, HEAD_REQUEST_ID);
+    assert.equal(regenerate.kind, "job");
+    const head = await moveHead(CAMPAIGN_ID, {
+      expectedHeadRequestId: HEAD_REQUEST_ID,
+      mode: "branch",
+      turnId: TURN_ID,
+    });
+    assert.equal(head.status, "moved");
+    const history = await getHistory(CAMPAIGN_ID);
+    assert.equal(history.headTurnId, TURN_ID);
+    const turn = await getTurn(CAMPAIGN_ID, TURN_ID);
+    assert.equal(turn.id, TURN_ID);
+    const added = await addSavePoint(CAMPAIGN_ID, {
+      expectedRevision: 4,
+      name: "Gate",
+      turnId: TURN_ID,
+    });
+    assert.equal(added.revision, 5);
+    const renamed = await renameSavePoint(CAMPAIGN_ID, "tavola:savepoint:one", {
+      expectedRevision: 5,
+      name: "Renamed",
+    });
+    assert.equal(renamed.revision, 6);
+    const removed = await removeSavePoint(CAMPAIGN_ID, "tavola:savepoint:one", {
+      expectedRevision: 6,
+    });
+    assert.equal(removed.revision, 7);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls.length, 7);
+  const base = `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`;
+  assert.equal(calls[0].url, `${base}/regenerate`);
+  assert.equal(calls[0].init.method, "POST");
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    requestId: REQUEST_ID,
+    targetTurnId: TURN_ID,
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+  });
+  assert.equal(calls[1].url, `${base}/head`);
+  assert.equal(calls[1].init.method, "POST");
+  assert.deepEqual(JSON.parse(calls[1].init.body), {
+    expectedHeadRequestId: HEAD_REQUEST_ID,
+    mode: "branch",
+    turnId: TURN_ID,
+  });
+  assert.equal(calls[2].url, `${base}/history`);
+  assert.equal(calls[3].url, `${base}/turns/${encodeURIComponent(TURN_ID)}`);
+  assert.equal(calls[4].url, `${base}/save-points`);
+  assert.equal(calls[4].init.method, "POST");
+  assert.deepEqual(JSON.parse(calls[4].init.body), {
+    expectedRevision: 4,
+    name: "Gate",
+    turnId: TURN_ID,
+  });
+  assert.equal(calls[5].url, `${base}/save-points/${encodeURIComponent("tavola:savepoint:one")}`);
+  assert.equal(calls[5].init.method, "PATCH");
+  assert.deepEqual(JSON.parse(calls[5].init.body), { expectedRevision: 5, name: "Renamed" });
+  assert.equal(calls[6].url, `${base}/save-points/${encodeURIComponent("tavola:savepoint:one")}/remove`);
+  assert.equal(calls[6].init.method, "POST");
+  assert.deepEqual(JSON.parse(calls[6].init.body), { expectedRevision: 6 });
 });

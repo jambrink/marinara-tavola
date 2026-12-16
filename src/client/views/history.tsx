@@ -1,0 +1,1219 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  addSavePoint,
+  getHistory,
+  getTurn,
+  moveHead,
+  removeSavePoint,
+  renameSavePoint,
+  toMappedError,
+  type CampaignWriteResponse,
+  type HeadMoveRequest,
+  type HeadMoveResponse,
+  type HistoryBranchTip,
+  type HistoryPathNode,
+  type HistoryResponse,
+  type HistorySavePoint,
+  type TurnView,
+} from "../api.ts";
+import {
+  actActionVerb,
+  branchAvailable,
+  clipText,
+  clientError,
+  decideHeadMoveError,
+  headMoveControlAvailable,
+  historyAvailability,
+  historyErrorMessage,
+  nextHistorySelection,
+  normalizeSavePointName,
+  savePointLoadAvailable,
+  turnKindLabel,
+  turnResolutionDisplay,
+  versionEntries,
+  type MappedError,
+} from "../pure.ts";
+import { ErrorBox } from "./shared.tsx";
+
+const BEAT_KIND_LABELS: Record<string, string> = {
+  narration: "Narration",
+  dialogue: "Dialogue",
+  thought: "Thought",
+  whisper: "Whisper",
+};
+
+export interface RegenerateOutcome {
+  reason: string;
+  title: string;
+  message: string;
+  targetTurnId: string | null;
+  retryable: boolean;
+  unverified: boolean;
+  headRequestId: string | null;
+}
+
+interface HeadMoveState {
+  busy: boolean;
+  title: string | null;
+  error: string | null;
+}
+
+interface SavePointFeedback {
+  message: string | null;
+  error: string | null;
+}
+
+const EMPTY_HEAD_MOVE_STATE: HeadMoveState = { busy: false, title: null, error: null };
+const EMPTY_SAVE_POINT_FEEDBACK: SavePointFeedback = { message: null, error: null };
+
+function isRecordNode(node: HistoryPathNode | HistoryBranchTip): node is HistoryPathNode {
+  return "versionTurnIds" in node;
+}
+
+export function HistoryView({
+  campaignId,
+  campaignState,
+  campaignRevision,
+  headTurnId,
+  headRequestId,
+  historyEpoch,
+  jobActive,
+  regenerateProgress,
+  regenerateOutcome,
+  onStartRegenerate,
+  onRetryRegenerate,
+  onCheckAgainRegenerate,
+  onHeadMoved,
+  onRefreshHead,
+  onCampaignUpdated,
+  onAnnounce,
+}: {
+  campaignId: string;
+  campaignState: string;
+  campaignRevision: number;
+  headTurnId: string | null;
+  headRequestId: string | null;
+  historyEpoch: number;
+  jobActive: boolean;
+  regenerateProgress: ReactNode;
+  regenerateOutcome: RegenerateOutcome | null;
+  onStartRegenerate: (targetTurnId: string) => void;
+  onRetryRegenerate: (targetTurnId: string) => void;
+  onCheckAgainRegenerate: () => void;
+  onHeadMoved: (result: HeadMoveResponse) => void;
+  onRefreshHead: () => Promise<unknown>;
+  onCampaignUpdated: (response: CampaignWriteResponse) => void;
+  onAnnounce: (message: string) => void;
+}) {
+  const readOnly = campaignState === "unsupported";
+  const [history, setHistory] = useState<HistoryResponse | null>(null);
+  const [historyStatus, setHistoryStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [historyError, setHistoryError] = useState<MappedError | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [selectedTurnId, setSelectedTurnId] = useState<string | null>(null);
+  const selectedTurnIdRef = useRef<string | null>(null);
+  const previousHeadRef = useRef<string | null>(null);
+  const explicitSelectionRef = useRef(false);
+  const [turn, setTurn] = useState<TurnView | null>(null);
+  const [turnStatus, setTurnStatus] = useState<"idle" | "loading" | "ready" | "missing" | "lost" | "error">(
+    "idle",
+  );
+  const [turnError, setTurnError] = useState<MappedError | null>(null);
+  const [turnReloadKey, setTurnReloadKey] = useState(0);
+  const [headMoveState, setHeadMoveState] = useState<HeadMoveState>(EMPTY_HEAD_MOVE_STATE);
+  const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
+  const [addName, setAddName] = useState("");
+  const [addBusy, setAddBusy] = useState(false);
+  const [savePointFeedback, setSavePointFeedback] = useState<SavePointFeedback>(EMPTY_SAVE_POINT_FEEDBACK);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+
+  useEffect(() => {
+    if (readOnly) {
+      setHistory(null);
+      setHistoryStatus("ready");
+      setHistoryError(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setHistoryStatus("loading");
+    setHistoryError(null);
+    getHistory(campaignId, controller.signal)
+      .then((response) => {
+        if (cancelled) return;
+        setHistory(response);
+        setHistoryStatus("ready");
+      })
+      .catch((error: unknown) => {
+        if (cancelled || controller.signal.aborted) return;
+        const mapped = toMappedError(error);
+        setHistoryError(mapped);
+        setHistoryStatus("error");
+        onAnnounce(`Could not load history. ${clipText(mapped.message)}`);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [campaignId, readOnly, historyEpoch, refreshKey, onAnnounce]);
+
+  useEffect(() => {
+    if (!history) return;
+    const previousHead = previousHeadRef.current;
+    const nextHead = history.headTurnId ?? null;
+    previousHeadRef.current = nextHead;
+    if (previousHead !== nextHead) {
+      setSavePointFeedback(EMPTY_SAVE_POINT_FEEDBACK);
+    }
+    const pathHead = history.path.length > 0 ? history.path[history.path.length - 1] : null;
+    const selectableTurnIds = [
+      ...history.path.map((node) => node.turnId),
+      ...history.branches.map((tip) => tip.turnId),
+    ];
+    const fallbackTurnId = nextHead ?? pathHead?.turnId ?? null;
+    const next = nextHistorySelection({
+      previousHeadTurnId: previousHead,
+      nextHeadTurnId: nextHead,
+      selectedTurnId: selectedTurnIdRef.current,
+      selectedExplicitly: explicitSelectionRef.current,
+      selectableTurnIds,
+      fallbackTurnId,
+    });
+    selectedTurnIdRef.current = next.selectedTurnId;
+    explicitSelectionRef.current = next.selectedExplicitly;
+    setSelectedTurnId(next.selectedTurnId);
+  }, [history]);
+
+  const selectedPathNode =
+    history && selectedTurnId ? (history.path.find((node) => node.turnId === selectedTurnId) ?? null) : null;
+  const selectedBranchTip =
+    history && selectedTurnId
+      ? (history.branches.find((tip) => tip.turnId === selectedTurnId) ?? null)
+      : null;
+  const selectedNode = selectedPathNode ?? selectedBranchTip;
+  const selectedKnown = selectedNode !== null;
+  const selectedLost = selectedNode?.lost === true;
+
+  useEffect(() => {
+    if (!selectedTurnId) {
+      setTurn(null);
+      setTurnStatus("idle");
+      setTurnError(null);
+      return;
+    }
+    if (readOnly) {
+      setTurn(null);
+      setTurnStatus("idle");
+      setTurnError(null);
+      return;
+    }
+    if (!selectedKnown) {
+      setTurn(null);
+      setTurnStatus("missing");
+      setTurnError(null);
+      return;
+    }
+    if (selectedLost) {
+      setTurn(null);
+      setTurnStatus("lost");
+      setTurnError(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setTurn(null);
+    setTurnStatus("loading");
+    setTurnError(null);
+    getTurn(campaignId, selectedTurnId, controller.signal)
+      .then((response) => {
+        if (cancelled) return;
+        setTurn(response);
+        setTurnStatus("ready");
+      })
+      .catch((error: unknown) => {
+        if (cancelled || controller.signal.aborted) return;
+        const mapped = toMappedError(error);
+        setTurn(null);
+        setTurnError(mapped);
+        setTurnStatus(mapped.kind === "not_found" ? "missing" : "error");
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [campaignId, selectedTurnId, selectedKnown, selectedLost, readOnly, turnReloadKey]);
+
+  const historyWorkActive =
+    history !== null &&
+    (history.busy !== null || (history.inflight !== null && history.staleInflight !== true));
+  const historyLoading = historyStatus === "loading";
+  const busy = jobActive || headMoveState.busy || historyLoading || historyWorkActive;
+  const showReadOnly =
+    readOnly || (historyStatus === "error" && historyError !== null && historyError.kind === "unsupported");
+
+  const effectiveHeadTurnId = history ? history.headTurnId : headTurnId;
+  const effectiveHeadRequestId = history ? history.headRequestId : headRequestId;
+  const headless = history !== null && history.headTurnId === null && history.headRequestId === null;
+
+  const createdAtById: Record<string, string> = {};
+  if (history) {
+    for (const node of history.path) createdAtById[node.turnId] = node.createdAt;
+    for (const tip of history.branches) {
+      if (!createdAtById[tip.turnId]) createdAtById[tip.turnId] = tip.createdAt;
+    }
+  }
+  if (turn && !createdAtById[turn.id]) createdAtById[turn.id] = turn.createdAt;
+
+  const versionOwner =
+    history && selectedTurnId
+      ? (history.path.find(
+          (node) => node.turnId === selectedTurnId || node.versionTurnIds.includes(selectedTurnId),
+        ) ?? null)
+      : null;
+  const versionTurnIds = versionOwner && isRecordNode(versionOwner) ? versionOwner.versionTurnIds : [];
+  const versionList = versionEntries(versionTurnIds, createdAtById, selectedTurnId);
+  const selectedVersion = versionList.find((entry) => entry.isSelected) ?? null;
+  const otherVersions = versionList.filter((entry) => !entry.isSelected);
+  const headPathNode =
+    history && effectiveHeadTurnId
+      ? (history.path.find((node) => node.turnId === effectiveHeadTurnId) ?? null)
+      : null;
+  const headVersionTurnIds = headPathNode ? headPathNode.versionTurnIds : [];
+
+  const selectedLoadable = selectedKnown && !readOnly && turnStatus !== "missing" && turnStatus !== "lost";
+  const branchLoadable = selectedKnown && !readOnly && !selectedLost && turnStatus === "ready";
+  const headMoveControlsAvailable = headMoveControlAvailable({
+    busy,
+    hasHeadRequestId: effectiveHeadRequestId !== null,
+    allowNullExpectedHead: headless,
+  });
+  const availabilityInput = {
+    busy,
+    selectedTurnId,
+    selectedKind: selectedNode?.kind ?? null,
+    selectedLost,
+    selectedLoadable,
+    branchLoadable,
+    headTurnId: effectiveHeadTurnId,
+    headRequestId: effectiveHeadRequestId,
+    headless,
+    headVersionTurnIds,
+    savePointName: addName,
+    savePointTurnId: selectedNode ? selectedTurnId : null,
+    savePointTurnLost: selectedLost,
+    savePointCount: history?.savePoints.length ?? 0,
+  };
+  const availability = historyAvailability(availabilityInput);
+  const idleAvailability = historyAvailability({ ...availabilityInput, busy: false });
+  const canShowRegenerate = availability.regenerateVisible;
+  const canRegenerate = availability.regenerate;
+  const canShowBranch = idleAvailability.branch;
+  const canBranch = availability.branch;
+  const canOfferPrevious = idleAvailability.previousVersion;
+  const canPrevious = availability.previousVersion;
+  const canAddSavePoint = availability.savePointAdd;
+
+  const nodeById = new Map<string, HistoryPathNode | HistoryBranchTip>();
+  if (history) {
+    for (const node of history.path) nodeById.set(node.turnId, node);
+    for (const tip of history.branches) {
+      if (!nodeById.has(tip.turnId)) nodeById.set(tip.turnId, tip);
+    }
+  }
+
+  const selectTurn = (turnId: string) => {
+    explicitSelectionRef.current = true;
+    selectedTurnIdRef.current = turnId;
+    setSelectedTurnId(turnId);
+    setRegenerateConfirmOpen(false);
+    setHeadMoveState((previous) =>
+      previous.error ? { busy: previous.busy, title: null, error: null } : previous,
+    );
+  };
+
+  const runHeadMove = async (
+    request: { mode: "version" | "branch"; turnId: string } | { mode: "save_point"; savePointId: string },
+    label: string,
+  ) => {
+    const expected = effectiveHeadRequestId;
+    if (!headMoveControlsAvailable) return;
+    if (expected === null && !headless) return;
+    if (request.mode === "version" && expected === null) return;
+    const body: HeadMoveRequest =
+      request.mode === "save_point"
+        ? { expectedHeadRequestId: expected, mode: "save_point", savePointId: request.savePointId }
+        : { expectedHeadRequestId: expected, mode: request.mode, turnId: request.turnId };
+    setHeadMoveState({ busy: true, title: null, error: null });
+    setRegenerateConfirmOpen(false);
+    try {
+      const result = await moveHead(campaignId, body);
+      setHeadMoveState(EMPTY_HEAD_MOVE_STATE);
+      const movedTurnId =
+        request.mode === "save_point"
+          ? (history?.savePoints.find((entry) => entry.id === request.savePointId)?.turnId ?? null)
+          : request.turnId;
+      if (movedTurnId) {
+        explicitSelectionRef.current = false;
+        selectedTurnIdRef.current = movedTurnId;
+        setSelectedTurnId(movedTurnId);
+      }
+      onHeadMoved(result);
+      onAnnounce(result.status === "moved" ? `Head moved. ${label}.` : "Already at that turn.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      const decision = decideHeadMoveError(mapped);
+      setHeadMoveState({ busy: false, title: decision.title, error: decision.message });
+      if (decision.refreshHead) await onRefreshHead();
+      if (decision.refreshHistory) setRefreshKey((value) => value + 1);
+      if (mapped.kind === "head_conflict") {
+        onAnnounce("The story moved. History and Play now show the current head.");
+      } else if (mapped.kind === "job_running") {
+        onAnnounce("A turn is in progress.");
+      } else if (mapped.kind === "conflict") {
+        onAnnounce("The campaign changed elsewhere. Reloaded the latest campaign.");
+      } else {
+        onAnnounce(`The head did not move. ${clipText(decision.message)}`);
+      }
+    }
+  };
+
+  const submitAddSavePoint = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!selectedTurnId || !selectedNode || addBusy || readOnly) return;
+    const check = normalizeSavePointName(addName);
+    if (!check.ok) {
+      setSavePointFeedback({ message: null, error: check.message });
+      return;
+    }
+    setAddBusy(true);
+    setSavePointFeedback({ message: null, error: null });
+    try {
+      const response = await addSavePoint(campaignId, {
+        expectedRevision: campaignRevision,
+        name: check.name,
+        turnId: selectedTurnId,
+      });
+      onCampaignUpdated(response);
+      setAddName("");
+      setSavePointFeedback({ message: "Save point added.", error: null });
+      onAnnounce("Save point added.");
+      setRefreshKey((value) => value + 1);
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        await onRefreshHead();
+        setSavePointFeedback({ message: null, error: historyErrorMessage(mapped) });
+        onAnnounce("The campaign changed elsewhere. Reloaded the latest campaign.");
+      } else {
+        const message = historyErrorMessage(mapped);
+        setSavePointFeedback({ message: null, error: message });
+        onAnnounce(`The save point was not added. ${clipText(message)}`);
+      }
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  const submitRename = async (event: FormEvent<HTMLFormElement>, savePoint: HistorySavePoint) => {
+    event.preventDefault();
+    if (renameBusy || readOnly) return;
+    const check = normalizeSavePointName(renameName);
+    if (!check.ok) {
+      setSavePointFeedback({ message: null, error: check.message });
+      return;
+    }
+    setRenameBusy(true);
+    setSavePointFeedback({ message: null, error: null });
+    try {
+      const response = await renameSavePoint(campaignId, savePoint.id, {
+        expectedRevision: campaignRevision,
+        name: check.name,
+      });
+      onCampaignUpdated(response);
+      setRenamingId(null);
+      setRenameName("");
+      setSavePointFeedback({ message: "Save point renamed.", error: null });
+      onAnnounce("Save point renamed.");
+      setRefreshKey((value) => value + 1);
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        await onRefreshHead();
+        setSavePointFeedback({ message: null, error: historyErrorMessage(mapped) });
+        onAnnounce("The campaign changed elsewhere. Reloaded the latest campaign.");
+      } else {
+        const message = historyErrorMessage(mapped);
+        setSavePointFeedback({ message: null, error: message });
+        onAnnounce(`The save point was not renamed. ${clipText(message)}`);
+      }
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
+  const submitRemove = async (savePoint: HistorySavePoint) => {
+    if (removeBusy || readOnly) return;
+    setRemoveBusy(true);
+    setSavePointFeedback({ message: null, error: null });
+    try {
+      const response = await removeSavePoint(campaignId, savePoint.id, {
+        expectedRevision: campaignRevision,
+      });
+      onCampaignUpdated(response);
+      setConfirmRemoveId(null);
+      setSavePointFeedback({ message: "Save point removed.", error: null });
+      onAnnounce("Save point removed.");
+      setRefreshKey((value) => value + 1);
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        await onRefreshHead();
+        setSavePointFeedback({ message: null, error: historyErrorMessage(mapped) });
+        onAnnounce("The campaign changed elsewhere. Reloaded the latest campaign.");
+      } else {
+        const message = historyErrorMessage(mapped);
+        setSavePointFeedback({ message: null, error: message });
+        if (mapped.kind === "save_point_not_found") {
+          setConfirmRemoveId(null);
+          await onRefreshHead();
+          setRefreshKey((value) => value + 1);
+        }
+        onAnnounce(`The save point was not removed. ${clipText(message)}`);
+      }
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
+
+  const renderTurnBody = (selectedTurn: TurnView) => {
+    const resolution = turnResolutionDisplay({
+      kind: selectedTurn.kind,
+      roll: selectedTurn.roll,
+      backOff: selectedTurn.backOff,
+    });
+    return (
+      <div className="tavola-stack" data-testid="history-selected-turn">
+        {selectedTurn.action ? (
+          <p className="tavola-label" data-testid="history-turn-action">
+            You {actActionVerb(selectedTurn.action.kind)}: {selectedTurn.action.text}
+          </p>
+        ) : null}
+        {selectedTurn.kind === "correction" ? (
+          <section aria-labelledby="tavola-history-correction-heading">
+            <h5 id="tavola-history-correction-heading">Records corrected</h5>
+            <p>This turn corrects stored records. It has no new story beats.</p>
+            {selectedTurn.correction && selectedTurn.correction.edits.length > 0 ? (
+              <ul className="tavola-notice-list" data-testid="history-turn-correction-edits">
+                {selectedTurn.correction.edits.map((edit, index) => (
+                  <li key={`${edit.kind}:${edit.id ?? ""}:${index}`}>
+                    {edit.kind}
+                    {edit.id ? ` ${edit.id}` : ""}: {edit.fields.join(", ")}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        ) : (
+          <section aria-labelledby="tavola-history-beats-heading">
+            <h5 id="tavola-history-beats-heading">Beats</h5>
+            <ol className="tavola-beats" data-testid="history-turn-beats">
+              {selectedTurn.beats.map((beat, index) => (
+                <li key={index}>
+                  <span className="tavola-label">
+                    {BEAT_KIND_LABELS[beat.kind] ?? beat.kind}
+                    {beat.speaker ? `: ${beat.speaker}` : ""}
+                    {beat.expression ? ` (${beat.expression})` : ""}
+                  </span>
+                  <p>{beat.text}</p>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+        {selectedTurn.check ? (
+          <section aria-labelledby="tavola-history-check-heading" data-testid="history-turn-check">
+            <h5 id="tavola-history-check-heading">Check offer</h5>
+            <dl className="tavola-dl">
+              <div>
+                <dt>Formula</dt>
+                <dd>
+                  {selectedTurn.check.count}d{selectedTurn.check.sides}
+                </dd>
+              </div>
+              <div>
+                <dt>Success at</dt>
+                <dd>{selectedTurn.check.successAt} or higher</dd>
+              </div>
+              <div>
+                <dt>Success with cost at</dt>
+                <dd>{selectedTurn.check.costAt} or higher</dd>
+              </div>
+              <div>
+                <dt>Stake</dt>
+                <dd>{selectedTurn.check.stake}</dd>
+              </div>
+              <div>
+                <dt>On cost</dt>
+                <dd>{selectedTurn.check.onCost}</dd>
+              </div>
+              <div>
+                <dt>On miss</dt>
+                <dd>{selectedTurn.check.onMiss}</dd>
+              </div>
+            </dl>
+          </section>
+        ) : null}
+        {resolution?.kind === "roll" ? (
+          <section aria-labelledby="tavola-history-roll-heading" data-testid="history-turn-roll">
+            <h5 id="tavola-history-roll-heading">Roll</h5>
+            <dl className="tavola-dl">
+              <div>
+                <dt>Dice</dt>
+                <dd>{resolution.roll.diceText}</dd>
+              </div>
+              <div>
+                <dt>Total</dt>
+                <dd>{resolution.roll.total}</dd>
+              </div>
+              <div>
+                <dt>Result</dt>
+                <dd>{resolution.roll.bandLabel}</dd>
+              </div>
+            </dl>
+          </section>
+        ) : resolution?.kind === "back_off" ? (
+          <section aria-labelledby="tavola-history-back-off-heading" data-testid="history-turn-back-off">
+            <h5 id="tavola-history-back-off-heading">Backed off</h5>
+            <p>You withdrew from the check. No dice were revealed.</p>
+          </section>
+        ) : null}
+        <section aria-labelledby="tavola-history-recap-heading">
+          <h5 id="tavola-history-recap-heading">Recap</h5>
+          <p>{selectedTurn.recap}</p>
+        </section>
+        {selectedTurn.notices.length > 0 ? (
+          <section aria-labelledby="tavola-history-notices-heading">
+            <h5 id="tavola-history-notices-heading">Notices</h5>
+            <ul className="tavola-notice-list" data-testid="history-turn-notices">
+              {selectedTurn.notices.map((notice, index) => (
+                <li key={`${notice.code}:${notice.path}:${index}`}>{notice.message}</li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+      </div>
+    );
+  };
+
+  if (showReadOnly) {
+    return (
+      <section
+        className="tavola-section tavola-history"
+        aria-labelledby="tavola-history-heading"
+        data-testid="history-screen"
+      >
+        <h3 id="tavola-history-heading">History</h3>
+        <div className="tavola-notice" data-testid="history-read-only">
+          <p className="tavola-label">Read only</p>
+          <p>This campaign uses a newer schema version. History is read only.</p>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      className="tavola-section tavola-history"
+      aria-labelledby="tavola-history-heading"
+      data-testid="history-screen"
+    >
+      <div className="tavola-header">
+        <h3 id="tavola-history-heading">History</h3>
+        <div className="tavola-actions">
+          <button
+            type="button"
+            data-testid="history-refresh"
+            disabled={historyLoading}
+            onClick={() => setRefreshKey((value) => value + 1)}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {history?.staleInflight ? (
+        <p className="tavola-muted" data-testid="history-stale-inflight">
+          A previous request was interrupted. The next head move clears it.
+        </p>
+      ) : null}
+
+      {regenerateProgress}
+
+      {regenerateOutcome ? (
+        <div
+          className="tavola-notice"
+          data-testid="history-regenerate-outcome"
+          data-reason={regenerateOutcome.reason}
+        >
+          <p className="tavola-label">{regenerateOutcome.title}</p>
+          <p data-testid="history-regenerate-message">{clipText(regenerateOutcome.message)}</p>
+          <div className="tavola-actions">
+            {regenerateOutcome.unverified ? (
+              <button
+                type="button"
+                className="tavola-primary"
+                data-testid="history-regenerate-check-again"
+                disabled={busy}
+                onClick={onCheckAgainRegenerate}
+              >
+                Check again
+              </button>
+            ) : regenerateOutcome.retryable && regenerateOutcome.targetTurnId ? (
+              <button
+                type="button"
+                className="tavola-primary"
+                data-testid="history-regenerate-retry"
+                disabled={busy}
+                onClick={() => {
+                  if (regenerateOutcome.targetTurnId) onRetryRegenerate(regenerateOutcome.targetTurnId);
+                }}
+              >
+                Retry
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {headMoveState.error ? (
+        <ErrorBox
+          title={headMoveState.title ?? "The head did not move"}
+          error={clientError(headMoveState.error)}
+          testId="history-head-error"
+        />
+      ) : null}
+
+      {historyStatus === "loading" && !history ? <p data-testid="history-loading">Loading history.</p> : null}
+      {historyStatus === "loading" && history ? (
+        <p className="tavola-muted" data-testid="history-refreshing">
+          Refreshing history.
+        </p>
+      ) : null}
+
+      {historyStatus === "error" && historyError ? (
+        <ErrorBox title="Could not load history" error={historyError} testId="history-load-error">
+          <div className="tavola-actions">
+            <button
+              type="button"
+              data-testid="history-load-retry"
+              onClick={() => setRefreshKey((value) => value + 1)}
+            >
+              Retry
+            </button>
+          </div>
+        </ErrorBox>
+      ) : null}
+
+      {history && historyStatus !== "error" ? (
+        <>
+          <section aria-labelledby="tavola-history-path-heading">
+            <h4 id="tavola-history-path-heading">Current path</h4>
+            {history.turnLost ? (
+              <div className="tavola-notice" data-testid="history-turn-lost-notice">
+                <p className="tavola-label">Turn lost</p>
+                <p>One or more stored turns could not be loaded and are marked lost.</p>
+              </div>
+            ) : null}
+            {history.path.length === 0 ? (
+              <p className="tavola-muted" data-testid="history-path-empty">
+                No committed turns are on the current path.
+              </p>
+            ) : (
+              <ol className="tavola-list" data-testid="history-path">
+                {history.path.map((node) => {
+                  const isHead = node.turnId === history.headTurnId;
+                  const isSelected = node.turnId === selectedTurnId;
+                  return (
+                    <li
+                      key={node.turnId}
+                      className={`tavola-row tavola-history-entry${isSelected ? " tavola-history-selected" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className="tavola-history-select"
+                        data-testid={`history-entry-${node.turnId}`}
+                        aria-pressed={isSelected}
+                        aria-current={isHead ? "true" : undefined}
+                        onClick={() => selectTurn(node.turnId)}
+                      >
+                        <span className="tavola-row-text">
+                          <span className="tavola-label">
+                            Story point {node.storyPoint} · {turnKindLabel(node.kind)}
+                            {isHead ? " · Head" : ""}
+                            {node.lost ? " · Lost" : ""}
+                            {isSelected ? " · Selected" : ""}
+                          </span>
+                          <span className="tavola-muted">{node.recap}</span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </section>
+
+          <section aria-labelledby="tavola-history-selected-heading" data-testid="history-selected">
+            <h4 id="tavola-history-selected-heading">Selected turn</h4>
+            {!selectedTurnId || !selectedNode ? (
+              <p className="tavola-muted">Select a turn from the path or another branch.</p>
+            ) : (
+              <>
+                <p className="tavola-label">
+                  Story point {selectedNode.storyPoint} · {turnKindLabel(selectedNode.kind)}
+                  {selectedVersion ? ` · ${selectedVersion.label}` : ""}
+                  {selectedNode.lost ? " · Lost" : ""}
+                </p>
+                {turnStatus === "loading" ? <p data-testid="history-turn-loading">Loading turn.</p> : null}
+                {turnStatus === "lost" ? (
+                  <div className="tavola-notice" data-testid="history-turn-lost">
+                    <p className="tavola-label">Lost</p>
+                    <p>This turn is marked lost. Its body is not loaded.</p>
+                  </div>
+                ) : null}
+                {turnStatus === "missing" ? (
+                  <div className="tavola-notice" data-testid="history-turn-missing">
+                    <p className="tavola-label">Missing</p>
+                    <p>This turn body is missing from storage.</p>
+                  </div>
+                ) : null}
+                {turnStatus === "error" && turnError ? (
+                  <ErrorBox title="Could not load the turn" error={turnError} testId="history-turn-error">
+                    <div className="tavola-actions">
+                      <button
+                        type="button"
+                        data-testid="history-turn-retry"
+                        onClick={() => setTurnReloadKey((value) => value + 1)}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  </ErrorBox>
+                ) : null}
+                {turn && turnStatus === "ready" && turn.id === selectedTurnId ? renderTurnBody(turn) : null}
+              </>
+            )}
+          </section>
+
+          {selectedNode ? (
+            <section aria-labelledby="tavola-history-versions-heading" data-testid="history-versions">
+              <h4 id="tavola-history-versions-heading">Versions</h4>
+              {otherVersions.length === 0 ? (
+                <p className="tavola-muted" data-testid="history-versions-empty">
+                  No other versions are recorded.
+                </p>
+              ) : (
+                <>
+                  {selectedVersion ? (
+                    <p className="tavola-label" data-testid="history-selected-version">
+                      {selectedVersion.label}
+                    </p>
+                  ) : null}
+                  <ul className="tavola-list">
+                    {otherVersions.map((version) => {
+                      const known = nodeById.get(version.turnId);
+                      const canSwitch = canOfferPrevious;
+                      return (
+                        <li key={version.turnId} className="tavola-row">
+                          <div className="tavola-row-text">
+                            <span className="tavola-label" data-testid={`history-version-${version.turnId}`}>
+                              {version.label}
+                            </span>
+                            {known ? (
+                              <span className="tavola-muted">
+                                Story point {known.storyPoint}: {known.recap}
+                              </span>
+                            ) : null}
+                          </div>
+                          {canSwitch ? (
+                            <button
+                              type="button"
+                              data-testid="history-previous-version"
+                              data-turn-id={version.turnId}
+                              aria-label={`Previous version: ${version.label}`}
+                              disabled={!canPrevious}
+                              onClick={() =>
+                                void runHeadMove(
+                                  { mode: "version", turnId: version.turnId },
+                                  `Switched to ${version.label.toLowerCase()}`,
+                                )
+                              }
+                            >
+                              Previous version
+                            </button>
+                          ) : !readOnly && known?.lost !== true ? (
+                            <button
+                              type="button"
+                              data-testid="history-version-branch"
+                              data-turn-id={version.turnId}
+                              aria-label={`Branch to ${version.label.toLowerCase()}`}
+                              disabled={!headMoveControlsAvailable}
+                              onClick={() =>
+                                void runHeadMove(
+                                  { mode: "branch", turnId: version.turnId },
+                                  `Switched to ${version.label.toLowerCase()}`,
+                                )
+                              }
+                            >
+                              Branch to this version
+                            </button>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+            </section>
+          ) : null}
+
+          {canShowRegenerate ? (
+            <section
+              aria-labelledby="tavola-history-regenerate-heading"
+              data-testid="history-regenerate-section"
+            >
+              <h4 id="tavola-history-regenerate-heading">Regenerate</h4>
+              <p className="tavola-muted">
+                Create a new version of this turn from its parent. The stored check and world move stay the
+                same.
+              </p>
+              {!regenerateConfirmOpen ? (
+                <div className="tavola-actions">
+                  <button
+                    type="button"
+                    data-testid="history-regenerate"
+                    disabled={!canRegenerate}
+                    onClick={() => setRegenerateConfirmOpen(true)}
+                  >
+                    Regenerate
+                  </button>
+                </div>
+              ) : (
+                <div className="tavola-notice" data-testid="history-regenerate-confirm-panel">
+                  <p className="tavola-label">Regenerate story point {selectedNode?.storyPoint ?? ""}?</p>
+                  <p>Later turns and corrections stay on the old branch in History.</p>
+                  <div className="tavola-actions">
+                    <button
+                      type="button"
+                      className="tavola-primary"
+                      data-testid="history-regenerate-confirm"
+                      disabled={!canRegenerate}
+                      onClick={() => {
+                        setRegenerateConfirmOpen(false);
+                        if (selectedTurnId) onStartRegenerate(selectedTurnId);
+                      }}
+                    >
+                      Regenerate
+                    </button>
+                    <button type="button" onClick={() => setRegenerateConfirmOpen(false)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {canShowBranch ? (
+            <div className="tavola-actions">
+              <button
+                type="button"
+                data-testid="history-branch"
+                disabled={!canBranch}
+                onClick={() =>
+                  selectedTurnId &&
+                  void runHeadMove(
+                    { mode: "branch", turnId: selectedTurnId },
+                    `Branched to story point ${selectedNode?.storyPoint ?? ""}`,
+                  )
+                }
+              >
+                Branch from here
+              </button>
+            </div>
+          ) : null}
+
+          <section aria-labelledby="tavola-history-branches-heading" data-testid="history-branches">
+            <h4 id="tavola-history-branches-heading">Other branches</h4>
+            {history.branches.length === 0 ? (
+              <p className="tavola-muted" data-testid="history-branches-empty">
+                No other branches are stored.
+              </p>
+            ) : (
+              <ul className="tavola-list">
+                {history.branches.map((tip) => {
+                  const isSelected = tip.turnId === selectedTurnId;
+                  const tipBranch = branchAvailable({
+                    turnId: tip.turnId,
+                    headTurnId: effectiveHeadTurnId,
+                    lost: tip.lost,
+                    loadable: !tip.lost,
+                    busy,
+                  });
+                  return (
+                    <li key={tip.turnId} className="tavola-row">
+                      <button
+                        type="button"
+                        className="tavola-history-select"
+                        data-testid={`history-entry-${tip.turnId}`}
+                        aria-pressed={isSelected}
+                        onClick={() => selectTurn(tip.turnId)}
+                      >
+                        <span className="tavola-row-text">
+                          <span className="tavola-label">
+                            Story point {tip.storyPoint} · {turnKindLabel(tip.kind)}
+                            {tip.lost ? " · Lost" : ""}
+                            {isSelected ? " · Selected" : ""}
+                          </span>
+                          <span className="tavola-muted">{tip.recap}</span>
+                        </span>
+                      </button>
+                      {!tip.lost ? (
+                        <button
+                          type="button"
+                          data-testid={`history-branch-tip-${tip.turnId}`}
+                          aria-label={`Branch from story point ${tip.storyPoint} (${turnKindLabel(tip.kind)})`}
+                          disabled={!tipBranch || !headMoveControlsAvailable}
+                          onClick={() =>
+                            void runHeadMove(
+                              { mode: "branch", turnId: tip.turnId },
+                              `Branched to story point ${tip.storyPoint}`,
+                            )
+                          }
+                        >
+                          Branch from here
+                        </button>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {(history.branchesTruncated ?? 0) > 0 ? (
+              <p className="tavola-muted" data-testid="history-branches-truncated">
+                {history.branchesTruncated} more branches are not shown. Use save points to keep a branch
+                reachable.
+              </p>
+            ) : null}
+          </section>
+
+          <section aria-labelledby="tavola-history-savepoints-heading" data-testid="history-savepoints">
+            <h4 id="tavola-history-savepoints-heading">Save points</h4>
+            {savePointFeedback.message ? (
+              <p className="tavola-muted" data-testid="savepoint-message">
+                {savePointFeedback.message}
+              </p>
+            ) : null}
+            {savePointFeedback.error ? (
+              <ErrorBox
+                title="The save point was not saved"
+                error={clientError(savePointFeedback.error)}
+                testId="savepoint-error"
+              />
+            ) : null}
+            {selectedNode ? (
+              <form className="tavola-form" onSubmit={(event) => void submitAddSavePoint(event)}>
+                <h5>Add save point for the selected turn</h5>
+                <div className="tavola-field">
+                  <label htmlFor="tavola-savepoint-add-name">Save point name</label>
+                  <input
+                    id="tavola-savepoint-add-name"
+                    type="text"
+                    data-testid="savepoint-add-name"
+                    value={addName}
+                    maxLength={80}
+                    onChange={(event) => setAddName(event.target.value)}
+                  />
+                </div>
+                <p className="tavola-muted">
+                  1 to 80 characters after trimming. Saved points: {history.savePoints.length} of 100.
+                </p>
+                <div className="tavola-actions">
+                  <button
+                    type="submit"
+                    className="tavola-primary"
+                    data-testid="savepoint-add"
+                    disabled={!canAddSavePoint || addBusy}
+                  >
+                    {addBusy ? "Saving..." : "Add save point"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <p className="tavola-muted" data-testid="savepoint-add-unavailable">
+                Select a turn to add a save point.
+              </p>
+            )}
+
+            {history.savePoints.length === 0 ? (
+              <p className="tavola-muted" data-testid="savepoints-empty">
+                No save points are recorded.
+              </p>
+            ) : (
+              <ul className="tavola-card-list">
+                {history.savePoints.map((savePoint) => {
+                  const known = nodeById.get(savePoint.turnId);
+                  const canLoad = savePointLoadAvailable({
+                    busy: !headMoveControlsAvailable,
+                    lost: savePoint.lost,
+                    missing: savePoint.missing,
+                  });
+                  const isRenaming = renamingId === savePoint.id;
+                  const isConfirmingRemove = confirmRemoveId === savePoint.id;
+                  return (
+                    <li className="tavola-card" key={savePoint.id} data-testid={`savepoint-${savePoint.id}`}>
+                      <div className="tavola-row-text">
+                        <strong>{savePoint.name}</strong>
+                        {known ? (
+                          <span className="tavola-muted">
+                            Story point {known.storyPoint}: {known.recap}
+                          </span>
+                        ) : (
+                          <span className="tavola-muted">Turn details are not on the current path.</span>
+                        )}
+                        <span className="tavola-actions">
+                          {savePoint.lost ? (
+                            <span className="tavola-label" data-testid={`savepoint-lost-${savePoint.id}`}>
+                              Lost
+                            </span>
+                          ) : null}
+                          {savePoint.missing ? (
+                            <span className="tavola-label" data-testid={`savepoint-missing-${savePoint.id}`}>
+                              Missing
+                            </span>
+                          ) : null}
+                        </span>
+                      </div>
+                      <div className="tavola-actions">
+                        <button
+                          type="button"
+                          data-testid={`savepoint-load-${savePoint.id}`}
+                          aria-label={`Load save point ${savePoint.name}`}
+                          disabled={!canLoad}
+                          onClick={() =>
+                            void runHeadMove(
+                              { mode: "save_point", savePointId: savePoint.id },
+                              `Loaded ${savePoint.name}`,
+                            )
+                          }
+                        >
+                          Load
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`savepoint-rename-${savePoint.id}`}
+                          aria-label={`Rename save point ${savePoint.name}`}
+                          disabled={renameBusy && isRenaming}
+                          onClick={() => {
+                            setRenamingId(savePoint.id);
+                            setRenameName(savePoint.name);
+                            setSavePointFeedback(EMPTY_SAVE_POINT_FEEDBACK);
+                          }}
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`savepoint-remove-${savePoint.id}`}
+                          aria-label={`Remove save point ${savePoint.name}`}
+                          disabled={removeBusy}
+                          onClick={() => {
+                            setConfirmRemoveId(savePoint.id);
+                            setSavePointFeedback(EMPTY_SAVE_POINT_FEEDBACK);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      {isRenaming ? (
+                        <form
+                          className="tavola-form"
+                          onSubmit={(event) => void submitRename(event, savePoint)}
+                        >
+                          <div className="tavola-field">
+                            <label htmlFor={`tavola-savepoint-rename-${savePoint.id}`}>
+                              New name for {savePoint.name}
+                            </label>
+                            <input
+                              id={`tavola-savepoint-rename-${savePoint.id}`}
+                              type="text"
+                              data-testid={`savepoint-rename-input-${savePoint.id}`}
+                              value={renameName}
+                              maxLength={80}
+                              onChange={(event) => setRenameName(event.target.value)}
+                            />
+                          </div>
+                          <div className="tavola-actions">
+                            <button
+                              type="submit"
+                              className="tavola-primary"
+                              data-testid={`savepoint-rename-save-${savePoint.id}`}
+                              disabled={renameBusy}
+                            >
+                              {renameBusy ? "Saving..." : "Save name"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={renameBusy}
+                              onClick={() => {
+                                setRenamingId(null);
+                                setRenameName("");
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      ) : null}
+                      {isConfirmingRemove ? (
+                        <div
+                          className="tavola-notice"
+                          data-testid={`savepoint-remove-confirm-${savePoint.id}`}
+                        >
+                          <p className="tavola-label">Remove save point?</p>
+                          <p>Remove “{savePoint.name}” from this campaign? Stored turns stay.</p>
+                          <div className="tavola-actions">
+                            <button
+                              type="button"
+                              className="tavola-primary"
+                              data-testid={`savepoint-remove-confirm-button-${savePoint.id}`}
+                              disabled={removeBusy}
+                              onClick={() => void submitRemove(savePoint)}
+                            >
+                              {removeBusy ? "Removing..." : "Confirm remove"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={removeBusy}
+                              onClick={() => setConfirmRemoveId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </>
+      ) : null}
+    </section>
+  );
+}

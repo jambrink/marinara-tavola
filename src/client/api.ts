@@ -106,6 +106,104 @@ export interface CampaignWriteResponse {
   revision: number;
 }
 
+export interface SavePointAddInput {
+  expectedRevision: number;
+  name: string;
+  turnId: string;
+}
+
+export interface SavePointRenameInput {
+  expectedRevision: number;
+  name: string;
+}
+
+export interface SavePointRemoveInput {
+  expectedRevision: number;
+}
+
+export interface HistoryPathNode {
+  turnId: string;
+  parentId: string | null;
+  requestId: string;
+  kind: TurnView["kind"];
+  storyPoint: number;
+  recap: string;
+  createdAt: string;
+  lost: boolean;
+  versionCount: number;
+  versionTurnIds: string[];
+}
+
+export interface HistoryVersionGroup {
+  parentId: string | null;
+  turnIds: string[];
+  versionCount: number;
+}
+
+export interface HistoryBranchTip {
+  turnId: string;
+  parentId: string | null;
+  requestId: string;
+  kind: TurnView["kind"];
+  storyPoint: number;
+  recap: string;
+  createdAt: string;
+  lost: boolean;
+}
+
+export interface HistorySavePoint {
+  id: string;
+  name: string;
+  turnId: string;
+  createdAt: string;
+  lost: boolean;
+  missing: boolean;
+}
+
+export interface HistoryBusy {
+  jobId: string | null;
+  kind: string | null;
+  status: string | null;
+  requestId: string | null;
+  turnId: string | null;
+  regenerateTargetId: string | null;
+}
+
+export interface HistoryInflight {
+  requestId: string;
+  turnId: string;
+  kind: string;
+  parentId: string | null;
+  guardHeadTurnId: string | null;
+  regenerateTargetId: string | null;
+  startedAt: string;
+}
+
+export interface HistoryResponse {
+  headTurnId: string | null;
+  headRequestId: string | null;
+  path: HistoryPathNode[];
+  versionGroups: HistoryVersionGroup[];
+  branches: HistoryBranchTip[];
+  branchesTruncated?: number;
+  savePoints: HistorySavePoint[];
+  busy: HistoryBusy | null;
+  inflight: HistoryInflight | null;
+  staleInflight?: boolean;
+  turnLost: { at: string; lostTurnIds: string[] } | null;
+}
+
+export type HeadMoveRequest =
+  | { expectedHeadRequestId: string | null; mode: "version" | "branch"; turnId: string }
+  | { expectedHeadRequestId: string | null; mode: "save_point"; savePointId: string };
+
+export interface HeadMoveResponse {
+  status: "moved" | "unchanged";
+  headTurnId: string;
+  headRequestId: string;
+  headTurn: TurnView;
+}
+
 export interface ProgressSummary {
   headTurnId: string | null;
   headRequestId: string | null;
@@ -363,6 +461,79 @@ export function patchCampaign(id: string, patch: CampaignPatchInput): Promise<Ca
   });
 }
 
+export function addSavePoint(campaignId: string, input: SavePointAddInput): Promise<CampaignWriteResponse> {
+  return requestJson({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/save-points`,
+    body: input,
+  });
+}
+
+export function renameSavePoint(
+  campaignId: string,
+  savePointId: string,
+  input: SavePointRenameInput,
+): Promise<CampaignWriteResponse> {
+  return requestJson({
+    method: "PATCH",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/save-points/${encodeURIComponent(savePointId)}`,
+    body: input,
+  });
+}
+
+export function removeSavePoint(
+  campaignId: string,
+  savePointId: string,
+  input: SavePointRemoveInput,
+): Promise<CampaignWriteResponse> {
+  return requestJson({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/save-points/${encodeURIComponent(savePointId)}/remove`,
+    body: input,
+  });
+}
+
+export async function getHistory(campaignId: string, signal?: AbortSignal): Promise<HistoryResponse> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/history`,
+    signal,
+  });
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    !Array.isArray((payload as HistoryResponse).path) ||
+    !Array.isArray((payload as HistoryResponse).versionGroups) ||
+    !Array.isArray((payload as HistoryResponse).branches) ||
+    !Array.isArray((payload as HistoryResponse).savePoints)
+  ) {
+    throw new TavolaApiError(clientError("The history response was not valid."));
+  }
+  return payload as HistoryResponse;
+}
+
+export async function moveHead(campaignId: string, input: HeadMoveRequest): Promise<HeadMoveResponse> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/head`,
+    body: input,
+  });
+  const record =
+    typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
+  if (
+    !record ||
+    (record.status !== "moved" && record.status !== "unchanged") ||
+    typeof record.headTurnId !== "string" ||
+    typeof record.headRequestId !== "string" ||
+    typeof record.headTurn !== "object" ||
+    record.headTurn === null ||
+    typeof (record.headTurn as { id?: unknown }).id !== "string"
+  ) {
+    throw new TavolaApiError(clientError("The head move response was not valid."));
+  }
+  return payload as HeadMoveResponse;
+}
+
 export async function startOpening(campaignId: string, requestId: string): Promise<OpeningStartPayload> {
   const payload = await requestJson<unknown>({
     method: "POST",
@@ -422,6 +593,22 @@ export async function startBackOff(
   return parsed;
 }
 
+export async function startRegenerate(
+  campaignId: string,
+  requestId: string,
+  targetTurnId: string,
+  expectedHeadRequestId: string,
+): Promise<OpeningStartPayload> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/regenerate`,
+    body: { requestId, targetTurnId, expectedHeadRequestId },
+  });
+  const parsed = parseActStartPayload(payload);
+  if (!parsed) throw new TavolaApiError(clientError("The regenerate response was not valid."));
+  return parsed;
+}
+
 export async function startCorrection(
   campaignId: string,
   input: CorrectionStartInput,
@@ -449,6 +636,21 @@ export function getPlans(campaignId: string, signal?: AbortSignal): Promise<Turn
     path: `/campaigns/${encodeURIComponent(campaignId)}/plans`,
     signal,
   });
+}
+
+export async function getTurn(campaignId: string, turnId: string, signal?: AbortSignal): Promise<TurnView> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}`,
+    signal,
+  });
+  const record =
+    typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
+  const turn = record ? record.turn : null;
+  if (typeof turn !== "object" || turn === null || typeof (turn as { id?: unknown }).id !== "string") {
+    throw new TavolaApiError(clientError("The turn response was not valid."));
+  }
+  return turn as TurnView;
 }
 
 export function getJob(jobId: string, signal?: AbortSignal): Promise<OpeningJobView> {

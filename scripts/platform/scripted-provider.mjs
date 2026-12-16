@@ -21,6 +21,8 @@ export const SCRIPTED_MARKERS = Object.freeze({
   worldDefer: "[tavola-scripted:world-defer]",
   worldShow: "[tavola-scripted:world-show]",
   worldTrigger: "[tavola-scripted:world-trigger]",
+  historyTry: "[tavola-scripted:history-try]",
+  historyFresh: "[tavola-scripted:history-fresh]",
 });
 
 const SCRIPTED_SCENARIOS = new Set([
@@ -37,9 +39,12 @@ const SCRIPTED_SCENARIOS = new Set([
   "worldDefer",
   "worldShow",
   "worldTrigger",
+  "historyTry",
+  "historyRegenerate",
+  "historyFresh",
 ]);
 
-// Try and world move markers use hyphens in prompt text so they read as words.
+// Try, world move, and history markers use hyphens in prompt text so they read as words.
 const SCRIPTED_MARKER_ALIASES = new Map([
   ["try-roll", "tryRoll"],
   ["try-back-off", "tryBackOff"],
@@ -47,6 +52,8 @@ const SCRIPTED_MARKER_ALIASES = new Map([
   ["world-defer", "worldDefer"],
   ["world-show", "worldShow"],
   ["world-trigger", "worldTrigger"],
+  ["history-try", "historyTry"],
+  ["history-fresh", "historyFresh"],
 ]);
 
 const VALID_OPENING_RESPONSE = {
@@ -442,6 +449,44 @@ const WORLD_TRIGGER_RESPONSE = worldMoveResponse([
   { op: "update", id: "pressure:3", changes: { status: "active" } },
 ]);
 
+// History scenarios for Checkpoint 5. historyTry returns the selected canned
+// check offer and a shown acknowledgement for the delivered move. The
+// regeneration returns a different check and a conflicting acknowledgement so
+// the ignore notices are proven. historyFresh is the ordinary Act on a branch.
+const HISTORY_FRESH_RESPONSE = {
+  beats: [{ kind: "narration", text: "The ferry casts off into the fog." }],
+  recap: "The ferry leaves the quay on a fresh branch.",
+  choices: [{ kind: "do", text: "Watch the harbor from the water." }],
+  changes: { npcs: [], quests: [], facts: [], pressures: [] },
+};
+
+const HISTORY_REGENERATE_RESPONSE = {
+  beats: [
+    { kind: "narration", text: "The flooded stair rises again beside the dark lantern tower." },
+    {
+      kind: "dialogue",
+      speaker: "Nerissa Vale",
+      text: "The tide still decides the crossing. Try again and keep your footing.",
+    },
+  ],
+  recap: "Mara tries the flooded stair again while the tide grips the lantern tower.",
+  choices: [
+    { kind: "do", text: "Test the first wet step with the brass key." },
+    { kind: "say", text: "Ask Nerissa to hold the lantern steady." },
+  ],
+  changes: { npcs: [], quests: [], facts: [], pressures: [] },
+};
+
+export const SCRIPTED_HISTORY_REGENERATE_CHECK = Object.freeze({
+  count: 2,
+  sides: 6,
+  successAt: 10,
+  costAt: 7,
+  stake: "A different check the model tries to add on regeneration.",
+  onCost: "A different cost the model tries to add on regeneration.",
+  onMiss: "A different miss the model tries to add on regeneration.",
+});
+
 const INVALID_RESPONSES = [
   JSON.stringify({ beats: [], recap: "", choices: [], changes: {} }),
   JSON.stringify({ error: "invalid scripted opening" }),
@@ -454,6 +499,7 @@ const RESPONSE_TEXT_BY_SCENARIO = {
   rollMiss: JSON.stringify(ROLL_MISS_RESPONSE),
   tryBackOff: JSON.stringify(TRY_BACK_OFF_RESPONSE),
   backOff: JSON.stringify(BACK_OFF_RESPONSE),
+  historyFresh: JSON.stringify(HISTORY_FRESH_RESPONSE),
 };
 
 export const SCRIPTED_RESPONSES = Object.freeze({
@@ -467,6 +513,7 @@ export const SCRIPTED_RESPONSES = Object.freeze({
   worldDefer: WORLD_DEFER_RESPONSE,
   worldShow: WORLD_SHOW_RESPONSE,
   worldTrigger: WORLD_TRIGGER_RESPONSE,
+  historyFresh: HISTORY_FRESH_RESPONSE,
 });
 
 function messageText(content) {
@@ -497,24 +544,34 @@ function resolutionScenarioForMessages(messages) {
   return null;
 }
 
+const REGENERATION_FACTS_HEADER = "Regeneration facts (established; do not change them):";
+
 // The prompt puts the campaign premise first and the current player action
 // later. Recent turns can repeat an earlier action marker, so the last marker
 // in the joined prompt selects the scenario when no resolution instruction is
-// current.
+// current. A historyTry marker with a regeneration facts section selects the
+// conflicting regeneration scenario.
 function scenarioForMessages(messages) {
   const resolutionScenario = resolutionScenarioForMessages(messages);
   if (resolutionScenario) return resolutionScenario;
   const joined = Array.isArray(messages)
     ? messages.map((message) => messageText(message?.content)).join("\n")
     : "";
+  let markerScenario = "opening";
   const matches = [...joined.matchAll(/\[tavola-scripted:([a-z0-9-]+)\]/gu)];
   for (let index = matches.length - 1; index >= 0; index -= 1) {
     const name = matches[index]?.[1];
     if (!name) continue;
     const scenario = SCRIPTED_MARKER_ALIASES.get(name) ?? name;
-    if (SCRIPTED_SCENARIOS.has(scenario)) return scenario;
+    if (SCRIPTED_SCENARIOS.has(scenario)) {
+      markerScenario = scenario;
+      break;
+    }
   }
-  return "opening";
+  if (markerScenario === "historyTry" && joined.includes(REGENERATION_FACTS_HEADER)) {
+    return "historyRegenerate";
+  }
+  return markerScenario;
 }
 
 const ROLL_SUMMARY_PATTERN =
@@ -525,6 +582,41 @@ const CHECK_ID_PATTERN = /Check id: (check:[1-9]\d{0,9}:[0-9a-f]{12}:0)/gu;
 const MOVE_ID_PATTERN = /- Move id: (move:[1-9]\d{0,9}:pressure:[1-9]\d{0,9})/gu;
 const TRIGGERED_CONSEQUENCE_PATTERN =
   /- Pressure (pressure:[1-9]\d{0,9}) triggered at story point ([1-9]\d{0,9}) \(ref ([^)]+)\)\. Stored consequence: (.+)/gu;
+const COPIED_CHECK_PATTERN =
+  /^- Copied check offer: ([0-9]+)d([0-9]+); Success at ([0-9]+) or more; Success with a cost at ([0-9]+) or more; Stake: (.*?); Cost: (.*?); Miss: (.*?)(?:; Linked pressure: (pressure:[1-9]\d{0,9}))?\.$/mu;
+const COPIED_MOVE_PATTERN =
+  /^- Copied world-move outcome: Move id: (move:[1-9]\d{0,9}:pressure:[1-9]\d{0,9}); Pressure (pressure:[1-9]\d{0,9}): (.*?); Delivery: ([12]) of 2; Outcome: (shown|changed|deferred|offscreen|missing acknowledgement|superseded); Acknowledgement: (shown|changed|deferred|none)\.$/mu;
+
+function parseRegenerationFacts(text) {
+  if (!text.includes(REGENERATION_FACTS_HEADER)) return null;
+  const checkMatch = COPIED_CHECK_PATTERN.exec(text);
+  const moveMatch = COPIED_MOVE_PATTERN.exec(text);
+  if (!checkMatch && !moveMatch) return null;
+  return {
+    copiedCheck: checkMatch
+      ? {
+          count: Number.parseInt(checkMatch[1], 10),
+          sides: Number.parseInt(checkMatch[2], 10),
+          successAt: Number.parseInt(checkMatch[3], 10),
+          costAt: Number.parseInt(checkMatch[4], 10),
+          stake: checkMatch[5],
+          onCost: checkMatch[6],
+          onMiss: checkMatch[7],
+          ...(checkMatch[8] ? { pressureId: checkMatch[8] } : {}),
+        }
+      : null,
+    copiedMove: moveMatch
+      ? {
+          id: moveMatch[1],
+          pressureId: moveMatch[2],
+          text: moveMatch[3],
+          delivery: Number.parseInt(moveMatch[4], 10),
+          outcome: moveMatch[5] === "missing acknowledgement" ? "missing" : moveMatch[5],
+          ack: moveMatch[6] === "none" ? null : moveMatch[6],
+        }
+      : null,
+  };
+}
 
 function parseRollLines(text, pattern) {
   const found = [];
@@ -571,6 +663,7 @@ function promptSignals(messages) {
     checkIds,
     moveIds,
     triggeredConsequences,
+    regenerationFacts: parseRegenerationFacts(text),
   };
 }
 
@@ -581,6 +674,19 @@ function copySignals(signals) {
     checkIds: [...signals.checkIds],
     moveIds: [...signals.moveIds],
     triggeredConsequences: signals.triggeredConsequences.map((entry) => ({ ...entry })),
+    regenerationFacts:
+      signals.regenerationFacts === null
+        ? null
+        : {
+            copiedCheck:
+              signals.regenerationFacts.copiedCheck === null
+                ? null
+                : { ...signals.regenerationFacts.copiedCheck },
+            copiedMove:
+              signals.regenerationFacts.copiedMove === null
+                ? null
+                : { ...signals.regenerationFacts.copiedMove },
+          },
   };
 }
 
@@ -666,6 +772,7 @@ export async function startScriptedProvider(options = {}) {
   const pendingDelays = new Set();
   const readyCheckOffers = new Map();
   const checkOfferWaiters = new Map();
+  const scenarioHolds = new Map();
   let nextCallId = 1;
 
   function waitForCheckOffer(scenario) {
@@ -680,8 +787,8 @@ export async function startScriptedProvider(options = {}) {
   }
 
   function provideCheckOffer(scenario, offer) {
-    if (scenario !== "tryRoll") {
-      throw new Error("Only the tryRoll scenario accepts a selected check offer.");
+    if (scenario !== "tryRoll" && scenario !== "historyTry") {
+      throw new Error("Only the tryRoll and historyTry scenarios accept a selected check offer.");
     }
     if (!offer || typeof offer !== "object") {
       throw new Error("A check offer object is required.");
@@ -693,6 +800,24 @@ export async function startScriptedProvider(options = {}) {
       return;
     }
     readyCheckOffers.set(scenario, offer);
+  }
+
+  function holdNextScenarioCall(scenario) {
+    let releaseGate;
+    const gate = new Promise((resolve) => {
+      releaseGate = resolve;
+    });
+    let markStarted;
+    const started = new Promise((resolve) => {
+      markStarted = resolve;
+    });
+    scenarioHolds.set(scenario, { gate, markStarted });
+    return {
+      started,
+      release() {
+        releaseGate();
+      },
+    };
   }
 
   function nextScenarioCall(scenario) {
@@ -731,6 +856,29 @@ export async function startScriptedProvider(options = {}) {
     });
   }
 
+  function waitForHold(response, call, gate) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (outcome) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        pendingDelays.delete(entry);
+        response.off("close", onClose);
+        if (outcome === "aborted") finishCall(call, "aborted");
+        resolve(outcome);
+      };
+      const timer = setTimeout(() => settle("completed"), 30_000);
+      const onClose = () => {
+        if (!response.writableEnded) settle("aborted");
+      };
+      const entry = { cancel: () => settle("aborted") };
+      pendingDelays.add(entry);
+      response.on("close", onClose);
+      gate.then(() => settle("completed"));
+    });
+  }
+
   async function handleChatCompletions(request, response) {
     const body = await readJsonBody(request);
     const scenario = scenarioForMessages(body?.messages);
@@ -750,6 +898,14 @@ export async function startScriptedProvider(options = {}) {
     nextCallId += 1;
     calls.push(call);
 
+    const hold = scenarioHolds.get(scenario);
+    if (hold) {
+      scenarioHolds.delete(scenario);
+      hold.markStarted();
+      const outcome = await waitForHold(response, call, hold.gate);
+      if (outcome === "aborted") return;
+    }
+
     if (scenario === "invalid") {
       const content = INVALID_RESPONSES[Math.min(callNumber - 1, INVALID_RESPONSES.length - 1)];
       const sent = sendJson(response, 200, completionBody(content, call.id));
@@ -765,9 +921,29 @@ export async function startScriptedProvider(options = {}) {
       return;
     }
 
-    if (scenario === "tryRoll") {
-      const offer = await waitForCheckOffer("tryRoll");
-      const content = JSON.stringify({ ...TRY_ROLL_RESPONSE, check: offer });
+    if (scenario === "tryRoll" || scenario === "historyTry") {
+      const offer = await waitForCheckOffer(scenario);
+      const reply = { ...TRY_ROLL_RESPONSE, check: offer };
+      if (scenario === "historyTry") {
+        const moveId = call.signals.moveIds.at(-1) ?? null;
+        if (!moveId) throw new Error("historyTry needs a delivered move id in the prompt.");
+        reply.moveAck = { moveId, outcome: "shown" };
+      }
+      const content = JSON.stringify(reply);
+      const sent = sendJson(response, 200, completionBody(content, call.id));
+      finishCall(call, sent ? "completed" : "aborted");
+      return;
+    }
+
+    if (scenario === "historyRegenerate") {
+      const copiedMoveId = call.signals.regenerationFacts?.copiedMove?.id ?? null;
+      if (!copiedMoveId) throw new Error("historyRegenerate needs a copied move id in the prompt.");
+      const reply = {
+        ...HISTORY_REGENERATE_RESPONSE,
+        check: SCRIPTED_HISTORY_REGENERATE_CHECK,
+        moveAck: { moveId: copiedMoveId, outcome: "deferred" },
+      };
+      const content = JSON.stringify(reply);
       const sent = sendJson(response, 200, completionBody(content, call.id));
       finishCall(call, sent ? "completed" : "aborted");
       return;
@@ -842,6 +1018,7 @@ export async function startScriptedProvider(options = {}) {
     model: SCRIPTED_MODEL_ID,
     delayMs,
     provideCheckOffer,
+    holdNextScenarioCall,
     getCalls() {
       return calls.map((call) => ({
         id: call.id,

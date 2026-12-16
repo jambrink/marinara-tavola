@@ -2,6 +2,7 @@ import type { Campaign } from "./campaign.ts";
 import type { CheckBand, CheckOffer, CheckResult } from "./check.ts";
 import type { ValidationIssue } from "./issues.ts";
 import type { ActActionKind } from "./limits.ts";
+import type { TurnMove } from "./moves.ts";
 import type { ProbeAction, ValidatedBeat } from "./response.ts";
 import { PLAYER_REF, PROOF_SCENE, type ProbeMode } from "./proof-scene.ts";
 import type { PendingMove, WorldCarriedEvent, WorldSnapshot } from "./world.ts";
@@ -165,13 +166,22 @@ function repairTurn(
   };
 }
 
-export function buildOpeningMessages(campaign: Campaign): PromptMessage[] {
+export function buildOpeningMessages(
+  campaign: Campaign,
+  options: { regeneration?: boolean } = {},
+): PromptMessage[] {
+  const sections = [
+    campaignSection(campaign),
+    currentRecordsSection("opening"),
+    ...(options.regeneration ? [regenerationFactsSection({ check: null, move: null })] : []),
+    OPENING_INSTRUCTION,
+  ];
   return [
     { role: "system", content: GM_CONTRACT_TEXT },
     { role: "system", content: RESPONSE_SCHEMA_TEXT },
     {
       role: "user",
-      content: `${campaignSection(campaign)}\n\n${currentRecordsSection("opening")}\n\n${OPENING_INSTRUCTION}`,
+      content: sections.join("\n\n"),
     },
   ];
 }
@@ -180,13 +190,20 @@ export function buildOpeningRepairMessages(input: {
   campaign: Campaign;
   previousOutput: string;
   formatErrors: ValidationIssue[];
+  regeneration?: boolean;
 }): PromptMessage[] {
+  const sections = [
+    campaignSection(input.campaign),
+    currentRecordsSection("opening"),
+    ...(input.regeneration ? [regenerationFactsSection({ check: null, move: null })] : []),
+    OPENING_INSTRUCTION,
+  ];
   return [
     { role: "system", content: GM_CONTRACT_TEXT },
     { role: "system", content: RESPONSE_SCHEMA_TEXT },
     {
       role: "user",
-      content: `${campaignSection(input.campaign)}\n\n${currentRecordsSection("opening")}\n\n${OPENING_INSTRUCTION}`,
+      content: sections.join("\n\n"),
     },
     repairTurn(input.campaign, input.previousOutput, input.formatErrors),
   ];
@@ -270,6 +287,13 @@ export interface ActPromptBackOff {
   offer: CheckOffer;
 }
 
+export interface RegenerationPromptFacts {
+  // null means no check is allowed in the regenerated turn.
+  check: CheckOffer | null;
+  // null means no world move applies to the regenerated turn.
+  move: TurnMove | null;
+}
+
 export interface ActPromptInput {
   campaign: Campaign;
   snapshot: WorldSnapshot;
@@ -281,6 +305,7 @@ export interface ActPromptInput {
   move?: PendingMove | null;
   roll?: ActPromptRoll | null;
   backOff?: ActPromptBackOff | null;
+  regeneration?: RegenerationPromptFacts | null;
 }
 
 export interface ActPromptCut {
@@ -429,6 +454,54 @@ function moveSection(move: PendingMove | null | undefined): string {
   return lines.join("\n");
 }
 
+export const REGENERATION_INSTRUCTION = [
+  "Regenerate this turn from the current state for the player action.",
+  "Use exact ids from Current records in every update and reference. Only code allocates new record ids.",
+  "Do not create pressures outside the opening response.",
+  "Close an active fact with op close and its exact fact id when the story resolves it.",
+  "Use nextMove for a pressure's next action and nextAction for an NPC's intended action.",
+  "Use response-local references new:npc:N and new:quest:N only for records created in this same response.",
+  `Use ${PLAYER_REF} only in a fact about value or in scene present.`,
+  "The copied check offer and copied world-move outcome in Regeneration facts are established. Keep the new prose consistent with them and do not change their state effect.",
+  "Do not output a new or different check or moveAck. Only the prose, choices, recap, and accepted record operations may vary.",
+  "Normally write 4 to 8 beats and 2 to 4 choices. These are targets, not hard limits.",
+].join("\n");
+
+const COPIED_CHECK_STAKES_INSTRUCTION =
+  "Show the stake, the cost of success, and the miss consequence before the roll. Do not decide the outcome in the beats.";
+
+function regenerationInstructionFor(facts: RegenerationPromptFacts): string {
+  if (facts.check === null) return REGENERATION_INSTRUCTION;
+  return `${REGENERATION_INSTRUCTION}\n${COPIED_CHECK_STAKES_INSTRUCTION}`;
+}
+
+function moveOutcomeLabel(outcome: TurnMove["outcome"]): string {
+  if (outcome === "missing") return "missing acknowledgement";
+  return outcome;
+}
+
+function regenerationFactsSection(facts: RegenerationPromptFacts): string {
+  const lines = ["Regeneration facts (established; do not change them):"];
+  if (facts.check !== null) {
+    const offer = facts.check;
+    lines.push(
+      `- Copied check offer: ${offer.count}d${offer.sides}; Success at ${offer.successAt} or more; Success with a cost at ${offer.costAt} or more; Stake: ${offer.stake}; Cost: ${offer.onCost}; Miss: ${offer.onMiss}${offer.pressureId !== undefined ? `; Linked pressure: ${offer.pressureId}` : ""}.`,
+    );
+  } else {
+    lines.push("- No check is allowed in this regenerated turn. Do not add a check.");
+  }
+  if (facts.move !== null) {
+    const move = facts.move;
+    lines.push(
+      `- Copied world-move outcome: Move id: ${move.id}; Pressure ${move.pressureId}: ${move.text}; Delivery: ${move.delivery} of 2; Outcome: ${moveOutcomeLabel(move.outcome)}; Acknowledgement: ${move.ack ?? "none"}.`,
+    );
+  } else {
+    lines.push("- No world move applies to this regenerated turn. Do not add or select a world move.");
+  }
+  lines.push("- Do not output a check or moveAck in your reply; these copied facts cannot change.");
+  return lines.join("\n");
+}
+
 function bandLabel(band: CheckBand): string {
   if (band === "success") return "Success";
   if (band === "cost") return "Success with a cost";
@@ -496,6 +569,7 @@ function sortRecentTurns(turns: readonly ActPromptTurn[]): ActPromptTurn[] {
 
 function renderActMessages(input: ActPromptInput, view: ActPromptView): PromptMessage[] {
   const events = input.carriedEvents ?? input.snapshot.carriedEvents;
+  const regeneration = input.regeneration ?? null;
   let resolutionSection = "";
   let instruction = ACT_INSTRUCTION;
   let trySection = "";
@@ -507,12 +581,18 @@ function renderActMessages(input: ActPromptInput, view: ActPromptView): PromptMe
     instruction = BACK_OFF_INSTRUCTION;
   } else if (input.action) {
     resolutionSection = actActionSection(input.action);
-    if (input.action.kind === "try") trySection = TRY_INSTRUCTION;
+    if (regeneration !== null) {
+      instruction = regenerationInstructionFor(regeneration);
+    } else if (input.action.kind === "try") {
+      trySection = TRY_INSTRUCTION;
+    }
   }
+  const moveOrRegenerationSection =
+    regeneration !== null ? regenerationFactsSection(regeneration) : moveSection(input.move);
   const sections = [
     campaignSection(input.campaign),
     carriedEventsSection(events),
-    moveSection(input.move),
+    moveOrRegenerationSection,
     recapsSection(view.recaps),
     recentTurnsSection(view.recentTurns),
     snapshotRecordsSection(input.snapshot, view.inactiveNpcMode),

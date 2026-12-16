@@ -19,14 +19,23 @@ import type {
 import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 import { fitSnapshotToBudget, recordIdsIn } from "./budget.ts";
-import { checkIdFor, cloneCheckOffer, rollCheck, type CheckSha256, type PendingCheck } from "./check.ts";
+import {
+  checkIdFor,
+  cloneCheckOffer,
+  cloneCheckResult,
+  rollCheck,
+  type CheckSha256,
+  type PendingCheck,
+} from "./check.ts";
 import {
   advancePressureClock,
+  applyStoredMoveOutcome,
   deliveredMoveForTurn,
   processMoveResolution,
   type PressureEffectState,
   type TurnMove,
 } from "./moves.ts";
+import type { RegenerationPolicy } from "./regenerate.ts";
 import {
   WORLD_SCHEMA_VERSION,
   clonePendingMove,
@@ -55,6 +64,8 @@ export interface ReduceSnapshotOptions {
   sha256?: CheckSha256 | null;
   // Roll and back off turns resolve the pending check named by the request.
   checkId?: string;
+  // Regeneration reuses the target's copied check and world-move outcome.
+  regeneration?: RegenerationPolicy;
 }
 
 export interface ReduceSnapshotSuccess {
@@ -197,7 +208,7 @@ export function reduceSnapshotResponse(
       );
     }
   }
-  if (options.kind === "act" && response.check) {
+  if (options.kind === "act" && response.check && !options.regeneration) {
     if (typeof options.seed !== "string" || !RNG_KEY_PATTERN.test(options.seed)) {
       inputIssues.push(issue("seed", "check.seed", "A campaign seed is needed to roll a check."));
     }
@@ -212,26 +223,43 @@ export function reduceSnapshotResponse(
     isPlainObject(parent) &&
     parent.schemaVersion === WORLD_SCHEMA_VERSION
   ) {
-    const delivered = deliveredMoveForTurn({
-      parent,
-      storyPoint,
-      rulesVersion,
-      rules,
-      seed: options.seed ?? null,
-      sha256: options.sha256 ?? null,
-    });
-    if (!delivered.ok) {
-      inputIssues.push(
-        issue(
-          delivered.code === "move.seed" ? "seed" : "check",
-          delivered.code,
-          delivered.code === "move.seed"
-            ? "A campaign seed is needed to select a world move."
-            : "A hash function is needed to select a world move.",
-        ),
-      );
+    if (options.regeneration) {
+      const stored = options.regeneration.storedMove;
+      if (stored !== null) {
+        const selectedStoryPoint =
+          parent.pendingMove !== null && parent.pendingMove.id === stored.id
+            ? parent.pendingMove.selectedStoryPoint
+            : storyPoint;
+        deliveredMove = {
+          id: stored.id,
+          pressureId: stored.pressureId,
+          text: stored.text,
+          selectedStoryPoint,
+          deliveries: stored.delivery === 1 ? 0 : 1,
+        };
+      }
     } else {
-      deliveredMove = delivered.move;
+      const delivered = deliveredMoveForTurn({
+        parent,
+        storyPoint,
+        rulesVersion,
+        rules,
+        seed: options.seed ?? null,
+        sha256: options.sha256 ?? null,
+      });
+      if (!delivered.ok) {
+        inputIssues.push(
+          issue(
+            delivered.code === "move.seed" ? "seed" : "check",
+            delivered.code,
+            delivered.code === "move.seed"
+              ? "A campaign seed is needed to select a world move."
+              : "A hash function is needed to select a world move.",
+          ),
+        );
+      } else {
+        deliveredMove = delivered.move;
+      }
     }
   }
   const notices: Notice[] = [...(options.notices ?? [])];
@@ -295,7 +323,11 @@ export function reduceSnapshotResponse(
     carriedEvents: [],
     causeLog: parent.causeLog.map((entry) => ({ ...entry })),
     pendingMove:
-      options.kind === "opening" ? null : deliveredMove === null ? null : clonePendingMove(deliveredMove),
+      options.kind === "opening" || options.regeneration
+        ? null
+        : deliveredMove === null
+          ? null
+          : clonePendingMove(deliveredMove),
   };
 
   // A linked Miss is an established fact resolved before model record
@@ -683,23 +715,69 @@ export function reduceSnapshotResponse(
   // The delivered move is acknowledged after record and check effects apply.
   let moveResolution: TurnMove | null = null;
   if (options.kind !== "opening") {
-    const ack =
-      response.moveAck && deliveredMove !== null && response.moveAck.moveId === deliveredMove.id
-        ? response.moveAck
-        : null;
-    moveResolution = processMoveResolution({
-      state: effectState,
-      delivered: deliveredMove,
-      ack,
-      storyPoint,
-      rules,
-    });
+    if (options.regeneration) {
+      const stored = options.regeneration.storedMove;
+      if (stored !== null) {
+        moveResolution = applyStoredMoveOutcome({
+          state: effectState,
+          stored,
+          storyPoint,
+          selectedStoryPoint: deliveredMove?.selectedStoryPoint ?? storyPoint,
+          rules,
+        });
+      }
+    } else {
+      const ack =
+        response.moveAck && deliveredMove !== null && response.moveAck.moveId === deliveredMove.id
+          ? response.moveAck
+          : null;
+      moveResolution = processMoveResolution({
+        state: effectState,
+        delivered: deliveredMove,
+        ack,
+        storyPoint,
+        rules,
+      });
+    }
   }
 
   // An offering act checks its optional pressure link after record operations.
   // The link survives only on an active or dormant pressure.
   let pendingCheck: PendingCheck | null = null;
-  if (options.kind === "act" && response.check) {
+  if (options.kind === "act" && options.regeneration) {
+    const copied = options.regeneration.copiedCheck ?? null;
+    if (copied !== null) {
+      let offer = cloneCheckOffer(copied.offer);
+      if (offer.pressureId !== undefined) {
+        const linked = pressures.find((entry) => entry.id === offer.pressureId);
+        if (!linked || (linked.status !== "active" && linked.status !== "dormant")) {
+          const { pressureId: _dropped, ...rest } = offer;
+          offer = rest;
+          notices.push(
+            makeNotice(
+              "optional_ref_dropped",
+              "check.pressureId",
+              "An optional pressure link did not point to an active or dormant pressure.",
+            ),
+          );
+          reducerIssues.push(
+            issue(
+              "check.pressureId",
+              "optional_ref_inactive",
+              "An optional pressure link did not point to an active or dormant pressure.",
+            ),
+          );
+        }
+      }
+      pendingCheck = {
+        id: copied.id,
+        rulesVersion: copied.rulesVersion,
+        storyPoint: copied.storyPoint,
+        offer,
+        result: cloneCheckResult(copied.result),
+      };
+    }
+  } else if (options.kind === "act" && response.check) {
     let offer = cloneCheckOffer(response.check);
     if (offer.pressureId !== undefined) {
       const linked = pressures.find((entry) => entry.id === offer.pressureId);

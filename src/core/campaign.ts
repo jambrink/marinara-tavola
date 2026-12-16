@@ -17,8 +17,8 @@ export const CAMPAIGN_LIMITS = Object.freeze({
   contentSettingMax: 200,
   contentLimitsMax: 2000,
   connectionIdMax: 200,
-  savePointsMax: 50,
-  savePointNameMax: 120,
+  savePointsMax: 100,
+  savePointNameMax: 80,
   savePointIdMax: 80,
 });
 
@@ -294,6 +294,29 @@ export function isValidCampaignSeed(value: unknown): value is string {
   return typeof value === "string" && RNG_KEY_PATTERN.test(value);
 }
 
+export type SavePointNameResult = { ok: true; name: string } | { ok: false; errors: ValidationIssue[] };
+
+// Save point names are trimmed and must be 1 to 80 characters.
+export function validateSavePointName(value: unknown, path = "name"): SavePointNameResult {
+  if (typeof value !== "string") {
+    return { ok: false, errors: [issue(path, "savePoint.name.type", "Save point name must be a string.")] };
+  }
+  const name = value.trim();
+  if (name.length === 0) {
+    return {
+      ok: false,
+      errors: [issue(path, "savePoint.name.required", "Save point name must not be empty.")],
+    };
+  }
+  if (name.length > CAMPAIGN_LIMITS.savePointNameMax) {
+    return {
+      ok: false,
+      errors: [issue(path, "savePoint.name.too_long", "Save point name is too long.")],
+    };
+  }
+  return { ok: true, name };
+}
+
 function validateSavePoints(
   value: unknown,
   path: string,
@@ -304,7 +327,7 @@ function validateSavePoints(
     return false;
   }
   if (value.length > CAMPAIGN_LIMITS.savePointsMax) {
-    errors.push(issue(path, "savePoints.too_long", "A campaign can keep at most 50 save points."));
+    errors.push(issue(path, "savePoints.too_long", "A campaign can keep at most 100 save points."));
   }
   const seen = new Set<string>();
   value.forEach((raw, index) => {
@@ -325,12 +348,11 @@ function validateSavePoints(
     } else {
       seen.add(raw.id);
     }
-    if (
-      typeof raw.name !== "string" ||
-      raw.name.trim().length === 0 ||
-      raw.name.length > CAMPAIGN_LIMITS.savePointNameMax
-    ) {
-      errors.push(issue(`${entryPath}.name`, "savePoint.name.invalid", "Save point name is not valid."));
+    const nameResult = validateSavePointName(raw.name, `${entryPath}.name`);
+    if (!nameResult.ok) {
+      errors.push(...nameResult.errors);
+    } else if (raw.name !== nameResult.name) {
+      errors.push(issue(`${entryPath}.name`, "savePoint.name.untrimmed", "Save point name must be trimmed."));
     }
     if (!isValidTurnId(raw.turnId)) {
       errors.push(

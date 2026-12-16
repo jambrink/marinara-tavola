@@ -36,7 +36,7 @@ export interface ProgressInflight {
   kind: TurnKind;
   parentId: string | null;
   guardHeadTurnId: string | null;
-  regenerateTargetId: null;
+  regenerateTargetId: string | null;
   startedAt: string;
 }
 
@@ -316,12 +316,12 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           ),
         );
       }
-      if (raw.regenerateTargetId !== null) {
+      if (raw.regenerateTargetId !== null && !isValidTurnId(raw.regenerateTargetId)) {
         recordErrors.push(
           issue(
             "inflight.regenerateTargetId",
             "regenerateTargetId.invalid",
-            "Regenerate target must be null.",
+            "Regenerate target must be null or a turn id.",
           ),
         );
       }
@@ -334,7 +334,7 @@ export function validateProgressDocument(input: unknown): ProgressValidationResu
           kind: raw.kind as TurnKind,
           parentId: raw.parentId as string | null,
           guardHeadTurnId: raw.guardHeadTurnId as string | null,
-          regenerateTargetId: null,
+          regenerateTargetId: (raw.regenerateTargetId as string | null | undefined) ?? null,
           startedAt: raw.startedAt as string,
         };
       }

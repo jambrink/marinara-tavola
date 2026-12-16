@@ -211,6 +211,13 @@ export class ProbeJobManager {
     return null;
   }
 
+  // Pre-flight capacity check before a Progress write that depends on the job
+  // being created. The create call still enforces capacity under races.
+  checkCreateCapacity(campaignId: string, jobId: string): Extract<CreateJobResult, { ok: false }> | null {
+    const rejected = this.prepareCreate(campaignId, jobId);
+    return rejected && !rejected.ok ? rejected : null;
+  }
+
   create(input: CreateJobInput): CreateJobResult {
     const rejected = this.prepareCreate(input.campaignId, input.jobId);
     if (rejected) return rejected;

@@ -65,6 +65,34 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     "/campaigns/:id/corrections",
     wrap((request) => service.handleStartCorrection(request.params?.id, request.body)),
   );
+  app.post(
+    "/campaigns/:id/regenerate",
+    wrap((request) => service.handleStartRegenerate(request.params?.id, request.body)),
+  );
+  app.post(
+    "/campaigns/:id/head",
+    wrap((request) => service.handleMoveHead(request.params?.id, request.body)),
+  );
+  app.get(
+    "/campaigns/:id/history",
+    wrap((request) => service.handleGetHistory(request.params?.id)),
+  );
+  app.post(
+    "/campaigns/:id/save-points",
+    wrap((request) => service.handleAddSavePoint(request.params?.id, request.body)),
+  );
+  app.patch(
+    "/campaigns/:id/save-points/:savePointId",
+    wrap((request) =>
+      service.handleRenameSavePoint(request.params?.id, request.params?.savePointId, request.body),
+    ),
+  );
+  app.post(
+    "/campaigns/:id/save-points/:savePointId/remove",
+    wrap((request) =>
+      service.handleRemoveSavePoint(request.params?.id, request.params?.savePointId, request.body),
+    ),
+  );
   app.get(
     "/campaigns/:id/plans",
     wrap((request) => service.handleGetPlans(request.params?.id)),

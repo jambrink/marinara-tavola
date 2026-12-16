@@ -720,7 +720,7 @@ test("Turn and Progress schemas accept act and correction kinds with consistency
     { ...actTurn, kind: "opening" },
     { ...actTurn, request: { ...actTurn.request, action: { kind: "try", text: "Try it." } } },
     { ...actTurn, request: { ...actTurn.request, action: null } },
-    { ...actTurn, request: { ...actTurn.request, regenerateTargetRequestId: "req-x" } },
+    { ...actTurn, request: { ...actTurn.request, regenerateTargetRequestId: "bad id!" } },
     {
       ...actTurn,
       request: {

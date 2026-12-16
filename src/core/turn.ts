@@ -53,8 +53,8 @@ export type TurnKind = (typeof TURN_KINDS)[number];
 export interface TurnOpeningRequestTuple {
   kind: "opening";
   parentRequestId: null;
-  expectedHeadRequestId: null;
-  regenerateTargetRequestId: null;
+  expectedHeadRequestId: string | null;
+  regenerateTargetRequestId: string | null;
   action: null;
 }
 
@@ -62,7 +62,7 @@ export interface TurnActRequestTuple {
   kind: "act";
   parentRequestId: string;
   expectedHeadRequestId: string;
-  regenerateTargetRequestId: null;
+  regenerateTargetRequestId: string | null;
   action: { kind: ActActionKind; text: string };
 }
 
@@ -78,7 +78,7 @@ export interface TurnRollRequestTuple {
   kind: "roll";
   parentRequestId: string;
   expectedHeadRequestId: string;
-  regenerateTargetRequestId: null;
+  regenerateTargetRequestId: string | null;
   checkId: string;
 }
 
@@ -86,7 +86,7 @@ export interface TurnBackOffRequestTuple {
   kind: "back_off";
   parentRequestId: string;
   expectedHeadRequestId: string;
-  regenerateTargetRequestId: null;
+  regenerateTargetRequestId: string | null;
   checkId: string;
 }
 
@@ -938,21 +938,55 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
         issue("request.parentRequestId", "request.parentRequestId", "Parent request must be null."),
       );
     }
+    let expectedHeadRequestId: string | null = null;
     if (raw.expectedHeadRequestId !== null) {
+      if (
+        typeof raw.expectedHeadRequestId !== "string" ||
+        !SAFE_REQUEST_ID_PATTERN.test(raw.expectedHeadRequestId)
+      ) {
+        requestErrors.push(
+          issue(
+            "request.expectedHeadRequestId",
+            "request.expectedHeadRequestId",
+            "Expected head must be null or a request id.",
+          ),
+        );
+      } else {
+        expectedHeadRequestId = raw.expectedHeadRequestId;
+      }
+    }
+    let regenerateTargetRequestId: string | null = null;
+    if (raw.regenerateTargetRequestId !== null) {
+      if (
+        typeof raw.regenerateTargetRequestId !== "string" ||
+        !SAFE_REQUEST_ID_PATTERN.test(raw.regenerateTargetRequestId)
+      ) {
+        requestErrors.push(
+          issue(
+            "request.regenerateTargetRequestId",
+            "request.regenerateTargetRequestId",
+            "Regenerate target must be null or a request id.",
+          ),
+        );
+      } else {
+        regenerateTargetRequestId = raw.regenerateTargetRequestId;
+      }
+    }
+    if (expectedHeadRequestId !== null && regenerateTargetRequestId === null) {
       requestErrors.push(
         issue(
           "request.expectedHeadRequestId",
           "request.expectedHeadRequestId",
-          "Expected head must be null.",
+          "An opening expected head is allowed only when regenerating.",
         ),
       );
     }
-    if (raw.regenerateTargetRequestId !== null) {
+    if (expectedHeadRequestId === null && regenerateTargetRequestId !== null) {
       requestErrors.push(
         issue(
-          "request.regenerateTargetRequestId",
-          "request.regenerateTargetRequestId",
-          "Regenerate target must be null.",
+          "request.expectedHeadRequestId",
+          "request.expectedHeadRequestId",
+          "A regenerated opening needs an expected head request id.",
         ),
       );
     }
@@ -966,8 +1000,8 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
     return {
       kind: "opening",
       parentRequestId: null,
-      expectedHeadRequestId: null,
-      regenerateTargetRequestId: null,
+      expectedHeadRequestId,
+      regenerateTargetRequestId,
       action: null,
     };
   }
@@ -981,14 +1015,22 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
         );
       }
     }
+    let regenerateTargetRequestId: string | null = null;
     if (raw.regenerateTargetRequestId !== null) {
-      requestErrors.push(
-        issue(
-          "request.regenerateTargetRequestId",
-          "request.regenerateTargetRequestId",
-          "Regenerate target must be null.",
-        ),
-      );
+      if (
+        typeof raw.regenerateTargetRequestId !== "string" ||
+        !SAFE_REQUEST_ID_PATTERN.test(raw.regenerateTargetRequestId)
+      ) {
+        requestErrors.push(
+          issue(
+            "request.regenerateTargetRequestId",
+            "request.regenerateTargetRequestId",
+            "Regenerate target must be null or a request id.",
+          ),
+        );
+      } else {
+        regenerateTargetRequestId = raw.regenerateTargetRequestId;
+      }
     }
     let checkId: string | undefined;
     if (typeof raw.checkId !== "string" || !CHECK_ID_PATTERN.test(raw.checkId)) {
@@ -1002,7 +1044,7 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
       kind: rawKind,
       parentRequestId: raw.parentRequestId as string,
       expectedHeadRequestId: raw.expectedHeadRequestId as string,
-      regenerateTargetRequestId: null,
+      regenerateTargetRequestId,
       checkId,
     };
   }
@@ -1019,7 +1061,23 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
         );
       }
     }
-    if (raw.regenerateTargetRequestId !== null) {
+    let regenerateTargetRequestId: string | null = null;
+    if (rawKind === "act" && raw.regenerateTargetRequestId !== null) {
+      if (
+        typeof raw.regenerateTargetRequestId !== "string" ||
+        !SAFE_REQUEST_ID_PATTERN.test(raw.regenerateTargetRequestId)
+      ) {
+        requestErrors.push(
+          issue(
+            "request.regenerateTargetRequestId",
+            "request.regenerateTargetRequestId",
+            "Regenerate target must be null or a request id.",
+          ),
+        );
+      } else {
+        regenerateTargetRequestId = raw.regenerateTargetRequestId;
+      }
+    } else if (raw.regenerateTargetRequestId !== null) {
       requestErrors.push(
         issue(
           "request.regenerateTargetRequestId",
@@ -1055,7 +1113,7 @@ function parseRequestTuple(raw: unknown, errors: ValidationIssue[]): TurnRequest
         kind: "act",
         parentRequestId: raw.parentRequestId as string,
         expectedHeadRequestId: raw.expectedHeadRequestId as string,
-        regenerateTargetRequestId: null,
+        regenerateTargetRequestId,
         action,
       };
     }

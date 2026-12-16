@@ -35,6 +35,17 @@ export interface TurnMove {
   ack?: MoveAckOutcome;
 }
 
+export function cloneTurnMove(move: TurnMove): TurnMove {
+  return {
+    id: move.id,
+    pressureId: move.pressureId,
+    text: move.text,
+    delivery: move.delivery,
+    outcome: move.outcome,
+    ...(move.ack !== undefined ? { ack: move.ack } : {}),
+  };
+}
+
 export function moveIdFor(storyPoint: number, pressureId: string): string {
   return `move:${storyPoint}:${pressureId}`;
 }
@@ -307,4 +318,74 @@ export function processMoveResolution(input: {
     outcome,
     ...(deferred ? { ack: "deferred" as const } : {}),
   };
+}
+
+// Reuses a stored Turn move outcome on a working pressure state. This is the
+// pure stored-outcome copy used by regeneration (and later import checks)
+// instead of re-running selection with a fresh acknowledgement. The clock,
+// cause, carried-event, and pending-move effects follow the stored outcome, and
+// the defensive no-resurrection guards match processMoveResolution.
+export function applyStoredMoveOutcome(input: {
+  state: PressureEffectState;
+  stored: TurnMove;
+  storyPoint: number;
+  selectedStoryPoint: number;
+  rules: RulesTable;
+}): TurnMove {
+  const { state, stored, storyPoint, rules } = input;
+  const result = cloneTurnMove(stored);
+  if (stored.outcome === "superseded") {
+    state.pendingMove = null;
+    return result;
+  }
+  const pressure = state.pressures.find((entry) => entry.id === stored.pressureId);
+  const alive = pressure !== undefined && (pressure.status === "active" || pressure.status === "dormant");
+  if (!alive) {
+    state.pendingMove = null;
+    return { ...result, outcome: "superseded" };
+  }
+  if (stored.outcome === "shown" || stored.outcome === "changed") {
+    advancePressureClock(state, {
+      pressureId: pressure.id,
+      storyPoint,
+      ref: stored.id,
+      cause: stored.outcome === "shown" ? "move_shown" : "move_changed",
+      rules,
+    });
+    pressure.lastMoveStoryPoint = storyPoint;
+    state.pendingMove = null;
+    return result;
+  }
+  if (stored.outcome === "offscreen") {
+    advancePressureClock(state, {
+      pressureId: pressure.id,
+      storyPoint,
+      ref: stored.id,
+      cause: "move_offscreen",
+      rules,
+    });
+    pressure.lastMoveStoryPoint = storyPoint;
+    pushCarriedEvent(state, rules, {
+      kind: "move_offscreen",
+      pressureId: stored.pressureId,
+      text: stored.text,
+      storyPoint,
+      ref: stored.id,
+    });
+    state.pendingMove = null;
+    return result;
+  }
+  // Deferred or missing: the move survives only on an active pressure.
+  if (pressure.status !== "active") {
+    state.pendingMove = null;
+    return { ...result, outcome: "superseded" };
+  }
+  state.pendingMove = {
+    id: stored.id,
+    pressureId: stored.pressureId,
+    text: stored.text,
+    selectedStoryPoint: input.selectedStoryPoint,
+    deliveries: 1,
+  };
+  return result;
 }

@@ -19,6 +19,7 @@ import {
 } from "./response.ts";
 import { tagSemanticIssue } from "./semantic-effects.ts";
 import { deliveredMoveIdForTurn, type TurnMove } from "./moves.ts";
+import { regenerationMoveAckNotice, type RegenerationPolicy } from "./regenerate.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 import type { TurnRoll } from "./turn.ts";
 import type { WorldSnapshot } from "./world.ts";
@@ -34,6 +35,7 @@ export interface RollOutcomeOptions {
   existing?: ExistingRecords;
   seed?: string | null;
   sha256?: ((value: string) => string) | null;
+  regeneration?: RegenerationPolicy;
 }
 
 export interface BackOffOutcomeOptions {
@@ -47,6 +49,7 @@ export interface BackOffOutcomeOptions {
   existing?: ExistingRecords;
   seed?: string | null;
   sha256?: ((value: string) => string) | null;
+  regeneration?: RegenerationPolicy;
 }
 
 export interface CheckTurnFailure {
@@ -136,6 +139,7 @@ export function reduceRollResponse(
     checkId: string;
     seed?: string | null;
     sha256?: ((value: string) => string) | null;
+    regeneration?: RegenerationPolicy;
   },
 ): ReduceSnapshotResult {
   return reduceSnapshotResponse(response, {
@@ -147,6 +151,7 @@ export function reduceRollResponse(
     ...(options.notices !== undefined ? { notices: options.notices } : {}),
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
+    ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
     checkId: options.checkId,
   });
 }
@@ -162,6 +167,7 @@ export function reduceBackOffResponse(
     checkId: string;
     seed?: string | null;
     sha256?: ((value: string) => string) | null;
+    regeneration?: RegenerationPolicy;
   },
 ): ReduceSnapshotResult {
   return reduceSnapshotResponse(response, {
@@ -173,6 +179,7 @@ export function reduceBackOffResponse(
     ...(options.notices !== undefined ? { notices: options.notices } : {}),
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
+    ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
     checkId: options.checkId,
   });
 }
@@ -184,16 +191,21 @@ export function evaluateRollResponse(options: RollOutcomeOptions): RollOutcome {
   const rulesVersion = options.rulesVersion ?? RULES_VERSION;
   const storyPoint = options.storyPoint ?? options.parent.storyPoint + 1;
   const rules = rulesForVersion(rulesVersion);
-  const deliveredMoveId = rules
-    ? deliveredMoveIdForTurn({
-        parent: options.parent,
-        storyPoint,
-        rulesVersion,
-        rules,
-        seed: options.seed ?? null,
-        sha256: options.sha256 ?? null,
-      })
-    : null;
+  const regeneration = options.regeneration;
+  const storedMove = regeneration ? regeneration.storedMove : null;
+  const deliveredMoveId =
+    regeneration !== undefined
+      ? (storedMove?.id ?? null)
+      : rules
+        ? deliveredMoveIdForTurn({
+            parent: options.parent,
+            storyPoint,
+            rulesVersion,
+            rules,
+            seed: options.seed ?? null,
+            sha256: options.sha256 ?? null,
+          })
+        : null;
   const validation = validateModelResponse(options.raw, {
     probeId: options.probeId,
     opening: false,
@@ -211,7 +223,18 @@ export function evaluateRollResponse(options: RollOutcomeOptions): RollOutcome {
       failureCodes: validation.formatErrors.map((entry) => entry.code),
     };
   }
-  const responseFailures = responseSemanticFailures(validation.value, { opening: false });
+  let responseValue: ProbeResponse = validation.value;
+  const extraNotices: Notice[] = [];
+  if (regeneration !== undefined) {
+    if (validation.value.moveAck !== undefined) {
+      const notice = regenerationMoveAckNotice(validation.value.moveAck, storedMove);
+      if (notice) extraNotices.push(notice);
+    }
+    const { check: _modelCheck, moveAck: _modelAck, ...rest } = validation.value;
+    responseValue = rest;
+  }
+  const noticesForReduce = [...validation.notices, ...extraNotices];
+  const responseFailures = responseSemanticFailures(responseValue, { opening: false });
   if (responseFailures.length > 0) {
     const failureCodes = responseFailures.map((entry) => entry.code);
     return {
@@ -223,19 +246,20 @@ export function evaluateRollResponse(options: RollOutcomeOptions): RollOutcome {
         validation.semanticErrors,
         "The turn response could not be committed.",
       ).map(tagSemanticIssue),
-      notices: validation.notices,
+      notices: noticesForReduce,
       failureCodes,
     };
   }
-  const reduced = reduceRollResponse(validation.value, {
+  const reduced = reduceRollResponse(responseValue, {
     rngKey: options.rngKey,
     parent: options.parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
-    notices: validation.notices,
+    notices: noticesForReduce,
     checkId: options.checkId,
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
+    ...(regeneration !== undefined ? { regeneration } : {}),
   });
   if (!reduced.ok) return failureFromReduced(validation, reduced);
   const roll: TurnRoll = {
@@ -246,7 +270,7 @@ export function evaluateRollResponse(options: RollOutcomeOptions): RollOutcome {
   };
   return {
     ok: true,
-    response: { ...validation.value, check: cloneCheckOffer(pending.offer) },
+    response: { ...responseValue, check: cloneCheckOffer(pending.offer) },
     snapshot: reduced.snapshot,
     operations: reduced.operations,
     notices: reduced.notices,
@@ -263,16 +287,21 @@ export function evaluateBackOffResponse(options: BackOffOutcomeOptions): BackOff
   const rulesVersion = options.rulesVersion ?? RULES_VERSION;
   const storyPoint = options.storyPoint ?? options.parent.storyPoint + 1;
   const rules = rulesForVersion(rulesVersion);
-  const deliveredMoveId = rules
-    ? deliveredMoveIdForTurn({
-        parent: options.parent,
-        storyPoint,
-        rulesVersion,
-        rules,
-        seed: options.seed ?? null,
-        sha256: options.sha256 ?? null,
-      })
-    : null;
+  const regeneration = options.regeneration;
+  const storedMove = regeneration ? regeneration.storedMove : null;
+  const deliveredMoveId =
+    regeneration !== undefined
+      ? (storedMove?.id ?? null)
+      : rules
+        ? deliveredMoveIdForTurn({
+            parent: options.parent,
+            storyPoint,
+            rulesVersion,
+            rules,
+            seed: options.seed ?? null,
+            sha256: options.sha256 ?? null,
+          })
+        : null;
   const validation = validateModelResponse(options.raw, {
     probeId: options.probeId,
     opening: false,
@@ -290,7 +319,18 @@ export function evaluateBackOffResponse(options: BackOffOutcomeOptions): BackOff
       failureCodes: validation.formatErrors.map((entry) => entry.code),
     };
   }
-  const responseFailures = responseSemanticFailures(validation.value, { opening: false });
+  let responseValue: ProbeResponse = validation.value;
+  const extraNotices: Notice[] = [];
+  if (regeneration !== undefined) {
+    if (validation.value.moveAck !== undefined) {
+      const notice = regenerationMoveAckNotice(validation.value.moveAck, storedMove);
+      if (notice) extraNotices.push(notice);
+    }
+    const { check: _modelCheck, moveAck: _modelAck, ...rest } = validation.value;
+    responseValue = rest;
+  }
+  const noticesForReduce = [...validation.notices, ...extraNotices];
+  const responseFailures = responseSemanticFailures(responseValue, { opening: false });
   if (responseFailures.length > 0) {
     const failureCodes = responseFailures.map((entry) => entry.code);
     return {
@@ -302,24 +342,25 @@ export function evaluateBackOffResponse(options: BackOffOutcomeOptions): BackOff
         validation.semanticErrors,
         "The turn response could not be committed.",
       ).map(tagSemanticIssue),
-      notices: validation.notices,
+      notices: noticesForReduce,
       failureCodes,
     };
   }
-  const reduced = reduceBackOffResponse(validation.value, {
+  const reduced = reduceBackOffResponse(responseValue, {
     rngKey: options.rngKey,
     parent: options.parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
-    notices: validation.notices,
+    notices: noticesForReduce,
     checkId: options.checkId,
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
+    ...(regeneration !== undefined ? { regeneration } : {}),
   });
   if (!reduced.ok) return failureFromReduced(validation, reduced);
   return {
     ok: true,
-    response: validation.value,
+    response: responseValue,
     snapshot: reduced.snapshot,
     operations: reduced.operations,
     notices: reduced.notices,

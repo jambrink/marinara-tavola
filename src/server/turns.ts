@@ -15,7 +15,9 @@ import {
   type RollOutcome,
 } from "../core/check-turns.ts";
 import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } from "../core/correction.ts";
+import { targetCheckWasRevealed } from "../core/history.ts";
 import { deliveredMoveForTurn } from "../core/moves.ts";
+import { copiedCheckForTarget, copiedMoveForTarget, type RegenerationPolicy } from "../core/regenerate.ts";
 import { rulesForVersion, RULES_VERSION } from "../core/rules.ts";
 import {
   checkCorrectionCommitBudget,
@@ -139,6 +141,7 @@ interface ModelJobContext {
   parentSnapshot: WorldSnapshot;
   action: { kind: ActActionKind; text: string } | null;
   pathNodes: ProgressNode[];
+  regeneration?: RegenerationPolicy;
 }
 
 export type OpeningBodyValidation =
@@ -159,6 +162,15 @@ export type ResolvingBodyValidation =
 
 export type CorrectionBodyValidation =
   | { ok: true; requestId: string; expectedHeadRequestId: string; edits: CorrectionEdit[] }
+  | { ok: false; issues: ValidationIssue[] };
+
+export type RegenerateBodyValidation =
+  | {
+      ok: true;
+      requestId: string;
+      targetTurnId: string;
+      expectedHeadRequestId: string;
+    }
   | { ok: false; issues: ValidationIssue[] };
 
 export function validateOpeningBody(body: unknown): OpeningBodyValidation {
@@ -313,6 +325,42 @@ export function validateCorrectionBody(body: unknown): CorrectionBodyValidation 
   return { ok: true, requestId, expectedHeadRequestId, edits: parsed.edits };
 }
 
+export function validateRegenerateBody(body: unknown): RegenerateBodyValidation {
+  if (!isPlainObject(body)) {
+    return { ok: false, issues: [issue("", "input.type")] };
+  }
+  const allowed = ["requestId", "targetTurnId", "expectedHeadRequestId"];
+  const issues: ValidationIssue[] = [];
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
+  }
+  let requestId: string | null = null;
+  if (typeof body.requestId !== "string" || !REQUEST_ID_PATTERN.test(body.requestId)) {
+    issues.push(issue("requestId", "requestId.invalid"));
+  } else {
+    requestId = body.requestId;
+  }
+  let expectedHeadRequestId: string | null = null;
+  if (
+    typeof body.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(body.expectedHeadRequestId)
+  ) {
+    issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
+  } else {
+    expectedHeadRequestId = body.expectedHeadRequestId;
+  }
+  let targetTurnId: string | null = null;
+  if (!isValidTurnId(body.targetTurnId)) {
+    issues.push(issue("targetTurnId", "targetTurnId.invalid"));
+  } else {
+    targetTurnId = body.targetTurnId;
+  }
+  if (issues.length > 0 || !requestId || !expectedHeadRequestId || !targetTurnId) {
+    return { ok: false, issues: issues.length > 0 ? issues : [issue("", "input.type")] };
+  }
+  return { ok: true, requestId, targetTurnId, expectedHeadRequestId };
+}
+
 export function promptCharacterBudget(model: CapabilityResolvedLanguageModel): number {
   const promptTokens =
     model.maxContext === null
@@ -412,6 +460,7 @@ function actEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<Ac
     ...(ctx.action ? { actionKind: ctx.action.kind } : {}),
     seed: ctx.campaign.seed,
     sha256: sha256Hex,
+    ...(ctx.regeneration ? { regeneration: ctx.regeneration } : {}),
   });
   if (outcome.ok) {
     return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
@@ -443,6 +492,7 @@ function rollEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<R
     checkId: resolvingCheckId(ctx),
     seed: ctx.campaign.seed,
     sha256: sha256Hex,
+    ...(ctx.regeneration ? { regeneration: ctx.regeneration } : {}),
   });
   if (outcome.ok) {
     return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
@@ -467,6 +517,7 @@ function backOffEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluatio
     checkId: resolvingCheckId(ctx),
     seed: ctx.campaign.seed,
     sha256: sha256Hex,
+    ...(ctx.regeneration ? { regeneration: ctx.regeneration } : {}),
   });
   if (outcome.ok) {
     return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
@@ -598,32 +649,429 @@ export class TurnPipeline {
     return this.queue.run(campaignId, () => this.admit(campaignId, requestId, requestTuple, requestHash));
   }
 
-  private async admit(
+  startRegenerate(
     campaignId: string,
     requestId: string,
-    requestTuple: TurnRequestTuple,
-    requestHash: string,
+    targetTurnId: string,
+    expectedHeadRequestId: string,
   ): Promise<RouteResult> {
-    const read = await this.store.readCampaignRecord(campaignId);
-    if (!read.ok) {
-      if (read.reason === "not_found") {
-        return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+    return this.queue.run(campaignId, () =>
+      this.admitRegenerate(campaignId, requestId, targetTurnId, expectedHeadRequestId),
+    );
+  }
+
+  private buildRegenerateTuple(input: {
+    campaignId: string;
+    targetTurn: TurnDocument;
+    targetNode: ProgressNode;
+    progress: Progress;
+    expectedHeadRequestId: string;
+  }): { ok: true; tuple: ModelRequestTuple; parentId: string | null } | { ok: false } {
+    const { targetTurn, targetNode, progress } = input;
+    if (targetTurn.campaignId !== input.campaignId || targetTurn.kind !== targetNode.kind) {
+      return { ok: false };
+    }
+    const regenerateTargetRequestId = targetNode.requestId;
+    const expectedHeadRequestId = input.expectedHeadRequestId;
+    if (targetNode.kind === "opening") {
+      if (targetTurn.request.kind !== "opening") return { ok: false };
+      return {
+        ok: true,
+        parentId: null,
+        tuple: {
+          kind: "opening",
+          parentRequestId: null,
+          expectedHeadRequestId,
+          regenerateTargetRequestId,
+          action: null,
+        },
+      };
+    }
+    if (targetNode.parentId === null) return { ok: false };
+    const parentNode = progress.nodes.find((entry) => entry.turnId === targetNode.parentId);
+    if (!parentNode) return { ok: false };
+    if (targetNode.kind === "act") {
+      if (targetTurn.request.kind !== "act") return { ok: false };
+      return {
+        ok: true,
+        parentId: parentNode.turnId,
+        tuple: {
+          kind: "act",
+          parentRequestId: parentNode.requestId,
+          expectedHeadRequestId,
+          regenerateTargetRequestId,
+          action: {
+            kind: targetTurn.request.action.kind,
+            text: targetTurn.request.action.text,
+          },
+        },
+      };
+    }
+    if (targetNode.kind === "roll" || targetNode.kind === "back_off") {
+      if (targetTurn.request.kind !== targetNode.kind) return { ok: false };
+      return {
+        ok: true,
+        parentId: parentNode.turnId,
+        tuple: {
+          kind: targetNode.kind,
+          parentRequestId: parentNode.requestId,
+          expectedHeadRequestId,
+          regenerateTargetRequestId,
+          checkId: targetTurn.request.checkId,
+        },
+      };
+    }
+    return { ok: false };
+  }
+
+  // Same-id replay wins over target guards. When the target is still loadable
+  // the immutable tuple hash is rebuilt and compared exactly. When the target is
+  // not loadable, a committed node's stored request tuple must still name the
+  // same regenerate target and expected head; other request-id matches fall
+  // through to normal admission rather than accepting an unverified hash.
+  private async replayRegenerateBeforeTarget(input: {
+    campaignId: string;
+    requestId: string;
+    targetTurnId: string;
+    expectedHeadRequestId: string;
+    progress: Progress;
+  }): Promise<RouteResult | null> {
+    const { campaignId, requestId, targetTurnId, expectedHeadRequestId, progress } = input;
+    const existingJob = this.jobs.findTurnJobByRequest(campaignId, requestId);
+    const committedNode = progress.nodes.find((node) => node.requestId === requestId) ?? null;
+    const inflightMatch = progress.inflight?.requestId === requestId;
+    const interrupted = progress.interrupted.find((entry) => entry.requestId === requestId) ?? null;
+    if (!existingJob && !committedNode && !inflightMatch && !interrupted) return null;
+    const targetNode = progress.nodes.find((node) => node.turnId === targetTurnId) ?? null;
+    if (targetNode && targetNode.lost !== true && targetNode.kind !== "correction") {
+      const targetRead = await this.store.readTurn(targetTurnId);
+      if (targetRead.ok) {
+        const built = this.buildRegenerateTuple({
+          campaignId,
+          targetTurn: targetRead.turn,
+          targetNode,
+          progress,
+          expectedHeadRequestId,
+        });
+        if (built.ok) {
+          return this.replayLookup(campaignId, requestId, requestHashForTuple(built.tuple), progress);
+        }
       }
-      if (read.reason === "unsupported") {
+    }
+    if (committedNode && targetNode) {
+      let storedRequest: TurnRequestTuple | null = null;
+      try {
+        const body = await this.store.readTurn(committedNode.turnId);
+        if (body.ok && body.turn.campaignId === campaignId) storedRequest = body.turn.request;
+      } catch {
+        storedRequest = null;
+      }
+      if (storedRequest !== null) {
+        if (
+          storedRequest.regenerateTargetRequestId !== targetNode.requestId ||
+          storedRequest.expectedHeadRequestId !== expectedHeadRequestId
+        ) {
+          return {
+            status: 409,
+            body: { error: "request_mismatch", message: "This request id was used for a different request." },
+          };
+        }
+        return this.replayLookup(campaignId, requestId, committedNode.requestHash, progress);
+      }
+    }
+    return null;
+  }
+
+  private async admitRegenerate(
+    campaignId: string,
+    requestId: string,
+    targetTurnId: string,
+    expectedHeadRequestId: string,
+  ): Promise<RouteResult> {
+    const base = await this.loadAdmissionBase(campaignId);
+    if (!base.ok) return base.result;
+    const { campaign, read, recovery, progress } = base;
+    if (!progress) {
+      return {
+        status: 404,
+        body: { error: "not_found", message: "The regenerate target turn was not found." },
+      };
+    }
+    const replay = await this.replayRegenerateBeforeTarget({
+      campaignId,
+      requestId,
+      targetTurnId,
+      expectedHeadRequestId,
+      progress,
+    });
+    if (replay) return replay;
+    const targetNode = progress.nodes.find((entry) => entry.turnId === targetTurnId);
+    if (!targetNode) {
+      return {
+        status: 404,
+        body: { error: "not_found", message: "The regenerate target turn was not found." },
+      };
+    }
+    if (targetNode.kind === "correction") {
+      return {
+        status: 409,
+        body: { error: "regenerate_correction", message: "A correction turn cannot be regenerated." },
+      };
+    }
+    if (targetNode.lost === true) {
+      return {
+        status: 409,
+        body: { error: "regenerate_lost", message: "The regenerate target turn was lost." },
+      };
+    }
+    const targetRead = await this.store.readTurn(targetTurnId);
+    if (!targetRead.ok) {
+      if (targetRead.reason === "not_found") {
         return {
           status: 409,
-          body: { error: "unsupported", message: "This campaign uses a newer schema version." },
+          body: { error: "regenerate_lost", message: "The regenerate target turn could not be loaded." },
         };
       }
       return {
         status: 500,
-        body: { error: "stored_invalid", message: "The stored campaign document is not valid." },
+        body: { error: "stored_invalid", message: "The regenerate target turn document is not valid." },
+      };
+    }
+    const targetTurn = targetRead.turn;
+    const built = this.buildRegenerateTuple({
+      campaignId,
+      targetTurn,
+      targetNode,
+      progress,
+      expectedHeadRequestId,
+    });
+    if (!built.ok) {
+      return {
+        status: 500,
+        body: { error: "stored_invalid", message: "The regenerate target turn does not match progress." },
+      };
+    }
+    const requestTuple = built.tuple;
+    const requestHash = requestHashForTuple(requestTuple);
+
+    const active = this.jobs.activeJobForCampaign(campaignId);
+    if (active) {
+      return { status: 409, body: { error: "job_running", jobId: active } };
+    }
+
+    const headResult = this.headNodeFor(progress);
+    if (!headResult.ok) {
+      if (progress.headTurnId === null) {
+        return {
+          status: 409,
+          body: {
+            error: "head_conflict",
+            message: "The campaign head changed. Refresh and try again.",
+            headTurnId: null,
+            headRequestId: null,
+          },
+        };
+      }
+      return headResult.result;
+    }
+    const headNode = headResult.node;
+    if (expectedHeadRequestId !== headNode.requestId) {
+      return this.headConflict(headNode);
+    }
+    if (targetCheckWasRevealed(progress.nodes, targetNode)) {
+      return {
+        status: 409,
+        body: {
+          error: "regenerate_revealed",
+          message: "A version of this turn already revealed its check result.",
+        },
+      };
+    }
+
+    const rngKey = targetNode.versionKey;
+    let parentId: string | null;
+    let guardHeadTurnId: string | null;
+    let rewindHeadId: string;
+    let parentSnapshot: WorldSnapshot;
+    let pathNodes: ProgressNode[];
+    let storyPoint: number;
+    let rulesVersion: number;
+    let action: { kind: ActActionKind; text: string } | null;
+    if (targetNode.kind === "opening") {
+      parentId = null;
+      guardHeadTurnId = targetNode.turnId;
+      rewindHeadId = targetNode.turnId;
+      rulesVersion = targetTurn.rulesVersion;
+      parentSnapshot = createEmptyWorldSnapshot({ rngKey, storyPoint: 1, rulesVersion });
+      pathNodes = [];
+      storyPoint = 1;
+      action = null;
+    } else {
+      parentId = built.parentId;
+      if (parentId === null) {
+        return {
+          status: 500,
+          body: { error: "stored_invalid", message: "The regenerate target has no parent turn." },
+        };
+      }
+      const parentRead = await this.store.readTurn(parentId);
+      if (!parentRead.ok || parentRead.turn.campaignId !== campaignId) {
+        return {
+          status: 409,
+          body: {
+            error: "regenerate_lost",
+            message: "The parent turn for this regenerate target could not be loaded.",
+          },
+        };
+      }
+      guardHeadTurnId = parentId;
+      rewindHeadId = parentId;
+      parentSnapshot = parentRead.turn.stateAfter;
+      pathNodes = pathNodesFromHead(progress, parentId);
+      storyPoint = targetNode.storyPoint;
+      rulesVersion = targetTurn.rulesVersion;
+      action =
+        targetTurn.request.kind === "act"
+          ? { kind: targetTurn.request.action.kind, text: targetTurn.request.action.text }
+          : null;
+    }
+
+    const persisted = await this.persistFirstMutation(campaign, read);
+    if (!persisted.ok) return persisted.result;
+    const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
+    const resolved = await resolveNarratorModel(this.languageModels, this.logger, settingsSnapshot);
+    if (!resolved.ok) return resolved.result;
+
+    const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
+    const jobId = this.uuid();
+    if (!isValidTurnId(turnId) || !REQUEST_ID_PATTERN.test(jobId) || !settingsSnapshot.seed) {
+      return { status: 500, body: { error: "internal", message: "Could not create the turn identity." } };
+    }
+    // Check job capacity before rewinding the head. The create call below still
+    // enforces capacity under races and restores the original head on failure.
+    const capacity = this.jobs.checkCreateCapacity(campaignId, jobId);
+    if (capacity) {
+      if (capacity.code === "job_running") {
+        return { status: 409, body: { error: "job_running", jobId: capacity.activeJobId } };
+      }
+      return {
+        status: 429,
+        body: { error: "busy", message: "Too many jobs. Try again after a job expires." },
+      };
+    }
+    const startedAt = this.now();
+    const kind = targetNode.kind;
+    const inflight: ProgressInflight = {
+      requestId,
+      requestHash,
+      turnId,
+      kind,
+      parentId,
+      guardHeadTurnId,
+      regenerateTargetId: targetNode.turnId,
+      startedAt,
+    };
+    const inflightFailure = await this.storeInflight(
+      campaignId,
+      progress,
+      recovery.record,
+      inflight,
+      startedAt,
+      "Could not store the turn marker.",
+      rewindHeadId,
+    );
+    if (inflightFailure) return inflightFailure;
+
+    const regeneration: RegenerationPolicy = {
+      ...(kind === "act" ? { copiedCheck: copiedCheckForTarget(targetTurn) } : {}),
+      storedMove: copiedMoveForTarget(targetTurn),
+    };
+    const context: ModelJobContext = {
+      jobId,
+      campaignId,
+      requestId,
+      requestHash,
+      requestTuple,
+      turnId,
+      rngKey,
+      storyPoint,
+      rulesVersion,
+      parentId,
+      guardHeadTurnId,
+      campaign: settingsSnapshot,
+      model: resolved.model,
+      kind,
+      parentSnapshot,
+      action,
+      pathNodes,
+      regeneration,
+    };
+
+    const created = this.jobs.createTurnJob({
+      jobId,
+      campaignId,
+      requestId,
+      requestHash,
+      turnId,
+      kind,
+      execute: (signal) => this.runModelJob(context, signal),
+    });
+    if (!created.ok) {
+      await clearInflightForRequest(this.store, campaignId, requestId, this.now, headNode.turnId);
+      if (created.code === "job_running") {
+        return { status: 409, body: { error: "job_running", jobId: created.activeJobId } };
+      }
+      return {
+        status: 429,
+        body: { error: "busy", message: "Too many jobs. Try again after a job expires." },
+      };
+    }
+    this.logger.info("Tavola %s regenerate started for campaign %s", kind, campaignId);
+    return { status: 202, body: { jobId, turnId, requestId } };
+  }
+
+  private async loadAdmissionBase(campaignId: string): Promise<
+    | {
+        ok: true;
+        campaign: Campaign;
+        read: Extract<CampaignRecordRead, { ok: true }>;
+        recovery: Awaited<ReturnType<typeof recoverCampaignProgress>> & { ok: true };
+        progress: Progress | null;
+      }
+    | { ok: false; result: RouteResult }
+  > {
+    const read = await this.store.readCampaignRecord(campaignId);
+    if (!read.ok) {
+      if (read.reason === "not_found") {
+        return {
+          ok: false,
+          result: { status: 404, body: { error: "not_found", message: "Campaign not found." } },
+        };
+      }
+      if (read.reason === "unsupported") {
+        return {
+          ok: false,
+          result: {
+            status: 409,
+            body: { error: "unsupported", message: "This campaign uses a newer schema version." },
+          },
+        };
+      }
+      return {
+        ok: false,
+        result: {
+          status: 500,
+          body: { error: "stored_invalid", message: "The stored campaign document is not valid." },
+        },
       };
     }
     if (read.campaign.lifecycle === "importing") {
       return {
-        status: 409,
-        body: { error: "not_ready", message: "This campaign is not ready to start." },
+        ok: false,
+        result: {
+          status: 409,
+          body: { error: "not_ready", message: "This campaign is not ready to start." },
+        },
       };
     }
     const campaign = read.campaign;
@@ -632,13 +1080,30 @@ export class TurnPipeline {
     if (!recovery.ok) {
       if (recovery.reason === "invalid_progress") {
         return {
-          status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+          ok: false,
+          result: {
+            status: 500,
+            body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+          },
         };
       }
-      return { status: 409, body: { error: "conflict", message: "The campaign changed. Try again." } };
+      return {
+        ok: false,
+        result: { status: 409, body: { error: "conflict", message: "The campaign changed. Try again." } },
+      };
     }
-    const progress = recovery.progress;
+    return { ok: true, campaign, read, recovery, progress: recovery.progress };
+  }
+
+  private async admit(
+    campaignId: string,
+    requestId: string,
+    requestTuple: TurnRequestTuple,
+    requestHash: string,
+  ): Promise<RouteResult> {
+    const base = await this.loadAdmissionBase(campaignId);
+    if (!base.ok) return base.result;
+    const { campaign, read, recovery, progress } = base;
 
     const replay = await this.replayLookup(campaignId, requestId, requestHash, progress);
     if (replay) return replay;
@@ -851,6 +1316,7 @@ export class TurnPipeline {
     inflight: ProgressInflight,
     startedAt: string,
     failureMessage: string,
+    rewindHeadId?: string,
   ): Promise<RouteResult | null> {
     try {
       if (!progress || !record) {
@@ -865,7 +1331,11 @@ export class TurnPipeline {
         };
         await this.store.createProgress(newProgress, startedAt);
       } else {
-        const updated: Progress = { ...progress, inflight };
+        const updated: Progress = {
+          ...progress,
+          inflight,
+          ...(rewindHeadId !== undefined ? { headTurnId: rewindHeadId } : {}),
+        };
         const saved = await this.store.updateProgress(updated, record.revision, startedAt);
         if (!saved) {
           const latest = await this.store.readProgress(campaignId);
@@ -1451,12 +1921,14 @@ export class TurnPipeline {
       signal,
       reasoningEffort: null,
       mode: "opening",
-      buildFirstMessages: () => buildOpeningMessages(ctx.campaign),
+      buildFirstMessages: () =>
+        buildOpeningMessages(ctx.campaign, { ...(ctx.regeneration ? { regeneration: true } : {}) }),
       buildRepairMessages: ({ previousOutput, formatErrors }) =>
         buildOpeningRepairMessages({
           campaign: ctx.campaign,
           previousOutput,
           formatErrors,
+          ...(ctx.regeneration ? { regeneration: true } : {}),
         }),
       evaluate: (raw) =>
         openingEvaluate(raw, { requestId: ctx.requestId, rngKey: ctx.rngKey, parent: ctx.parentSnapshot }),
@@ -1522,23 +1994,35 @@ export class TurnPipeline {
     const rulesVersion = ctx.rulesVersion ?? RULES_VERSION;
     const rules = rulesForVersion(rulesVersion);
     if (!rules) throw new Error("Unsupported rules version.");
-    const deliveredMove = deliveredMoveForTurn({
-      parent: ctx.parentSnapshot,
-      storyPoint: ctx.storyPoint,
-      rulesVersion,
-      rules,
-      seed: ctx.campaign.seed,
-      sha256: sha256Hex,
-    });
-    if (!deliveredMove.ok) throw new Error("Could not prepare the world move.");
     const promptInput: ActPromptInput = {
       campaign: ctx.campaign,
       snapshot: ctx.parentSnapshot,
       pathRecaps,
       recentTurns,
       carriedEvents: ctx.parentSnapshot.carriedEvents,
-      move: deliveredMove.move,
     };
+    if (ctx.regeneration) {
+      const pending = ctx.parentSnapshot.pendingCheck;
+      let copiedCheck = null;
+      if (ctx.kind === "act") {
+        copiedCheck = ctx.regeneration.copiedCheck?.offer ?? null;
+      } else if (ctx.kind === "roll" || ctx.kind === "back_off") {
+        if (!pending) throw new Error("A resolving job needs a pending check.");
+        copiedCheck = pending.offer;
+      }
+      promptInput.regeneration = { check: copiedCheck, move: ctx.regeneration.storedMove };
+    } else {
+      const deliveredMove = deliveredMoveForTurn({
+        parent: ctx.parentSnapshot,
+        storyPoint: ctx.storyPoint,
+        rulesVersion,
+        rules,
+        seed: ctx.campaign.seed,
+        sha256: sha256Hex,
+      });
+      if (!deliveredMove.ok) throw new Error("Could not prepare the world move.");
+      promptInput.move = deliveredMove.move;
+    }
     if (ctx.kind === "roll") {
       const pending = ctx.parentSnapshot.pendingCheck;
       if (!pending) throw new Error("A roll job needs a pending check.");

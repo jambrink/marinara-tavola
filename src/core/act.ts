@@ -16,9 +16,10 @@ import {
   type ValidatedChanges,
 } from "./response.ts";
 import { tagSemanticIssue } from "./semantic-effects.ts";
-import type { CheckSha256 } from "./check.ts";
+import { cloneCheckOffer, type CheckSha256 } from "./check.ts";
 import type { ChoiceKind } from "./limits.ts";
 import { deliveredMoveIdForTurn, type TurnMove } from "./moves.ts";
+import { regenerationCheckNotice, regenerationMoveAckNotice, type RegenerationPolicy } from "./regenerate.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 import type { WorldSnapshot } from "./world.ts";
 
@@ -51,6 +52,7 @@ export interface ActOutcomeOptions {
   actionKind?: ChoiceKind;
   seed?: string | null;
   sha256?: CheckSha256;
+  regeneration?: RegenerationPolicy;
 }
 
 export type ActOutcome =
@@ -82,23 +84,29 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
   const rulesVersion = options.rulesVersion ?? RULES_VERSION;
   const storyPoint = options.storyPoint ?? options.parent.storyPoint + 1;
   const rules = rulesForVersion(rulesVersion);
+  const regeneration = options.regeneration;
+  const copiedCheck = regeneration ? (regeneration.copiedCheck ?? null) : null;
+  const storedMove = regeneration ? regeneration.storedMove : null;
   const deliveredMoveId =
-    rules && options.parent.schemaVersion === 1
-      ? deliveredMoveIdForTurn({
-          parent: options.parent,
-          storyPoint,
-          rulesVersion,
-          rules,
-          seed: options.seed ?? null,
-          sha256: options.sha256 ?? null,
-        })
-      : null;
+    regeneration !== undefined
+      ? (storedMove?.id ?? null)
+      : rules && options.parent.schemaVersion === 1
+        ? deliveredMoveIdForTurn({
+            parent: options.parent,
+            storyPoint,
+            rulesVersion,
+            rules,
+            seed: options.seed ?? null,
+            sha256: options.sha256 ?? null,
+          })
+        : null;
   const validation = validateModelResponse(options.raw, {
     probeId: options.probeId,
     opening: false,
     existing,
     deliveredMoveId,
     ...(options.actionKind !== undefined ? { actionKind: options.actionKind } : {}),
+    ...(regeneration !== undefined && copiedCheck !== null ? { copiedCheckSatisfied: true } : {}),
   });
   if (!validation.ok) {
     return {
@@ -110,7 +118,22 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
       failureCodes: validation.formatErrors.map((entry) => entry.code),
     };
   }
-  const responseFailures = responseSemanticFailures(validation.value, {
+  let responseValue: ProbeResponse = validation.value;
+  const extraNotices: Notice[] = [];
+  if (regeneration !== undefined) {
+    if (validation.value.check !== undefined) {
+      const notice = regenerationCheckNotice(validation.value.check, copiedCheck);
+      if (notice) extraNotices.push(notice);
+    }
+    if (validation.value.moveAck !== undefined) {
+      const notice = regenerationMoveAckNotice(validation.value.moveAck, storedMove);
+      if (notice) extraNotices.push(notice);
+    }
+    const { check: _modelCheck, moveAck: _modelAck, ...rest } = validation.value;
+    responseValue = copiedCheck !== null ? { ...rest, check: cloneCheckOffer(copiedCheck.offer) } : rest;
+  }
+  const noticesForReduce = [...validation.notices, ...extraNotices];
+  const responseFailures = responseSemanticFailures(responseValue, {
     opening: false,
     ...(options.actionKind !== undefined ? { actionKind: options.actionKind } : {}),
   });
@@ -125,18 +148,19 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
         validation.semanticErrors,
         "The turn response could not be committed.",
       ).map(tagSemanticIssue),
-      notices: validation.notices,
+      notices: noticesForReduce,
       failureCodes,
     };
   }
-  const reduced = reduceAct(validation.value, {
+  const reduced = reduceAct(responseValue, {
     rngKey: options.rngKey,
     parent: options.parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
-    notices: validation.notices,
+    notices: noticesForReduce,
+    ...(regeneration !== undefined ? { regeneration } : {}),
   });
   if (!reduced.ok) {
     return {
@@ -159,8 +183,8 @@ export function evaluateActResponse(options: ActOutcomeOptions): ActOutcome {
   return {
     ok: true,
     response: reduced.snapshot.pendingCheck
-      ? { ...validation.value, check: reduced.snapshot.pendingCheck.offer }
-      : validation.value,
+      ? { ...responseValue, check: reduced.snapshot.pendingCheck.offer }
+      : responseValue,
     snapshot: reduced.snapshot,
     operations: reduced.operations,
     notices: reduced.notices,

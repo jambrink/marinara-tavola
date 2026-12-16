@@ -111,6 +111,7 @@ interface CorrectionFormProps {
   open: boolean;
   formState: FormState;
   stale: CorrectionDraft | null;
+  locked: boolean;
   fieldOptions: (
     descriptor: CorrectionFieldDescriptor,
     baseValues: Record<string, string>,
@@ -130,6 +131,7 @@ function CorrectionForm({
   open,
   formState,
   stale,
+  locked,
   fieldOptions,
   onChange,
   onSave,
@@ -155,7 +157,12 @@ function CorrectionForm({
           ))}
         </dl>
         <div className="tavola-actions">
-          <button type="button" data-testid={`correction-reopen-${testId}`} onClick={onReopen}>
+          <button
+            type="button"
+            data-testid={`correction-reopen-${testId}`}
+            onClick={onReopen}
+            disabled={locked}
+          >
             Re-open correction
           </button>
         </div>
@@ -166,6 +173,7 @@ function CorrectionForm({
   const fields = correctionFields(kind, { showPlans });
   const values = draft ? draft.values : baseValues;
   const inputBase = `tavola-correct-${testId}-`;
+  const fieldsDisabled = formState.busy || locked;
 
   return (
     <details
@@ -195,7 +203,7 @@ function CorrectionForm({
                   id={fieldId}
                   data-testid={testIdField}
                   value={value}
-                  disabled={formState.busy}
+                  disabled={fieldsDisabled}
                   onChange={(event: ChangeEvent<HTMLSelectElement>) =>
                     onChange(descriptor.field, event.target.value)
                   }
@@ -219,7 +227,7 @@ function CorrectionForm({
                   value={value}
                   rows={descriptor.rows ?? 3}
                   maxLength={descriptor.maxLength}
-                  disabled={formState.busy}
+                  disabled={fieldsDisabled}
                   onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>
                     onChange(descriptor.field, event.target.value)
                   }
@@ -236,7 +244,7 @@ function CorrectionForm({
                 data-testid={testIdField}
                 value={value}
                 maxLength={descriptor.maxLength}
-                disabled={formState.busy}
+                disabled={fieldsDisabled}
                 onChange={(event: ChangeEvent<HTMLInputElement>) =>
                   onChange(descriptor.field, event.target.value)
                 }
@@ -256,12 +264,17 @@ function CorrectionForm({
             {formState.message}
           </p>
         ) : null}
+        {locked ? (
+          <p className="tavola-muted" data-testid={`correction-locked-${testId}`}>
+            Unavailable while the running job finishes.
+          </p>
+        ) : null}
         <div className="tavola-actions">
           <button
             type="submit"
             className="tavola-primary"
             data-testid={`correction-save-${testId}`}
-            disabled={formState.busy}
+            disabled={formState.busy || locked}
           >
             {formState.busy ? "Saving..." : "Save correction"}
           </button>
@@ -284,6 +297,7 @@ export function CampaignView({
   tab,
   headTurn,
   headRequestId,
+  locked = false,
   onRefreshHead,
   onAnnounce,
 }: {
@@ -291,6 +305,7 @@ export function CampaignView({
   tab: CampaignTab;
   headTurn: TurnView;
   headRequestId: string | null;
+  locked?: boolean;
   onRefreshHead: () => Promise<CampaignDetailResponse | null>;
   onAnnounce: (message: string) => void;
 }) {
@@ -479,6 +494,14 @@ export function CampaignView({
     baseValues: Record<string, string>,
   ) => {
     const recordKey = correctionRecordKey(kind, id);
+    if (locked) {
+      setFormState(recordKey, {
+        busy: false,
+        error: clientError("Wait for the running job to finish before saving a correction."),
+        message: null,
+      });
+      return;
+    }
     if (!headRequestId) {
       setFormState(recordKey, {
         busy: false,
@@ -597,6 +620,7 @@ export function CampaignView({
         open={openForms[recordKey] === true}
         formState={formStates[recordKey] ?? EMPTY_FORM_STATE}
         stale={staleDrafts[recordKey] ?? null}
+        locked={locked}
         fieldOptions={fieldOptions}
         onChange={(field, value) => updateDraft(kind, id, baseValues, field, value)}
         onSave={() => void saveCorrection(kind, id, baseValues)}

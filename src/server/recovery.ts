@@ -167,6 +167,7 @@ async function clearInflightAttempt(
   campaignId: string,
   requestId: string,
   nowIso: () => string,
+  restoreHeadTurnId?: string | null,
 ): Promise<boolean | null> {
   let read;
   try {
@@ -179,7 +180,11 @@ async function clearInflightAttempt(
   if (read.progress.inflight?.requestId !== requestId) return true;
   try {
     const saved = await store.updateProgress(
-      { ...read.progress, inflight: null },
+      {
+        ...read.progress,
+        inflight: null,
+        ...(restoreHeadTurnId !== undefined ? { headTurnId: restoreHeadTurnId } : {}),
+      },
       read.record.revision,
       nowIso(),
     );
@@ -195,9 +200,10 @@ export async function clearInflightForRequest(
   campaignId: string,
   requestId: string,
   nowIso: () => string,
+  restoreHeadTurnId?: string | null,
 ): Promise<boolean> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const result = await clearInflightAttempt(store, campaignId, requestId, nowIso);
+    const result = await clearInflightAttempt(store, campaignId, requestId, nowIso, restoreHeadTurnId);
     if (result === true) return true;
     if (result === null) return false;
   }

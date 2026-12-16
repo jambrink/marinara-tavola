@@ -9,6 +9,7 @@ import * as browserProof from "./browser-proof.mjs";
 import { M1_ARTIFACT_BYTES, M1_ARTIFACT_SHA256, resolveM1Fixture } from "./m1-fixture.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
 import {
+  SCRIPTED_HISTORY_REGENERATE_CHECK,
   SCRIPTED_MARKERS,
   SCRIPTED_MODEL_ID,
   SCRIPTED_RESPONSES,
@@ -101,6 +102,11 @@ const PROOF_STEPS = [
       "Scripted provider: unrequested world moves, deferred and shown acknowledgements, full-clock trigger, correction copy, replay, and navigation purity",
   },
   {
+    id: "scripted_history",
+    title:
+      "Scripted provider: regeneration, Previous version, Branch, save points, revealed guard, replay, and screenshots",
+  },
+  {
     id: "github_release_urls",
     title: "GitHub Release URL acceptance for catalog, artifact, and derived URLs",
   },
@@ -142,7 +148,7 @@ function pushSectionStatus(lines, heading, step, results) {
 
 function summaryMarkdown(results) {
   const lines = [];
-  lines.push("# Tavola Milestone 2 Checkpoint 4: stock-Engine platform proof", "");
+  lines.push("# Tavola Milestone 2 Checkpoint 5: stock-Engine platform proof", "");
   lines.push(`Date: ${results.generatedAt.slice(0, 10)}`, "");
   lines.push(`Status: ${results.status}`, "");
   lines.push(
@@ -230,7 +236,7 @@ function summaryMarkdown(results) {
   }
   const githubStep = stepsById.get("github_release_urls");
   if (
-    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 14)", githubStep, results) &&
+    pushSectionStatus(lines, "## GitHub Release URL acceptance (step 15)", githubStep, results) &&
     results.githubRelease
   ) {
     lines.push(
@@ -251,7 +257,7 @@ function summaryMarkdown(results) {
   }
   const releaseStep = stepsById.get("release_asset_interception");
   if (
-    pushSectionStatus(lines, "## Release asset interception proof (step 15)", releaseStep, results) &&
+    pushSectionStatus(lines, "## Release asset interception proof (step 16)", releaseStep, results) &&
     releaseStep?.status === "passed"
   ) {
     lines.push(
@@ -573,7 +579,101 @@ function summaryMarkdown(results) {
     }
     lines.push("");
   }
-  lines.push("## Secrets and cleanup (step 16)", "");
+  const scriptedHistoryStep = stepsById.get("scripted_history");
+  if (
+    pushSectionStatus(
+      lines,
+      "## Scripted history, versions, branches, and save points (step 14)",
+      scriptedHistoryStep,
+      results,
+    )
+  ) {
+    const details = scriptedHistoryStep.details ?? {};
+    lines.push(
+      `- Fresh campaign ${details.campaignId} opened through the real Home UI with the saved scripted Connection. The Act nudged pressure:1 with cadence ${details.opening?.cadence} and kept its clock at ${details.opening?.clock?.filled}/${details.opening?.clock?.segments}. The Try target (Turn ${details.target?.turnId}, request ${details.target?.requestId}, story point ${details.target?.storyPoint}) offered canned check ${details.target?.pendingCheck?.formula} with raw stored result ${JSON.stringify({ dice: details.target?.pendingCheck?.dice, total: details.target?.pendingCheck?.total, band: details.target?.pendingCheck?.band })} and stored the shown move ${details.target?.move?.id}. Pressure pressure:1 advanced from ${details.target?.clockBefore?.filled}/${details.target?.clockBefore?.segments} to ${details.target?.clockAfter?.filled}/${details.target?.clockAfter?.segments} with cause ${JSON.stringify(details.target?.causeEntry)}.`,
+    );
+    if (details.correction) {
+      const c = details.correction;
+      lines.push(
+        `- No-model UI correction (Turn ${c.turnId}, request ${c.requestId}, provider calls ${c.providerCalls}) copied pendingCheck, pendingMove, clocks, causes, and carried events byte-for-byte (${JSON.stringify(c.copied)}) and inherited rngKey ${c.rngKeyInherited}. A named save point (${details.savePoint?.id}, "${details.savePoint?.name}") was added through History at that correction head.`,
+      );
+    }
+    if (details.regeneration) {
+      const g = details.regeneration;
+      lines.push(
+        `- History regeneration (Turn ${g.turnId}, request ${g.requestId}, target ${g.targetTurnId}): while the held provider call was running, raw Progress showed head ${g.rewindDuringJob?.headTurnId} equal to the parent (${g.rewindDuringJob?.headIsParent}) with inflight regenerate target ${g.rewindDuringJob?.inflight?.regenerateTargetId} and guard ${g.rewindDuringJob?.inflight?.guardHeadTurnId}. The committed sibling has parent ${g.parentId}, story point ${g.storyPoint}, rules version ${g.rulesVersion}, matching action ${g.actionMatches}, rngKey equal to the target (${g.rngKeyEqual}), versionKey equal to the target (${g.versionKeyEqual}), raw-identical pendingCheck (${g.pendingCheckRawEqual}), identical Turn.move (${g.moveEqual}), and equal full snapshot (${g.fullSnapshotEqual}). Clocks, causeLog, carried events, and pendingMove match the target exactly without doubling (${JSON.stringify(g.effectNotDoubled)}).`,
+      );
+      lines.push(
+        `- Regeneration provider prompt observations: scenario ${g.providerPrompt?.scenario}, copied check ${g.providerPrompt?.copiedCheckFormula} matches stored (${g.providerPrompt?.copiedCheckMatchesStored}), copied move ${g.providerPrompt?.copiedMoveId} outcome ${g.providerPrompt?.copiedMoveOutcome} acknowledgement ${g.providerPrompt?.copiedMoveAck} matches stored (${g.providerPrompt?.copiedMoveMatchesStored}). The scripted different model check (${g.modelConflictCheckFormula}) and conflicting moveAck produced notices ${g.notices?.codes?.join(", ")}; the sibling kept the copied check offer (${g.responseCheckCopied}) and ignored the different model check (${g.modelConflictCheckIgnored}). The old target and its correction remain indexed (${g.oldTargetIndexed}, ${g.correctionIndexed}), readable (${g.targetTurnReadable}, ${g.correctionTurnReadable}), and the old correction is a branch tip (${g.correctionIsBranchTip}).`,
+      );
+    }
+    if (details.previousVersion) {
+      const p = details.previousVersion;
+      lines.push(
+        `- Previous version moved the head to the old target ${p.toHead}: provider calls ${p.providerCalls}, Progress nodes byte-identical (${p.nodesByteIdentical}), only headTurnId changed in raw Progress (${p.onlyHeadChanged}) with revision ${p.progressRevisionBefore} to ${p.progressRevisionAfter}, and no Turn document created or changed (${p.rawTurnBytesEqual}). Branch from the parent Act moved the head to ${details.branch?.toHead}: provider calls ${details.branch?.providerCalls}, Progress nodes byte-identical (${details.branch?.nodesByteIdentical}), only headTurnId changed (${details.branch?.onlyHeadChanged}) with revision ${details.branch?.progressRevisionBefore} to ${details.branch?.progressRevisionAfter}, and no Turn document created or changed (${details.branch?.rawTurnBytesEqual}).`,
+      );
+    }
+    if (details.freshAct) {
+      const f = details.freshAct;
+      lines.push(
+        `- A new ordinary Act (${f.action?.kind}) on the branch committed Turn ${f.turnId} (request ${f.requestId}) with parent ${f.parentId}, story point ${f.storyPoint}, fresh rngKey ${f.rngKey}, and versionKey ${f.versionKey}. The rngKey differs from the target (${f.rngKeyDiffersFromTarget}), the versionKey differs from the target (${f.versionKeyDiffersFromTarget}), the rngKey derives from the new turn id (${f.rngKeyDerivedFromTurnId}), and the Act used ${f.providerCalls} provider call.`,
+      );
+    }
+    if (details.savePointLoad) {
+      const s = details.savePointLoad;
+      lines.push(
+        `- Loading save point ${s.savePointId} returned the head to the correction Turn ${s.toHead} as a head-only write: provider calls ${s.providerCalls}, Progress nodes byte-identical (${s.nodesByteIdentical}), only headTurnId changed (${s.onlyHeadChanged}) with revision ${s.progressRevisionBefore} to ${s.progressRevisionAfter}, and no Turn document created or changed (${s.rawTurnBytesEqual}). Renaming the save point changed the Campaign revision from ${details.savePoint?.campaignRevisionBeforeRename} to ${details.savePoint?.campaignRevisionAfterRename} (${details.savePoint?.campaignRevisionChanged}) and kept the Progress revision at ${details.savePoint?.progressRevisionAfterRename} (unchanged: ${details.savePoint?.progressRevisionUnchanged}).`,
+      );
+    }
+    if (details.roll) {
+      const r = details.roll;
+      lines.push(
+        `- After Branch to the regenerated sibling ${details.branchToSibling?.toHead} (head-only: ${details.branchToSibling?.onlyHeadChanged}, provider calls ${details.branchToSibling?.providerCalls}), Roll committed Turn ${r.turnId} (request ${r.requestId}) and revealed dice ${r.revealed?.dice?.join(", ")}, total ${r.revealed?.total}, and band ${r.revealed?.band}, equal to the original target stored result (${r.matchesTargetStored}) shown in the UI as "${r.ui?.rollDice}", ${r.ui?.rollTotal}, ${r.ui?.rollBand}.`,
+      );
+      lines.push(
+        `- Regenerate API on the old target with head ${r.turnId} returned HTTP ${details.revealedGuard?.status} ${details.revealedGuard?.error}. The old target was off the current head path (${details.revealedGuard?.targetOnCurrentPath === false}) and raw Progress stayed byte-identical (${details.revealedGuard?.progressByteIdentical}) with revision ${details.revealedGuard?.progressRevisionBefore} to ${details.revealedGuard?.progressRevisionAfter} and no provider call (${details.revealedGuard?.providerCallsUnchanged}).`,
+      );
+    }
+    if (details.replay) {
+      const r = details.replay;
+      lines.push(
+        `- Same-ID regenerate replay after an Engine restart (bootId changed: ${r.bootIdChanged}) returned HTTP ${r.status} with status ${r.body?.status} and Turn ${r.body?.turnId}. The head stayed at ${r.headTurnId} (${r.headUnchanged}), provider calls did not change (${r.providerCallsUnchanged}), raw Progress bytes were byte-identical (${r.progressByteIdentical}, revision ${r.progressRevisionBefore} to ${r.progressRevisionAfter}), the head Turn bytes were byte-identical (${r.headTurnByteIdentical}), and no Turn document changed (${r.turnsUnchanged}).`,
+      );
+    }
+    if (details.navigation) {
+      const n = details.navigation;
+      lines.push(
+        `- Navigation through ${n.visited?.join(", ")} made ${n.tavolaPosts} Tavola POST requests and no provider call (${n.providerCallsUnchanged}). Raw Progress bytes (${n.progressByteIdentical}) and head Turn bytes (${n.headTurnByteIdentical}) stayed identical at head ${n.headTurnId} with ${n.nodeCount} Progress nodes.`,
+      );
+    }
+    if (details.screenshotChecks) {
+      lines.push(
+        `- Screenshots: ${details.screenshotChecks
+          .map((entry) => {
+            const size =
+              entry.imageWidth && entry.imageHeight
+                ? `${entry.imageWidth}x${entry.imageHeight} full-height image at ${entry.designViewport?.width ?? entry.viewport.width}px width`
+                : `${entry.viewport.width}x${entry.viewport.height}`;
+            return `\`${entry.name}\` (${size})`;
+          })
+          .join(
+            ", ",
+          )}. The 390px History view reported no horizontal overflow (${details.historyUi?.narrowOverflowOk}).`,
+      );
+    }
+    if (details.providerCalls) {
+      const p = details.providerCalls;
+      lines.push(
+        `- Scripted provider calls through step 14: ${p.totalCalls} total (${Object.entries(
+          p.byScenario ?? {},
+        )
+          .map(([name, entry]) => `${name}: ${entry.calls}`)
+          .join(", ")}).`,
+      );
+    }
+    lines.push("");
+  }
+  lines.push("## Secrets and cleanup (step 17)", "");
   const scan = results.secretsScan;
   lines.push(
     `- Secret scan of platform evidence and repository files: ${scan?.passed ? "passed" : "failed"} over ${scan?.scannedFiles ?? 0} files.`,
@@ -7481,6 +7581,1690 @@ async function main() {
             causesNewestFirstExact: worldCausesNewestFirstExact,
             causeEntriesNewestFirst: act9Snap.causeLog.slice().reverse(),
             narrowOverflowOk: narrowWorldOverflow.ok,
+          },
+          providerCalls: providerSummary,
+          screenshotChecks,
+          screenshots,
+        };
+      },
+    );
+
+    await runStep(
+      "scripted_history",
+      "Scripted provider: regeneration, Previous version, Branch, save points, revealed guard, replay, and screenshots",
+      async () => {
+        const page = browserState.page;
+        assert.ok(page, "browser page is open");
+        const element = page.locator("marinara-capability-tavola").first();
+        const connection = await ensureScriptedProviderAndConnection();
+        const connectionId = connection.id;
+        const connectionDisplayName = connection.displayName;
+
+        const screenshotChecks = [];
+        const screenshots = [];
+        const capture = async (name, selector, options = {}) => {
+          const check = await browserProof.captureTavolaScreenshot(
+            page,
+            path.join(evidenceDir, name),
+            selector,
+            options,
+          );
+          screenshotChecks.push({ name, selector, ...check });
+          screenshots.push(name);
+          return check;
+        };
+        const setNarrow = async () => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await delay(400);
+          await browserProof.closeMobileSidebar(page);
+        };
+        const setWide = async () => {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await delay(300);
+        };
+        await setWide();
+
+        const pageRequests = [];
+        const onPageRequest = (request) => {
+          try {
+            const url = new URL(request.url());
+            if (url.protocol === "http:" || url.protocol === "https:") {
+              pageRequests.push({ method: request.method(), path: url.pathname });
+            }
+          } catch {
+            // Ignore non-HTTP requests.
+          }
+        };
+        page.on("request", onPageRequest);
+        const regeneratePathPattern = /^\/api\/tavola\/campaigns\/[^/]+\/regenerate$/u;
+        const countPageRequests = (method, pattern) =>
+          pageRequests.filter((entry) => entry.method === method && pattern.test(entry.path)).length;
+
+        await browserProof.reloadTavola(page);
+        await browserProof.waitForTavolaScreen(page);
+        await browserProof.backToCampaigns(page);
+        await browserProof.newCampaignViaUi(page);
+
+        const captureTallHistory = async (name, selector, options = {}) => {
+          await browserProof.dismissToasts(page);
+          await page.evaluate(() => window.scrollTo(0, 0));
+          const hostHeight = await element.evaluate((node) => Math.ceil(node.getBoundingClientRect().height));
+          const designViewport = { width: 1440, height: 900 };
+          const captureHeight = Math.max(designViewport.height, hostHeight + 180);
+          await page.setViewportSize({ width: designViewport.width, height: captureHeight });
+          await delay(400);
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await element.evaluate((node) => node.scrollIntoView({ block: "start", behavior: "instant" }));
+          await delay(200);
+          const required = await element.evaluate((node, selectors) => {
+            const root = node.shadowRoot;
+            return selectors.map((entry) => {
+              const target = root?.querySelector(entry);
+              if (!target) return { selector: entry, ok: false, reason: "missing" };
+              const rect = target.getBoundingClientRect();
+              return {
+                selector: entry,
+                ok: rect.width > 0 && rect.height > 0,
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+              };
+            });
+          }, options.mustBeVisible ?? []);
+          for (const entry of required) {
+            assert.equal(
+              entry.ok,
+              true,
+              `${name}: required History section ${entry.selector} is present with size: ${JSON.stringify(required)}`,
+            );
+          }
+          const check = await browserProof.assertTavolaScreenshotState(page, selector, {
+            mustBeVisible: options.mustBeVisible ?? [],
+          });
+          await delay(200);
+          const filePath = path.join(evidenceDir, name);
+          await page.screenshot({ path: filePath, fullPage: false });
+          const bytes = await readFile(filePath);
+          screenshotChecks.push({
+            name,
+            selector,
+            ...check,
+            designViewport,
+            imageWidth: bytes.readUInt32BE(16),
+            imageHeight: bytes.readUInt32BE(20),
+            requiredSections: required,
+            fullHeightCapture: true,
+          });
+          screenshots.push(name);
+          await page.setViewportSize(designViewport);
+          await delay(400);
+          return check;
+        };
+
+        const campaignTitle = "The Lantern Tower History";
+        const campaignPremise = `A fogbound harbor waits beneath a dark lantern tower while the tide climbs the quay. ${SCRIPTED_MARKERS.opening}`;
+        await browserProof.fillSetupFields(page, {
+          title: campaignTitle,
+          premise: campaignPremise,
+          tone: "tense and watchful",
+          writingDirections: "Keep the harbor tide and the lantern tower in clear view.",
+          playerName: "Mara",
+          playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
+          contentSetting: "Stormbound harbor mystery",
+          contentLimits: "No graphic injury.",
+        });
+        const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
+        assert.equal(picked.connectionText, connectionId, "history Connection selected");
+        const started = await browserProof.startCampaignViaUi(page);
+        const campaignId = started.createBody.campaign.id;
+        const openingTurnId = started.openingBody.turnId;
+        assert.match(campaignId, /^tavola:campaign:/u, "history campaign id");
+        assert.ok(typeof openingTurnId === "string" && openingTurnId.length > 0, "history opening turn id");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="choice-0"]').waitFor({ state: "visible", timeout: 30_000 });
+
+        const progressId = campaignId.replace("tavola:campaign:", "tavola:progress:");
+        const readCampaignDetail = async () => {
+          const response = await apiFetch(
+            engineBase,
+            `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+          );
+          assert.equal(response.status, 200, `history detail status: ${response.status}`);
+          return response.json;
+        };
+        const waitForDetail = async (predicate, label, timeoutMs = 25_000) => {
+          const deadline = Date.now() + timeoutMs;
+          let last = null;
+          while (Date.now() < deadline) {
+            last = await readCampaignDetail();
+            if (predicate(last)) return last;
+            await delay(200);
+          }
+          throw new Error(
+            `Campaign detail did not reach ${label}; head ${last?.progress?.headTurnId}, nodes ${last?.progress?.nodeCount}`,
+          );
+        };
+        const readStoredTurnRow = async (turnId, label) => {
+          let row = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("turn", turnId);
+              return Boolean(row);
+            },
+            10_000,
+            `${label}: stored turn was not found on disk`,
+          );
+          return row;
+        };
+        const readStoredTurn = async (turnId, label) =>
+          parseStoredData(await readStoredTurnRow(turnId, label));
+        const readProgressRow = async () => {
+          const row = await readStoredDocument("progress", progressId);
+          assert.ok(row, "history stored progress row on disk");
+          return row;
+        };
+        const waitForProgressData = async (predicate, label, timeoutMs = 10_000) => {
+          let row = null;
+          let data = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("progress", progressId);
+              if (!row) return false;
+              data = parseStoredData(row);
+              return predicate(data);
+            },
+            timeoutMs,
+            `history raw Progress did not reach ${label}`,
+          );
+          return { row, data };
+        };
+        const readRawCampaign = async () => {
+          const row = await readStoredDocument("campaign", campaignId);
+          assert.ok(row, "history raw campaign document on disk");
+          const data = parseStoredData(row);
+          assert.match(data?.seed ?? "", /^[0-9a-f]{32}$/u, "history raw campaign seed");
+          return { row, data };
+        };
+        const waitForRawCampaign = async (predicate, label, timeoutMs = 10_000) => {
+          let row = null;
+          let data = null;
+          await waitForCondition(
+            async () => {
+              row = await readStoredDocument("campaign", campaignId);
+              if (!row) return false;
+              data = parseStoredData(row);
+              return predicate(data, row);
+            },
+            timeoutMs,
+            label,
+          );
+          return { row, data };
+        };
+        const scanStoredRows = async () => {
+          const names = (await readdir(storedDocumentsDir).catch(() => [])).filter((name) =>
+            /^[^.].*\.json$/u.test(name),
+          );
+          const rows = [];
+          for (const name of names) {
+            let parsed;
+            try {
+              parsed = JSON.parse(await readFile(path.join(storedDocumentsDir, name), "utf8"));
+            } catch {
+              continue;
+            }
+            const entries = Array.isArray(parsed) ? parsed : [parsed];
+            rows.push(...entries.filter(Boolean));
+          }
+          return rows;
+        };
+        const turnRowsSnapshot = async () => {
+          const rows = await scanStoredRows();
+          const byId = new Map();
+          for (const row of rows) {
+            if (row.packageId !== PACKAGE_ID || row.kind !== "turn") continue;
+            const data = parseStoredData(row);
+            if (data?.campaignId !== campaignId) continue;
+            byId.set(row.id, {
+              dataText: typeof row.data === "string" ? row.data : canonicalJson(row.data),
+              revision: row.revision,
+              updatedAt: row.updatedAt,
+            });
+          }
+          const snapshot = {};
+          for (const id of [...byId.keys()].sort()) snapshot[id] = byId.get(id);
+          return snapshot;
+        };
+        const assertHeadOnlyMove = async (
+          beforeRow,
+          beforeData,
+          beforeTurns,
+          expectedHeadTurnId,
+          providerCallsBefore,
+          label,
+        ) => {
+          let afterRow = null;
+          let afterData = null;
+          await waitForCondition(
+            async () => {
+              const row = await readStoredDocument("progress", progressId);
+              if (!row) return false;
+              const data = parseStoredData(row);
+              if (data?.headTurnId !== expectedHeadTurnId || row.revision <= beforeRow.revision) return false;
+              afterRow = row;
+              afterData = data;
+              return true;
+            },
+            10_000,
+            `${label}: raw Progress flush`,
+          );
+          const afterTurns = await turnRowsSnapshot();
+          const beforeIds = Object.keys(beforeTurns);
+          const afterIds = Object.keys(afterTurns);
+          const turnsCreated = afterIds.filter(
+            (turnId) => !Object.prototype.hasOwnProperty.call(beforeTurns, turnId),
+          ).length;
+          const turnsChanged = beforeIds.filter((turnId) => {
+            if (!Object.prototype.hasOwnProperty.call(afterTurns, turnId)) return true;
+            return canonicalJson(afterTurns[turnId]) !== canonicalJson(beforeTurns[turnId]);
+          }).length;
+          const rawTurnBytesEqual =
+            turnsCreated === 0 &&
+            turnsChanged === 0 &&
+            afterIds.every(
+              (turnId) =>
+                Object.prototype.hasOwnProperty.call(beforeTurns, turnId) &&
+                afterTurns[turnId].dataText === beforeTurns[turnId].dataText,
+            );
+          assert.equal(afterData.headTurnId, expectedHeadTurnId, `${label}: head turn id`);
+          assert.equal(
+            canonicalJson(afterData.nodes),
+            canonicalJson(beforeData.nodes),
+            `${label}: Progress nodes are byte-identical`,
+          );
+          assert.equal(
+            canonicalJson({ ...afterData, headTurnId: beforeData.headTurnId }),
+            canonicalJson(beforeData),
+            `${label}: raw Progress changes only headTurnId`,
+          );
+          assert.ok(afterRow.revision > beforeRow.revision, `${label}: Progress revision metadata changes`);
+          assert.equal(scriptedProvider.totalCalls(), providerCallsBefore, `${label}: no provider call`);
+          assert.deepEqual(
+            Object.keys(afterTurns),
+            Object.keys(beforeTurns),
+            `${label}: no Turn document was created or removed`,
+          );
+          for (const turnId of Object.keys(beforeTurns)) {
+            assert.deepEqual(
+              afterTurns[turnId],
+              beforeTurns[turnId],
+              `${label}: Turn ${turnId} is unchanged`,
+            );
+          }
+          return {
+            headTurnId: afterData.headTurnId,
+            progressRevisionBefore: beforeRow.revision,
+            progressRevisionAfter: afterRow.revision,
+            providerCalls: scriptedProvider.totalCalls() - providerCallsBefore,
+            nodesByteIdentical: canonicalJson(afterData.nodes) === canonicalJson(beforeData.nodes),
+            onlyHeadChanged:
+              canonicalJson({ ...afterData, headTurnId: beforeData.headTurnId }) ===
+              canonicalJson(beforeData),
+            turnsCreated,
+            turnsChanged,
+            rawTurnBytesEqual,
+          };
+        };
+        const historyCopyProjection = (snapshot) => ({
+          pendingCheck: snapshot.pendingCheck,
+          pendingMove: snapshot.pendingMove,
+          clocks: snapshot.pressures.map((entry) => ({
+            id: entry.id,
+            clock: entry.clock,
+            status: entry.status,
+            lastMoveStoryPoint: entry.lastMoveStoryPoint,
+            nudgedStoryPoint: entry.nudgedStoryPoint,
+          })),
+          causeLog: snapshot.causeLog,
+          carriedEvents: snapshot.carriedEvents,
+        });
+        const pressureEffectProjection = (snapshot) => ({
+          clocks: snapshot.pressures.map((entry) => ({
+            id: entry.id,
+            clock: entry.clock,
+            status: entry.status,
+            lastMoveStoryPoint: entry.lastMoveStoryPoint,
+            nudgedStoryPoint: entry.nudgedStoryPoint,
+          })),
+          causeLog: snapshot.causeLog,
+          carriedEvents: snapshot.carriedEvents,
+          pendingMove: snapshot.pendingMove,
+        });
+        const waitEnabled = async (locator, label, timeoutMs = 20_000) => {
+          await locator.waitFor({ state: "visible", timeout: timeoutMs });
+          await waitForCondition(async () => !(await locator.isDisabled()), timeoutMs, label);
+        };
+        const readPageText = async (testId) =>
+          ((await element.locator(`[data-testid="${testId}"]`).first().textContent()) ?? "").trim();
+
+        const openingDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === openingTurnId &&
+            detail.headTurn?.id === openingTurnId &&
+            detail.progress?.inflightJobId === null,
+          "history opening head",
+        );
+        assert.equal(openingDetail.state, "active", "history campaign active after opening");
+        const openingRaw = await readStoredTurn(openingTurnId, "history opening");
+        const rawCampaign = await readRawCampaign();
+        const seed = rawCampaign.data.seed;
+        const risingTide = openingRaw.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+        assert.ok(risingTide, "opening creates pressure:1");
+        assert.equal(risingTide.cadence, 3, "opening pressure:1 cadence");
+        assert.deepEqual(risingTide.clock, { segments: 4, filled: 0 }, "opening pressure:1 clock");
+
+        // Act 1 nudges pressure:1 so the Try target at story point 3 delivers
+        // the deterministic world move together with its check.
+        const actText = `Watch the quay stones. ${SCRIPTED_MARKERS.worldNudge}`;
+        const actCallsBefore = scriptedProvider.totalCalls();
+        const actUi = await browserProof.sendActViaUi(page, { kind: "say", text: actText });
+        const actTurnId = actUi.body.turnId;
+        const actRequestId = actUi.body.requestId;
+        assert.ok(typeof actTurnId === "string" && actTurnId.length > 0, "history Act turn id");
+        await browserProof.waitForPlayAction(page, actText, 40_000);
+        const actDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === actTurnId &&
+            detail.progress?.headRequestId === actRequestId &&
+            detail.progress?.inflightJobId === null,
+          "history Act head",
+        );
+        assert.equal(scriptedProvider.totalCalls(), actCallsBefore + 1, "history Act made one provider call");
+        const actRaw = await readStoredTurn(actTurnId, "history Act");
+        assert.equal(actRaw.storyPoint, 2, "history Act story point");
+        assert.equal(actRaw.parentId, openingTurnId, "history Act parent is the opening");
+        assert.equal(actRaw.request.action.kind, "say", "history Act action kind");
+        const actSnap = actRaw.stateAfter;
+        const actTide = actSnap.pressures.find((entry) => entry.id === "pressure:1");
+        assert.equal(actTide.nudgedStoryPoint, 2, "history Act nudges pressure:1 for the next Turn");
+        assert.deepEqual(actTide.clock, { segments: 4, filled: 0 }, "history Act clock unchanged");
+        assert.equal(actSnap.pendingMove, null, "history Act has no pending move");
+        assert.deepEqual(actSnap.causeLog, [], "history Act records no cause");
+
+        // Try target offers a canned check and acknowledges the delivered move as shown.
+        const targetText = `Cross the flooded stair to the lantern tower. ${SCRIPTED_MARKERS.historyTry}`;
+        const targetCallsBefore = scriptedProvider.totalCalls();
+        const targetUi = await browserProof.sendActViaUi(page, { kind: "try", text: targetText });
+        const targetTurnId = targetUi.body.turnId;
+        const targetRequestId = targetUi.body.requestId;
+        const targetJobId = targetUi.body.jobId;
+        assert.ok(typeof targetTurnId === "string" && targetTurnId.length > 0, "history target turn id");
+        const targetStoryPoint = 3;
+        const targetRngKey = deriveRngKey(seed, targetTurnId);
+        const targetCheckId = checkIdFor(targetStoryPoint, targetRngKey);
+        const historyOffer = SCRIPTED_TRY_ROLL_OFFERS.find(
+          (offer) => rollCheck({ seed, checkId: targetCheckId, offer, sha256: sha256Hex }).band === "miss",
+        );
+        assert.ok(historyOffer, "a fixed canned Try offer yields a Miss for the history target");
+        const expectedTargetResult = rollCheck({
+          seed,
+          checkId: targetCheckId,
+          offer: historyOffer,
+          sha256: sha256Hex,
+        });
+        scriptedProvider.provideCheckOffer("historyTry", historyOffer);
+        await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
+        const targetDetail = await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === targetTurnId &&
+            detail.progress?.headRequestId === targetRequestId &&
+            detail.progress?.inflightJobId === null,
+          "history target head",
+        );
+        assert.equal(targetDetail.headTurn?.kind, "act", "history target head kind act");
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          targetCallsBefore + 1,
+          "history target made one provider call",
+        );
+        const targetRaw = await readStoredTurn(targetTurnId, "history target");
+        assert.equal(targetRaw.storyPoint, targetStoryPoint, "history target story point");
+        assert.equal(targetRaw.parentId, actTurnId, "history target parent is the nudge Act");
+        assert.equal(targetRaw.rulesVersion, 1, "history target rules version");
+        assert.deepEqual(
+          targetRaw.request.action,
+          { kind: "try", text: targetText },
+          "history target action",
+        );
+        assert.equal(
+          targetRaw.stateAfter.rngKey,
+          targetRngKey,
+          "history target rngKey derives from its turn id",
+        );
+        assert.ok(targetRaw.stateAfter.pendingCheck, "history target stores the pending check");
+        assert.equal(targetRaw.stateAfter.pendingCheck.id, targetCheckId, "history target check id");
+        assert.equal(
+          targetRaw.stateAfter.pendingCheck.storyPoint,
+          targetStoryPoint,
+          "history target check story point",
+        );
+        assert.deepEqual(targetRaw.stateAfter.pendingCheck.offer, historyOffer, "history target check offer");
+        assert.deepEqual(
+          targetRaw.stateAfter.pendingCheck.result,
+          {
+            dice: [...expectedTargetResult.dice],
+            total: expectedTargetResult.total,
+            band: expectedTargetResult.band,
+          },
+          "history target stores the deterministic hidden result",
+        );
+        const targetRules = rulesForVersion(RULES_VERSION);
+        assert.ok(targetRules, "history target rules table resolves");
+        const targetDelivered = deliveredMoveForTurn({
+          parent: actSnap,
+          storyPoint: targetStoryPoint,
+          rulesVersion: RULES_VERSION,
+          rules: targetRules,
+          seed,
+          sha256: sha256Hex,
+        });
+        assert.equal(targetDelivered.ok, true, "history target deterministic move selection succeeded");
+        assert.ok(targetDelivered.move, "history target delivers a world move");
+        assert.equal(targetDelivered.move.id, "move:3:pressure:1", "history target move id");
+        assert.equal(targetDelivered.move.pressureId, "pressure:1", "history target move pressure");
+        const expectedTargetMove = {
+          id: targetDelivered.move.id,
+          pressureId: targetDelivered.move.pressureId,
+          text: targetDelivered.move.text,
+          delivery: 1,
+          outcome: "shown",
+          ack: "shown",
+        };
+        assert.deepEqual(targetRaw.move, expectedTargetMove, "history target stores the shown move outcome");
+        const targetSnap = targetRaw.stateAfter;
+        const targetTide = targetSnap.pressures.find((entry) => entry.id === "pressure:1");
+        const expectedTargetCause = {
+          storyPoint: targetStoryPoint,
+          pressureId: "pressure:1",
+          ref: targetDelivered.move.id,
+          cause: "move_shown",
+          filled: 1,
+          segments: 4,
+        };
+        assert.deepEqual(
+          targetSnap.causeLog,
+          [expectedTargetCause],
+          "history target records one move_shown cause",
+        );
+        assert.deepEqual(
+          targetTide.clock,
+          { segments: 4, filled: 1 },
+          "history target advances pressure:1 once",
+        );
+        assert.equal(
+          targetTide.lastMoveStoryPoint,
+          targetStoryPoint,
+          "history target sets lastMoveStoryPoint",
+        );
+        assert.equal(targetSnap.pendingMove, null, "history target clears pendingMove after shown ack");
+        assert.deepEqual(targetSnap.carriedEvents, [], "history target carries no event");
+
+        // No-model UI correction on the target head, then a named save point at that head.
+        const correctionSummary = "Keeps the harbor log and watches the rising stair.";
+        const correctionCallsBefore = scriptedProvider.totalCalls();
+        await browserProof.openCampaignTab(page, "people");
+        const npcDetails = element.locator('[data-testid="correction-details-npc-2"]');
+        await npcDetails.locator("summary").click();
+        const summaryField = element.locator('[data-testid="correction-field-npc-2-summary"]');
+        await summaryField.waitFor({ state: "visible", timeout: 10_000 });
+        await summaryField.fill(correctionSummary);
+        const correctionResponsePromise = page.waitForResponse(
+          (candidate) => {
+            const pathname = new URL(candidate.url()).pathname;
+            return (
+              candidate.request().method() === "POST" &&
+              /^\/api\/tavola\/campaigns\/[^/]+\/corrections$/u.test(pathname)
+            );
+          },
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="correction-save-npc-2"]').click();
+        const correctionResponse = await correctionResponsePromise;
+        const correctionBody = await correctionResponse.json();
+        assert.equal(
+          correctionResponse.status(),
+          200,
+          `history correction status: ${correctionResponse.status()} ${JSON.stringify(correctionBody)}`,
+        );
+        assert.equal(correctionBody?.status, "committed", "history correction committed");
+        const correctionTurnId = correctionBody.turnId;
+        const correctionRequestId = correctionResponse.request().postDataJSON()?.requestId;
+        assert.ok(typeof correctionTurnId === "string" && correctionTurnId.length > 0, "correction turn id");
+        assert.ok(
+          typeof correctionRequestId === "string" && correctionRequestId.length > 0,
+          "correction request id",
+        );
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === correctionTurnId &&
+            detail.progress?.headRequestId === correctionRequestId &&
+            detail.progress?.inflightJobId === null,
+          "history correction head",
+        );
+        const correctionRaw = await readStoredTurn(correctionTurnId, "history correction");
+        const correctionProviderCalls = scriptedProvider.totalCalls() - correctionCallsBefore;
+        assert.equal(correctionProviderCalls, 0, "history correction made no provider call");
+        assert.equal(correctionRaw.kind, "correction", "history correction raw kind");
+        assert.equal(correctionRaw.model, null, "history correction stores a null model");
+        assert.equal(correctionRaw.storyPoint, targetStoryPoint, "history correction story point");
+        assert.equal(correctionRaw.parentId, targetTurnId, "history correction parent is the target");
+        assert.equal(
+          correctionRaw.stateAfter.rngKey,
+          targetRngKey,
+          "history correction inherits the target rngKey",
+        );
+        const correctionCopied = {
+          pendingCheck:
+            canonicalJson(correctionRaw.stateAfter.pendingCheck) === canonicalJson(targetSnap.pendingCheck),
+          pendingMove:
+            canonicalJson(correctionRaw.stateAfter.pendingMove) === canonicalJson(targetSnap.pendingMove),
+          clocks:
+            canonicalJson(historyCopyProjection(correctionRaw.stateAfter).clocks) ===
+            canonicalJson(historyCopyProjection(targetSnap).clocks),
+          causeLog: canonicalJson(correctionRaw.stateAfter.causeLog) === canonicalJson(targetSnap.causeLog),
+          carriedEvents:
+            canonicalJson(correctionRaw.stateAfter.carriedEvents) === canonicalJson(targetSnap.carriedEvents),
+        };
+        assert.deepEqual(
+          correctionCopied,
+          { pendingCheck: true, pendingMove: true, clocks: true, causeLog: true, carriedEvents: true },
+          "history correction copies pendingCheck, pendingMove, clocks, causes, and carried events",
+        );
+
+        await element.locator('[data-testid="tab-history"]').click();
+        await element
+          .locator('[data-testid="history-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator('[data-testid="history-loading"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
+        const savePointName = "Before the regeneration";
+        await element.locator('[data-testid="savepoint-add-name"]').fill(savePointName);
+        await waitEnabled(element.locator('[data-testid="savepoint-add"]'), "save point Add is enabled");
+        const addSavePointResponsePromise = page.waitForResponse(
+          (candidate) => {
+            const pathname = new URL(candidate.url()).pathname;
+            return (
+              candidate.request().method() === "POST" &&
+              /^\/api\/tavola\/campaigns\/[^/]+\/save-points$/u.test(pathname)
+            );
+          },
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="savepoint-add"]').click();
+        const addSavePointResponse = await addSavePointResponsePromise;
+        const addSavePointBody = await addSavePointResponse.json();
+        assert.equal(
+          addSavePointResponse.status(),
+          200,
+          `save point add status: ${addSavePointResponse.status()} ${JSON.stringify(addSavePointBody)}`,
+        );
+        const addSavePointPost = addSavePointResponse.request().postDataJSON();
+        assert.equal(addSavePointPost.turnId, correctionTurnId, "save point add uses the correction head");
+        assert.equal(addSavePointPost.name, savePointName, "save point add name");
+        const addedSavePoints = addSavePointBody.campaign?.savePoints ?? [];
+        assert.equal(addedSavePoints.length, 1, "one save point is stored");
+        assert.equal(addedSavePoints[0].turnId, correctionTurnId, "save point stored at the correction head");
+        const savePointId = addedSavePoints[0].id;
+        await element
+          .locator(`[data-testid="savepoint-${savePointId}"]`)
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await waitForRawCampaign(
+          (data, row) =>
+            row.revision === addSavePointBody.revision &&
+            (data.savePoints ?? []).some((entry) => entry.id === savePointId),
+          "raw Campaign save point add flush",
+        );
+
+        // Regenerate the Try target through History and inspect the raw head rewind while held.
+        await element.locator(`[data-testid="history-entry-${targetTurnId}"]`).waitFor({
+          state: "visible",
+          timeout: 20_000,
+        });
+        await element.locator(`[data-testid="history-entry-${targetTurnId}"]`).click();
+        await element
+          .locator('[data-testid="history-turn-action"]')
+          .filter({ hasText: targetText })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const regenerateButton = element.locator('[data-testid="history-regenerate"]');
+        await waitEnabled(regenerateButton, "History Regenerate button is enabled");
+        await regenerateButton.click();
+        await element.locator('[data-testid="history-regenerate-confirm-panel"]').waitFor({
+          state: "visible",
+          timeout: 10_000,
+        });
+        await capture(
+          "platform-m2-regenerate-confirm-wide.png",
+          '[data-testid="history-regenerate-confirm-panel"]',
+          {
+            block: "center",
+            mustBeVisible: [
+              '[data-testid="history-regenerate-confirm-panel"]',
+              '[data-testid="history-regenerate-confirm"]',
+            ],
+          },
+        );
+
+        const regenerateHold = scriptedProvider.holdNextScenarioCall("historyRegenerate");
+        const regenerateCallsBefore = scriptedProvider.totalCalls();
+        const regenerateResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "POST" &&
+            regeneratePathPattern.test(new URL(candidate.url()).pathname),
+          { timeout: 30_000 },
+        );
+        await element.locator('[data-testid="history-regenerate-confirm"]').click();
+        const regenerateResponse = await regenerateResponsePromise;
+        const regenerateBody = await regenerateResponse.json();
+        const regenerateRequestBody = regenerateResponse.request().postDataJSON();
+        assert.equal(
+          regenerateResponse.status(),
+          202,
+          `history regenerate status: ${regenerateResponse.status()} ${JSON.stringify(regenerateBody)}`,
+        );
+        assert.equal(regenerateBody?.status, undefined, "history regenerate returns a job");
+        const siblingTurnId = regenerateBody.turnId;
+        const regenerateRequestId = regenerateBody.requestId;
+        const regenerateJobId = regenerateBody.jobId;
+        assert.ok(typeof siblingTurnId === "string" && siblingTurnId.length > 0, "sibling turn id");
+        assert.equal(regenerateRequestBody.targetTurnId, targetTurnId, "UI regenerate targets the Try turn");
+        assert.equal(
+          regenerateRequestBody.expectedHeadRequestId,
+          correctionRequestId,
+          "UI regenerate expects the correction head",
+        );
+        assert.equal(regenerateRequestBody.requestId, regenerateRequestId, "UI regenerate request id");
+        await Promise.race([
+          regenerateHold.started,
+          delay(15_000).then(() => {
+            throw new Error("The history regeneration provider call did not start.");
+          }),
+        ]);
+        const rewindDuringRegenRow = await waitForProgressData(
+          (data) =>
+            data.headTurnId === actTurnId &&
+            data.inflight?.turnId === siblingTurnId &&
+            data.inflight?.regenerateTargetId === targetTurnId &&
+            data.inflight?.guardHeadTurnId === actTurnId,
+          "the regenerate rewind and inflight marker",
+        );
+        const rewindDuringRegen = rewindDuringRegenRow.data;
+        const rewindHeadIsParent = rewindDuringRegen.headTurnId === actTurnId;
+        const rewindInflight = {
+          requestId: rewindDuringRegen.inflight?.requestId ?? null,
+          turnId: rewindDuringRegen.inflight?.turnId ?? null,
+          parentId: rewindDuringRegen.inflight?.parentId ?? null,
+          guardHeadTurnId: rewindDuringRegen.inflight?.guardHeadTurnId ?? null,
+          regenerateTargetId: rewindDuringRegen.inflight?.regenerateTargetId ?? null,
+        };
+        assert.equal(rewindHeadIsParent, true, "raw Progress head is rewound to the parent while held");
+        assert.equal(rewindInflight.regenerateTargetId, targetTurnId, "inflight names the regenerate target");
+        assert.equal(rewindInflight.guardHeadTurnId, actTurnId, "inflight guard is the parent");
+        regenerateHold.release();
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === siblingTurnId &&
+            detail.progress?.headRequestId === regenerateRequestId &&
+            detail.progress?.inflightJobId === null,
+          "history sibling head",
+          40_000,
+        );
+        const progressAfterRegenRow = await waitForProgressData(
+          (data) => data.inflight === null && data.nodes.some((node) => node.turnId === siblingTurnId),
+          "the sibling node and cleared inflight",
+        );
+        const siblingRaw = await readStoredTurn(siblingTurnId, "history sibling");
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          regenerateCallsBefore + 1,
+          "history regeneration made one provider call",
+        );
+        const regenerateProviderCall = scriptedProvider.callsForScenario("historyRegenerate").at(-1);
+        assert.ok(regenerateProviderCall, "history regeneration provider call recorded");
+        assert.equal(
+          regenerateProviderCall.outcome,
+          "completed",
+          "history regeneration provider call completed",
+        );
+        const siblingSnap = siblingRaw.stateAfter;
+        assert.equal(siblingRaw.kind, "act", "sibling raw kind");
+        assert.equal(siblingRaw.parentId, targetRaw.parentId, "sibling has the target parent");
+        assert.equal(siblingRaw.parentId, actTurnId, "sibling parent is the parent Act");
+        assert.equal(siblingRaw.storyPoint, targetRaw.storyPoint, "sibling has the target story point");
+        assert.equal(
+          canonicalJson(siblingRaw.request.action),
+          canonicalJson(targetRaw.request.action),
+          "sibling has the target action",
+        );
+        assert.equal(siblingRaw.rulesVersion, targetRaw.rulesVersion, "sibling has the target rules version");
+        assert.equal(siblingSnap.rngKey, targetSnap.rngKey, "sibling rngKey equals the target rngKey");
+        assert.equal(siblingSnap.rngKey, targetRngKey, "sibling rngKey is the target key");
+        const progressAfterRegen = progressAfterRegenRow.data;
+        const targetNode = progressAfterRegen.nodes.find((node) => node.turnId === targetTurnId);
+        const siblingNode = progressAfterRegen.nodes.find((node) => node.turnId === siblingTurnId);
+        assert.ok(targetNode, "old target node remains indexed");
+        assert.ok(siblingNode, "sibling node is indexed");
+        assert.equal(siblingNode.parentId, targetNode.parentId, "sibling node has the target parent");
+        assert.equal(
+          siblingNode.storyPoint,
+          targetNode.storyPoint,
+          "sibling node has the target story point",
+        );
+        assert.equal(siblingNode.versionKey, targetNode.versionKey, "sibling versionKey equals the target");
+        assert.equal(
+          siblingNode.versionKey,
+          targetSnap.rngKey,
+          "sibling versionKey equals the target rngKey",
+        );
+        assert.equal(
+          canonicalJson(siblingSnap.pendingCheck),
+          canonicalJson(targetSnap.pendingCheck),
+          "sibling pendingCheck is raw-identical to the target",
+        );
+        assert.equal(
+          canonicalJson(siblingRaw.move),
+          canonicalJson(targetRaw.move),
+          "sibling Turn.move is identical to the target",
+        );
+        assert.equal(
+          canonicalJson(pressureEffectProjection(siblingSnap)),
+          canonicalJson(pressureEffectProjection(targetSnap)),
+          "sibling clocks, causeLog, pendingMove, and carriedEvents equal the target effect",
+        );
+        assert.equal(
+          canonicalJson(siblingSnap),
+          canonicalJson(targetSnap),
+          "sibling full snapshot equals the target snapshot",
+        );
+        const parentTide = actSnap.pressures.find((entry) => entry.id === "pressure:1");
+        const targetClockDelta = targetTide.clock.filled - parentTide.clock.filled;
+        const siblingClockDelta =
+          siblingSnap.pressures.find((entry) => entry.id === "pressure:1").clock.filled -
+          parentTide.clock.filled;
+        assert.equal(targetClockDelta, 1, "the target clock effect is one segment");
+        assert.equal(siblingClockDelta, 1, "the sibling clock effect is one segment, not doubled");
+        assert.equal(actSnap.causeLog.length, 0, "parent has no cause entries");
+        assert.equal(targetSnap.causeLog.length, 1, "target has one cause entry");
+        assert.equal(siblingSnap.causeLog.length, 1, "sibling has one cause entry, not doubled");
+        assert.deepEqual(siblingSnap.carriedEvents, [], "sibling carries no event");
+        assert.equal(
+          canonicalJson(siblingSnap.causeLog),
+          canonicalJson(targetSnap.causeLog),
+          "sibling causeLog equals the target causeLog",
+        );
+        const regenerationFacts = regenerateProviderCall.signals?.regenerationFacts ?? null;
+        assert.ok(regenerationFacts, "regeneration provider prompt carried structured regeneration facts");
+        assert.deepEqual(
+          regenerationFacts.copiedCheck,
+          targetSnap.pendingCheck.offer,
+          "regeneration provider prompt copied the target check offer",
+        );
+        assert.deepEqual(
+          regenerationFacts.copiedMove,
+          targetRaw.move,
+          "regeneration provider prompt copied the target world-move outcome",
+        );
+        const siblingNoticeCodes = (siblingRaw.notices ?? []).map((entry) => entry.code);
+        assert.equal(
+          siblingNoticeCodes.includes("regenerate_check_ignored"),
+          true,
+          "sibling records the ignored different model check notice",
+        );
+        assert.equal(
+          siblingNoticeCodes.includes("regenerate_move_ack_ignored"),
+          true,
+          "sibling records the ignored conflicting moveAck notice",
+        );
+        assert.equal(
+          canonicalJson(siblingRaw.response.check),
+          canonicalJson(targetRaw.response.check),
+          "sibling response keeps the copied check offer",
+        );
+        assert.equal(
+          canonicalJson(siblingRaw.response.check) === canonicalJson(SCRIPTED_HISTORY_REGENERATE_CHECK),
+          false,
+          "sibling response does not use the different model check",
+        );
+        const historyAfterRegen = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/history`,
+        );
+        assert.equal(historyAfterRegen.status, 200, "history after regeneration status");
+        assert.equal(
+          historyAfterRegen.json?.path?.at(-1)?.turnId,
+          siblingTurnId,
+          "history path ends at the sibling",
+        );
+        assert.equal(
+          progressAfterRegen.nodes.some((node) => node.turnId === correctionTurnId),
+          true,
+          "old correction remains indexed",
+        );
+        const targetIndexed = progressAfterRegen.nodes.some((node) => node.turnId === targetTurnId);
+        const correctionIndexed = progressAfterRegen.nodes.some((node) => node.turnId === correctionTurnId);
+        const correctionIsBranchTip = (historyAfterRegen.json?.branches ?? []).some(
+          (branch) => branch.turnId === correctionTurnId,
+        );
+        assert.equal(correctionIsBranchTip, true, "old correction remains a History branch tip");
+        const targetTurnReadable = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}`,
+        );
+        assert.equal(targetTurnReadable.status, 200, "old target turn remains readable");
+        const correctionTurnReadable = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(correctionTurnId)}`,
+        );
+        assert.equal(correctionTurnReadable.status, 200, "old correction turn remains readable");
+
+        // History wide and 390px screenshots with path, selected Turn, versions, and save points.
+        await waitForCondition(
+          async () =>
+            (await element.locator(`[data-testid="history-entry-${siblingTurnId}"]`).count()) > 0 &&
+            (await element.locator(`[data-testid="history-entry-${siblingTurnId}"]`).first().isVisible()),
+          30_000,
+          "History showed the regenerated sibling",
+        );
+        await element
+          .locator('[data-testid="history-versions"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator('[data-testid="history-savepoints"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator('[data-testid="history-selected-turn"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator('[data-testid="savepoint-rename-' + savePointId + '"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        await captureTallHistory("platform-m2-history-wide.png", '[data-testid="history-selected"]', {
+          block: "start",
+          mustBeVisible: [
+            '[data-testid="history-path"]',
+            '[data-testid="history-selected"]',
+            '[data-testid="history-versions"]',
+            '[data-testid="history-savepoints"]',
+          ],
+        });
+        await setNarrow();
+        const narrowHistoryOverflow = await browserProof.measureTavolaOverflow(page);
+        assert.equal(
+          narrowHistoryOverflow.ok,
+          true,
+          `390px History view has no horizontal overflow: ${JSON.stringify(narrowHistoryOverflow)}`,
+        );
+        await capture("platform-m2-history-390.png", '[data-testid="history-path"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="history-path"]'],
+        });
+        await setWide();
+
+        // Previous version moves the head back to the old target as a head-only write.
+        const previousButton = element.locator('[data-testid="history-previous-version"]');
+        await waitEnabled(previousButton, "Previous version button is enabled", 30_000);
+        assert.equal(
+          await previousButton.getAttribute("data-turn-id"),
+          targetTurnId,
+          "previous version target",
+        );
+        const previousProgressBefore = await readProgressRow();
+        const previousDataBefore = parseStoredData(previousProgressBefore);
+        const previousTurnsBefore = await turnRowsSnapshot();
+        const previousCallsBefore = scriptedProvider.totalCalls();
+        await previousButton.click();
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === targetTurnId &&
+            detail.progress?.headRequestId === targetRequestId &&
+            detail.progress?.inflightJobId === null,
+          "Previous version head",
+        );
+        const previousResult = await assertHeadOnlyMove(
+          previousProgressBefore,
+          previousDataBefore,
+          previousTurnsBefore,
+          targetTurnId,
+          previousCallsBefore,
+          "Previous version",
+        );
+
+        // Branch from the parent Act, then send a new ordinary Act with a fresh key.
+        await waitForCondition(
+          async () =>
+            (await element
+              .locator(`[data-testid="history-entry-${targetTurnId}"]`)
+              .getAttribute("aria-current")) === "true",
+          20_000,
+          "History marked the target as the current head",
+        );
+        await element.locator(`[data-testid="history-entry-${actTurnId}"]`).click();
+        const branchButton = element.locator('[data-testid="history-branch"]');
+        await waitEnabled(branchButton, "Branch from here button is enabled", 20_000);
+        const branchProgressBefore = await readProgressRow();
+        const branchDataBefore = parseStoredData(branchProgressBefore);
+        const branchTurnsBefore = await turnRowsSnapshot();
+        const branchCallsBefore = scriptedProvider.totalCalls();
+        await branchButton.click();
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === actTurnId &&
+            detail.progress?.headRequestId === actRequestId &&
+            detail.progress?.inflightJobId === null,
+          "Branch head",
+        );
+        const branchResult = await assertHeadOnlyMove(
+          branchProgressBefore,
+          branchDataBefore,
+          branchTurnsBefore,
+          actTurnId,
+          branchCallsBefore,
+          "Branch",
+        );
+        await waitForCondition(
+          async () =>
+            (await element
+              .locator(`[data-testid="history-entry-${actTurnId}"]`)
+              .getAttribute("aria-current")) === "true",
+          20_000,
+          "History marked the parent Act as the current head",
+        );
+
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
+        const freshText = `Go back to the ferry. ${SCRIPTED_MARKERS.historyFresh}`;
+        const freshCallsBefore = scriptedProvider.totalCalls();
+        const freshUi = await browserProof.sendActViaUi(page, { kind: "do", text: freshText });
+        const freshTurnId = freshUi.body.turnId;
+        const freshRequestId = freshUi.body.requestId;
+        const freshJobId = freshUi.body.jobId;
+        assert.ok(typeof freshTurnId === "string" && freshTurnId.length > 0, "fresh Act turn id");
+        await browserProof.waitForPlayAction(page, freshText, 40_000);
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === freshTurnId &&
+            detail.progress?.headRequestId === freshRequestId &&
+            detail.progress?.inflightJobId === null,
+          "fresh Act head",
+        );
+        const freshCalls = scriptedProvider.totalCalls() - freshCallsBefore;
+        assert.equal(freshCalls, 1, "fresh Act made one provider call");
+        const freshRaw = await readStoredTurn(freshTurnId, "history fresh Act");
+        assert.equal(freshRaw.kind, "act", "fresh Act kind");
+        assert.equal(freshRaw.parentId, actTurnId, "fresh Act parent is the parent Act");
+        assert.equal(freshRaw.storyPoint, targetStoryPoint, "fresh Act story point");
+        assert.deepEqual(freshRaw.request.action, { kind: "do", text: freshText }, "fresh Act Do action");
+        assert.notEqual(freshTurnId, targetTurnId, "fresh Act turn id differs from the target");
+        assert.notEqual(freshTurnId, siblingTurnId, "fresh Act turn id differs from the sibling");
+        assert.notEqual(freshTurnId, correctionTurnId, "fresh Act turn id differs from the correction");
+        const freshRngKey = freshRaw.stateAfter.rngKey;
+        assert.match(freshRngKey, /^[0-9a-f]{32}$/u, "fresh Act rngKey is 32 hex characters");
+        assert.equal(
+          freshRngKey,
+          deriveRngKey(seed, freshTurnId),
+          "fresh Act rngKey derives from its new turn id",
+        );
+        assert.notEqual(freshRngKey, targetSnap.rngKey, "fresh Act rngKey differs from the target key");
+        let freshProgressRow = null;
+        let freshProgress = null;
+        await waitForCondition(
+          async () => {
+            freshProgressRow = await readStoredDocument("progress", progressId);
+            freshProgress = parseStoredData(freshProgressRow);
+            return (
+              freshProgress?.inflight === null &&
+              freshProgress?.nodes.some((node) => node.turnId === freshTurnId)
+            );
+          },
+          10_000,
+          "fresh Act Progress node",
+        );
+        const freshNode = freshProgress.nodes.find((node) => node.turnId === freshTurnId);
+        assert.ok(freshNode, "fresh Act node is indexed");
+        assert.equal(freshNode.versionKey, freshRngKey, "fresh Act versionKey equals its rngKey");
+        assert.notEqual(
+          freshNode.versionKey,
+          targetNode.versionKey,
+          "fresh Act versionKey differs from the target",
+        );
+
+        // Load the saved correction head, then rename the save point as a Campaign-only write.
+        await element.locator('[data-testid="tab-history"]').click();
+        await element
+          .locator('[data-testid="history-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator('[data-testid="history-loading"]')
+          .waitFor({ state: "detached", timeout: 15_000 });
+        const loadButton = element.locator(`[data-testid="savepoint-load-${savePointId}"]`);
+        await waitEnabled(loadButton, "Save point Load button is enabled", 20_000);
+        const loadProgressBefore = await readProgressRow();
+        const loadDataBefore = parseStoredData(loadProgressBefore);
+        const loadTurnsBefore = await turnRowsSnapshot();
+        const loadCallsBefore = scriptedProvider.totalCalls();
+        await loadButton.click();
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === correctionTurnId &&
+            detail.progress?.headRequestId === correctionRequestId &&
+            detail.progress?.inflightJobId === null,
+          "save point load head",
+        );
+        const loadResult = await assertHeadOnlyMove(
+          loadProgressBefore,
+          loadDataBefore,
+          loadTurnsBefore,
+          correctionTurnId,
+          loadCallsBefore,
+          "Save point load",
+        );
+        await waitForCondition(
+          async () =>
+            (await element
+              .locator(`[data-testid="history-entry-${correctionTurnId}"]`)
+              .getAttribute("aria-current")) === "true",
+          20_000,
+          "History marked the correction save point head as current",
+        );
+
+        const renameName = "Renamed after the regeneration";
+        const campaignBeforeRename = await waitForRawCampaign(
+          (data) => (data.savePoints ?? []).some((entry) => entry.id === savePointId),
+          "campaign row before rename flush",
+        );
+        const progressBeforeRename = await readProgressRow();
+        const progressDataBeforeRename = parseStoredData(progressBeforeRename);
+        const renameButton = element.locator(`[data-testid="savepoint-rename-${savePointId}"]`);
+        await waitEnabled(renameButton, "Save point Rename button is enabled", 15_000);
+        await renameButton.click();
+        const renameInput = element.locator(`[data-testid="savepoint-rename-input-${savePointId}"]`);
+        await renameInput.waitFor({ state: "visible", timeout: 10_000 });
+        await renameInput.fill(renameName);
+        const renameResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "PATCH" &&
+            new URL(candidate.url()).pathname.endsWith(`/save-points/${encodeURIComponent(savePointId)}`),
+          { timeout: 30_000 },
+        );
+        await element.locator(`[data-testid="savepoint-rename-save-${savePointId}"]`).click();
+        const renameResponse = await renameResponsePromise;
+        const renameBody = await renameResponse.json();
+        assert.equal(
+          renameResponse.status(),
+          200,
+          `save point rename status: ${renameResponse.status()} ${JSON.stringify(renameBody)}`,
+        );
+        await waitForCondition(
+          async () =>
+            (
+              (await element.locator(`[data-testid="savepoint-${savePointId}"]`).textContent()) ?? ""
+            ).includes(renameName),
+          10_000,
+          "History showed the renamed save point",
+        );
+        const campaignAfterRenameRow = await waitForRawCampaign(
+          (data, row) =>
+            row.revision > campaignBeforeRename.row.revision &&
+            (data.savePoints ?? []).some((entry) => entry.id === savePointId && entry.name === renameName),
+          "raw Campaign save point rename flush",
+        );
+        const campaignAfterRename = campaignAfterRenameRow.row;
+        const campaignDataAfterRename = campaignAfterRenameRow.data;
+        const progressAfterRename = await readProgressRow();
+        const progressDataAfterRename = parseStoredData(progressAfterRename);
+        const renamedSavePoint = campaignDataAfterRename.savePoints.find((entry) => entry.id === savePointId);
+        assert.equal(renamedSavePoint?.name, renameName, "stored save point has the renamed name");
+        assert.equal(renamedSavePoint?.turnId, correctionTurnId, "renamed save point keeps its turn");
+        assert.ok(
+          campaignAfterRename.revision > campaignBeforeRename.row.revision,
+          "save point rename changes the Campaign revision",
+        );
+        assert.equal(
+          progressAfterRename.revision,
+          progressBeforeRename.revision,
+          "save point rename does not change the Progress revision",
+        );
+        assert.equal(
+          canonicalJson(progressDataAfterRename),
+          canonicalJson(progressDataBeforeRename),
+          "save point rename leaves raw Progress unchanged",
+        );
+
+        // Move back to the regenerated sibling, Roll its copied stored result, then
+        // check the global revealed-check guard on the old target branch.
+        // The sibling is a version of the old target on the current path, so it
+        // is reached through the target's version list, not the branch tips.
+        await element.locator(`[data-testid="history-entry-${targetTurnId}"]`).click();
+        const siblingTipButton = element.locator(
+          `[data-testid="history-version-branch"][data-turn-id="${siblingTurnId}"]`,
+        );
+        await waitEnabled(siblingTipButton, "sibling Branch from here is enabled", 20_000);
+        const backToSiblingProgressBefore = await readProgressRow();
+        const backToSiblingDataBefore = parseStoredData(backToSiblingProgressBefore);
+        const backToSiblingTurnsBefore = await turnRowsSnapshot();
+        const backToSiblingCallsBefore = scriptedProvider.totalCalls();
+        await siblingTipButton.click();
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === siblingTurnId &&
+            detail.progress?.headRequestId === regenerateRequestId &&
+            detail.progress?.inflightJobId === null,
+          "sibling branch head",
+        );
+        const backToSiblingResult = await assertHeadOnlyMove(
+          backToSiblingProgressBefore,
+          backToSiblingDataBefore,
+          backToSiblingTurnsBefore,
+          siblingTurnId,
+          backToSiblingCallsBefore,
+          "Branch to sibling",
+        );
+        await waitForCondition(
+          async () =>
+            (await element
+              .locator(`[data-testid="history-entry-${siblingTurnId}"]`)
+              .getAttribute("aria-current")) === "true",
+          20_000,
+          "History marked the sibling as the current head",
+        );
+
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 20_000 });
+        const rollButton = element.locator('[data-testid="check-roll"]');
+        await waitEnabled(rollButton, "Roll button is enabled", 15_000);
+        const rollCallsBefore = scriptedProvider.totalCalls();
+        const rollResponsePromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "POST" &&
+            /^\/api\/tavola\/campaigns\/[^/]+\/roll$/u.test(new URL(candidate.url()).pathname),
+          { timeout: 30_000 },
+        );
+        await rollButton.click();
+        const rollResponse = await rollResponsePromise;
+        const rollBody = await rollResponse.json();
+        assert.equal(
+          rollResponse.status(),
+          202,
+          `history Roll status: ${rollResponse.status()} ${JSON.stringify(rollBody)}`,
+        );
+        const rollTurnId = rollBody.turnId;
+        const rollRequestId = rollBody.requestId;
+        const rollJobId = rollBody.jobId;
+        const rollPost = rollResponse.request().postDataJSON();
+        assert.equal(rollPost.expectedHeadRequestId, regenerateRequestId, "Roll expects the sibling head");
+        assert.equal(rollPost.checkId, targetCheckId, "Roll uses the copied check id");
+        await waitForDetail(
+          (detail) =>
+            detail.progress?.headTurnId === rollTurnId &&
+            detail.progress?.headRequestId === rollRequestId &&
+            detail.progress?.inflightJobId === null,
+          "history Roll head",
+          40_000,
+        );
+        const rollCalls = scriptedProvider.totalCalls() - rollCallsBefore;
+        assert.equal(rollCalls, 1, "Roll made one provider call");
+        const rollRaw = await readStoredTurn(rollTurnId, "history Roll");
+        assert.equal(rollRaw.kind, "roll", "history Roll kind");
+        assert.equal(rollRaw.parentId, siblingTurnId, "history Roll parent is the sibling");
+        assert.equal(rollRaw.storyPoint, siblingRaw.storyPoint + 1, "history Roll story point advances once");
+        const targetStoredResult = targetSnap.pendingCheck.result;
+        assert.deepEqual(
+          rollRaw.roll,
+          {
+            checkId: targetCheckId,
+            dice: [...targetStoredResult.dice],
+            total: targetStoredResult.total,
+            band: targetStoredResult.band,
+          },
+          "Roll reveals the copied stored dice, total, and band",
+        );
+        assert.equal(rollRaw.stateAfter.pendingCheck, null, "Roll clears the pending check");
+        await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 15_000 });
+        const rollDiceText = await readPageText("roll-dice");
+        const rollTotalText = await readPageText("roll-total");
+        const rollBandText = await readPageText("roll-band");
+        assert.equal(
+          rollDiceText,
+          targetStoredResult.dice.join(", "),
+          "Roll UI dice match the stored result",
+        );
+        assert.equal(
+          rollTotalText,
+          String(targetStoredResult.total),
+          "Roll UI total matches the stored result",
+        );
+        assert.equal(rollBandText, "Miss", "Roll UI band matches the stored Miss result");
+        await waitForProgressData(
+          (data) =>
+            data.headTurnId === rollTurnId &&
+            data.inflight === null &&
+            data.nodes.some((node) => node.turnId === rollTurnId),
+          "the Roll node and cleared inflight",
+        );
+
+        const rollDetail = await readCampaignDetail();
+        const currentHeadRequestId = rollDetail.progress?.headRequestId ?? null;
+        assert.equal(currentHeadRequestId, rollRequestId, "Roll is the current head request");
+        const guardProgressBefore = await readProgressRow();
+        const guardDataBefore = parseStoredData(guardProgressBefore);
+        const guardCallsBefore = scriptedProvider.totalCalls();
+        const guardRequestId = randomCredential(8, "hist-revealed-");
+        const revealedAttempt = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/regenerate`,
+          {
+            method: "POST",
+            body: {
+              requestId: guardRequestId,
+              targetTurnId,
+              expectedHeadRequestId: currentHeadRequestId,
+            },
+          },
+        );
+        assert.equal(revealedAttempt.status, 409, "revealed regenerate attempt status");
+        assert.equal(revealedAttempt.json?.error, "regenerate_revealed", "revealed regenerate error");
+        const guardProgressAfter = await readProgressRow();
+        const guardDataAfter = parseStoredData(guardProgressAfter);
+        assert.equal(
+          canonicalJson(guardDataAfter),
+          canonicalJson(guardDataBefore),
+          "revealed regenerate attempt changes no raw Progress bytes",
+        );
+        assert.equal(
+          guardProgressAfter.revision,
+          guardProgressBefore.revision,
+          "revealed attempt keeps Progress revision",
+        );
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          guardCallsBefore,
+          "revealed attempt makes no provider call",
+        );
+        const currentPathTurnIds = [];
+        const nodeById = new Map(guardDataAfter.nodes.map((node) => [node.turnId, node]));
+        let pathCursor = guardDataAfter.headTurnId;
+        while (pathCursor !== null && !currentPathTurnIds.includes(pathCursor)) {
+          currentPathTurnIds.push(pathCursor);
+          pathCursor = nodeById.get(pathCursor)?.parentId ?? null;
+        }
+        const targetOnCurrentPath = currentPathTurnIds.includes(targetTurnId);
+        assert.equal(targetOnCurrentPath, false, "old target is not on the current head path");
+
+        // Replay the earlier regenerate request after an Engine restart.
+        const replayProgressBeforeRow = await readProgressRow();
+        const replayDataBefore = parseStoredData(replayProgressBeforeRow);
+        const replayHeadTurnBefore = await readStoredTurn(rollTurnId, "history head before replay");
+        const replayTurnsBefore = await turnRowsSnapshot();
+        const replayCallsBefore = scriptedProvider.totalCalls();
+        const replayRestart = await restartEngine(engineBase, engineProcess);
+        assert.equal(
+          replayRestart.bootIdChanged,
+          true,
+          "Engine restart before history replay changed bootId",
+        );
+        const replayBootIdChanged = replayRestart.bootIdChanged === true;
+        delete replayRestart.bootIdBefore;
+        delete replayRestart.bootIdAfter;
+        const historyReplay = await apiFetch(
+          engineBase,
+          `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/regenerate`,
+          { method: "POST", body: regenerateRequestBody },
+        );
+        assert.equal(historyReplay.status, 200, `history replay status: ${historyReplay.status}`);
+        assert.deepEqual(
+          historyReplay.json,
+          { status: "committed", turnId: siblingTurnId },
+          "history replay returns the committed sibling turn",
+        );
+        const replayProgressAfterRow = await readProgressRow();
+        const replayDataAfter = parseStoredData(replayProgressAfterRow);
+        const replayHeadTurnAfter = await readStoredTurn(rollTurnId, "history head after replay");
+        const replayTurnsAfter = await turnRowsSnapshot();
+        assert.equal(
+          canonicalJson(replayDataAfter),
+          canonicalJson(replayDataBefore),
+          "history replay changes no raw Progress bytes",
+        );
+        assert.equal(
+          canonicalJson(replayHeadTurnBefore),
+          canonicalJson(replayHeadTurnAfter),
+          "history replay changes no head Turn bytes",
+        );
+        assert.deepEqual(replayTurnsAfter, replayTurnsBefore, "history replay changes no Turn documents");
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          replayCallsBefore,
+          "history replay makes no provider call",
+        );
+        const replayDetail = await readCampaignDetail();
+        assert.equal(
+          replayDetail.progress?.headTurnId,
+          rollTurnId,
+          "history replay keeps the head at the Roll turn",
+        );
+
+        // Navigation through History, Play, and reload makes no Tavola POST and changes no raw state.
+        const navRequestsStart = pageRequests.length;
+        const navProgressBeforeRow = await readProgressRow();
+        const navDataBefore = parseStoredData(navProgressBeforeRow);
+        const navHeadTurnBefore = await readStoredTurn(rollTurnId, "history head before navigation");
+        const navCallsBefore = scriptedProvider.totalCalls();
+        const navVisited = [];
+        await element.locator('[data-testid="tab-history"]').click();
+        await element
+          .locator('[data-testid="history-screen"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await element
+          .locator(`[data-testid="history-entry-${rollTurnId}"]`)
+          .waitFor({ state: "visible", timeout: 20_000 });
+        navVisited.push("history");
+        const siblingTurnGet = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "GET" &&
+            new URL(candidate.url()).pathname.endsWith(`/turns/${encodeURIComponent(siblingTurnId)}`),
+          { timeout: 15_000 },
+        );
+        await element.locator(`[data-testid="history-entry-${siblingTurnId}"]`).click();
+        await siblingTurnGet;
+        navVisited.push("history-select-sibling");
+        await element.locator('[data-testid="tab-play"]').click();
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+        navVisited.push("play");
+        await browserProof.reloadTavola(page);
+        const navReloadScreen = await browserProof.waitForTavolaScreen(page);
+        assert.equal(navReloadScreen.screen, "play", "reload restored Play after History navigation");
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 30_000 });
+        navVisited.push("reload");
+        const navTavolaPosts = pageRequests
+          .slice(navRequestsStart)
+          .filter((entry) => entry.method === "POST" && entry.path.startsWith("/api/tavola"));
+        assert.deepEqual(navTavolaPosts, [], "History and Play navigation and reload made no Tavola POST");
+        assert.equal(
+          scriptedProvider.totalCalls(),
+          navCallsBefore,
+          "History navigation made no provider call",
+        );
+        const navProgressAfterRow = await readProgressRow();
+        const navDataAfter = parseStoredData(navProgressAfterRow);
+        const navHeadTurnAfter = await readStoredTurn(rollTurnId, "history head after navigation");
+        assert.equal(
+          canonicalJson(navDataAfter),
+          canonicalJson(navDataBefore),
+          "History navigation changed no raw Progress bytes",
+        );
+        assert.equal(
+          canonicalJson(navHeadTurnAfter),
+          canonicalJson(navHeadTurnBefore),
+          "History navigation changed no head Turn bytes",
+        );
+
+        page.off("request", onPageRequest);
+        const providerSummary = scriptedProvider.summary();
+        const sanitizeMove = (move) =>
+          move === null || move === undefined
+            ? null
+            : {
+                id: move.id,
+                pressureId: move.pressureId,
+                delivery: move.delivery,
+                outcome: move.outcome,
+                ...(move.ack !== undefined ? { ack: move.ack } : {}),
+              };
+        const sanitizePendingCheckSummary = (pending) =>
+          pending === null || pending === undefined
+            ? null
+            : {
+                id: pending.id,
+                storyPoint: pending.storyPoint,
+                rulesVersion: pending.rulesVersion,
+                dice: [...pending.result.dice],
+                total: pending.result.total,
+                band: pending.result.band,
+                formula: `${pending.offer.count}d${pending.offer.sides}`,
+                pressureId: pending.offer.pressureId ?? null,
+              };
+        return {
+          summary:
+            "On a fresh scripted campaign, a Try turn offered a canned check and acknowledged a code-selected world move as shown. History regenerated that turn, rewound the head to its parent before generation, and committed a sibling with the same parent, story point, action, rules version, rngKey, versionKey, raw pendingCheck, Turn.move, clocks, causeLog, and carried events. The regeneration prompt carried both copied facts and the conflicting model check and moveAck became ignore notices. Previous version and Branch changed only the head and created or changed no Turn document or provider call. A new Act on the branch received a fresh Turn ID, rngKey, and versionKey. Loading the named save point returned to the correction head as a head-only write, and renaming it changed only the Campaign revision. Roll on the regenerated sibling revealed the copied stored dice, total, and band. A regenerate call on the old target from the other branch returned 409 regenerate_revealed with no Progress change. Replaying the earlier regenerate after an Engine restart returned committed with the same turn ID and no head move, provider call, or Progress change. History and Play navigation and reload made no Tavola POST and changed no raw Progress or head Turn bytes.",
+          campaignId,
+          campaignTitle,
+          connection: {
+            id: connectionId,
+            displayName: connectionDisplayName,
+            model: SCRIPTED_MODEL_ID,
+          },
+          opening: {
+            turnId: openingTurnId,
+            pressureId: risingTide.id,
+            cadence: risingTide.cadence,
+            clock: risingTide.clock,
+          },
+          act: {
+            turnId: actTurnId,
+            requestId: actRequestId,
+            storyPoint: actRaw.storyPoint,
+            nudgedStoryPoint: actTide.nudgedStoryPoint,
+            clock: actTide.clock,
+          },
+          target: {
+            turnId: targetTurnId,
+            requestId: targetRequestId,
+            jobId: targetJobId,
+            storyPoint: targetRaw.storyPoint,
+            rngKey: targetRngKey,
+            checkId: targetCheckId,
+            pendingCheck: sanitizePendingCheckSummary(targetSnap.pendingCheck),
+            move: sanitizeMove(targetRaw.move),
+            clockBefore: parentTide.clock,
+            clockAfter: targetTide.clock,
+            causeEntry: targetSnap.causeLog[0],
+          },
+          correction: {
+            turnId: correctionTurnId,
+            requestId: correctionRequestId,
+            storyPoint: correctionRaw.storyPoint,
+            providerCalls: correctionProviderCalls,
+            copied: correctionCopied,
+            rngKeyInherited: correctionRaw.stateAfter.rngKey === targetSnap.rngKey,
+          },
+          savePoint: {
+            id: savePointId,
+            name: savePointName,
+            renamedTo: renameName,
+            turnId: correctionTurnId,
+            campaignRevisionBeforeRename: campaignBeforeRename.row.revision,
+            campaignRevisionAfterRename: campaignAfterRename.revision,
+            progressRevisionBeforeRename: progressBeforeRename.revision,
+            progressRevisionAfterRename: progressAfterRename.revision,
+            campaignRevisionChanged: campaignAfterRename.revision > campaignBeforeRename.row.revision,
+            progressRevisionUnchanged: progressAfterRename.revision === progressBeforeRename.revision,
+          },
+          regeneration: {
+            turnId: siblingTurnId,
+            requestId: regenerateRequestId,
+            jobId: regenerateJobId,
+            targetTurnId,
+            rewindDuringJob: {
+              headTurnId: rewindDuringRegen.headTurnId,
+              headIsParent: rewindHeadIsParent,
+              inflight: rewindInflight,
+            },
+            parentId: siblingRaw.parentId,
+            storyPoint: siblingRaw.storyPoint,
+            actionMatches:
+              canonicalJson(siblingRaw.request.action) === canonicalJson(targetRaw.request.action),
+            rulesVersion: siblingRaw.rulesVersion,
+            rngKeyEqual: siblingSnap.rngKey === targetSnap.rngKey,
+            versionKeyEqual: siblingNode.versionKey === targetNode.versionKey,
+            pendingCheckRawEqual:
+              canonicalJson(siblingSnap.pendingCheck) === canonicalJson(targetSnap.pendingCheck),
+            moveEqual: canonicalJson(siblingRaw.move) === canonicalJson(targetRaw.move),
+            effectNotDoubled: {
+              clocksEqual:
+                canonicalJson(pressureEffectProjection(siblingSnap).clocks) ===
+                canonicalJson(pressureEffectProjection(targetSnap).clocks),
+              causeLogEqual: canonicalJson(siblingSnap.causeLog) === canonicalJson(targetSnap.causeLog),
+              carriedEventsEqual:
+                canonicalJson(siblingSnap.carriedEvents) === canonicalJson(targetSnap.carriedEvents),
+              pendingMoveEqual:
+                canonicalJson(siblingSnap.pendingMove) === canonicalJson(targetSnap.pendingMove),
+              parentClockFilled: parentTide.clock.filled,
+              targetClockFilled: targetTide.clock.filled,
+              siblingClockFilled: siblingSnap.pressures.find((entry) => entry.id === "pressure:1").clock
+                .filled,
+              targetClockDeltaFromParent: targetClockDelta,
+              siblingClockDeltaFromParent: siblingClockDelta,
+              parentCauseCount: actSnap.causeLog.length,
+              targetCauseCount: targetSnap.causeLog.length,
+              siblingCauseCount: siblingSnap.causeLog.length,
+            },
+            fullSnapshotEqual: canonicalJson(siblingSnap) === canonicalJson(targetSnap),
+            providerPrompt: {
+              scenario: regenerateProviderCall.scenario,
+              copiedCheckMatchesStored:
+                regenerationFacts.copiedCheck !== null &&
+                canonicalJson(regenerationFacts.copiedCheck) === canonicalJson(targetSnap.pendingCheck.offer),
+              copiedMoveMatchesStored:
+                regenerationFacts.copiedMove !== null &&
+                canonicalJson(regenerationFacts.copiedMove) === canonicalJson(targetRaw.move),
+              copiedCheckFormula: regenerationFacts.copiedCheck
+                ? `${regenerationFacts.copiedCheck.count}d${regenerationFacts.copiedCheck.sides}`
+                : null,
+              copiedMoveId: regenerationFacts.copiedMove?.id ?? null,
+              copiedMoveOutcome: regenerationFacts.copiedMove?.outcome ?? null,
+              copiedMoveAck: regenerationFacts.copiedMove?.ack ?? null,
+            },
+            notices: {
+              codes: siblingNoticeCodes,
+              checkIgnored: siblingNoticeCodes.includes("regenerate_check_ignored"),
+              moveAckIgnored: siblingNoticeCodes.includes("regenerate_move_ack_ignored"),
+            },
+            responseCheckCopied:
+              canonicalJson(siblingRaw.response.check) === canonicalJson(targetRaw.response.check),
+            modelConflictCheckFormula: `${SCRIPTED_HISTORY_REGENERATE_CHECK.count}d${SCRIPTED_HISTORY_REGENERATE_CHECK.sides}`,
+            modelConflictCheckIgnored:
+              canonicalJson(siblingRaw.response.check) !== canonicalJson(SCRIPTED_HISTORY_REGENERATE_CHECK),
+            oldTargetIndexed: targetIndexed,
+            correctionIndexed,
+            correctionIsBranchTip,
+            targetTurnReadable: targetTurnReadable.status === 200,
+            correctionTurnReadable: correctionTurnReadable.status === 200,
+            pathTurnIds: (historyAfterRegen.json?.path ?? []).map((node) => node.turnId),
+          },
+          previousVersion: {
+            toHead: targetTurnId,
+            ...previousResult,
+          },
+          branch: {
+            toHead: actTurnId,
+            ...branchResult,
+          },
+          freshAct: {
+            turnId: freshTurnId,
+            requestId: freshRequestId,
+            jobId: freshJobId,
+            parentId: freshRaw.parentId,
+            storyPoint: freshRaw.storyPoint,
+            action: freshRaw.request.action,
+            rngKey: freshRngKey,
+            versionKey: freshNode.versionKey,
+            rngKeyDiffersFromTarget: freshRngKey !== targetSnap.rngKey,
+            versionKeyDiffersFromTarget: freshNode.versionKey !== targetNode.versionKey,
+            rngKeyDerivedFromTurnId: freshRngKey === deriveRngKey(seed, freshTurnId),
+            providerCalls: freshCalls,
+          },
+          savePointLoad: {
+            savePointId,
+            toHead: correctionTurnId,
+            ...loadResult,
+          },
+          branchToSibling: {
+            toHead: siblingTurnId,
+            ...backToSiblingResult,
+          },
+          roll: {
+            turnId: rollTurnId,
+            requestId: rollRequestId,
+            jobId: rollJobId,
+            parentId: rollRaw.parentId,
+            storyPoint: rollRaw.storyPoint,
+            checkId: rollRaw.roll?.checkId ?? null,
+            revealed: {
+              dice: rollRaw.roll?.dice ?? [],
+              total: rollRaw.roll?.total ?? null,
+              band: rollRaw.roll?.band ?? null,
+            },
+            targetStored: {
+              dice: [...targetStoredResult.dice],
+              total: targetStoredResult.total,
+              band: targetStoredResult.band,
+            },
+            matchesTargetStored:
+              canonicalJson(rollRaw.roll) ===
+              canonicalJson({
+                checkId: targetCheckId,
+                dice: [...targetStoredResult.dice],
+                total: targetStoredResult.total,
+                band: targetStoredResult.band,
+              }),
+            ui: {
+              rollDice: rollDiceText,
+              rollTotal: rollTotalText,
+              rollBand: rollBandText,
+            },
+            providerCalls: rollCalls,
+          },
+          revealedGuard: {
+            requestId: guardRequestId,
+            targetTurnId,
+            status: revealedAttempt.status,
+            error: revealedAttempt.json?.error ?? null,
+            targetOnCurrentPath,
+            currentPathTurnIds,
+            progressByteIdentical: canonicalJson(guardDataAfter) === canonicalJson(guardDataBefore),
+            progressRevisionBefore: guardProgressBefore.revision,
+            progressRevisionAfter: guardProgressAfter.revision,
+            providerCallsUnchanged: scriptedProvider.totalCalls() - guardCallsBefore === 0,
+          },
+          replay: {
+            bootIdChanged: replayBootIdChanged,
+            status: historyReplay.status,
+            body: historyReplay.json,
+            sameTurnId: historyReplay.json?.turnId === siblingTurnId,
+            headTurnId: replayDetail.progress?.headTurnId ?? null,
+            headUnchanged: replayDetail.progress?.headTurnId === rollTurnId,
+            providerCallsUnchanged: scriptedProvider.totalCalls() === replayCallsBefore,
+            progressRevisionBefore: replayProgressBeforeRow.revision,
+            progressRevisionAfter: replayProgressAfterRow.revision,
+            progressByteIdentical: canonicalJson(replayDataAfter) === canonicalJson(replayDataBefore),
+            headTurnByteIdentical: canonicalJson(replayHeadTurnBefore) === canonicalJson(replayHeadTurnAfter),
+            turnsUnchanged: canonicalJson(replayTurnsAfter) === canonicalJson(replayTurnsBefore),
+          },
+          navigation: {
+            visited: navVisited,
+            tavolaPosts: navTavolaPosts.length,
+            providerCallsUnchanged: scriptedProvider.totalCalls() === navCallsBefore,
+            progressByteIdentical: canonicalJson(navDataAfter) === canonicalJson(navDataBefore),
+            headTurnByteIdentical: canonicalJson(navHeadTurnAfter) === canonicalJson(navHeadTurnBefore),
+            headTurnId: navDataAfter.headTurnId,
+            nodeCount: navDataAfter.nodes.length,
+          },
+          historyUi: {
+            pathTurnIds: (historyAfterRegen.json?.path ?? []).map((node) => node.turnId),
+            versionGroupTurnIds:
+              historyAfterRegen.json?.versionGroups?.find((group) => group.parentId === actTurnId)?.turnIds ??
+              [],
+            branchTurnIds: (historyAfterRegen.json?.branches ?? []).map((branch) => branch.turnId),
+            savePointIds: (historyAfterRegen.json?.savePoints ?? []).map((entry) => entry.id),
+            narrowOverflowOk: narrowHistoryOverflow.ok,
           },
           providerCalls: providerSummary,
           screenshotChecks,

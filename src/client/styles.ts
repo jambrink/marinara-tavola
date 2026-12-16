@@ -2,10 +2,12 @@ export const STYLES = `
   :host { display: block; color: inherit; font: inherit; height: auto !important; min-height: 100% !important; }
   .tavola { padding: 16px; display: grid; gap: 16px; max-width: 960px; }
   .tavola, .tavola * { box-sizing: border-box; }
-  .tavola h1, .tavola h2, .tavola h3, .tavola p { margin: 0; }
+  .tavola h1, .tavola h2, .tavola h3, .tavola h4, .tavola h5, .tavola p { margin: 0; }
   .tavola h1 { font-size: 1.35rem; font-weight: 600; }
   .tavola h2 { font-size: 1.15rem; font-weight: 600; }
   .tavola h3 { font-size: 1rem; font-weight: 600; }
+  .tavola h4 { font-size: 0.95rem; font-weight: 600; }
+  .tavola h5 { font-size: 0.9rem; font-weight: 600; }
   .tavola code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
   .tavola-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
   .tavola-stack, .tavola-result-stack { display: grid; gap: 16px; }
@@ -154,11 +156,29 @@ export const STYLES = `
   .tavola-dl dt { font-weight: 600; }
   .tavola-dl dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
   .tavola-inline-note { overflow-wrap: anywhere; }
+  .tavola-history { overflow-wrap: anywhere; }
+  .tavola-history section { display: grid; gap: 8px; }
+  .tavola-history .tavola-row { align-items: stretch; }
+  .tavola-history-select {
+    flex: 1 1 180px;
+    min-width: 0;
+    display: block;
+    text-align: start;
+    background: transparent;
+    border-color: transparent;
+  }
+  .tavola-history-entry.tavola-history-selected {
+    border-color: var(--primary, #1d4ed8);
+    box-shadow: inset 4px 0 0 var(--primary, #1d4ed8);
+  }
+  .tavola-history-selected .tavola-label { font-weight: 700; }
   @media (forced-colors: active) {
     .tavola button, .tavola input, .tavola textarea, .tavola select, .tavola-notice, .tavola-row, .tavola-radio, .tavola-card, .tavola-details {
       border: 1px solid ButtonText;
     }
     .tavola button.tavola-primary { background: Highlight; color: HighlightText; border-color: Highlight; }
     .tavola-tabs button[aria-pressed="true"] { border-color: Highlight; }
+    .tavola-history-entry.tavola-history-selected { border-color: Highlight; }
+    .tavola-history-select { border-color: ButtonText; }
   }
 `;

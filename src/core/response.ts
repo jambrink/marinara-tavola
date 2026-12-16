@@ -181,12 +181,14 @@ export interface ProbeValidationContext {
   deliveredMoveId?: string | null;
   // The turn kind controls check policy for resolving turns.
   turnKind?: ResponseTurnKind;
+  // A copied target check satisfies the Try check requirement on regeneration.
+  copiedCheckSatisfied?: boolean;
 }
 
 export function checkPolicyForContext(context: ProbeValidationContext): CheckPolicy {
   if (context.opening || context.turnKind === "opening") return "opening";
   if (context.turnKind === "roll" || context.turnKind === "back_off") return "drop";
-  if (context.actionKind === "try") return "required";
+  if (context.actionKind === "try") return context.copiedCheckSatisfied === true ? "optional" : "required";
   return "optional";
 }
 
