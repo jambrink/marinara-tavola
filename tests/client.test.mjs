@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   acquirePendingLock,
   actActionVerb,
@@ -171,6 +174,7 @@ const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
 const TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000003";
 const REQUEST_ID = "11111111-2222-4333-8444-555555555555";
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function fullFields(overrides = {}) {
   return {
@@ -324,6 +328,39 @@ test("storage keys are scoped and validated", () => {
   assert.equal(isValidRequestId(generateRequestId()), true);
   assert.throws(() => generateRequestId({ randomUUID: () => "bad request id" }));
 
+  let getRandomValuesCalls = 0;
+  assert.equal(
+    generateRequestId({
+      randomUUID: () => REQUEST_ID,
+      getRandomValues: () => {
+        getRandomValuesCalls += 1;
+        throw new Error("getRandomValues should not be used");
+      },
+    }),
+    REQUEST_ID,
+  );
+  assert.equal(getRandomValuesCalls, 0);
+
+  const sequential = generateRequestId({
+    getRandomValues: (bytes) => {
+      for (let index = 0; index < bytes.length; index += 1) bytes[index] = index;
+      return bytes;
+    },
+  });
+  assert.equal(sequential, "00010203-0405-4607-8809-0a0b0c0d0e0f");
+  assert.equal(isValidRequestId(sequential), true);
+
+  const allOnes = generateRequestId({
+    getRandomValues: (bytes) => {
+      bytes.fill(0xff);
+      return bytes;
+    },
+  });
+  assert.equal(allOnes, "ffffffff-ffff-4fff-bfff-ffffffffffff");
+  assert.equal(isValidRequestId(allOnes), true);
+
+  assert.throws(() => generateRequestId({}), /secure random source/u);
+
   const routes = [
     { screen: "campaigns" },
     { screen: "setup", campaignId: null },
@@ -348,6 +385,25 @@ test("storage keys are scoped and validated", () => {
   });
   assert.equal(isEmptyOpeningState({ requestId: null, jobId: null }), true);
   assert.equal(isEmptyOpeningState(opening), false);
+});
+
+test("client code reads secure randomness only in pure.ts", () => {
+  const clientDir = path.join(ROOT, "src", "client");
+  const files = readdirSync(clientDir, { recursive: true })
+    .map((entry) => path.join(clientDir, String(entry)))
+    .filter((file) => /\.tsx?$/u.test(file));
+  assert.ok(files.length > 0);
+  const purePath = path.join(clientDir, "pure.ts");
+  const pure = readFileSync(purePath, "utf8");
+  assert.ok(pure.includes("randomUUID"));
+  assert.ok(pure.includes("getRandomValues"));
+  for (const file of files) {
+    if (file === purePath) continue;
+    const text = readFileSync(file, "utf8");
+    const relative = path.relative(ROOT, file).replaceAll("\\", "/");
+    assert.equal(text.includes("randomUUID"), false, `${relative} must not use randomUUID`);
+    assert.equal(text.includes("getRandomValues"), false, `${relative} must not use getRandomValues`);
+  }
 });
 
 test("campaign draft storage keeps all text fields within core limits", () => {

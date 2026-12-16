@@ -461,17 +461,43 @@ export function parseStoredOpeningState(raw: string | null): OpeningStorageState
 
 export interface RandomSource {
   randomUUID?: () => string;
+  getRandomValues?: (array: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer>;
+}
+
+function fillUuidV4Bytes(bytes: Uint8Array): void {
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+}
+
+function formatUuidV4(bytes: Uint8Array): string {
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function generateRequestId(source?: RandomSource): string {
-  const randomUUID =
-    source && typeof source.randomUUID === "function"
-      ? source.randomUUID
-      : typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function"
-        ? () => globalThis.crypto.randomUUID()
-        : null;
-  if (randomUUID) {
-    const value = randomUUID();
+  const cryptoSource: RandomSource | undefined =
+    source ??
+    (typeof globalThis.crypto !== "undefined"
+      ? {
+          randomUUID:
+            typeof globalThis.crypto.randomUUID === "function"
+              ? () => globalThis.crypto.randomUUID()
+              : undefined,
+          getRandomValues:
+            typeof globalThis.crypto.getRandomValues === "function"
+              ? (bytes: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(bytes)
+              : undefined,
+        }
+      : undefined);
+  if (cryptoSource && typeof cryptoSource.randomUUID === "function") {
+    const value = cryptoSource.randomUUID();
+    if (isValidRequestId(value)) return value;
+  }
+  if (cryptoSource && typeof cryptoSource.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoSource.getRandomValues(bytes);
+    fillUuidV4Bytes(bytes);
+    const value = formatUuidV4(bytes);
     if (isValidRequestId(value)) return value;
   }
   throw new Error("A secure random source is not available.");
