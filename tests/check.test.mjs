@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../src/core/canonical.ts";
 import {
+  CHECK_BAND_LABELS,
   checkIdFor,
+  checkTierFor,
   exactCheckDistribution,
+  publicCheckView,
   publicPendingCheck,
   rollCheck,
   roundedBasisPointsFromBigInt,
@@ -234,19 +237,71 @@ test("exact distributions match brute force and keep exact BigInt totals", () =>
   assert.equal(roundedPercentFromBigInt(2n, 3n), 67);
   assert.equal(roundedBasisPointsFromBigInt(1n, 6n), 1667);
 
-  const publicView = publicPendingCheck(pendingFor({ dice: [1, 1], total: 2, band: "miss" }));
-  assert.equal(Object.hasOwn(publicView, "result"), false);
-  assert.equal(publicView.formula, "2d6");
-  assert.equal(typeof publicView.probabilities.denominator, "string");
-  assert.equal(publicView.probabilities.denominator, "36");
-  assert.equal(publicView.probabilities.success, "6");
-  assert.equal(publicView.probabilities.cost, "15");
-  assert.equal(publicView.probabilities.miss, "15");
-  assert.equal(publicView.probabilities.successPercentApprox, 17);
-  assert.equal(publicView.probabilities.costPercentApprox, 42);
-  assert.equal(publicView.probabilities.missPercentApprox, 42);
-  assert.equal(JSON.stringify(publicView).includes('"result"'), false);
-  assert.equal(JSON.stringify(publicView).includes('"dice"'), false);
+  const pending = pendingFor({ dice: [1, 1], total: 2, band: "miss" });
+  const publicView = publicPendingCheck(pending);
+  assert.deepEqual(Object.keys(publicView).sort(), ["id", "onCost", "onMiss", "percent", "stake", "tier"]);
+  assert.equal(publicView.id, pending.id);
+  assert.equal(publicView.tier, null, "a rules 1 offer has no tier");
+  assert.equal(publicView.stake, OFFER.stake);
+  assert.equal(publicView.onCost, OFFER.onCost);
+  assert.equal(publicView.onMiss, OFFER.onMiss);
+  const percentSum = publicView.percent.success + publicView.percent.cost + publicView.percent.miss;
+  assert.ok(Math.abs(percentSum - 100) <= 1);
+  assert.equal(percentSum, 100);
+  assert.equal(Number.isInteger(publicView.percent.success), true);
+  assert.equal(Number.isInteger(publicView.percent.cost), true);
+  assert.equal(Number.isInteger(publicView.percent.miss), true);
+  for (const removed of [
+    "count",
+    "sides",
+    "successAt",
+    "costAt",
+    "formula",
+    "denominator",
+    "pressureId",
+    "rulesVersion",
+    "result",
+    "dice",
+    "total",
+    "band",
+  ]) {
+    assert.equal(JSON.stringify(publicView).includes(`"${removed}"`), false, removed);
+  }
+
+  assert.equal(checkTierFor({ count: 3, sides: 6, successAt: 9, costAt: 6 }), "easy");
+  assert.equal(checkTierFor({ count: 3, sides: 6, successAt: 11, costAt: 7 }), "risky");
+  assert.equal(checkTierFor({ count: 3, sides: 6, successAt: 13, costAt: 9 }), "hard");
+  const tierOffers = [
+    { tier: "easy", successAt: 9, costAt: 6 },
+    { tier: "risky", successAt: 11, costAt: 7 },
+    { tier: "hard", successAt: 13, costAt: 9 },
+  ];
+  for (const entry of tierOffers) {
+    const rulesOneView = publicCheckView({
+      id: pending.id,
+      offer: { ...OFFER, count: 3, sides: 6, successAt: entry.successAt, costAt: entry.costAt },
+      rulesVersion: 1,
+    });
+    assert.equal(rulesOneView.tier, null, `rules 1 ${entry.tier} offer has tier null`);
+    const rulesTwoView = publicCheckView({
+      id: pending.id,
+      offer: { ...OFFER, count: 3, sides: 6, successAt: entry.successAt, costAt: entry.costAt },
+      rulesVersion: 2,
+    });
+    assert.equal(rulesTwoView.tier, entry.tier, `rules 2 ${entry.tier} offer has its tier`);
+  }
+  const risky = publicCheckView({
+    id: pending.id,
+    offer: { ...OFFER, count: 3, sides: 6, successAt: 11, costAt: 7 },
+    rulesVersion: 2,
+  });
+  assert.equal(risky.tier, "risky");
+  assert.deepEqual(risky.percent, { success: 50, cost: 41, miss: 9 });
+  assert.deepEqual(CHECK_BAND_LABELS, {
+    success: "Success",
+    cost: "Success, but…",
+    miss: "Miss",
+  });
 });
 
 test("rejection sampling skips the modulo-bias reject region and is deterministic", () => {
@@ -955,7 +1010,7 @@ test("Turn schema validates act offers, roll reveals, and back off turns", () =>
 
 test("prompts give established roll facts, hide them on back off, and never cut carried events", () => {
   const campaign = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: CAMPAIGN_ID,
     title: "Flooded City",
     premise: "A river city floods.",
@@ -963,8 +1018,9 @@ test("prompts give established roll facts, hide them on back off, and never cut 
     writingDirections: "",
     playerName: "Mira",
     playerDescription: "",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
+    recordsConnectionId: null,
+    openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: 1,
@@ -1002,9 +1058,9 @@ test("prompts give established roll facts, hide them on back off, and never cut 
     ...base,
     action: { kind: "try", text: "Force the lock." },
   });
-  assert.ok(tryMessages[2].content.includes(TRY_INSTRUCTION));
-  assert.ok(tryMessages[2].content.includes("top-level check"));
-  assert.ok(tryMessages[2].content.includes("FLOOD_EVENT_TEXT"));
+  assert.ok(tryMessages[1].content.includes(TRY_INSTRUCTION));
+  assert.ok(tryMessages[1].content.includes("top-level check"));
+  assert.ok(tryMessages[1].content.includes("FLOOD_EVENT_TEXT"));
 
   const missPrompt = buildActMessages({
     ...base,
@@ -1014,7 +1070,7 @@ test("prompts give established roll facts, hide them on back off, and never cut 
       result: { dice: [1, 1], total: 2, band: "miss" },
     },
   });
-  const missUser = missPrompt[2].content;
+  const missUser = missPrompt[1].content;
   assert.ok(missUser.includes("1, 1"));
   assert.ok(missUser.includes("Total: 2"));
   assert.ok(missUser.includes("Band: Miss"));
@@ -1033,7 +1089,7 @@ test("prompts give established roll facts, hide them on back off, and never cut 
       result: { dice: [3, 4], total: 7, band: "cost" },
     },
   });
-  assert.ok(costPrompt[2].content.includes(`You must include the declared cost: ${OFFER.onCost}`));
+  assert.ok(costPrompt[1].content.includes(`You must include the declared cost: ${OFFER.onCost}`));
 
   const backOffPrompt = buildActMessages({
     ...base,
@@ -1041,7 +1097,7 @@ test("prompts give established roll facts, hide them on back off, and never cut 
     snapshot: validateWorldSnapshot(makeSnapshot()).value,
     backOff: { checkId: checkIdFor(2, OFFER_RNG), offer: OFFER },
   });
-  const backOffUser = backOffPrompt[2].content;
+  const backOffUser = backOffPrompt[1].content;
   assert.ok(backOffUser.includes(OFFER.stake));
   assert.ok(backOffUser.includes(BACK_OFF_INSTRUCTION));
   assert.equal(/dice|total|band|outcome|revealed/i.test(backOffUser), false);
@@ -1065,7 +1121,7 @@ test("prompts give established roll facts, hide them on back off, and never cut 
     assert.equal(fitted.ok, true);
     if (fitted.ok) {
       assert.ok(fitted.cut.recapsDropped > 0);
-      assert.ok(fitted.messages[2].content.includes("FLOOD_EVENT_TEXT"));
+      assert.ok(fitted.messages[1].content.includes("FLOOD_EVENT_TEXT"));
     }
     const rollBase = {
       ...base,
@@ -1082,8 +1138,8 @@ test("prompts give established roll facts, hide them on back off, and never cut 
       assert.equal(rollFitted.ok, true);
       if (rollFitted.ok) {
         assert.ok(rollFitted.cut.recapsDropped > 0);
-        assert.ok(rollFitted.messages[2].content.includes("Revealed dice"));
-        assert.ok(rollFitted.messages[2].content.includes("FLOOD_EVENT_TEXT"));
+        assert.ok(rollFitted.messages[1].content.includes("Revealed dice"));
+        assert.ok(rollFitted.messages[1].content.includes("FLOOD_EVENT_TEXT"));
       }
     }
   }

@@ -102,19 +102,17 @@ const FIELD_TEST_IDS = {
   writingDirections: "setup-writing-directions",
   playerName: "setup-player-name",
   playerDescription: "setup-player-description",
-  contentSetting: "setup-content-setting",
-  contentLimits: "setup-content-limits",
+  contentBoundaries: "setup-content-boundaries",
 };
 
 const LABEL_FIELDS = {
-  Title: "title",
+  "Campaign title": "title",
   Premise: "premise",
   Tone: "tone",
-  "Writing directions": "writingDirections",
-  "Player name": "playerName",
-  "Player description": "playerDescription",
-  "Content setting": "contentSetting",
-  "Content limits": "contentLimits",
+  "Writing directions (optional)": "writingDirections",
+  "Character name": "playerName",
+  "Character description": "playerDescription",
+  "Content ratings / boundaries": "contentBoundaries",
 };
 
 async function waitForTextClear(page, text) {
@@ -350,6 +348,27 @@ export async function reloadLatestViaUi(page) {
   await waitForSetup(page);
 }
 
+async function waitForConnectionModel(page) {
+  const response = await page
+    .waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "GET" &&
+        /^\/api\/tavola\/connections\/[^/]+$/u.test(new URL(candidate.url()).pathname),
+      { timeout: 15_000 },
+    )
+    .catch(() => null);
+  if (!response || !response.ok()) return null;
+  try {
+    const body = await response.json();
+    if (body?.available === true && typeof body.model === "string" && body.model.trim().length > 0) {
+      return body.model.trim();
+    }
+  } catch {
+    // The fallback connection text stays in place.
+  }
+  return null;
+}
+
 export async function selectConnectionViaUi(page, connectionName) {
   const element = tavolaElement(page);
   await element.locator('[data-testid="setup-connection-picker"]').click();
@@ -373,15 +392,19 @@ export async function selectConnectionViaUi(page, connectionName) {
       `Connection picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
     );
   }
+  const modelPromise = waitForConnectionModel(page);
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
   const notice = element.locator('[data-testid="setup-connection-notice"]');
   await notice
     .filter({ hasText: "Narrator connection selected. Save or start the campaign to keep it." })
     .waitFor({ timeout: 15_000 });
-  const connectionText = (
-    (await element.locator('[data-testid="setup-connection-value"]').textContent()) ?? ""
-  ).trim();
+  const model = await modelPromise;
+  const connectionValue = element.locator('[data-testid="setup-connection-value"]');
+  if (model) {
+    await connectionValue.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+  }
+  const connectionText = ((await connectionValue.textContent()) ?? "").trim();
   return { notice: (await notice.textContent())?.trim() ?? "", connectionText };
 }
 
@@ -408,15 +431,23 @@ export async function selectSettingsConnectionViaUi(page, connectionName) {
       `Settings Connection picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
     );
   }
+  const modelPromise = waitForConnectionModel(page);
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
   const notice = element.locator('[data-testid="settings-connection-notice"]');
   await notice
     .filter({ hasText: "Narrator connection selected. Select Save connection to keep it." })
     .waitFor({ timeout: 15_000 });
-  const selectedText = (
-    (await element.locator('[data-testid="settings-selected-connection"]').textContent()) ?? ""
-  ).trim();
+  const model = await modelPromise;
+  const selectedConnection = element.locator('[data-testid="settings-selected-connection"]');
+  if (model) {
+    await selectedConnection.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+    await element
+      .locator('[data-testid="settings-connection-value"]')
+      .filter({ hasText: model })
+      .waitFor({ state: "visible", timeout: 10_000 });
+  }
+  const selectedText = ((await selectedConnection.textContent()) ?? "").trim();
   return { notice: (await notice.textContent())?.trim() ?? "", selectedText };
 }
 

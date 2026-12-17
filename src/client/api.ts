@@ -1,7 +1,6 @@
-import type { CheckBand, CheckOffer, PublicPendingCheck } from "../core/check.ts";
+import type { CheckBand, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { ActActionKind, FactKind, PressureStatus, QuestKind, QuestStatus } from "../core/limits.ts";
-import type { Notice } from "../core/notices.ts";
 import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
 import {
   clientError,
@@ -100,8 +99,9 @@ export interface Campaign {
   writingDirections: string;
   playerName: string;
   playerDescription: string;
-  contentSetting: string;
-  contentLimits: string;
+  contentBoundaries: string;
+  recordsConnectionId?: string | null;
+  openingPlan?: string;
   narratorConnectionId: string | null;
   rulesVersion: number;
   lifecycle: "ready" | "importing";
@@ -242,33 +242,6 @@ export interface PublicQuestView {
   stakes?: string;
   giverId?: string;
   involvedIds: string[];
-  pressureId?: string;
-}
-
-export interface PublicPressureView {
-  id: string;
-  name: string;
-  sign: string;
-  status: PressureStatus | string;
-  clock: { segments: number; filled: number };
-  cadence: number;
-  actorId?: string;
-  consequence?: string;
-}
-
-export interface PublicPendingMoveView {
-  id: string;
-  pressureId: string;
-  deliveries: 0 | 1;
-}
-
-export interface PublicCauseLogEntry {
-  storyPoint: number;
-  pressureId: string;
-  ref: string;
-  cause: string;
-  filled: number;
-  segments: number;
 }
 
 export interface PublicFactView {
@@ -290,12 +263,14 @@ export interface PublicWorldSnapshot {
   storyPoint: number;
   npcs: PublicNpcView[];
   quests: PublicQuestView[];
-  pressures: PublicPressureView[];
   facts: PublicFactView[];
   scene: PublicSceneView;
-  pendingCheck: PublicPendingCheck | null;
-  pendingMove: PublicPendingMoveView | null;
-  causeLog: PublicCauseLogEntry[];
+  pendingCheck: PublicCheckView | null;
+}
+
+export interface PublicNoticeView {
+  code: string;
+  message: string;
 }
 
 export interface TurnRollView {
@@ -307,15 +282,6 @@ export interface TurnRollView {
 
 export interface TurnBackOffView {
   checkId: string;
-}
-
-export interface TurnMoveView {
-  id: string;
-  pressureId: string;
-  delivery: 1 | 2;
-  outcome: "shown" | "changed" | "deferred" | "missing" | "offscreen" | "superseded";
-  ack?: "shown" | "changed" | "deferred";
-  text?: string;
 }
 
 export interface TurnActionView {
@@ -331,6 +297,7 @@ export interface TurnCorrectionEditView {
 
 export interface TurnCorrectionView {
   edits: TurnCorrectionEditView[];
+  summary?: string;
 }
 
 export interface TurnModelView {
@@ -358,15 +325,15 @@ export interface TurnView {
   rulesVersion: number;
   createdAt: string;
   action: TurnActionView | null;
+  checkAction?: string | null;
   correction: TurnCorrectionView | null;
-  check: CheckOffer | null;
+  check: PublicCheckView | null;
   roll: TurnRollView | null;
   backOff: TurnBackOffView | null;
-  move: TurnMoveView | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
-  notices: Notice[];
+  notices: PublicNoticeView[];
   stateAfter: PublicWorldSnapshot;
   model: TurnModelView | null;
 }
@@ -379,9 +346,58 @@ export interface TurnPlansNpc {
 
 export interface TurnPlansPressure {
   id: string;
+  name: string;
   goal: string;
+  sign: string;
   nextMove: string;
   consequence: string;
+  actorId?: string;
+  status: PressureStatus | string;
+  clock: { segments: number; filled: number };
+  cadence: number;
+  lastMoveStoryPoint: number;
+  nudgedStoryPoint: number | null;
+}
+
+export interface TurnPlansMove {
+  id: string;
+  pressureId: string;
+  text: string;
+  delivery: 1 | 2;
+  outcome: string;
+  ack?: string;
+}
+
+export interface TurnPlansPendingCheck {
+  id: string;
+  tier: CheckTier | null;
+  count: number;
+  sides: number;
+  thresholds: { successAt: number; costAt: number };
+  pressureId: string | null;
+}
+
+export interface TurnPlansQuest {
+  id: string;
+  pressureId: string | null;
+}
+
+export interface TurnPlansCarriedEvent {
+  kind: string;
+  pressureId: string;
+  ref: string;
+  storyPoint: number;
+  consequence?: string;
+  text?: string;
+}
+
+export interface TurnPlansCauseEntry {
+  storyPoint: number;
+  pressureId: string;
+  ref: string;
+  cause: string;
+  filled: number;
+  segments: number;
 }
 
 export interface TurnPlansView {
@@ -389,6 +405,7 @@ export interface TurnPlansView {
   headRequestId: string | null;
   npcs: TurnPlansNpc[];
   pressures: TurnPlansPressure[];
+  quests?: TurnPlansQuest[];
   pendingMove?: {
     id: string;
     pressureId: string;
@@ -396,6 +413,24 @@ export interface TurnPlansView {
     selectedStoryPoint: number;
     deliveries: 0 | 1;
   } | null;
+  move?: TurnPlansMove | null;
+  causeLog?: TurnPlansCauseEntry[];
+  carriedEvents?: TurnPlansCarriedEvent[];
+  pendingCheck?: TurnPlansPendingCheck | null;
+}
+
+export interface TurnGmView {
+  move: TurnPlansMove | null;
+}
+
+export interface TurnResponse {
+  turn: TurnView;
+  gm?: TurnGmView | null;
+}
+
+export interface ConnectionModelResponse {
+  model: string | null;
+  available: boolean;
 }
 
 export interface ActActionPayload {
@@ -701,10 +736,24 @@ export function getPlans(campaignId: string, signal?: AbortSignal): Promise<Turn
   });
 }
 
-export async function getTurn(campaignId: string, turnId: string, signal?: AbortSignal): Promise<TurnView> {
+export function getConnection(connectionId: string, signal?: AbortSignal): Promise<ConnectionModelResponse> {
+  return requestJson({
+    method: "GET",
+    path: `/connections/${encodeURIComponent(connectionId)}`,
+    signal,
+  });
+}
+
+export async function getTurnResponse(
+  campaignId: string,
+  turnId: string,
+  signal?: AbortSignal,
+  gm = false,
+): Promise<TurnResponse> {
+  const query = gm ? "?gm=1" : "";
   const payload = await requestJson<unknown>({
     method: "GET",
-    path: `/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}`,
+    path: `/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}${query}`,
     signal,
   });
   const record =
@@ -713,7 +762,18 @@ export async function getTurn(campaignId: string, turnId: string, signal?: Abort
   if (typeof turn !== "object" || turn === null || typeof (turn as { id?: unknown }).id !== "string") {
     throw new TavolaApiError(clientError("The turn response was not valid."));
   }
-  return turn as TurnView;
+  const gmValue = record?.gm;
+  const gmBlock = typeof gmValue === "object" && gmValue !== null ? (gmValue as TurnGmView) : null;
+  return { turn: turn as TurnView, ...(gmBlock ? { gm: gmBlock } : {}) };
+}
+
+export async function getTurn(
+  campaignId: string,
+  turnId: string,
+  signal?: AbortSignal,
+  gm = false,
+): Promise<TurnView> {
+  return (await getTurnResponse(campaignId, turnId, signal, gm)).turn;
 }
 
 export function getJob(jobId: string, signal?: AbortSignal): Promise<OpeningJobView> {

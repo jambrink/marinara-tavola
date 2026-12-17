@@ -5,8 +5,6 @@ import {
   toMappedError,
   type CampaignDetailResponse,
   type PublicNpcView,
-  type PublicPressureView,
-  type TurnPlansPressure,
   type TurnPlansView,
   type TurnView,
 } from "../api.ts";
@@ -14,12 +12,15 @@ import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
   applyCorrectionFieldChange,
   buildCorrectionEdit,
+  checkBandLabel,
+  checkTierLabel,
   clipText,
   clientError,
   correctionDraftKey,
   correctionDraftsStorageKey,
   correctionFactKindOptions,
   correctionFields,
+  correctionGating,
   correctionRecordKey,
   correctionRecordTestId,
   correctionSaveBlockReason,
@@ -30,11 +31,13 @@ import {
   keepsPendingCorrectionRequest,
   nextCorrectionRequestId,
   parseCorrectionDrafts,
-  pendingMoveNotice,
   plansForHead,
+  pressureCorrectionBaseValues,
+  pressureDisplayName,
   recentCauseEntries,
   serializeCorrectionDrafts,
   staleDraftRows,
+  turnMoveLine,
   withoutPlanFields,
   type CorrectionDraft,
   type CorrectionFieldDescriptor,
@@ -79,24 +82,6 @@ function npcBaseValues(
   if (showPlans) {
     values.want = plan?.want ?? "";
     values.nextAction = plan?.nextAction ?? "";
-  }
-  return values;
-}
-
-function pressureBaseValues(
-  pressure: PublicPressureView,
-  plan: TurnPlansPressure | undefined,
-  showPlans: boolean,
-): Record<string, string> {
-  const values: Record<string, string> = {
-    name: pressure.name,
-    sign: pressure.sign,
-    status: pressure.status,
-  };
-  if (showPlans) {
-    values.goal = plan?.goal ?? "";
-    values.nextMove = plan?.nextMove ?? "";
-    values.consequence = plan?.consequence ?? "";
   }
   return values;
 }
@@ -297,6 +282,8 @@ export function CampaignView({
   tab,
   headTurn,
   headRequestId,
+  gmNotesOn,
+  onGmNotesChange,
   locked = false,
   onRefreshHead,
   onAnnounce,
@@ -305,15 +292,17 @@ export function CampaignView({
   tab: CampaignTab;
   headTurn: TurnView;
   headRequestId: string | null;
+  gmNotesOn: boolean;
+  onGmNotesChange: (enabled: boolean) => void;
   locked?: boolean;
   onRefreshHead: () => Promise<CampaignDetailResponse | null>;
   onAnnounce: (message: string) => void;
 }) {
-  const [plansVisible, setPlansVisible] = useState(false);
   const [plans, setPlans] = useState<TurnPlansView | null>(null);
   const [plansLoading, setPlansLoading] = useState(false);
   const [plansError, setPlansError] = useState<MappedError | null>(null);
   const currentHeadIdRef = useRef(headTurn.id);
+  const previousHeadIdRef = useRef(headTurn.id);
   const plansRequestRef = useRef(0);
   const [drafts, setDrafts] = useState<Record<string, CorrectionDraft>>(() =>
     parseCorrectionDrafts(readSessionValue(correctionDraftsStorageKey(campaignId))),
@@ -330,34 +319,9 @@ export function CampaignView({
     );
   }, [drafts, campaignId]);
 
-  useEffect(() => {
-    currentHeadIdRef.current = headTurn.id;
-    plansRequestRef.current += 1;
-    setPlans(null);
-    setPlansVisible(false);
-    setPlansLoading(false);
-    setPlansError(null);
-    setPendingSaves({});
-    setOpenForms({});
-    setFormStates({});
-    setDrafts((previous) => {
-      const next: Record<string, CorrectionDraft> = {};
-      for (const draft of Object.values(previous)) {
-        if (draft.headTurnId !== headTurn.id) continue;
-        next[correctionDraftKey(draft.headTurnId, draft.kind, draft.id)] = draft;
-      }
-      return next;
-    });
-    setStaleDrafts((previous) => withoutStalePlanFields(previous));
-  }, [headTurn.id]);
-
-  const currentPlans = plansForHead(plans, headTurn.id);
-  const showPlans = currentPlans !== null;
-
   const loadPlans = async () => {
     const requestToken = plansRequestRef.current + 1;
     plansRequestRef.current = requestToken;
-    setPlansVisible(true);
     setPlansLoading(true);
     setPlansError(null);
     setPlans(null);
@@ -367,7 +331,7 @@ export function CampaignView({
       const tied = plansForHead(result, currentHeadIdRef.current);
       if (!tied) {
         setPlans(null);
-        setPlansError(clientError("Plans changed with the story. Show plans again."));
+        setPlansError(clientError("GM notes changed with the story. Try again."));
       } else {
         setPlans(tied);
       }
@@ -380,17 +344,37 @@ export function CampaignView({
     }
   };
 
-  const togglePlans = () => {
-    if (plansVisible) {
-      plansRequestRef.current += 1;
-      setPlansVisible(false);
-      setPlans(null);
-      setPlansLoading(false);
-      setPlansError(null);
-      setStaleDrafts((previous) => withoutStalePlanFields(previous));
-      return;
+  useEffect(() => {
+    const headChanged = previousHeadIdRef.current !== headTurn.id;
+    previousHeadIdRef.current = headTurn.id;
+    currentHeadIdRef.current = headTurn.id;
+    plansRequestRef.current += 1;
+    setPlans(null);
+    setPlansLoading(false);
+    setPlansError(null);
+    if (headChanged) {
+      setPendingSaves({});
+      setOpenForms({});
+      setFormStates({});
+      setDrafts((previous) => {
+        const next: Record<string, CorrectionDraft> = {};
+        for (const draft of Object.values(previous)) {
+          if (draft.headTurnId !== headTurn.id) continue;
+          next[correctionDraftKey(draft.headTurnId, draft.kind, draft.id)] = draft;
+        }
+        return next;
+      });
     }
-    void loadPlans();
+    setStaleDrafts((previous) => withoutStalePlanFields(previous));
+    if (gmNotesOn) void loadPlans();
+  }, [headTurn.id, gmNotesOn]);
+
+  const currentPlans = gmNotesOn ? plansForHead(plans, headTurn.id) : null;
+  const showPlans = currentPlans !== null;
+  const gating = correctionGating(gmNotesOn);
+
+  const toggleGmNotes = () => {
+    onGmNotesChange(!gmNotesOn);
   };
 
   const snapshot = headTurn.stateAfter;
@@ -402,14 +386,15 @@ export function CampaignView({
   };
 
   const pressureLabel = (id: string): string => {
-    const pressure = snapshot.pressures.find((entry) => entry.id === id);
-    return pressure ? `${pressure.name} (${pressure.id})` : id;
+    const pressure = currentPlans?.pressures.find((entry) => entry.id === id);
+    if (pressure) return `${pressure.name} (${pressure.id})`;
+    return pressureDisplayName(id, currentPlans?.pressures ?? []);
   };
 
   const factAboutLabel = (id: string): string => {
     const npc = snapshot.npcs.find((entry) => entry.id === id);
     if (npc) return `${npc.name} (${npc.id})`;
-    const pressure = snapshot.pressures.find((entry) => entry.id === id);
+    const pressure = currentPlans?.pressures.find((entry) => entry.id === id);
     if (pressure) return `${pressure.name} (${pressure.id})`;
     const quest = snapshot.quests.find((entry) => entry.id === id);
     if (quest) return `${quest.title} (${quest.id})`;
@@ -449,7 +434,7 @@ export function CampaignView({
     if (descriptor.optionSource === "pressureId") {
       return [
         { value: "", label: "None" },
-        ...snapshot.pressures.map((pressure) => ({
+        ...(currentPlans?.pressures ?? []).map((pressure) => ({
           value: pressure.id,
           label: `${pressure.name} (${pressure.id})`,
         })),
@@ -633,26 +618,31 @@ export function CampaignView({
   const tabTitle =
     tab === "people" ? "People" : tab === "quests" ? "Quests" : tab === "world" ? "World" : "Facts";
   const headingId = `tavola-campaign-${tab}-heading`;
-  const pendingMoveText = pendingMoveNotice(snapshot.pendingMove, snapshot.pressures);
-  const recentCauses = recentCauseEntries(snapshot.causeLog, snapshot.pressures);
   const planPendingMove = showPlans ? (currentPlans?.pendingMove ?? null) : null;
+  const planCauseLog = showPlans ? (currentPlans?.causeLog ?? []) : [];
+  const recentCauses = recentCauseEntries(planCauseLog, currentPlans?.pressures ?? []);
 
   return (
     <section className="tavola-section" aria-labelledby={headingId} data-testid={`campaign-${tab}`}>
       <div className="tavola-header">
         <h3 id={headingId}>{tabTitle}</h3>
         <div className="tavola-actions">
-          <button type="button" data-testid="show-plans" aria-pressed={plansVisible} onClick={togglePlans}>
-            {plansVisible ? "Hide plans" : "Show plans"}
+          <button
+            type="button"
+            data-testid="gm-notes-toggle"
+            aria-pressed={gmNotesOn}
+            onClick={toggleGmNotes}
+          >
+            {gmNotesOn ? "Hide GM notes" : "Show GM notes"}
           </button>
         </div>
       </div>
-      {plansLoading ? <p data-testid="plans-loading">Loading plans.</p> : null}
+      {plansLoading ? <p data-testid="plans-loading">Loading GM notes.</p> : null}
       {plansError ? (
-        <ErrorBox title="Could not load plans" error={plansError} testId="plans-error">
+        <ErrorBox title="Could not load GM notes" error={plansError} testId="plans-error">
           <div className="tavola-actions">
             <button type="button" data-testid="plans-retry" onClick={() => void loadPlans()}>
-              Retry plans
+              Retry GM notes
             </button>
           </div>
         </ErrorBox>
@@ -719,6 +709,8 @@ export function CampaignView({
         ) : (
           <ul className="tavola-card-list" data-testid="quests-list">
             {snapshot.quests.map((quest) => {
+              const linkedPressureId =
+                currentPlans?.quests?.find((entry) => entry.id === quest.id)?.pressureId ?? "";
               const baseValues: Record<string, string> = {
                 title: quest.title,
                 objective: quest.objective,
@@ -726,7 +718,7 @@ export function CampaignView({
                 status: quest.status,
                 giver: quest.giverId ?? "",
                 involved: quest.involvedIds.join(", "),
-                pressureId: quest.pressureId ?? "",
+                pressureId: linkedPressureId,
               };
               const involvedNames =
                 quest.involvedIds.length > 0 ? quest.involvedIds.map(npcLabel).join(", ") : "None";
@@ -759,10 +751,6 @@ export function CampaignView({
                   <p>
                     <span className="tavola-label">Involved:</span> {involvedNames}
                   </p>
-                  <p>
-                    <span className="tavola-label">Linked pressure:</span>{" "}
-                    {quest.pressureId ? pressureLabel(quest.pressureId) : "None"}
-                  </p>
                   {renderCorrection("quest", quest.id, baseValues)}
                 </li>
               );
@@ -790,96 +778,168 @@ export function CampaignView({
                 presentIds: snapshot.scene.presentIds.join(", "),
               })}
             </li>
-            {pendingMoveText ? (
-              <li className="tavola-card" data-testid="pending-move-notice">
-                <h4>World move</h4>
-                <p>{pendingMoveText}</p>
-                {planPendingMove ? (
-                  <p data-testid="pending-move-plan">
-                    <span className="tavola-label">Pending move:</span> {planPendingMove.text}
-                  </p>
-                ) : null}
-              </li>
-            ) : planPendingMove ? (
-              <li className="tavola-card" data-testid="pending-move-plan">
-                <h4>Pending move</h4>
-                <p>{planPendingMove.text}</p>
+            {!gmNotesOn && gating.worldHint ? (
+              <li className="tavola-muted" data-testid="world-gm-notes-hint">
+                {gating.worldHint}
               </li>
             ) : null}
-            <li className="tavola-card" data-testid="world-causes">
-              <h4>Recent causes</h4>
-              {recentCauses.length === 0 ? (
-                <p className="tavola-muted" data-testid="world-causes-empty">
-                  No clock changes are recorded.
-                </p>
-              ) : (
-                <ul className="tavola-notice-list" data-testid="world-cause-list">
-                  {recentCauses.map((entry, index) => (
-                    <li
-                      key={`${entry.storyPoint}:${entry.pressureId}:${entry.ref}:${entry.cause}:${index}`}
-                      data-testid="world-cause-entry"
-                    >
-                      {entry.text}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-            {snapshot.pressures.length === 0 ? (
-              <li className="tavola-muted" data-testid="pressures-empty">
-                No pressures are recorded.
-              </li>
-            ) : (
-              snapshot.pressures.map((pressure) => {
-                const plan = currentPlans?.pressures.find((entry) => entry.id === pressure.id);
-                const baseValues = pressureBaseValues(pressure, plan, showPlans);
-                return (
-                  <li
-                    className="tavola-card"
-                    key={pressure.id}
-                    data-testid="pressure-record"
-                    data-record-id={pressure.id}
-                  >
-                    <h4>
-                      {pressure.name} <span className="tavola-muted">({pressure.id})</span>
-                    </h4>
+            {gmNotesOn && currentPlans ? (
+              <>
+                {planPendingMove ? (
+                  <li className="tavola-card" data-testid="pending-move-plan">
+                    <h4>Pending move</h4>
+                    <p>{planPendingMove.text}</p>
                     <p>
-                      <span className="tavola-label">Sign:</span> {pressure.sign}
+                      <span className="tavola-label">Pressure:</span>{" "}
+                      {pressureLabel(planPendingMove.pressureId)}
+                    </p>
+                  </li>
+                ) : null}
+                {currentPlans.move ? (
+                  <li className="tavola-card" data-testid="gm-head-move">
+                    <h4>Head move</h4>
+                    <p>
+                      <span className="tavola-label">Pressure:</span>{" "}
+                      {pressureLabel(currentPlans.move.pressureId)}
                     </p>
                     <p>
-                      <span className="tavola-label">Status:</span> {pressure.status}
+                      <span className="tavola-label">Outcome:</span> {currentPlans.move.outcome}
                     </p>
-                    <p data-testid="pressure-clock">{formatPressureClock(pressure.clock)}</p>
-                    {pressure.status === "triggered" ? (
-                      <div data-testid="pressure-triggered">
-                        <p className="tavola-label">Triggered</p>
-                        {pressure.consequence ? (
-                          <p data-testid="pressure-consequence">
+                    <p>
+                      <span className="tavola-label">Delivery:</span> {currentPlans.move.delivery} of 2
+                    </p>
+                    <p data-testid="gm-head-move-text">
+                      <span className="tavola-label">Text:</span> {currentPlans.move.text}
+                    </p>
+                    {turnMoveLine(currentPlans.move, currentPlans.pressures) ? (
+                      <p className="tavola-muted">
+                        {turnMoveLine(currentPlans.move, currentPlans.pressures)}
+                      </p>
+                    ) : null}
+                  </li>
+                ) : null}
+                {currentPlans.pendingCheck ? (
+                  <li className="tavola-card" data-testid="gm-pending-check">
+                    <h4>Pending check</h4>
+                    {checkTierLabel(currentPlans.pendingCheck.tier) ? (
+                      <p>
+                        <span className="tavola-label">Tier:</span>{" "}
+                        {checkTierLabel(currentPlans.pendingCheck.tier)}
+                      </p>
+                    ) : null}
+                    <p>
+                      <span className="tavola-label">Dice:</span> {currentPlans.pendingCheck.count}d
+                      {currentPlans.pendingCheck.sides}
+                    </p>
+                    <p data-testid="gm-check-threshold-success">
+                      <span className="tavola-label">Success at:</span>{" "}
+                      {currentPlans.pendingCheck.thresholds.successAt} or higher
+                    </p>
+                    <p data-testid="gm-check-threshold-cost">
+                      <span className="tavola-label">{checkBandLabel("cost")} at:</span>{" "}
+                      {currentPlans.pendingCheck.thresholds.costAt} or higher
+                    </p>
+                    {currentPlans.pendingCheck.pressureId ? (
+                      <p data-testid="gm-check-pressure">
+                        <span className="tavola-label">Linked pressure:</span>{" "}
+                        {pressureLabel(currentPlans.pendingCheck.pressureId)}
+                      </p>
+                    ) : null}
+                  </li>
+                ) : null}
+                <li className="tavola-card" data-testid="world-causes">
+                  <h4>Recent causes</h4>
+                  {recentCauses.length === 0 ? (
+                    <p className="tavola-muted" data-testid="world-causes-empty">
+                      No clock changes are recorded.
+                    </p>
+                  ) : (
+                    <ul className="tavola-notice-list" data-testid="world-cause-list">
+                      {recentCauses.map((entry, index) => (
+                        <li
+                          key={`${entry.storyPoint}:${entry.pressureId}:${entry.ref}:${entry.cause}:${index}`}
+                          data-testid="world-cause-entry"
+                        >
+                          {entry.text}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+                {(currentPlans.carriedEvents ?? []).length > 0 ? (
+                  <li className="tavola-card" data-testid="gm-carried-events">
+                    <h4>Carried events</h4>
+                    <ul className="tavola-notice-list">
+                      {(currentPlans.carriedEvents ?? []).map((event, index) => (
+                        <li key={`${event.kind}:${event.ref}:${index}`}>
+                          {event.kind === "pressure_triggered"
+                            ? `${pressureLabel(event.pressureId)}: ${event.consequence ?? ""}`
+                            : `${pressureLabel(event.pressureId)}: ${event.text ?? ""}`}
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ) : null}
+                {currentPlans.pressures.length === 0 ? (
+                  <li className="tavola-muted" data-testid="pressures-empty">
+                    No pressures are recorded.
+                  </li>
+                ) : (
+                  currentPlans.pressures.map((pressure) => {
+                    const baseValues = pressureCorrectionBaseValues(pressure);
+                    return (
+                      <li
+                        className="tavola-card"
+                        key={pressure.id}
+                        data-testid="pressure-record"
+                        data-record-id={pressure.id}
+                      >
+                        <h4>
+                          {pressure.name} <span className="tavola-muted">({pressure.id})</span>
+                        </h4>
+                        <p>
+                          <span className="tavola-label">Sign:</span> {pressure.sign}
+                        </p>
+                        <p>
+                          <span className="tavola-label">Status:</span> {pressure.status}
+                        </p>
+                        <p data-testid="pressure-clock">{formatPressureClock(pressure.clock)}</p>
+                        <div data-testid="pressure-plan">
+                          <p>
+                            <span className="tavola-label">Goal:</span> {pressure.goal}
+                          </p>
+                          <p>
+                            <span className="tavola-label">Next move:</span> {pressure.nextMove}
+                          </p>
+                          <p>
                             <span className="tavola-label">Consequence:</span> {pressure.consequence}
                           </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {showPlans ? (
-                      <div data-testid="pressure-plan">
-                        <p>
-                          <span className="tavola-label">Goal:</span> {plan?.goal ?? "No plan recorded."}
-                        </p>
-                        <p>
-                          <span className="tavola-label">Next move:</span>{" "}
-                          {plan?.nextMove ?? "No plan recorded."}
-                        </p>
-                        <p>
-                          <span className="tavola-label">Consequence:</span>{" "}
-                          {plan?.consequence ?? "No plan recorded."}
-                        </p>
-                      </div>
-                    ) : null}
-                    {renderCorrection("pressure", pressure.id, baseValues)}
-                  </li>
-                );
-              })
-            )}
+                          {pressure.actorId ? (
+                            <p>
+                              <span className="tavola-label">Actor:</span> {npcLabel(pressure.actorId)}
+                            </p>
+                          ) : null}
+                          <p>
+                            <span className="tavola-label">Cadence:</span> {pressure.cadence}
+                          </p>
+                          <p>
+                            <span className="tavola-label">Last move:</span> story point{" "}
+                            {pressure.lastMoveStoryPoint}
+                          </p>
+                          <p>
+                            <span className="tavola-label">Last nudge:</span>{" "}
+                            {pressure.nudgedStoryPoint === null
+                              ? "None"
+                              : `story point ${pressure.nudgedStoryPoint}`}
+                          </p>
+                        </div>
+                        {renderCorrection("pressure", pressure.id, baseValues)}
+                      </li>
+                    );
+                  })
+                )}
+              </>
+            ) : null}
           </ul>
         </>
       ) : null}

@@ -11,7 +11,7 @@ import {
 import {
   isValidCampaignId,
   isValidCampaignSeed,
-  validateCampaignDocument,
+  readCampaign,
   type Campaign,
   type CampaignSavePoint,
 } from "./campaign.ts";
@@ -42,7 +42,9 @@ import { validateTurnDocument, type TurnDocument } from "./turn.ts";
 import type { PendingMove, WorldCauseLogEntry, WorldFact, WorldQuest, WorldSnapshot } from "./world.ts";
 
 export const BACKUP_FORMAT = "tavola-campaign-backup" as const;
-export const BACKUP_FORMAT_VERSION = 1 as const;
+export const BACKUP_FORMAT_VERSION = 2 as const;
+export const BACKUP_FORMAT_VERSIONS = [1, 2] as const;
+export type BackupFormatVersion = (typeof BACKUP_FORMAT_VERSIONS)[number];
 export const BACKUP_MAX_BYTES = 128 * 1024 * 1024;
 export const BACKUP_ERROR_LIMIT = 20;
 export const BACKUP_LOST_TURN_IDS_MAX = 64;
@@ -55,7 +57,7 @@ export interface BackupProgress {
 
 export interface BackupEnvelope {
   format: typeof BACKUP_FORMAT;
-  formatVersion: typeof BACKUP_FORMAT_VERSION;
+  formatVersion: BackupFormatVersion;
   exportedAt: string;
   campaign: Campaign;
   progress: BackupProgress;
@@ -109,6 +111,7 @@ function sameCanonical(left: unknown, right: unknown): boolean {
 export function buildBackupEnvelope(input: BuildBackupInput): BackupEnvelope {
   const campaign = cloneValue(input.campaign);
   campaign.narratorConnectionId = null;
+  campaign.recordsConnectionId = null;
   campaign.lifecycle = "ready";
   const nodes: ProgressNode[] = [];
   for (const node of input.progress?.nodes ?? []) {
@@ -517,7 +520,10 @@ export function validateBackupEnvelope(
   if (input.format !== BACKUP_FORMAT) {
     add("format", "backup.format", "Backup format is not supported.");
   }
-  if (input.formatVersion !== BACKUP_FORMAT_VERSION) {
+  if (
+    typeof input.formatVersion !== "number" ||
+    !(BACKUP_FORMAT_VERSIONS as readonly number[]).includes(input.formatVersion)
+  ) {
     add("formatVersion", "backup.format_version", "Backup format version is not supported.");
   }
   if (typeof input.exportedAt !== "string" || Number.isNaN(Date.parse(input.exportedAt))) {
@@ -541,11 +547,15 @@ export function validateBackupEnvelope(
       : rawCampaign;
     const campaignBudget = remainingErrors();
     if (campaignBudget > 0) {
-      const campaignValidation = validateCampaignDocument(candidate, { errorLimit: campaignBudget });
-      if (!campaignValidation.ok) {
-        pushIssues(prefixIssues("campaign", campaignValidation.errors, remainingErrors()));
+      const campaignRead = readCampaign(candidate, { errorLimit: campaignBudget });
+      if (!campaignRead.ok) {
+        if (campaignRead.kind === "invalid") {
+          pushIssues(prefixIssues("campaign", campaignRead.errors, remainingErrors()));
+        } else {
+          add("campaign.schemaVersion", "backup.campaign", "Campaign schema version is not supported.");
+        }
       } else {
-        campaign = campaignValidation.value;
+        campaign = campaignRead.campaign;
         if (seedWasNull) campaign = { ...campaign, seed: null };
         if (campaign.lifecycle !== "ready") {
           add("campaign.lifecycle", "backup.campaign_lifecycle", "A backup campaign must be ready.");
@@ -555,6 +565,13 @@ export function validateBackupEnvelope(
             "campaign.narratorConnectionId",
             "backup.connection_id",
             "A backup campaign cannot include a Narrator connection id.",
+          );
+        }
+        if (campaign.recordsConnectionId !== null) {
+          add(
+            "campaign.recordsConnectionId",
+            "backup.connection_id",
+            "A backup campaign cannot include a Records connection id.",
           );
         }
       }
@@ -1266,7 +1283,7 @@ export function validateBackupEnvelope(
     ok: true,
     value: {
       format: BACKUP_FORMAT,
-      formatVersion: BACKUP_FORMAT_VERSION,
+      formatVersion: input.formatVersion as BackupFormatVersion,
       exportedAt: input.exportedAt as string,
       campaign,
       progress: envelopeProgress,
@@ -1319,6 +1336,7 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
     ...cloneValue(value.campaign),
     id: options.newCampaignId,
     narratorConnectionId: null,
+    recordsConnectionId: null,
     seed,
     lifecycle: "importing",
     savePoints,

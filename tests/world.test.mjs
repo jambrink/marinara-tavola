@@ -137,20 +137,21 @@ function evaluate(raw, options = {}) {
   });
 }
 
-test("v1 campaign documents migrate in memory without a seed and views hide the seed", () => {
+test("v1 and v2 campaign documents migrate in memory without writes and views hide the seed", () => {
   const read = readCampaign(v1Document());
   assert.equal(read.ok, true);
   if (!read.ok) return;
   assert.equal(read.storedVersion, 1);
   assert.equal(read.needsPersist, true);
-  assert.equal(read.campaign.schemaVersion, 2);
+  assert.equal(read.campaign.schemaVersion, 3);
   assert.equal(read.campaign.seed, null);
   assert.equal(read.campaign.rulesVersion, 1);
   assert.equal(read.campaign.lifecycle, "ready");
   assert.deepEqual(read.campaign.savePoints, []);
   assert.equal(read.campaign.writingDirections, "");
-  assert.equal(read.campaign.contentSetting, "");
-  assert.equal(read.campaign.contentLimits, "");
+  assert.equal(read.campaign.contentBoundaries, "");
+  assert.equal(read.campaign.recordsConnectionId, null);
+  assert.equal(read.campaign.openingPlan, "");
   assert.equal(read.campaign.id, CAMPAIGN_ID);
   assert.equal(read.campaign.narratorConnectionId, "conn-1");
 
@@ -162,11 +163,16 @@ test("v1 campaign documents migrate in memory without a seed and views hide the 
   assert.equal(v2.ok, true);
   if (!v2.ok) return;
   assert.equal(v2.storedVersion, 2);
-  assert.equal(v2.needsPersist, false);
+  assert.equal(v2.needsPersist, true);
+  assert.equal(v2.campaign.schemaVersion, 3);
+  assert.equal(v2.campaign.contentBoundaries, "Mystery\n\nNo graphic harm.");
+  assert.equal(v2.campaign.recordsConnectionId, null);
+  assert.equal(v2.campaign.openingPlan, "");
   assert.equal(v2.campaign.seed, RNG_KEY);
+  assert.equal(v2.campaign.rulesVersion, 1);
   assert.equal(Object.hasOwn(campaignView(v2.campaign), "seed"), false);
 
-  const newer = readCampaign(v2Document({ schemaVersion: 3 }));
+  const newer = readCampaign(v2Document({ schemaVersion: 4 }));
   assert.equal(newer.ok, false);
   if (!newer.ok) assert.equal(newer.kind, "unsupported");
 
@@ -176,6 +182,7 @@ test("v1 campaign documents migrate in memory without a seed and views hide the 
 
   const first = prepareCampaignFirstMutation(read.campaign, "ffffffffffffffffffffffffffffffff", NOW);
   assert.equal(first.seed, "ffffffffffffffffffffffffffffffff");
+  assert.equal(first.schemaVersion, 3);
   assert.equal(first.id, CAMPAIGN_ID);
   assert.equal(first.createdAt, NOW);
   assert.equal(first.narratorConnectionId, "conn-1");
@@ -184,6 +191,86 @@ test("v1 campaign documents migrate in memory without a seed and views hide the 
   assert.equal(validateCampaignDocument(first).ok, true);
   assert.equal(validateCampaignDocument({ ...first, seed: null }).ok, false);
   assert.equal(validateCampaignDocument(read.campaign).ok, false);
+});
+
+test("schema 2 content setting and limits merge into content boundaries for all empty combinations", () => {
+  const combinations = [
+    {
+      label: "both empty",
+      contentSetting: "",
+      contentLimits: "",
+      expected: "",
+    },
+    {
+      label: "setting only",
+      contentSetting: "Teen mystery.",
+      contentLimits: "",
+      expected: "Teen mystery.",
+    },
+    {
+      label: "limits only",
+      contentSetting: "",
+      contentLimits: "No graphic harm.",
+      expected: "No graphic harm.",
+    },
+    {
+      label: "both non-empty",
+      contentSetting: "Teen mystery.",
+      contentLimits: "No graphic harm.",
+      expected: "Teen mystery.\n\nNo graphic harm.",
+    },
+  ];
+  for (const entry of combinations) {
+    const result = readCampaign(
+      v2Document({
+        contentSetting: entry.contentSetting,
+        contentLimits: entry.contentLimits,
+      }),
+    );
+    assert.equal(result.ok, true, entry.label);
+    if (!result.ok) continue;
+    assert.equal(result.storedVersion, 2, entry.label);
+    assert.equal(result.needsPersist, true, entry.label);
+    assert.equal(result.campaign.schemaVersion, 3, entry.label);
+    assert.equal(result.campaign.contentBoundaries, entry.expected, entry.label);
+    assert.equal(result.campaign.recordsConnectionId, null, entry.label);
+    assert.equal(result.campaign.openingPlan, "", entry.label);
+    assert.equal(result.campaign.rulesVersion, 1, entry.label);
+  }
+});
+
+test("campaign schema 3 accepts rules 1 or 2 and rejects new field limits over their code point bounds", () => {
+  const base = {
+    schemaVersion: 3,
+    id: CAMPAIGN_ID,
+    title: "Flooded City",
+    premise: "A river city floods while the locks stay closed.",
+    tone: "hopeful mystery",
+    writingDirections: "",
+    playerName: "Mira",
+    playerDescription: "A ferry pilot.",
+    contentBoundaries: "Teen mystery.\n\nNo graphic harm.",
+    recordsConnectionId: null,
+    openingPlan: "",
+    narratorConnectionId: "conn-1",
+    seed: RNG_KEY,
+    rulesVersion: 1,
+    lifecycle: "ready",
+    savePoints: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  assert.equal(validateCampaignDocument(base).ok, true);
+  assert.equal(validateCampaignDocument({ ...base, rulesVersion: 2 }).ok, true);
+  assert.equal(validateCampaignDocument({ ...base, rulesVersion: 3 }).ok, false);
+  assert.equal(validateCampaignDocument({ ...base, tone: "t".repeat(1000) }).ok, true);
+  assert.equal(validateCampaignDocument({ ...base, tone: "t".repeat(1001) }).ok, false);
+  assert.equal(validateCampaignDocument({ ...base, contentBoundaries: "b".repeat(2400) }).ok, true);
+  assert.equal(validateCampaignDocument({ ...base, contentBoundaries: "b".repeat(2401) }).ok, false);
+  assert.equal(validateCampaignDocument({ ...base, openingPlan: "p".repeat(4000) }).ok, true);
+  assert.equal(validateCampaignDocument({ ...base, openingPlan: "p".repeat(4001) }).ok, false);
+  assert.equal(validateCampaignDocument({ ...base, recordsConnectionId: "conn-records" }).ok, true);
+  assert.equal(validateCampaignDocument({ ...base, recordsConnectionId: "random" }).ok, false);
 });
 
 test("opening snapshot uses counter ids, resolves local refs, assigns clocks and cadence, and has no document ids", () => {

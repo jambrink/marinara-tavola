@@ -20,7 +20,7 @@ export type CampaignRecordRead =
       record: CapabilityDocumentRecord;
       campaign: Campaign;
       view: CampaignView;
-      storedVersion: 1 | 2;
+      storedVersion: 1 | 2 | 3;
       needsPersist: boolean;
     }
   | { ok: false; reason: "not_found" }

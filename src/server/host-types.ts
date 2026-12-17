@@ -125,6 +125,7 @@ export interface CapabilityRuntimeLogger {
 export interface CapabilityRouteRequest {
   body?: unknown;
   params?: Record<string, string | undefined>;
+  query?: Record<string, string | undefined>;
   headers?: Record<string, unknown>;
 }
 

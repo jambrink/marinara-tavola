@@ -84,9 +84,9 @@ function v1Document(overrides = {}) {
   };
 }
 
-function v2Document(overrides = {}) {
+function v3Document(overrides = {}) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: CAMPAIGN_ID,
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -94,8 +94,9 @@ function v2Document(overrides = {}) {
     writingDirections: "",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
+    recordsConnectionId: null,
+    openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: 1,
@@ -237,24 +238,10 @@ function assertPublicSnapshot(view, label) {
   assert.ok(view && typeof view === "object", `${label}: public snapshot is an object`);
   assert.deepEqual(
     Object.keys(view).sort(),
-    [
-      "causeLog",
-      "facts",
-      "npcs",
-      "pendingCheck",
-      "pendingMove",
-      "pressures",
-      "quests",
-      "rulesVersion",
-      "scene",
-      "schemaVersion",
-      "storyPoint",
-    ],
+    ["facts", "npcs", "pendingCheck", "quests", "rulesVersion", "scene", "schemaVersion", "storyPoint"],
     `${label}: public snapshot keys`,
   );
   assert.equal(view.pendingCheck, null, `${label}: public snapshot has no pending check`);
-  assert.equal(view.pendingMove, null, `${label}: public snapshot has no pending move`);
-  assert.deepEqual(view.causeLog, [], `${label}: public snapshot has an empty cause log`);
   assert.equal(view.schemaVersion, 1, `${label}: snapshot schema version`);
   assert.equal(view.rulesVersion, 1, `${label}: snapshot rules version`);
   assert.equal(view.storyPoint, 1, `${label}: snapshot story point`);
@@ -282,33 +269,9 @@ function assertPublicSnapshot(view, label) {
   assert.equal(quest.giverId, "npc:1", `${label}: public quest giver`);
   assert.deepEqual(quest.involvedIds, [], `${label}: public quest involved ids`);
 
-  assert.deepEqual(
-    view.pressures.map((entry) => entry.id),
-    ["pressure:1", "pressure:2"],
-    `${label}: public pressure ids`,
-  );
-  for (const pressure of view.pressures) {
-    assert.deepEqual(
-      Object.keys(pressure).sort(),
-      pressure.actorId === undefined
-        ? ["cadence", "clock", "id", "name", "sign", "status"]
-        : ["actorId", "cadence", "clock", "id", "name", "sign", "status"],
-      `${label}: public pressure keys`,
-    );
-    assert.deepEqual(pressure.clock, { segments: 4, filled: 0 }, `${label}: public pressure clock`);
-    assert.equal(pressure.status, "active", `${label}: public pressure status`);
-  }
-  assert.equal(view.pressures[0].actorId, "npc:1", `${label}: public pressure actor`);
-  assert.equal(view.pressures[1].actorId, undefined, `${label}: public pressure actor omitted`);
-  assert.equal(view.pressures[0].name, "Lock Guild", `${label}: public pressure name`);
-  assert.equal(view.pressures[0].sign, "Chains rattle", `${label}: public pressure sign`);
-  assert.equal(view.pressures[1].name, "Flood Tide", `${label}: public pressure name`);
-  assert.equal(view.pressures[1].sign, "Water seeps through the stones.", `${label}: public pressure sign`);
-  assert.deepEqual(
-    view.pressures.map((entry) => entry.cadence),
-    [3, 4],
-    `${label}: public pressure cadence`,
-  );
+  assert.equal("pressures" in view, false, `${label}: public snapshot hides pressures`);
+  assert.equal("pendingMove" in view, false, `${label}: public snapshot hides pending move`);
+  assert.equal("causeLog" in view, false, `${label}: public snapshot hides the cause log`);
 
   assert.equal(view.facts.length, 1, `${label}: public fact count`);
   const fact = view.facts[0];
@@ -336,7 +299,7 @@ function finishHost(t, host) {
   return host;
 }
 
-test("v1 campaigns read and list without writes and first PATCH persists v2 once", async (t) => {
+test("v1 campaigns read and list without writes and first PATCH persists v3 once", async (t) => {
   const host = finishHost(t, await setup({ "conn-1": {}, "conn-2": {} }));
   await seedDocument(host.documents, {
     id: CAMPAIGN_ID,
@@ -347,7 +310,7 @@ test("v1 campaigns read and list without writes and first PATCH persists v2 once
 
   const detail = await host.invoke("GET", `/campaigns/${CAMPAIGN_ID}`);
   assert.equal(detail.status, 200);
-  assert.equal(detail.body.campaign.schemaVersion, 2);
+  assert.equal(detail.body.campaign.schemaVersion, 3);
   assert.equal(Object.hasOwn(detail.body.campaign, "seed"), false);
   assert.equal(detail.body.campaign.id, CAMPAIGN_ID);
   assert.equal(detail.body.campaign.createdAt, "2026-01-01T00:00:00.000Z");
@@ -373,10 +336,10 @@ test("v1 campaigns read and list without writes and first PATCH persists v2 once
   });
   assert.equal(firstPatch.status, 200, JSON.stringify(firstPatch.body));
   assert.equal(firstPatch.body.revision, 2);
-  assert.equal(firstPatch.body.campaign.schemaVersion, 2);
+  assert.equal(firstPatch.body.campaign.schemaVersion, 3);
   assert.equal(Object.hasOwn(firstPatch.body.campaign, "seed"), false);
   const afterFirst = host.documents.peek(CAMPAIGN_ID);
-  assert.equal(afterFirst.data.schemaVersion, 2);
+  assert.equal(afterFirst.data.schemaVersion, 3);
   assert.match(afterFirst.data.seed, /^[0-9a-f]{32}$/);
   assert.equal(afterFirst.data.id, CAMPAIGN_ID);
   assert.equal(afterFirst.data.createdAt, "2026-01-01T00:00:00.000Z");
@@ -426,7 +389,7 @@ test("opening start on untouched v1 migrates and seeds once without exposing the
   assert.equal(settled.body.status, "committed");
 
   const stored = host.documents.peek(CAMPAIGN_ID);
-  assert.equal(stored.data.schemaVersion, 2);
+  assert.equal(stored.data.schemaVersion, 3);
   assert.match(stored.data.seed, /^[0-9a-f]{32}$/);
   assert.equal(stored.data.id, CAMPAIGN_ID);
   assert.equal(stored.data.createdAt, "2026-01-01T00:00:00.000Z");
@@ -617,7 +580,10 @@ test("opening commit writes one Turn and one Progress publish with the expected 
   assert.deepEqual(view.beats, turn.response.beats);
   assert.equal(view.recap, turn.response.recap);
   assert.deepEqual(view.choices, turn.response.choices);
-  assert.deepEqual(view.notices, turn.notices);
+  assert.deepEqual(
+    view.notices,
+    turn.notices.map((notice) => ({ code: notice.code, message: notice.message })),
+  );
   assert.equal(Object.hasOwn(view, "operations"), false, "turn view has no operations");
   assertPublicSnapshot(view.stateAfter, "turn GET");
   assert.equal(view.storyPoint, 1);
@@ -946,7 +912,7 @@ test("request hash mismatches and interrupted requests are rejected without a mo
     id: CAMPAIGN_ID,
     kind: "campaign",
     name: "Flooded City",
-    data: v2Document(),
+    data: v3Document(),
   });
   await seedDocument(host.documents, {
     id: progressIdFor(CAMPAIGN_ID),
@@ -1268,7 +1234,7 @@ test("stale inflight on a fresh service instance becomes interrupted and removes
     id: CAMPAIGN_ID,
     kind: "campaign",
     name: "Flooded City",
-    data: v2Document(),
+    data: v3Document(),
   });
   await seedDocument(host.documents, {
     id: TURN_ID,
@@ -1331,7 +1297,7 @@ test("missing head body marks the node lost and never selects a dangling head", 
     id: CAMPAIGN_ID,
     kind: "campaign",
     name: "Flooded City",
-    data: v2Document(),
+    data: v3Document(),
   });
   await seedDocument(host.documents, {
     id: progressIdFor(CAMPAIGN_ID),
@@ -1446,19 +1412,19 @@ test("campaign invalid and unsupported documents stay visible as rows and detail
     id: invalidId,
     kind: "campaign",
     name: "Broken",
-    data: { schemaVersion: 2, id: invalidId, title: "" },
+    data: { schemaVersion: 3, id: invalidId, title: "" },
   });
   await seedDocument(host.documents, {
     id: unsupportedId,
     kind: "campaign",
     name: "Future",
-    data: { schemaVersion: 3, id: unsupportedId, title: "Future" },
+    data: { schemaVersion: 4, id: unsupportedId, title: "Future" },
   });
   await seedDocument(host.documents, {
     id: CAMPAIGN_ID,
     kind: "campaign",
     name: "Flooded City",
-    data: v2Document(),
+    data: v3Document(),
   });
 
   const list = await host.invoke("GET", "/campaigns");
@@ -1916,7 +1882,7 @@ test("a head Turn body that fails validation stays head and reports invalid stat
     id: CAMPAIGN_ID,
     kind: "campaign",
     name: "Flooded City",
-    data: v2Document(),
+    data: v3Document(),
   });
   await seedDocument(host.documents, {
     id: TURN_ID,
@@ -1961,7 +1927,7 @@ test("transient getById errors during stale recovery do not break list or admiss
     id: CAMPAIGN_ID,
     kind: "campaign",
     name: "Flooded City",
-    data: v2Document(),
+    data: v3Document(),
   });
   await seedDocument(host.documents, {
     id: progressIdFor(CAMPAIGN_ID),
@@ -1972,7 +1938,7 @@ test("transient getById errors during stale recovery do not break list or admiss
     id: otherCampaign,
     kind: "campaign",
     name: "Other City",
-    data: v2Document({ id: otherCampaign }),
+    data: v3Document({ id: otherCampaign }),
   });
   await seedDocument(host.documents, {
     id: progressIdFor(otherCampaign),
@@ -2005,7 +1971,7 @@ test("transient getById errors during stale recovery do not break list or admiss
     id: admissionCampaign,
     kind: "campaign",
     name: "Admission City",
-    data: v2Document({ id: admissionCampaign }),
+    data: v3Document({ id: admissionCampaign }),
   });
   await seedDocument(host.documents, {
     id: progressIdFor(admissionCampaign),
@@ -2042,7 +2008,7 @@ test("stale inflight does not remove a Turn that is already indexed", async (t) 
     id: CAMPAIGN_ID,
     kind: "campaign",
     name: "Flooded City",
-    data: v2Document(),
+    data: v3Document(),
   });
   await seedDocument(host.documents, {
     id: TURN_ID,

@@ -10,7 +10,7 @@ import { validateModelResponse } from "../src/core/response.ts";
 import { semanticEffectForIssue } from "../src/core/semantic-effects.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
-import { turnView } from "../src/server/views.ts";
+import { turnGmView, turnView } from "../src/server/views.ts";
 import { RULES_V1, rulesForVersion } from "../src/core/rules.ts";
 import {
   advancePressureClock,
@@ -1599,7 +1599,7 @@ test("a model turn with move null cannot hold a pending move in stateAfter", () 
   );
 });
 
-test("public turn view reveals text only for shown and offscreen moves", () => {
+test("public turn view hides world moves while the GM view reveals them", () => {
   const { snapshot, move } = parentWithPending();
   const outcomes = {
     shown: evaluateAct(actRaw({ moveAck: { moveId: move.id, outcome: "shown" } }), snapshot),
@@ -1620,39 +1620,32 @@ test("public turn view reveals text only for shown and offscreen moves", () => {
     ...shownTurn,
     move: { ...shownTurn.move, outcome: "superseded", ack: "shown" },
   };
-  const shownView = turnView(shownTurn).move;
-  assert.equal(shownView.text, move.text);
-  assert.equal(shownView.outcome, "shown");
-  const offscreenView = turnView(offscreenTurn).move;
-  assert.equal(offscreenView.text, move.text);
-  assert.equal(offscreenView.outcome, "offscreen");
-  for (const [label, turn] of [
-    ["changed", changedTurn],
-    ["deferred", deferredTurn],
-    ["missing", missingTurn],
-    ["superseded", supersededTurn],
+  for (const [label, turn, expectedOutcome] of [
+    ["shown", shownTurn, "shown"],
+    ["changed", changedTurn, "changed"],
+    ["deferred", deferredTurn, "deferred"],
+    ["missing", missingTurn, "missing"],
+    ["offscreen", offscreenTurn, "offscreen"],
+    ["superseded", supersededTurn, "superseded"],
   ]) {
     const view = turnView(turn);
-    assert.equal(Object.hasOwn(view.move, "text"), false, `${label} hides move text`);
-    assert.equal(view.move.id, move.id);
+    assert.equal(Object.hasOwn(view, "move"), false, `${label} hides the move`);
+    assert.equal("pendingMove" in view.stateAfter, false, `${label} hides pendingMove`);
+    assert.equal("pressures" in view.stateAfter, false, `${label} hides pressures`);
+    assert.equal(JSON.stringify(view).includes(move.text), false, `${label} hides move text`);
+    const gm = turnGmView(turn);
+    assert.equal(gm.move.outcome, expectedOutcome);
+    assert.equal(gm.move.text, move.text);
+    assert.equal(gm.move.id, move.id);
   }
-  assert.equal(turnView(changedTurn).move.outcome, "changed");
-  assert.equal(turnView(supersededTurn).move.outcome, "superseded");
-  assert.equal(turnView(supersededTurn).move.ack, "shown");
-  const deferredView = turnView(deferredTurn);
-  assert.deepEqual(deferredView.stateAfter.pendingMove, {
-    id: move.id,
-    pressureId: "pressure:1",
-    deliveries: 1,
-  });
-  assert.equal(JSON.stringify(deferredView).includes(move.text), false);
+  assert.equal(turnGmView(supersededTurn).move.ack, "shown");
 });
 
 // Prompt cut protection for moves and carried consequences.
 
 function campaignDoc() {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods.",
@@ -1660,8 +1653,9 @@ function campaignDoc() {
     writingDirections: "",
     playerName: "Mira",
     playerDescription: "",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
+    recordsConnectionId: null,
+    openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: 1,
@@ -1721,9 +1715,8 @@ test("prompt fitting never cuts the delivered move, carried consequences, action
   if (!fitted.ok) return;
   assert.ok(fitted.cut.recapsDropped > 0);
   assert.ok(fitted.cut.recentTurnsDropped > 0);
-  const user = fitted.messages[2].content;
+  const user = fitted.messages[1].content;
   assert.equal(fitted.messages[0].content, baseline[0].content);
-  assert.equal(fitted.messages[1].content, baseline[1].content);
   assert.ok(user.includes("CURRENT_ACTION_TEXT"));
   assert.ok(user.includes(`Move id: ${move.id}`));
   assert.ok(user.includes("DELIVERED_MOVE_TEXT"));
@@ -1738,7 +1731,7 @@ test("prompt fitting never cuts the delivered move, carried consequences, action
     move: { ...move, deliveries: 1 },
   });
   assert.ok(
-    deliveryTwoPrompt[2].content.includes(
+    deliveryTwoPrompt[1].content.includes(
       "This is delivery 2 of 2. If you do not show or change it now, it happens offscreen.",
     ),
   );
@@ -1757,7 +1750,7 @@ test("prompt fitting never cuts the delivered move, carried consequences, action
   const rollFitted = fitActMessages(rollInput, rollLength);
   assert.equal(rollFitted.ok, true, JSON.stringify(rollFitted));
   if (rollFitted.ok) {
-    const rollUser = rollFitted.messages[2].content;
+    const rollUser = rollFitted.messages[1].content;
     assert.ok(rollUser.includes("Resolving check (established facts; do not change them):"));
     assert.ok(rollUser.includes("Revealed dice: 1, 1. Total: 2. Band: Miss."));
     assert.ok(rollUser.includes(`Move id: ${move.id}`));

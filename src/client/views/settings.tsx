@@ -11,18 +11,26 @@ import {
   CAMPAIGN_FIELD_LAYOUT,
   buildSettingsConnectionPatch,
   buildSettingsFieldPatch,
+  campaignFieldsOverLimit,
   campaignToDraft,
   clipText,
   clientError,
   settingsDisplayValues,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
+  connectionValueLabel,
   type CampaignTextField,
   type MappedError,
   type PendingSettings,
   type SettingsFieldPatch,
 } from "../pure.ts";
-import { CampaignFieldInput, ErrorBox, ExportBackupSection } from "./shared.tsx";
+import {
+  CampaignFieldInput,
+  ConnectionModelLines,
+  ErrorBox,
+  ExportBackupSection,
+  useConnectionModel,
+} from "./shared.tsx";
 
 function conflictMessage(part: "fields" | "connection", revision: number | null, reloaded: boolean): string {
   const kept =
@@ -88,8 +96,10 @@ export function SettingsView({
   const busy = savingFields || savingConnection;
   const stored = campaignToDraft(campaign);
   const display = settingsDisplayValues(campaign, pending);
+  const connectionResponse = useConnectionModel(display.narratorConnectionId);
   const hasFieldEdits = settingsHasFieldChanges(campaign, pending);
   const hasConnectionEdit = settingsHasConnectionChange(campaign, pending);
+  const overLimit = campaignFieldsOverLimit(display.fields).length > 0;
   const issuePaths = new Set(fieldsError?.issues.map((issue) => issue.path) ?? []);
 
   const updateField = (field: CampaignTextField, value: string) => {
@@ -127,7 +137,7 @@ export function SettingsView({
   };
 
   const saveFields = async () => {
-    if (busy) return;
+    if (busy || overLimit) return;
     setFieldsError(null);
     setFieldsConflict(null);
     setFieldsNotice(null);
@@ -304,7 +314,7 @@ export function SettingsView({
               type="submit"
               className="tavola-primary"
               data-testid="settings-save-fields"
-              disabled={busy}
+              disabled={busy || overLimit}
             >
               {savingFields ? "Saving..." : "Save fields"}
             </button>
@@ -329,22 +339,18 @@ export function SettingsView({
 
       <section className="tavola-card" aria-labelledby="tavola-settings-connection-heading">
         <h4 id="tavola-settings-connection-heading">Narrator connection</h4>
-        <p>
-          <span className="tavola-label">Current connection: </span>
-          <span data-testid="settings-connection-value">
-            {campaign.narratorConnectionId ? (
-              <code>{campaign.narratorConnectionId}</code>
-            ) : (
-              "No Narrator connection selected."
-            )}
-          </span>
-        </p>
+        <ConnectionModelLines
+          connectionId={display.narratorConnectionId}
+          response={connectionResponse}
+          testIdPrefix="settings"
+          connectionLabel="Current connection"
+        />
         {display.narratorConnectionId !== campaign.narratorConnectionId ? (
           <p className="tavola-muted" data-testid="settings-selected-connection">
             {display.narratorConnectionId ? (
               <>
-                Selected connection: <code>{display.narratorConnectionId}</code>. Select Save connection to
-                keep it.
+                Selected connection: {connectionValueLabel(connectionResponse, display.narratorConnectionId)}.
+                Select Save connection to keep it.
               </>
             ) : (
               "No Narrator connection selected. Select Save connection to clear it."

@@ -18,7 +18,7 @@ import {
   startScriptedProvider,
 } from "./scripted-provider.mjs";
 import { canonicalJson } from "../../src/core/canonical.ts";
-import { bandForTotal, checkIdFor, rollCheck } from "../../src/core/check.ts";
+import { bandForTotal, checkIdFor, publicCheckView, rollCheck } from "../../src/core/check.ts";
 import { deliveredMoveForTurn } from "../../src/core/moves.ts";
 import { rulesForVersion, RULES_VERSION } from "../../src/core/rules.ts";
 import { deriveRngKey } from "../../src/server/identity.ts";
@@ -80,7 +80,7 @@ const PROOF_STEPS = [
   {
     id: "m1_upgrade",
     title:
-      "Install the released M1 0.1.0 artifact, create an M1 campaign, update to the current build, and prove lazy v2 migration",
+      "Install the released M1 0.1.0 artifact, create an M1 campaign, update to the current build, and prove M3 CP1 lazy schema 3 migration",
   },
   {
     id: "scripted_opening",
@@ -90,7 +90,7 @@ const PROOF_STEPS = [
   {
     id: "scripted_turns",
     title:
-      "Scripted provider: two Acts, correction, Show plans, request identity, restart persistence, and screenshots",
+      "Scripted provider: two Acts, correction, GM notes, request identity, restart persistence, and screenshots",
   },
   {
     id: "scripted_checks",
@@ -159,7 +159,7 @@ function pushSectionStatus(lines, heading, step, results) {
 
 function summaryMarkdown(results) {
   const lines = [];
-  lines.push("# Tavola Milestone 2 Checkpoint 6: stock-Engine platform proof", "");
+  lines.push("# Tavola Milestone 3 Checkpoint 1 (0.2.1): stock-Engine platform proof", "");
   lines.push(`Date: ${results.generatedAt.slice(0, 10)}`, "");
   lines.push(`Status: ${results.status}`, "");
   lines.push(
@@ -305,12 +305,12 @@ function summaryMarkdown(results) {
     }
     if (details.reads) {
       lines.push(
-        `- After ${details.reads.listReads} list reads and ${details.reads.detailReads} detail reads, the M1 campaign stayed draft with route id unchanged and revision ${details.reads.revision}. The detail view has schemaVersion 2, empty writingDirections/contentSetting/contentLimits defaults, the same narratorConnectionId and createdAt, and no \`seed\` key. The stored document still had schemaVersion 1 after the reads, so reads did not write.`,
+        `- After ${details.reads.listReads} list reads and ${details.reads.detailReads} detail reads, the M1 campaign stayed draft with route id unchanged and revision ${details.reads.revision}. The detail view has schemaVersion 3, empty writingDirections/contentBoundaries/openingPlan and null recordsConnectionId defaults, the same narratorConnectionId and createdAt, and no \`seed\` key. The stored document still had schemaVersion 1 after the reads, so reads did not write.`,
       );
     }
     if (details.firstMutation) {
       lines.push(
-        `- The first mutation was a Connection-only PATCH with expectedRevision. It returned revision ${details.firstMutation.revision}, kept the M1 fields and createdAt, set the new Connection, and persisted Campaign schema 2 with a 32-hex-character seed on disk.`,
+        `- The first mutation was a Connection-only PATCH with expectedRevision. It returned revision ${details.firstMutation.revision}, kept the M1 fields and createdAt, set the new Connection, and persisted Campaign schema 3 with a 32-hex-character seed on disk.`,
       );
     }
     if (details.opening) {
@@ -391,7 +391,7 @@ function summaryMarkdown(results) {
     if (details.plans) {
       const p = details.plans;
       lines.push(
-        `- People hid plans before Show plans (plans route calls before: ${p.plansRouteCallsBeforeShow}, after: ${p.plansRouteCallsAfterShow}). The normal list, detail, turn, and job responses (${p.hiddenKeysScan.responses} responses) contained no ${p.hiddenKeysScan.keys.join(", ")} key. Show plans revealed NPC want and nextAction in the People view. The browser proof inspects NPC plans only; the pressure plan projection (goal, nextMove, consequence) is covered by the host test "public projections redact plans and the Show plans route reveals only the head snapshot plans" in tests/turns-host.test.mjs.`,
+        `- People hid GM notes before the toggle (plans route calls before: ${p.plansRouteCallsBeforeShow}, after: ${p.plansRouteCallsAfterShow}). The normal list, detail, turn, and job responses (${p.hiddenKeysScan.responses} responses) contained no ${p.hiddenKeysScan.keys.join(", ")} key. GM notes revealed NPC want and nextAction in the People view. The browser proof inspects NPC plans only; the pressure plan projection is covered by the host tests in tests/turns-host.test.mjs.`,
       );
     }
     if (details.correction) {
@@ -441,7 +441,7 @@ function summaryMarkdown(results) {
       const t = details.tryOffer;
       lines.push(
         `- Try offer (request ${t.requestId}, Turn ${t.turnId}, story point ${t.storyPoint}): the Play composer sent action kind \`try\`. The raw stored Turn holds pending check ${t.checkId} with offer ${t.offer.count}d${t.offer.sides}, success at ${t.offer.successAt}, cost at ${t.offer.costAt}, stake, onCost, onMiss, and linked pressure ${t.offer.pressureId}. The deterministic rules roll produced the stored Miss band; the model set no result field.`,
-        `- Public offer display: exact fractions success ${t.probabilities.success}/${t.probabilities.denominator}, cost ${t.probabilities.cost}/${t.probabilities.denominator}, miss ${t.probabilities.miss}/${t.probabilities.denominator}; approximate percentages ${t.probabilities.successPercentApprox}%, ${t.probabilities.costPercentApprox}%, ${t.probabilities.missPercentApprox}%. The UI showed formula ${t.formula}, both thresholds, stake, onCost, onMiss, linked pressure ${t.ui.linkedPressure}, and exact and approximate values. Composer Send, text, and action radios were disabled and the blocked notice was visible.`,
+        `- Public offer display: public check view ${JSON.stringify(t.publicCheck)}. The UI showed the title ${t.ui.title}, ${t.ui.action}, stake, and band rows ${t.ui.bands.map((entry) => `${entry.label} ${entry.percent}`).join(", ")} with cost and miss text. The tier row was omitted for an offer that matches no tier (${t.ui.tierOmitted}). The normal panel had no formula, thresholds, or linked pressure. Composer Send, text, and action radios were disabled and the blocked notice was visible.`,
       );
     }
     if (details.pendingRedaction) {
@@ -477,7 +477,7 @@ function summaryMarkdown(results) {
     if (details.secondOffer) {
       const s = details.secondOffer;
       lines.push(
-        `- Second Try offer (request ${s.requestId}, Turn ${s.turnId}, story point ${s.storyPoint}, check ${s.checkId}): distinct check id and distinct hidden result from the first offer, with exact 2d6 probabilities success ${s.probabilities.success}/${s.probabilities.denominator}, cost ${s.probabilities.cost}/${s.probabilities.denominator}, miss ${s.probabilities.miss}/${s.probabilities.denominator}. Its prompt observed the first revealed Roll summary.`,
+        `- Second Try offer (request ${s.requestId}, Turn ${s.turnId}, story point ${s.storyPoint}, check ${s.checkId}): distinct check id and distinct hidden result from the first offer, with public check view ${JSON.stringify(s.publicCheck)}. Its prompt observed the first revealed Roll summary.`,
       );
     }
     if (details.backOff) {
@@ -490,6 +490,12 @@ function summaryMarkdown(results) {
       const r = details.backOffReplay;
       lines.push(
         `- Back off replay after an Engine restart (bootId changed: ${r.bootIdChanged}) returned HTTP ${r.status} with the same Turn and no provider call, and the raw Turn stayed byte-identical.`,
+      );
+    }
+    if (details.cp1HiddenState) {
+      const h = details.cp1HiddenState;
+      lines.push(
+        `- CP1 Done 8 hidden state: with GM notes off, the browser captured Setup, Play with a pending check, World, and People with a correction open. The visible page text contained no GM state: no pressure name, goal, sign, consequence, or move text and no NPC want or next action (${h.gmValuesChecked} hidden values checked), no \`pressure:N\` value, and no check threshold. The World tab showed the GM notes hint and no pressure records.`,
       );
     }
     if (details.screenshotChecks) {
@@ -518,7 +524,7 @@ function summaryMarkdown(results) {
     if (details.act2) {
       const a = details.act2;
       lines.push(
-        `- Unrequested code-selected move (Act 2, request ${a.requestId}, Turn ${a.turnId}, story point ${a.storyPoint}): the raw Turn move was ${JSON.stringify(a.rawMove)} and matched the deterministic core selection from the seed, parent rngKey, and rules version. The raw snapshot kept pendingMove ${JSON.stringify(a.rawPendingMove)}. The public head snapshot exposed only ${JSON.stringify(a.publicPendingMove)} and its Turn move ${JSON.stringify(a.publicMove)}; the public response hid the pending text (${a.publicTextHidden}). Provider prompt move ids: ${JSON.stringify(a.providerMoveIds)}.`,
+        `- Unrequested code-selected move (Act 2, request ${a.requestId}, Turn ${a.turnId}, story point ${a.storyPoint}): the raw Turn move was ${JSON.stringify(a.rawMove)} and matched the deterministic core selection from the seed, parent rngKey, and rules version. The raw snapshot kept pendingMove ${JSON.stringify(a.rawPendingMove)}. The public head hid pendingMove (${a.publicPendingMoveHidden}), the Turn move (${a.publicMoveHidden}), and pressures (${a.publicPressuresHidden}), and hid the pending text (${a.publicTextHidden}). Provider prompt move ids: ${JSON.stringify(a.providerMoveIds)}.`,
       );
     }
     if (details.act3) {
@@ -539,7 +545,7 @@ function summaryMarkdown(results) {
     }
     if (details.act8 && details.act9) {
       lines.push(
-        `- Nudged no-move Turn Act 8 (Turn ${details.act8.turnId}, story point ${details.act8.storyPoint}) kept pressure:1 at ${details.act8.clock.filled}/${details.act8.clock.segments} and set nudge ${details.act8.nudgedStoryPoint}; Act 9 (Turn ${details.act9.turnId}, story point ${details.act9.storyPoint}) filled pressure:1 to ${details.act9.clock.filled}/${details.act9.clock.segments}, set status ${details.act9.status}, recorded exact cause ${JSON.stringify(details.act9.causeEntry)}, and carried ${JSON.stringify(details.act9.carriedEvent)}. The public pressure view matched the stored consequence (${details.act9.publicConsequenceMatchesStored}). Play matched the shown move line (${details.act9.play.moveLineMatchesShownMove}), the trigger label (${details.act9.play.triggeredLabelMatches}), and the stored consequence text (${details.act9.play.triggeredConsequenceMatchesStored}).`,
+        `- Nudged no-move Turn Act 8 (Turn ${details.act8.turnId}, story point ${details.act8.storyPoint}) kept pressure:1 at ${details.act8.clock.filled}/${details.act8.clock.segments} and set nudge ${details.act8.nudgedStoryPoint}; Act 9 (Turn ${details.act9.turnId}, story point ${details.act9.storyPoint}) filled pressure:1 to ${details.act9.clock.filled}/${details.act9.clock.segments}, set status ${details.act9.status}, recorded exact cause ${JSON.stringify(details.act9.causeEntry)}, and carried ${JSON.stringify(details.act9.carriedEvent)}. The public head hid the triggered consequence (${details.act9.publicHidesTriggeredConsequence}). Play kept no normal move or trigger panels (${details.act9.play.normalViewHidesMoveAndTrigger}).`,
       );
     }
     if (details.correction1) {
@@ -575,7 +581,7 @@ function summaryMarkdown(results) {
     if (details.worldUi) {
       const w = details.worldUi;
       lines.push(
-        `- World view matched the expected pending move notice (${w.pendingNoticeMatchesExpected}), hid the pending move text by default (${w.pendingTextHiddenByDefault}), revealed it through Show plans (${w.plansRevealedText}) with ${w.plansRouteGetCalls} GET plans call, matched the full clock and stored consequence (${w.triggeredClockMatchesFull}, ${w.triggeredConsequenceMatchesStored}), and listed the exact causes newest first (${w.causesNewestFirstExact}): ${JSON.stringify(w.causeEntriesNewestFirst)}.`,
+        `- World view showed the GM notes hint while GM notes were off (${w.gmNotesOffHintMatches}) and hid the pending move text (${w.pendingTextHiddenByDefault}). GM notes on revealed the pending move text (${w.plansRevealedText}) with ${w.plansRouteGetCalls} GET plans call, matched the full clock and stored consequence (${w.triggeredClockMatchesFull}, ${w.triggeredConsequenceMatchesStored}), and listed the exact causes newest first (${w.causesNewestFirstExact}): ${JSON.stringify(w.causeEntriesNewestFirst)}.`,
       );
     }
     if (details.screenshotChecks) {
@@ -1129,7 +1135,19 @@ async function main() {
     return null;
   }
 
-  const HIDDEN_PENDING_CHECK_RESULT_KEYS = ["dice", "total", "band", "result"];
+  const HIDDEN_PENDING_CHECK_RESULT_KEYS = [
+    "dice",
+    "total",
+    "band",
+    "result",
+    "formula",
+    "denominator",
+    "successAt",
+    "costAt",
+    "count",
+    "sides",
+    "probabilities",
+  ];
   const HIDDEN_TURN_VIEW_KEYS = [
     "rngKey",
     "want",
@@ -1141,6 +1159,10 @@ async function main() {
     "seed",
     "counters",
     "carriedEvents",
+    "pressures",
+    "pendingMove",
+    "causeLog",
+    "pressureId",
   ];
 
   function assertPublicOpeningTurnView(turn, label) {
@@ -1169,7 +1191,6 @@ async function main() {
     assert.equal(quest.id, "quest:1", `${label}: public quest id`);
     assert.equal(quest.kind, "main", `${label}: public quest kind`);
     assert.equal(quest.status, "active", `${label}: public quest status`);
-    assert.equal(quest.pressureId, "pressure:1", `${label}: public quest pressure link`);
     assert.ok(typeof quest.title === "string" && quest.title.length > 0, `${label}: public quest title`);
     assert.ok(
       typeof quest.objective === "string" && quest.objective.length > 0,
@@ -1177,33 +1198,6 @@ async function main() {
     );
     assert.deepEqual(quest.involvedIds, ["npc:1", "npc:2"], `${label}: public quest involved ids`);
     assert.equal(quest.giverId, "npc:1", `${label}: public quest giver`);
-    assert.deepEqual(
-      snapshot.pressures?.map((entry) => entry.id),
-      ["pressure:1", "pressure:2", "pressure:3"],
-      `${label}: public pressure ids`,
-    );
-    for (const pressure of snapshot.pressures ?? []) {
-      assert.deepEqual(pressure.clock, { segments: 4, filled: 0 }, `${label}: public pressure clock`);
-      assert.ok(
-        typeof pressure.sign === "string" && pressure.sign.length > 0,
-        `${label}: public pressure sign`,
-      );
-      assert.equal(pressure.status, "active", `${label}: public pressure status`);
-    }
-    assert.deepEqual(
-      snapshot.pressures?.map((entry) => entry.cadence),
-      [3, 4, 5],
-      `${label}: public pressure cadence`,
-    );
-    assert.deepEqual(
-      snapshot.pressures?.map((entry) => entry.sign),
-      [
-        "Water spills over the quay stones.",
-        "A dim hooded lantern moves behind the tower window.",
-        "The ferry rope slips loose from the bollard.",
-      ],
-      `${label}: public pressure signs`,
-    );
     assert.equal(snapshot.facts?.length, 2, `${label}: public fact count`);
     assert.deepEqual(
       snapshot.facts?.map((entry) => entry.id),
@@ -1224,16 +1218,26 @@ async function main() {
       `${label}: public scene`,
     );
     assert.equal(snapshot.pendingCheck, null, `${label}: opening view has no pending check`);
-    assert.equal(snapshot.pendingMove, null, `${label}: opening view has no pending move`);
-    assert.deepEqual(snapshot.causeLog, [], `${label}: opening view has an empty cause log`);
+    assert.equal(Object.hasOwn(snapshot, "pressures"), false, `${label}: public snapshot hides pressures`);
+    assert.equal(
+      Object.hasOwn(snapshot, "pendingMove"),
+      false,
+      `${label}: public snapshot hides pendingMove`,
+    );
+    assert.equal(Object.hasOwn(snapshot, "causeLog"), false, `${label}: public snapshot hides causeLog`);
     assert.deepEqual(
       findKeysDeep(turn, HIDDEN_PENDING_CHECK_RESULT_KEYS),
       [],
-      `${label}: client view hides pending check result fields`,
+      `${label}: client view hides pending check result and mechanic fields`,
     );
     for (const key of HIDDEN_TURN_VIEW_KEYS) {
       assert.equal(hasKeyDeep(turn, key), false, `${label}: client view hides ${key}`);
     }
+    assert.equal(
+      /pressure:\d+/u.test(JSON.stringify(turn)),
+      false,
+      `${label}: client view hides pressure ids`,
+    );
   }
 
   async function assertStoredOpeningDocuments(campaignId, turnId, label) {
@@ -1281,6 +1285,7 @@ async function main() {
     assert.ok(node, `${label}: stored Progress node`);
     assert.equal(node.versionKey, snapshot.rngKey, `${label}: stored versionKey equals rngKey`);
     assert.equal(progressData?.inflight, null, `${label}: stored inflight cleared`);
+    return { turnData, snapshot, progressData };
   }
 
   async function createSavedScriptedConnection(displayName) {
@@ -1962,7 +1967,7 @@ async function main() {
         { block: "center" },
       );
       await browserProof.reloadLatestViaUi(page);
-      const reloadedTitle = await browserProof.waitForFieldValue(page, "Title", campaignA.title);
+      const reloadedTitle = await browserProof.waitForFieldValue(page, "Campaign title", campaignA.title);
       const reloadedTone = await browserProof.waitForFieldValue(page, "Tone", "API newer tone");
       const apiAfter = await apiFetch(
         engineBase,
@@ -2001,7 +2006,7 @@ async function main() {
         const viewAfterReload = await browserProof.waitForTavolaScreen(page);
         assert.equal(viewAfterReload.screen, "setup", "reload restores the campaign Setup view");
         const reloadDetail = {
-          title: await browserProof.readFieldValue(page, "Title"),
+          title: await browserProof.readFieldValue(page, "Campaign title"),
           tone: await browserProof.readFieldValue(page, "Tone"),
         };
         assert.equal(reloadDetail.title, campaignA.title, "reload title");
@@ -2065,7 +2070,7 @@ async function main() {
 
         await browserProof.reloadTavola(page);
         await ensureSetupOpen(page, campaignA.title);
-        const uiTitleAfterRestart = await browserProof.readFieldValue(page, "Title");
+        const uiTitleAfterRestart = await browserProof.readFieldValue(page, "Campaign title");
         const uiToneAfterRestart = await browserProof.readFieldValue(page, "Tone");
         assert.equal(uiTitleAfterRestart, campaignA.title, "UI title after restart");
         assert.equal(uiToneAfterRestart, "API newer tone", "UI tone after restart");
@@ -2524,7 +2529,7 @@ async function main() {
 
         await browserProof.reloadTavola(browserState.page);
         await ensureSetupOpen(browserState.page, campaignA.title);
-        const uiTitle = await browserProof.readFieldValue(browserState.page, "Title");
+        const uiTitle = await browserProof.readFieldValue(browserState.page, "Campaign title");
         const uiPremise = await browserProof.readFieldValue(browserState.page, "Premise");
         assert.equal(uiTitle, campaignA.title, "UI title restored after reinstall");
         assert.equal(uiPremise, campaignA.premise, "UI premise restored after reinstall");
@@ -2580,7 +2585,7 @@ async function main() {
 
     await runStep(
       "m1_upgrade",
-      "Install the released M1 0.1.0 artifact, create an M1 campaign, update to the current build, and prove lazy v2 migration",
+      "Install the released M1 0.1.0 artifact, create an M1 campaign, update to the current build, and prove M3 CP1 lazy schema 3 migration",
       async () => {
         const m1Fixture = await resolveM1Fixture({ workDir });
         const releasedZipSha = m1Fixture.sha256;
@@ -2936,15 +2941,16 @@ async function main() {
           const migrated = lastDetailResponse.json?.campaign;
           assert.ok(migrated, `detail read ${readIndex + 1} campaign view`);
           assert.equal(migrated.id, m1CampaignId, "migrated campaign id");
-          assert.equal(migrated.schemaVersion, 2, "migrated campaign schema version 2");
+          assert.equal(migrated.schemaVersion, 3, "migrated campaign schema version 3");
           assert.equal(migrated.title, m1Title, "migrated title");
           assert.equal(migrated.premise, m1Premise, "migrated premise");
           assert.equal(migrated.tone, m1Fields.tone, "migrated tone");
           assert.equal(migrated.playerName, m1Fields.playerName, "migrated player name");
           assert.equal(migrated.playerDescription, m1Fields.playerDescription, "migrated player description");
           assert.equal(migrated.writingDirections, "", "default writingDirections");
-          assert.equal(migrated.contentSetting, "", "default contentSetting");
-          assert.equal(migrated.contentLimits, "", "default contentLimits");
+          assert.equal(migrated.contentBoundaries, "", "default contentBoundaries");
+          assert.equal(migrated.recordsConnectionId, null, "default recordsConnectionId");
+          assert.equal(migrated.openingPlan, "", "default openingPlan");
           assert.equal(migrated.narratorConnectionId, m1Connection.id, "migrated narratorConnectionId");
           assert.equal(migrated.createdAt, m1CreatedAt, "migrated createdAt");
           assert.equal(migrated.rulesVersion, 1, "migrated rulesVersion");
@@ -2955,7 +2961,11 @@ async function main() {
         assert.ok(storedAfterReads, "M1 campaign document on disk after reads");
         assert.equal(storedAfterReads.revision, m1InitialRevision, "stored revision unchanged by reads");
         const storedDataAfterReads = parseStoredData(storedAfterReads);
-        assert.equal(storedDataAfterReads.schemaVersion, 1, "reads do not persist the v2 migration");
+        assert.equal(
+          storedDataAfterReads.schemaVersion,
+          1,
+          "reads do not persist the M3 CP1 schema 3 migration",
+        );
 
         const alternateConnection = await createSavedScriptedConnection("Tavola scripted alternate");
         const firstMutation = await apiFetch(
@@ -2970,7 +2980,7 @@ async function main() {
         assert.equal(firstMutation.json?.revision, m1InitialRevision + 1, "first mutation bumps revision");
         assertNoSeed(firstMutation, "first mutation response");
         const mutated = firstMutation.json?.campaign;
-        assert.equal(mutated?.schemaVersion, 2, "first mutation returns schema version 2 view");
+        assert.equal(mutated?.schemaVersion, 3, "first mutation returns schema version 3 view");
         assert.equal(mutated?.id, m1CampaignId, "first mutation keeps id");
         assert.equal(mutated?.title, m1Title, "first mutation keeps title");
         assert.equal(mutated?.premise, m1Premise, "first mutation keeps premise");
@@ -2982,8 +2992,9 @@ async function main() {
           "first mutation keeps player description",
         );
         assert.equal(mutated?.writingDirections, "", "first mutation keeps empty writingDirections");
-        assert.equal(mutated?.contentSetting, "", "first mutation keeps empty contentSetting");
-        assert.equal(mutated?.contentLimits, "", "first mutation keeps empty contentLimits");
+        assert.equal(mutated?.contentBoundaries, "", "first mutation keeps empty contentBoundaries");
+        assert.equal(mutated?.recordsConnectionId, null, "first mutation keeps null recordsConnectionId");
+        assert.equal(mutated?.openingPlan, "", "first mutation keeps empty openingPlan");
         assert.equal(mutated?.narratorConnectionId, alternateConnection.id, "first mutation sets Connection");
         assert.equal(mutated?.createdAt, m1CreatedAt, "first mutation keeps createdAt");
         const m1MutatedRevision = firstMutation.json.revision;
@@ -3001,7 +3012,7 @@ async function main() {
         assert.ok(storedAfterMutation, "M1 campaign document on disk after mutation");
         assert.equal(storedAfterMutation.revision, m1MutatedRevision, "stored revision after mutation");
         const storedDataAfterMutation = parseStoredData(storedAfterMutation);
-        assert.equal(storedDataAfterMutation.schemaVersion, 2, "first mutation persists schema version 2");
+        assert.equal(storedDataAfterMutation.schemaVersion, 3, "first mutation persists schema version 3");
         assert.match(storedDataAfterMutation.seed ?? "", /^[0-9a-f]{32}$/u, "first mutation persists a seed");
         assert.equal(storedDataAfterMutation.id, m1CampaignId, "persisted id");
         assert.equal(storedDataAfterMutation.createdAt, m1CreatedAt, "persisted createdAt");
@@ -3084,7 +3095,7 @@ async function main() {
 
         return {
           summary:
-            "The current package was removed first because the Engine refuses to downgrade to the published 0.1.0 artifact. The published 0.1.0 artifact was downloaded from the GitHub Release URL, verified by pinned sha256 and byte count, and installed through the local HTTPS catalog and Engine install API. An M1 campaign and its real saved scripted Connection were created through the 0.1.0 routes. After the served catalog returned the current build, updates/pending offered the 0.1.0 to current upgrade and no downgrade, and the harness installed the tested current artifact through the Engine install API. Reads listed the campaign as draft with the same id and revision and returned schemaVersion 2 defaults with no seed key; the stored document stayed schemaVersion 1. The first Connection-only mutation bumped the revision and persisted schemaVersion 2 with a seed. An opening on the migrated campaign committed one root Turn with the same campaign id.",
+            "The current package was removed first because the Engine refuses to downgrade to the published 0.1.0 artifact. The published 0.1.0 artifact was downloaded from the GitHub Release URL, verified by pinned sha256 and byte count, and installed through the local HTTPS catalog and Engine install API. An M1 campaign and its real saved scripted Connection were created through the 0.1.0 routes. After the served catalog returned the current build, updates/pending offered the 0.1.0 to current upgrade and no downgrade, and the harness installed the tested current artifact through the Engine install API. Reads listed the campaign as draft with the same id and revision and returned schemaVersion 3 defaults with no seed key; the stored document stayed schemaVersion 1. The first Connection-only mutation bumped the revision and persisted schemaVersion 3 with a seed. An opening on the migrated campaign committed one root Turn with the same campaign id.",
           releaseArtifact: {
             version: releasedEntry.manifest.version,
             file: `m1-fixture/${m1Fixture.artifactName}`,
@@ -3127,8 +3138,9 @@ async function main() {
             schemaVersion: lastDetailResponse?.json?.campaign?.schemaVersion,
             defaults: {
               writingDirections: lastDetailResponse?.json?.campaign?.writingDirections,
-              contentSetting: lastDetailResponse?.json?.campaign?.contentSetting,
-              contentLimits: lastDetailResponse?.json?.campaign?.contentLimits,
+              contentBoundaries: lastDetailResponse?.json?.campaign?.contentBoundaries,
+              recordsConnectionId: lastDetailResponse?.json?.campaign?.recordsConnectionId,
+              openingPlan: lastDetailResponse?.json?.campaign?.openingPlan,
             },
             narratorConnectionId: lastDetailResponse?.json?.campaign?.narratorConnectionId,
             createdAt: lastDetailResponse?.json?.campaign?.createdAt,
@@ -3212,12 +3224,15 @@ async function main() {
           writingDirections: "Keep the pace quick and use the harbor details.",
           playerName: "Mara",
           playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
-          contentSetting: "Stormbound harbor mystery",
-          contentLimits: "No graphic injury.",
+          contentBoundaries: "Stormbound harbor mystery.\n\nNo graphic injury.",
         };
         await browserProof.fillSetupFields(page, openingFields);
         const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
-        assert.equal(picked.connectionText, connectionId, "host picker selected the scripted Connection");
+        assert.equal(
+          picked.connectionText,
+          SCRIPTED_MODEL_ID,
+          "host picker selected the scripted Connection and shows its model name",
+        );
 
         const setupWide = "platform-tavola-setup-wide.png";
         await capture(setupWide, '[data-testid="setup-screen"]', {
@@ -3338,7 +3353,8 @@ async function main() {
         const snapshot = turn?.stateAfter;
         assertPublicOpeningTurnView(turn, "opening");
         assertPublicOpeningTurnView(detailAfter.json?.headTurn, "opening headTurn");
-        await assertStoredOpeningDocuments(openingCampaignId, openingTurnId, "opening");
+        const openingStored = await assertStoredOpeningDocuments(openingCampaignId, openingTurnId, "opening");
+        const storedOpeningSnapshot = openingStored.snapshot;
 
         const callsAfterCommit = scriptedProvider.totalCalls();
         assert.equal(callsAfterCommit, providerCallsBeforeStart + 1, "one provider call for the opening");
@@ -3477,7 +3493,7 @@ async function main() {
         await element.locator('[data-testid="play-change-connection"]').click();
         await browserProof.waitForSetup(page);
         assert.equal(
-          await browserProof.readFieldValue(page, "Title"),
+          await browserProof.readFieldValue(page, "Campaign title"),
           cancelTitle,
           "cancel setup title kept",
         );
@@ -3486,10 +3502,15 @@ async function main() {
           cancelPremise,
           "cancel setup premise kept",
         );
-        const cancelConnectionText = (
-          (await element.locator('[data-testid="setup-connection-value"]').textContent()) ?? ""
-        ).trim();
-        assert.equal(cancelConnectionText, connectionId, "cancel setup Connection kept");
+        const cancelConnectionValue = element.locator('[data-testid="setup-connection-value"]');
+        await waitForCondition(
+          async () => ((await cancelConnectionValue.textContent()) ?? "").trim() === SCRIPTED_MODEL_ID,
+          10_000,
+          "cancel setup did not show the selected Connection model name",
+        );
+        const cancelConnectionText = ((await cancelConnectionValue.textContent()) ?? "").trim();
+        assert.equal(cancelConnectionText, SCRIPTED_MODEL_ID, "cancel setup Connection kept with model name");
+        assert.notEqual(cancelConnectionText, connectionId, "cancel setup hides the raw connection id");
 
         await browserProof.backToCampaigns(page);
         await browserProof.newCampaignViaUi(page);
@@ -3536,16 +3557,25 @@ async function main() {
         assert.equal(detailFail.json?.progress?.headTurnId ?? null, null, "no head turn after failure");
         await element.locator('[data-testid="play-change-connection"]').click();
         await browserProof.waitForSetup(page);
-        assert.equal(await browserProof.readFieldValue(page, "Title"), failTitle, "failure setup title kept");
+        assert.equal(
+          await browserProof.readFieldValue(page, "Campaign title"),
+          failTitle,
+          "failure setup title kept",
+        );
         assert.equal(
           await browserProof.readFieldValue(page, "Premise"),
           failPremise,
           "failure setup premise kept",
         );
-        const failConnectionText = (
-          (await element.locator('[data-testid="setup-connection-value"]').textContent()) ?? ""
-        ).trim();
-        assert.equal(failConnectionText, connectionId, "failure setup Connection kept");
+        const failConnectionValue = element.locator('[data-testid="setup-connection-value"]');
+        await waitForCondition(
+          async () => ((await failConnectionValue.textContent()) ?? "").trim() === SCRIPTED_MODEL_ID,
+          10_000,
+          "failure setup did not show the selected Connection model name",
+        );
+        const failConnectionText = ((await failConnectionValue.textContent()) ?? "").trim();
+        assert.equal(failConnectionText, SCRIPTED_MODEL_ID, "failure setup Connection kept with model name");
+        assert.notEqual(failConnectionText, connectionId, "failure setup hides the raw connection id");
 
         const providerSummary = scriptedProvider.summary();
         assert.equal(providerSummary.totalCalls, 5, "scripted provider total call count");
@@ -3589,10 +3619,10 @@ async function main() {
             questId: snapshot.quests[0].id,
             questKind: snapshot.quests[0].kind,
             questStatus: snapshot.quests[0].status,
-            questPressureId: snapshot.quests[0].pressureId,
-            pressureIds: snapshot.pressures.map((entry) => entry.id),
-            cadences: snapshot.pressures.map((entry) => entry.cadence),
-            clock: snapshot.pressures[0].clock,
+            questPressureId: storedOpeningSnapshot.quests[0].pressureId,
+            pressureIds: storedOpeningSnapshot.pressures.map((entry) => entry.id),
+            cadences: storedOpeningSnapshot.pressures.map((entry) => entry.cadence),
+            clock: storedOpeningSnapshot.pressures[0].clock,
             factCount: snapshot.facts.length,
             sceneLocationPresent: true,
             noticeCodes: turn.notices.map((entry) => entry.code),
@@ -3664,7 +3694,7 @@ async function main() {
 
     const scriptedTurnsResult = await runStep(
       "scripted_turns",
-      "Scripted provider: two Acts, correction, Show plans, request identity, restart persistence, and screenshots",
+      "Scripted provider: two Acts, correction, GM notes, request identity, restart persistence, and screenshots",
       async () => {
         const page = browserState.page;
         assert.ok(page, "browser page is open");
@@ -3728,11 +3758,10 @@ async function main() {
           writingDirections: "Keep the harbor details clear and end on a hook.",
           playerName: "Mara",
           playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
-          contentSetting: "Stormbound harbor mystery",
-          contentLimits: "No graphic injury.",
+          contentBoundaries: "Stormbound harbor mystery.\n\nNo graphic injury.",
         });
         const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
-        assert.equal(picked.connectionText, connectionId, "scripted turns Connection selected");
+        assert.equal(picked.connectionText, SCRIPTED_MODEL_ID, "scripted turns Connection model selected");
         const started = await browserProof.startCampaignViaUi(page);
         const campaignId = started.createBody.campaign.id;
         const openingTurnId = started.openingBody.turnId;
@@ -3882,7 +3911,6 @@ async function main() {
         for (const expectedNotice of [
           "An invalid optional expression was removed.",
           "An unknown optional reference was removed.",
-          "Pressure creation is allowed only in the opening response.",
           "An update with an unknown target was rejected.",
         ]) {
           assert.ok(
@@ -3890,6 +3918,11 @@ async function main() {
             `Act 1 UI notice: ${expectedNotice}`,
           );
         }
+        assert.equal(
+          act1NoticeTexts.some((text) => text.includes("Pressure creation is allowed only")),
+          false,
+          "Act 1 UI hides the pressure notice",
+        );
 
         const act1TurnResponse = await apiFetch(
           engineBase,
@@ -4122,32 +4155,33 @@ async function main() {
         await capture("platform-m2-play-act2-390.png", '[data-testid="beats"]', { block: "center" });
         await setWide();
 
-        // Campaign People: plans stay hidden until Show plans, and normal API
-        // responses never carry plan, key, counter, or operation fields.
+        // Campaign People: GM notes stay hidden until the toggle is on, and
+        // normal API responses never carry plan, pressure, move, key, counter,
+        // or operation fields.
         await browserProof.openCampaignTab(page, "people");
         const plansCallsBeforeShow = countPageRequests("GET", plansPathPattern);
-        assert.equal(plansCallsBeforeShow, 0, "plans route not called before Show plans");
+        assert.equal(plansCallsBeforeShow, 0, "plans route not called before GM notes");
         assert.equal(await element.locator('[data-testid="npc-plan"]').count(), 0, "plans hidden by default");
         assert.equal(
           await element.locator('[data-testid="correction-field-npc-1-want"]').count(),
           0,
-          "plan field hidden before Show plans",
+          "plan field hidden before GM notes",
         );
         const peopleTextBefore = await element.locator('[data-testid="campaign-people"]').innerText();
         assert.equal(
           peopleTextBefore.includes("Find out why the tower light failed."),
           false,
-          "want value absent before Show plans",
+          "want value absent before GM notes",
         );
         assert.equal(
           peopleTextBefore.includes("Keep the tower door sealed until dawn."),
           false,
-          "new NPC want absent before Show plans",
+          "new NPC want absent before GM notes",
         );
         assert.equal(
-          await element.locator('[data-testid="show-plans"]').getAttribute("aria-pressed"),
+          await element.locator('[data-testid="gm-notes-toggle"]').getAttribute("aria-pressed"),
           "false",
-          "Show plans starts unpressed",
+          "GM notes starts unpressed",
         );
 
         const hiddenKeys = [
@@ -4160,6 +4194,10 @@ async function main() {
           "seed",
           "operations",
           "counters",
+          "pressures",
+          "pendingMove",
+          "causeLog",
+          "pressureId",
         ];
         const hiddenKeyResponses = [
           ["list", await apiFetch(engineBase, "/api/tavola/campaigns")],
@@ -4191,7 +4229,7 @@ async function main() {
           hiddenKeyFindings.push({ label, foundPaths: found });
         }
 
-        const showPlansButton = element.locator('[data-testid="show-plans"]');
+        const showPlansButton = element.locator('[data-testid="gm-notes-toggle"]');
         await showPlansButton.click();
         await element
           .locator('[data-testid="npc-plan"]')
@@ -4200,15 +4238,15 @@ async function main() {
         assert.equal(
           await showPlansButton.getAttribute("aria-pressed"),
           "true",
-          "Show plans is pressed after click",
+          "GM notes is pressed after click",
         );
-        assert.equal(((await showPlansButton.textContent()) ?? "").trim(), "Hide plans");
+        assert.equal(((await showPlansButton.textContent()) ?? "").trim(), "Hide GM notes");
         const plansCallsAfterShow = countPageRequests("GET", plansPathPattern);
-        assert.equal(plansCallsAfterShow, 1, "Show plans called the plans route once");
+        assert.equal(plansCallsAfterShow, 1, "GM notes called the plans route once");
         assert.equal(
           await element.locator('[data-testid="correction-field-npc-1-want"]').count(),
           1,
-          "plan field appears after Show plans",
+          "plan field appears after GM notes on",
         );
         const npc1PlanText = (
           (await element
@@ -4360,7 +4398,7 @@ async function main() {
           "correction inherits the Act 2 recap",
         );
         assert.deepEqual(correctionTurnView?.correction, {
-          edits: [{ kind: "npc", id: "npc:1", fields: ["summary", "want"] }],
+          edits: [{ kind: "npc", id: "npc:1", fields: ["summary"] }],
         });
         assert.ok(
           (correctionTurnView?.notices ?? []).some((entry) => entry.code === "correction_applied"),
@@ -4502,8 +4540,13 @@ async function main() {
           .allTextContents();
         assert.equal(correctionEditTexts.length, 1, "correction head lists one edit");
         assert.ok(
-          correctionEditTexts[0].includes("npc npc:1") && correctionEditTexts[0].includes("summary, want"),
+          correctionEditTexts[0].includes("npc npc:1") && correctionEditTexts[0].includes("summary"),
           `correction head edit text: ${correctionEditTexts[0]}`,
+        );
+        assert.equal(
+          correctionEditTexts[0].includes("want"),
+          false,
+          "correction head edit text hides plan field names",
         );
         assert.equal(await element.locator('[data-testid="beats"]').count(), 0, "correction shows no beats");
         assert.equal(
@@ -4522,16 +4565,15 @@ async function main() {
           peopleAfterReloadText.includes(editedSummary),
           "People shows the corrected summary after reload",
         );
-        assert.equal(
-          peopleAfterReloadText.includes(editedWant),
-          false,
-          "People keeps plan values hidden until Show plans after reload",
-        );
-        await element.locator('[data-testid="show-plans"]').click();
         await element
           .locator('[data-testid="npc-plan"]')
           .first()
           .waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(
+          await element.locator('[data-testid="gm-notes-toggle"]').getAttribute("aria-pressed"),
+          "true",
+          "GM notes stays on after reload for the session",
+        );
         const planAfterReloadText = (
           (await element
             .locator('[data-testid="npc-record"][data-record-id="npc:1"] [data-testid="npc-plan"]')
@@ -4541,12 +4583,25 @@ async function main() {
           planAfterReloadText.includes(editedWant),
           "People plan shows the corrected want after reload",
         );
-        await element.locator('[data-testid="show-plans"]').click();
+        await element.locator('[data-testid="gm-notes-toggle"]').click();
         await waitForCondition(
           async () => (await element.locator('[data-testid="npc-plan"]').count()) === 0,
           10_000,
-          "Hide plans removed plan blocks after reload",
+          "Hide GM notes removed plan blocks after reload",
         );
+        const peopleHiddenAfterToggleOff = await element
+          .locator('[data-testid="campaign-people"]')
+          .innerText();
+        assert.equal(
+          peopleHiddenAfterToggleOff.includes(editedWant),
+          false,
+          "People hides plan values after GM notes off",
+        );
+        await element.locator('[data-testid="gm-notes-toggle"]').click();
+        await element
+          .locator('[data-testid="npc-plan"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
 
         await browserProof.openCampaignTab(page, "quests");
         const questsText = await element.locator('[data-testid="campaign-quests"]').innerText();
@@ -4567,6 +4622,11 @@ async function main() {
         await browserProof.openCampaignTab(page, "world");
         const worldText = await element.locator('[data-testid="campaign-world"]').innerText();
         assert.ok(worldText.includes("The Lantern Tower stair"), "World keeps the Act 1 scene after reload");
+        await waitForCondition(
+          async () => (await element.locator('[data-testid="pressure-record"]').count()) === 3,
+          15_000,
+          "World loads three GM pressures",
+        );
         assert.equal(
           await element.locator('[data-testid="pressure-record"]').count(),
           3,
@@ -4577,16 +4637,25 @@ async function main() {
           0,
           "World has no rejected pressure:4",
         );
-        await capture("platform-m2-world-wide.png", '[data-testid="campaign-world"]', {
-          block: "start",
-          mustBeVisible: ['[data-testid="scene-record"]'],
+        await capture("platform-m2-world-wide.png", '[data-testid="pressure-record"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="pressure-record"]', '[data-testid="pressure-clock"]'],
         });
         await setNarrow();
-        await capture("platform-m2-world-390.png", '[data-testid="campaign-world"]', {
-          block: "start",
-          mustBeVisible: ['[data-testid="scene-record"]'],
+        await capture("platform-m2-world-390.png", '[data-testid="pressure-record"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="pressure-record"]', '[data-testid="pressure-clock"]'],
         });
         await setWide();
+        const worldGmNotesToggle = element.locator('[data-testid="gm-notes-toggle"]');
+        if ((await worldGmNotesToggle.getAttribute("aria-pressed")) === "true") {
+          await worldGmNotesToggle.click();
+        }
+        await waitForCondition(
+          async () => (await element.locator('[data-testid="pressure-record"]').count()) === 0,
+          10_000,
+          "World hides pressure records after GM notes off",
+        );
 
         await browserProof.openCampaignTab(page, "facts");
         const factsText = await element.locator('[data-testid="campaign-facts"]').innerText();
@@ -4638,7 +4707,7 @@ async function main() {
         const providerSummary = scriptedProvider.summary();
         return {
           summary:
-            "Through the real Home UI and the saved scripted Connection, a choice filled the composer without sending, Act 1 committed with updates, creates, rejected operations, and persisted notices, Act 2 closed a fact and changed a quest status, Show plans revealed NPC plans only on demand while normal responses hid them, a UI correction edited an NPC field and a plan field with no model call, request replay and mismatch behaved deterministically before and after an Engine restart, and reload kept the correction head and corrected tabs. The browser proof inspects NPC plans only; the pressure plan projection is covered by the named host test in tests/turns-host.test.mjs.",
+            "Through the real Home UI and the saved scripted Connection, a choice filled the composer without sending, Act 1 committed with updates, creates, rejected operations, and persisted notices, Act 2 closed a fact and changed a quest status, GM notes revealed NPC plans only on demand while normal responses hid them and stayed on after reload for the session, a UI correction edited an NPC field and a plan field with no model call, request replay and mismatch behaved deterministically before and after an Engine restart, and reload kept the correction head and corrected tabs. The browser proof inspects NPC plans only; the pressure plan projection is covered by the named host test in tests/turns-host.test.mjs.",
           connection: {
             id: connectionId,
             displayName: connectionDisplayName,
@@ -5120,78 +5189,118 @@ async function main() {
         for (const [label, response] of pendingPublicResponses) {
           assertNoHiddenCheckLeak(label, response);
         }
+        const expectedPublicPending = publicCheckView({
+          id: tryCheckId,
+          offer: tryOffer,
+          rulesVersion: 1,
+        });
         const publicPending = tryDetailResponse.json?.headTurn?.stateAfter?.pendingCheck;
         assert.ok(publicPending, "public snapshot includes a pending check");
         assert.deepEqual(
           Object.keys(publicPending).sort(),
-          ["formula", "id", "offer", "probabilities", "rulesVersion", "storyPoint"],
+          ["id", "onCost", "onMiss", "percent", "stake", "tier"],
           "public pending check uses the allow-list",
         );
+        assert.deepEqual(
+          publicPending,
+          expectedPublicPending,
+          "public pending check matches the public check view",
+        );
         assert.equal(publicPending.id, tryCheckId, "public pending check id");
-        assert.equal(publicPending.storyPoint, tryStoryPoint, "public pending check story point");
-        assert.equal(publicPending.formula, `${tryOffer.count}d${tryOffer.sides}`, "public check formula");
-        assert.deepEqual(publicPending.offer, tryOffer, "public check offer");
-        assert.deepEqual(tryDetailResponse.json?.headTurn?.check, tryOffer, "public Turn check offer");
+        assert.equal(publicPending.tier, null, "a 1d offer matches no tier");
+        assert.equal(
+          publicPending.percent.success + publicPending.percent.cost + publicPending.percent.miss,
+          100,
+          "public check whole percentages sum to 100",
+        );
+        assert.equal(publicPending.stake, tryOffer.stake, "public check stake");
+        assert.equal(publicPending.onCost, tryOffer.onCost, "public check onCost");
+        assert.equal(publicPending.onMiss, tryOffer.onMiss, "public check onMiss");
+        assert.deepEqual(
+          tryDetailResponse.json?.headTurn?.check,
+          expectedPublicPending,
+          "public Turn check view",
+        );
         assert.deepEqual(
           tryTurnViewResponse.json?.turn?.stateAfter?.pendingCheck,
           publicPending,
           "Try turn view public pending check matches detail",
         );
-        const expectedProbabilities = {
-          denominator: String(tryOffer.sides),
-          success: "1",
-          cost: "1",
-          miss: String(tryOffer.sides - 2),
-          successPercentApprox: Math.round((1 * 100) / tryOffer.sides),
-          costPercentApprox: Math.round((1 * 100) / tryOffer.sides),
-          missPercentApprox: Math.round(((tryOffer.sides - 2) * 100) / tryOffer.sides),
-        };
-        assert.deepEqual(
-          publicPending.probabilities,
-          expectedProbabilities,
-          "exact band probabilities for the deterministic offer",
-        );
 
         assert.equal(
           ((await element.locator('[data-testid="pending-check"] h3').textContent()) ?? "").trim(),
-          "Pending check",
-          "blocked panel heading",
+          "The GM calls for a roll",
+          "check panel heading",
         );
-        assert.equal(await textOf("check-formula"), publicPending.formula, "UI check formula");
         assert.equal(
-          await textOf("check-success-at"),
-          `${tryOffer.successAt} or higher`,
-          "UI success threshold",
+          await textOf("check-action"),
+          `Your action: ${tryActionText}`,
+          "UI check panel action line",
         );
-        assert.equal(await textOf("check-cost-at"), `${tryOffer.costAt} or higher`, "UI cost threshold");
+        assert.equal(
+          await element.locator('[data-testid="check-tier"]').count(),
+          0,
+          "UI omits the tier row when the offer matches no tier",
+        );
         assert.equal(await textOf("check-stake"), tryOffer.stake, "UI stake");
-        assert.equal(await textOf("check-on-cost"), tryOffer.onCost, "UI onCost");
-        assert.equal(await textOf("check-on-miss"), tryOffer.onMiss, "UI onMiss");
-        const linkedPressure = tryRaw.stateAfter.pressures.find((entry) => entry.id === tryOffer.pressureId);
-        assert.ok(linkedPressure, "offer links an existing pressure");
-        const linkedPressureText = `${linkedPressure.name} (${linkedPressure.id})`;
-        assert.equal(await textOf("check-pressure"), linkedPressureText, "UI linked pressure");
-        const probabilityExpectations = [
-          ["success", "Success", expectedProbabilities.success, expectedProbabilities.successPercentApprox],
-          ["cost", "Success with cost", expectedProbabilities.cost, expectedProbabilities.costPercentApprox],
-          ["miss", "Miss", expectedProbabilities.miss, expectedProbabilities.missPercentApprox],
+        const bandExpectations = [
+          {
+            key: "success",
+            label: "Success",
+            percent: `${expectedPublicPending.percent.success}%`,
+            detail: null,
+          },
+          {
+            key: "cost",
+            label: "Success, but…",
+            percent: `${expectedPublicPending.percent.cost}%`,
+            detail: tryOffer.onCost,
+          },
+          {
+            key: "miss",
+            label: "Miss",
+            percent: `${expectedPublicPending.percent.miss}%`,
+            detail: tryOffer.onMiss,
+          },
         ];
-        for (const [key, label, numerator, percent] of probabilityExpectations) {
-          assert.ok(
-            (await textOf(`check-probability-${key}`)).startsWith(`${label}:`),
-            `UI probability label ${label}`,
-          );
+        for (const entry of bandExpectations) {
+          assert.equal(await textOf(`check-label-${entry.key}`), entry.label, `UI band label ${entry.key}`);
           assert.equal(
-            await textOf(`check-fraction-${key}`),
-            `${numerator}/${expectedProbabilities.denominator}`,
-            `UI exact fraction ${key}`,
+            await textOf(`check-percent-${entry.key}`),
+            entry.percent,
+            `UI band percent ${entry.key}`,
           );
+          if (entry.detail) {
+            assert.equal(
+              await textOf(`check-detail-${entry.key}`),
+              entry.detail,
+              `UI band detail ${entry.key}`,
+            );
+          } else {
+            assert.equal(
+              await element.locator(`[data-testid="check-detail-${entry.key}"]`).count(),
+              0,
+              `UI success band has no detail ${entry.key}`,
+            );
+          }
+        }
+        for (const removedTestId of [
+          "check-formula",
+          "check-success-at",
+          "check-cost-at",
+          "check-pressure",
+        ]) {
           assert.equal(
-            await textOf(`check-approx-${key}`),
-            `(approx. ${percent}%)`,
-            `UI approximate percent ${key}`,
+            await element.locator(`[data-testid="${removedTestId}"]`).count(),
+            0,
+            `normal check panel has no ${removedTestId}`,
           );
         }
+        const checkPanelText = await element.locator('[data-testid="pending-check"]').innerText();
+        assert.equal(/pressure:\d+/u.test(checkPanelText), false, "check panel hides pressure ids");
+        const linkedPressure = tryRaw.stateAfter.pressures.find((entry) => entry.id === tryOffer.pressureId);
+        assert.ok(linkedPressure, "offer links an existing pressure");
+        assert.equal(checkPanelText.includes(linkedPressure.name), false, "check panel hides pressure names");
         const rollButton = element.locator('[data-testid="check-roll"]');
         const backOffButton = element.locator('[data-testid="check-back-off"]');
         assert.equal(
@@ -5232,9 +5341,10 @@ async function main() {
         await capture("platform-m2-check-pending-wide.png", '[data-testid="pending-check"]', {
           block: "center",
           mustBeVisible: [
-            '[data-testid="check-formula"]',
-            '[data-testid="check-probabilities"]',
-            '[data-testid="check-pressure"]',
+            '[data-testid="check-action"]',
+            '[data-testid="check-bands"]',
+            '[data-testid="check-label-cost"]',
+            '[data-testid="check-detail-cost"]',
             '[data-testid="check-roll"]',
             '[data-testid="check-back-off"]',
           ],
@@ -5249,12 +5359,126 @@ async function main() {
         await capture("platform-m2-check-pending-390.png", '[data-testid="pending-check"]', {
           block: "start",
           mustBeVisible: [
-            '[data-testid="check-formula"]',
-            '[data-testid="check-probabilities"]',
-            '[data-testid="check-pressure"]',
+            '[data-testid="check-action"]',
+            '[data-testid="check-bands"]',
+            '[data-testid="check-label-cost"]',
           ],
         });
         await setWide();
+
+        // CP1 Done 8: with GM notes off, screenshots of Setup, Play with a
+        // pending check, World, and People with a correction open show no GM
+        // state in the visible page text.
+        const gmPlan = tryPlanResponse.json;
+        const hiddenGmValues = new Set();
+        for (const pressure of gmPlan?.pressures ?? []) {
+          for (const field of ["name", "goal", "sign", "consequence", "nextMove"]) {
+            const value = pressure?.[field];
+            if (typeof value === "string" && value.length > 0) hiddenGmValues.add(value);
+          }
+        }
+        for (const npc of gmPlan?.npcs ?? []) {
+          for (const field of ["want", "nextAction"]) {
+            const value = npc?.[field];
+            if (typeof value === "string" && value.length > 0) hiddenGmValues.add(value);
+          }
+        }
+        for (const value of [gmPlan?.pendingMove?.text, gmPlan?.move?.text]) {
+          if (typeof value === "string" && value.length > 0) hiddenGmValues.add(value);
+        }
+        assert.ok(hiddenGmValues.size >= 3, "plans route provides hidden GM text values to check");
+        const assertNoGmStateText = (label, text) => {
+          assert.equal(/pressure:\d+/u.test(text), false, `${label}: visible text has no pressure id`);
+          for (const value of hiddenGmValues) {
+            assert.equal(
+              text.includes(value),
+              false,
+              `${label}: visible text hides GM value ${JSON.stringify(value.slice(0, 60))}`,
+            );
+          }
+          for (const marker of [
+            "Success at",
+            "or higher",
+            "Goal:",
+            "Next move:",
+            "Consequence:",
+            "Linked pressure",
+          ]) {
+            assert.equal(text.includes(marker), false, `${label}: visible text has no ${marker}`);
+          }
+        };
+        const playVisibleWithPending = await element.locator('[data-testid="play-screen"]').innerText();
+        assertNoGmStateText("Play with pending check and GM notes off", playVisibleWithPending);
+        await capture("platform-m3-cp1-play-pending-check.png", '[data-testid="pending-check"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="pending-check"]', '[data-testid="check-action"]'],
+        });
+
+        await browserProof.openCampaignTab(page, "people");
+        const peopleNotesToggle = element.locator('[data-testid="gm-notes-toggle"]');
+        assert.equal(
+          await peopleNotesToggle.getAttribute("aria-pressed"),
+          "false",
+          "GM notes is off on the scripted checks campaign",
+        );
+        assert.equal(await element.locator('[data-testid="npc-plan"]').count(), 0, "People hides plans");
+        const correctionDetails = element.locator('[data-testid="correction-details-npc-1"]');
+        await correctionDetails.locator("summary").click();
+        await element
+          .locator('[data-testid="correction-field-npc-1-summary"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        assert.equal(
+          await element.locator('[data-testid="correction-field-npc-1-want"]').count(),
+          0,
+          "People correction hides plan fields while GM notes are off",
+        );
+        const peopleVisible = await element.locator('[data-testid="campaign-people"]').innerText();
+        assertNoGmStateText("People with correction open and GM notes off", peopleVisible);
+        await capture(
+          "platform-m3-cp1-people-correction.png",
+          '[data-testid="npc-record"][data-record-id="npc:1"]',
+          {
+            block: "center",
+            mustBeVisible: ['[data-testid="correction-field-npc-1-summary"]'],
+          },
+        );
+
+        await browserProof.openCampaignTab(page, "world");
+        assert.equal(
+          await textOf("world-gm-notes-hint"),
+          "Turn on GM notes to correct pressures.",
+          "World shows the GM notes hint while GM notes are off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="pressure-record"]').count(),
+          0,
+          "World hides pressure records while GM notes are off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="gm-check-threshold-success"]').count(),
+          0,
+          "World hides pending check thresholds while GM notes are off",
+        );
+        const worldVisible = await element.locator('[data-testid="campaign-world"]').innerText();
+        assertNoGmStateText("World with GM notes off", worldVisible);
+        await capture("platform-m3-cp1-world.png", '[data-testid="campaign-world"]', {
+          block: "start",
+          mustBeVisible: ['[data-testid="scene-record"]', '[data-testid="world-gm-notes-hint"]'],
+        });
+
+        await browserProof.backToCampaigns(page);
+        await browserProof.openCampaignViaUi(page, campaignA.title);
+        await browserProof.waitForSetup(page);
+        const setupVisible = await element.locator('[data-testid="setup-screen"]').innerText();
+        assertNoGmStateText("Setup with GM notes off", setupVisible);
+        await capture("platform-m3-cp1-setup.png", '[data-testid="setup-content-boundaries"]', {
+          block: "center",
+          mustBeVisible: ['[data-testid="setup-content-boundaries"]'],
+        });
+        await browserProof.backToCampaigns(page);
+        await browserProof.openCampaignViaUi(page, campaignTitle);
+        await browserProof.waitForPlay(page);
+        await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 30_000 });
 
         // Pending checks block ordinary Say, Do, and Try requests.
         const blockedBeforeCalls = scriptedProvider.totalCalls();
@@ -5418,7 +5642,7 @@ async function main() {
         assert.ok(correctionPublicPending, "public correction view includes the pending check offer");
         assert.deepEqual(
           Object.keys(correctionPublicPending).sort(),
-          ["formula", "id", "offer", "probabilities", "rulesVersion", "storyPoint"],
+          ["id", "onCost", "onMiss", "percent", "stake", "tier"],
           "public correction pending check uses the allow-list",
         );
         assert.deepEqual(
@@ -5447,14 +5671,24 @@ async function main() {
         await element.locator('[data-testid="tab-play"]').click();
         await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 15_000 });
         assert.equal(
-          await textOf("check-formula"),
-          publicPending.formula,
-          "Play shows the pending formula on the correction head",
+          await element.locator('[data-testid="check-tier"]').count(),
+          0,
+          "Play omits the tier row on the correction head when the offer matches no tier",
         );
         assert.equal(
           await textOf("check-stake"),
           tryOffer.stake,
           "Play shows the pending stake on the correction head",
+        );
+        assert.equal(
+          await textOf("check-percent-miss"),
+          `${publicPending.percent.miss}%`,
+          "Play shows the pending miss percentage on the correction head",
+        );
+        assert.equal(
+          await textOf("check-action"),
+          `Your action: ${tryActionText}`,
+          "correction head check panel keeps the offering action line",
         );
 
         const rollResponsePromise = page.waitForResponse(
@@ -5512,7 +5746,11 @@ async function main() {
           { checkId: tryCheckId, ...tryExpectedResult },
           "public Roll reveals the stored result",
         );
-        assert.deepEqual(rollDetail.headTurn?.check, tryOffer, "Roll view carries the check offer");
+        assert.deepEqual(
+          rollDetail.headTurn?.check,
+          publicPending,
+          "Roll view carries the public check view",
+        );
         assert.equal(rollDetail.headTurn?.stateAfter?.pendingCheck, null, "Roll clears pendingCheck");
 
         const rollRaw = await readStoredTurn(rollTurnId, "Roll");
@@ -5875,41 +6113,68 @@ async function main() {
         for (const [label, response] of secondOfferPublicResponses) {
           assertNoHiddenCheckLeak(label, response);
         }
+        const expectedTry2PublicPending = publicCheckView({
+          id: try2CheckId,
+          offer: SCRIPTED_RESPONSES.tryBackOff.check,
+          rulesVersion: 1,
+        });
         const try2PublicPending = try2DetailResponse.json?.headTurn?.stateAfter?.pendingCheck;
         assert.ok(try2PublicPending, "second public pending check is present");
+        assert.deepEqual(
+          Object.keys(try2PublicPending).sort(),
+          ["id", "onCost", "onMiss", "percent", "stake", "tier"],
+          "second public pending check uses the allow-list",
+        );
         assert.equal(try2PublicPending.id, try2CheckId, "second public pending check id");
-        assert.equal(try2PublicPending.formula, "2d6", "second public formula");
         assert.deepEqual(
-          try2PublicPending.offer,
-          SCRIPTED_RESPONSES.tryBackOff.check,
-          "second public offer matches the canned offer",
+          try2PublicPending,
+          expectedTry2PublicPending,
+          "second public pending check matches the public check view",
         );
-        const try2ExpectedProbabilities = {
-          denominator: "36",
-          success: "6",
-          cost: "15",
-          miss: "15",
-          successPercentApprox: 17,
-          costPercentApprox: 42,
-          missPercentApprox: 42,
-        };
         assert.deepEqual(
-          try2PublicPending.probabilities,
-          try2ExpectedProbabilities,
-          "2d6 exact band probabilities for the second offer",
+          try2PublicPending.percent,
+          { success: 17, cost: 42, miss: 41 },
+          "2d6 whole percentages for the second offer",
         );
-        assert.equal(await textOf("check-formula"), "2d6", "UI second formula");
-        assert.equal(await textOf("check-fraction-miss"), "15/36", "UI second miss fraction");
-        assert.equal(await textOf("check-approx-miss"), "(approx. 42%)", "UI second miss percent");
+        assert.equal(await textOf("check-action"), `Your action: ${try2ActionText}`, "UI second action line");
+        assert.equal(
+          await element.locator('[data-testid="check-tier"]').count(),
+          0,
+          "UI omits the tier row for the second non-tier offer",
+        );
+        assert.equal(await textOf("check-label-miss"), "Miss", "UI second miss label");
+        assert.equal(
+          await textOf("check-percent-miss"),
+          `${try2PublicPending.percent.miss}%`,
+          "UI second miss percent",
+        );
+        assert.equal(await textOf("check-label-cost"), "Success, but…", "UI second cost band label");
+        assert.equal(
+          await textOf("check-percent-cost"),
+          `${try2PublicPending.percent.cost}%`,
+          "UI second cost percent",
+        );
+        assert.equal(
+          await textOf("check-detail-miss"),
+          SCRIPTED_RESPONSES.tryBackOff.check.onMiss,
+          "UI second miss detail",
+        );
         assert.equal(
           await textOf("check-stake"),
           SCRIPTED_RESPONSES.tryBackOff.check.stake,
           "UI second stake",
         );
         assert.equal(
-          await textOf("check-pressure"),
-          "The Dark Tower (pressure:2)",
-          "UI second linked pressure",
+          await element.locator('[data-testid="check-pressure"]').count(),
+          0,
+          "second check panel hides linked pressure",
+        );
+        const try2PanelText = await element.locator('[data-testid="pending-check"]').innerText();
+        assert.equal(try2PanelText.includes("pressure:"), false, "second check panel hides pressure ids");
+        assert.equal(
+          try2PanelText.includes("The Dark Tower"),
+          false,
+          "second check panel hides pressure names",
         );
         assert.equal(
           scenarioCount("tryBackOff"),
@@ -6102,13 +6367,23 @@ async function main() {
         assert.ok(publicTry2Pending, "historic second offering view keeps only the public offer");
         assert.deepEqual(
           Object.keys(publicTry2Pending).sort(),
-          ["formula", "id", "offer", "probabilities", "rulesVersion", "storyPoint"],
+          ["id", "onCost", "onMiss", "percent", "stake", "tier"],
           "historic offering public pending check uses the allow-list",
+        );
+        assert.deepEqual(
+          publicTry2Pending,
+          expectedTry2PublicPending,
+          "historic offering public pending check matches the public check view",
         );
         assert.equal(
           JSON.stringify(try2TurnAfterBackOffView.json).includes(JSON.stringify(try2Pending.result.dice)),
           false,
           "historic offering public view hides the abandoned dice",
+        );
+        assert.equal(
+          /pressure:\d+/u.test(JSON.stringify(try2TurnAfterBackOffView.json)),
+          false,
+          "historic offering public view hides pressure ids",
         );
 
         assert.equal(
@@ -6322,13 +6597,24 @@ async function main() {
         };
         return {
           summary:
-            "On the same scripted campaign, Play sent a Try action and committed a valid stored check offer with exact BigInt band fractions and approximate percentages before Roll. Normal responses hid dice, total, and band while the raw offering Turn kept them. Pending Say, Do, and Try were refused with check_pending and the composer was disabled. A UI correction copied pendingCheck byte-for-byte with no model call and stayed redacted; Roll then ran from the correction head by keyboard, revealed the stored Miss result, cleared pendingCheck, advanced the linked pressure once with a cause entry, survived reload and same-ID replay after an Engine restart, and appeared in the next provider prompt. A second distinct Try offer was then resolved through Back off with no hidden result leak in raw or public views, the reload view, or the Back off provider prompt.",
+            "On the same scripted campaign, Play sent a Try action and committed a valid stored check offer with the public check view before Roll. The check panel showed the title, your action, stake, band labels, whole percentages, and cost and miss text with no tier row for a non-tier offer and no formula, thresholds, or linked pressure. Normal responses hid check mechanics, dice, total, and band while the raw offering Turn kept the result. Pending Say, Do, and Try were refused with check_pending and the composer was disabled. A UI correction copied pendingCheck byte-for-byte with no model call and stayed redacted; Roll then ran from the correction head by keyboard, revealed the stored Miss result, cleared pendingCheck, advanced the linked pressure once with a cause entry, survived reload and same-ID replay after an Engine restart, and appeared in the next provider prompt. A second distinct Try offer was then resolved through Back off with no hidden result leak in raw or public views, the reload view, or the Back off provider prompt. With GM notes off, Setup, Play with a pending check, World, and People with a correction open showed no GM state in visible page text.",
           campaignId,
           campaignTitle,
           connection: {
             id: connection.id,
             displayName: connection.displayName,
             model: SCRIPTED_MODEL_ID,
+          },
+          cp1HiddenState: {
+            gmNotesToggleOff: true,
+            visibleTextHasNoGmState: true,
+            gmValuesChecked: hiddenGmValues.size,
+            screenshots: [
+              "platform-m3-cp1-setup.png",
+              "platform-m3-cp1-play-pending-check.png",
+              "platform-m3-cp1-world.png",
+              "platform-m3-cp1-people-correction.png",
+            ],
           },
           tryOffer: {
             turnId: tryTurnId,
@@ -6337,8 +6623,7 @@ async function main() {
             storyPoint: tryStoryPoint,
             checkId: tryCheckId,
             offer: { ...tryOffer },
-            formula: publicPending.formula,
-            probabilities: { ...publicPending.probabilities },
+            publicCheck: { ...publicPending },
             rawStorage: {
               resultStoredInRawOffer: rawResultStoredInOffer,
               rulesRollMatchesRaw,
@@ -6346,18 +6631,15 @@ async function main() {
               diceCount: rawPending.result.dice.length,
             },
             ui: {
-              formula: publicPending.formula,
-              successAt: `${tryOffer.successAt} or higher`,
-              costAt: `${tryOffer.costAt} or higher`,
+              title: "The GM calls for a roll",
+              action: `Your action: ${tryActionText}`,
+              tierOmitted: true,
               stake: tryOffer.stake,
-              onCost: tryOffer.onCost,
-              onMiss: tryOffer.onMiss,
-              linkedPressure: linkedPressureText,
-              probabilityRows: probabilityExpectations.map(([key, label, numerator, percent]) => ({
-                key,
-                label,
-                fraction: `${numerator}/${expectedProbabilities.denominator}`,
-                approxPercent: `(approx. ${percent}%)`,
+              bands: bandExpectations.map((entry) => ({
+                key: entry.key,
+                label: entry.label,
+                percent: entry.percent,
+                detail: entry.detail,
               })),
               composerBlocked: true,
               controlsLabeled: true,
@@ -6441,7 +6723,7 @@ async function main() {
             distinctCheckId: try2CheckId !== tryCheckId,
             distinctHiddenResult: true,
             offer: { ...SCRIPTED_RESPONSES.tryBackOff.check },
-            probabilities: { ...try2PublicPending.probabilities },
+            publicCheck: { ...try2PublicPending },
             rawPendingStored: true,
             publicRedacted: true,
             providerPromptObservation: promptObservation.tryBackOff,
@@ -6553,11 +6835,10 @@ async function main() {
           writingDirections: "Keep the harbor tide and the lantern tower in clear view.",
           playerName: "Mara",
           playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
-          contentSetting: "Stormbound harbor mystery",
-          contentLimits: "No graphic injury.",
+          contentBoundaries: "Stormbound harbor mystery.\n\nNo graphic injury.",
         });
         const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
-        assert.equal(picked.connectionText, connectionId, "world moves Connection selected");
+        assert.equal(picked.connectionText, SCRIPTED_MODEL_ID, "world moves Connection model selected");
         const started = await browserProof.startCampaignViaUi(page);
         const campaignId = started.createBody.campaign.id;
         const openingTurnId = started.openingBody.turnId;
@@ -6818,33 +7099,22 @@ async function main() {
         assert.equal(act2PublicResponse.status, 200, "Act 2 public detail status");
         const publicHead2 = act2PublicResponse.json?.headTurn;
         assert.equal(publicHead2?.id, act2.turnId, "Act 2 public head turn id");
-        assert.deepEqual(
-          publicHead2?.stateAfter?.pendingMove,
-          { id: delivered2.id, pressureId: delivered2.pressureId, deliveries: 1 },
-          "public head snapshot exposes only pending move identity and deliveries",
+        assert.equal(
+          hasKeyDeep(publicHead2?.stateAfter, "pendingMove"),
+          false,
+          "public head snapshot hides pendingMove",
         );
-        assert.deepEqual(
-          Object.keys(publicHead2.stateAfter.pendingMove).sort(),
-          ["deliveries", "id", "pressureId"],
-          "public pending move allow-list",
+        assert.equal(
+          hasKeyDeep(publicHead2?.stateAfter, "pressures"),
+          false,
+          "public head snapshot hides pressures",
         );
+        assert.equal(Object.hasOwn(publicHead2, "move"), false, "public head Turn hides move");
         assert.equal(
           act2PublicResponse.text.includes(delivered2.text),
           false,
           "public head detail hides the pending move text",
         );
-        assert.deepEqual(
-          publicHead2?.move,
-          {
-            id: delivered2.id,
-            pressureId: delivered2.pressureId,
-            delivery: 1,
-            outcome: "deferred",
-            ack: "deferred",
-          },
-          "public Turn move omits deferred move text",
-        );
-        assert.equal(hasKeyDeep(publicHead2.move, "text"), false, "public deferred move has no text key");
         const act2Calls = scriptedProvider.callsForScenario("worldDefer");
         assert.equal(act2Calls.length, 1, "Act 2 made one worldDefer provider call");
         assert.deepEqual(
@@ -6914,22 +7184,20 @@ async function main() {
           engineBase,
           `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
         );
-        assert.deepEqual(
-          act3DetailResponse.json?.headTurn?.move,
-          {
-            id: delivered3.id,
-            pressureId: delivered3.pressureId,
-            delivery: 2,
-            outcome: "shown",
-            ack: "shown",
-            text: delivered3.text,
-          },
-          "public shown move includes its established text",
+        assert.equal(
+          Object.hasOwn(act3DetailResponse.json?.headTurn ?? {}, "move"),
+          false,
+          "public head Turn hides move after shown acknowledgment",
         );
         assert.equal(
-          act3DetailResponse.json?.headTurn?.stateAfter?.pendingMove,
-          null,
-          "public snapshot clears pendingMove after shown acknowledgment",
+          hasKeyDeep(act3DetailResponse.json?.headTurn?.stateAfter, "pendingMove"),
+          false,
+          "public snapshot hides pendingMove after shown acknowledgment",
+        );
+        assert.equal(
+          hasKeyDeep(act3DetailResponse.json?.headTurn?.stateAfter, "pressures"),
+          false,
+          "public snapshot hides pressures after shown acknowledgment",
         );
         const act3Call = scriptedProvider.callsForScenario("worldShow").at(-1);
         assert.ok(act3Call, "Act 3 provider call recorded");
@@ -7157,45 +7425,62 @@ async function main() {
           engineBase,
           `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
         );
-        const act9PublicTide = act9PublicResponse.json?.headTurn?.stateAfter?.pressures?.find(
-          (entry) => entry.id === "pressure:1",
-        );
-        assert.equal(act9PublicTide?.status, "triggered", "public pressure status triggered");
-        assert.equal(act9PublicTide?.consequence, risingTide.consequence, "public triggered consequence");
+        const act9PublicHead = act9PublicResponse.json?.headTurn;
         assert.equal(
-          hasKeyDeep(act9PublicResponse.json?.headTurn?.stateAfter, "carriedEvents"),
+          hasKeyDeep(act9PublicHead?.stateAfter, "pressures"),
+          false,
+          "public snapshot hides pressures on the triggered Turn",
+        );
+        assert.equal(
+          hasKeyDeep(act9PublicHead?.stateAfter, "carriedEvents"),
           false,
           "public snapshot hides carriedEvents",
         );
-        await element
-          .locator('[data-testid="triggered-consequence"]')
-          .waitFor({ state: "visible", timeout: 15_000 });
-        const triggerItemText = (
-          (await element.locator('[data-testid="triggered-consequence-item"]').first().textContent()) ?? ""
-        ).trim();
-        assert.ok(
-          triggerItemText.includes("Triggered: The Rising Tide"),
-          `Play trigger label: ${triggerItemText}`,
-        );
-        const triggerConsequenceText = (
-          (await element.locator('[data-testid="triggered-consequence-text"]').first().textContent()) ?? ""
-        ).trim();
-        assert.equal(triggerConsequenceText, risingTide.consequence, "Play triggered consequence text");
-        const act9MoveLine = (
-          (await element.locator('[data-testid="turn-move"]').textContent()) ?? ""
-        ).trim();
         assert.equal(
-          act9MoveLine,
-          `World move (The Rising Tide): ${delivered9.text}`,
-          "Play shows the shown move line with its text and pressure",
+          Object.hasOwn(act9PublicHead ?? {}, "move"),
+          false,
+          "public Turn hides move on the triggered Turn",
         );
-        const playMoveLineMatchesShownMove =
-          act9MoveLine === `World move (The Rising Tide): ${delivered9.text}`;
-        const playTriggerLabelMatches = triggerItemText.includes("Triggered: The Rising Tide");
-        const playTriggerConsequenceMatchesStored = triggerConsequenceText === risingTide.consequence;
+        assert.equal(
+          act9PublicResponse.text.includes(risingTide.consequence),
+          false,
+          "public head detail hides the triggered consequence",
+        );
+        await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+        assert.equal(
+          await element.locator('[data-testid="triggered-consequence"]').count(),
+          0,
+          "Play shows no triggered consequence panel in normal view",
+        );
+        assert.equal(
+          await element.locator('[data-testid="turn-move"]').count(),
+          0,
+          "Play shows no world move line in normal view",
+        );
+        const playTurnText = await element.locator('[data-testid="play-turn"]').innerText();
+        assert.equal(
+          playTurnText.includes(risingTide.consequence),
+          false,
+          "Play normal view hides the triggered consequence text",
+        );
+        assert.equal(playTurnText.includes(delivered9.text), false, "Play normal view hides the move text");
+        const playTriggerPanelCount = await element.locator('[data-testid="triggered-consequence"]').count();
+        const playMoveLineCount = await element.locator('[data-testid="turn-move"]').count();
+        const playNormalViewHidesTriggeredText = !playTurnText.includes(risingTide.consequence);
+        const playNormalViewHidesMoveText = !playTurnText.includes(delivered9.text);
+        const playNormalViewHidesMoveAndTrigger =
+          playTriggerPanelCount === 0 &&
+          playMoveLineCount === 0 &&
+          playNormalViewHidesTriggeredText &&
+          playNormalViewHidesMoveText;
+        assert.equal(
+          playNormalViewHidesMoveAndTrigger,
+          true,
+          "Play normal view hides move and trigger panels and text",
+        );
         await capture("platform-m2-play-move-wide.png", '[data-testid="play-turn"]', {
           block: "start",
-          mustBeVisible: ['[data-testid="turn-move"]', '[data-testid="triggered-consequence"]'],
+          mustBeVisible: ['[data-testid="beats"]'],
         });
 
         // Correction 1 copies the triggered Turn byte-for-byte, including its carried event.
@@ -7441,39 +7726,71 @@ async function main() {
         await browserProof.openCampaignTab(page, "world");
         const delivered10Pressure = act10Snap.pressures.find((entry) => entry.id === delivered10.pressureId);
         assert.ok(delivered10Pressure, "Act 10 move names an existing pressure");
-        const expectedPendingNotice = `A world move from ${delivered10Pressure.name} is in motion. Delivered 1 of 2.`;
+        const worldToggle = element.locator('[data-testid="gm-notes-toggle"]');
+        assert.equal(
+          await worldToggle.getAttribute("aria-pressed"),
+          "false",
+          "GM notes starts off on the world moves campaign",
+        );
         const worldViewText = await element.locator('[data-testid="campaign-world"]').innerText();
-        assert.ok(worldViewText.includes(expectedPendingNotice), "World shows the pending move notice");
+        const worldHintText = (
+          (await element.locator('[data-testid="world-gm-notes-hint"]').textContent()) ?? ""
+        ).trim();
+        const worldGmNotesHintMatches = worldHintText === "Turn on GM notes to correct pressures.";
+        assert.equal(worldGmNotesHintMatches, true, "World shows the GM notes hint while GM notes are off");
         assert.equal(
           worldViewText.includes(delivered10.text),
           false,
-          "World hides pending move text by default",
+          "World hides pending move text while GM notes are off",
         );
-        const pendingNoticeText = (
-          (await element.locator('[data-testid="pending-move-notice"]').textContent()) ?? ""
-        ).trim();
-        assert.ok(pendingNoticeText.includes(expectedPendingNotice), "pending move notice text");
-        assert.equal(pendingNoticeText.includes(delivered10.text), false, "pending notice omits move text");
-        const worldPendingNoticeMatchesExpected = pendingNoticeText.includes(expectedPendingNotice);
-        const worldPendingTextHiddenByDefault = !worldViewText.includes(delivered10.text);
-        const tideRecord = element.locator('[data-testid="pressure-record"][data-record-id="pressure:1"]');
-        await tideRecord
-          .locator('[data-testid="pressure-triggered"]')
-          .waitFor({ state: "visible", timeout: 10_000 });
-        const worldConsequenceText = (
-          (await tideRecord.locator('[data-testid="pressure-consequence"]').textContent()) ?? ""
-        ).trim();
         assert.equal(
-          worldConsequenceText,
-          `Consequence: ${risingTide.consequence}`,
-          "World shows the triggered consequence",
+          /pressure:\d+/u.test(worldViewText),
+          false,
+          "World visible text has no pressure id while GM notes are off",
         );
+        assert.equal(
+          await element.locator('[data-testid="pressure-record"]').count(),
+          0,
+          "World hides pressure records while GM notes are off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="pending-move-plan"]').count(),
+          0,
+          "World hides pending move text while GM notes are off",
+        );
+        assert.equal(
+          await element.locator('[data-testid="world-causes"]').count(),
+          0,
+          "World hides the cause log while GM notes are off",
+        );
+        const worldPendingTextHiddenByDefault = !worldViewText.includes(delivered10.text);
+        const plansCallsBeforeShow = countPageRequests("GET", plansPathPattern);
+        await worldToggle.click();
+        await element
+          .locator('[data-testid="pending-move-plan"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const pendingPlanText = (
+          (await element.locator('[data-testid="pending-move-plan"]').textContent()) ?? ""
+        ).trim();
+        assert.ok(pendingPlanText.includes(delivered10.text), "GM notes reveal the pending move text");
+        const worldPlansRevealedText = pendingPlanText.includes(delivered10.text);
+        const plansCallsAfterShow = countPageRequests("GET", plansPathPattern);
+        assert.equal(plansCallsAfterShow, plansCallsBeforeShow + 1, "GM notes made one GET plans request");
+        const worldPlansRouteGetCalls = plansCallsAfterShow - plansCallsBeforeShow;
+        const tideRecord = element.locator('[data-testid="pressure-record"][data-record-id="pressure:1"]');
+        await tideRecord.waitFor({ state: "visible", timeout: 10_000 });
+        const worldPlanText = await tideRecord.locator('[data-testid="pressure-plan"]').innerText();
+        assert.ok(
+          worldPlanText.includes(risingTide.consequence),
+          "World GM notes shows the stored triggered consequence",
+        );
+        assert.ok(worldPlanText.includes(risingTide.goal), "World GM notes shows the pressure goal");
+        const worldConsequenceText = worldPlanText;
         const worldClockText = (
           (await tideRecord.locator('[data-testid="pressure-clock"]').textContent()) ?? ""
         ).trim();
-        assert.equal(worldClockText, "Clock 4 of 4", "World shows the full triggered clock");
-        const worldTriggeredConsequenceMatchesStored =
-          worldConsequenceText === `Consequence: ${risingTide.consequence}`;
+        assert.equal(worldClockText, "Clock 4 of 4", "World GM notes shows the full triggered clock");
+        const worldTriggeredConsequenceMatchesStored = worldPlanText.includes(risingTide.consequence);
         const worldTriggeredClockMatchesFull = worldClockText === "Clock 4 of 4";
         const expectedCauseTexts = [
           "Story point 10: The Rising Tide - Move shown. Clock 4 of 4.",
@@ -7487,36 +7804,13 @@ async function main() {
         assert.deepEqual(
           worldCauseTexts,
           expectedCauseTexts,
-          "World recent causes are newest first and exact",
+          "World GM notes causes are newest first and exact",
         );
         const worldCausesNewestFirstExact =
           JSON.stringify(worldCauseTexts) === JSON.stringify(expectedCauseTexts);
-        const plansCallsBeforeShow = countPageRequests("GET", plansPathPattern);
-        await element.locator('[data-testid="show-plans"]').click();
-        await element
-          .locator('[data-testid="pending-move-plan"]')
-          .waitFor({ state: "visible", timeout: 15_000 });
-        const pendingPlanText = (
-          (await element.locator('[data-testid="pending-move-plan"]').textContent()) ?? ""
-        ).trim();
-        assert.ok(pendingPlanText.includes(delivered10.text), "Show plans reveals the pending move text");
-        const worldPlansRevealedText = pendingPlanText.includes(delivered10.text);
-        const plansCallsAfterShow = countPageRequests("GET", plansPathPattern);
-        assert.equal(plansCallsAfterShow, plansCallsBeforeShow + 1, "Show plans made one GET plans request");
-        const worldPlansRouteGetCalls = plansCallsAfterShow - plansCallsBeforeShow;
-        await element.locator('[data-testid="show-plans"]').click();
-        await waitForCondition(
-          async () => (await element.locator('[data-testid="pending-move-plan"]').count()) === 0,
-          10_000,
-          "Hide plans removed the pending move text",
-        );
-        await capture("platform-m2-world-moves-wide.png", '[data-testid="pending-move-notice"]', {
+        await capture("platform-m2-world-moves-wide.png", '[data-testid="pending-move-plan"]', {
           block: "center",
-          mustBeVisible: [
-            '[data-testid="pending-move-notice"]',
-            '[data-testid="world-causes"]',
-            '[data-testid="pressure-clock"]',
-          ],
+          mustBeVisible: ['[data-testid="pending-move-plan"]', '[data-testid="world-causes"]'],
         });
         await setNarrow();
         const narrowWorldOverflow = await browserProof.measureTavolaOverflow(page);
@@ -7525,11 +7819,27 @@ async function main() {
           true,
           `390px World world-move view has no horizontal overflow: ${JSON.stringify(narrowWorldOverflow)}`,
         );
-        await capture("platform-m2-world-moves-390.png", '[data-testid="pending-move-notice"]', {
+        await capture("platform-m2-world-moves-390.png", '[data-testid="pending-move-plan"]', {
           block: "center",
-          mustBeVisible: ['[data-testid="pending-move-notice"]', '[data-testid="world-causes"]'],
+          mustBeVisible: ['[data-testid="pending-move-plan"]', '[data-testid="world-causes"]'],
         });
         await setWide();
+        await worldToggle.click();
+        await waitForCondition(
+          async () => (await element.locator('[data-testid="pending-move-plan"]').count()) === 0,
+          10_000,
+          "Hide GM notes removed the pending move text",
+        );
+        assert.equal(
+          await element.locator('[data-testid="pressure-record"]').count(),
+          0,
+          "Hide GM notes removed the pressure records",
+        );
+        assert.equal(
+          await element.locator('[data-testid="world-causes"]').count(),
+          0,
+          "Hide GM notes removed the cause log",
+        );
         await browserProof.openCampaignTab(page, "facts");
         await element.locator('[data-testid="tab-play"]').click();
         await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
@@ -7610,7 +7920,7 @@ async function main() {
         const act9CarriedEvent = act9Snap.carriedEvents[0];
         return {
           summary:
-            "On a fresh scripted campaign, an accepted pressure update nudged pressure:1, the next Act received a code-selected unrequested world move whose raw Turn and pending state equal the deterministic core selection, and the public head hid its text. A deferred delivery stayed pending and a second delivery acknowledged shown advanced the clock once with an exact cause. Nudged shown moves filled the clock, triggered the pressure with its stored consequence, and the next model Turn prompt carried that consequence while its snapshot cleared the carry. No-model UI corrections copied pendingMove, clocks, causes, and carried events byte-for-byte. Same-ID replay after an Engine restart returned the same Turn with no provider call or cause entry. Tab navigation, Campaigns, reopen, and reload sent no Tavola POST and changed no raw Progress or head bytes. World showed clocks, the pending move notice without text, the triggered consequence, and recent causes; Show plans revealed the pending move text.",
+            "On a fresh scripted campaign, an accepted pressure update nudged pressure:1, the next Act received a code-selected unrequested world move whose raw Turn and pending state equal the deterministic core selection, and the public head hid its text. A deferred delivery stayed pending and a second delivery acknowledged shown advanced the clock once with an exact cause. Nudged shown moves filled the clock, triggered the pressure with its stored consequence, and the next model Turn prompt carried that consequence while its snapshot cleared the carry. No-model UI corrections copied pendingMove, clocks, causes, and carried events byte-for-byte. Same-ID replay after an Engine restart returned the same Turn with no provider call or cause entry. Tab navigation, Campaigns, reopen, and reload sent no Tavola POST and changed no raw Progress or head bytes. With GM notes off, Play and World showed no move or consequence state and World showed only the scene and GM notes hint. GM notes on showed the pressures with clocks, the pending move text, the triggered consequence, and recent causes newest first.",
           campaignId,
           campaignTitle,
           connection: {
@@ -7639,8 +7949,9 @@ async function main() {
             storyPoint: act2.raw.storyPoint,
             rawMove: sanitizeMove(act2.raw.move),
             rawPendingMove: sanitizePendingMove(act2Snap.pendingMove),
-            publicPendingMove: publicHead2.stateAfter.pendingMove,
-            publicMove: sanitizeMove(publicHead2.move),
+            publicPendingMoveHidden: !hasKeyDeep(publicHead2?.stateAfter, "pendingMove"),
+            publicMoveHidden: !Object.hasOwn(publicHead2 ?? {}, "move"),
+            publicPressuresHidden: !hasKeyDeep(publicHead2?.stateAfter, "pressures"),
             publicTextHidden: !act2PublicResponse.text.includes(delivered2.text),
             providerMoveIds: act2Calls[0].signals.moveIds,
             clock: act2Tide.clock,
@@ -7712,11 +8023,13 @@ async function main() {
               ref: act9CarriedEvent.ref,
               consequenceMatchesStored: act9CarriedEvent.consequence === risingTide.consequence,
             },
-            publicConsequenceMatchesStored: act9PublicTide?.consequence === risingTide.consequence,
+            publicHidesTriggeredConsequence: !act9PublicResponse.text.includes(risingTide.consequence),
             play: {
-              moveLineMatchesShownMove: playMoveLineMatchesShownMove,
-              triggeredLabelMatches: playTriggerLabelMatches,
-              triggeredConsequenceMatchesStored: playTriggerConsequenceMatchesStored,
+              normalViewHidesMoveAndTrigger: playNormalViewHidesMoveAndTrigger,
+              hidesTriggeredPanel: playTriggerPanelCount === 0,
+              hidesMoveLine: playMoveLineCount === 0,
+              hidesTriggeredConsequenceText: playNormalViewHidesTriggeredText,
+              hidesMoveText: playNormalViewHidesMoveText,
             },
           },
           correction1: {
@@ -7775,7 +8088,7 @@ async function main() {
             nodeCount: progressAfterNav.nodes.length,
           },
           worldUi: {
-            pendingNoticeMatchesExpected: worldPendingNoticeMatchesExpected,
+            gmNotesOffHintMatches: worldGmNotesHintMatches,
             pendingTextHiddenByDefault: worldPendingTextHiddenByDefault,
             plansRevealedText: worldPlansRevealedText,
             plansRouteGetCalls: worldPlansRouteGetCalls,
@@ -7912,11 +8225,10 @@ async function main() {
           writingDirections: "Keep the harbor tide and the lantern tower in clear view.",
           playerName: "Mara",
           playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
-          contentSetting: "Stormbound harbor mystery",
-          contentLimits: "No graphic injury.",
+          contentBoundaries: "Stormbound harbor mystery.\n\nNo graphic injury.",
         });
         const picked = await browserProof.selectConnectionViaUi(page, connectionDisplayName);
-        assert.equal(picked.connectionText, connectionId, "history Connection selected");
+        assert.equal(picked.connectionText, SCRIPTED_MODEL_ID, "history Connection model selected");
         const started = await browserProof.startCampaignViaUi(page);
         const campaignId = started.createBody.campaign.id;
         const openingTurnId = started.openingBody.turnId;
@@ -9643,7 +9955,7 @@ async function main() {
         const backupText = await readFile(backupEvidencePath, "utf8");
         const envelope = JSON.parse(backupText);
         assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
-        assert.equal(envelope.formatVersion, 1, "backup format version");
+        assert.equal(envelope.formatVersion, 2, "backup format version");
         assert.ok(
           typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
           "backup exportedAt is an ISO date string",
@@ -10424,8 +10736,7 @@ async function main() {
           "writingDirections",
           "playerName",
           "playerDescription",
-          "contentSetting",
-          "contentLimits",
+          "contentBoundaries",
           "narratorConnectionId",
           "seed",
           "rulesVersion",
@@ -10734,8 +11045,7 @@ async function main() {
           "writingDirections",
           "playerName",
           "playerDescription",
-          "contentSetting",
-          "contentLimits",
+          "contentBoundaries",
         ]) {
           assert.equal(
             saveFieldsBody?.campaign?.[field],
@@ -10773,8 +11083,7 @@ async function main() {
           "writingDirections",
           "playerName",
           "playerDescription",
-          "contentSetting",
-          "contentLimits",
+          "contentBoundaries",
           "seed",
           "lifecycle",
           "createdAt",
@@ -10801,8 +11110,13 @@ async function main() {
           "Settings picker shows the selected notice",
         );
         assert.ok(
+          pickedSettings.selectedText.includes(SCRIPTED_MODEL_ID),
+          "Settings picker keeps the selected Connection model name",
+        );
+        assert.equal(
           pickedSettings.selectedText.includes(connectionId),
-          "Settings picker keeps the selected connection id",
+          false,
+          "Settings picker hides the raw connection id when the model name is available",
         );
         const revisionBeforeConnection = (await readImportedDetail()).revision;
         const saveConnectionResponsePromise = page.waitForResponse(
@@ -10838,9 +11152,20 @@ async function main() {
           .locator('[data-testid="settings-save-notice"]')
           .filter({ hasText: "Narrator connection saved." })
           .waitFor({ state: "visible", timeout: 15_000 });
+        await waitForCondition(
+          async () => ((await settingsConnectionValue.textContent()) ?? "").includes(SCRIPTED_MODEL_ID),
+          10_000,
+          "Settings did not show the saved Narrator Connection model name",
+        );
+        const savedSettingsConnectionText = ((await settingsConnectionValue.textContent()) ?? "").trim();
         assert.ok(
-          ((await settingsConnectionValue.textContent()) ?? "").includes(connectionId),
-          "Settings shows the saved Narrator connection id",
+          savedSettingsConnectionText.includes(SCRIPTED_MODEL_ID),
+          "Settings shows the saved Narrator Connection model name",
+        );
+        assert.equal(
+          savedSettingsConnectionText.includes(connectionId),
+          false,
+          "Settings hides the raw connection id when the model name is available",
         );
         await waitForCondition(
           async () => {
@@ -11151,7 +11476,7 @@ async function main() {
         const providerSummary = scriptedProvider.summary();
         return {
           summary:
-            "Exported the history campaign through the real Settings tab download and verified the backup envelope against raw source documents: format version 1, seed present, null connection id, no inflight, interrupted, or turnLost fields, matching node and turn counts, no connection id or prompt text in the file. A tampered backup through the real Campaigns import form returned 400 invalid_backup with backup.check_roll, showed the bounded import error, kept the form and selected file, and wrote no Tavola document. A raw import POST of 128 MiB plus 1024 bytes returned HTTP 413 and wrote nothing. The downloaded backup imported through the Campaigns form returned 201 and import-success; raw documents showed a new campaign id, ready lifecycle, null connection id, remapped save points, one-to-one mapped Progress nodes, identical source Turn bodies except id, parentId, and campaignId, and no source turn ids. The imported campaign re-exported through its Settings tab download to platform-m2-backup-reexport.json with the same format version, source seed, null connection id, node and turn counts, and canonical equality with the first export after mapping imported ids back to source ids, including request ids, request hashes, rngKeys, versionKeys, snapshots, and save points. Importing that re-export through the raw route returned 201, added exactly one campaign's documents, and matched the first import after id mapping for campaign, Progress nodes, save points, and Turn bodies. The imported campaign opened with the no-Connection notice, disabled Send, History Regenerate, Roll, and Back off, and refused a raw model turn with 400 connection_missing and no write. A Settings field save sent a PATCH with only tone and expectedRevision, showed settings-fields-notice, kept the other fields, and bumped the revision by one; selecting and saving the scripted Connection then sent only narratorConnectionId and expectedRevision. After the Connection save in Settings, regenerating the imported copy of the revealed regeneration target returned 409 regenerate_revealed with no writes. Regenerating the imported fresh-key branch Act through History committed a sibling with the same mapped parent, story point, source rngKey and versionKey, no copied check, and the same move outcome and snapshot as the source Act; its key was preserved through import and not re-derived from the new Turn id. Replaying the source Act request ID returned the imported Turn with no new write.",
+            "Exported the history campaign through the real Settings tab download and verified the backup envelope against raw source documents: format version 2, seed present, null connection id, no inflight, interrupted, or turnLost fields, matching node and turn counts, no connection id or prompt text in the file. A tampered backup through the real Campaigns import form returned 400 invalid_backup with backup.check_roll, showed the bounded import error, kept the form and selected file, and wrote no Tavola document. A raw import POST of 128 MiB plus 1024 bytes returned HTTP 413 and wrote nothing. The downloaded backup imported through the Campaigns form returned 201 and import-success; raw documents showed a new campaign id, ready lifecycle, null connection id, remapped save points, one-to-one mapped Progress nodes, identical source Turn bodies except id, parentId, and campaignId, and no source turn ids. The imported campaign re-exported through its Settings tab download to platform-m2-backup-reexport.json with the same format version, source seed, null connection id, node and turn counts, and canonical equality with the first export after mapping imported ids back to source ids, including request ids, request hashes, rngKeys, versionKeys, snapshots, and save points. Importing that re-export through the raw route returned 201, added exactly one campaign's documents, and matched the first import after id mapping for campaign, Progress nodes, save points, and Turn bodies. The imported campaign opened with the no-Connection notice, disabled Send, History Regenerate, Roll, and Back off, and refused a raw model turn with 400 connection_missing and no write. A Settings field save sent a PATCH with only tone and expectedRevision, showed settings-fields-notice, kept the other fields, and bumped the revision by one; selecting and saving the scripted Connection then sent only narratorConnectionId and expectedRevision. After the Connection save in Settings, regenerating the imported copy of the revealed regeneration target returned 409 regenerate_revealed with no writes. Regenerating the imported fresh-key branch Act through History committed a sibling with the same mapped parent, story point, source rngKey and versionKey, no copied check, and the same move outcome and snapshot as the source Act; its key was preserved through import and not re-derived from the new Turn id. Replaying the source Act request ID returned the imported Turn with no new write.",
           campaignId: sourceCampaignId,
           importedCampaignId,
           connection: {
@@ -12098,8 +12423,7 @@ async function main() {
           "setup-writing-directions",
           "setup-player-name",
           "setup-player-description",
-          "setup-content-setting",
-          "setup-content-limits",
+          "setup-content-boundaries",
         ]) {
           await element.locator(`[data-testid="${testId}"]`).waitFor({ state: "visible", timeout: 10_000 });
         }
@@ -12209,6 +12533,16 @@ async function main() {
                   ? "world-list"
                   : "active-facts-list";
           await element.locator(`[data-testid="${expected}"]`).waitFor({ state: "visible", timeout: 15_000 });
+          if (tab === "world") {
+            const notesToggle = element.locator('[data-testid="gm-notes-toggle"]');
+            if ((await notesToggle.getAttribute("aria-pressed")) !== "true") {
+              await notesToggle.click();
+            }
+            await element
+              .locator('[data-testid="pressure-record"]')
+              .first()
+              .waitFor({ state: "visible", timeout: 15_000 });
+          }
           const correctionTarget = correctionTargets[tab];
           let correctionForm = null;
           if (correctionTarget) {
@@ -12221,6 +12555,14 @@ async function main() {
             correctionForm ? `Campaign ${tab} tab with Correct form open` : `Campaign ${tab} tab`,
           );
           if (correctionForm) tabRecord.correctionForm = correctionForm;
+          if (tab === "world") {
+            await element.locator('[data-testid="gm-notes-toggle"]').click();
+            await waitForCondition(
+              async () => (await element.locator('[data-testid="pressure-record"]').count()) === 0,
+              10_000,
+              "responsive World hides pressures after GM notes off",
+            );
+          }
         }
         await element.locator('[data-testid="tab-play"]').click();
         await element.locator('[data-testid="composer"]').waitFor({ state: "visible", timeout: 15_000 });
@@ -12247,8 +12589,7 @@ async function main() {
           "writingDirections",
           "playerName",
           "playerDescription",
-          "contentSetting",
-          "contentLimits",
+          "contentBoundaries",
         ]) {
           await element
             .locator(`[data-testid="settings-field-${field}"]`)
@@ -12424,7 +12765,7 @@ async function main() {
         await element
           .locator('[data-testid="settings-screen"]')
           .waitFor({ state: "visible", timeout: 15_000 });
-        const settingsTextarea = element.locator('[data-testid="settings-field-contentLimits"]');
+        const settingsTextarea = element.locator('[data-testid="settings-field-contentBoundaries"]');
         await page.evaluate(() => window.scrollTo(0, 0));
         await delay(150);
         const settingsScrollBefore = await page.evaluate(() => window.scrollY);
@@ -12490,7 +12831,7 @@ async function main() {
             focus: composerFocusState,
             internalScroll: composerInternalScroll,
           },
-          settingsContentLimits: {
+          settingsContentBoundaries: {
             scrollYBefore: settingsScrollBefore,
             focus: settingsFocusState,
             internalScroll: settingsInternalScroll,
@@ -12660,8 +13001,7 @@ async function main() {
             "setup-writing-directions",
             "setup-player-name",
             "setup-player-description",
-            "setup-content-setting",
-            "setup-content-limits",
+            "setup-content-boundaries",
           ]) {
             await zoomElement
               .locator(`[data-testid="${testId}"]`)
@@ -12728,6 +13068,16 @@ async function main() {
             await zoomElement
               .locator(`[data-testid="${expected}"]`)
               .waitFor({ state: "visible", timeout: 15_000 });
+            if (tab === "world") {
+              const notesToggle = zoomElement.locator('[data-testid="gm-notes-toggle"]');
+              if ((await notesToggle.getAttribute("aria-pressed")) !== "true") {
+                await notesToggle.click();
+              }
+              await zoomElement
+                .locator('[data-testid="pressure-record"]')
+                .first()
+                .waitFor({ state: "visible", timeout: 15_000 });
+            }
             const correctionTarget = correctionTargets[tab];
             let correctionForm = null;
             if (correctionTarget) {
@@ -12741,6 +13091,14 @@ async function main() {
                 : `Campaign ${tab} tab at 200% host text size`,
             );
             if (correctionForm) tabRecord.correctionForm = correctionForm;
+            if (tab === "world") {
+              await zoomElement.locator('[data-testid="gm-notes-toggle"]').click();
+              await waitForCondition(
+                async () => (await zoomElement.locator('[data-testid="pressure-record"]').count()) === 0,
+                10_000,
+                "zoom responsive World hides pressures after GM notes off",
+              );
+            }
           }
 
           // Zoom History.
@@ -12765,8 +13123,7 @@ async function main() {
             "writingDirections",
             "playerName",
             "playerDescription",
-            "contentSetting",
-            "contentLimits",
+            "contentBoundaries",
           ]) {
             await zoomElement
               .locator(`[data-testid="settings-field-${field}"]`)

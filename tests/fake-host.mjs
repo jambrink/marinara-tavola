@@ -278,6 +278,7 @@ function waitDelay(ms, signal, ignoreAbort) {
 
 export function createFakeLanguageModels(definitions = {}) {
   const calls = {
+    resolve: 0,
     resolveForRequest: 0,
     chatComplete: 0,
     fitContext: 0,
@@ -329,8 +330,15 @@ export function createFakeLanguageModels(definitions = {}) {
   return {
     calls,
     host: {
-      async resolve() {
-        throw new Error("resolve is not used by Tavola.");
+      async resolve(connectionId) {
+        calls.resolve += 1;
+        if (typeof connectionId !== "string" || connectionId.length === 0) {
+          throw new Error("A connection id is required.");
+        }
+        const definition = definitions[connectionId];
+        if (!definition) throw new Error(`Language model connection not found: ${connectionId}`);
+        if (definition.resolveError) throw new Error(definition.resolveError);
+        return buildModel(connectionId, definition);
       },
       async resolveForRequest(request) {
         calls.resolveForRequest += 1;
@@ -357,7 +365,14 @@ export function createFakeApp() {
   const app = { get: add("GET"), post: add("POST"), patch: add("PATCH") };
 
   async function invoke(method, url, body, options = {}) {
-    const pathOnly = url.split("?")[0];
+    const [pathOnly, rawQuery = ""] = url.split("?");
+    const query = {};
+    for (const pair of rawQuery.split("&")) {
+      if (!pair) continue;
+      const [rawKey, ...rest] = pair.split("=");
+      const key = decodeURIComponent(rawKey);
+      query[key] = decodeURIComponent(rest.join("="));
+    }
     const parts = pathOnly.split("/").filter(Boolean);
     let matched = null;
     let params = {};
@@ -394,7 +409,7 @@ export function createFakeApp() {
         return this;
       },
     };
-    await matched.handler({ body, params, headers: options.headers ?? {} }, reply);
+    await matched.handler({ body, params, query, headers: options.headers ?? {} }, reply);
     return { status: reply.statusCode, body: reply.body };
   }
 

@@ -163,7 +163,7 @@ function actTurnDocument(input) {
 
 function baseCampaign(overrides = {}) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: CAMPAIGN_ID,
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -171,8 +171,9 @@ function baseCampaign(overrides = {}) {
     writingDirections: "",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
+    recordsConnectionId: null,
+    openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: 1,
@@ -849,7 +850,7 @@ test("copied regeneration facts survive prompt cutting", () => {
       },
     },
   };
-  const fitted = fitActMessages(input, 6500);
+  const fitted = fitActMessages(input, 7000);
   assert.equal(fitted.ok, true, JSON.stringify(fitted));
   if (!fitted.ok) return;
   const text = JSON.stringify(fitted.messages);

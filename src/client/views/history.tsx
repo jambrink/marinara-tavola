@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import {
   addSavePoint,
   getHistory,
-  getTurn,
+  getTurnResponse,
   moveHead,
   removeSavePoint,
   renameSavePoint,
@@ -14,11 +14,13 @@ import {
   type HistoryPathNode,
   type HistoryResponse,
   type HistorySavePoint,
+  type TurnGmView,
   type TurnView,
 } from "../api.ts";
 import {
   actActionVerb,
   branchAvailable,
+  checkTierLabel,
   clipText,
   clientError,
   decideHeadMoveError,
@@ -27,6 +29,7 @@ import {
   historyErrorMessage,
   nextHistorySelection,
   normalizeSavePointName,
+  publicCheckRows,
   savePointLoadAvailable,
   turnKindLabel,
   turnResolutionDisplay,
@@ -77,6 +80,7 @@ export function HistoryView({
   headTurnId,
   headRequestId,
   historyEpoch,
+  gmNotesOn = false,
   jobActive,
   connectionReady = true,
   regenerateProgress,
@@ -95,6 +99,7 @@ export function HistoryView({
   headTurnId: string | null;
   headRequestId: string | null;
   historyEpoch: number;
+  gmNotesOn?: boolean;
   jobActive: boolean;
   connectionReady?: boolean;
   regenerateProgress: ReactNode;
@@ -117,6 +122,7 @@ export function HistoryView({
   const previousHeadRef = useRef<string | null>(null);
   const explicitSelectionRef = useRef(false);
   const [turn, setTurn] = useState<TurnView | null>(null);
+  const [gmTurn, setGmTurn] = useState<TurnGmView | null>(null);
   const [turnStatus, setTurnStatus] = useState<"idle" | "loading" | "ready" | "missing" | "lost" | "error">(
     "idle",
   );
@@ -203,24 +209,28 @@ export function HistoryView({
   useEffect(() => {
     if (!selectedTurnId) {
       setTurn(null);
+      setGmTurn(null);
       setTurnStatus("idle");
       setTurnError(null);
       return;
     }
     if (readOnly) {
       setTurn(null);
+      setGmTurn(null);
       setTurnStatus("idle");
       setTurnError(null);
       return;
     }
     if (!selectedKnown) {
       setTurn(null);
+      setGmTurn(null);
       setTurnStatus("missing");
       setTurnError(null);
       return;
     }
     if (selectedLost) {
       setTurn(null);
+      setGmTurn(null);
       setTurnStatus("lost");
       setTurnError(null);
       return;
@@ -228,18 +238,21 @@ export function HistoryView({
     let cancelled = false;
     const controller = new AbortController();
     setTurn(null);
+    setGmTurn(null);
     setTurnStatus("loading");
     setTurnError(null);
-    getTurn(campaignId, selectedTurnId, controller.signal)
+    getTurnResponse(campaignId, selectedTurnId, controller.signal, gmNotesOn)
       .then((response) => {
         if (cancelled) return;
-        setTurn(response);
+        setTurn(response.turn);
+        setGmTurn(response.gm ?? null);
         setTurnStatus("ready");
       })
       .catch((error: unknown) => {
         if (cancelled || controller.signal.aborted) return;
         const mapped = toMappedError(error);
         setTurn(null);
+        setGmTurn(null);
         setTurnError(mapped);
         setTurnStatus(mapped.kind === "not_found" ? "missing" : "error");
       });
@@ -247,7 +260,7 @@ export function HistoryView({
       cancelled = true;
       controller.abort();
     };
-  }, [campaignId, selectedTurnId, selectedKnown, selectedLost, readOnly, turnReloadKey]);
+  }, [campaignId, selectedTurnId, selectedKnown, selectedLost, readOnly, turnReloadKey, gmNotesOn]);
 
   const historyWorkActive =
     history !== null &&
@@ -518,6 +531,8 @@ export function HistoryView({
                   </li>
                 ))}
               </ul>
+            ) : selectedTurn.correction?.summary ? (
+              <p data-testid="history-turn-correction-summary">{selectedTurn.correction.summary}</p>
             ) : null}
           </section>
         ) : (
@@ -541,33 +556,25 @@ export function HistoryView({
           <section aria-labelledby="tavola-history-check-heading" data-testid="history-turn-check">
             <h5 id="tavola-history-check-heading">Check offer</h5>
             <dl className="tavola-dl">
-              <div>
-                <dt>Formula</dt>
-                <dd>
-                  {selectedTurn.check.count}d{selectedTurn.check.sides}
-                </dd>
-              </div>
-              <div>
-                <dt>Success at</dt>
-                <dd>{selectedTurn.check.successAt} or higher</dd>
-              </div>
-              <div>
-                <dt>Success with cost at</dt>
-                <dd>{selectedTurn.check.costAt} or higher</dd>
-              </div>
+              {checkTierLabel(selectedTurn.check.tier) ? (
+                <div>
+                  <dt>Tier</dt>
+                  <dd>{checkTierLabel(selectedTurn.check.tier)}</dd>
+                </div>
+              ) : null}
               <div>
                 <dt>Stake</dt>
                 <dd>{selectedTurn.check.stake}</dd>
               </div>
-              <div>
-                <dt>On cost</dt>
-                <dd>{selectedTurn.check.onCost}</dd>
-              </div>
-              <div>
-                <dt>On miss</dt>
-                <dd>{selectedTurn.check.onMiss}</dd>
-              </div>
             </dl>
+            <ul className="tavola-notice-list" data-testid="history-check-bands">
+              {publicCheckRows(selectedTurn.check).map((row) => (
+                <li key={row.key}>
+                  {row.label}: {row.percentText}
+                  {row.detail ? ` ${row.detail}` : ""}
+                </li>
+              ))}
+            </ul>
           </section>
         ) : null}
         {resolution?.kind === "roll" ? (
@@ -603,9 +610,30 @@ export function HistoryView({
             <h5 id="tavola-history-notices-heading">Notices</h5>
             <ul className="tavola-notice-list" data-testid="history-turn-notices">
               {selectedTurn.notices.map((notice, index) => (
-                <li key={`${notice.code}:${notice.path}:${index}`}>{notice.message}</li>
+                <li key={`${notice.code}:${index}`}>{notice.message}</li>
               ))}
             </ul>
+          </section>
+        ) : null}
+        {gmNotesOn && gmTurn ? (
+          <section aria-labelledby="tavola-history-gm-heading" data-testid="history-turn-gm">
+            <h5 id="tavola-history-gm-heading">GM notes</h5>
+            {gmTurn.move ? (
+              <dl className="tavola-dl">
+                <div>
+                  <dt>World move</dt>
+                  <dd data-testid="history-gm-move">
+                    {gmTurn.move.pressureId}: {gmTurn.move.text} ({gmTurn.move.outcome})
+                  </dd>
+                </div>
+                <div>
+                  <dt>Delivery</dt>
+                  <dd>{gmTurn.move.delivery} of 2</dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="tavola-muted">No world move in this turn.</p>
+            )}
           </section>
         ) : null}
       </div>

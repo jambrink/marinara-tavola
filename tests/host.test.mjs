@@ -59,6 +59,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "GET /campaigns/:id/history",
       "GET /campaigns/:id/plans",
       "GET /campaigns/:id/turns/:turnId",
+      "GET /connections/:connectionId",
       "GET /jobs/:jobId",
       "GET /probes/:jobId",
       "PATCH /campaigns/:id",
@@ -86,7 +87,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
 
   const created = await createCampaign(host.invoke);
   assert.equal(created.revision, 1);
-  assert.equal(created.campaign.schemaVersion, 2);
+  assert.equal(created.campaign.schemaVersion, 3);
   assert.equal(Object.hasOwn(created.campaign, "seed"), false);
   assert.match(created.campaign.id, /^tavola:campaign:[0-9a-f-]{36}$/);
   assert.equal(created.campaign.title, "Flooded City");
@@ -235,6 +236,59 @@ test("invalid and oversized inputs fail before document writes or model calls", 
   assert.equal(host.models.calls.chatComplete, modelBefore.chatComplete);
 });
 
+test("setup text over a field limit is rejected and never truncated", async (t) => {
+  const host = await setup();
+  t.after(() => host.cleanup());
+  const overBuild = "b".repeat(2401);
+  const overCreate = await host.invoke("POST", "/campaigns", campaignBody({ contentBoundaries: overBuild }));
+  assert.equal(overCreate.status, 400, JSON.stringify(overCreate.body));
+  assert.equal(overCreate.body.error, "invalid_input");
+  assert.ok(
+    overCreate.body.issues.some(
+      (entry) => entry.path === "contentBoundaries" && entry.code === "contentBoundaries.too_long",
+    ),
+    JSON.stringify(overCreate.body.issues),
+  );
+  assert.equal(host.documents.calls.create, 0);
+
+  const exact = "x".repeat(2389) + "\n\nTenchars!";
+  assert.equal(exact.length, 2400);
+  const created = await host.invoke("POST", "/campaigns", campaignBody({ contentBoundaries: exact }));
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.campaign.contentBoundaries, exact);
+  const id = created.body.campaign.id;
+  assert.equal(host.documents.peek(id).data.contentBoundaries, exact);
+
+  const writesBefore = host.documents.calls.update;
+  const overPatch = await host.invoke("PATCH", `/campaigns/${id}`, {
+    expectedRevision: 1,
+    contentBoundaries: "y".repeat(2401),
+  });
+  assert.equal(overPatch.status, 400, JSON.stringify(overPatch.body));
+  assert.ok(
+    overPatch.body.issues.some(
+      (entry) => entry.path === "contentBoundaries" && entry.code === "contentBoundaries.too_long",
+    ),
+  );
+  const overTone = await host.invoke("PATCH", `/campaigns/${id}`, {
+    expectedRevision: 1,
+    tone: "t".repeat(1001),
+  });
+  assert.equal(overTone.status, 400, JSON.stringify(overTone.body));
+  assert.ok(overTone.body.issues.some((entry) => entry.path === "tone" && entry.code === "tone.too_long"));
+  assert.equal(host.documents.calls.update, writesBefore);
+  const detail = await host.invoke("GET", `/campaigns/${id}`);
+  assert.equal(detail.body.campaign.contentBoundaries, exact);
+  assert.equal(detail.body.campaign.tone, "hopeful mystery");
+
+  const longTone = await host.invoke("PATCH", `/campaigns/${id}`, {
+    expectedRevision: 1,
+    tone: "t".repeat(1000),
+  });
+  assert.equal(longTone.status, 200, JSON.stringify(longTone.body));
+  assert.equal(longTone.body.campaign.tone, "t".repeat(1000));
+});
+
 test("maximum-length emoji campaign and probe inputs pass the byte caps", async (t) => {
   const connectionId = "x".repeat(200);
   const host = await setup({ [connectionId]: {} });
@@ -263,6 +317,45 @@ test("maximum-length emoji campaign and probe inputs pass the byte caps", async 
   assert.equal(startedProbe.status, 202, JSON.stringify(startedProbe.body));
   const settled = await waitForJob(host.invoke, startedProbe.body.jobId);
   assert.equal(settled.body.status, "succeeded");
+});
+
+test("the connections route returns the model name for a saved connection and unavailable for an unknown or reserved id", async (t) => {
+  const host = await setup({ "conn-1": { model: "saved-model" }, "conn-2": { model: "second-model" } });
+  t.after(() => host.cleanup());
+  const saved = await host.invoke("GET", "/connections/conn-1");
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(saved.body, { model: "saved-model", available: true });
+  const second = await host.invoke("GET", "/connections/conn-2");
+  assert.deepEqual(second.body, { model: "second-model", available: true });
+  const unknown = await host.invoke("GET", "/connections/conn-missing");
+  assert.equal(unknown.status, 200, JSON.stringify(unknown.body));
+  assert.deepEqual(unknown.body, { model: null, available: false });
+  const blank = await host.invoke("GET", "/connections/%20");
+  assert.equal(blank.status, 200, JSON.stringify(blank.body));
+  assert.deepEqual(blank.body, { model: null, available: false });
+  for (const reserved of ["random", "__local_sidecar__"]) {
+    const reservedResponse = await host.invoke("GET", `/connections/${reserved}`);
+    assert.equal(reservedResponse.status, 200, JSON.stringify(reservedResponse.body));
+    assert.deepEqual(reservedResponse.body, { model: null, available: false });
+  }
+  for (const padded of [
+    "%20random%20",
+    "random%20",
+    "%20__local_sidecar__",
+    "%09random%09",
+    "%20conn-1%20",
+  ]) {
+    const paddedResponse = await host.invoke("GET", `/connections/${padded}`);
+    assert.equal(paddedResponse.status, 200, `${padded}: ${JSON.stringify(paddedResponse.body)}`);
+    assert.deepEqual(
+      paddedResponse.body,
+      { model: null, available: false },
+      `padded connection id ${padded} is unavailable without a model lookup`,
+    );
+  }
+  assert.equal(host.models.calls.resolve, 3);
+  assert.equal(host.documents.calls.create, 0);
+  assert.equal(host.documents.calls.update, 0);
 });
 
 test("reserved Engine pseudo connection ids are rejected before writes", async (t) => {

@@ -1258,10 +1258,7 @@ test("correction commits synchronously with no model call, inherited key and sto
   assert.equal(view.status, 200);
   assert.equal(view.body.turn.action, null);
   assert.deepEqual(view.body.turn.correction, {
-    edits: [
-      { kind: "npc", id: "npc:1", fields: ["summary"] },
-      { kind: "pressure", id: "pressure:1", fields: ["goal", "status"] },
-    ],
+    edits: [{ kind: "npc", id: "npc:1", fields: ["summary"] }],
   });
   assert.equal(JSON.stringify(view.body).includes("SECRET_CORRECTION_GOAL"), false);
 });
@@ -1490,10 +1487,7 @@ test("public projections redact plans and the Show plans route reveals only the 
   assert.equal(actView.body.turn.correction, null);
   assert.equal(correctionView.body.turn.action, null);
   assert.deepEqual(correctionView.body.turn.correction, {
-    edits: [
-      { kind: "pressure", id: "pressure:1", fields: ["goal"] },
-      { kind: "scene", fields: ["location"] },
-    ],
+    edits: [{ kind: "scene", fields: ["location"] }],
   });
   const responsesToCheck = [
     ["opening turn", openingView.body],
@@ -1533,9 +1527,17 @@ test("public projections redact plans and the Show plans route reveals only the 
   );
   assert.deepEqual(plans.body.pressures[0], {
     id: "pressure:1",
+    name: plans.body.pressures[0].name,
     goal: "CORRECTION_SECRET_GOAL",
+    sign: plans.body.pressures[0].sign,
     nextMove: "SECRET_NEXT_MOVE",
     consequence: "SECRET_CONSEQUENCE",
+    ...(plans.body.pressures[0].actorId !== undefined ? { actorId: plans.body.pressures[0].actorId } : {}),
+    status: plans.body.pressures[0].status,
+    clock: plans.body.pressures[0].clock,
+    cadence: plans.body.pressures[0].cadence,
+    lastMoveStoryPoint: plans.body.pressures[0].lastMoveStoryPoint,
+    nudgedStoryPoint: plans.body.pressures[0].nudgedStoryPoint,
   });
   assert.equal(JSON.stringify(plans.body).includes(seed), false);
 });
@@ -2276,26 +2278,17 @@ test("pending checks stay hidden in public views and corrections copy them byte-
   }
   const publicPending = detail.body.headTurn.stateAfter.pendingCheck;
   assert.ok(publicPending);
-  assert.deepEqual(Object.keys(publicPending).sort(), [
-    "formula",
-    "id",
-    "offer",
-    "probabilities",
-    "rulesVersion",
-    "storyPoint",
-  ]);
+  assert.deepEqual(Object.keys(publicPending).sort(), ["id", "onCost", "onMiss", "percent", "stake", "tier"]);
   assert.equal(publicPending.id, pendingCheck.id);
-  assert.equal(publicPending.formula, "2d6");
-  assert.deepEqual(publicPending.offer, pendingCheck.offer);
-  assert.equal(publicPending.probabilities.denominator, "36");
-  assert.equal(
-    Number(publicPending.probabilities.success) +
-      Number(publicPending.probabilities.cost) +
-      Number(publicPending.probabilities.miss),
-    36,
-  );
-  assert.equal(typeof publicPending.probabilities.successPercentApprox, "number");
-  assert.deepEqual(tryView.body.turn.check, pendingCheck.offer);
+  assert.equal(publicPending.tier, null);
+  assert.equal(publicPending.stake, pendingCheck.offer.stake);
+  assert.equal(publicPending.onCost, pendingCheck.offer.onCost);
+  assert.equal(publicPending.onMiss, pendingCheck.offer.onMiss);
+  const pendingPercent =
+    publicPending.percent.success + publicPending.percent.cost + publicPending.percent.miss;
+  assert.equal(Number.isInteger(publicPending.percent.success), true);
+  assert.ok(Math.abs(pendingPercent - 100) <= 1);
+  assert.deepEqual(tryView.body.turn.check, publicPending);
   assert.deepEqual(tryView.body.turn.stateAfter.pendingCheck, publicPending);
 
   const correctionBody = {
@@ -2317,6 +2310,19 @@ test("pending checks stay hidden in public views and corrections copy them byte-
   assert.deepEqual(correctionReplay.body, { status: "committed", turnId: corrected.body.turnId });
   const correctedView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${corrected.body.turnId}`);
   const detailAfter = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(correctedView.body.turn.action, null, "correction head has no act action");
+  assert.equal(
+    correctedView.body.turn.checkAction,
+    "Force the lock.",
+    "correction head keeps the offering action",
+  );
+  assert.equal(detailAfter.body.headTurn.action, null, "detail correction head has no act action");
+  assert.equal(
+    detailAfter.body.headTurn.checkAction,
+    "Force the lock.",
+    "detail correction head keeps the offering action",
+  );
+  assert.equal(tryView.body.turn.checkAction, "Force the lock.", "offering Turn exposes its check action");
   for (const [label, response] of [
     ["correction start", corrected],
     ["correction replay", correctionReplay],
@@ -2491,7 +2497,7 @@ test("Roll reveals the stored result once, replays after restart, and stays in t
   assert.equal(rollNode.revealedCheckId, checkId);
   assert.equal(rollNode.offeredCheckId, null);
 
-  const rollPrompt = host.models.calls.chatInputs[2].messages[2].content;
+  const rollPrompt = host.models.calls.chatInputs[2].messages[1].content;
   assert.ok(rollPrompt.includes(`Revealed dice: ${pendingCheck.result.dice.join(", ")}`));
   assert.ok(rollPrompt.includes(`Total: ${pendingCheck.result.total}`));
   assert.ok(rollPrompt.includes("Stake: Cross the river"));
@@ -2501,7 +2507,13 @@ test("Roll reveals the stored result once, replays after restart, and stays in t
   assertNoHiddenKeys(rollView.body, "roll turn view");
   assert.equal(rollView.body.turn.stateAfter.rngKey, undefined);
   assert.deepEqual(rollView.body.turn.roll, rollTurn.roll);
-  assert.deepEqual(rollView.body.turn.check, pendingCheck.offer);
+  assert.equal(rollView.body.turn.check.id, checkId);
+  assert.equal(rollView.body.turn.check.tier, null);
+  assert.equal(rollView.body.turn.check.stake, pendingCheck.offer.stake);
+  assert.equal(rollView.body.turn.check.onCost, pendingCheck.offer.onCost);
+  assert.equal(rollView.body.turn.check.onMiss, pendingCheck.offer.onMiss);
+  assert.equal(typeof rollView.body.turn.check.percent.success, "number");
+  assert.equal("offer" in rollView.body.turn.check, false);
   assert.equal(rollView.body.turn.roll.checkId, checkId);
   assert.equal(rollView.body.turn.backOff, null);
   assert.equal(rollView.body.turn.stateAfter.pendingCheck, null);
@@ -2544,7 +2556,7 @@ test("Roll reveals the stored result once, replays after restart, and stays in t
     kind: "say",
     text: "Continue.",
   });
-  const nextPrompt = host.models.calls.chatInputs[3].messages[2].content;
+  const nextPrompt = host.models.calls.chatInputs[3].messages[1].content;
   assert.ok(nextPrompt.includes("(Roll)"));
   assert.ok(
     nextPrompt.includes(
@@ -2629,7 +2641,7 @@ test("Back off clears the pending check without revealing the abandoned result",
     assert.equal(JSON.stringify(turn).includes(hidden), false, `raw back off turn leaked ${hidden}`);
   }
 
-  const promptUser = host.models.calls.chatInputs[2].messages[2].content;
+  const promptUser = host.models.calls.chatInputs[2].messages[1].content;
   assert.ok(promptUser.includes(CHECK_OFFER.stake));
   assert.equal(
     /dice|total|band|outcome|revealed/i.test(promptUser),
@@ -2786,14 +2798,15 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
       ]);
       const triggeredView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${started.body.turnId}`);
       assert.equal(triggeredView.status, 200, JSON.stringify(triggeredView.body));
-      const viewPressure = triggeredView.body.turn.stateAfter.pressures.find(
-        (entry) => entry.id === "pressure:1",
-      );
-      assert.equal(viewPressure.status, "triggered");
-      assert.equal(viewPressure.consequence, "The river is sealed.");
-      assert.equal(Object.hasOwn(viewPressure, "nextMove"), false);
-      assert.equal(Object.hasOwn(viewPressure, "goal"), false);
-      assert.deepEqual(triggeredView.body.turn.stateAfter.causeLog, rollTurn.stateAfter.causeLog);
+      assert.equal("pressures" in triggeredView.body.turn.stateAfter, false);
+      assert.equal("causeLog" in triggeredView.body.turn.stateAfter, false);
+      assert.equal(JSON.stringify(triggeredView.body).includes("The river is sealed."), false);
+      const triggeredPlans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+      assert.equal(triggeredPlans.status, 200, JSON.stringify(triggeredPlans.body));
+      const planPressure = triggeredPlans.body.pressures.find((entry) => entry.id === "pressure:1");
+      assert.equal(planPressure.status, "triggered");
+      assert.equal(planPressure.consequence, "The river is sealed.");
+      assert.deepEqual(triggeredPlans.body.causeLog, rollTurn.stateAfter.causeLog.slice(-10));
     } else {
       assert.equal(rollTurn.stateAfter.causeLog.length, 4);
       assert.equal(pressure.lastMoveStoryPoint, 5);
@@ -2840,7 +2853,7 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
           selectedStoryPoint: 4,
           deliveries: 1,
         });
-        const try2Prompt = host.models.calls.chatInputs[3].messages[2].content;
+        const try2Prompt = host.models.calls.chatInputs[3].messages[1].content;
         assert.ok(try2Prompt.includes("Move id: move:4:pressure:1"));
         assert.ok(try2Prompt.includes("Close the gates"));
       } else if (cycle === 2) {
@@ -2849,7 +2862,7 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
         assert.equal(tryTurn.move, null);
         assert.equal(tryTurn.stateAfter.pendingMove, null);
         assert.deepEqual(tryTurn.stateAfter.carriedEvents, []);
-        const try3Prompt = host.models.calls.chatInputs[5].messages[2].content;
+        const try3Prompt = host.models.calls.chatInputs[5].messages[1].content;
         assert.ok(try3Prompt.includes("move:4:pressure:1"));
         assert.ok(try3Prompt.includes("happened offscreen at story point 5: Close the gates"));
       } else {
@@ -2857,7 +2870,7 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
         assert.equal(currentPending.offer.pressureId, undefined);
         assert.equal(tryTurn.move, null);
         assert.deepEqual(tryTurn.stateAfter.carriedEvents, []);
-        const try4Prompt = host.models.calls.chatInputs[7].messages[2].content;
+        const try4Prompt = host.models.calls.chatInputs[7].messages[1].content;
         assert.ok(try4Prompt.includes("Pressure pressure:1 triggered at story point 7"));
         assert.ok(try4Prompt.includes("The river is sealed."));
       }
@@ -2868,7 +2881,7 @@ test("a linked Miss advances the pressure clock once and carries a full-clock tr
     kind: "say",
     text: "Face the flood.",
   });
-  const nextPrompt = host.models.calls.chatInputs[9].messages[2].content;
+  const nextPrompt = host.models.calls.chatInputs[9].messages[1].content;
   assert.equal(nextPrompt.includes("Carried events"), false);
   const nextTurn = host.documents.peek(nextAct.turnId).data;
   assert.deepEqual(nextTurn.stateAfter.carriedEvents, []);
@@ -3019,16 +3032,27 @@ test("a selected world move is delivered, acknowledged shown, and replayed witho
 
   const view = await host.invoke("GET", `/campaigns/${campaignId}/turns/${moved.turnId}`);
   assert.equal(view.status, 200, JSON.stringify(view.body));
-  assert.deepEqual(view.body.turn.move, {
-    id: "move:4:pressure:1",
-    pressureId: "pressure:1",
-    delivery: 1,
-    outcome: "shown",
-    ack: "shown",
-    text: "Close the gates",
+  assert.equal(Object.hasOwn(view.body.turn, "move"), false);
+  assert.equal("pendingMove" in view.body.turn.stateAfter, false);
+  assert.equal("causeLog" in view.body.turn.stateAfter, false);
+  assert.equal(JSON.stringify(view.body).includes("Close the gates"), false);
+  const gmView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${moved.turnId}?gm=1`);
+  assert.equal(gmView.status, 200, JSON.stringify(gmView.body));
+  assert.deepEqual(gmView.body.gm, {
+    move: {
+      id: "move:4:pressure:1",
+      pressureId: "pressure:1",
+      text: "Close the gates",
+      delivery: 1,
+      outcome: "shown",
+      ack: "shown",
+    },
   });
-  assert.equal(view.body.turn.stateAfter.pendingMove, null);
-  assert.deepEqual(view.body.turn.stateAfter.causeLog, turn.stateAfter.causeLog);
+  assert.equal(JSON.stringify(gmView.body).includes("rngKey"), false);
+  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plans.status, 200, JSON.stringify(plans.body));
+  assert.deepEqual(plans.body.causeLog, turn.stateAfter.causeLog);
+  assert.deepEqual(plans.body.move, gmView.body.gm.move);
   assert.equal(
     callCount(host.documents, "list", (entry) => entry.kind === "turn"),
     0,
@@ -3098,27 +3122,13 @@ test("a deferred move stays pending, is redacted in public views, survives a cor
 
   const turnView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${deferred.turnId}`);
   assert.equal(turnView.status, 200, JSON.stringify(turnView.body));
-  assert.deepEqual(turnView.body.turn.stateAfter.pendingMove, {
-    id: "move:4:pressure:1",
-    pressureId: "pressure:1",
-    deliveries: 1,
-  });
-  assert.deepEqual(turnView.body.turn.move, {
-    id: "move:4:pressure:1",
-    pressureId: "pressure:1",
-    delivery: 1,
-    outcome: "deferred",
-    ack: "deferred",
-  });
+  assert.equal("pendingMove" in turnView.body.turn.stateAfter, false);
+  assert.equal(Object.hasOwn(turnView.body.turn, "move"), false);
   assert.equal(JSON.stringify(turnView.body).includes("Close the gates"), false);
   assert.equal(JSON.stringify(turnView.body).includes("selectedStoryPoint"), false);
   assertNoHiddenKeys(turnView.body, "deferred move turn view");
   const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
-  assert.deepEqual(detail.body.headTurn.stateAfter.pendingMove, {
-    id: "move:4:pressure:1",
-    pressureId: "pressure:1",
-    deliveries: 1,
-  });
+  assert.equal("pendingMove" in detail.body.headTurn.stateAfter, false);
   assert.equal(JSON.stringify(detail.body).includes("Close the gates"), false);
   assertNoHiddenKeys(detail.body, "deferred move campaign detail");
   const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
@@ -3129,6 +3139,14 @@ test("a deferred move stays pending, is redacted in public views, survives a cor
     text: "Close the gates",
     selectedStoryPoint: 4,
     deliveries: 1,
+  });
+  assert.deepEqual(plans.body.move, {
+    id: "move:4:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    delivery: 1,
+    outcome: "deferred",
+    ack: "deferred",
   });
 
   const callsBeforeCorrection = host.models.calls.chatComplete;
@@ -3160,13 +3178,14 @@ test("a deferred move stays pending, is redacted in public views, survives a cor
     canonicalJson(act3Turn.stateAfter.causeLog),
   );
   const correctionView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${corrected.body.turnId}`);
-  assert.equal(correctionView.body.turn.move, null);
-  assert.deepEqual(correctionView.body.turn.stateAfter.pendingMove, {
-    id: "move:4:pressure:1",
-    pressureId: "pressure:1",
-    deliveries: 1,
-  });
+  assert.equal(Object.hasOwn(correctionView.body.turn, "move"), false);
+  assert.equal("pendingMove" in correctionView.body.turn.stateAfter, false);
   assert.equal(JSON.stringify(correctionView.body).includes("Close the gates"), false);
+  const correctionGm = await host.invoke(
+    "GET",
+    `/campaigns/${campaignId}/turns/${corrected.body.turnId}?gm=1`,
+  );
+  assert.deepEqual(correctionGm.body.gm, { move: null });
 
   const offscreen = await commitAct(host.invoke, campaignId, "req-act-4", "req-corr-move", {
     kind: "say",
@@ -3207,17 +3226,22 @@ test("a deferred move stays pending, is redacted in public views, survives a cor
     },
   ]);
   const act4View = await host.invoke("GET", `/campaigns/${campaignId}/turns/${offscreen.turnId}`);
-  assert.deepEqual(act4View.body.turn.move, {
-    id: "move:4:pressure:1",
-    pressureId: "pressure:1",
-    delivery: 2,
-    outcome: "offscreen",
-    text: "Close the gates",
+  assert.equal(Object.hasOwn(act4View.body.turn, "move"), false);
+  assert.equal("causeLog" in act4View.body.turn.stateAfter, false);
+  assert.equal("pendingMove" in act4View.body.turn.stateAfter, false);
+  const act4Gm = await host.invoke("GET", `/campaigns/${campaignId}/turns/${offscreen.turnId}?gm=1`);
+  assert.deepEqual(act4Gm.body.gm, {
+    move: {
+      id: "move:4:pressure:1",
+      pressureId: "pressure:1",
+      text: "Close the gates",
+      delivery: 2,
+      outcome: "offscreen",
+    },
   });
-  assert.deepEqual(act4View.body.turn.stateAfter.causeLog, act4Turn.stateAfter.causeLog);
-  assert.equal(act4View.body.turn.stateAfter.pendingMove, null);
   const plansAfter = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
   assert.equal(plansAfter.body.pendingMove, null);
+  assert.deepEqual(plansAfter.body.causeLog, act4Turn.stateAfter.causeLog);
   assert.equal(
     callCount(host.documents, "list", (entry) => entry.kind === "turn"),
     0,
@@ -3255,7 +3279,7 @@ test("cancelling a move-carrying turn leaves the head and pending move unchanged
   });
   assert.equal(started.status, 202, JSON.stringify(started.body));
   await waitForCondition(() => host.models.calls.chatComplete === 4, "pending move act call");
-  const prompt = host.models.calls.chatInputs[3].messages[2].content;
+  const prompt = host.models.calls.chatInputs[3].messages[1].content;
   assert.ok(prompt.includes("Move id: move:4:pressure:1"));
   const cancel = await host.invoke("POST", `/jobs/${started.body.jobId}/cancel`);
   assert.equal(cancel.status, 200, JSON.stringify(cancel.body));

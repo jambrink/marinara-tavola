@@ -1,5 +1,6 @@
-import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
-import { CHECK_ID_PATTERN, type CheckBand, type PublicPendingCheck } from "../core/check.ts";
+import { CAMPAIGN_LIMITS, isValidCampaignId, mergeContentBoundaries } from "../core/campaign.ts";
+import { codePointLength } from "../core/canonical.ts";
+import { CHECK_BAND_LABELS, CHECK_ID_PATTERN, type CheckBand, type CheckTier } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { FACT_KINDS, PROBE_LIMITS, type ActActionKind, type ChoiceKind } from "../core/limits.ts";
@@ -20,8 +21,7 @@ export const CAMPAIGN_TEXT_FIELDS = [
   "writingDirections",
   "playerName",
   "playerDescription",
-  "contentSetting",
-  "contentLimits",
+  "contentBoundaries",
 ] as const;
 
 export type CampaignTextField = (typeof CAMPAIGN_TEXT_FIELDS)[number];
@@ -33,8 +33,7 @@ export interface CampaignFieldsShape {
   writingDirections: string;
   playerName: string;
   playerDescription: string;
-  contentSetting: string;
-  contentLimits: string;
+  contentBoundaries: string;
 }
 
 export interface CampaignDraftState {
@@ -53,20 +52,43 @@ export const CAMPAIGN_FIELD_LIMITS: Readonly<Record<CampaignTextField, number>> 
   writingDirections: CAMPAIGN_LIMITS.writingDirectionsMax,
   playerName: CAMPAIGN_LIMITS.playerNameMax,
   playerDescription: CAMPAIGN_LIMITS.playerDescriptionMax,
-  contentSetting: CAMPAIGN_LIMITS.contentSettingMax,
-  contentLimits: CAMPAIGN_LIMITS.contentLimitsMax,
+  contentBoundaries: CAMPAIGN_LIMITS.contentBoundariesMax,
 });
 
 export const CAMPAIGN_FIELD_LABELS: Readonly<Record<CampaignTextField, string>> = Object.freeze({
-  title: "Title",
+  title: "Campaign title",
   premise: "Premise",
   tone: "Tone",
-  writingDirections: "Writing directions",
-  playerName: "Player name",
-  playerDescription: "Player description",
-  contentSetting: "Content setting",
-  contentLimits: "Content limits",
+  writingDirections: "Writing directions (optional)",
+  playerName: "Character name",
+  playerDescription: "Character description",
+  contentBoundaries: "Content ratings / boundaries",
 });
+
+export const CAMPAIGN_FIELD_HELP: Readonly<Record<CampaignTextField, string>> = Object.freeze({
+  title: "The name in your Campaigns list.",
+  premise: "The world and where the story starts; the kind of game you want is enough.",
+  tone: "How the story should feel.",
+  writingDirections:
+    "Point of view, tense, pacing, things to avoid; default is second person, present tense.",
+  playerName: "The name the narrator uses for your character.",
+  playerDescription: "Look, skills, personality, and pronouns.",
+  contentBoundaries:
+    "How intense the story may get, and what must never or always happen. The world setting goes in Premise.",
+});
+
+export const CAMPAIGN_FIELD_EXAMPLES: Readonly<Record<CampaignTextField, string>> = Object.freeze({
+  title: "The Lily of Vantryl",
+  premise: "Aethelgard, a century after the demon war. My character arrives in a port city; choose why.",
+  tone: "Hopeful high fantasy with anime energy; banter, real danger, no grimdark.",
+  writingDirections: "Keep turns short. One new character per scene.",
+  playerName: 'Lillia "Lily" Moonwhisper',
+  playerDescription: 'A mischievous elf rogue… goes by "Lily".',
+  contentBoundaries:
+    "Violence is fine; no excessive gore. Romance and adult content allowed between consenting adults. Never harm animals. Avoid body horror.",
+});
+
+export const CAMPAIGN_FIELD_COUNTER_THRESHOLD = 0.8;
 
 export interface CampaignFieldLayoutEntry {
   field: CampaignTextField;
@@ -82,8 +104,7 @@ export const CAMPAIGN_FIELD_LAYOUT: readonly CampaignFieldLayoutEntry[] = Object
   { field: "writingDirections", multiline: true, rows: 4, required: false },
   { field: "playerName", multiline: false, required: true },
   { field: "playerDescription", multiline: true, rows: 3, required: false },
-  { field: "contentSetting", multiline: true, rows: 2, required: false },
-  { field: "contentLimits", multiline: true, rows: 3, required: false },
+  { field: "contentBoundaries", multiline: true, rows: 3, required: false },
 ]);
 
 export function emptyCampaignFields(): CampaignFieldsShape {
@@ -94,8 +115,7 @@ export function emptyCampaignFields(): CampaignFieldsShape {
     writingDirections: "",
     playerName: "",
     playerDescription: "",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
   };
 }
 
@@ -118,8 +138,38 @@ export function changedCampaignFields(
   return changes;
 }
 
-function clampField(field: CampaignTextField, value: string): string {
-  return value.slice(0, CAMPAIGN_FIELD_LIMITS[field]);
+export interface CampaignFieldLimitState {
+  field: CampaignTextField;
+  length: number;
+  max: number;
+  showCounter: boolean;
+  over: boolean;
+  error: string | null;
+}
+
+// Field text is never truncated. The UI shows a counter near the limit and an
+// error over it, and Save and Start are blocked until the text is in range.
+export function campaignFieldLimitState(field: CampaignTextField, value: string): CampaignFieldLimitState {
+  const max = CAMPAIGN_FIELD_LIMITS[field];
+  const length = codePointLength(value);
+  const showCounter = length > max * CAMPAIGN_FIELD_COUNTER_THRESHOLD;
+  const over = length > max;
+  return {
+    field,
+    length,
+    max,
+    showCounter,
+    over,
+    error: over ? `${CAMPAIGN_FIELD_LABELS[field]} can have at most ${max} characters.` : null,
+  };
+}
+
+export function campaignFieldsOverLimit(fields: CampaignFieldsShape): CampaignTextField[] {
+  const result: CampaignTextField[] = [];
+  for (const field of CAMPAIGN_TEXT_FIELDS) {
+    if (campaignFieldLimitState(field, fields[field] ?? "").over) result.push(field);
+  }
+  return result;
 }
 
 export function normalizeCampaignConnectionId(value: unknown): string | null {
@@ -131,7 +181,7 @@ export function normalizeCampaignConnectionId(value: unknown): string | null {
 export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState {
   const fields = emptyCampaignFields();
   for (const field of CAMPAIGN_TEXT_FIELDS) {
-    fields[field] = clampField(field, typeof source[field] === "string" ? source[field] : "");
+    fields[field] = typeof source[field] === "string" ? source[field] : "";
   }
   return { fields, narratorConnectionId: normalizeCampaignConnectionId(source.narratorConnectionId) };
 }
@@ -142,7 +192,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function serializeCampaignDraft(draft: CampaignDraftState): string {
   const fields = emptyCampaignFields();
-  for (const field of CAMPAIGN_TEXT_FIELDS) fields[field] = clampField(field, draft.fields[field] ?? "");
+  for (const field of CAMPAIGN_TEXT_FIELDS) fields[field] = draft.fields[field] ?? "";
   const connection = normalizeCampaignConnectionId(draft.narratorConnectionId);
   return JSON.stringify({ fields, narratorConnectionId: connection });
 }
@@ -161,7 +211,18 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     const value = parsed.fields[field];
     if (value === undefined) continue;
     if (typeof value !== "string") return null;
-    fields[field] = clampField(field, value);
+    fields[field] = value;
+  }
+  // 0.2.0 drafts keep the old content setting and limits keys. Merge them only
+  // when the new merged field is absent, so newer drafts stay authoritative.
+  if (parsed.fields.contentBoundaries === undefined) {
+    const contentSetting = parsed.fields.contentSetting;
+    const contentLimits = parsed.fields.contentLimits;
+    if (contentSetting !== undefined && typeof contentSetting !== "string") return null;
+    if (contentLimits !== undefined && typeof contentLimits !== "string") return null;
+    if (contentSetting !== undefined || contentLimits !== undefined) {
+      fields.contentBoundaries = mergeContentBoundaries(contentSetting ?? "", contentLimits ?? "");
+    }
   }
   return { fields, narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId) };
 }
@@ -190,7 +251,7 @@ export function applyPendingFieldChange(
   const base = pendingSettingsBase(pending, campaignId);
   return {
     ...base,
-    fieldEdits: { ...base.fieldEdits, [field]: clampField(field, value) },
+    fieldEdits: { ...base.fieldEdits, [field]: value },
   };
 }
 
@@ -223,7 +284,7 @@ export function settingsDisplayValues(
     for (const field of CAMPAIGN_TEXT_FIELDS) {
       if (!Object.prototype.hasOwnProperty.call(pending.fieldEdits, field)) continue;
       const value = pending.fieldEdits[field];
-      if (typeof value === "string") fields[field] = clampField(field, value);
+      if (typeof value === "string") fields[field] = value;
     }
   }
   const narratorConnectionId = pending?.connection
@@ -1660,67 +1721,81 @@ export function resolutionActionAvailable(input: {
 }
 
 export function checkBandLabel(band: CheckBand | string): string {
-  if (band === "success") return "Success";
-  if (band === "cost") return "Success with cost";
-  if (band === "miss") return "Miss";
+  if (band === "success" || band === "cost" || band === "miss") return CHECK_BAND_LABELS[band];
   return band;
 }
 
-export function formatCheckFraction(numerator: string, denominator: string): string {
-  return `${numerator}/${denominator}`;
+export const CHECK_TIER_LABELS: Readonly<Record<CheckTier, string>> = Object.freeze({
+  easy: "Easy",
+  risky: "Risky",
+  hard: "Hard",
+});
+
+export function checkTierLabel(tier: CheckTier | string | null | undefined): string | null {
+  if (tier === "easy" || tier === "risky" || tier === "hard") return CHECK_TIER_LABELS[tier];
+  return null;
 }
 
-export function formatApproxPercent(percentApprox: number): string {
-  const safe = Number.isFinite(percentApprox) ? Math.max(0, Math.min(100, Math.round(percentApprox))) : 0;
-  return `approx. ${safe}%`;
+export function formatWholePercent(percent: number): string {
+  const safe = Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : 0;
+  return `${safe}%`;
 }
 
-export interface CheckProbabilityRow {
+export interface PublicCheckRow {
   key: "success" | "cost" | "miss";
   label: string;
-  numerator: string;
-  denominator: string;
-  fraction: string;
-  approxPercent: string;
+  percent: number;
+  percentText: string;
+  detail: string;
 }
 
-export function checkProbabilityRows(
-  probabilities: PublicPendingCheck["probabilities"],
-): CheckProbabilityRow[] {
-  const denominator = typeof probabilities.denominator === "string" ? probabilities.denominator : "";
+// Normal check panel rows. The labels come from the core band table and each
+// percentage is a whole number. The cost and miss text stay on their band rows.
+export function publicCheckRows(check: {
+  percent?: { success?: unknown; cost?: unknown; miss?: unknown };
+  onCost?: unknown;
+  onMiss?: unknown;
+}): PublicCheckRow[] {
+  const percent = check.percent ?? {};
+  const numberOrZero = (value: unknown): number => (typeof value === "number" ? value : 0);
   const entries: Array<{
     key: "success" | "cost" | "miss";
-    label: string;
-    numerator: string;
-    percent: number;
+    value: unknown;
+    detail: string;
   }> = [
-    {
-      key: "success",
-      label: checkBandLabel("success"),
-      numerator: typeof probabilities.success === "string" ? probabilities.success : "",
-      percent: probabilities.successPercentApprox,
-    },
+    { key: "success", value: percent.success, detail: "" },
     {
       key: "cost",
-      label: checkBandLabel("cost"),
-      numerator: typeof probabilities.cost === "string" ? probabilities.cost : "",
-      percent: probabilities.costPercentApprox,
+      value: percent.cost,
+      detail: typeof check.onCost === "string" ? check.onCost : "",
     },
     {
       key: "miss",
-      label: checkBandLabel("miss"),
-      numerator: typeof probabilities.miss === "string" ? probabilities.miss : "",
-      percent: probabilities.missPercentApprox,
+      value: percent.miss,
+      detail: typeof check.onMiss === "string" ? check.onMiss : "",
     },
   ];
-  return entries.map((entry) => ({
-    key: entry.key,
-    label: entry.label,
-    numerator: entry.numerator,
-    denominator,
-    fraction: formatCheckFraction(entry.numerator, denominator),
-    approxPercent: formatApproxPercent(entry.percent),
-  }));
+  return entries.map((entry) => {
+    const safe = Number.isFinite(numberOrZero(entry.value))
+      ? Math.max(0, Math.min(100, Math.round(numberOrZero(entry.value))))
+      : 0;
+    return {
+      key: entry.key,
+      label: checkBandLabel(entry.key),
+      percent: safe,
+      percentText: formatWholePercent(safe),
+      detail: entry.detail,
+    };
+  });
+}
+
+export function publicCheckActionText(
+  turn: { checkAction?: unknown; action?: { text?: unknown } | null } | null,
+): string | null {
+  const checkAction = turn?.checkAction;
+  if (typeof checkAction === "string" && checkAction.trim().length > 0) return checkAction;
+  const text = turn?.action?.text;
+  return typeof text === "string" && text.trim().length > 0 ? text : null;
 }
 
 export interface TurnRollDisplay {
@@ -1884,6 +1959,115 @@ export function formatElapsedTime(ms: number): string {
   return `${minutes}:${pad(seconds)}`;
 }
 
+export const WAITING_PHASE_LABEL = "Writing the story…";
+export const WAITING_SLOW_AFTER_MS = 20_000;
+export const WAITING_STILL_AFTER_MS = 90_000;
+export const WAITING_SLOW_HINT = "Slow models can take a minute or two.";
+export const WAITING_STILL_HINT = "Still working. You can cancel or keep waiting.";
+export const WAITING_STILL_NO_CANCEL_HINT = "Still working. Keep waiting.";
+
+export interface WaitingDisplay {
+  phaseLabel: string;
+  elapsedMs: number;
+  elapsedSeconds: number;
+  elapsedText: string;
+  hint: string | null;
+  narratorLabel: string | null;
+}
+
+// Play waiting text. The phase label, real elapsed seconds, and Narrator model
+// name are always present; the two hints appear at 20 s and 90 s.
+export function waitingDisplay(
+  elapsedMs: number,
+  narratorLabel: string | null = null,
+  canCancel = true,
+): WaitingDisplay {
+  const safe = Number.isFinite(elapsedMs) && elapsedMs > 0 ? Math.floor(elapsedMs) : 0;
+  const hint =
+    safe >= WAITING_STILL_AFTER_MS
+      ? canCancel
+        ? WAITING_STILL_HINT
+        : WAITING_STILL_NO_CANCEL_HINT
+      : safe >= WAITING_SLOW_AFTER_MS
+        ? WAITING_SLOW_HINT
+        : null;
+  return {
+    phaseLabel: WAITING_PHASE_LABEL,
+    elapsedMs: safe,
+    elapsedSeconds: Math.floor(safe / 1000),
+    elapsedText: formatElapsedTime(safe),
+    hint,
+    narratorLabel: typeof narratorLabel === "string" && narratorLabel.length > 0 ? narratorLabel : null,
+  };
+}
+
+// The host Connection picker returns only an ID. The model name is shown when
+// the connections route has it; the ID is the fallback only when the completed
+// response has no available model name. A null response means the request is
+// still loading, so show a neutral label instead of the raw ID.
+export const CONNECTION_LOADING_LABEL = "Loading model name";
+
+export function connectionModelLabel(
+  response: { model?: unknown; available?: unknown } | null,
+  connectionId: string | null,
+): string | null {
+  if (typeof connectionId !== "string" || connectionId.length === 0) return null;
+  if (response === null) return CONNECTION_LOADING_LABEL;
+  if (response.available === true && typeof response.model === "string" && response.model.trim().length > 0) {
+    return response.model;
+  }
+  return connectionId;
+}
+
+export function connectionValueLabel(
+  response: { model?: unknown; available?: unknown } | null,
+  connectionId: string | null,
+): string {
+  return connectionModelLabel(response, connectionId) ?? "No Narrator connection selected.";
+}
+
+export function gmNotesStorageKey(campaignId: string): string {
+  return `${SESSION_KEY_PREFIX}gm-notes:${campaignId}`;
+}
+
+export function parseGmNotesFlag(raw: string | null): boolean {
+  return raw === "1";
+}
+
+export function serializeGmNotesFlag(enabled: boolean): string | null {
+  return enabled ? "1" : null;
+}
+
+export const GM_NOTES_WORLD_HINT = "Turn on GM notes to correct pressures.";
+
+export interface CorrectionGating {
+  worldHint: string | null;
+}
+
+// Pressure records and the quest pressure link are hidden state. They render
+// only while GM notes are on; the World tab shows a hint while they are off.
+export function correctionGating(showPlans: boolean): CorrectionGating {
+  return { worldHint: showPlans ? null : GM_NOTES_WORLD_HINT };
+}
+
+export function pressureCorrectionBaseValues(plan: {
+  name?: string;
+  sign?: string;
+  status?: string;
+  goal?: string;
+  nextMove?: string;
+  consequence?: string;
+}): Record<string, string> {
+  return {
+    name: plan.name ?? "",
+    sign: plan.sign ?? "",
+    status: plan.status ?? "",
+    goal: plan.goal ?? "",
+    nextMove: plan.nextMove ?? "",
+    consequence: plan.consequence ?? "",
+  };
+}
+
 export const CAMPAIGN_STATES = ["draft", "active", "running", "invalid", "unsupported"] as const;
 export type CampaignState = (typeof CAMPAIGN_STATES)[number];
 
@@ -1991,19 +2175,6 @@ export function recentCauseEntries(
     });
 }
 
-// World view pending move line. It names the pressure and delivery count only.
-// The move text is a hidden plan and never appears here.
-export function pendingMoveNotice(
-  pendingMove: { pressureId: string; deliveries?: number } | null | undefined,
-  pressures: readonly { id: string; name?: string }[],
-): string | null {
-  if (!pendingMove) return null;
-  const pressureName = pressureDisplayName(pendingMove.pressureId, pressures);
-  const rawDeliveries = typeof pendingMove.deliveries === "number" ? pendingMove.deliveries : 0;
-  const deliveries = Number.isFinite(rawDeliveries) ? Math.min(2, Math.max(0, Math.floor(rawDeliveries))) : 0;
-  return `A world move from ${pressureName} is in motion. Delivered ${deliveries} of 2.`;
-}
-
 // Play head Turn move line. Only shown and offscreen moves reveal their
 // established text. Changed and superseded moves report their outcome with the
 // pressure name and never show text. Deferred and missing moves stay pending
@@ -2034,57 +2205,6 @@ export function turnMoveLine(
   if (move.outcome === "superseded") return `World move superseded (${pressureName})`;
   const delivery = move.delivery === 2 ? 2 : 1;
   return `A world move is pending (delivery ${delivery} of 2)`;
-}
-
-export interface TriggeredConsequenceDisplay {
-  pressureId: string;
-  pressureName: string;
-  consequence: string;
-  cause: string;
-}
-
-// Consequences that triggered in the head Turn. Uses the public cause log and a
-// triggered pressure record with its revealed consequence. Older triggers stay
-// in the World view but do not repeat on later Play heads.
-export function turnTriggeredConsequences(
-  snapshot: {
-    storyPoint: number;
-    pressures: readonly {
-      id: string;
-      name: string;
-      status: string;
-      consequence?: string;
-    }[];
-    causeLog: readonly {
-      storyPoint: number;
-      pressureId: string;
-      cause: string;
-      filled: number;
-      segments: number;
-    }[];
-  },
-  turnKind?: string,
-): TriggeredConsequenceDisplay[] {
-  if (turnKind === "correction") return [];
-  if (!snapshot || !Array.isArray(snapshot.causeLog) || !Array.isArray(snapshot.pressures)) return [];
-  const seen = new Set<string>();
-  const result: TriggeredConsequenceDisplay[] = [];
-  for (const entry of snapshot.causeLog) {
-    if (entry.storyPoint !== snapshot.storyPoint) continue;
-    if (!(entry.segments > 0 && entry.filled >= entry.segments)) continue;
-    if (seen.has(entry.pressureId)) continue;
-    const pressure = snapshot.pressures.find((candidate) => candidate.id === entry.pressureId);
-    if (!pressure || pressure.status !== "triggered") continue;
-    if (typeof pressure.consequence !== "string" || pressure.consequence.length === 0) continue;
-    seen.add(entry.pressureId);
-    result.push({
-      pressureId: entry.pressureId,
-      pressureName: pressure.name,
-      consequence: pressure.consequence,
-      cause: entry.cause,
-    });
-  }
-  return result;
 }
 
 export const CORRECTION_RECORD_KINDS = ["npc", "quest", "pressure", "fact", "scene"] as const;
@@ -2183,6 +2303,7 @@ const QUEST_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     label: "Linked pressure",
     control: "select",
     optional: true,
+    plan: true,
     optionSource: "pressureId",
   },
 ];
@@ -2382,7 +2503,7 @@ export function correctionSaveBlockReason(
   if (showPlans || !draft) return null;
   const plan = correctionPlanFields(kind);
   const hasPlanEdit = Object.keys(draft.values).some((field) => plan.includes(field));
-  return hasPlanEdit ? "Show plans to review plan edits before saving." : null;
+  return hasPlanEdit ? "Turn on GM notes to review plan edits before saving." : null;
 }
 
 export interface CorrectionDraftRow {
@@ -2571,14 +2692,13 @@ export function campaignRowAction(state: string): CampaignRowAction | null {
 }
 
 const FIELD_LABELS: Record<string, string> = {
-  title: "Title",
+  title: "Campaign title",
   premise: "Premise",
   tone: "Tone",
-  writingDirections: "Writing directions",
-  playerName: "Player name",
-  playerDescription: "Player description",
-  contentSetting: "Content setting",
-  contentLimits: "Content limits",
+  writingDirections: "Writing directions (optional)",
+  playerName: "Character name",
+  playerDescription: "Character description",
+  contentBoundaries: "Content ratings / boundaries",
   narratorConnectionId: "Narrator connection",
   expectedRevision: "Revision",
   id: "Campaign ID",

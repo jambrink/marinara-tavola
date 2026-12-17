@@ -1,12 +1,20 @@
 import type { Notice } from "../core/notices.ts";
 import type { ActActionKind } from "../core/limits.ts";
+import { PRESSURE_ID_PATTERN } from "../core/limits.ts";
 import type { CorrectionRecordKind } from "../core/correction.ts";
-import { publicPendingCheck, type CheckOffer, type PublicPendingCheck } from "../core/check.ts";
+import {
+  checkTierForRulesVersion,
+  publicCheckView,
+  type CheckOffer,
+  type CheckTier,
+  type PublicCheckView,
+} from "../core/check.ts";
 import type { MoveAckOutcome } from "../core/limits.ts";
 import type { TurnMove, TurnMoveOutcome } from "../core/moves.ts";
 import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
 import type { TurnBackOff, TurnDocument, TurnKind, TurnModelUsage, TurnRoll } from "../core/turn.ts";
 import type {
+  WorldCarriedEvent,
   WorldCauseLogEntry,
   WorldFact,
   WorldNpc,
@@ -26,8 +34,9 @@ export interface TurnModelView {
   repairSucceeded: boolean;
 }
 
-// Public snapshot DTO. Plans, keys, counters, and private state stay out of
-// client responses. Every field is selected from an explicit allow-list.
+// Public snapshot DTO. Plans, keys, counters, pressures, world moves, and the
+// cause log stay out of normal client responses. Every field is selected from
+// an explicit allow-list.
 export interface PublicNpcView {
   id: string;
   name: string;
@@ -47,39 +56,6 @@ export interface PublicQuestView {
   stakes?: string;
   giverId?: string;
   involvedIds: string[];
-  pressureId?: string;
-}
-
-export interface PublicPressureView {
-  id: string;
-  name: string;
-  sign: string;
-  status: WorldPressure["status"];
-  clock: { segments: number; filled: number };
-  cadence: number;
-  actorId?: string;
-  // The stored consequence is revealed only after the pressure is triggered.
-  consequence?: string;
-}
-
-// A pending move text is the hidden nextMove plan. Normal views expose only
-// its identity and delivery count.
-export interface PublicPendingMoveView {
-  id: string;
-  pressureId: string;
-  deliveries: 0 | 1;
-}
-
-// A Turn move whose outcome is shown or offscreen is established as written,
-// so its text may be shown. Changed, superseded, deferred, and missing moves
-// still hide its text.
-export interface PublicTurnMoveView {
-  id: string;
-  pressureId: string;
-  delivery: 1 | 2;
-  outcome: TurnMoveOutcome;
-  ack?: MoveAckOutcome;
-  text?: string;
 }
 
 export interface PublicFactView {
@@ -101,12 +77,14 @@ export interface PublicWorldSnapshot {
   storyPoint: number;
   npcs: PublicNpcView[];
   quests: PublicQuestView[];
-  pressures: PublicPressureView[];
   facts: PublicFactView[];
   scene: PublicSceneView;
-  pendingCheck: PublicPendingCheck | null;
-  pendingMove: PublicPendingMoveView | null;
-  causeLog: WorldCauseLogEntry[];
+  pendingCheck: PublicCheckView | null;
+}
+
+export interface PublicNoticeView {
+  code: string;
+  message: string;
 }
 
 export interface TurnActionView {
@@ -122,6 +100,7 @@ export interface TurnCorrectionEditView {
 
 export interface TurnCorrectionView {
   edits: TurnCorrectionEditView[];
+  summary?: string;
 }
 
 export interface TurnView {
@@ -135,22 +114,67 @@ export interface TurnView {
   rulesVersion: number;
   createdAt: string;
   action: TurnActionView | null;
+  checkAction: string | null;
   correction: TurnCorrectionView | null;
-  check: CheckOffer | null;
+  check: PublicCheckView | null;
   roll: TurnRoll | null;
   backOff: TurnBackOff | null;
-  move: PublicTurnMoveView | null;
   beats: ValidatedBeat[];
   recap: string;
   choices: ValidatedChoice[];
-  notices: Notice[];
+  notices: PublicNoticeView[];
   stateAfter: PublicWorldSnapshot;
   model: TurnModelView | null;
 }
 
+export interface TurnPlansNpc {
+  id: string;
+  want?: string;
+  nextAction?: string;
+}
+
+export interface TurnPlansPressure {
+  id: string;
+  name: string;
+  goal: string;
+  sign: string;
+  nextMove: string;
+  consequence: string;
+  actorId?: string;
+  status: WorldPressure["status"];
+  clock: { segments: number; filled: number };
+  cadence: number;
+  lastMoveStoryPoint: number;
+  nudgedStoryPoint: number | null;
+}
+
+export interface TurnPlansPendingCheck {
+  id: string;
+  tier: CheckTier | null;
+  count: number;
+  sides: number;
+  thresholds: { successAt: number; costAt: number };
+  pressureId: string | null;
+}
+
+export interface TurnPlansMove {
+  id: string;
+  pressureId: string;
+  text: string;
+  delivery: 1 | 2;
+  outcome: TurnMoveOutcome;
+  ack?: MoveAckOutcome;
+}
+
+export interface TurnPlansQuest {
+  id: string;
+  pressureId: string | null;
+}
+
 export interface TurnPlansView {
-  npcs: Array<{ id: string; want?: string; nextAction?: string }>;
-  pressures: Array<{ id: string; goal: string; nextMove: string; consequence: string }>;
+  npcs: TurnPlansNpc[];
+  pressures: TurnPlansPressure[];
+  quests: TurnPlansQuest[];
   pendingMove: {
     id: string;
     pressureId: string;
@@ -158,23 +182,56 @@ export interface TurnPlansView {
     selectedStoryPoint: number;
     deliveries: 0 | 1;
   } | null;
+  move: TurnPlansMove | null;
+  causeLog: WorldCauseLogEntry[];
+  carriedEvents: WorldCarriedEvent[];
+  pendingCheck: TurnPlansPendingCheck | null;
 }
 
-// Explicit Show plans projection. Only the dedicated plans route uses it, so
-// it is the one route that reveals hidden plans and the pending move text.
-export function plansView(turn: TurnDocument): TurnPlansView {
-  const pending = turn.stateAfter.pendingMove;
+export interface TurnGmView {
+  move: TurnPlansMove | null;
+}
+
+function plansMoveView(move: TurnMove): TurnPlansMove {
   return {
-    npcs: turn.stateAfter.npcs.map((npc) => ({
+    id: move.id,
+    pressureId: move.pressureId,
+    text: move.text,
+    delivery: move.delivery,
+    outcome: move.outcome,
+    ...(move.ack !== undefined ? { ack: move.ack } : {}),
+  };
+}
+
+// Explicit GM notes projection. Only the dedicated plans route and a Turn
+// request with gm=1 use these views. Neither includes the pending check result.
+export function plansView(turn: TurnDocument): TurnPlansView {
+  const snapshot = turn.stateAfter;
+  const pending = snapshot.pendingMove;
+  const pendingCheck = snapshot.pendingCheck;
+  return {
+    npcs: snapshot.npcs.map((npc) => ({
       id: npc.id,
       ...(npc.want !== undefined ? { want: npc.want } : {}),
       ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),
     })),
-    pressures: turn.stateAfter.pressures.map((pressure) => ({
+    pressures: snapshot.pressures.map((pressure) => ({
       id: pressure.id,
+      name: pressure.name,
       goal: pressure.goal,
+      sign: pressure.sign,
       nextMove: pressure.nextMove,
       consequence: pressure.consequence,
+      ...(pressure.actorId !== undefined ? { actorId: pressure.actorId } : {}),
+      status: pressure.status,
+      clock: { segments: pressure.clock.segments, filled: pressure.clock.filled },
+      cadence: pressure.cadence,
+      lastMoveStoryPoint: pressure.lastMoveStoryPoint,
+      nudgedStoryPoint: pressure.nudgedStoryPoint,
+    })),
+    quests: snapshot.quests.map((quest) => ({
+      id: quest.id,
+      pressureId: quest.pressureId ?? null,
     })),
     pendingMove:
       pending === null
@@ -186,6 +243,29 @@ export function plansView(turn: TurnDocument): TurnPlansView {
             selectedStoryPoint: pending.selectedStoryPoint,
             deliveries: pending.deliveries,
           },
+    move: turn.move ? plansMoveView(turn.move) : null,
+    causeLog: snapshot.causeLog.slice(-10).map((entry) => ({ ...entry })),
+    carriedEvents: snapshot.carriedEvents.map((event) => ({ ...event })),
+    pendingCheck:
+      pendingCheck === null
+        ? null
+        : {
+            id: pendingCheck.id,
+            tier: checkTierForRulesVersion(pendingCheck.rulesVersion, pendingCheck.offer),
+            count: pendingCheck.offer.count,
+            sides: pendingCheck.offer.sides,
+            thresholds: {
+              successAt: pendingCheck.offer.successAt,
+              costAt: pendingCheck.offer.costAt,
+            },
+            pressureId: pendingCheck.offer.pressureId ?? null,
+          },
+  };
+}
+
+export function turnGmView(turn: TurnDocument): TurnGmView {
+  return {
+    move: turn.move ? plansMoveView(turn.move) : null,
   };
 }
 
@@ -211,20 +291,6 @@ function publicQuestView(quest: WorldQuest): PublicQuestView {
     ...(quest.stakes !== undefined ? { stakes: quest.stakes } : {}),
     ...(quest.giverId !== undefined ? { giverId: quest.giverId } : {}),
     involvedIds: [...quest.involvedIds],
-    ...(quest.pressureId !== undefined ? { pressureId: quest.pressureId } : {}),
-  };
-}
-
-function publicPressureView(pressure: WorldPressure): PublicPressureView {
-  return {
-    id: pressure.id,
-    name: pressure.name,
-    sign: pressure.sign,
-    status: pressure.status,
-    clock: { segments: pressure.clock.segments, filled: pressure.clock.filled },
-    cadence: pressure.cadence,
-    ...(pressure.actorId !== undefined ? { actorId: pressure.actorId } : {}),
-    ...(pressure.status === "triggered" ? { consequence: pressure.consequence } : {}),
   };
 }
 
@@ -233,7 +299,9 @@ function publicFactView(fact: WorldFact): PublicFactView {
     id: fact.id,
     text: fact.text,
     ...(fact.kind !== undefined ? { kind: fact.kind } : {}),
-    ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
+    ...(fact.aboutId !== undefined && !PRESSURE_ID_PATTERN.test(fact.aboutId)
+      ? { aboutId: fact.aboutId }
+      : {}),
     status: fact.status,
   };
 }
@@ -245,24 +313,35 @@ function publicSceneView(scene: WorldScene): PublicSceneView {
   };
 }
 
-function publicPendingMoveView(snapshot: WorldSnapshot): PublicPendingMoveView | null {
-  const pending = snapshot.pendingMove;
-  if (pending === null) return null;
-  return { id: pending.id, pressureId: pending.pressureId, deliveries: pending.deliveries };
+const HIDDEN_CORRECTION_FIELDS = new Set(["want", "nextAction", "pressureId"]);
+
+function publicCorrectionView(turn: TurnDocument): TurnCorrectionView | null {
+  if (turn.kind !== "correction" || turn.request.kind !== "correction") return null;
+  const edits: TurnCorrectionEditView[] = [];
+  for (const edit of turn.request.edits) {
+    if (edit.kind === "pressure") continue;
+    const fields = Object.keys(edit.changes).filter((field) => !HIDDEN_CORRECTION_FIELDS.has(field));
+    if (fields.length === 0) continue;
+    edits.push({
+      kind: edit.kind,
+      ...(edit.kind === "scene" ? {} : { id: edit.id }),
+      fields,
+    });
+  }
+  return edits.length === 0 ? { edits: [], summary: "GM records corrected" } : { edits };
 }
 
-function publicTurnMoveView(move: TurnMove): PublicTurnMoveView {
-  // "changed" means the hidden plan was altered, so its text stays hidden.
-  // Only a shown move and an offscreen move are established as written.
-  const established = move.outcome === "shown" || move.outcome === "offscreen";
-  return {
-    id: move.id,
-    pressureId: move.pressureId,
-    delivery: move.delivery,
-    outcome: move.outcome,
-    ...(move.ack !== undefined ? { ack: move.ack } : {}),
-    ...(established ? { text: move.text } : {}),
-  };
+const HIDDEN_NOTICE_PATH_PREFIXES = ["changes.pressures", "check.pressureId", "moveAck", "move"] as const;
+const HIDDEN_NOTICE_CODES = new Set(["regenerate_move_ack_ignored", "opening_single_pressure"]);
+
+function publicNotices(notices: readonly Notice[]): PublicNoticeView[] {
+  const result: PublicNoticeView[] = [];
+  for (const notice of notices) {
+    if (HIDDEN_NOTICE_CODES.has(notice.code)) continue;
+    if (HIDDEN_NOTICE_PATH_PREFIXES.some((prefix) => notice.path.startsWith(prefix))) continue;
+    result.push({ code: notice.code, message: notice.message });
+  }
+  return result;
 }
 
 function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
@@ -272,31 +351,36 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
     storyPoint: snapshot.storyPoint,
     npcs: snapshot.npcs.map(publicNpcView),
     quests: snapshot.quests.map(publicQuestView),
-    pressures: snapshot.pressures.map(publicPressureView),
     facts: snapshot.facts.map(publicFactView),
     scene: publicSceneView(snapshot.scene),
-    pendingCheck: snapshot.pendingCheck === null ? null : publicPendingCheck(snapshot.pendingCheck),
-    pendingMove: publicPendingMoveView(snapshot),
-    causeLog: snapshot.causeLog.map((entry) => ({ ...entry })),
+    pendingCheck: snapshot.pendingCheck === null ? null : publicCheckView(snapshot.pendingCheck),
   };
 }
 
-export function turnView(turn: TurnDocument): TurnView {
+function publicTurnCheckView(turn: TurnDocument): PublicCheckView | null {
+  const offer: CheckOffer | undefined = turn.response.check;
+  if (!offer) return null;
+  const id = turn.stateAfter.pendingCheck?.id ?? turn.roll?.checkId;
+  if (!id) return null;
+  return publicCheckView({
+    id,
+    offer,
+    rulesVersion: turn.stateAfter.pendingCheck?.rulesVersion ?? turn.rulesVersion,
+  });
+}
+
+export function turnView(turn: TurnDocument, offeringAction: string | null = null): TurnView {
   const action: TurnActionView | null =
     turn.kind === "act" && turn.request.kind === "act"
       ? { kind: turn.request.action.kind, text: turn.request.action.text }
       : null;
-  const correction: TurnCorrectionView | null =
-    turn.kind === "correction" && turn.request.kind === "correction"
-      ? {
-          edits: turn.request.edits.map((edit) => ({
-            kind: edit.kind,
-            ...(edit.kind === "scene" ? {} : { id: edit.id }),
-            fields: Object.keys(edit.changes),
-          })),
-        }
-      : null;
-  const check: CheckOffer | null = turn.response.check ? { ...turn.response.check } : null;
+  const checkAction =
+    turn.stateAfter.pendingCheck === null
+      ? null
+      : (offeringAction ??
+        (turn.kind === "act" && turn.request.kind === "act" ? turn.request.action.text : null));
+  const correction = publicCorrectionView(turn);
+  const check = publicTurnCheckView(turn);
   const roll: TurnRoll | null = turn.roll
     ? {
         checkId: turn.roll.checkId,
@@ -306,7 +390,6 @@ export function turnView(turn: TurnDocument): TurnView {
       }
     : null;
   const backOff: TurnBackOff | null = turn.backOff ? { checkId: turn.backOff.checkId } : null;
-  const move: PublicTurnMoveView | null = turn.move ? publicTurnMoveView(turn.move) : null;
   return {
     id: turn.id,
     campaignId: turn.campaignId,
@@ -318,15 +401,15 @@ export function turnView(turn: TurnDocument): TurnView {
     rulesVersion: turn.rulesVersion,
     createdAt: turn.createdAt,
     action,
+    checkAction,
     correction,
     check,
     roll,
     backOff,
-    move,
     beats: turn.response.beats.map((beat) => ({ ...beat })),
     recap: turn.response.recap,
     choices: turn.response.choices.map((choice) => ({ ...choice })),
-    notices: turn.notices.map((notice) => ({ ...notice })),
+    notices: publicNotices(turn.notices),
     stateAfter: publicSnapshotView(turn.stateAfter),
     model: turn.model
       ? {

@@ -25,12 +25,32 @@ import {
   CAMPAIGN_TEXT_FIELDS,
   campaignDraftStorageKey,
   campaignFieldsEqual,
+  campaignFieldsOverLimit,
+  campaignFieldLimitState,
+  CONNECTION_LOADING_LABEL,
+  connectionModelLabel,
+  connectionValueLabel,
+  correctionGating,
+  gmNotesStorageKey,
+  parseGmNotesFlag,
+  pressureCorrectionBaseValues,
+  publicCheckActionText,
+  publicCheckRows,
+  serializeGmNotesFlag,
+  waitingDisplay,
+  WAITING_PHASE_LABEL,
+  WAITING_SLOW_AFTER_MS,
+  WAITING_SLOW_HINT,
+  WAITING_STILL_AFTER_MS,
+  WAITING_STILL_HINT,
+  WAITING_STILL_NO_CANCEL_HINT,
+  formatWholePercent,
   campaignRowAction,
   campaignStateLabel,
   campaignToDraft,
   changedCampaignFields,
   checkBandLabel,
-  checkProbabilityRows,
+  checkTierLabel,
   choiceKindLabel,
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
@@ -62,9 +82,7 @@ import {
   elapsedMsForJob,
   emptyCampaignFields,
   emptyComposerDraft,
-  formatApproxPercent,
   formatByteLimit,
-  formatCheckFraction,
   formatElapsedTime,
   formatIssue,
   formatPressureClock,
@@ -80,7 +98,6 @@ import {
   orderVersionEntries,
   outcomeForHead,
   parseStoredRegenerateState,
-  pendingMoveNotice,
   pressureDisplayName,
   previousVersionAvailable,
   recentCauseEntries,
@@ -97,7 +114,6 @@ import {
   serializeRegenerateState,
   turnKindLabel,
   turnMoveLine,
-  turnTriggeredConsequences,
   generateRequestId,
   getCorrectionDraft,
   isActiveJobStatus,
@@ -157,8 +173,10 @@ import { BACKUP_MAX_BYTES as CORE_BACKUP_MAX_BYTES } from "../src/core/backup.ts
 import {
   addSavePoint,
   exportCampaignBackup,
+  getConnection,
   getHistory,
   getTurn,
+  getTurnResponse,
   importCampaignBackup,
   moveHead,
   removeSavePoint,
@@ -184,8 +202,7 @@ function fullFields(overrides = {}) {
     writingDirections: "Keep the pace steady.",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
-    contentSetting: "Hopeful mystery.",
-    contentLimits: "No graphic injury.",
+    contentBoundaries: "Hopeful mystery.\n\nNo graphic injury.",
     ...overrides,
   };
 }
@@ -264,19 +281,19 @@ test("API errors map auth, network, conflict, opening, validation, and bounded m
 });
 
 test("server issues format as literal field messages", () => {
-  assert.equal(formatIssue({ path: "title", code: "title.too_long" }), "Title is too long.");
+  assert.equal(formatIssue({ path: "title", code: "title.too_long" }), "Campaign title is too long.");
   assert.equal(formatIssue({ path: "premise", code: "premise.required" }), "Premise is required.");
   assert.equal(
     formatIssue({ path: "writingDirections", code: "writingDirections.too_long" }),
-    "Writing directions is too long.",
+    "Writing directions (optional) is too long.",
   );
   assert.equal(
-    formatIssue({ path: "contentSetting", code: "contentSetting.too_long" }),
-    "Content setting is too long.",
+    formatIssue({ path: "contentBoundaries", code: "contentBoundaries.too_long" }),
+    "Content ratings / boundaries is too long.",
   );
   assert.equal(
-    formatIssue({ path: "contentLimits", code: "contentLimits.type" }),
-    "Content limits must have the right type.",
+    formatIssue({ path: "contentBoundaries", code: "contentBoundaries.type" }),
+    "Content ratings / boundaries must have the right type.",
   );
   assert.match(
     formatIssue({ path: "narratorConnectionId", code: "narratorConnectionId.reserved" }),
@@ -406,7 +423,7 @@ test("client code reads secure randomness only in pure.ts", () => {
   }
 });
 
-test("campaign draft storage keeps all text fields within core limits", () => {
+test("campaign draft storage keeps over-limit text and reports it without truncation", () => {
   const fields = emptyCampaignFields();
   assert.deepEqual(campaignToDraft({ ...fields, narratorConnectionId: null }), {
     fields,
@@ -416,23 +433,72 @@ test("campaign draft storage keeps all text fields within core limits", () => {
   const draft = {
     fields: fullFields({
       premise: "p".repeat(CAMPAIGN_FIELD_LIMITS.premise + 50),
-      contentLimits: "l".repeat(CAMPAIGN_FIELD_LIMITS.contentLimits + 10),
+      contentBoundaries: "l".repeat(CAMPAIGN_FIELD_LIMITS.contentBoundaries + 10),
     }),
     narratorConnectionId: "conn-1",
   };
   const parsed = parseStoredCampaignDraft(serializeCampaignDraft(draft));
   assert.ok(parsed);
-  assert.equal(parsed.fields.premise.length, CAMPAIGN_FIELD_LIMITS.premise);
-  assert.equal(parsed.fields.contentLimits.length, CAMPAIGN_FIELD_LIMITS.contentLimits);
+  assert.equal(parsed.fields.premise, draft.fields.premise);
+  assert.equal(parsed.fields.contentBoundaries, draft.fields.contentBoundaries);
+  assert.equal(parsed.fields.premise.length, CAMPAIGN_FIELD_LIMITS.premise + 50);
+  assert.equal(parsed.fields.contentBoundaries.length, CAMPAIGN_FIELD_LIMITS.contentBoundaries + 10);
   assert.equal(parsed.fields.writingDirections, draft.fields.writingDirections);
-  assert.equal(parsed.fields.contentSetting, draft.fields.contentSetting);
   assert.equal(parsed.narratorConnectionId, "conn-1");
+
+  assert.deepEqual(campaignFieldsOverLimit(draft.fields), ["premise", "contentBoundaries"]);
+  const over = campaignFieldLimitState("contentBoundaries", draft.fields.contentBoundaries);
+  assert.equal(over.over, true);
+  assert.equal(over.showCounter, true);
+  assert.equal(over.length, CAMPAIGN_FIELD_LIMITS.contentBoundaries + 10);
+  assert.equal(
+    over.error,
+    `Content ratings / boundaries can have at most ${CAMPAIGN_FIELD_LIMITS.contentBoundaries} characters.`,
+  );
+  const near = campaignFieldLimitState(
+    "contentBoundaries",
+    "x".repeat(Math.floor(CAMPAIGN_FIELD_LIMITS.contentBoundaries * 0.8)),
+  );
+  assert.equal(near.over, false);
+  assert.equal(near.showCounter, false);
+  assert.equal(near.error, null);
+  const aboveEighty = campaignFieldLimitState(
+    "contentBoundaries",
+    "x".repeat(Math.floor(CAMPAIGN_FIELD_LIMITS.contentBoundaries * 0.8) + 1),
+  );
+  assert.equal(aboveEighty.showCounter, true);
+  assert.equal(aboveEighty.over, false);
+  assert.deepEqual(campaignFieldsOverLimit(fullFields()), []);
 
   const minimal = parseStoredCampaignDraft(JSON.stringify({ fields: { title: "Only title" } }));
   assert.ok(minimal);
   assert.equal(minimal.fields.title, "Only title");
   assert.equal(minimal.fields.premise, "");
   assert.equal(minimal.narratorConnectionId, null);
+
+  const legacyBoth = parseStoredCampaignDraft(
+    JSON.stringify({ fields: { contentSetting: "Teen mystery.", contentLimits: "No graphic harm." } }),
+  );
+  assert.equal(legacyBoth?.fields.contentBoundaries, "Teen mystery.\n\nNo graphic harm.");
+  const legacySetting = parseStoredCampaignDraft(
+    JSON.stringify({ fields: { contentSetting: "Teen mystery." } }),
+  );
+  assert.equal(legacySetting?.fields.contentBoundaries, "Teen mystery.");
+  const legacyLimits = parseStoredCampaignDraft(
+    JSON.stringify({ fields: { contentLimits: "No graphic harm." } }),
+  );
+  assert.equal(legacyLimits?.fields.contentBoundaries, "No graphic harm.");
+  const mergedDraft = parseStoredCampaignDraft(
+    JSON.stringify({
+      fields: {
+        contentBoundaries: "Merged boundaries.",
+        contentSetting: "Teen mystery.",
+        contentLimits: "No graphic harm.",
+      },
+    }),
+  );
+  assert.equal(mergedDraft?.fields.contentBoundaries, "Merged boundaries.");
+  assert.equal(parseStoredCampaignDraft(JSON.stringify({ fields: { contentSetting: 3 } })), null);
 
   assert.equal(parseStoredCampaignDraft(null), null);
   assert.equal(parseStoredCampaignDraft("{"), null);
@@ -454,17 +520,17 @@ test("campaign field comparison and change detection cover all text fields", () 
   assert.equal(campaignFieldsEqual(base, { ...base }), true);
   assert.equal(campaignFieldsEqual(base, { ...base, premise: "Changed." }), false);
   assert.equal(campaignFieldsEqual(base, { ...base, writingDirections: "" }), false);
-  assert.equal(campaignFieldsEqual(base, { ...base, contentLimits: "" }), false);
+  assert.equal(campaignFieldsEqual(base, { ...base, contentBoundaries: "" }), false);
 
   const next = fullFields({
     tone: "urgent",
     writingDirections: "",
-    contentSetting: "Darker.",
+    contentBoundaries: "Darker.",
   });
   const changes = changedCampaignFields(base, next);
-  assert.deepEqual(changes, { tone: "urgent", writingDirections: "", contentSetting: "Darker." });
+  assert.deepEqual(changes, { tone: "urgent", writingDirections: "", contentBoundaries: "Darker." });
   assert.deepEqual(Object.keys(changedCampaignFields(base, base)), []);
-  assert.equal(CAMPAIGN_TEXT_FIELDS.length, 8);
+  assert.equal(CAMPAIGN_TEXT_FIELDS.length, 7);
 });
 
 test("settings pending fields keep local text and untouched values across a conflict refresh", () => {
@@ -873,6 +939,63 @@ test("elapsed time formats and advances from the job view", () => {
   assert.equal(formatElapsedTime(elapsedMsForJob(running, 10_000, 8_000)), "0:03");
 });
 
+test("Play waiting text ticks real elapsed seconds and shows the 20 s and 90 s hints", () => {
+  const running = {
+    status: "running",
+    startedAt: "2026-12-15T00:00:00.000Z",
+    elapsedMs: 0,
+  };
+  const atZero = waitingDisplay(elapsedMsForJob(running, 10_000, 10_000), "Kestrel 3");
+  assert.equal(atZero.phaseLabel, WAITING_PHASE_LABEL);
+  assert.equal(atZero.phaseLabel, "Writing the story…");
+  assert.equal(atZero.elapsedSeconds, 0);
+  assert.equal(atZero.elapsedText, "0:00");
+  assert.equal(atZero.hint, null);
+  assert.equal(atZero.narratorLabel, "Kestrel 3");
+
+  const atOne = waitingDisplay(elapsedMsForJob(running, 11_000, 10_000), "Kestrel 3");
+  assert.equal(atOne.elapsedSeconds, 1);
+  assert.equal(atOne.elapsedText, "0:01");
+  assert.equal(atOne.hint, null);
+
+  assert.equal(waitingDisplay(WAITING_SLOW_AFTER_MS - 1, "Kestrel 3").hint, null);
+  const slow = waitingDisplay(WAITING_SLOW_AFTER_MS, "Kestrel 3");
+  assert.equal(slow.hint, WAITING_SLOW_HINT);
+  assert.equal(slow.hint, "Slow models can take a minute or two.");
+  assert.equal(waitingDisplay(WAITING_STILL_AFTER_MS - 1, "Kestrel 3").hint, WAITING_SLOW_HINT);
+  const still = waitingDisplay(WAITING_STILL_AFTER_MS, "Kestrel 3");
+  assert.equal(still.hint, WAITING_STILL_HINT);
+  assert.equal(still.hint, "Still working. You can cancel or keep waiting.");
+  assert.equal(still.elapsedText, "1:30");
+  assert.equal(waitingDisplay(120_000, null).narratorLabel, null);
+  const stillWithoutCancel = waitingDisplay(WAITING_STILL_AFTER_MS, "Kestrel 3", false);
+  assert.equal(stillWithoutCancel.hint, WAITING_STILL_NO_CANCEL_HINT);
+  assert.equal(stillWithoutCancel.hint, "Still working. Keep waiting.");
+  assert.equal(stillWithoutCancel.hint.includes("cancel"), false);
+});
+
+test("connection model text shows the model name, a loading label, and falls back to the connection ID", () => {
+  assert.equal(connectionModelLabel({ model: "Kestrel 3", available: true }, "conn-1"), "Kestrel 3");
+  assert.equal(connectionModelLabel({ model: "Kestrel 3", available: false }, "conn-1"), "conn-1");
+  assert.equal(connectionModelLabel({ model: null, available: true }, "conn-1"), "conn-1");
+  assert.equal(connectionModelLabel({ model: null, available: false }, "conn-1"), "conn-1");
+  assert.equal(connectionModelLabel(null, "conn-1"), CONNECTION_LOADING_LABEL);
+  assert.equal(CONNECTION_LOADING_LABEL.includes("conn-1"), false);
+  assert.equal(connectionModelLabel({ model: "Kestrel 3", available: true }, null), null);
+});
+
+test("Connection display shows the model name and uses the raw ID only as an unavailable-name fallback", () => {
+  assert.equal(connectionValueLabel({ model: "Kestrel 3", available: true }, "conn-1"), "Kestrel 3");
+  assert.equal(connectionValueLabel({ model: "Kestrel 3", available: false }, "conn-1"), "conn-1");
+  assert.equal(connectionValueLabel({ model: null, available: true }, "conn-1"), "conn-1");
+  assert.equal(connectionValueLabel({ model: null, available: false }, "conn-1"), "conn-1");
+  assert.equal(connectionValueLabel(null, "conn-1"), CONNECTION_LOADING_LABEL);
+  assert.equal(
+    connectionValueLabel({ model: "Kestrel 3", available: true }, null),
+    "No Narrator connection selected.",
+  );
+});
+
 test("display formatting keeps text bounded", () => {
   assert.equal(formatUpdatedAt("not a date"), "Unknown");
   assert.ok(formatUpdatedAt("2026-12-14T10:30:00.000Z", "en").length > 0);
@@ -1170,6 +1293,45 @@ test("correction field descriptors and status options match core transitions", (
   const planPressureFields = correctionFields("pressure", { showPlans: true });
   assert.ok(planPressureFields.some((descriptor) => descriptor.field === "goal"));
   assert.ok(planPressureFields.some((descriptor) => descriptor.field === "consequence"));
+
+  assert.equal(
+    correctionFields("quest").some((descriptor) => descriptor.field === "pressureId"),
+    false,
+  );
+  assert.ok(
+    correctionFields("quest", { showPlans: true }).some((descriptor) => descriptor.field === "pressureId"),
+  );
+  assert.deepEqual(correctionGating(false), {
+    worldHint: "Turn on GM notes to correct pressures.",
+  });
+  assert.deepEqual(correctionGating(true), { worldHint: null });
+  assert.deepEqual(
+    pressureCorrectionBaseValues({
+      name: "Rising Tide",
+      sign: "Water spills",
+      status: "active",
+      goal: "Flood the quay",
+      nextMove: "Break the lock",
+      consequence: "The docks close",
+    }),
+    {
+      name: "Rising Tide",
+      sign: "Water spills",
+      status: "active",
+      goal: "Flood the quay",
+      nextMove: "Break the lock",
+      consequence: "The docks close",
+    },
+  );
+});
+
+test("GM notes stay on for the session per campaign", () => {
+  assert.equal(gmNotesStorageKey(CAMPAIGN_ID), `tavola:v1:gm-notes:${CAMPAIGN_ID}`);
+  assert.notEqual(gmNotesStorageKey(CAMPAIGN_ID), gmNotesStorageKey(OTHER_CAMPAIGN_ID));
+  assert.equal(parseGmNotesFlag(null), false);
+  assert.equal(parseGmNotesFlag("0"), false);
+  assert.equal(parseGmNotesFlag(serializeGmNotesFlag(true)), true);
+  assert.equal(serializeGmNotesFlag(false), null);
 });
 
 test("correction drafts are isolated by head turn and record", () => {
@@ -1282,6 +1444,37 @@ test("correction edit builder sends changed fields only and clears with null", (
       },
     },
   );
+  const baseQuestLinked = { ...baseQuest, pressureId: "pressure:1" };
+  assert.deepEqual(
+    buildCorrectionEdit(
+      "quest",
+      "quest:1",
+      baseQuestLinked,
+      { ...baseQuestLinked, pressureId: "" },
+      { showPlans: true },
+    ),
+    { kind: "quest", id: "quest:1", changes: { pressureId: null } },
+  );
+  assert.deepEqual(
+    buildCorrectionEdit(
+      "quest",
+      "quest:1",
+      baseQuestLinked,
+      { ...baseQuestLinked, pressureId: "pressure:2" },
+      { showPlans: true },
+    ),
+    { kind: "quest", id: "quest:1", changes: { pressureId: "pressure:2" } },
+  );
+  assert.equal(
+    buildCorrectionEdit(
+      "quest",
+      "quest:1",
+      baseQuestLinked,
+      { ...baseQuestLinked, stakes: "New stakes." },
+      { showPlans: true },
+    )?.changes.pressureId,
+    undefined,
+  );
 
   const baseFact = { text: "The bell rang at noon.", kind: "promise", status: "active" };
   assert.deepEqual(
@@ -1390,7 +1583,7 @@ test("plan edits block save while plans are hidden and stale rows show plan valu
   };
   assert.equal(
     correctionSaveBlockReason("pressure", draft, false),
-    "Show plans to review plan edits before saving.",
+    "Turn on GM notes to review plan edits before saving.",
   );
   assert.equal(correctionSaveBlockReason("pressure", draft, true), null);
   assert.equal(correctionSaveBlockReason("pressure", { ...draft, values: { name: "x" } }, false), null);
@@ -1574,20 +1767,6 @@ test("world move causes label and format with newest first and a bound", () => {
   assert.deepEqual(recentCauseEntries(causeLog, pressures, 0), []);
 });
 
-test("pending world move lines name the pressure and delivery count without text", () => {
-  const pressures = [{ id: "pressure:2", name: "The Dark Tower" }];
-  assert.equal(
-    pendingMoveNotice({ pressureId: "pressure:2", deliveries: 1 }, pressures),
-    "A world move from The Dark Tower is in motion. Delivered 1 of 2.",
-  );
-  assert.equal(
-    pendingMoveNotice({ pressureId: "pressure:2", deliveries: 0 }, pressures),
-    "A world move from The Dark Tower is in motion. Delivered 0 of 2.",
-  );
-  assert.equal(pendingMoveNotice(null, pressures), null);
-  assert.equal(pendingMoveNotice(undefined, pressures), null);
-});
-
 test("Play move lines show only shown and offscreen text and hide pending outcomes", () => {
   const pressures = [{ id: "pressure:1", name: "The Rising Tide" }];
   assert.equal(
@@ -1647,95 +1826,6 @@ test("Play move lines show only shown and offscreen text and hide pending outcom
     "A world move is pending (delivery 2 of 2)",
   );
   assert.equal(turnMoveLine(null, pressures), null);
-});
-
-test("triggered consequences appear only for a pressure that triggered in the head Turn", () => {
-  const snapshot = {
-    storyPoint: 7,
-    pressures: [
-      {
-        id: "pressure:1",
-        name: "The Rising Tide",
-        status: "triggered",
-        consequence: "The lower streets close and the harbor is cut off.",
-      },
-      { id: "pressure:2", name: "The Dark Tower", status: "active" },
-    ],
-    causeLog: [
-      {
-        storyPoint: 4,
-        pressureId: "pressure:2",
-        cause: "move_offscreen",
-        filled: 1,
-        segments: 4,
-      },
-      {
-        storyPoint: 7,
-        pressureId: "pressure:1",
-        cause: "move_shown",
-        filled: 4,
-        segments: 4,
-      },
-    ],
-  };
-  assert.deepEqual(turnTriggeredConsequences(snapshot), [
-    {
-      pressureId: "pressure:1",
-      pressureName: "The Rising Tide",
-      consequence: "The lower streets close and the harbor is cut off.",
-      cause: "move_shown",
-    },
-  ]);
-  assert.deepEqual(turnTriggeredConsequences({ ...snapshot, storyPoint: 8 }), []);
-  assert.deepEqual(
-    turnTriggeredConsequences({
-      ...snapshot,
-      pressures: snapshot.pressures.map((pressure) =>
-        pressure.id === "pressure:1" ? { ...pressure, status: "active" } : pressure,
-      ),
-    }),
-    [],
-  );
-  assert.deepEqual(
-    turnTriggeredConsequences({
-      ...snapshot,
-      causeLog: snapshot.causeLog.map((entry) => (entry.storyPoint === 7 ? { ...entry, filled: 3 } : entry)),
-    }),
-    [],
-  );
-});
-
-test("triggered consequences stay hidden on a correction head after a trigger Turn", () => {
-  const snapshot = {
-    storyPoint: 7,
-    pressures: [
-      {
-        id: "pressure:1",
-        name: "The Rising Tide",
-        status: "triggered",
-        consequence: "The lower streets close and the harbor is cut off.",
-      },
-    ],
-    causeLog: [
-      {
-        storyPoint: 7,
-        pressureId: "pressure:1",
-        cause: "move_shown",
-        filled: 4,
-        segments: 4,
-      },
-    ],
-  };
-  assert.equal(turnTriggeredConsequences(snapshot, "act").length, 1);
-  assert.deepEqual(turnTriggeredConsequences(snapshot, "correction"), []);
-  assert.deepEqual(turnTriggeredConsequences(snapshot, "roll"), [
-    {
-      pressureId: "pressure:1",
-      pressureName: "The Rising Tide",
-      consequence: "The lower streets close and the harbor is cut off.",
-      cause: "move_shown",
-    },
-  ]);
 });
 
 const CHECK_ID = "check:2:abcdef012345:0";
@@ -1852,34 +1942,63 @@ test("Try actions and check resolutions keep their canonical API payloads", asyn
   assert.deepEqual(JSON.parse(calls[2].init.body), resolutionBody);
 });
 
-test("check probability rows keep exact strings and mark rounded percentages as approximate", () => {
-  const rows = checkProbabilityRows({
-    denominator: "9007199254740993",
-    success: "1234567890123457",
-    cost: "3456789012345678",
-    miss: "4315842352271858",
-    successPercentApprox: 14,
-    costPercentApprox: 38,
-    missPercentApprox: 48,
+test("the check panel shows band labels, whole percentages, and cost and miss text", () => {
+  const rows = publicCheckRows({
+    percent: { success: 50, cost: 41, miss: 9 },
+    onCost: "You drop the lantern.",
+    onMiss: "The guard hears you.",
   });
-  assert.deepEqual(
-    rows.map((row) => [row.key, row.label, row.fraction, row.approxPercent]),
-    [
-      ["success", "Success", "1234567890123457/9007199254740993", "approx. 14%"],
-      ["cost", "Success with cost", "3456789012345678/9007199254740993", "approx. 38%"],
-      ["miss", "Miss", "4315842352271858/9007199254740993", "approx. 48%"],
-    ],
+  assert.deepEqual(rows, [
+    {
+      key: "success",
+      label: "Success",
+      percent: 50,
+      percentText: "50%",
+      detail: "",
+    },
+    {
+      key: "cost",
+      label: "Success, but…",
+      percent: 41,
+      percentText: "41%",
+      detail: "You drop the lantern.",
+    },
+    {
+      key: "miss",
+      label: "Miss",
+      percent: 9,
+      percentText: "9%",
+      detail: "The guard hears you.",
+    },
+  ]);
+  assert.equal(
+    rows.reduce((sum, row) => sum + row.percent, 0),
+    100,
   );
-  assert.equal(rows[0].numerator, "1234567890123457");
-  assert.equal(rows[0].denominator, "9007199254740993");
-  assert.equal(formatCheckFraction("181", "1296"), "181/1296");
-  assert.equal(formatApproxPercent(0), "approx. 0%");
-  assert.equal(formatApproxPercent(58), "approx. 58%");
-  assert.equal(formatApproxPercent(100), "approx. 100%");
-  assert.equal(formatApproxPercent(Number.NaN), "approx. 0%");
+  assert.equal(formatWholePercent(0), "0%");
+  assert.equal(formatWholePercent(58), "58%");
+  assert.equal(formatWholePercent(100), "100%");
+  assert.equal(formatWholePercent(Number.NaN), "0%");
   assert.equal(checkBandLabel("success"), "Success");
-  assert.equal(checkBandLabel("cost"), "Success with cost");
+  assert.equal(checkBandLabel("cost"), "Success, but…");
   assert.equal(checkBandLabel("miss"), "Miss");
+  assert.equal(checkTierLabel("easy"), "Easy");
+  assert.equal(checkTierLabel("risky"), "Risky");
+  assert.equal(checkTierLabel("hard"), "Hard");
+  assert.equal(checkTierLabel(null), null);
+  assert.equal(
+    publicCheckActionText({ action: { kind: "try", text: "Try the river gate." } }),
+    "Try the river gate.",
+  );
+  assert.equal(
+    publicCheckActionText({
+      action: null,
+      checkAction: "Try the river gate.",
+    }),
+    "Try the river gate.",
+  );
+  assert.equal(publicCheckActionText({ action: null, checkAction: null }), null);
+  assert.equal(publicCheckActionText({ action: null }), null);
 });
 
 test("resolution storage keeps Roll and Back off identity for reload replay", () => {
@@ -1983,7 +2102,7 @@ test("Roll turns reveal dice while Back off turns never expose die or outcome fi
       diceText: "3, 5",
       total: 8,
       band: "cost",
-      bandLabel: "Success with cost",
+      bandLabel: "Success, but…",
     },
   });
   assert.equal(turnResolutionDisplay({ kind: "roll", roll: null, backOff: null }), null);
@@ -2719,6 +2838,50 @@ test("history API helpers send canonical payloads", async () => {
   assert.equal(calls[6].url, `${base}/save-points/${encodeURIComponent("tavola:savepoint:one")}/remove`);
   assert.equal(calls[6].init.method, "POST");
   assert.deepEqual(JSON.parse(calls[6].init.body), { expectedRevision: 6 });
+});
+
+test("connection and GM turn helpers use their public routes", async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const path = String(url);
+    if (path.includes("/connections/")) {
+      return { ok: true, status: 200, json: async () => ({ model: "Kestrel 3", available: true }) };
+    }
+    if (path.includes("?gm=1")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          turn: { id: TURN_ID },
+          gm: { move: { id: "move:2:pressure:1" } },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ turn: { id: TURN_ID } }) };
+  };
+  try {
+    const connection = await getConnection("conn-1");
+    assert.deepEqual(connection, { model: "Kestrel 3", available: true });
+    const gm = await getTurnResponse(CAMPAIGN_ID, TURN_ID, undefined, true);
+    assert.equal(gm.turn.id, TURN_ID);
+    assert.equal(gm.gm?.move?.id, "move:2:pressure:1");
+    const normal = await getTurnResponse(CAMPAIGN_ID, TURN_ID, undefined, false);
+    assert.equal(normal.gm, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls[0].url, "/api/tavola/connections/conn-1");
+  assert.equal(calls[0].init.method, "GET");
+  assert.equal(
+    calls[1].url,
+    `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/turns/${encodeURIComponent(TURN_ID)}?gm=1`,
+  );
+  assert.equal(
+    calls[2].url,
+    `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/turns/${encodeURIComponent(TURN_ID)}`,
+  );
 });
 
 test("backup client helpers bound sizes, filenames, and local JSON errors", () => {

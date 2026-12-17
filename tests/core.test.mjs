@@ -21,9 +21,11 @@ import { computeMaxTokens, MAX_OUTPUT_TOKENS } from "../src/server/probe-runner.
 import {
   buildProbeMessages,
   buildRepairMessages,
+  CHILD_SAFETY_RULE,
   GM_CONTRACT_TEXT,
   OPENING_INSTRUCTION,
   RESPONSE_SCHEMA_TEXT,
+  SYSTEM_MESSAGE_TEXT,
 } from "../src/core/prompt.ts";
 import { PLAYER_REF, PROOF_SCENE, PROOF_SCENE_EXISTING, PROBE_MODES } from "../src/core/proof-scene.ts";
 import { REF_SHAPES, classifyRefShape } from "../src/core/ref-shape.ts";
@@ -41,7 +43,7 @@ const SEED = "0123456789abcdef0123456789abcdef";
 
 function campaignDocument(overrides = {}) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -49,8 +51,9 @@ function campaignDocument(overrides = {}) {
     writingDirections: "",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
+    recordsConnectionId: null,
+    openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: 1,
@@ -124,7 +127,7 @@ test("campaign document validation rejects unknown keys, bounds and bad ids", ()
   assert.equal(badId.ok, false);
   if (!badId.ok) assert.ok(badId.errors.some((entry) => entry.code === "id.invalid"));
 
-  const badSchema = validateCampaignDocument(campaignDocument({ schemaVersion: 3 }));
+  const badSchema = validateCampaignDocument(campaignDocument({ schemaVersion: 4 }));
   assert.equal(badSchema.ok, false);
   if (!badSchema.ok) assert.ok(badSchema.errors.some((entry) => entry.code === "schemaVersion.invalid"));
 
@@ -135,10 +138,10 @@ test("campaign document validation rejects unknown keys, bounds and bad ids", ()
   const missingSeed = validateCampaignDocument(campaignDocument({ seed: null }));
   assert.equal(missingSeed.ok, false);
 
-  const badTextLimit = validateCampaignDocument(campaignDocument({ contentSetting: "x".repeat(201) }));
+  const badTextLimit = validateCampaignDocument(campaignDocument({ contentBoundaries: "x".repeat(2401) }));
   assert.equal(badTextLimit.ok, false);
   if (!badTextLimit.ok)
-    assert.ok(badTextLimit.errors.some((entry) => entry.code === "contentSetting.too_long"));
+    assert.ok(badTextLimit.errors.some((entry) => entry.code === "contentBoundaries.too_long"));
 });
 
 test("campaign create and patch input validation enforce bounds", () => {
@@ -228,14 +231,13 @@ test("campaign document creation and patch keep server-owned fields", () => {
       writingDirections: "",
       playerName: "Mira",
       playerDescription: "A ferry pilot.",
-      contentSetting: "",
-      contentLimits: "",
+      contentBoundaries: "",
       narratorConnectionId: "conn-1",
     },
     now: NOW,
     seed: SEED,
   });
-  assert.equal(created.schemaVersion, 2);
+  assert.equal(created.schemaVersion, 3);
   assert.equal(created.seed, SEED);
   assert.equal(created.lifecycle, "ready");
   const patched = applyCampaignPatch(
@@ -759,17 +761,17 @@ test("prompt builders keep model-facing text constant and omit connection ids", 
   const campaign = campaignDocument({ narratorConnectionId: "SECRET_CONNECTION_ID" });
   const action = { kind: "do", text: "I walk to the dock." };
   const messages = buildProbeMessages(campaign, action);
-  assert.equal(messages.length, 3);
+  assert.equal(messages.length, 2);
   assert.equal(messages[0].role, "system");
-  assert.equal(messages[0].content, GM_CONTRACT_TEXT);
-  assert.equal(messages[1].content, RESPONSE_SCHEMA_TEXT);
-  assert.ok(messages[2].content.includes("Flooded City"));
-  assert.ok(messages[2].content.includes("I walk to the dock."));
+  assert.equal(messages[0].content, SYSTEM_MESSAGE_TEXT);
+  assert.ok(messages[0].content.endsWith(CHILD_SAFETY_RULE));
+  assert.ok(messages[1].content.includes("Flooded City"));
+  assert.ok(messages[1].content.includes("I walk to the dock."));
   assert.ok(!JSON.stringify(messages).includes("SECRET_CONNECTION_ID"));
 
   const other = buildProbeMessages(campaignDocument({ title: "Other" }), { kind: "say", text: "Hello." });
   assert.equal(other[0].content, messages[0].content);
-  assert.equal(other[1].content, messages[1].content);
+  assert.equal(other[1].role, "user");
 
   const repair = buildRepairMessages({
     campaign,
@@ -777,19 +779,20 @@ test("prompt builders keep model-facing text constant and omit connection ids", 
     previousOutput: "not json",
     formatErrors: [{ path: "beats", code: "type", message: "" }],
   });
-  assert.equal(repair.length, 4);
-  assert.ok(repair[3].content.includes("beats: type"));
-  assert.ok(repair[3].content.includes("not json"));
+  assert.equal(repair.length, 3);
+  assert.ok(repair[2].content.includes("beats: type"));
+  assert.ok(repair[2].content.includes("not json"));
 
   const rich = campaignDocument({
     writingDirections: "KEEP_RAIN_SOAKED",
-    contentSetting: "CONTENT_SETTING_VALUE",
-    contentLimits: "CONTENT_LIMITS_VALUE",
+    contentBoundaries: "CONTENT_BOUNDARIES_VALUE",
   });
   const richMessages = buildProbeMessages(rich, action);
-  assert.ok(richMessages[2].content.includes("KEEP_RAIN_SOAKED"));
-  assert.ok(richMessages[2].content.includes("CONTENT_SETTING_VALUE"));
-  assert.ok(richMessages[2].content.includes("CONTENT_LIMITS_VALUE"));
+  assert.ok(richMessages[1].content.includes("KEEP_RAIN_SOAKED"));
+  assert.ok(richMessages[1].content.includes("CONTENT_BOUNDARIES_VALUE"));
+  assert.ok(richMessages[1].content.includes("Content ratings / boundaries: CONTENT_BOUNDARIES_VALUE"));
+  assert.equal(richMessages[1].content.includes("Content setting"), false);
+  assert.equal(richMessages[1].content.includes("Content limits"), false);
   assert.ok(GM_CONTRACT_TEXT.includes("nextMove"));
   assert.ok(GM_CONTRACT_TEXT.includes("nextAction"));
   assert.ok(GM_CONTRACT_TEXT.includes("Never put a check inside a choice"));
@@ -830,8 +833,8 @@ test("prompt schema lists exact allowed fields and explains record and player re
   const campaign = campaignDocument();
   const action = { kind: "do", text: "I wait." };
   const opening = buildProbeMessages(campaign, action);
-  assert.ok(opening[2].content.includes("Current records: none."));
-  assert.ok(!opening[2].content.includes("Ferryman"));
+  assert.ok(opening[1].content.includes("Current records: none."));
+  assert.ok(!opening[1].content.includes("Ferryman"));
   assert.ok(GM_CONTRACT_TEXT.includes(PLAYER_REF));
   assert.ok(RESPONSE_SCHEMA_TEXT.includes("record id or player"));
   assert.ok(RESPONSE_SCHEMA_TEXT.includes("npc id or player"));
@@ -862,7 +865,7 @@ test("prompt schema lists exact allowed fields and explains record and player re
     assert.ok(RESPONSE_SCHEMA_TEXT.includes(field), `schema missing ${field}`);
   }
   const turn = buildProbeMessages(campaign, action, { mode: "turn" });
-  const turnText = turn[2].content;
+  const turnText = turn[1].content;
   assert.ok(turnText.includes("Current records"));
   assert.ok(turnText.includes("NPC npc:1"));
   assert.ok(turnText.includes("NPC npc:2"));
@@ -878,7 +881,7 @@ test("prompt schema lists exact allowed fields and explains record and player re
     formatErrors: [{ path: "beats", code: "type", message: "" }],
     mode: "turn",
   });
-  assert.ok(repair[2].content.includes("NPC npc:1"));
+  assert.ok(repair[1].content.includes("NPC npc:1"));
 });
 
 test("refShape classification uses value shape only and covers every enum value", () => {

@@ -25,7 +25,7 @@ import {
   applyPendingConnectionChange,
   applyPendingFieldChange,
   campaignStateLabel,
-  checkProbabilityRows,
+  checkTierLabel,
   choiceKindLabel,
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
@@ -35,6 +35,7 @@ import {
   clientError,
   composerLocked as composerLockedFor,
   composerStorageKey,
+  connectionModelLabel,
   correctionFormsLocked,
   createRegenerateState,
   decideActEntry,
@@ -50,6 +51,7 @@ import {
   decideRegenerateStartError,
   decideTerminalFailure,
   elapsedMsForJob,
+  gmNotesStorageKey,
   historyErrorMessage,
   isOrdinaryActAction,
   isResolvingAction,
@@ -65,10 +67,13 @@ import {
   nextPollDelayMs,
   openingStorageKey,
   outcomeForHead,
+  parseGmNotesFlag,
   parseStoredActState,
   parseStoredComposer,
   parseStoredOpeningState,
   parseStoredRegenerateState,
+  publicCheckActionText,
+  publicCheckRows,
   regenerateErrorOffersCheckAgain,
   regenerateRequestLocked,
   regenerateRequestPayload,
@@ -78,12 +83,12 @@ import {
   retryRegenerateState,
   serializeActState,
   serializeComposerDraft,
+  serializeGmNotesFlag,
   serializeOpeningState,
   serializeRegenerateState,
   turnJobKindForAction,
-  turnMoveLine,
   turnResolutionDisplay,
-  turnTriggeredConsequences,
+  waitingDisplay,
   type ActStartDecision,
   type ActStorageState,
   type ComposerDraftState,
@@ -98,7 +103,7 @@ import type { TavolaCapabilityProps } from "../props.ts";
 import { CampaignView, type CampaignTab } from "./campaign.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { SettingsView } from "./settings.tsx";
-import { ErrorBox } from "./shared.tsx";
+import { ErrorBox, useConnectionModel } from "./shared.tsx";
 
 const BEAT_KIND_LABELS: Record<string, string> = {
   narration: "Narration",
@@ -106,6 +111,38 @@ const BEAT_KIND_LABELS: Record<string, string> = {
   thought: "Thought",
   whisper: "Whisper",
 };
+
+function WaitingDetails({
+  elapsedMs,
+  narratorLabel,
+  testIdPrefix,
+  canCancel = true,
+}: {
+  elapsedMs: number;
+  narratorLabel: string | null;
+  testIdPrefix: string;
+  canCancel?: boolean;
+}) {
+  const waiting = waitingDisplay(elapsedMs, narratorLabel, canCancel);
+  return (
+    <>
+      <p className="tavola-label" data-testid={`${testIdPrefix}-phase`}>
+        {waiting.phaseLabel}
+      </p>
+      <p>
+        Elapsed time: <span data-testid={`${testIdPrefix}-elapsed`}>{waiting.elapsedText}</span>
+      </p>
+      {waiting.narratorLabel ? (
+        <p data-testid={`${testIdPrefix}-narrator`}>Narrator: {waiting.narratorLabel}</p>
+      ) : null}
+      {waiting.hint ? (
+        <p className="tavola-muted" data-testid={`${testIdPrefix}-waiting-hint`}>
+          {waiting.hint}
+        </p>
+      ) : null}
+    </>
+  );
+}
 
 type ActiveJobKind = "opening" | TurnJobKind | "regenerate";
 
@@ -275,9 +312,17 @@ export function PlayView({
   const [sending, setSending] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
   const [campaignTab, setCampaignTab] = useState<PlayTab>("play");
+  const [gmNotesOn, setGmNotesOn] = useState<boolean>(() =>
+    parseGmNotesFlag(readSessionValue(gmNotesStorageKey(campaignId))),
+  );
   const [composer, setComposer] = useState<ComposerDraftState>(() => readComposer(campaignId));
   const currentHeadRequestIdRef = useRef<string | null>(null);
   currentHeadRequestIdRef.current = detail?.progress?.headRequestId ?? null;
+  const connectionModelResponse = useConnectionModel(detail?.campaign?.narratorConnectionId ?? null);
+  const narratorLabel = connectionModelLabel(
+    connectionModelResponse,
+    detail?.campaign?.narratorConnectionId ?? null,
+  );
 
   const beginRegeneratePending = useCallback((): boolean => {
     if (!acquirePendingLock(regeneratePendingLock.current)) return false;
@@ -293,6 +338,10 @@ export function PlayView({
   useEffect(() => {
     writeComposer(campaignId, composer);
   }, [campaignId, composer]);
+
+  useEffect(() => {
+    writeSessionValue(gmNotesStorageKey(campaignId), serializeGmNotesFlag(gmNotesOn));
+  }, [campaignId, gmNotesOn]);
 
   const refreshDetail = useCallback(async (): Promise<CampaignDetailResponse | null> => {
     try {
@@ -1892,69 +1941,43 @@ export function PlayView({
 
   const renderPendingCheck = () => {
     if (!pendingCheck) return null;
-    const rows = checkProbabilityRows(pendingCheck.probabilities);
-    const linkedPressure =
-      pendingCheck.offer.pressureId && turn
-        ? (turn.stateAfter.pressures.find((pressure) => pressure.id === pendingCheck.offer.pressureId) ??
-          null)
-        : null;
+    const rows = publicCheckRows(pendingCheck);
+    const actionText = publicCheckActionText(turn);
+    const tierLabel = checkTierLabel(pendingCheck.tier);
     return (
       <section
         className="tavola-notice"
         aria-labelledby="tavola-pending-check-heading"
         data-testid="pending-check"
       >
-        <h3 id="tavola-pending-check-heading">Pending check</h3>
-        <p>
-          Formula: <code data-testid="check-formula">{pendingCheck.formula}</code>
-        </p>
+        <h3 id="tavola-pending-check-heading">The GM calls for a roll</h3>
+        {actionText ? <p data-testid="check-action">Your action: {actionText}</p> : null}
         <dl className="tavola-dl">
+          {tierLabel ? (
+            <div>
+              <dt>Tier</dt>
+              <dd data-testid="check-tier">{tierLabel}</dd>
+            </div>
+          ) : null}
           <div>
-            <dt>Success at</dt>
-            <dd data-testid="check-success-at">{pendingCheck.offer.successAt} or higher</dd>
-          </div>
-          <div>
-            <dt>Success with cost at</dt>
-            <dd data-testid="check-cost-at">{pendingCheck.offer.costAt} or higher</dd>
+            <dt>Stake</dt>
+            <dd data-testid="check-stake">{pendingCheck.stake}</dd>
           </div>
         </dl>
-        <ul className="tavola-notice-list" data-testid="check-probabilities">
+        <ul className="tavola-notice-list" data-testid="check-bands">
           {rows.map((row) => (
-            <li key={row.key} data-testid={`check-probability-${row.key}`}>
-              {row.label}: <span data-testid={`check-fraction-${row.key}`}>{row.fraction}</span>{" "}
-              <span className="tavola-muted" data-testid={`check-approx-${row.key}`}>
-                ({row.approxPercent})
-              </span>
+            <li key={row.key} data-testid={`check-band-${row.key}`}>
+              <span data-testid={`check-label-${row.key}`}>{row.label}</span>:{" "}
+              <span data-testid={`check-percent-${row.key}`}>{row.percentText}</span>
+              {row.detail ? (
+                <>
+                  {" "}
+                  <span data-testid={`check-detail-${row.key}`}>{row.detail}</span>
+                </>
+              ) : null}
             </li>
           ))}
         </ul>
-        <dl className="tavola-dl">
-          <div>
-            <dt>Stake</dt>
-            <dd data-testid="check-stake">{pendingCheck.offer.stake}</dd>
-          </div>
-          <div>
-            <dt>On cost</dt>
-            <dd data-testid="check-on-cost">{pendingCheck.offer.onCost}</dd>
-          </div>
-          <div>
-            <dt>On miss</dt>
-            <dd data-testid="check-on-miss">{pendingCheck.offer.onMiss}</dd>
-          </div>
-          {linkedPressure ? (
-            <div>
-              <dt>Linked pressure</dt>
-              <dd data-testid="check-pressure">
-                {linkedPressure.name} ({linkedPressure.id})
-              </dd>
-            </div>
-          ) : pendingCheck.offer.pressureId ? (
-            <div>
-              <dt>Linked pressure</dt>
-              <dd data-testid="check-pressure">{pendingCheck.offer.pressureId}</dd>
-            </div>
-          ) : null}
-        </dl>
         {resolutionJobActive ? (
           <div className="tavola-notice" data-testid="check-running">
             {job?.status === "committing" ? (
@@ -1966,32 +1989,28 @@ export function PlayView({
                   Elapsed time: <span data-testid="check-elapsed">{formatElapsedTime(elapsedMs)}</span>
                 </p>
               </>
+            ) : job ? (
+              <WaitingDetails
+                elapsedMs={elapsedMs}
+                narratorLabel={narratorLabel}
+                testIdPrefix="check"
+                canCancel={job.status === "running"}
+              />
             ) : (
-              <>
-                <p className="tavola-label">
-                  {activeJobKind === "roll" ? "Roll in progress" : "Back off in progress"}
-                </p>
-                {job ? (
-                  <p>
-                    Elapsed time: <span data-testid="check-elapsed">{formatElapsedTime(elapsedMs)}</span>
-                  </p>
-                ) : (
-                  <p data-testid="check-starting">Starting the check resolution.</p>
-                )}
-                {job?.status === "running" ? (
-                  <div className="tavola-actions">
-                    <button
-                      type="button"
-                      data-testid="check-cancel"
-                      onClick={() => void cancelRunning()}
-                      disabled={cancelling}
-                    >
-                      {cancelling ? "Cancelling..." : "Cancel"}
-                    </button>
-                  </div>
-                ) : null}
-              </>
+              <p data-testid="check-starting">Starting the check resolution.</p>
             )}
+            {job?.status === "running" ? (
+              <div className="tavola-actions">
+                <button
+                  type="button"
+                  data-testid="check-cancel"
+                  onClick={() => void cancelRunning()}
+                  disabled={cancelling}
+                >
+                  {cancelling ? "Cancelling..." : "Cancel"}
+                </button>
+              </div>
+            ) : null}
             {pollError ? (
               <ErrorBox title="Could not get the turn status" error={pollError} testId="check-poll-error">
                 <div className="tavola-actions">
@@ -2057,31 +2076,28 @@ export function PlayView({
               <span data-testid="history-regenerate-elapsed">{formatElapsedTime(elapsedMs)}</span>
             </p>
           </>
+        ) : job ? (
+          <WaitingDetails
+            elapsedMs={elapsedMs}
+            narratorLabel={narratorLabel}
+            testIdPrefix="history-regenerate"
+            canCancel={job.status === "running"}
+          />
         ) : (
-          <>
-            <p className="tavola-label">Regenerate in progress</p>
-            {job ? (
-              <p>
-                Elapsed time:{" "}
-                <span data-testid="history-regenerate-elapsed">{formatElapsedTime(elapsedMs)}</span>
-              </p>
-            ) : (
-              <p data-testid="history-regenerate-starting">Starting the regenerate.</p>
-            )}
-            {job?.status === "running" ? (
-              <div className="tavola-actions">
-                <button
-                  type="button"
-                  data-testid="history-regenerate-cancel"
-                  onClick={() => void cancelRunning()}
-                  disabled={cancelling}
-                >
-                  {cancelling ? "Cancelling..." : "Cancel"}
-                </button>
-              </div>
-            ) : null}
-          </>
+          <p data-testid="history-regenerate-starting">Starting the regenerate.</p>
         )}
+        {job?.status === "running" ? (
+          <div className="tavola-actions">
+            <button
+              type="button"
+              data-testid="history-regenerate-cancel"
+              onClick={() => void cancelRunning()}
+              disabled={cancelling}
+            >
+              {cancelling ? "Cancelling..." : "Cancel"}
+            </button>
+          </div>
+        ) : null}
         {pollError ? (
           <ErrorBox
             title="Could not get the regenerate status"
@@ -2121,30 +2137,28 @@ export function PlayView({
                 Elapsed time: <span data-testid="act-elapsed">{formatElapsedTime(elapsedMs)}</span>
               </p>
             </>
+          ) : job ? (
+            <WaitingDetails
+              elapsedMs={elapsedMs}
+              narratorLabel={narratorLabel}
+              testIdPrefix="act"
+              canCancel={job.status === "running"}
+            />
           ) : (
-            <>
-              <p className="tavola-label">Turn in progress</p>
-              {job ? (
-                <p>
-                  Elapsed time: <span data-testid="act-elapsed">{formatElapsedTime(elapsedMs)}</span>
-                </p>
-              ) : (
-                <p data-testid="act-starting">Starting the turn.</p>
-              )}
-              {job?.status === "running" ? (
-                <div className="tavola-actions">
-                  <button
-                    type="button"
-                    data-testid="act-cancel"
-                    onClick={() => void cancelRunning()}
-                    disabled={cancelling}
-                  >
-                    {cancelling ? "Cancelling..." : "Cancel"}
-                  </button>
-                </div>
-              ) : null}
-            </>
+            <p data-testid="act-starting">Starting the turn.</p>
           )}
+          {job?.status === "running" ? (
+            <div className="tavola-actions">
+              <button
+                type="button"
+                data-testid="act-cancel"
+                onClick={() => void cancelRunning()}
+                disabled={cancelling}
+              >
+                {cancelling ? "Cancelling..." : "Cancel"}
+              </button>
+            </div>
+          ) : null}
           {pollError ? (
             <ErrorBox title="Could not get the turn status" error={pollError} testId="act-poll-error">
               <div className="tavola-actions">
@@ -2242,8 +2256,6 @@ export function PlayView({
   const resolutionDisplay = turn
     ? turnResolutionDisplay({ kind: turn.kind, roll: turn.roll, backOff: turn.backOff })
     : null;
-  const moveLine = turn ? turnMoveLine(turn.move, turn.stateAfter.pressures) : null;
-  const triggeredConsequences = turn ? turnTriggeredConsequences(turn.stateAfter, turn.kind) : [];
   const regenerateWaiting = regeneratePending || regeneratePendingLock.current.pending;
   const regenerateProgressElement =
     activeJobKind === "regenerate" || regenerateWaiting ? renderRegenerateProgress() : null;
@@ -2256,6 +2268,7 @@ export function PlayView({
       headTurnId={detail.progress?.headTurnId ?? null}
       headRequestId={detail.progress?.headRequestId ?? null}
       historyEpoch={historyEpoch}
+      gmNotesOn={gmNotesOn}
       jobActive={activeJobId !== null || regenerateWaiting}
       connectionReady={!connectionMissing}
       regenerateProgress={regenerateProgressElement}
@@ -2396,30 +2409,28 @@ export function PlayView({
                     Elapsed time: <span data-testid="play-elapsed">{formatElapsedTime(elapsedMs)}</span>
                   </p>
                 </>
+              ) : job ? (
+                <WaitingDetails
+                  elapsedMs={elapsedMs}
+                  narratorLabel={narratorLabel}
+                  testIdPrefix="play"
+                  canCancel={job.status === "running"}
+                />
               ) : (
-                <>
-                  <p className="tavola-label">Opening in progress</p>
-                  {job ? (
-                    <p>
-                      Elapsed time: <span data-testid="play-elapsed">{formatElapsedTime(elapsedMs)}</span>
-                    </p>
-                  ) : (
-                    <p data-testid="play-starting">Starting the opening.</p>
-                  )}
-                  {job?.status === "running" ? (
-                    <div className="tavola-actions">
-                      <button
-                        type="button"
-                        data-testid="play-cancel"
-                        onClick={() => void cancelRunning()}
-                        disabled={cancelling}
-                      >
-                        {cancelling ? "Cancelling..." : "Cancel"}
-                      </button>
-                    </div>
-                  ) : null}
-                </>
+                <p data-testid="play-starting">Starting the opening.</p>
               )}
+              {job?.status === "running" ? (
+                <div className="tavola-actions">
+                  <button
+                    type="button"
+                    data-testid="play-cancel"
+                    onClick={() => void cancelRunning()}
+                    disabled={cancelling}
+                  >
+                    {cancelling ? "Cancelling..." : "Cancel"}
+                  </button>
+                </div>
+              ) : null}
               {pollError ? (
                 <ErrorBox title="Could not get the opening status" error={pollError} testId="play-poll-error">
                   <div className="tavola-actions">
@@ -2486,24 +2497,6 @@ export function PlayView({
                       You {actActionVerb(turn.action.kind)}: {turn.action.text}
                     </p>
                   ) : null}
-                  {moveLine ? (
-                    <p className="tavola-inline-note" data-testid="turn-move">
-                      {moveLine}
-                    </p>
-                  ) : null}
-                  {triggeredConsequences.length > 0 ? (
-                    <section aria-labelledby="tavola-triggered-heading" data-testid="triggered-consequence">
-                      <h3 id="tavola-triggered-heading">Triggered consequences</h3>
-                      <ul className="tavola-notice-list">
-                        {triggeredConsequences.map((entry) => (
-                          <li key={entry.pressureId} data-testid="triggered-consequence-item">
-                            <p className="tavola-label">Triggered: {entry.pressureName}</p>
-                            <p data-testid="triggered-consequence-text">{entry.consequence}</p>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  ) : null}
                   {resolutionDisplay?.kind === "roll" ? (
                     <section aria-labelledby="tavola-roll-heading" data-testid="roll-result">
                       <h3 id="tavola-roll-heading">Roll</h3>
@@ -2541,6 +2534,8 @@ export function PlayView({
                             </li>
                           ))}
                         </ul>
+                      ) : turn.correction?.summary ? (
+                        <p data-testid="correction-summary">{turn.correction.summary}</p>
                       ) : null}
                     </section>
                   ) : (
@@ -2594,7 +2589,7 @@ export function PlayView({
                       <h3 id="tavola-turn-notices-heading">Notices</h3>
                       <ul className="tavola-notice-list" data-testid="notices">
                         {turn.notices.map((notice, index) => (
-                          <li key={`${notice.code}:${notice.path}:${index}`} data-testid="notice">
+                          <li key={`${notice.code}:${index}`} data-testid="notice">
                             {notice.message}
                           </li>
                         ))}
@@ -2615,6 +2610,8 @@ export function PlayView({
                   tab={campaignTab}
                   headTurn={turn}
                   headRequestId={headRequestId}
+                  gmNotesOn={gmNotesOn}
+                  onGmNotesChange={setGmNotesOn}
                   locked={correctionFormsLocked({ turnJobActive, regeneratePending: regenerateWaiting })}
                   onRefreshHead={refreshDetail}
                   onAnnounce={onAnnounce}

@@ -9,6 +9,7 @@ import {
   isValidCampaignId,
   isValidCampaignSeed,
   prepareCampaignFirstMutation,
+  RESERVED_CONNECTION_IDS,
   validateCampaignCreateInput,
   validateCampaignDocument,
   validateCampaignPatchInput,
@@ -21,6 +22,7 @@ import { isNodeInVersionGroup } from "../core/history.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { isPlainObject, isPositiveInteger, type ValidationIssue } from "../core/issues.ts";
 import { PROGRESS_LIMITS, type Progress, type ProgressNode } from "../core/progress.ts";
+import type { TurnDocument } from "../core/turn.ts";
 import type {
   CapabilityDocumentRecord,
   CapabilityDocumentStore,
@@ -44,7 +46,7 @@ import {
   validateRegenerateBody,
   validateResolvingBody,
 } from "./turns.ts";
-import { plansView, turnView, type TurnView } from "./views.ts";
+import { plansView, turnGmView, turnView, type TurnView } from "./views.ts";
 
 export { PACKAGE_ID };
 export { PROBE_BODY_MAX_BYTES };
@@ -404,6 +406,53 @@ export class TavolaService {
     return this.listCampaigns();
   }
 
+  async handleGetConnection(connectionId: unknown): Promise<RouteResult> {
+    if (
+      typeof connectionId !== "string" ||
+      connectionId.trim().length === 0 ||
+      connectionId !== connectionId.trim() ||
+      connectionId.length > CAMPAIGN_LIMITS.connectionIdMax ||
+      RESERVED_CONNECTION_IDS.includes(connectionId)
+    ) {
+      return { status: 200, body: { model: null, available: false } };
+    }
+    try {
+      const resolved = await this.languageModels.resolve(connectionId);
+      return {
+        status: 200,
+        body: { model: resolved.model, available: true },
+      };
+    } catch {
+      return { status: 200, body: { model: null, available: false } };
+    }
+  }
+
+  // The check panel needs the offering Turn's public action even when the head
+  // is a correction that copies the pending check. Find the nearest ancestor
+  // Progress node that offered this check, then read its public action.
+  private async checkActionForTurn(progress: Progress | null, turn: TurnDocument): Promise<string | null> {
+    if (turn.stateAfter.pendingCheck === null) return null;
+    if (turn.kind === "act" && turn.request.kind === "act") return turn.request.action.text;
+    const pendingCheckId = turn.stateAfter.pendingCheck.id;
+    const nodesById = new Map((progress?.nodes ?? []).map((node) => [node.turnId, node]));
+    const visited = new Set<string>();
+    let parentId = turn.parentId;
+    while (parentId !== null && !visited.has(parentId)) {
+      visited.add(parentId);
+      const node = nodesById.get(parentId);
+      if (!node) break;
+      if (node.offeredCheckId === pendingCheckId) {
+        const read = await this.store.readTurn(node.turnId);
+        if (!read.ok) return null;
+        return read.turn.kind === "act" && read.turn.request.kind === "act"
+          ? read.turn.request.action.text
+          : null;
+      }
+      parentId = node.parentId;
+    }
+    return null;
+  }
+
   async handleCreateCampaign(body: unknown): Promise<RouteResult> {
     if (jsonByteLength(body) > CAMPAIGN_BODY_MAX_BYTES) return bodyTooLarge();
     const validation = validateCampaignCreateInput(body);
@@ -487,8 +536,9 @@ export class TavolaService {
         const headNode = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
         if (headNode) headRequestId = headNode.requestId;
         const turnRead = await this.store.readTurn(progress.headTurnId);
-        if (turnRead.ok && turnRead.turn.campaignId === id) headTurn = turnView(turnRead.turn);
-        else if (!turnRead.ok && turnRead.reason === "invalid") headInvalid = true;
+        if (turnRead.ok && turnRead.turn.campaignId === id) {
+          headTurn = turnView(turnRead.turn, await this.checkActionForTurn(progress, turnRead.turn));
+        } else if (!turnRead.ok && turnRead.reason === "invalid") headInvalid = true;
       }
       const state: CampaignState = activeJobId
         ? "running"
@@ -1095,7 +1145,7 @@ export class TavolaService {
             status: "unchanged",
             headTurnId: headNode.turnId,
             headRequestId: headNode.requestId,
-            headTurn: turnView(targetRead.turn),
+            headTurn: turnView(targetRead.turn, await this.checkActionForTurn(progress, targetRead.turn)),
           },
         };
       }
@@ -1123,7 +1173,7 @@ export class TavolaService {
           status: "moved",
           headTurnId: targetNode.turnId,
           headRequestId: targetNode.requestId,
-          headTurn: turnView(targetRead.turn),
+          headTurn: turnView(targetRead.turn, await this.checkActionForTurn(nextProgress, targetRead.turn)),
         },
       };
     });
@@ -1216,7 +1266,18 @@ export class TavolaService {
       if (!progress || progress.headTurnId === null) {
         return {
           status: 200,
-          body: { headTurnId: null, headRequestId: null, npcs: [], pressures: [], pendingMove: null },
+          body: {
+            headTurnId: null,
+            headRequestId: null,
+            npcs: [],
+            pressures: [],
+            quests: [],
+            pendingMove: null,
+            move: null,
+            causeLog: [],
+            carriedEvents: [],
+            pendingCheck: null,
+          },
         };
       }
       const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
@@ -1232,13 +1293,22 @@ export class TavolaService {
           headRequestId: node.requestId,
           npcs: view.npcs,
           pressures: view.pressures,
+          quests: view.quests,
           pendingMove: view.pendingMove,
+          move: view.move,
+          causeLog: view.causeLog,
+          carriedEvents: view.carriedEvents,
+          pendingCheck: view.pendingCheck,
         },
       };
     });
   }
 
-  async handleGetTurn(campaignId: unknown, turnId: unknown): Promise<RouteResult> {
+  async handleGetTurn(
+    campaignId: unknown,
+    turnId: unknown,
+    query?: Record<string, string | undefined>,
+  ): Promise<RouteResult> {
     const issues: ValidationIssue[] = [];
     if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
       issues.push(issue("id", "id.invalid"));
@@ -1268,7 +1338,11 @@ export class TavolaService {
       if (!turnRead.ok || turnRead.turn.campaignId !== cid) {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
-      return { status: 200, body: { turn: turnView(turnRead.turn) } };
+      const body: Record<string, unknown> = {
+        turn: turnView(turnRead.turn, await this.checkActionForTurn(progressRead.progress, turnRead.turn)),
+      };
+      if (query?.gm === "1") body.gm = turnGmView(turnRead.turn);
+      return { status: 200, body };
     });
   }
 

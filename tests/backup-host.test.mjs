@@ -223,8 +223,9 @@ function normalizeBackupEnvelope(envelope) {
       writingDirections: envelope.campaign.writingDirections,
       playerName: envelope.campaign.playerName,
       playerDescription: envelope.campaign.playerDescription,
-      contentSetting: envelope.campaign.contentSetting,
-      contentLimits: envelope.campaign.contentLimits,
+      contentBoundaries: envelope.campaign.contentBoundaries,
+      recordsConnectionId: envelope.campaign.recordsConnectionId,
+      openingPlan: envelope.campaign.openingPlan,
       narratorConnectionId: envelope.campaign.narratorConnectionId,
       seed: envelope.campaign.seed,
       rulesVersion: envelope.campaign.rulesVersion,
@@ -377,7 +378,7 @@ test("campaign backup round trip preserves deterministic state, alternatives, sa
 
   const envelope = await exportEnvelope(source.invoke, campaignId);
   assert.equal(envelope.format, "tavola-campaign-backup");
-  assert.equal(envelope.formatVersion, 1);
+  assert.equal(envelope.formatVersion, 2);
   assert.equal(envelope.campaign.narratorConnectionId, null);
   assert.equal(envelope.campaign.lifecycle, "ready");
   assert.equal(envelope.progress.nodes.length, 9);
@@ -1286,8 +1287,9 @@ test("export, import, export, and re-import preserve keys and second-generation 
         writingDirections: campaign.writingDirections,
         playerName: campaign.playerName,
         playerDescription: campaign.playerDescription,
-        contentSetting: campaign.contentSetting,
-        contentLimits: campaign.contentLimits,
+        contentBoundaries: campaign.contentBoundaries,
+        recordsConnectionId: campaign.recordsConnectionId,
+        openingPlan: campaign.openingPlan,
         narratorConnectionId: campaign.narratorConnectionId,
         seed: campaign.seed,
         rulesVersion: campaign.rulesVersion,
@@ -1344,6 +1346,70 @@ test("export, import, export, and re-import preserve keys and second-generation 
     canonicalJson(normalize(second, importedCampaignId2)),
     canonicalJson(normalize(first, importedCampaignId1)),
   );
+});
+
+test("a tampered backup with a records connection id is rejected and writes nothing", async (t) => {
+  const host = finishHost(t, await setup());
+  const created = await createCampaign(host.invoke);
+  const envelope = await exportEnvelope(host.invoke, created.campaign.id);
+  const tampered = structuredClone(envelope);
+  tampered.campaign.recordsConnectionId = "conn-records";
+  host.documents.resetCalls();
+  const before = JSON.stringify([...host.documents.records.values()]);
+  const response = await host.invoke("POST", "/campaigns/import", tampered);
+  assert.equal(response.status, 400, JSON.stringify(response.body));
+  assert.equal(response.body.error, "invalid_backup");
+  assert.ok(
+    response.body.issues.some(
+      (entry) => entry.path === "campaign.recordsConnectionId" && entry.code === "backup.connection_id",
+    ),
+    JSON.stringify(response.body.issues),
+  );
+  assert.deepEqual(writeCounts(host.documents), { create: 0, update: 0, remove: 0 });
+  assert.equal(JSON.stringify([...host.documents.records.values()]), before);
+});
+
+test("backup format 1 and format 2 envelopes import through the host", async (t) => {
+  const source = finishHost(t, await setup());
+  const created = await createCampaign(source.invoke);
+  const format2 = await exportEnvelope(source.invoke, created.campaign.id);
+  assert.equal(format2.formatVersion, 2);
+
+  const format1 = structuredClone(format2);
+  format1.formatVersion = 1;
+  format1.campaign = {
+    schemaVersion: 2,
+    id: format2.campaign.id,
+    title: format2.campaign.title,
+    premise: format2.campaign.premise,
+    tone: format2.campaign.tone,
+    writingDirections: format2.campaign.writingDirections,
+    playerName: format2.campaign.playerName,
+    playerDescription: format2.campaign.playerDescription,
+    contentSetting: "Teen mystery.",
+    contentLimits: "No graphic harm.",
+    narratorConnectionId: null,
+    seed: format2.campaign.seed,
+    rulesVersion: 1,
+    lifecycle: "ready",
+    savePoints: [],
+    createdAt: format2.campaign.createdAt,
+    updatedAt: format2.campaign.updatedAt,
+  };
+
+  const target1 = finishHost(t, await setup());
+  const imported1 = await target1.invoke("POST", "/campaigns/import", format1);
+  assert.equal(imported1.status, 201, JSON.stringify(imported1.body));
+  assert.equal(imported1.body.campaign.schemaVersion, 3);
+  assert.equal(imported1.body.campaign.contentBoundaries, "Teen mystery.\n\nNo graphic harm.");
+  assert.equal(imported1.body.campaign.recordsConnectionId, null);
+  assert.equal(imported1.body.campaign.openingPlan, "");
+
+  const target2 = finishHost(t, await setup());
+  const imported2 = await target2.invoke("POST", "/campaigns/import", format2);
+  assert.equal(imported2.status, 201, JSON.stringify(imported2.body));
+  assert.equal(imported2.body.campaign.schemaVersion, 3);
+  assert.equal(imported2.body.campaign.recordsConnectionId, null);
 });
 
 test("host backup round trips preserve legitimately trimmed correction and regenerated snapshots", async (t) => {

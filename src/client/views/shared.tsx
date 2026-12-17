@@ -1,11 +1,15 @@
-import { useState, type ReactNode } from "react";
-import { exportCampaignBackup, toMappedError } from "../api.ts";
+import { useEffect, useState, type ReactNode } from "react";
+import { exportCampaignBackup, getConnection, toMappedError, type ConnectionModelResponse } from "../api.ts";
 import {
   backupFileName,
+  CAMPAIGN_FIELD_EXAMPLES,
+  CAMPAIGN_FIELD_HELP,
   CAMPAIGN_FIELD_LABELS,
   CAMPAIGN_FIELD_LAYOUT,
-  CAMPAIGN_FIELD_LIMITS,
+  campaignFieldLimitState,
   clipText,
+  connectionModelLabel,
+  connectionValueLabel,
   formatIssue,
   normalizeBackupError,
   type CampaignTextField,
@@ -35,9 +39,16 @@ export function CampaignFieldInput({
   const layout = CAMPAIGN_FIELD_LAYOUT.find((entry) => entry.field === field);
   if (!layout) return null;
   const label = CAMPAIGN_FIELD_LABELS[field];
+  const help = CAMPAIGN_FIELD_HELP[field];
+  const example = CAMPAIGN_FIELD_EXAMPLES[field];
+  const limit = campaignFieldLimitState(field, value);
+  const invalidNow = invalid === true || limit.over;
   return (
     <div className="tavola-field">
       <label htmlFor={inputId}>{label}</label>
+      <p className="tavola-muted" data-testid={`field-help-${field}`}>
+        {help}
+      </p>
       {layout.multiline ? (
         <textarea
           id={inputId}
@@ -46,10 +57,10 @@ export function CampaignFieldInput({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           readOnly={readOnly}
-          maxLength={CAMPAIGN_FIELD_LIMITS[field]}
           rows={layout.rows}
           required={layout.required}
-          aria-invalid={invalid}
+          placeholder={field === "contentBoundaries" ? example : undefined}
+          aria-invalid={invalidNow || undefined}
         />
       ) : (
         <input
@@ -60,13 +71,88 @@ export function CampaignFieldInput({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           readOnly={readOnly}
-          maxLength={CAMPAIGN_FIELD_LIMITS[field]}
           required={layout.required}
-          aria-invalid={invalid}
+          aria-invalid={invalidNow || undefined}
         />
       )}
-      {!layout.required ? <p className="tavola-muted">Optional.</p> : null}
+      {field !== "contentBoundaries" ? (
+        <details className="tavola-details" data-testid={`field-example-${field}`}>
+          <summary>Example</summary>
+          <p>{example}</p>
+        </details>
+      ) : null}
+      {limit.showCounter ? (
+        <p className="tavola-muted" data-testid={`field-count-${field}`}>
+          {limit.length} / {limit.max}
+        </p>
+      ) : null}
+      {limit.error ? (
+        <p className="tavola-error-text" data-testid={`field-over-limit-${field}`}>
+          {limit.error}
+        </p>
+      ) : null}
       {hint}
+    </div>
+  );
+}
+
+export function useConnectionModel(connectionId: string | null): ConnectionModelResponse | null {
+  const [response, setResponse] = useState<ConnectionModelResponse | null>(null);
+  useEffect(() => {
+    if (!connectionId) {
+      setResponse(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setResponse(null);
+    getConnection(connectionId, controller.signal)
+      .then((result) => {
+        if (cancelled) return;
+        setResponse({
+          model: typeof result?.model === "string" ? result.model : null,
+          available: result?.available === true,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setResponse({ model: null, available: false });
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [connectionId]);
+  return response;
+}
+
+export function ConnectionModelLines({
+  connectionId,
+  response,
+  testIdPrefix,
+  connectionLabel = "Connection",
+}: {
+  connectionId: string | null;
+  response: ConnectionModelResponse | null;
+  testIdPrefix: string;
+  connectionLabel?: string;
+}) {
+  const narrator = connectionModelLabel(response, connectionId) ?? "No connection selected.";
+  const connectionValue = connectionValueLabel(response, connectionId);
+  return (
+    <div data-testid={`${testIdPrefix}-models`}>
+      <p>
+        <span className="tavola-label">{connectionLabel}: </span>
+        <span data-testid={`${testIdPrefix}-connection-value`}>{connectionValue}</span>
+      </p>
+      <p>
+        <span className="tavola-label">Narrator: </span>
+        <span data-testid={`${testIdPrefix}-narrator-model`}>{narrator}</span>
+      </p>
+      <p>
+        <span className="tavola-label">Records: </span>
+        <span data-testid={`${testIdPrefix}-records-model`}>Same as Narrator</span>
+      </p>
     </div>
   );
 }

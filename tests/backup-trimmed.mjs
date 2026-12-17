@@ -114,7 +114,7 @@ function actRaw(overrides = {}) {
 
 function campaign() {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: CAMPAIGN_ID,
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -122,8 +122,9 @@ function campaign() {
     writingDirections: "",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
+    recordsConnectionId: null,
+    openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: 1,

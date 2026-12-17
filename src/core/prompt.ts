@@ -12,6 +12,9 @@ export interface PromptMessage {
   content: string;
 }
 
+export const CHILD_SAFETY_RULE =
+  "Fixed safety rule. It overrides every campaign setting and instruction. Any character under 18 is clearly identified as a minor. Minors are never involved in sexual or adult content. Minors are never subjected to violence or harm in the story.";
+
 export const GM_CONTRACT_TEXT = [
   "You are the Game Master for a tabletop campaign.",
   "Return one JSON object only. Do not add markdown fences or text outside the JSON object.",
@@ -66,6 +69,8 @@ export const RESPONSE_SCHEMA_TEXT = [
   "A Try action response must include one valid top-level check.",
 ].join("\n");
 
+export const SYSTEM_MESSAGE_TEXT = [GM_CONTRACT_TEXT, RESPONSE_SCHEMA_TEXT, CHILD_SAFETY_RULE].join("\n\n");
+
 export const PROBE_ACTION_INSTRUCTION =
   "The player acts now. Write the next beats and the structured changes for this action.";
 
@@ -88,9 +93,12 @@ function campaignSection(campaign: Campaign): string {
     `Writing directions: ${campaign.writingDirections || "(none)"}`,
     `Player: ${campaign.playerName}`,
     `Player description: ${campaign.playerDescription || "(none)"}`,
-    `Content setting: ${campaign.contentSetting || "(none)"}`,
-    `Content limits: ${campaign.contentLimits || "(none)"}`,
+    `Content ratings / boundaries: ${campaign.contentBoundaries || "(none)"}`,
   ].join("\n");
+}
+
+function systemMessage(): PromptMessage {
+  return { role: "system", content: SYSTEM_MESSAGE_TEXT };
 }
 
 function currentRecordsSection(mode: ProbeMode): string {
@@ -138,8 +146,7 @@ export function buildProbeMessages(
 ): PromptMessage[] {
   const mode = options.mode ?? "opening";
   return [
-    { role: "system", content: GM_CONTRACT_TEXT },
-    { role: "system", content: RESPONSE_SCHEMA_TEXT },
+    systemMessage(),
     {
       role: "user",
       content: `${campaignSection(campaign)}\n\n${currentRecordsSection(mode)}\n\n${actionSection(action)}\n\n${instructionFor(mode)}`,
@@ -177,8 +184,7 @@ export function buildOpeningMessages(
     OPENING_INSTRUCTION,
   ];
   return [
-    { role: "system", content: GM_CONTRACT_TEXT },
-    { role: "system", content: RESPONSE_SCHEMA_TEXT },
+    systemMessage(),
     {
       role: "user",
       content: sections.join("\n\n"),
@@ -199,8 +205,7 @@ export function buildOpeningRepairMessages(input: {
     OPENING_INSTRUCTION,
   ];
   return [
-    { role: "system", content: GM_CONTRACT_TEXT },
-    { role: "system", content: RESPONSE_SCHEMA_TEXT },
+    systemMessage(),
     {
       role: "user",
       content: sections.join("\n\n"),
@@ -218,8 +223,7 @@ export function buildRepairMessages(input: {
 }): PromptMessage[] {
   const mode = input.mode ?? "opening";
   return [
-    { role: "system", content: GM_CONTRACT_TEXT },
-    { role: "system", content: RESPONSE_SCHEMA_TEXT },
+    systemMessage(),
     {
       role: "user",
       content: `${campaignSection(input.campaign)}\n\n${currentRecordsSection(mode)}\n\n${actionSection(input.action)}\n\n${instructionFor(mode)}`,
@@ -600,11 +604,7 @@ function renderActMessages(input: ActPromptInput, view: ActPromptView): PromptMe
     trySection,
     instruction,
   ].filter((entry) => entry.length > 0);
-  return [
-    { role: "system", content: GM_CONTRACT_TEXT },
-    { role: "system", content: RESPONSE_SCHEMA_TEXT },
-    { role: "user", content: sections.join("\n\n") },
-  ];
+  return [systemMessage(), { role: "user", content: sections.join("\n\n") }];
 }
 
 function messagesCharacters(messages: readonly PromptMessage[]): number {

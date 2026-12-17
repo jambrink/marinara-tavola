@@ -15,6 +15,7 @@ import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
   CAMPAIGN_FIELD_LAYOUT,
   campaignDraftStorageKey,
+  campaignFieldsOverLimit,
   campaignStateLabel,
   campaignToDraft,
   changedCampaignFields,
@@ -39,7 +40,13 @@ import {
   type OpeningStartDecision,
   type StoredRoute,
 } from "../pure.ts";
-import { CampaignFieldInput, ErrorBox, ExportBackupSection } from "./shared.tsx";
+import {
+  CampaignFieldInput,
+  ConnectionModelLines,
+  ErrorBox,
+  ExportBackupSection,
+  useConnectionModel,
+} from "./shared.tsx";
 
 const SETUP_FIELD_TEST_IDS: Readonly<Record<CampaignTextField, string>> = Object.freeze({
   title: "setup-title",
@@ -48,8 +55,7 @@ const SETUP_FIELD_TEST_IDS: Readonly<Record<CampaignTextField, string>> = Object
   writingDirections: "setup-writing-directions",
   playerName: "setup-player-name",
   playerDescription: "setup-player-description",
-  contentSetting: "setup-content-setting",
-  contentLimits: "setup-content-limits",
+  contentBoundaries: "setup-content-boundaries",
 });
 
 function readStoredDraft(campaignId: string | null): CampaignDraftState | null {
@@ -99,6 +105,7 @@ export function SetupView({
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [connectionError, setConnectionError] = useState<MappedError | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const connectionResponse = useConnectionModel(draft.narratorConnectionId);
 
   useEffect(() => {
     if (!loadedCampaignId) return;
@@ -161,6 +168,7 @@ export function SetupView({
   const headTurnId = progress?.headTurnId ?? null;
   const canEdit =
     status === "ready" && blockedState === null && campaignState !== "running" && headTurnId === null;
+  const overLimit = campaignFieldsOverLimit(draft.fields).length > 0;
 
   const announce = (message: string) => onAnnounce(message);
 
@@ -313,7 +321,7 @@ export function SetupView({
   };
 
   const save = async () => {
-    if (saving || starting || connectionBusy || conflict !== null || !canEdit) return;
+    if (saving || starting || connectionBusy || conflict !== null || !canEdit || overLimit) return;
     setSaving(true);
     try {
       await persistDraft(true);
@@ -323,7 +331,7 @@ export function SetupView({
   };
 
   const start = async () => {
-    if (saving || starting || connectionBusy || conflict !== null || !canEdit) return;
+    if (saving || starting || connectionBusy || conflict !== null || !canEdit || overLimit) return;
     if (!draft.narratorConnectionId) {
       const mapped = clientError("Choose a Narrator connection before you start the campaign.", "validation");
       setErrorBox({ title: "Could not start the opening", error: mapped });
@@ -526,16 +534,12 @@ export function SetupView({
 
             <div className="tavola-section" aria-labelledby="tavola-setup-narrator-heading">
               <h3 id="tavola-setup-narrator-heading">Narrator connection</h3>
-              <p>
-                <span className="tavola-label">Connection: </span>
-                <span data-testid="setup-connection-value">
-                  {draft.narratorConnectionId ? (
-                    <code>{draft.narratorConnectionId}</code>
-                  ) : (
-                    "No Narrator connection selected."
-                  )}
-                </span>
-              </p>
+              <ConnectionModelLines
+                connectionId={draft.narratorConnectionId}
+                response={connectionResponse}
+                testIdPrefix="setup"
+                connectionLabel="Connection"
+              />
               {typeof pickConnection !== "function" ? (
                 <p className="tavola-notice">
                   Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara
@@ -576,7 +580,7 @@ export function SetupView({
               <button
                 type="submit"
                 data-testid="setup-save"
-                disabled={saving || starting || connectionBusy || conflict !== null}
+                disabled={saving || starting || connectionBusy || conflict !== null || overLimit}
               >
                 {saving ? "Saving..." : "Save"}
               </button>
@@ -586,7 +590,12 @@ export function SetupView({
                 data-testid="setup-start"
                 onClick={() => void start()}
                 disabled={
-                  saving || starting || connectionBusy || conflict !== null || !draft.narratorConnectionId
+                  saving ||
+                  starting ||
+                  connectionBusy ||
+                  conflict !== null ||
+                  overLimit ||
+                  !draft.narratorConnectionId
                 }
               >
                 {starting ? "Starting..." : "Start campaign"}

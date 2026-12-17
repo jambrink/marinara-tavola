@@ -16,7 +16,7 @@ export const manifestMeta = Object.freeze({
   },
   id: "tavola",
   name: "Tavola",
-  version: "0.2.0",
+  version: "0.2.1",
   description:
     "A model-led tabletop campaign workspace in its own Home tab. Install the package, restart Marinara Engine when prompted, then open Home and Tavola.",
   engine: { min: "2.5.3", maxExclusive: "4.0.0" },

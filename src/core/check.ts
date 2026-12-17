@@ -107,23 +107,39 @@ export interface CheckProbabilities {
   miss: bigint;
 }
 
-export interface PublicCheckProbabilities {
-  denominator: string;
-  success: string;
-  cost: string;
-  miss: string;
-  successPercentApprox: number;
-  costPercentApprox: number;
-  missPercentApprox: number;
+export const CHECK_TIERS = ["easy", "risky", "hard"] as const;
+export type CheckTier = (typeof CHECK_TIERS)[number];
+
+export const CHECK_TIER_TABLE: Readonly<
+  Record<
+    CheckTier,
+    { readonly count: number; readonly sides: number; readonly successAt: number; readonly costAt: number }
+  >
+> = Object.freeze({
+  easy: Object.freeze({ count: 3, sides: 6, successAt: 9, costAt: 6 }),
+  risky: Object.freeze({ count: 3, sides: 6, successAt: 11, costAt: 7 }),
+  hard: Object.freeze({ count: 3, sides: 6, successAt: 13, costAt: 9 }),
+});
+
+export const CHECK_BAND_LABELS: Readonly<Record<CheckBand, string>> = Object.freeze({
+  success: "Success",
+  cost: "Success, but…",
+  miss: "Miss",
+});
+
+export interface PublicCheckPercent {
+  success: number;
+  cost: number;
+  miss: number;
 }
 
-export interface PublicPendingCheck {
+export interface PublicCheckView {
   id: string;
-  rulesVersion: number;
-  storyPoint: number;
-  offer: CheckOffer;
-  formula: string;
-  probabilities: PublicCheckProbabilities;
+  tier: CheckTier | null;
+  stake: string;
+  onCost: string;
+  onMiss: string;
+  percent: PublicCheckPercent;
 }
 
 export function cloneCheckOffer(offer: CheckOffer): CheckOffer {
@@ -643,29 +659,83 @@ export function roundedBasisPointsFromBigInt(numerator: bigint, denominator: big
   return Number((numerator * 20_000n + denominator) / (denominator * 2n));
 }
 
-export function publicCheckProbabilities(offer: CheckOffer): PublicCheckProbabilities {
-  const distribution = exactCheckDistribution(offer);
+export function checkTierFor(
+  offer: Pick<CheckOffer, "count" | "sides" | "successAt" | "costAt">,
+): CheckTier | null {
+  for (const tier of CHECK_TIERS) {
+    const thresholds = CHECK_TIER_TABLE[tier];
+    if (
+      offer.count === thresholds.count &&
+      offer.sides === thresholds.sides &&
+      offer.successAt === thresholds.successAt &&
+      offer.costAt === thresholds.costAt
+    ) {
+      return tier;
+    }
+  }
+  return null;
+}
+
+// Whole percentages that always sum to 100, using the largest-remainder
+// method with a fixed success, cost, miss tie order.
+export function wholeCheckPercents(distribution: CheckProbabilities): PublicCheckPercent {
+  const { denominator } = distribution;
+  if (denominator <= 0n) {
+    throw new RangeError("A positive denominator is required.");
+  }
+  const bands = ["success", "cost", "miss"] as const;
+  const parts = bands.map((band, index) => {
+    const scaled = distribution[band] * 100n;
+    return {
+      band,
+      index,
+      floor: Number(scaled / denominator),
+      remainder: scaled % denominator,
+    };
+  });
+  let assigned = parts.reduce((total, part) => total + part.floor, 0);
+  const order = [...parts].sort((left, right) => {
+    if (left.remainder === right.remainder) return left.index - right.index;
+    return left.remainder > right.remainder ? -1 : 1;
+  });
+  for (const part of order) {
+    if (assigned >= 100) break;
+    part.floor += 1;
+    assigned += 1;
+  }
+  const byBand = new Map(parts.map((part) => [part.band, part.floor]));
   return {
-    denominator: distribution.denominator.toString(),
-    success: distribution.success.toString(),
-    cost: distribution.cost.toString(),
-    miss: distribution.miss.toString(),
-    successPercentApprox: roundedPercentFromBigInt(distribution.success, distribution.denominator),
-    costPercentApprox: roundedPercentFromBigInt(distribution.cost, distribution.denominator),
-    missPercentApprox: roundedPercentFromBigInt(distribution.miss, distribution.denominator),
+    success: byBand.get("success") ?? 0,
+    cost: byBand.get("cost") ?? 0,
+    miss: byBand.get("miss") ?? 0,
   };
 }
 
-// Public projection of a pending check. The hidden result is removed. Exact
-// probabilities serialize as decimal strings; percentages are approximate.
-export function publicPendingCheck(pending: PendingCheck): PublicPendingCheck {
-  const offer = cloneCheckOffer(pending.offer);
+// Only rules version 2 offers get a tier. Rules version 1 offers keep their
+// own dice and thresholds, so their tier is always null.
+export function checkTierForRulesVersion(
+  rulesVersion: number,
+  offer: Pick<CheckOffer, "count" | "sides" | "successAt" | "costAt">,
+): CheckTier | null {
+  return rulesVersion === 2 ? checkTierFor(offer) : null;
+}
+
+export function publicCheckView(
+  pending: Pick<PendingCheck, "id" | "offer" | "rulesVersion">,
+): PublicCheckView {
+  const offer = pending.offer;
   return {
     id: pending.id,
-    rulesVersion: pending.rulesVersion,
-    storyPoint: pending.storyPoint,
-    offer,
-    formula: checkFormula(offer),
-    probabilities: publicCheckProbabilities(offer),
+    tier: checkTierForRulesVersion(pending.rulesVersion, offer),
+    stake: offer.stake,
+    onCost: offer.onCost,
+    onMiss: offer.onMiss,
+    percent: wholeCheckPercents(exactCheckDistribution(offer)),
   };
+}
+
+// Public projection of a pending check. The hidden result and mechanics are
+// removed; only labels and whole percentages remain.
+export function publicPendingCheck(pending: PendingCheck): PublicCheckView {
+  return publicCheckView({ id: pending.id, offer: pending.offer, rulesVersion: pending.rulesVersion });
 }

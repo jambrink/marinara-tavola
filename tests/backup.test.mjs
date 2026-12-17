@@ -541,7 +541,7 @@ function buildFixture() {
     turnLost: null,
   };
   const campaign = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: CAMPAIGN_ID,
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -549,8 +549,9 @@ function buildFixture() {
     writingDirections: "",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
-    contentSetting: "",
-    contentLimits: "",
+    contentBoundaries: "",
+    recordsConnectionId: null,
+    openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: 1,
@@ -759,6 +760,83 @@ test("backup envelope builds and validates with the complete CP5 tree", () => {
   assert.equal(result.ok && result.value.turns.length, FIXTURE.turns.length);
 });
 
+test("backup format 1 and 2 import and migrate schema 2 campaigns to content boundaries", () => {
+  const format2 = clone(FIXTURE.envelope);
+  const result2 = validate(format2);
+  assert.equal(result2.ok, true, JSON.stringify(result2));
+  if (result2.ok) {
+    assert.equal(result2.value.formatVersion, 2);
+    assert.equal(result2.value.campaign.schemaVersion, 3);
+  }
+
+  const format1 = clone(FIXTURE.envelope);
+  format1.formatVersion = 1;
+  const result1 = validate(format1);
+  assert.equal(result1.ok, true, JSON.stringify(result1));
+  if (result1.ok) assert.equal(result1.value.formatVersion, 1);
+
+  const v2Backup = clone(FIXTURE.envelope);
+  v2Backup.formatVersion = 1;
+  const rawCampaign = v2Backup.campaign;
+  const v2Campaign = {
+    schemaVersion: 2,
+    id: rawCampaign.id,
+    title: rawCampaign.title,
+    premise: rawCampaign.premise,
+    tone: rawCampaign.tone,
+    writingDirections: rawCampaign.writingDirections,
+    playerName: rawCampaign.playerName,
+    playerDescription: rawCampaign.playerDescription,
+    contentSetting: "Teen mystery.",
+    contentLimits: "No graphic harm.",
+    narratorConnectionId: null,
+    seed: rawCampaign.seed,
+    rulesVersion: 1,
+    lifecycle: "ready",
+    savePoints: rawCampaign.savePoints,
+    createdAt: rawCampaign.createdAt,
+    updatedAt: rawCampaign.updatedAt,
+  };
+  v2Backup.campaign = v2Campaign;
+  const migrated = validate(v2Backup);
+  assert.equal(migrated.ok, true, JSON.stringify(migrated));
+  if (migrated.ok) {
+    assert.equal(migrated.value.campaign.schemaVersion, 3);
+    assert.equal(migrated.value.campaign.contentBoundaries, "Teen mystery.\n\nNo graphic harm.");
+    assert.equal(migrated.value.campaign.recordsConnectionId, null);
+    assert.equal(migrated.value.campaign.openingPlan, "");
+    assert.equal(migrated.value.campaign.rulesVersion, 1);
+  }
+
+  const rules2 = clone(FIXTURE.envelope);
+  rules2.campaign.rulesVersion = 2;
+  const resultRules2 = validate(rules2);
+  assert.equal(resultRules2.ok, true, JSON.stringify(resultRules2));
+  if (resultRules2.ok) assert.equal(resultRules2.value.campaign.rulesVersion, 2);
+
+  const badVersion = clone(FIXTURE.envelope);
+  badVersion.formatVersion = 3;
+  const rejected = validate(badVersion);
+  assert.equal(rejected.ok, false);
+  if (!rejected.ok) {
+    assert.ok(rejected.errors.some((entry) => entry.code === "backup.format_version"));
+  }
+
+  let turnNumber = 100;
+  const remapped = remapBackup(
+    {
+      ...clone(FIXTURE.envelope),
+      campaign: { ...clone(FIXTURE.envelope.campaign), recordsConnectionId: "conn-records" },
+    },
+    {
+      newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
+      newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String((turnNumber += 1)).padStart(12, "0")}`,
+      now: NOW,
+    },
+  );
+  assert.equal(remapped.campaign.recordsConnectionId, null);
+});
+
 test("backup validation rejects each invariant mutation with a bounded safe code", () => {
   const cases = [
     [
@@ -771,7 +849,7 @@ test("backup validation rejects each invariant mutation with a bounded safe code
     [
       "format version",
       (env) => {
-        env.formatVersion = 2;
+        env.formatVersion = 3;
       },
       "backup.format_version",
     ],
@@ -800,6 +878,13 @@ test("backup validation rejects each invariant mutation with a bounded safe code
       "campaign connection id",
       (env) => {
         env.campaign.narratorConnectionId = "conn-x";
+      },
+      "backup.connection_id",
+    ],
+    [
+      "campaign records connection id",
+      (env) => {
+        env.campaign.recordsConnectionId = "conn-records";
       },
       "backup.connection_id",
     ],
