@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { checkIdFor } from "../src/core/check.ts";
 import { createTavolaService } from "../src/server/service.ts";
-import { ProbeJobManager } from "../src/server/jobs.ts";
+import { JobManager } from "../src/server/jobs.ts";
 import { registerTavolaRoutes } from "../src/server/routes.ts";
 import {
   campaignBody,
@@ -12,31 +12,17 @@ import {
   createFakeDocuments,
   createFakeLanguageModels,
   createFakeLogger,
-  defaultProbeResponse,
+  actResponse,
+  defaultOpeningResponse,
+  finishHost,
+  progressIdFor,
+  responseOk,
   turnListCalls,
-  waitForJob,
+  waitForCondition,
   waitForOpeningJob,
 } from "./fake-host.mjs";
 
 const NOW = "2026-12-15T00:00:00.000Z";
-
-function progressIdFor(campaignId) {
-  return campaignId.replace("tavola:campaign:", "tavola:progress:");
-}
-
-function responseOk(parsed) {
-  return { content: JSON.stringify(parsed), finishReason: "stop" };
-}
-
-function actResponse(overrides = {}) {
-  return {
-    beats: [{ kind: "narration", text: "The ferryman looks up." }],
-    recap: "The ferryman answers.",
-    choices: [{ kind: "say", text: "Ask about the locks." }],
-    changes: { npcs: [], quests: [], facts: [], pressures: [] },
-    ...overrides,
-  };
-}
 
 const CHECK_OFFER = {
   count: 2,
@@ -92,11 +78,6 @@ async function setup(connectionDefinitions = { "conn-1": {} }, options = {}) {
   };
 }
 
-function finishHost(t, host) {
-  t.after(() => host.cleanup());
-  return host;
-}
-
 async function createCampaign(invoke, overrides = {}) {
   const response = await invoke("POST", "/campaigns", campaignBody(overrides));
   assert.equal(response.status, 201, JSON.stringify(response.body));
@@ -128,15 +109,6 @@ async function commitAct(invoke, campaignId, requestId, expectedHeadRequestId, a
   const settled = await waitForOpeningJob(invoke, started.body.jobId);
   assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
   return { jobId: started.body.jobId, turnId: started.body.turnId, requestId };
-}
-
-async function waitForCondition(predicate, label, timeoutMs = 1500) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-  throw new Error(`Timeout waiting for ${label}`);
 }
 
 function recordsOfKind(documents, kind) {
@@ -176,7 +148,7 @@ test("non-root regenerate rewinds, cancels, fails, and retries with a fresh id f
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber === 2) return responseOk(actResponse({ recap: "Original act." }));
           if (callNumber === 3) return late;
           if (callNumber === 4 || callNumber === 5) return { content: "not json", finishReason: "stop" };
@@ -290,7 +262,7 @@ function callCount(documents, op, predicate = () => true) {
   return documents.calls.callLog.filter((entry) => entry.op === op && predicate(entry)).length;
 }
 
-class FailRegenerateCreateJobManager extends ProbeJobManager {
+class FailRegenerateCreateJobManager extends JobManager {
   constructor(requestId) {
     super({});
     this.failRequestId = requestId;
@@ -312,10 +284,10 @@ test("root opening regenerate selects and guards the target root", async (t) => 
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber === 2) return responseOk(actResponse());
           if (callNumber === 3) return late;
-          return { content: defaultProbeResponse(), finishReason: "stop" };
+          return { content: defaultOpeningResponse(), finishReason: "stop" };
         },
       },
     }),
@@ -348,7 +320,7 @@ test("root opening regenerate selects and guards the target root", async (t) => 
   const afterCancel = host.documents.peek(progressIdFor(campaignId)).data;
   assert.equal(afterCancel.headTurnId, opened.turnId, "cancelled root regenerate leaves the root selected");
   assert.equal(afterCancel.inflight, null);
-  resolveLate({ content: defaultProbeResponse(), finishReason: "stop" });
+  resolveLate({ content: defaultOpeningResponse(), finishReason: "stop" });
   await new Promise((resolve) => setTimeout(resolve, 25));
 
   const retryStart = await host.invoke(
@@ -382,7 +354,7 @@ test("regenerate refuses a stale head, correction, lost target, and a check reve
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(actResponse());
         },
       },
@@ -453,7 +425,7 @@ test("regenerate refuses a stale head, correction, lost target, and a check reve
       "conn-1": {
         chat: () => {
           revealedCall += 1;
-          if (revealedCall === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (revealedCall === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (revealedCall === 2) return responseOk(actResponse({ check: { ...CHECK_OFFER } }));
           return responseOk(actResponse());
         },
@@ -515,7 +487,7 @@ test("regenerate copies check and move exactly once, satisfies Try without repai
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber === 2) {
             return responseOk(
               actResponse({
@@ -606,7 +578,7 @@ test("an unverified regenerate publication keeps the Turn and replays as committ
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(actResponse());
         },
       },
@@ -687,7 +659,7 @@ test("save points run during a running job without touching Progress and validat
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber === 2) return responseOk(actResponse());
           return late;
         },
@@ -795,7 +767,7 @@ test("head moves load heads only and never rewrite Turns or call the model", asy
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(actResponse());
         },
       },
@@ -960,7 +932,7 @@ test("history reads Progress only and reports path, versions, branch tips, save 
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber === 4 && !finishRegen) return late;
           if (callNumber === 5) return late;
           return responseOk(actResponse());
@@ -1129,7 +1101,7 @@ test("a stale regenerate inflight recovers to interrupted and a fresh retry keep
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(actResponse());
         },
       },
@@ -1207,7 +1179,7 @@ test("a committed regenerate whose target is later lost replays as committed", a
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(actResponse());
         },
       },
@@ -1270,7 +1242,7 @@ test("regenerate checks job capacity before rewind and restores the original hea
       {
         "conn-1": {
           chat: (_messages, _options, callNumber) => {
-            if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+            if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
             return responseOk(actResponse());
           },
         },
@@ -1309,7 +1281,7 @@ test("regenerate checks job capacity before rewind and restores the original hea
       {
         "conn-1": {
           chat: (_messages, _options, callNumber) => {
-            if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+            if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
             return responseOk(actResponse());
           },
         },
@@ -1346,7 +1318,7 @@ test("roll regeneration copies the stored resolution and applies the Miss clock 
       {
         "conn-1": {
           chat: (_messages, _options, callNumber) => {
-            if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+            if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
             if (callNumber === 2) return responseOk(actResponse({ check: { ...CHECK_OFFER } }));
             return responseOk(actResponse());
           },
@@ -1427,7 +1399,7 @@ test("back off regeneration never reveals the check and records a null revealedC
       {
         "conn-1": {
           chat: (_messages, _options, callNumber) => {
-            if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+            if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
             if (callNumber === 2) return responseOk(actResponse({ check: { ...CHECK_OFFER } }));
             return responseOk(actResponse());
           },
@@ -1515,7 +1487,7 @@ test("history reports a stale inflight as not busy and a head move clears it", a
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(actResponse());
         },
       },
@@ -1579,7 +1551,7 @@ test("a null head with surviving nodes allows branch and save-point moves with a
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(actResponse());
         },
       },
@@ -1671,7 +1643,7 @@ test("regenerating a Turn that was itself a regeneration keeps the same key and 
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber === 2) return responseOk(actResponse({ check: { ...CHECK_OFFER } }));
           return responseOk(actResponse());
         },

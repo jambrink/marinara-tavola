@@ -34,8 +34,6 @@ import {
   buildActRepairMessages,
   buildOpeningMessages,
   buildOpeningRepairMessages,
-  buildProbeMessages,
-  buildRepairMessages,
   fitActMessages,
   fitActRepairMessages,
 } from "../src/core/prompt.ts";
@@ -2086,17 +2084,6 @@ test("every prompt builder emits one system message ending with the fixed child-
         assert.equal(fitted.ok, true);
         return fitted.ok ? fitted.messages : [];
       },
-    ],
-    ["probe", (campaign) => buildProbeMessages(campaign, { kind: "say", text: "Wait." })],
-    [
-      "probe repair",
-      (campaign) =>
-        buildRepairMessages({
-          campaign,
-          action: { kind: "say", text: "Wait." },
-          previousOutput: "not json",
-          formatErrors,
-        }),
     ],
   ];
   for (const [label, build] of builders) {

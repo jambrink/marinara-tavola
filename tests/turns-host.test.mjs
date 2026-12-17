@@ -12,10 +12,15 @@ import {
   createFakeDocuments,
   createFakeLanguageModels,
   createFakeLogger,
-  defaultProbeResponse,
+  actResponse,
+  defaultOpeningResponse,
+  finishHost,
+  progressIdFor,
+  responseOk,
   turnListCalls,
-  waitForJob,
+  waitForCondition,
   waitForOpeningJob,
+  writeCounts,
 } from "./fake-host.mjs";
 
 const NOW = "2026-12-15T00:00:00.000Z";
@@ -37,30 +42,12 @@ function expectedRngKey(seed, turnId) {
   return createHash("sha256").update(`${seed}|turn|${turnId}`, "utf8").digest("hex").slice(0, 32);
 }
 
-function progressIdFor(campaignId) {
-  return campaignId.replace("tavola:campaign:", "tavola:progress:");
-}
-
 function actBody(requestId, expectedHeadRequestId, action) {
   return { requestId, expectedHeadRequestId, action };
 }
 
-function responseOk(parsed) {
-  return { content: JSON.stringify(parsed), finishReason: "stop" };
-}
-
 function openingResponse(overrides = {}) {
-  return { ...JSON.parse(defaultProbeResponse()), ...overrides };
-}
-
-function actResponse(overrides = {}) {
-  return {
-    beats: [{ kind: "narration", text: "The ferryman looks up." }],
-    recap: "The ferryman answers.",
-    choices: [{ kind: "say", text: "Ask about the locks." }],
-    changes: { npcs: [], quests: [], facts: [], pressures: [] },
-    ...overrides,
-  };
+  return { ...JSON.parse(defaultOpeningResponse()), ...overrides };
 }
 
 async function setup(connectionDefinitions = { "conn-1": {} }, options = {}) {
@@ -112,15 +99,6 @@ async function commitAct(invoke, campaignId, requestId, expectedHeadRequestId, a
   return { jobId: started.body.jobId, turnId: started.body.turnId, requestId };
 }
 
-async function waitForCondition(predicate, label, timeoutMs = 1500) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-  throw new Error(`Timeout waiting for ${label}`);
-}
-
 async function seedDocument(documents, input) {
   const record = await documents.store.create({
     id: input.id,
@@ -134,14 +112,6 @@ async function seedDocument(documents, input) {
   });
   documents.resetCalls();
   return record;
-}
-
-function writeCounts(documents) {
-  return {
-    create: documents.calls.create,
-    update: documents.calls.update,
-    remove: documents.calls.remove,
-  };
 }
 
 function callCount(documents, op, predicate = () => true) {
@@ -184,11 +154,6 @@ function hiddenKeyPaths(value, path = "") {
 
 function assertNoHiddenKeys(body, label) {
   assert.deepEqual(hiddenKeyPaths(body), [], `${label}: hidden internal keys in normal response`);
-}
-
-function finishHost(t, host) {
-  t.after(() => host.cleanup());
-  return host;
 }
 
 const CHECK_OFFER = Object.freeze({
@@ -269,7 +234,7 @@ async function hostAtPendingCheck(t, options = {}) {
     tryOverrides = {},
   } = options;
   const responses = [
-    () => ({ content: defaultProbeResponse(), finishReason: "stop" }),
+    () => ({ content: defaultOpeningResponse(), finishReason: "stop" }),
     () => responseOk(actResponse({ check: { ...offer }, ...tryOverrides })),
     ...after,
   ];
@@ -448,7 +413,7 @@ test("act request tuple, hash, prompt, and committed Turn/Progress shape", async
       "conn-1": {
         chat: () => {
           calls += 1;
-          return calls === 1 ? { content: defaultProbeResponse(), finishReason: "stop" } : responseOk(act);
+          return calls === 1 ? { content: defaultOpeningResponse(), finishReason: "stop" } : responseOk(act);
         },
       },
     }),
@@ -547,7 +512,7 @@ test("act replay returns the live job, the committed Turn after eviction and res
         "conn-1": {
           chat: () => {
             count += 1;
-            if (count === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+            if (count === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
             return pending;
           },
         },
@@ -666,7 +631,7 @@ test("act request mismatch, draft refusal, and head conflict fail before model o
 
 test("two ordinary Acts produce complete parent and child snapshots", async (t) => {
   const responses = [
-    { content: defaultProbeResponse(), finishReason: "stop" },
+    { content: defaultOpeningResponse(), finishReason: "stop" },
     responseOk(
       actResponse({
         beats: [{ kind: "narration", text: "The warden steps forward." }],
@@ -797,7 +762,7 @@ test("two ordinary Acts produce complete parent and child snapshots", async (t) 
 test("act prompt includes only the current path and never lists Turn documents", async (t) => {
   const altTurnId = "tavola:turn:00000000-0000-4000-8000-000000000077";
   const responses = [
-    { content: defaultProbeResponse(), finishReason: "stop" },
+    { content: defaultOpeningResponse(), finishReason: "stop" },
     responseOk(
       actResponse({
         beats: [{ kind: "narration", text: "CURRENT_PATH_BEAT" }],
@@ -893,7 +858,7 @@ test("act retries after failure and cancellation with a fresh request id", async
       "conn-1": {
         chat: () => {
           calls += 1;
-          if (calls === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (calls === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (calls <= 3) return { content: "not json", finishReason: "stop" };
           if (calls === 4) {
             pending = new Promise((resolve) => {
@@ -961,7 +926,7 @@ test("act repair handles structural failures once and fails over-budget turns wi
       "conn-1": {
         chat: () => {
           calls += 1;
-          if (calls === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (calls === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (calls === 2) return { content: "not json", finishReason: "stop" };
           return responseOk(actResponse());
         },
@@ -1060,7 +1025,7 @@ test("act prompt capacity fails as a capacity error with no model call or Turn",
     "conn-1": {
       maxContext: 300,
       maxOutputTokens: 200,
-      chat: () => ({ content: defaultProbeResponse(), finishReason: "stop" }),
+      chat: () => ({ content: defaultOpeningResponse(), finishReason: "stop" }),
     },
   });
   const logger = createFakeLogger();
@@ -1097,7 +1062,7 @@ test("act Turn create and Progress update faults leave the head unmoved and infl
         chat: () => {
           index += 1;
           return index === 1
-            ? { content: defaultProbeResponse(), finishReason: "stop" }
+            ? { content: defaultOpeningResponse(), finishReason: "stop" }
             : responseOk(actResponse());
         },
       },
@@ -1161,7 +1126,7 @@ test("correction commits synchronously with no model call, inherited key and sto
       "conn-1": {
         chat: () => {
           calls += 1;
-          if (calls === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (calls === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(
             actResponse({
               changes: {
@@ -1275,7 +1240,7 @@ test("correction rejects invalid edits with nothing written and refuses during a
       "conn-1": {
         chat: () => {
           calls += 1;
-          if (calls === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (calls === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return pending;
         },
       },
@@ -1346,7 +1311,7 @@ test("correction rejects invalid edits with nothing written and refuses during a
   assert.equal(refused.status, 409);
   assert.equal(refused.body.error, "job_running");
   assert.equal(host.models.calls.resolveForRequest, resolveCalls + 1, "only the act resolved a model");
-  resolveChat({ content: defaultProbeResponse(), finishReason: "stop" });
+  resolveChat({ content: defaultOpeningResponse(), finishReason: "stop" });
   await waitForOpeningJob(host.invoke, actStart.body.jobId);
 });
 
@@ -1423,125 +1388,6 @@ test("correction closing exception commits an over-budget closing correction", a
   assert.equal(progress.nodes[progress.nodes.length - 1].versionKey, snapshot.rngKey);
 });
 
-test("public projections redact plans and the Show plans route reveals only the head snapshot plans", async (t) => {
-  const responses = [
-    { content: defaultProbeResponse(), finishReason: "stop" },
-    responseOk(
-      actResponse({
-        changes: {
-          npcs: [
-            {
-              op: "create",
-              ref: "new:npc:0",
-              name: "Watcher",
-              want: "SECRET_WANT",
-              nextAction: "SECRET_NEXT_ACTION",
-            },
-          ],
-          quests: [],
-          facts: [],
-          pressures: [
-            {
-              op: "update",
-              id: "pressure:1",
-              changes: {
-                goal: "SECRET_GOAL",
-                nextMove: "SECRET_NEXT_MOVE",
-                consequence: "SECRET_CONSEQUENCE",
-              },
-            },
-          ],
-        },
-      }),
-    ),
-  ];
-  let index = 0;
-  const host = finishHost(t, await setup({ "conn-1": { chat: () => responses[index++] } }));
-  const created = await createCampaign(host.invoke);
-  const campaignId = created.campaign.id;
-  const seed = host.documents.peek(campaignId).data.seed;
-  const opened = await openCampaign(host.invoke, campaignId, "req-open");
-  const acted = await commitAct(host.invoke, campaignId, "req-act-1", "req-open", {
-    kind: "say",
-    text: "Look around.",
-  });
-  const corrected = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
-    requestId: "req-corr-1",
-    expectedHeadRequestId: "req-act-1",
-    edits: [
-      { kind: "pressure", id: "pressure:1", changes: { goal: "CORRECTION_SECRET_GOAL" } },
-      { kind: "scene", changes: { location: "East quay" } },
-    ],
-  });
-  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
-
-  const openingView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${opened.turnId}`);
-  const actView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${acted.turnId}`);
-  const correctionView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${corrected.body.turnId}`);
-  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
-  const list = await host.invoke("GET", "/campaigns");
-  const job = await host.invoke("GET", `/jobs/${acted.jobId}`);
-  assert.equal(openingView.body.turn.action, null);
-  assert.equal(openingView.body.turn.correction, null);
-  assert.deepEqual(actView.body.turn.action, { kind: "say", text: "Look around." });
-  assert.equal(actView.body.turn.correction, null);
-  assert.equal(correctionView.body.turn.action, null);
-  assert.deepEqual(correctionView.body.turn.correction, {
-    edits: [{ kind: "scene", fields: ["location"] }],
-  });
-  const responsesToCheck = [
-    ["opening turn", openingView.body],
-    ["act turn", actView.body],
-    ["correction turn", correctionView.body],
-    ["campaign detail", detail.body],
-    ["campaign list", list.body],
-    ["job view", job.body],
-  ];
-  for (const [label, body] of responsesToCheck) {
-    assertNoHiddenKeys(body, label);
-    const text = JSON.stringify(body);
-    for (const secret of [
-      seed,
-      "SECRET_WANT",
-      "SECRET_NEXT_ACTION",
-      "SECRET_GOAL",
-      "SECRET_NEXT_MOVE",
-      "SECRET_CONSEQUENCE",
-      "CORRECTION_SECRET_GOAL",
-    ]) {
-      assert.equal(text.includes(secret), false, `${label}: leaked ${secret}`);
-    }
-  }
-
-  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
-  assert.equal(plans.status, 200, JSON.stringify(plans.body));
-  assert.deepEqual(plans.body.headTurnId, corrected.body.turnId);
-  assert.equal(plans.body.headRequestId, "req-corr-1");
-  assert.deepEqual(
-    plans.body.npcs.find((entry) => entry.id === "npc:2"),
-    {
-      id: "npc:2",
-      want: "SECRET_WANT",
-      nextAction: "SECRET_NEXT_ACTION",
-    },
-  );
-  assert.deepEqual(plans.body.pressures[0], {
-    id: "pressure:1",
-    name: plans.body.pressures[0].name,
-    goal: "CORRECTION_SECRET_GOAL",
-    sign: plans.body.pressures[0].sign,
-    nextMove: "SECRET_NEXT_MOVE",
-    consequence: "SECRET_CONSEQUENCE",
-    ...(plans.body.pressures[0].actorId !== undefined ? { actorId: plans.body.pressures[0].actorId } : {}),
-    status: plans.body.pressures[0].status,
-    clock: plans.body.pressures[0].clock,
-    cadence: plans.body.pressures[0].cadence,
-    lastMoveStoryPoint: plans.body.pressures[0].lastMoveStoryPoint,
-    nudgedStoryPoint: plans.body.pressures[0].nudgedStoryPoint,
-  });
-  assert.equal(JSON.stringify(plans.body).includes(seed), false);
-});
-
 test("correction replay reports interrupted for a retained interrupted correction request", async (t) => {
   const host = finishHost(t, await setup());
   const created = await createCampaign(host.invoke);
@@ -1594,7 +1440,7 @@ test("act repair after a forced context cut does not re-include cut content", as
         maxOutputTokens: 1200,
         chat: () => {
           index += 1;
-          if (index === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (index === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (index === 2) return responseOk(actResponse({ beats: hugeBeats, recap: "Huge first act." }));
           if (index === 3) return { content: "not json", finishReason: "stop" };
           return responseOk(actResponse({ recap: "Repaired second act." }));
@@ -1673,7 +1519,7 @@ test("correction whose Progress write lands but cannot be re-read keeps its Turn
         chat: () => {
           calls += 1;
           return calls === 1
-            ? { content: defaultProbeResponse(), finishReason: "stop" }
+            ? { content: defaultOpeningResponse(), finishReason: "stop" }
             : responseOk(actResponse());
         },
       },
@@ -1762,7 +1608,7 @@ test("replay of a non-head committed Turn whose body was removed returns turn_lo
         chat: () => {
           calls += 1;
           return calls === 1
-            ? { content: defaultProbeResponse(), finishReason: "stop" }
+            ? { content: defaultOpeningResponse(), finishReason: "stop" }
             : responseOk(actResponse());
         },
       },
@@ -1799,7 +1645,7 @@ test("ambiguous correction whose Progress write did not land replays as interrup
         chat: () => {
           calls += 1;
           return calls === 1
-            ? { content: defaultProbeResponse(), finishReason: "stop" }
+            ? { content: defaultOpeningResponse(), finishReason: "stop" }
             : responseOk(actResponse());
         },
       },
@@ -1995,7 +1841,7 @@ test("a zero-beat act response still gets one repair call", async (t) => {
       "conn-1": {
         chat: () => {
           calls += 1;
-          if (calls === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (calls === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           return responseOk(calls === 2 ? actResponse({ beats: [] }) : actResponse());
         },
       },
@@ -2016,7 +1862,7 @@ test("an act that moves the scene keeps presence unless it supplies present", as
   const noChanges = { npcs: [], quests: [], facts: [], pressures: [] };
   const sceneResponse = (scene) => responseOk(actResponse({ changes: { ...noChanges, scene } }));
   const responses = [
-    { content: defaultProbeResponse(), finishReason: "stop" },
+    { content: defaultOpeningResponse(), finishReason: "stop" },
     sceneResponse({ location: "Quay", present: ["npc:1"] }),
     sceneResponse({ location: "Pier" }),
     sceneResponse({ location: "Pier", present: [] }),
@@ -2061,7 +1907,7 @@ test("an unverified act whose Progress write landed replays as committed without
         chat: () => {
           calls += 1;
           return calls === 1
-            ? { content: defaultProbeResponse(), finishReason: "stop" }
+            ? { content: defaultOpeningResponse(), finishReason: "stop" }
             : responseOk(actResponse());
         },
       },
@@ -2109,7 +1955,7 @@ test("an unverified act whose Progress write did not land replays as interrupted
         chat: () => {
           calls += 1;
           return calls === 1
-            ? { content: defaultProbeResponse(), finishReason: "stop" }
+            ? { content: defaultOpeningResponse(), finishReason: "stop" }
             : responseOk(actResponse());
         },
       },
@@ -2165,7 +2011,7 @@ test("an unverified act whose Progress write did not land replays as interrupted
 test("Try without a check repairs once and commits, or fails twice with no Turn", async (t) => {
   let repairCalls = 0;
   const repairResponses = [
-    () => ({ content: defaultProbeResponse(), finishReason: "stop" }),
+    () => ({ content: defaultOpeningResponse(), finishReason: "stop" }),
     () => responseOk(actResponse()),
     () => tryCheckResponse(),
   ];
@@ -2199,7 +2045,7 @@ test("Try without a check repairs once and commits, or fails twice with no Turn"
 
   let failCalls = 0;
   const failResponses = [
-    () => ({ content: defaultProbeResponse(), finishReason: "stop" }),
+    () => ({ content: defaultOpeningResponse(), finishReason: "stop" }),
     () => responseOk(actResponse()),
     () => responseOk(actResponse()),
   ];
@@ -2233,124 +2079,6 @@ test("Try without a check repairs once and commits, or fails twice with no Turn"
   assert.equal(progress.headTurnId, failOpened.turnId);
   assert.equal(progress.inflight, null);
   assert.equal(progress.nodes.length, 1);
-});
-
-test("pending checks stay hidden in public views and corrections copy them byte-for-byte", async (t) => {
-  const offer = { ...CHECK_OFFER, pressureId: "pressure:1" };
-  const { host, campaignId, tried, tryTurn, pendingCheck, seed } = await hostAtPendingCheck(t, {
-    offer,
-  });
-  assert.equal(tryTurn.storyPoint, 2);
-  assert.equal(pendingCheck.id, `check:2:${tryTurn.stateAfter.rngKey.slice(0, 12)}:0`);
-  assert.equal(pendingCheck.id, checkIdFor(2, tryTurn.stateAfter.rngKey));
-  assert.deepEqual(
-    pendingCheck.result,
-    rollCheck({
-      seed,
-      checkId: pendingCheck.id,
-      offer: pendingCheck.offer,
-      sha256: sha256Hex,
-    }),
-  );
-  const progress = host.documents.peek(progressIdFor(campaignId)).data;
-  assert.equal(progress.nodes[1].offeredCheckId, pendingCheck.id);
-  assert.equal(progress.nodes[1].revealedCheckId, null);
-
-  const callsBefore = host.models.calls.chatComplete;
-  const tryView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${tried.turnId}`);
-  const jobView = await host.invoke("GET", `/jobs/${tried.jobId}`);
-  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
-  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
-  const actReplay = await startAct(host.invoke, campaignId, "req-try", "req-open", {
-    kind: "try",
-    text: "Force the lock.",
-  });
-  for (const [label, response] of [
-    ["try turn view", tryView],
-    ["try job view", jobView],
-    ["campaign detail", detail],
-    ["show plans", plans],
-    ["try replay", actReplay],
-  ]) {
-    assert.equal(response.status, 200, `${label}: ${JSON.stringify(response.body)}`);
-    assertNoResultKeys(response.body, label);
-    if (label !== "show plans") assertNoHiddenKeys(response.body, label);
-  }
-  const publicPending = detail.body.headTurn.stateAfter.pendingCheck;
-  assert.ok(publicPending);
-  assert.deepEqual(Object.keys(publicPending).sort(), ["id", "onCost", "onMiss", "percent", "stake", "tier"]);
-  assert.equal(publicPending.id, pendingCheck.id);
-  assert.equal(publicPending.tier, null);
-  assert.equal(publicPending.stake, pendingCheck.offer.stake);
-  assert.equal(publicPending.onCost, pendingCheck.offer.onCost);
-  assert.equal(publicPending.onMiss, pendingCheck.offer.onMiss);
-  const pendingPercent =
-    publicPending.percent.success + publicPending.percent.cost + publicPending.percent.miss;
-  assert.equal(Number.isInteger(publicPending.percent.success), true);
-  assert.ok(Math.abs(pendingPercent - 100) <= 1);
-  assert.deepEqual(tryView.body.turn.check, publicPending);
-  assert.deepEqual(tryView.body.turn.stateAfter.pendingCheck, publicPending);
-
-  const correctionBody = {
-    requestId: "req-corr-pending",
-    expectedHeadRequestId: "req-try",
-    edits: [{ kind: "scene", changes: { location: "East quay" } }],
-  };
-  const corrected = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, correctionBody);
-  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
-  assert.equal(host.models.calls.chatComplete, callsBefore);
-  const correctedTurn = host.documents.peek(corrected.body.turnId).data;
-  assert.equal(
-    canonicalJson(correctedTurn.stateAfter.pendingCheck),
-    canonicalJson(tryTurn.stateAfter.pendingCheck),
-  );
-  assert.equal(canonicalJson(correctedTurn.stateAfter.pendingCheck), canonicalJson(pendingCheck));
-  const correctionReplay = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, correctionBody);
-  assert.equal(correctionReplay.status, 200, JSON.stringify(correctionReplay.body));
-  assert.deepEqual(correctionReplay.body, { status: "committed", turnId: corrected.body.turnId });
-  const correctedView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${corrected.body.turnId}`);
-  const detailAfter = await host.invoke("GET", `/campaigns/${campaignId}`);
-  assert.equal(correctedView.body.turn.action, null, "correction head has no act action");
-  assert.equal(
-    correctedView.body.turn.checkAction,
-    "Force the lock.",
-    "correction head keeps the offering action",
-  );
-  assert.equal(detailAfter.body.headTurn.action, null, "detail correction head has no act action");
-  assert.equal(
-    detailAfter.body.headTurn.checkAction,
-    "Force the lock.",
-    "detail correction head keeps the offering action",
-  );
-  assert.equal(tryView.body.turn.checkAction, "Force the lock.", "offering Turn exposes its check action");
-  for (const [label, response] of [
-    ["correction start", corrected],
-    ["correction replay", correctionReplay],
-    ["correction turn view", correctedView],
-    ["campaign detail after correction", detailAfter],
-  ]) {
-    assert.equal(response.status, 200, `${label}: ${JSON.stringify(response.body)}`);
-    assertNoResultKeys(response.body, label);
-    assertNoHiddenKeys(response.body, label);
-  }
-  assert.ok(correctedView.body.turn.stateAfter.pendingCheck);
-  assert.equal(JSON.stringify(correctedView.body).includes(JSON.stringify(pendingCheck.result.dice)), false);
-
-  const turnsBefore = recordsOfKind(host.documents, "turn").length;
-  for (const status of ["resolved", "dormant"]) {
-    const guarded = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
-      requestId: `req-guard-${status}`,
-      expectedHeadRequestId: "req-corr-pending",
-      edits: [{ kind: "pressure", id: "pressure:1", changes: { status } }],
-    });
-    assert.equal(guarded.status, 400, JSON.stringify(guarded.body));
-    assert.equal(guarded.body.error, "invalid_input");
-    assert.ok(guarded.body.issues.some((entry) => entry.code === "invalid_transition"));
-  }
-  assert.equal(recordsOfKind(host.documents, "turn").length, turnsBefore);
-  assert.equal(host.documents.peek(progressIdFor(campaignId)).data.headTurnId, corrected.body.turnId);
-  assert.equal(host.models.calls.chatComplete, callsBefore);
-  assert.ok(host.documents.peek(tried.turnId).data.stateAfter.pendingCheck.result);
 });
 
 test("a correction preserves the pending result for a later Roll", async (t) => {
@@ -2936,7 +2664,7 @@ test("a selected world move is delivered, acknowledged shown, and replayed witho
     await setup({
       "conn-1": {
         chat: (messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber <= 3) return responseOk(actResponse());
           act3Prompt = messages[messages.length - 1].content;
           const match = /Move id: (move:\d+:pressure:\d+)/u.exec(act3Prompt);
@@ -3068,7 +2796,7 @@ test("a deferred move stays pending, is redacted in public views, survives a cor
     await setup({
       "conn-1": {
         chat: (messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber <= 3) return responseOk(actResponse());
           const user = messages[messages.length - 1].content;
           if (callNumber === 4) {
@@ -3258,7 +2986,7 @@ test("cancelling a move-carrying turn leaves the head and pending move unchanged
     await setup({
       "conn-1": {
         chat: (_messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber <= 3) return responseOk(actResponse());
           return late;
         },
@@ -3312,7 +3040,7 @@ test("an unverified move-carrying publication leaves the head and pending move u
     await setup({
       "conn-1": {
         chat: (messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber <= 3) return responseOk(actResponse());
           const user = messages[messages.length - 1].content;
           const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);
@@ -3383,7 +3111,7 @@ test("a landed unverified move-carrying publication replays as committed with th
       await setup({
         "conn-1": {
           chat: (messages, _options, callNumber) => {
-            if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+            if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
             if (callNumber <= 3) return responseOk(actResponse());
             const user = messages[messages.length - 1].content;
             const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);
@@ -3483,7 +3211,7 @@ test("a wrong-id moveAck commits after exactly one model call with no repair", a
     await setup({
       "conn-1": {
         chat: (messages, _options, callNumber) => {
-          if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+          if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
           if (callNumber <= 3) return responseOk(actResponse());
           const user = messages[messages.length - 1].content;
           const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);

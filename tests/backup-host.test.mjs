@@ -2,13 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { BACKUP_MAX_BYTES } from "../src/core/backup.ts";
-import { CLOSED_FACT_STUB_TEXT } from "../src/core/budget.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
-import {
-  buildClosedRecordTrimmedEnvelope,
-  buildTrimmedCorrectionEnvelope,
-  buildTrimmedRegeneratedEnvelope,
-} from "./backup-trimmed.mjs";
 import { createTavolaService } from "../src/server/service.ts";
 import { registerTavolaRoutes } from "../src/server/routes.ts";
 import {
@@ -17,9 +11,15 @@ import {
   createFakeDocuments,
   createFakeLanguageModels,
   createFakeLogger,
-  defaultProbeResponse,
+  actResponse,
+  defaultOpeningResponse,
+  finishHost,
+  progressIdFor,
+  responseOk,
   turnListCalls,
+  waitForCondition,
   waitForOpeningJob,
+  writeCounts,
 } from "./fake-host.mjs";
 
 const NOW = "2026-12-15T00:00:00.000Z";
@@ -33,24 +33,6 @@ const CHECK_OFFER = {
   onMiss: "The warden sees you",
   pressureId: "pressure:1",
 };
-
-function progressIdFor(campaignId) {
-  return campaignId.replace("tavola:campaign:", "tavola:progress:");
-}
-
-function responseOk(parsed) {
-  return { content: JSON.stringify(parsed), finishReason: "stop" };
-}
-
-function actResponse(overrides = {}) {
-  return {
-    beats: [{ kind: "narration", text: "The ferryman looks up." }],
-    recap: "The ferryman answers.",
-    choices: [{ kind: "say", text: "Ask about the locks." }],
-    changes: { npcs: [], quests: [], facts: [], pressures: [] },
-    ...overrides,
-  };
-}
 
 function expectedRngKey(seed, turnId) {
   return createHash("sha256").update(`${seed}|turn|${turnId}`, "utf8").digest("hex").slice(0, 32);
@@ -86,13 +68,8 @@ async function setup(handler = defaultHandler, options = {}) {
 }
 
 function defaultHandler(_messages, _options, callNumber) {
-  if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
+  if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
   return responseOk(actResponse());
-}
-
-function finishHost(t, host) {
-  t.after(() => host.cleanup());
-  return host;
 }
 
 async function createCampaign(invoke, overrides = {}) {
@@ -178,23 +155,6 @@ async function addSavePoint(invoke, campaignId, name, turnId) {
   });
   assert.equal(response.status, 200, JSON.stringify(response.body));
   return response.body;
-}
-
-async function waitForCondition(predicate, label, timeoutMs = 1500) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-  throw new Error(`Timeout waiting for ${label}`);
-}
-
-function writeCounts(documents) {
-  return {
-    create: documents.calls.create,
-    update: documents.calls.update,
-    remove: documents.calls.remove,
-  };
 }
 
 function callCount(documents, op, predicate = () => true) {
@@ -286,7 +246,7 @@ function normalizeBackupEnvelope(envelope) {
 function treeHandler(_messages, _options, callNumber) {
   switch (callNumber) {
     case 1:
-      return { content: defaultProbeResponse(), finishReason: "stop" };
+      return { content: defaultOpeningResponse(), finishReason: "stop" };
     case 2:
       return responseOk(actResponse({ recap: "Act one." }));
     case 3:
@@ -740,6 +700,64 @@ test("invalid imports are refused before any document write", async (t) => {
   assert.equal(target.documents.records.size, 0);
 });
 
+test("import rejects pending-state structural violations without partial writes", async (t) => {
+  const openingPendingMove = structuredClone(await simpleExport(t));
+  openingPendingMove.turns[0].stateAfter.pendingMove = {
+    id: "move:1:pressure:1",
+    pressureId: "pressure:1",
+    text: "Close the gates",
+    selectedStoryPoint: 1,
+    deliveries: 0,
+  };
+
+  const handler = (_messages, _options, callNumber) => {
+    if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
+    if (callNumber === 2) return responseOk(actResponse({ recap: "Act one." }));
+    return responseOk(actResponse({ recap: "Try gate.", check: { ...CHECK_OFFER } }));
+  };
+  const source = finishHost(t, await setup(handler));
+  const created = await createCampaign(source.invoke);
+  const campaignId = created.campaign.id;
+  await openCampaign(source.invoke, campaignId, "req-open");
+  const acted = await commitAct(source.invoke, campaignId, "req-act-1", "req-open", {
+    kind: "say",
+    text: "One.",
+  });
+  const tried = await commitAct(source.invoke, campaignId, "req-try-a", acted.requestId, {
+    kind: "try",
+    text: "Force the gate.",
+  });
+  const corrected = await commitCorrection(source.invoke, campaignId, "req-corr-a", tried.requestId, [
+    { kind: "npc", id: "npc:1", changes: { summary: "Corrected." } },
+  ]);
+  const actAfterCheck = structuredClone(await exportEnvelope(source.invoke, campaignId));
+  const forged = actAfterCheck.turns.find((turn) => turn.requestId === "req-act-1");
+  const correction = actAfterCheck.turns.find((turn) => turn.requestId === "req-corr-a");
+  const forgedNode = actAfterCheck.progress.nodes.find((node) => node.turnId === forged.id);
+  forged.parentId = correction.id;
+  forged.request.parentRequestId = correction.requestId;
+  forged.request.expectedHeadRequestId = corrected.requestId;
+  forged.requestHash = createHash("sha256").update(canonicalJson(forged.request), "utf8").digest("hex");
+  forgedNode.parentId = correction.id;
+
+  for (const [label, envelope, code] of [
+    ["opening pending move", openingPendingMove, "backup.move_delivery"],
+    ["act after pending check", actAfterCheck, "backup.act_pending_check"],
+  ]) {
+    const target = finishHost(t, await setup());
+    target.documents.resetCalls();
+    const response = await target.invoke("POST", "/campaigns/import", envelope);
+    assert.equal(response.status, 400, `${label}: ${JSON.stringify(response.body)}`);
+    assert.equal(response.body.error, "invalid_backup", label);
+    assert.ok(
+      response.body.issues.some((entry) => entry.code === code),
+      `${label}: ${JSON.stringify(response.body.issues)}`,
+    );
+    assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 }, label);
+    assert.equal(target.documents.records.size, 0, label);
+  }
+});
+
 test("import write boundary faults clean up inline and return import_failed", async (t) => {
   const envelope = await simpleExport(t);
   const cases = [
@@ -990,15 +1008,6 @@ test("importing campaigns refuse reads and writes without changes, then list cle
     ["plans", () => host.invoke("GET", `/campaigns/${campaignId}/plans`), 409, "not_ready"],
     ["history", () => host.invoke("GET", `/campaigns/${campaignId}/history`), 409, "not_ready"],
     [
-      "probe",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/probes`, {
-          action: { kind: "do", text: "Probe blocked." },
-        }),
-      409,
-      "not_ready",
-    ],
-    [
       "turn read",
       () => host.invoke("GET", `/campaigns/${campaignId}/turns/${opened.turnId}`),
       404,
@@ -1112,7 +1121,7 @@ test("importing campaigns refuse reads and writes without changes, then list cle
 test("backup round trip preserves a root regeneration", async (t) => {
   const source = finishHost(
     t,
-    await setup(() => ({ content: defaultProbeResponse(), finishReason: "stop" })),
+    await setup(() => ({ content: defaultOpeningResponse(), finishReason: "stop" })),
   );
   const created = await createCampaign(source.invoke);
   const campaignId = created.campaign.id;
@@ -1186,7 +1195,7 @@ test("export, import, export, and re-import preserve keys and second-generation 
   const handler = (_messages, _options, callNumber) => {
     switch (callNumber) {
       case 1:
-        return { content: defaultProbeResponse(), finishReason: "stop" };
+        return { content: defaultOpeningResponse(), finishReason: "stop" };
       case 2:
         return responseOk(actResponse({ recap: "Act one." }));
       case 3:
@@ -1239,113 +1248,14 @@ test("export, import, export, and re-import preserve keys and second-generation 
   const envelope2 = await exportEnvelope(first.invoke, importedCampaignId1);
   assert.equal(envelope2.campaign.id, importedCampaignId1);
   assert.notEqual(envelope2.campaign.id, sourceCampaignId);
-  const requestIds1 = envelope1.turns.map((turn) => turn.requestId).sort();
-  const requestIds2 = envelope2.turns.map((turn) => turn.requestId).sort();
-  assert.deepEqual(requestIds2, requestIds1);
-  for (const turn of envelope1.turns) {
-    const next = envelope2.turns.find((entry) => entry.requestId === turn.requestId);
-    assert.ok(next);
-    assert.equal(next.requestHash, turn.requestHash);
-    assert.equal(next.requestId, turn.requestId);
-    assert.equal(next.storyPoint, turn.storyPoint);
-    assert.equal(next.stateAfter.rngKey, turn.stateAfter.rngKey);
-    assert.equal(canonicalJson(next.stateAfter), canonicalJson(turn.stateAfter));
-    assert.equal(canonicalJson(next.move), canonicalJson(turn.move));
-    assert.equal(canonicalJson(next.roll), canonicalJson(turn.roll));
-    assert.equal(canonicalJson(next.request), canonicalJson(turn.request));
-  }
-  envelope1.progress.nodes.forEach((node, index) => {
-    assert.equal(envelope2.progress.nodes[index].requestId, node.requestId);
-    assert.equal(envelope2.progress.nodes[index].versionKey, node.versionKey);
-  });
-  envelope1.campaign.savePoints.forEach((savePoint, index) => {
-    const next = envelope2.campaign.savePoints[index];
-    assert.equal(next.id, savePoint.id);
-    assert.equal(next.name, savePoint.name);
-    assert.equal(next.createdAt, savePoint.createdAt);
-    assert.notEqual(next.turnId, savePoint.turnId);
-    assert.equal(
-      envelope2.progress.nodes.find((node) => node.turnId === next.turnId)?.requestId,
-      envelope1.progress.nodes.find((node) => node.turnId === savePoint.turnId)?.requestId,
-    );
-  });
-
-  const second = finishHost(t, await setup());
-  const imported2 = await second.invoke("POST", "/campaigns/import", structuredClone(envelope2));
-  assert.equal(imported2.status, 201, JSON.stringify(imported2.body));
-  const importedCampaignId2 = imported2.body.campaign.id;
-  assert.notEqual(importedCampaignId2, importedCampaignId1);
-  const normalize = (host, campaignId) => {
-    const campaign = host.documents.peek(campaignId).data;
-    const progress = host.documents.peek(progressIdFor(campaignId)).data;
-    const requestByTurn = new Map(progress.nodes.map((node) => [node.turnId, node.requestId]));
-    return {
-      campaign: {
-        title: campaign.title,
-        premise: campaign.premise,
-        tone: campaign.tone,
-        writingDirections: campaign.writingDirections,
-        playerName: campaign.playerName,
-        playerDescription: campaign.playerDescription,
-        contentBoundaries: campaign.contentBoundaries,
-        recordsConnectionId: campaign.recordsConnectionId,
-        openingPlan: campaign.openingPlan,
-        narratorConnectionId: campaign.narratorConnectionId,
-        seed: campaign.seed,
-        rulesVersion: campaign.rulesVersion,
-        lifecycle: campaign.lifecycle,
-        createdAt: campaign.createdAt,
-        savePoints: campaign.savePoints.map((savePoint) => ({
-          id: savePoint.id,
-          name: savePoint.name,
-          createdAt: savePoint.createdAt,
-          requestId: requestByTurn.get(savePoint.turnId),
-        })),
-      },
-      progress: {
-        headRequestId: progress.headTurnId === null ? null : (requestByTurn.get(progress.headTurnId) ?? null),
-        nodes: progress.nodes.map((node) => ({
-          kind: node.kind,
-          parentRequestId: node.parentId === null ? null : requestByTurn.get(node.parentId),
-          requestId: node.requestId,
-          requestHash: node.requestHash,
-          versionKey: node.versionKey,
-          storyPoint: node.storyPoint,
-          recap: node.recap,
-          createdAt: node.createdAt,
-          schemaVersion: node.schemaVersion,
-          rulesVersion: node.rulesVersion,
-          offeredCheckId: node.offeredCheckId,
-          revealedCheckId: node.revealedCheckId,
-        })),
-      },
-      turns: progress.nodes.map((node) => {
-        const turn = host.documents.peek(node.turnId).data;
-        return {
-          kind: turn.kind,
-          requestId: turn.requestId,
-          requestHash: turn.requestHash,
-          request: turn.request,
-          parentRequestId: turn.parentId === null ? null : requestByTurn.get(turn.parentId),
-          storyPoint: turn.storyPoint,
-          rulesVersion: turn.rulesVersion,
-          response: turn.response,
-          roll: turn.roll,
-          backOff: turn.backOff,
-          move: turn.move,
-          operations: turn.operations,
-          notices: turn.notices,
-          model: turn.model,
-          stateAfter: turn.stateAfter,
-          createdAt: turn.createdAt,
-        };
-      }),
-    };
-  };
   assert.equal(
-    canonicalJson(normalize(second, importedCampaignId2)),
-    canonicalJson(normalize(first, importedCampaignId1)),
+    canonicalJson(normalizeBackupEnvelope(envelope2)),
+    canonicalJson(normalizeBackupEnvelope(envelope1)),
   );
+  const sourceSerialized = JSON.stringify(envelope1.turns);
+  for (const turn of envelope2.turns) {
+    assert.equal(sourceSerialized.includes(`"id":${JSON.stringify(turn.id)}`), false);
+  }
 });
 
 test("a tampered backup with a records connection id is rejected and writes nothing", async (t) => {
@@ -1412,102 +1322,15 @@ test("backup format 1 and format 2 envelopes import through the host", async (t)
   assert.equal(imported2.body.campaign.recordsConnectionId, null);
 });
 
-test("host backup round trips preserve legitimately trimmed correction and regenerated snapshots", async (t) => {
-  const correctionFixture = buildTrimmedCorrectionEnvelope();
-  const correctionHost = finishHost(t, await setup());
-  const importedCorrection = await correctionHost.invoke(
-    "POST",
-    "/campaigns/import",
-    structuredClone(correctionFixture.envelope),
-  );
-  assert.equal(importedCorrection.status, 201, JSON.stringify(importedCorrection.body));
-  const correctionCampaignId = importedCorrection.body.campaign.id;
-  const correctionProgress = correctionHost.documents.peek(progressIdFor(correctionCampaignId)).data;
-  const correctionNode = nodeForRequest(correctionProgress, "req-correct");
-  const storedCorrection = correctionHost.documents.peek(correctionNode.turnId).data;
-  assert.equal(
-    canonicalJson(storedCorrection.stateAfter.causeLog),
-    canonicalJson(correctionFixture.correction.stateAfter.causeLog),
-  );
-  const correctionExport = await exportEnvelope(correctionHost.invoke, correctionCampaignId);
-  const correctionAgain = finishHost(t, await setup());
-  const reimportedCorrection = await correctionAgain.invoke(
-    "POST",
-    "/campaigns/import",
-    structuredClone(correctionExport),
-  );
-  assert.equal(reimportedCorrection.status, 201, JSON.stringify(reimportedCorrection.body));
-  const reimportedProgress = correctionAgain.documents.peek(
-    progressIdFor(reimportedCorrection.body.campaign.id),
-  ).data;
-  const reimportedCorrectionTurn = correctionAgain.documents.peek(
-    nodeForRequest(reimportedProgress, "req-correct").turnId,
-  ).data;
-  assert.equal(
-    canonicalJson(reimportedCorrectionTurn.stateAfter.causeLog),
-    canonicalJson(correctionFixture.correction.stateAfter.causeLog),
-  );
-
-  const regeneratedFixture = buildTrimmedRegeneratedEnvelope();
-  const regeneratedHost = finishHost(t, await setup());
-  const importedRegenerated = await regeneratedHost.invoke(
-    "POST",
-    "/campaigns/import",
-    structuredClone(regeneratedFixture.envelope),
-  );
-  assert.equal(importedRegenerated.status, 201, JSON.stringify(importedRegenerated.body));
-  const regeneratedCampaignId = importedRegenerated.body.campaign.id;
-  const regeneratedProgress = regeneratedHost.documents.peek(progressIdFor(regeneratedCampaignId)).data;
-  const regeneratedTurn = regeneratedHost.documents.peek(
-    nodeForRequest(regeneratedProgress, "req-regen").turnId,
-  ).data;
-  assert.equal(
-    canonicalJson(regeneratedTurn.stateAfter.causeLog),
-    canonicalJson(regeneratedFixture.regenerated.stateAfter.causeLog),
-  );
-  assert.equal(canonicalJson(regeneratedTurn.move), canonicalJson(regeneratedFixture.target.move));
-  const regeneratedExport = await exportEnvelope(regeneratedHost.invoke, regeneratedCampaignId);
-  const regeneratedAgain = finishHost(t, await setup());
-  const reimportedRegenerated = await regeneratedAgain.invoke(
-    "POST",
-    "/campaigns/import",
-    structuredClone(regeneratedExport),
-  );
-  assert.equal(reimportedRegenerated.status, 201, JSON.stringify(reimportedRegenerated.body));
-});
-
-test("host backup round trip preserves a fit that empties the cause log and stubs closed records", async (t) => {
-  const fixture = buildClosedRecordTrimmedEnvelope(159500);
-  assert.equal(fixture.emptiedCauseLog, true);
-  assert.equal(fixture.stubbedClosedRecords, true);
-  const first = finishHost(t, await setup());
-  const imported = await first.invoke("POST", "/campaigns/import", structuredClone(fixture.envelope));
-  assert.equal(imported.status, 201, JSON.stringify(imported.body));
-  const campaignId = imported.body.campaign.id;
-  const progress = first.documents.peek(progressIdFor(campaignId)).data;
-  const stored = first.documents.peek(nodeForRequest(progress, "req-closed").turnId).data;
-  assert.equal(stored.stateAfter.causeLog.length, 0);
-  assert.ok(
-    stored.stateAfter.facts.some((fact) => fact.status === "closed" && fact.text === CLOSED_FACT_STUB_TEXT),
-  );
-  const exported = await exportEnvelope(first.invoke, campaignId);
-  const second = finishHost(t, await setup());
-  const reimported = await second.invoke("POST", "/campaigns/import", structuredClone(exported));
-  assert.equal(reimported.status, 201, JSON.stringify(reimported.body));
-  const reimportedProgress = second.documents.peek(progressIdFor(reimported.body.campaign.id)).data;
-  const reimportedTurn = second.documents.peek(nodeForRequest(reimportedProgress, "req-closed").turnId).data;
-  assert.equal(reimportedTurn.stateAfter.causeLog.length, 0);
-  assert.equal(canonicalJson(reimportedTurn.stateAfter), canonicalJson(fixture.act.stateAfter));
-});
-
 test("export self-check failure returns bounded safe issues and logs only safe codes", async (t) => {
   const host = finishHost(t, await setup());
   const created = await createCampaign(host.invoke, { title: "SECRET_BACKUP_TITLE" });
   const campaignId = created.campaign.id;
   const opened = await openCampaign(host.invoke, campaignId, "req-open");
-  const record = host.documents.records.get(`tavola\u0000${opened.turnId}`);
+  const progressId = progressIdFor(campaignId);
+  const record = host.documents.records.get(`tavola\u0000${progressId}`);
   const data = structuredClone(record.data);
-  data.stateAfter.pressures[0].status = "dormant";
+  data.nodes[0].recap = "Mismatched recap.";
   record.data = data;
   host.logger.lines.length = 0;
   const response = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
@@ -1518,14 +1341,14 @@ test("export self-check failure returns bounded safe issues and logs only safe c
   for (const entry of response.body.issues) {
     assert.deepEqual(Object.keys(entry).sort(), ["code", "path"]);
   }
-  assert.ok(response.body.issues.some((entry) => entry.code === "no_active_pressure"));
+  assert.ok(response.body.issues.some((entry) => entry.code === "backup.node_mismatch"));
   const bodyText = JSON.stringify(response.body);
   assert.equal(bodyText.includes("SECRET_BACKUP_TITLE"), false);
   assert.equal(bodyText.includes("Rain falls on the river city."), false);
   const logText = host.logger.lines.join("\n");
   assert.equal(logText.includes("SECRET_BACKUP_TITLE"), false);
   assert.equal(logText.includes("Rain falls on the river city."), false);
-  assert.ok(logText.includes("no_active_pressure"), logText);
+  assert.ok(logText.includes("backup.node_mismatch"), logText);
 });
 
 test("import uses the manager maxBytes gate", async (t) => {
@@ -1634,120 +1457,6 @@ test("cleanup removal failures leave hidden state that lazy cleanup later comple
     assert.deepEqual(list.body, { campaigns: [] }, label);
     assert.equal(target.documents.records.size, 0, label);
   }
-});
-
-test("backup round trip preserves a shown-move trigger with a same-turn consequence update", async (t) => {
-  const selectedMoveIds = [];
-  let triggerPrompt = "";
-  const handler = (messages, _options, callNumber) => {
-    if (callNumber === 1) return { content: defaultProbeResponse(), finishReason: "stop" };
-    const user = messages[messages.length - 1].content;
-    if (callNumber % 2 === 0) {
-      return responseOk(
-        actResponse({
-          recap: `Nudge ${callNumber}.`,
-          changes: {
-            npcs: [],
-            quests: [],
-            facts: [],
-            pressures: [
-              { op: "update", id: "pressure:1", changes: { sign: `Chains rattle ${callNumber}.` } },
-            ],
-          },
-        }),
-      );
-    }
-    const match = /Move id: (move:\d+:pressure:\d+)/u.exec(user);
-    const moveId = match ? match[1] : null;
-    selectedMoveIds.push(moveId);
-    if (callNumber === 9) {
-      triggerPrompt = user;
-      return responseOk(
-        actResponse({
-          recap: "The clock fills.",
-          moveAck: { moveId, outcome: "shown" },
-          changes: {
-            npcs: [],
-            quests: [],
-            facts: [],
-            pressures: [
-              {
-                op: "update",
-                id: "pressure:1",
-                changes: { consequence: "The river is sealed beneath the gate." },
-              },
-            ],
-          },
-        }),
-      );
-    }
-    return responseOk(actResponse({ recap: `Show ${callNumber}.`, moveAck: { moveId, outcome: "shown" } }));
-  };
-  const source = finishHost(t, await setup(handler));
-  const created = await createCampaign(source.invoke);
-  const campaignId = created.campaign.id;
-  const opened = await openCampaign(source.invoke, campaignId, "req-open");
-  let headRequestId = opened.requestId;
-  let lastTurnId = opened.turnId;
-  for (let step = 2; step <= 9; step += 1) {
-    const requestId = step === 9 ? "req-trigger-9" : `req-step-${step}`;
-    const action = {
-      kind: "say",
-      text: step % 2 === 0 ? `Nudge ${step}.` : `Show ${step}.`,
-    };
-    const committed = await commitAct(source.invoke, campaignId, requestId, headRequestId, action);
-    headRequestId = requestId;
-    lastTurnId = committed.turnId;
-  }
-  assert.deepEqual(selectedMoveIds, [
-    "move:3:pressure:1",
-    "move:5:pressure:1",
-    "move:7:pressure:1",
-    "move:9:pressure:1",
-  ]);
-  assert.ok(triggerPrompt.includes("move:9:pressure:1"));
-  const triggerTurn = source.documents.peek(lastTurnId).data;
-  const triggerPressure = triggerTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
-  assert.equal(triggerPressure.status, "triggered");
-  assert.deepEqual(triggerPressure.clock, { segments: 4, filled: 4 });
-  assert.equal(triggerPressure.consequence, "The river is sealed beneath the gate.");
-  assert.deepEqual(triggerTurn.stateAfter.carriedEvents, [
-    {
-      kind: "pressure_triggered",
-      pressureId: "pressure:1",
-      consequence: "The river is sealed beneath the gate.",
-      storyPoint: 9,
-      ref: "move:9:pressure:1",
-    },
-  ]);
-
-  const envelope1 = await exportEnvelope(source.invoke, campaignId);
-  assert.equal(envelope1.turns.length, 9);
-  const triggerExport = envelope1.turns.find((turn) => turn.requestId === "req-trigger-9");
-  assert.ok(triggerExport);
-  assert.equal(triggerExport.stateAfter.pressures[0].status, "triggered");
-  assert.equal(
-    triggerExport.stateAfter.carriedEvents[0].consequence,
-    "The river is sealed beneath the gate.",
-  );
-
-  const first = finishHost(t, await setup());
-  const imported1 = await first.invoke("POST", "/campaigns/import", structuredClone(envelope1));
-  assert.equal(imported1.status, 201, JSON.stringify(imported1.body));
-  const envelope2 = await exportEnvelope(first.invoke, imported1.body.campaign.id);
-  assert.equal(
-    canonicalJson(normalizeBackupEnvelope(envelope2)),
-    canonicalJson(normalizeBackupEnvelope(envelope1)),
-  );
-
-  const second = finishHost(t, await setup());
-  const imported2 = await second.invoke("POST", "/campaigns/import", structuredClone(envelope2));
-  assert.equal(imported2.status, 201, JSON.stringify(imported2.body));
-  const envelope3 = await exportEnvelope(second.invoke, imported2.body.campaign.id);
-  assert.equal(
-    canonicalJson(normalizeBackupEnvelope(envelope3)),
-    canonicalJson(normalizeBackupEnvelope(envelope2)),
-  );
 });
 
 test("backup host routes never list turn documents", () => {

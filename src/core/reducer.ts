@@ -1,7 +1,6 @@
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
-import { RNG_KEY_PATTERN } from "./limits.ts";
+import { PLAYER_REF, RNG_KEY_PATTERN } from "./limits.ts";
 import { boundNotices, makeNotice, type Notice } from "./notices.ts";
-import { PLAYER_REF } from "./proof-scene.ts";
 import type {
   ExistingRecords,
   ProbeResponse,

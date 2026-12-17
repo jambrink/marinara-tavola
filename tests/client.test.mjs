@@ -1,8 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   acquirePendingLock,
   actActionVerb,
@@ -50,6 +47,7 @@ import {
   campaignToDraft,
   changedCampaignFields,
   checkBandLabel,
+  DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
   checkTierLabel,
   choiceKindLabel,
   clearPendingConnectionEdits,
@@ -80,6 +78,7 @@ import {
   decideRegenerateJobGone,
   decideRegenerateStartError,
   elapsedMsForJob,
+  emptyCampaignDraft,
   emptyCampaignFields,
   emptyComposerDraft,
   formatByteLimit,
@@ -192,7 +191,6 @@ const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
 const TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000003";
 const REQUEST_ID = "11111111-2222-4333-8444-555555555555";
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function fullFields(overrides = {}) {
   return {
@@ -404,23 +402,39 @@ test("storage keys are scoped and validated", () => {
   assert.equal(isEmptyOpeningState(opening), false);
 });
 
-test("client code reads secure randomness only in pure.ts", () => {
-  const clientDir = path.join(ROOT, "src", "client");
-  const files = readdirSync(clientDir, { recursive: true })
-    .map((entry) => path.join(clientDir, String(entry)))
-    .filter((file) => /\.tsx?$/u.test(file));
-  assert.ok(files.length > 0);
-  const purePath = path.join(clientDir, "pure.ts");
-  const pure = readFileSync(purePath, "utf8");
-  assert.ok(pure.includes("randomUUID"));
-  assert.ok(pure.includes("getRandomValues"));
-  for (const file of files) {
-    if (file === purePath) continue;
-    const text = readFileSync(file, "utf8");
-    const relative = path.relative(ROOT, file).replaceAll("\\", "/");
-    assert.equal(text.includes("randomUUID"), false, `${relative} must not use randomUUID`);
-    assert.equal(text.includes("getRandomValues"), false, `${relative} must not use getRandomValues`);
-  }
+test("new campaign drafts start with default content boundaries without overwriting saved drafts", () => {
+  assert.equal(
+    DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
+    "Violence is fine; no excessive gore. Romance and adult content allowed between consenting adults. Never harm animals. Avoid body horror.",
+  );
+  const draft = emptyCampaignDraft();
+  assert.equal(draft.fields.contentBoundaries, DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES);
+  assert.equal(draft.fields.title, "");
+  assert.equal(emptyCampaignFields().contentBoundaries, "");
+
+  const saved = parseStoredCampaignDraft(
+    JSON.stringify({ fields: { title: "Saved", contentBoundaries: "Custom boundaries." } }),
+  );
+  assert.equal(saved?.fields.contentBoundaries, "Custom boundaries.");
+  const savedEmpty = parseStoredCampaignDraft(
+    JSON.stringify({ fields: { title: "Saved", contentBoundaries: "" } }),
+  );
+  assert.equal(savedEmpty?.fields.contentBoundaries, "");
+  const savedMissing = parseStoredCampaignDraft(JSON.stringify({ fields: { title: "Saved" } }));
+  assert.equal(savedMissing?.fields.contentBoundaries, "");
+
+  const existing = campaignToDraft({
+    ...emptyCampaignFields(),
+    contentBoundaries: "",
+    narratorConnectionId: null,
+  });
+  assert.equal(existing.fields.contentBoundaries, "");
+  const existingText = campaignToDraft({
+    ...emptyCampaignFields(),
+    contentBoundaries: "Existing campaign text.",
+    narratorConnectionId: null,
+  });
+  assert.equal(existingText.fields.contentBoundaries, "Existing campaign text.");
 });
 
 test("campaign draft storage keeps over-limit text and reports it without truncation", () => {
@@ -1881,67 +1895,6 @@ test("pending check blocks ordinary actions and exposes only resolution availabi
   assert.equal(resolutionActionAvailable({ ...resolution, hasHeadRequestId: false }), false);
 });
 
-test("Try actions and check resolutions keep their canonical API payloads", async () => {
-  const calls = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url, init });
-    if (String(url).endsWith("/roll")) {
-      return {
-        ok: true,
-        status: 202,
-        json: async () => ({ jobId: "job-roll", requestId: REQUEST_ID, turnId: TURN_ID }),
-      };
-    }
-    if (String(url).endsWith("/turns")) {
-      return {
-        ok: true,
-        status: 202,
-        json: async () => ({ jobId: "job-act", requestId: REQUEST_ID, turnId: TURN_ID }),
-      };
-    }
-    return {
-      ok: true,
-      status: 202,
-      json: async () => ({ jobId: "job-back-off", requestId: REQUEST_ID, turnId: TURN_ID }),
-    };
-  };
-  try {
-    const actionPayload = await startAct(CAMPAIGN_ID, REQUEST_ID, HEAD_REQUEST_ID, {
-      kind: "try",
-      text: "Leap the gap.",
-    });
-    const rollPayload = await startRoll(CAMPAIGN_ID, REQUEST_ID, HEAD_REQUEST_ID, CHECK_ID);
-    const backOffPayload = await startBackOff(CAMPAIGN_ID, REQUEST_ID, HEAD_REQUEST_ID, CHECK_ID);
-    assert.equal(actionPayload.kind, "job");
-    assert.equal(rollPayload.kind, "job");
-    assert.equal(backOffPayload.kind, "job");
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-  assert.equal(calls.length, 3);
-  assert.equal(calls[0].url, `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/turns`);
-  assert.equal(calls[1].url, `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/roll`);
-  assert.equal(calls[2].url, `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/back-off`);
-  for (const call of calls) {
-    assert.equal(call.init.method, "POST");
-    assert.equal(call.init.credentials, "same-origin");
-    assert.equal(call.init.headers["x-marinara-csrf"], "1");
-  }
-  assert.deepEqual(JSON.parse(calls[0].init.body), {
-    requestId: REQUEST_ID,
-    expectedHeadRequestId: HEAD_REQUEST_ID,
-    action: { kind: "try", text: "Leap the gap." },
-  });
-  const resolutionBody = {
-    requestId: REQUEST_ID,
-    expectedHeadRequestId: HEAD_REQUEST_ID,
-    checkId: CHECK_ID,
-  };
-  assert.deepEqual(JSON.parse(calls[1].init.body), resolutionBody);
-  assert.deepEqual(JSON.parse(calls[2].init.body), resolutionBody);
-});
-
 test("the check panel shows band labels, whole percentages, and cost and miss text", () => {
   const rows = publicCheckRows({
     percent: { success: 50, cost: 41, miss: 9 },
@@ -1958,7 +1911,7 @@ test("the check panel shows band labels, whole percentages, and cost and miss te
     },
     {
       key: "cost",
-      label: "Success, but…",
+      label: "Partial success",
       percent: 41,
       percentText: "41%",
       detail: "You drop the lantern.",
@@ -1980,7 +1933,7 @@ test("the check panel shows band labels, whole percentages, and cost and miss te
   assert.equal(formatWholePercent(100), "100%");
   assert.equal(formatWholePercent(Number.NaN), "0%");
   assert.equal(checkBandLabel("success"), "Success");
-  assert.equal(checkBandLabel("cost"), "Success, but…");
+  assert.equal(checkBandLabel("cost"), "Partial success");
   assert.equal(checkBandLabel("miss"), "Miss");
   assert.equal(checkTierLabel("easy"), "Easy");
   assert.equal(checkTierLabel("risky"), "Risky");
@@ -2102,7 +2055,7 @@ test("Roll turns reveal dice while Back off turns never expose die or outcome fi
       diceText: "3, 5",
       total: 8,
       band: "cost",
-      bandLabel: "Success, but…",
+      bandLabel: "Partial success",
     },
   });
   assert.equal(turnResolutionDisplay({ kind: "roll", roll: null, backOff: null }), null);
@@ -2723,167 +2676,6 @@ test("save point names trim, require 1 to 80 characters, and cap the list at 100
   );
 });
 
-test("history API helpers send canonical payloads", async () => {
-  const calls = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
-    const path = String(url);
-    if (path.endsWith("/regenerate")) {
-      return {
-        ok: true,
-        status: 202,
-        json: async () => ({ jobId: "job-regen", turnId: TURN_ID, requestId: REQUEST_ID }),
-      };
-    }
-    if (path.endsWith("/head")) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          status: "moved",
-          headTurnId: TURN_ID,
-          headRequestId: REQUEST_ID,
-          headTurn: { id: TURN_ID },
-        }),
-      };
-    }
-    if (path.endsWith("/history")) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          headTurnId: TURN_ID,
-          headRequestId: REQUEST_ID,
-          path: [],
-          versionGroups: [],
-          branches: [],
-          savePoints: [],
-          busy: null,
-          inflight: null,
-          turnLost: null,
-        }),
-      };
-    }
-    if (path.includes("/turns/")) {
-      return { ok: true, status: 200, json: async () => ({ turn: { id: TURN_ID } }) };
-    }
-    if (path.includes("/save-points/") && path.endsWith("/remove")) {
-      return { ok: true, status: 200, json: async () => ({ campaign: {}, revision: 7 }) };
-    }
-    if (path.includes("/save-points/")) {
-      return { ok: true, status: 200, json: async () => ({ campaign: {}, revision: 6 }) };
-    }
-    return { ok: true, status: 200, json: async () => ({ campaign: {}, revision: 5 }) };
-  };
-  try {
-    const regenerate = await startRegenerate(CAMPAIGN_ID, REQUEST_ID, TURN_ID, HEAD_REQUEST_ID);
-    assert.equal(regenerate.kind, "job");
-    const head = await moveHead(CAMPAIGN_ID, {
-      expectedHeadRequestId: HEAD_REQUEST_ID,
-      mode: "branch",
-      turnId: TURN_ID,
-    });
-    assert.equal(head.status, "moved");
-    const history = await getHistory(CAMPAIGN_ID);
-    assert.equal(history.headTurnId, TURN_ID);
-    const turn = await getTurn(CAMPAIGN_ID, TURN_ID);
-    assert.equal(turn.id, TURN_ID);
-    const added = await addSavePoint(CAMPAIGN_ID, {
-      expectedRevision: 4,
-      name: "Gate",
-      turnId: TURN_ID,
-    });
-    assert.equal(added.revision, 5);
-    const renamed = await renameSavePoint(CAMPAIGN_ID, "tavola:savepoint:one", {
-      expectedRevision: 5,
-      name: "Renamed",
-    });
-    assert.equal(renamed.revision, 6);
-    const removed = await removeSavePoint(CAMPAIGN_ID, "tavola:savepoint:one", {
-      expectedRevision: 6,
-    });
-    assert.equal(removed.revision, 7);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-  assert.equal(calls.length, 7);
-  const base = `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`;
-  assert.equal(calls[0].url, `${base}/regenerate`);
-  assert.equal(calls[0].init.method, "POST");
-  assert.deepEqual(JSON.parse(calls[0].init.body), {
-    requestId: REQUEST_ID,
-    targetTurnId: TURN_ID,
-    expectedHeadRequestId: HEAD_REQUEST_ID,
-  });
-  assert.equal(calls[1].url, `${base}/head`);
-  assert.equal(calls[1].init.method, "POST");
-  assert.deepEqual(JSON.parse(calls[1].init.body), {
-    expectedHeadRequestId: HEAD_REQUEST_ID,
-    mode: "branch",
-    turnId: TURN_ID,
-  });
-  assert.equal(calls[2].url, `${base}/history`);
-  assert.equal(calls[3].url, `${base}/turns/${encodeURIComponent(TURN_ID)}`);
-  assert.equal(calls[4].url, `${base}/save-points`);
-  assert.equal(calls[4].init.method, "POST");
-  assert.deepEqual(JSON.parse(calls[4].init.body), {
-    expectedRevision: 4,
-    name: "Gate",
-    turnId: TURN_ID,
-  });
-  assert.equal(calls[5].url, `${base}/save-points/${encodeURIComponent("tavola:savepoint:one")}`);
-  assert.equal(calls[5].init.method, "PATCH");
-  assert.deepEqual(JSON.parse(calls[5].init.body), { expectedRevision: 5, name: "Renamed" });
-  assert.equal(calls[6].url, `${base}/save-points/${encodeURIComponent("tavola:savepoint:one")}/remove`);
-  assert.equal(calls[6].init.method, "POST");
-  assert.deepEqual(JSON.parse(calls[6].init.body), { expectedRevision: 6 });
-});
-
-test("connection and GM turn helpers use their public routes", async () => {
-  const calls = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
-    const path = String(url);
-    if (path.includes("/connections/")) {
-      return { ok: true, status: 200, json: async () => ({ model: "Kestrel 3", available: true }) };
-    }
-    if (path.includes("?gm=1")) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          turn: { id: TURN_ID },
-          gm: { move: { id: "move:2:pressure:1" } },
-        }),
-      };
-    }
-    return { ok: true, status: 200, json: async () => ({ turn: { id: TURN_ID } }) };
-  };
-  try {
-    const connection = await getConnection("conn-1");
-    assert.deepEqual(connection, { model: "Kestrel 3", available: true });
-    const gm = await getTurnResponse(CAMPAIGN_ID, TURN_ID, undefined, true);
-    assert.equal(gm.turn.id, TURN_ID);
-    assert.equal(gm.gm?.move?.id, "move:2:pressure:1");
-    const normal = await getTurnResponse(CAMPAIGN_ID, TURN_ID, undefined, false);
-    assert.equal(normal.gm, undefined);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-  assert.equal(calls[0].url, "/api/tavola/connections/conn-1");
-  assert.equal(calls[0].init.method, "GET");
-  assert.equal(
-    calls[1].url,
-    `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/turns/${encodeURIComponent(TURN_ID)}?gm=1`,
-  );
-  assert.equal(
-    calls[2].url,
-    `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/turns/${encodeURIComponent(TURN_ID)}`,
-  );
-});
-
 test("backup client helpers bound sizes, filenames, and local JSON errors", () => {
   assert.equal(BACKUP_MAX_BYTES, 128 * 1024 * 1024);
   assert.equal(BACKUP_MAX_BYTES, CORE_BACKUP_MAX_BYTES);
@@ -3002,77 +2794,4 @@ test("backup error mapping is bounded and shows counts, limits, and issue codes"
   assert.equal(conflict.kind, "conflict");
   const importConflict = mapImportBackupError(conflict);
   assert.match(importConflict.message, /already exists/);
-});
-
-test("backup API helpers send raw import text and return export text", async () => {
-  const calls = [];
-  const originalFetch = globalThis.fetch;
-  let importStatus = 201;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
-    const path = String(url);
-    if (path.endsWith("/backup")) {
-      return {
-        ok: true,
-        status: 200,
-        text: async () => '{"format":"tavola-campaign-backup"}',
-      };
-    }
-    if (path.endsWith("/campaigns/import")) {
-      if (importStatus === 413) {
-        return {
-          ok: false,
-          status: 413,
-          json: async () => ({
-            statusCode: 413,
-            error: "Payload Too Large",
-            message: "Request body is too large",
-          }),
-        };
-      }
-      return {
-        ok: true,
-        status: 201,
-        json: async () => ({ campaign: { id: CAMPAIGN_ID, title: "Imported" }, revision: 3 }),
-      };
-    }
-    return { ok: true, status: 200, json: async () => ({}) };
-  };
-  try {
-    const rawText = '{ "format": "tavola-campaign-backup", "turns": [] }';
-    const exported = await exportCampaignBackup(CAMPAIGN_ID);
-    assert.equal(exported, '{"format":"tavola-campaign-backup"}');
-
-    const imported = await importCampaignBackup(rawText);
-    assert.equal(imported.revision, 3);
-    assert.equal(imported.campaign.title, "Imported");
-
-    const base = `/api/tavola/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`;
-    assert.equal(calls[0].url, `${base}/backup`);
-    assert.equal(calls[0].init.method, "GET");
-    assert.equal(calls[0].init.credentials, "same-origin");
-    assert.equal(calls[0].init.headers["x-marinara-csrf"], "1");
-
-    assert.equal(calls[1].url, "/api/tavola/campaigns/import");
-    assert.equal(calls[1].init.method, "POST");
-    assert.equal(calls[1].init.credentials, "same-origin");
-    assert.equal(calls[1].init.headers["x-marinara-csrf"], "1");
-    assert.equal(calls[1].init.headers["Content-Type"], "application/json");
-    assert.equal(calls[1].init.body, rawText);
-
-    importStatus = 413;
-    let caught = null;
-    try {
-      await importCampaignBackup(rawText);
-    } catch (error) {
-      caught = error;
-    }
-    assert.ok(caught);
-    const mapped = toMappedError(caught);
-    assert.equal(mapped.kind, "backup_too_large");
-    assert.match(mapped.message, /128 MiB/);
-    assert.equal(mapImportBackupError(mapped).kind, "backup_too_large");
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
 });

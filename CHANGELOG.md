@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.2
+
+This release removes old tooling and test weight. It also includes two play-feedback fixes.
+
+### Play feedback
+
+- The middle check band label is **Partial success**. The top band stays **Success**, and the bottom band stays **Miss**.
+- New campaigns start with **Content ratings / boundaries** as an editable value. The default text is "Violence is fine; no excessive gore. Romance and adult content allowed between consenting adults. Never harm animals. Avoid body horror." Existing campaigns and saved drafts keep their text.
+
+### Cleanup
+
+- Backup import checks structure, references, and bounds. It no longer re-derives stored dice, moves, clocks, or causes from the seed.
+- Tavola no longer has probe routes, evaluation commands, or the long-campaign growth test.
+- The test suites and platform proof scripts are smaller and share more helpers.
+- Contributor documentation is shorter.
+
 ## 0.2.1
 
 This release hides GM state from normal views and improves setup, checks, and waiting text.

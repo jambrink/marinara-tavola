@@ -528,11 +528,13 @@ test("every normal route redacts pressures, moves, cause log, check mechanics, a
   const actTurn = await invoke("GET", `/campaigns/${CAMPAIGN_ID}/turns/${ACT_TURN_ID}`);
   const correctionTurn = await invoke("GET", `/campaigns/${CAMPAIGN_ID}/turns/${CORRECTION_TURN_ID}`);
   const history = await invoke("GET", `/campaigns/${CAMPAIGN_ID}/history`);
-  const probe = await invoke("POST", `/campaigns/${CAMPAIGN_ID}/probes`, {
-    action: { kind: "say", text: "Wait." },
+  const rollStart = await invoke("POST", `/campaigns/${CAMPAIGN_ID}/roll`, {
+    requestId: "req-roll-redact",
+    expectedHeadRequestId: "req-act",
+    checkId: fixture.pendingCheckId,
   });
-  assert.equal(probe.status, 202, JSON.stringify(probe.body));
-  const job = await waitForJob(invoke, probe.body.jobId, 1500, "/jobs");
+  assert.equal(rollStart.status, 202, JSON.stringify(rollStart.body));
+  const job = await waitForJob(invoke, rollStart.body.jobId, 1500, "/jobs");
 
   const responses = [
     ["campaign list", list],

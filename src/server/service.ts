@@ -33,8 +33,7 @@ import { BackupManager } from "./backup.ts";
 import { historyViewFor, type HistoryBusyView } from "./history.ts";
 import { bodyTooLarge, invalidInput, issue, jsonByteLength, type RouteResult } from "./http.ts";
 import { REQUEST_ID_PATTERN, isValidJobId, sha256Hex } from "./identity.ts";
-import { ProbeJobManager, isTurnJobKind, type ProbeJobManagerOptions, type ProbeJobView } from "./jobs.ts";
-import { PROBE_BODY_MAX_BYTES, ProbePipeline } from "./probes.ts";
+import { JobManager, type JobManagerOptions } from "./jobs.ts";
 import { CampaignQueue } from "./queue.ts";
 import { recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
 import { PACKAGE_ID, TavolaDocumentStore } from "./store.ts";
@@ -49,7 +48,6 @@ import {
 import { plansView, turnGmView, turnView, type TurnView } from "./views.ts";
 
 export { PACKAGE_ID };
-export { PROBE_BODY_MAX_BYTES };
 export { REQUEST_ID_PATTERN };
 export type { RouteResult };
 
@@ -76,8 +74,8 @@ export interface TavolaServiceOptions {
   randomUUID?: () => string;
   randomSeed?: () => string;
   now?: () => string;
-  jobManager?: ProbeJobManager;
-  jobManagerOptions?: ProbeJobManagerOptions;
+  jobManager?: JobManager;
+  jobManagerOptions?: JobManagerOptions;
   backupMaxBytes?: number;
 }
 
@@ -275,8 +273,7 @@ export class TavolaService {
   private readonly seed: () => string;
   private readonly nowIso: () => string;
   private readonly recovered = new Set<string>();
-  readonly jobs: ProbeJobManager;
-  private readonly probes: ProbePipeline;
+  readonly jobs: JobManager;
   private readonly turns: TurnPipeline;
   private readonly backups: BackupManager;
 
@@ -287,14 +284,7 @@ export class TavolaService {
     this.uuid = options.randomUUID ?? nodeRandomUUID;
     this.seed = options.randomSeed ?? (() => nodeRandomBytes(16).toString("hex"));
     this.nowIso = options.now ?? (() => new Date().toISOString());
-    this.jobs = options.jobManager ?? new ProbeJobManager(options.jobManagerOptions ?? {});
-    this.probes = new ProbePipeline({
-      store: this.store,
-      jobs: this.jobs,
-      languageModels: this.languageModels,
-      logger: this.logger,
-      uuid: this.uuid,
-    });
+    this.jobs = options.jobManager ?? new JobManager(options.jobManagerOptions ?? {});
     this.turns = new TurnPipeline({
       store: this.store,
       queue: this.queue,
@@ -1357,18 +1347,6 @@ export class TavolaService {
     return this.backups.importCampaign(body);
   }
 
-  async handleStartProbe(campaignId: unknown, body: unknown): Promise<RouteResult> {
-    return this.probes.handleStartProbe(campaignId, body);
-  }
-
-  handleGetProbe(jobId: unknown): RouteResult {
-    return this.probes.handleGetProbe(jobId);
-  }
-
-  handleCancelProbe(jobId: unknown): RouteResult {
-    return this.probes.handleCancelProbe(jobId);
-  }
-
   handleGetJob(jobId: unknown): RouteResult {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const view = this.jobs.getJob(jobId);
@@ -1380,7 +1358,7 @@ export class TavolaService {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const cancelled = this.jobs.cancel(jobId);
     if (!cancelled) return { status: 404, body: { error: "not_found", message: "Job not found." } };
-    if (isTurnJobKind(cancelled.kind) && cancelled.changed && cancelled.requestId) {
+    if (cancelled.changed && cancelled.requestId) {
       await scheduleClearInflight(
         this.queue,
         this.store,
@@ -1404,10 +1382,6 @@ export class TavolaService {
     const name =
       typeof rawName === "string" && /^[A-Za-z][A-Za-z0-9_]{0,60}$/u.test(rawName) ? rawName : "Error";
     this.logger.error(name, "Tavola request failed (%s).", name);
-  }
-
-  jobView(jobId: string): ProbeJobView | null {
-    return this.jobs.get(jobId);
   }
 
   dispose() {

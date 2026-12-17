@@ -10,10 +10,13 @@ import {
   createFakeDocuments,
   createFakeLanguageModels,
   createFakeLogger,
-  defaultProbeResponse,
+  defaultOpeningResponse,
+  finishHost,
+  progressIdFor,
   turnListCalls,
-  waitForJob,
+  waitForCondition,
   waitForOpeningJob,
+  writeCounts,
 } from "./fake-host.mjs";
 
 const NOW = "2026-12-15T00:00:00.000Z";
@@ -32,10 +35,6 @@ const OPENING_HASH = createHash("sha256").update(canonicalJson(OPENING_TUPLE), "
 
 function expectedRngKey(seed, turnId) {
   return createHash("sha256").update(`${seed}|turn|${turnId}`, "utf8").digest("hex").slice(0, 32);
-}
-
-function progressIdFor(campaignId) {
-  return campaignId.replace("tavola:campaign:", "tavola:progress:");
 }
 
 function openingBody(requestId, extra = {}) {
@@ -151,15 +150,6 @@ function progressInflight(requestId, turnId) {
   };
 }
 
-async function waitForCondition(predicate, label, timeoutMs = 1500) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-  throw new Error(`Timeout waiting for ${label}`);
-}
-
 async function seedDocument(documents, input) {
   const record = await documents.store.create({
     id: input.id,
@@ -173,14 +163,6 @@ async function seedDocument(documents, input) {
   });
   documents.resetCalls();
   return record;
-}
-
-function writeCounts(documents) {
-  return {
-    create: documents.calls.create,
-    update: documents.calls.update,
-    remove: documents.calls.remove,
-  };
 }
 
 function callCount(documents, op, predicate = () => true) {
@@ -292,11 +274,6 @@ function withTimeout(promise, ms, label) {
 
 async function startOpening(invoke, campaignId, requestId) {
   return invoke("POST", `/campaigns/${campaignId}/opening`, openingBody(requestId));
-}
-
-function finishHost(t, host) {
-  t.after(() => host.cleanup());
-  return host;
 }
 
 test("v1 campaigns read and list without writes and first PATCH persists v3 once", async (t) => {
@@ -423,7 +400,7 @@ test("opening start on untouched v1 migrates and seeds once without exposing the
 });
 
 test("opening commit writes one Turn and one Progress publish with the expected snapshot", async (t) => {
-  const response = JSON.parse(defaultProbeResponse());
+  const response = JSON.parse(defaultOpeningResponse());
   response.changes.pressures.push({
     op: "create",
     ref: "new:pressure:1",
@@ -635,20 +612,6 @@ test("opening commit writes one Turn and one Progress publish with the expected 
   });
   const unindexed = await host.invoke("GET", `/campaigns/${campaignId}/turns/${unindexedTurnId}`);
   assert.equal(unindexed.status, 404);
-
-  const writesBeforeProbe = writeCounts(host.documents);
-  const progressBeforeProbe = JSON.stringify(host.documents.peek(progressId).data);
-  const startedProbe = await host.invoke("POST", `/campaigns/${campaignId}/probes`, {
-    action: { kind: "do", text: "I wait." },
-    mode: "turn",
-  });
-  assert.equal(startedProbe.status, 202);
-  const settledProbe = await waitForJob(host.invoke, startedProbe.body.jobId);
-  assert.equal(settledProbe.body.status, "succeeded");
-  assert.equal(settledProbe.body.metrics.finalUsable, true);
-  assert.deepEqual(writeCounts(host.documents), writesBeforeProbe);
-  assert.equal(JSON.stringify(host.documents.peek(progressId).data), progressBeforeProbe);
-  assert.equal(host.models.calls.chatComplete, modelCalls + 1);
 });
 
 test("structural and incomplete opening failures share one repair call", async (t) => {
@@ -667,7 +630,7 @@ test("structural and incomplete opening failures share one repair call", async (
             };
           }
           return {
-            content: defaultProbeResponse(),
+            content: defaultOpeningResponse(),
             finishReason: "stop",
             usage: { promptTokens: 6, completionTokens: 8 },
           };
@@ -691,7 +654,7 @@ test("structural and incomplete opening failures share one repair call", async (
   assert.ok(JSON.stringify(structuralHost.models.calls.chatInputs[1].messages).includes("This is not JSON."));
 
   let incompleteCalls = 0;
-  const incompleteResponse = JSON.parse(defaultProbeResponse());
+  const incompleteResponse = JSON.parse(defaultOpeningResponse());
   incompleteResponse.changes.pressures = [];
   const incompleteHost = finishHost(
     t,
@@ -700,7 +663,7 @@ test("structural and incomplete opening failures share one repair call", async (
         chat: () => {
           incompleteCalls += 1;
           return {
-            content: incompleteCalls === 1 ? JSON.stringify(incompleteResponse) : defaultProbeResponse(),
+            content: incompleteCalls === 1 ? JSON.stringify(incompleteResponse) : defaultOpeningResponse(),
             finishReason: "stop",
           };
         },
@@ -721,7 +684,7 @@ test("structural and incomplete opening failures share one repair call", async (
 });
 
 test("failed opening after repair leaves no Turn and clears inflight", async (t) => {
-  const incomplete = JSON.parse(defaultProbeResponse());
+  const incomplete = JSON.parse(defaultOpeningResponse());
   incomplete.changes.pressures = [];
   const semanticHost = finishHost(
     t,
@@ -764,7 +727,7 @@ test("capacity, provider decline, and cancel bypass repair", async (t) => {
   const capacityHost = finishHost(
     t,
     await setup({
-      "conn-1": { chat: () => ({ content: defaultProbeResponse(), finishReason: "length" }) },
+      "conn-1": { chat: () => ({ content: defaultOpeningResponse(), finishReason: "length" }) },
     }),
   );
   const campaignA = await createCampaign(capacityHost.invoke);
@@ -840,7 +803,7 @@ test("replay returns the same running job, then the committed Turn, and never mo
   assert.equal(otherRequest.body.jobId, jobId);
   assert.equal(host.models.calls.chatComplete, 1);
 
-  resolveChat({ content: defaultProbeResponse(), finishReason: "stop" });
+  resolveChat({ content: defaultOpeningResponse(), finishReason: "stop" });
   const settled = await waitForOpeningJob(host.invoke, jobId);
   assert.equal(settled.body.status, "committed");
   assert.equal(settled.body.turnId, turnId);
@@ -944,7 +907,7 @@ test("failed and cancelled openings retry with a fresh request id", async (t) =>
         chat: () => {
           calls += 1;
           if (calls <= 2) return { content: "not json", finishReason: "stop" };
-          return { content: defaultProbeResponse(), finishReason: "stop" };
+          return { content: defaultOpeningResponse(), finishReason: "stop" };
         },
       },
     }),
@@ -988,7 +951,7 @@ test("cancel while running clears inflight, removes no Turn, and ignores a late 
         chat: () => {
           calls += 1;
           if (calls === 1) return firstPending;
-          return { content: defaultProbeResponse(), finishReason: "stop" };
+          return { content: defaultOpeningResponse(), finishReason: "stop" };
         },
       },
     }),
@@ -1015,7 +978,7 @@ test("cancel while running clears inflight, removes no Turn, and ignores a late 
   assert.equal(progressAfterCancel.headTurnId, null);
   assert.equal(recordsOfKind(host.documents, "turn").length, 0);
 
-  resolveFirst({ content: defaultProbeResponse(), finishReason: "stop" });
+  resolveFirst({ content: defaultOpeningResponse(), finishReason: "stop" });
   await new Promise((resolve) => setTimeout(resolve, 30));
   const later = await host.invoke("GET", `/jobs/${started.body.jobId}`);
   assert.equal(later.body.status, "cancelled");
@@ -1164,7 +1127,7 @@ test("an inflight-clear failure is recovered at the next admission", async (t) =
         chat: () => {
           calls += 1;
           if (calls <= 2) return { content: "not json", finishReason: "stop" };
-          return { content: defaultProbeResponse(), finishReason: "stop" };
+          return { content: defaultOpeningResponse(), finishReason: "stop" };
         },
       },
     }),
@@ -1371,12 +1334,6 @@ test("settings and Connection PATCH during a running opening succeeds and the op
   assert.equal(runningDetail.status, 200);
   assert.equal(runningDetail.body.state, "running");
   assert.equal(runningDetail.body.progress.inflightJobId, started.body.jobId);
-  const probeDuringOpening = await host.invoke("POST", `/campaigns/${campaignId}/probes`, {
-    action: { kind: "do", text: "I wait." },
-  });
-  assert.equal(probeDuringOpening.status, 409);
-  assert.equal(probeDuringOpening.body.error, "job_running");
-  assert.equal(probeDuringOpening.body.jobId, started.body.jobId);
 
   const patch = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
     expectedRevision: 1,
@@ -1388,7 +1345,7 @@ test("settings and Connection PATCH during a running opening succeeds and the op
   assert.equal(patch.body.campaign.tone, "grim horror");
   assert.equal(patch.body.campaign.narratorConnectionId, "conn-2");
 
-  resolveChat({ content: defaultProbeResponse(), finishReason: "stop" });
+  resolveChat({ content: defaultOpeningResponse(), finishReason: "stop" });
   const settled = await waitForOpeningJob(host.invoke, started.body.jobId);
   assert.equal(settled.body.status, "committed");
   const progress = host.documents.peek(progressIdFor(campaignId)).data;
@@ -1723,64 +1680,6 @@ test("a publication that lost its inflight marker adds no node and removes the T
   assert.deepEqual(
     finalProgress.interrupted.map((entry) => entry.requestId),
     ["req-owner"],
-  );
-});
-
-test("incomplete opening first pass is not strict compliant and triggers one repair", async (t) => {
-  let calls = 0;
-  const incomplete = JSON.parse(defaultProbeResponse());
-  incomplete.changes.pressures = [];
-  const host = finishHost(
-    t,
-    await setup({
-      "conn-1": {
-        chat: () => {
-          calls += 1;
-          return {
-            content: calls === 1 ? JSON.stringify(incomplete) : defaultProbeResponse(),
-            finishReason: "stop",
-          };
-        },
-      },
-    }),
-  );
-  const created = await createCampaign(host.invoke);
-  const first = await host.invoke("POST", `/campaigns/${created.campaign.id}/probes`, {
-    action: { kind: "do", text: "I wait." },
-  });
-  assert.equal(first.status, 202);
-  const settled = await waitForJob(host.invoke, first.body.jobId);
-  assert.equal(settled.body.status, "succeeded");
-  assert.equal(settled.body.metrics.schemaValidFirstPass, true);
-  assert.equal(settled.body.metrics.strictCompliantFirstPass, false);
-  assert.equal(settled.body.metrics.repairAttempted, true);
-  assert.equal(settled.body.metrics.repairSucceeded, true);
-  assert.equal(settled.body.metrics.strictCompliantFinal, true);
-  assert.equal(host.models.calls.chatComplete, 2);
-  assert.ok(JSON.stringify(host.models.calls.chatInputs[1].messages).includes("no_active_pressure"));
-
-  const failingHost = finishHost(
-    t,
-    await setup({
-      "conn-1": { chat: () => ({ content: JSON.stringify(incomplete), finishReason: "stop" }) },
-    }),
-  );
-  const failedCampaign = await createCampaign(failingHost.invoke);
-  const failedStart = await failingHost.invoke("POST", `/campaigns/${failedCampaign.campaign.id}/probes`, {
-    action: { kind: "do", text: "I wait." },
-  });
-  const failed = await waitForJob(failingHost.invoke, failedStart.body.jobId);
-  assert.equal(failed.body.status, "failed");
-  assert.equal(failed.body.error.code, "semantic_invalid");
-  assert.equal(failed.body.metrics.strictCompliantFirstPass, false);
-  assert.equal(failed.body.metrics.repairAttempted, true);
-  assert.equal(failed.body.metrics.repairSucceeded, false);
-  assert.equal(failed.body.metrics.strictCompliantFinal, false);
-  assert.ok(
-    failed.body.metrics.semanticErrorCodes.some(
-      (entry) =>
-        entry.code === "no_active_pressure" && entry.effect === "response_failed" && entry.itemKind === null,
-    ),
   );
 });
 

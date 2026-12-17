@@ -12,6 +12,7 @@ import {
   NPC_ID_PATTERN,
   PRESSURE_ID_PATTERN,
   PRESSURE_STATUSES,
+  PLAYER_REF,
   PROBE_LIMITS,
   PROTECTED_FIELDS,
   QUEST_ID_PATTERN,
@@ -21,7 +22,6 @@ import {
   type QuestStatus,
 } from "./limits.ts";
 import { clonePendingCheck } from "./check.ts";
-import { PLAYER_REF } from "./proof-scene.ts";
 import { pendingPressureIds } from "./reducer.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 import { clonePendingMove, validateWorldSnapshot, type WorldSnapshot } from "./world.ts";

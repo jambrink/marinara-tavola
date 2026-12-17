@@ -45,14 +45,13 @@ import {
 } from "../core/progress.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
-  ProbeError,
+  GenerationError,
   UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS,
   computeMaxTokens,
-  createInitialMetrics,
   generateWithRepair,
+  type GenerationMetrics,
   type GeneratorEvaluation,
   type GeneratorOutcome,
-  type ProbeMetrics,
 } from "./generator.ts";
 import type {
   CapabilityDocumentRecord,
@@ -68,7 +67,7 @@ import {
   requestHashForTuple,
   sha256Hex,
 } from "./identity.ts";
-import { ProbeJobManager, type ProbeJobError, type TurnJobKind, type TurnJobLookup } from "./jobs.ts";
+import { JobManager, type JobError, type TurnJobKind, type TurnJobLookup } from "./jobs.ts";
 import { resolveNarratorModel } from "./model-resolve.ts";
 import { CampaignQueue } from "./queue.ts";
 import { clearInflightForRequest, recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
@@ -116,7 +115,7 @@ export const PROMPT_CHARACTERS_PER_TOKEN = 3;
 export interface TurnPipelineDeps {
   store: TavolaDocumentStore;
   queue: CampaignQueue;
-  jobs: ProbeJobManager;
+  jobs: JobManager;
   languageModels: CapabilityLanguageModelHost;
   logger: CapabilityRuntimeLogger;
   now: () => string;
@@ -376,7 +375,7 @@ function usageNumber(value: number | null): number | null {
   return Math.floor(Math.min(value, 1_000_000_000));
 }
 
-function modelInfoFromMetrics(metrics: ProbeMetrics): TurnModelInfo {
+function modelInfoFromMetrics(metrics: GenerationMetrics): TurnModelInfo {
   const modelName = (metrics.modelName || "unknown").slice(0, 200);
   const providerImplementation = (metrics.providerImplementation || "unknown").slice(0, 200);
   return {
@@ -404,8 +403,8 @@ function kindLabel(kind: TurnJobKind): string {
   return "back off";
 }
 
-function mapGenerationError(error: unknown, kind: TurnJobKind): ProbeJobError {
-  if (error instanceof ProbeError) {
+function mapGenerationError(error: unknown, kind: TurnJobKind): JobError {
+  if (error instanceof GenerationError) {
     if (error.code === "cancelled") {
       return {
         code: "cancelled",
@@ -558,7 +557,7 @@ function pathNodesFromHead(progress: Progress, headTurnId: string): ProgressNode
 export class TurnPipeline {
   private readonly store: TavolaDocumentStore;
   private readonly queue: CampaignQueue;
-  private readonly jobs: ProbeJobManager;
+  private readonly jobs: JobManager;
   private readonly languageModels: CapabilityLanguageModelHost;
   private readonly logger: CapabilityRuntimeLogger;
   private readonly now: () => string;
@@ -1918,8 +1917,6 @@ export class TurnPipeline {
     return generateWithRepair<OpeningSuccessOutcome>({
       model: ctx.model,
       signal,
-      reasoningEffort: null,
-      mode: "opening",
       buildFirstMessages: () =>
         buildOpeningMessages(ctx.campaign, { ...(ctx.regeneration ? { regeneration: true } : {}) }),
       buildRepairMessages: ({ previousOutput, formatErrors }) =>
@@ -2045,7 +2042,7 @@ export class TurnPipeline {
     const maxCharacters = promptCharacterBudget(ctx.model);
     const fitted = fitActMessages(promptInput, maxCharacters);
     if (!fitted.ok) {
-      throw new ProbeError("capacity", CAPACITY_ERROR_MESSAGE, createInitialMetrics(ctx.model, null, "turn"));
+      throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
     }
     const evaluate = (
       raw: unknown,
@@ -2060,8 +2057,6 @@ export class TurnPipeline {
     return generateWithRepair<ModelSuccessOutcome>({
       model: ctx.model,
       signal,
-      reasoningEffort: null,
-      mode: "turn",
       buildFirstMessages: () => fitted.messages,
       buildRepairMessages: ({ previousOutput, formatErrors }) => {
         const repair = fitActRepairMessages(promptInput, {
@@ -2070,11 +2065,7 @@ export class TurnPipeline {
           formatErrors,
         });
         if (!repair.ok) {
-          throw new ProbeError(
-            "capacity",
-            CAPACITY_ERROR_MESSAGE,
-            createInitialMetrics(ctx.model, null, "turn"),
-          );
+          throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
         }
         return repair.messages;
       },
@@ -2140,7 +2131,7 @@ export class TurnPipeline {
   private async publishModelTurn(
     ctx: ModelJobContext,
     result: ModelSuccessOutcome,
-    metrics: ProbeMetrics,
+    metrics: GenerationMetrics,
   ): Promise<void> {
     const createdAt = this.now();
     const roll = "roll" in result ? result.roll : null;

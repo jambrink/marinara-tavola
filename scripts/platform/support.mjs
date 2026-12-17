@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSyncSync } from "node:fs";
-import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
+import { createServer as createHttpsServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { connect as netConnect, createServer as createNetServer } from "node:net";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -14,16 +14,6 @@ export const TEST_HOSTNAME = "example.com";
 export const CATALOG_BASE_PATH = "/tavola-catalog";
 export const CATALOG_BASE_URL = `https://${TEST_HOSTNAME}${CATALOG_BASE_PATH}`;
 export const CATALOG_URL = `${CATALOG_BASE_URL}/catalog.json`;
-export const OFFICIAL_CATALOG_URL =
-  "https://raw.githubusercontent.com/Pasta-Devs/Marinara-Agents/main/catalog/v2/catalog.json";
-export const OFFICIAL_HISTORY_CATALOG_URL =
-  "https://raw.githubusercontent.com/Pasta-Devs/Marinara-Agents/7ccb37476d759c35698d1795a72f477395a3015a/catalog/v2/catalog.json";
-export const RELEASE_HOSTNAMES = [
-  "raw.githubusercontent.com",
-  "github.com",
-  "release-assets.githubusercontent.com",
-];
-export const INTERCEPT_HOSTNAMES = [TEST_HOSTNAME, ...RELEASE_HOSTNAMES];
 export const CSRF_HEADER = { "x-marinara-csrf": "1" };
 
 const OPENSSL_CANDIDATES = [
@@ -71,7 +61,7 @@ function findOpenssl() {
   );
 }
 
-export async function generateCertificates(certsDir, hostnames = INTERCEPT_HOSTNAMES) {
+export async function generateCertificates(certsDir, hostnames = [TEST_HOSTNAME]) {
   await mkdir(certsDir, { recursive: true });
   const openssl = findOpenssl();
   const configPath = path.join(certsDir, "openssl.cnf");
@@ -151,28 +141,12 @@ authorityKeyIdentifier = keyid,issuer
 export async function startCatalogServer({ distDir, certs, artifactName }) {
   const requestLog = [];
   const httpsSockets = new Set();
-  const routes = new Map();
-  const routeKey = (hostname, pathname) => `${hostname}\n${pathname}`;
   const normalizeHost = (value) =>
     String(value ?? "")
       .split(":")[0]
       .toLowerCase();
-  let activeCatalogFile = path.join(distDir, "catalog.json");
-  const setRoute = (hostname, pathname, route) => {
-    routes.set(routeKey(hostname.toLowerCase(), pathname), route);
-  };
-  const removeRoute = (hostname, pathname) => {
-    routes.delete(routeKey(hostname.toLowerCase(), pathname));
-  };
-  setRoute(TEST_HOSTNAME, `${CATALOG_BASE_PATH}/catalog.json`, {
-    getFile: () => activeCatalogFile,
-    contentType: "application/json; charset=utf-8",
-  });
-  setRoute(TEST_HOSTNAME, `${CATALOG_BASE_PATH}/${artifactName}`, {
-    file: path.join(distDir, artifactName),
-    contentType: "application/zip",
-  });
-
+  const catalogPath = `${CATALOG_BASE_PATH}/catalog.json`;
+  const artifactPath = `${CATALOG_BASE_PATH}/${artifactName}`;
   const logRequest = (entry) => {
     requestLog.push({
       host: entry.host,
@@ -182,50 +156,7 @@ export async function startCatalogServer({ distDir, certs, artifactName }) {
       bytes: entry.bytes ?? null,
       contentType: entry.contentType ?? null,
       local: entry.local === true,
-      forwarded: entry.forwarded === true,
     });
-  };
-
-  const forwardToRealHost = (hostname, request, response) => {
-    const pathname = new URL(request.url ?? "/", `https://${hostname}`).pathname;
-    const headers = { ...request.headers, host: hostname };
-    const upstream = httpsRequest(
-      {
-        host: hostname,
-        method: request.method,
-        path: request.url,
-        headers,
-        servername: hostname,
-        timeout: 30_000,
-      },
-      (upstreamResponse) => {
-        const status = upstreamResponse.statusCode ?? 502;
-        logRequest({
-          host: hostname,
-          method: request.method ?? "GET",
-          path: pathname,
-          status,
-          contentType: upstreamResponse.headers["content-type"] ?? null,
-          forwarded: true,
-        });
-        response.writeHead(status, upstreamResponse.headers);
-        upstreamResponse.pipe(response);
-      },
-    );
-    upstream.on("timeout", () => upstream.destroy(new Error("Upstream request timed out")));
-    upstream.on("error", () => {
-      if (!response.headersSent) response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
-      response.end("upstream request failed");
-      logRequest({
-        host: hostname,
-        method: request.method ?? "GET",
-        path: pathname,
-        status: 502,
-        contentType: "text/plain; charset=utf-8",
-        forwarded: true,
-      });
-    });
-    request.pipe(upstream);
   };
 
   const httpsServer = createHttpsServer(
@@ -236,72 +167,44 @@ export async function startCatalogServer({ distDir, certs, artifactName }) {
     async (request, response) => {
       const host = normalizeHost(request.headers.host);
       const pathname = new URL(request.url ?? "/", `https://${host || TEST_HOSTNAME}`).pathname;
-      const route = routes.get(routeKey(host, pathname));
-      if (!route) {
-        if (host === TEST_HOSTNAME) {
-          logRequest({
-            host,
-            method: request.method ?? "GET",
-            path: pathname,
-            status: 404,
-            contentType: "text/plain; charset=utf-8",
-            local: true,
-          });
-          response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-          response.end("not found");
-          return;
-        }
-        forwardToRealHost(host, request, response);
-        return;
+      let file = null;
+      let contentType = null;
+      if (host === TEST_HOSTNAME && pathname === catalogPath) {
+        file = path.join(distDir, "catalog.json");
+        contentType = "application/json; charset=utf-8";
+      } else if (host === TEST_HOSTNAME && pathname === artifactPath) {
+        file = path.join(distDir, artifactName);
+        contentType = "application/zip";
       }
-      if (route.file || route.getFile) {
-        const file = route.getFile ? route.getFile() : route.file;
-        if (!file || !existsSyncSync(file)) {
-          logRequest({
-            host,
-            method: request.method ?? "GET",
-            path: pathname,
-            status: 404,
-            contentType: "text/plain; charset=utf-8",
-            local: true,
-          });
-          response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-          response.end("not found");
-          return;
-        }
-        const data = await readFile(file);
+      if (!file || !existsSyncSync(file)) {
         logRequest({
           host,
           method: request.method ?? "GET",
           path: pathname,
-          status: 200,
-          bytes: data.length,
-          contentType: route.contentType ?? null,
+          status: 404,
+          contentType: "text/plain; charset=utf-8",
           local: true,
         });
-        response.writeHead(200, {
-          "content-type": route.contentType ?? "application/octet-stream",
-          "content-length": data.length,
-          "cache-control": "no-store",
-        });
-        response.end(data);
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("not found");
         return;
       }
-      const status = route.status ?? 200;
-      const headers = { ...(route.headers ?? {}) };
-      const body = route.body === undefined ? Buffer.alloc(0) : Buffer.from(String(route.body), "utf8");
-      if (!("content-length" in headers)) headers["content-length"] = String(body.length);
+      const data = await readFile(file);
       logRequest({
         host,
         method: request.method ?? "GET",
         path: pathname,
-        status,
-        bytes: body.length,
-        contentType: headers["content-type"] ?? null,
+        status: 200,
+        bytes: data.length,
+        contentType,
         local: true,
       });
-      response.writeHead(status, headers);
-      response.end(body);
+      response.writeHead(200, {
+        "content-type": contentType,
+        "content-length": data.length,
+        "cache-control": "no-store",
+      });
+      response.end(data);
     },
   );
   httpsServer.on("connection", (socket) => {
@@ -314,7 +217,6 @@ export async function startCatalogServer({ distDir, certs, artifactName }) {
   });
   const httpsPort = httpsServer.address().port;
 
-  const interceptHosts = new Set([TEST_HOSTNAME]);
   const proxySockets = new Set();
   const proxyServer = createHttpServer((_request, response) => {
     response.writeHead(405, { "content-type": "text/plain" });
@@ -330,7 +232,7 @@ export async function startCatalogServer({ distDir, certs, artifactName }) {
     }
     const hostname = match[1].toLowerCase();
     const port = Number(match[2]);
-    const intercept = interceptHosts.has(hostname) && port === 443;
+    const intercept = hostname === TEST_HOSTNAME && port === 443;
     const targetHost = intercept ? "127.0.0.1" : hostname;
     const targetPort = intercept ? httpsPort : port;
     const upstream = netConnect({ host: targetHost, port: targetPort }, () => {
@@ -356,14 +258,6 @@ export async function startCatalogServer({ distDir, certs, artifactName }) {
     httpsPort,
     proxyPort,
     requestLog,
-    setCatalogFile(filePath) {
-      activeCatalogFile = filePath;
-    },
-    setRoute,
-    removeRoute,
-    addInterceptedHosts(hostnames) {
-      for (const hostname of hostnames) interceptHosts.add(String(hostname).toLowerCase());
-    },
     async close() {
       for (const socket of httpsSockets) socket.destroy();
       for (const socket of proxySockets) socket.destroy();

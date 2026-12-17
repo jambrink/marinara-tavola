@@ -4,6 +4,7 @@ import {
   CHOICE_KINDS,
   FACT_KINDS,
   MOVE_ACK_OUTCOMES,
+  PLAYER_REF,
   PRESSURE_STATUSES,
   PROBE_LIMITS,
   PROTECTED_FIELDS,
@@ -19,16 +20,10 @@ import {
 } from "./limits.ts";
 import { makeNotice, boundNotices, type Notice } from "./notices.ts";
 import { validateCheckOffer, type CheckOffer } from "./check.ts";
-import { PLAYER_REF } from "./proof-scene.ts";
 import { classifyRefShape } from "./ref-shape.ts";
 import { semanticEffectForIssue } from "./semantic-effects.ts";
 import { truncateCodePoints } from "./canonical.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
-
-export interface ProbeAction {
-  kind: ChoiceKind;
-  text: string;
-}
 
 export interface ValidatedBeat {
   kind: BeatKind;
@@ -1904,9 +1899,6 @@ export function validateModelResponse(
     notices: semantic.notices,
   };
 }
-
-// Kept as the single probe and opening validator entry point name.
-export const validateProbeResponse = validateModelResponse;
 
 export function responseSemanticFailures(
   response: ProbeResponse,

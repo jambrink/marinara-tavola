@@ -77,6 +77,9 @@ export const CAMPAIGN_FIELD_HELP: Readonly<Record<CampaignTextField, string>> = 
     "How intense the story may get, and what must never or always happen. The world setting goes in Premise.",
 });
 
+export const DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES =
+  "Violence is fine; no excessive gore. Romance and adult content allowed between consenting adults. Never harm animals. Avoid body horror.";
+
 export const CAMPAIGN_FIELD_EXAMPLES: Readonly<Record<CampaignTextField, string>> = Object.freeze({
   title: "The Lily of Vantryl",
   premise: "Aethelgard, a century after the demon war. My character arrives in a port city; choose why.",
@@ -84,8 +87,7 @@ export const CAMPAIGN_FIELD_EXAMPLES: Readonly<Record<CampaignTextField, string>
   writingDirections: "Keep turns short. One new character per scene.",
   playerName: 'Lillia "Lily" Moonwhisper',
   playerDescription: 'A mischievous elf rogue… goes by "Lily".',
-  contentBoundaries:
-    "Violence is fine; no excessive gore. Romance and adult content allowed between consenting adults. Never harm animals. Avoid body horror.",
+  contentBoundaries: DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
 });
 
 export const CAMPAIGN_FIELD_COUNTER_THRESHOLD = 0.8;
@@ -120,7 +122,10 @@ export function emptyCampaignFields(): CampaignFieldsShape {
 }
 
 export function emptyCampaignDraft(): CampaignDraftState {
-  return { fields: emptyCampaignFields(), narratorConnectionId: null };
+  return {
+    fields: { ...emptyCampaignFields(), contentBoundaries: DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES },
+    narratorConnectionId: null,
+  };
 }
 
 export function campaignFieldsEqual(left: CampaignFieldsShape, right: CampaignFieldsShape): boolean {

@@ -9,7 +9,7 @@ import {
   validateCampaignDocument,
   validateCampaignPatchInput,
 } from "../src/core/campaign.ts";
-import { assignRecordId, validateProbeResponse } from "../src/core/probe.ts";
+import { assignRecordId, validateModelResponse } from "../src/core/response.ts";
 import {
   classifyCompletion,
   extractJsonObject,
@@ -17,17 +17,17 @@ import {
   isProviderDeclineFinishReason,
   stripJsonFence,
 } from "../src/core/result.ts";
-import { computeMaxTokens, MAX_OUTPUT_TOKENS } from "../src/server/probe-runner.ts";
+import { computeMaxTokens, MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
 import {
-  buildProbeMessages,
-  buildRepairMessages,
+  buildOpeningMessages,
+  buildOpeningRepairMessages,
   CHILD_SAFETY_RULE,
   GM_CONTRACT_TEXT,
   OPENING_INSTRUCTION,
   RESPONSE_SCHEMA_TEXT,
   SYSTEM_MESSAGE_TEXT,
 } from "../src/core/prompt.ts";
-import { PLAYER_REF, PROOF_SCENE, PROOF_SCENE_EXISTING, PROBE_MODES } from "../src/core/proof-scene.ts";
+import { PLAYER_REF } from "../src/core/limits.ts";
 import { REF_SHAPES, classifyRefShape } from "../src/core/ref-shape.ts";
 import {
   SEMANTIC_CODE_EFFECTS,
@@ -103,6 +103,12 @@ function validProbe(overrides = {}) {
 
 const CONTEXT = { probeId: "req-1", opening: true };
 const TURN_CONTEXT = { probeId: "req-1", opening: false };
+const TURN_EXISTING = {
+  npcs: { "npc:1": { status: "active" }, "npc:2": { status: "active" } },
+  quests: { "quest:1": { status: "active" } },
+  pressures: { "pressure:1": { status: "active" } },
+  facts: { "fact:1": {}, "fact:2": {} },
+};
 
 test("campaign document validation accepts a valid document", () => {
   const result = validateCampaignDocument(campaignDocument());
@@ -263,7 +269,7 @@ test("campaign document creation and patch keep server-owned fields", () => {
 });
 
 test("probe validation accepts the representative response and resolves local references", () => {
-  const result = validateProbeResponse(validProbe(), CONTEXT);
+  const result = validateModelResponse(validProbe(), CONTEXT);
   assert.equal(result.ok, true);
   assert.equal(result.formatErrors.length, 0);
   assert.equal(result.semanticErrors.length, 0);
@@ -282,9 +288,9 @@ test("probe validation accepts the representative response and resolves local re
 });
 
 test("deterministic record ids use probe id and op index", () => {
-  const first = validateProbeResponse(validProbe(), CONTEXT);
-  const second = validateProbeResponse(validProbe(), CONTEXT);
-  const other = validateProbeResponse(validProbe(), { probeId: "req-2", opening: true });
+  const first = validateModelResponse(validProbe(), CONTEXT);
+  const second = validateModelResponse(validProbe(), CONTEXT);
+  const other = validateModelResponse(validProbe(), { probeId: "req-2", opening: true });
   assert.equal(first.ok, true);
   assert.equal(second.ok, true);
   assert.equal(other.ok, true);
@@ -297,21 +303,21 @@ test("deterministic record ids use probe id and op index", () => {
 });
 
 test("format errors and semantic errors are separate", () => {
-  const notObject = validateProbeResponse([], CONTEXT);
+  const notObject = validateModelResponse([], CONTEXT);
   assert.equal(notObject.ok, false);
   assert.equal(notObject.value, null);
   assert.ok(notObject.formatErrors.length > 0);
   assert.equal(notObject.semanticErrors.length, 0);
 
-  const wrongType = validateProbeResponse({ ...validProbe(), beats: "no" }, CONTEXT);
+  const wrongType = validateModelResponse({ ...validProbe(), beats: "no" }, CONTEXT);
   assert.equal(wrongType.ok, false);
   assert.ok(wrongType.formatErrors.some((entry) => entry.path === "beats"));
 
-  const badKind = validateProbeResponse({ ...validProbe(), beats: [{ kind: "shout", text: "Hi" }] }, CONTEXT);
+  const badKind = validateModelResponse({ ...validProbe(), beats: [{ kind: "shout", text: "Hi" }] }, CONTEXT);
   assert.equal(badKind.ok, false);
   assert.ok(badKind.formatErrors.some((entry) => entry.code === "enum"));
 
-  const semanticOnly = validateProbeResponse(
+  const semanticOnly = validateModelResponse(
     validProbe({ beats: [{ kind: "narration", text: "x".repeat(2001) }] }),
     CONTEXT,
   );
@@ -326,7 +332,7 @@ test("format errors and semantic errors are separate", () => {
 });
 
 test("an empty beats array is a format error, not a semantic rejected beat", () => {
-  const noBeats = validateProbeResponse(validProbe({ beats: [] }), CONTEXT);
+  const noBeats = validateModelResponse(validProbe({ beats: [] }), CONTEXT);
   assert.equal(noBeats.ok, false);
   assert.equal(noBeats.value, null);
   assert.equal(noBeats.semanticErrors.length, 0);
@@ -356,7 +362,7 @@ test("local reference and record errors are semantic and recover non-destructive
       pressures: [],
     },
   });
-  const result = validateProbeResponse(response, CONTEXT);
+  const result = validateModelResponse(response, CONTEXT);
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.ok(result.semanticErrors.some((entry) => entry.code === "optional_ref_unknown"));
@@ -373,7 +379,7 @@ test("local reference and record errors are semantic and recover non-destructive
 });
 
 test("protected fields and unknown fields are semantic errors", () => {
-  const withId = validateProbeResponse(
+  const withId = validateModelResponse(
     validProbe({
       changes: {
         npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", id: "tavola:npc:evil" }],
@@ -390,7 +396,7 @@ test("protected fields and unknown fields are semantic errors", () => {
     assert.equal(withId.value.changes.npcs.length, 0);
   }
 
-  const withClock = validateProbeResponse(
+  const withClock = validateModelResponse(
     validProbe({
       changes: {
         npcs: [],
@@ -418,7 +424,7 @@ test("protected fields and unknown fields are semantic errors", () => {
     assert.equal(withClock.value.changes.pressures.length, 0);
   }
 
-  const unknownField = validateProbeResponse(
+  const unknownField = validateModelResponse(
     validProbe({
       notes: "extra",
       changes: { npcs: [], quests: [], facts: [], pressures: [] },
@@ -441,13 +447,13 @@ test("status transitions are checked", () => {
       { op: "update", id: "new:quest:0", changes: { status: "active" } },
     ],
   };
-  const result = validateProbeResponse(validProbe({ changes: questOps }), CONTEXT);
+  const result = validateModelResponse(validProbe({ changes: questOps }), CONTEXT);
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.ok(result.semanticErrors.some((entry) => entry.code === "invalid_transition"));
   assert.equal(result.value.changes.quests.length, 3);
 
-  const pressureResponse = validateProbeResponse(
+  const pressureResponse = validateModelResponse(
     validProbe({
       changes: {
         npcs: [],
@@ -476,7 +482,7 @@ test("status transitions are checked", () => {
     assert.equal(pressureResponse.value.changes.pressures.length, 2);
   }
 
-  const nonOpening = validateProbeResponse(
+  const nonOpening = validateModelResponse(
     validProbe({
       changes: {
         npcs: [],
@@ -505,7 +511,7 @@ test("status transitions are checked", () => {
 });
 
 test("beats, choices, operations and check bounds are enforced", () => {
-  const manyBeats = validateProbeResponse(
+  const manyBeats = validateModelResponse(
     validProbe({
       beats: Array.from({ length: 25 }, () => ({ kind: "narration", text: "Beat." })),
       changes: {},
@@ -520,7 +526,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
     assert.equal(manyBeats.value.beats.length, 24);
   }
 
-  const manyChoices = validateProbeResponse(
+  const manyChoices = validateModelResponse(
     validProbe({
       choices: Array.from({ length: 5 }, () => ({ kind: "say", text: "Talk." })),
       changes: {},
@@ -537,7 +543,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
     assert.equal(manyChoices.value.choices.length, 4);
   }
 
-  const perKind = validateProbeResponse(
+  const perKind = validateModelResponse(
     validProbe({
       changes: {
         npcs: Array.from({ length: 5 }, (_, index) => ({
@@ -562,7 +568,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
     assert.equal(perKind.value.changes.npcs.length, 4);
   }
 
-  const total = validateProbeResponse(
+  const total = validateModelResponse(
     validProbe({
       changes: {
         npcs: Array.from({ length: 4 }, (_, index) => ({
@@ -610,7 +616,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
   }
 
   const CHECK_CONTEXT = { probeId: "req-1", opening: false };
-  const badCheck = validateProbeResponse(
+  const badCheck = validateModelResponse(
     validProbe({
       check: {
         count: 2,
@@ -631,7 +637,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
     assert.equal(badCheck.value.check.successAt, 10);
   }
 
-  const ordering = validateProbeResponse(
+  const ordering = validateModelResponse(
     validProbe({
       check: {
         count: 2,
@@ -652,7 +658,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
     assert.equal(ordering.value.check, undefined);
   }
 
-  const countBounds = validateProbeResponse(
+  const countBounds = validateModelResponse(
     validProbe({
       check: {
         count: 13,
@@ -672,7 +678,7 @@ test("beats, choices, operations and check bounds are enforced", () => {
 });
 
 test("opening drops a check with a notice while a turn check can link an existing pressure", () => {
-  const opening = validateProbeResponse(
+  const opening = validateModelResponse(
     validProbe({
       check: {
         count: 2,
@@ -693,7 +699,7 @@ test("opening drops a check with a notice while a turn check can link an existin
   assert.ok(opening.semanticErrors.some((entry) => entry.code === "check.opening_dropped"));
   assert.ok(opening.notices.some((entry) => entry.code === "opening_check_dropped"));
 
-  const turn = validateProbeResponse(
+  const turn = validateModelResponse(
     validProbe({
       beats: [{ kind: "narration", text: "The ferryman waits." }],
       recap: "The ferryman waits.",
@@ -710,7 +716,7 @@ test("opening drops a check with a notice while a turn check can link an existin
       },
       changes: { npcs: [], quests: [], facts: [], pressures: [] },
     }),
-    { probeId: "req-1", opening: false, existing: PROOF_SCENE_EXISTING },
+    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
   );
   assert.equal(turn.ok, true);
   if (!turn.ok) return;
@@ -759,23 +765,20 @@ test("output token cap treats zero and negative maxOutputTokens as unknown", () 
 
 test("prompt builders keep model-facing text constant and omit connection ids", () => {
   const campaign = campaignDocument({ narratorConnectionId: "SECRET_CONNECTION_ID" });
-  const action = { kind: "do", text: "I walk to the dock." };
-  const messages = buildProbeMessages(campaign, action);
+  const messages = buildOpeningMessages(campaign);
   assert.equal(messages.length, 2);
   assert.equal(messages[0].role, "system");
   assert.equal(messages[0].content, SYSTEM_MESSAGE_TEXT);
   assert.ok(messages[0].content.endsWith(CHILD_SAFETY_RULE));
   assert.ok(messages[1].content.includes("Flooded City"));
-  assert.ok(messages[1].content.includes("I walk to the dock."));
   assert.ok(!JSON.stringify(messages).includes("SECRET_CONNECTION_ID"));
 
-  const other = buildProbeMessages(campaignDocument({ title: "Other" }), { kind: "say", text: "Hello." });
+  const other = buildOpeningMessages(campaignDocument({ title: "Other" }));
   assert.equal(other[0].content, messages[0].content);
   assert.equal(other[1].role, "user");
 
-  const repair = buildRepairMessages({
+  const repair = buildOpeningRepairMessages({
     campaign,
-    action,
     previousOutput: "not json",
     formatErrors: [{ path: "beats", code: "type", message: "" }],
   });
@@ -787,7 +790,7 @@ test("prompt builders keep model-facing text constant and omit connection ids", 
     writingDirections: "KEEP_RAIN_SOAKED",
     contentBoundaries: "CONTENT_BOUNDARIES_VALUE",
   });
-  const richMessages = buildProbeMessages(rich, action);
+  const richMessages = buildOpeningMessages(rich);
   assert.ok(richMessages[1].content.includes("KEEP_RAIN_SOAKED"));
   assert.ok(richMessages[1].content.includes("CONTENT_BOUNDARIES_VALUE"));
   assert.ok(richMessages[1].content.includes("Content ratings / boundaries: CONTENT_BOUNDARIES_VALUE"));
@@ -806,33 +809,9 @@ test("prompt builders keep model-facing text constant and omit connection ids", 
   assert.ok(OPENING_INSTRUCTION.includes("no top-level check"));
 });
 
-test("proof scene fixture has two NPCs, one active quest, one pressure, facts, and scene", () => {
-  assert.deepEqual([...PROBE_MODES], ["opening", "turn"]);
-  assert.equal(PROOF_SCENE.npcs.length, 2);
-  assert.equal(PROOF_SCENE.quests.length, 1);
-  assert.equal(PROOF_SCENE.pressures.length, 1);
-  assert.ok(PROOF_SCENE.facts.length >= 1 && PROOF_SCENE.facts.length <= 2);
-  assert.equal(PROOF_SCENE.quests[0].status, "active");
-  assert.equal(PROOF_SCENE.pressures[0].status, "active");
-  assert.ok(PROOF_SCENE.scene.location.length > 0);
-  assert.deepEqual([...PROOF_SCENE.scene.present], ["npc:1", "npc:2"]);
-  assert.equal(PROOF_SCENE.npcs[0].id, "npc:1");
-  assert.equal(PROOF_SCENE.npcs[1].id, "npc:2");
-  assert.equal(PROOF_SCENE.quests[0].id, "quest:1");
-  assert.equal(PROOF_SCENE.pressures[0].id, "pressure:1");
-  assert.equal(PROOF_SCENE.facts[0].id, "fact:1");
-  assert.equal(
-    PROOF_SCENE.facts.some((fact) => fact.about === PLAYER_REF),
-    true,
-  );
-  assert.ok(PROOF_SCENE_EXISTING.npcs["npc:1"]);
-  assert.ok(PROOF_SCENE_EXISTING.facts["fact:1"]);
-});
-
 test("prompt schema lists exact allowed fields and explains record and player references", () => {
   const campaign = campaignDocument();
-  const action = { kind: "do", text: "I wait." };
-  const opening = buildProbeMessages(campaign, action);
+  const opening = buildOpeningMessages(campaign);
   assert.ok(opening[1].content.includes("Current records: none."));
   assert.ok(!opening[1].content.includes("Ferryman"));
   assert.ok(GM_CONTRACT_TEXT.includes(PLAYER_REF));
@@ -864,24 +843,6 @@ test("prompt schema lists exact allowed fields and explains record and player re
   ]) {
     assert.ok(RESPONSE_SCHEMA_TEXT.includes(field), `schema missing ${field}`);
   }
-  const turn = buildProbeMessages(campaign, action, { mode: "turn" });
-  const turnText = turn[1].content;
-  assert.ok(turnText.includes("Current records"));
-  assert.ok(turnText.includes("NPC npc:1"));
-  assert.ok(turnText.includes("NPC npc:2"));
-  assert.ok(turnText.includes("Quest quest:1"));
-  assert.ok(turnText.includes("Pressure pressure:1"));
-  assert.ok(turnText.includes("Fact fact:1"));
-  assert.ok(turnText.includes("about player"));
-  assert.ok(turnText.includes("present npc:1,npc:2"));
-  const repair = buildRepairMessages({
-    campaign,
-    action,
-    previousOutput: "bad",
-    formatErrors: [{ path: "beats", code: "type", message: "" }],
-    mode: "turn",
-  });
-  assert.ok(repair[1].content.includes("NPC npc:1"));
 });
 
 test("refShape classification uses value shape only and covers every enum value", () => {
@@ -946,7 +907,7 @@ test("semantic errors carry refShape without storing the offending value", () =>
       scene: { location: "Dock", present: ["", leakA] },
     },
   });
-  const result = validateProbeResponse(response, CONTEXT);
+  const result = validateModelResponse(response, CONTEXT);
   assert.equal(result.ok, true);
   if (!result.ok) return;
   const byPath = new Map(result.semanticErrors.map((entry) => [entry.path, entry]));
@@ -983,7 +944,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
     assert.ok(entry.itemKind === null || SEMANTIC_ITEM_KINDS.includes(entry.itemKind));
   };
 
-  const longRecap = validateProbeResponse(
+  const longRecap = validateModelResponse(
     validProbe({ recap: "x".repeat(301), changes: emptyChanges }),
     CONTEXT,
   );
@@ -993,7 +954,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(longRecap.value.recap.length, 300);
   assert.ok(longRecap.notices.some((entry) => entry.code === "recap_truncated"));
 
-  const longExpression = validateProbeResponse(
+  const longExpression = validateModelResponse(
     validProbe({
       beats: [{ kind: "narration", text: "A.", expression: "x".repeat(41) }],
       changes: emptyChanges,
@@ -1007,7 +968,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(longExpression.value.beats[0].expression, undefined);
   assert.ok(longExpression.notices.some((entry) => entry.code === "expression_dropped"));
 
-  const extraChoice = validateProbeResponse(
+  const extraChoice = validateModelResponse(
     validProbe({
       choices: [{ kind: "say", text: "Go.", check: { count: 1 }, target: "x" }],
       changes: emptyChanges,
@@ -1024,7 +985,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(extraChoiceSummary.rejectedItemCount, 0);
   assert.equal(extraChoiceSummary.droppedFieldCount, 2);
 
-  const extraBeat = validateProbeResponse(
+  const extraBeat = validateModelResponse(
     validProbe({
       beats: [{ kind: "narration", text: "Hi.", speech: "x" }],
       changes: emptyChanges,
@@ -1036,7 +997,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assertEffect(findIssue(extraBeat, "beats[0].speech", "unknown_field"), "field_dropped");
   assert.equal(extraBeat.value.beats.length, 1);
 
-  const extraCheck = validateProbeResponse(
+  const extraCheck = validateModelResponse(
     validProbe({
       check: {
         count: 2,
@@ -1057,7 +1018,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assertEffect(findIssue(extraCheck, "check.extra", "unknown_field"), "field_dropped");
   assert.ok(extraCheck.value.check);
 
-  const extraMoveAck = validateProbeResponse(
+  const extraMoveAck = validateModelResponse(
     validProbe({ moveAck: { moveId: "move-1", outcome: "shown", extra: "x" }, changes: emptyChanges }),
     { ...TURN_CONTEXT, deliveredMoveId: "move-1" },
   );
@@ -1066,7 +1027,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assertEffect(findIssue(extraMoveAck, "moveAck.extra", "unknown_field"), "field_dropped");
   assert.ok(extraMoveAck.value.moveAck);
 
-  const extraNpc = validateProbeResponse(
+  const extraNpc = validateModelResponse(
     validProbe({
       changes: {
         ...emptyChanges,
@@ -1081,7 +1042,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(extraNpc.value.changes.npcs.length, 1);
   assert.ok(extraNpc.notices.some((entry) => entry.code === "unknown_field_dropped"));
 
-  const extraScene = validateProbeResponse(
+  const extraScene = validateModelResponse(
     validProbe({
       changes: { ...emptyChanges, scene: { location: "Dock", present: [], note: "x" } },
     }),
@@ -1092,14 +1053,14 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assertEffect(findIssue(extraScene, "changes.scene.note", "operation_field_dropped"), "field_dropped");
   assert.equal(extraScene.value.changes.scene.location, "Dock");
 
-  const extraPressureUpdate = validateProbeResponse(
+  const extraPressureUpdate = validateModelResponse(
     validProbe({
       changes: {
         ...emptyChanges,
         pressures: [{ op: "update", id: "pressure:1", changes: { nextMove: "N", nextAction: "bad" } }],
       },
     }),
-    { probeId: "req-1", opening: false, existing: PROOF_SCENE_EXISTING },
+    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
   );
   assert.equal(extraPressureUpdate.ok, true);
   if (!extraPressureUpdate.ok) return;
@@ -1110,7 +1071,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(extraPressureUpdate.value.changes.pressures.length, 1);
   assert.equal(extraPressureUpdate.value.changes.pressures[0].changes.nextMove, "N");
 
-  const badCheckPressure = validateProbeResponse(
+  const badCheckPressure = validateModelResponse(
     validProbe({
       check: {
         count: 2,
@@ -1132,7 +1093,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.ok(badCheckPressure.value.check);
   assert.equal(badCheckPressure.value.check.pressureId, undefined);
 
-  const extraChoices = validateProbeResponse(
+  const extraChoices = validateModelResponse(
     validProbe({
       choices: Array.from({ length: 5 }, (_, index) => ({ kind: "say", text: `Choice ${index}.` })),
       changes: emptyChanges,
@@ -1145,7 +1106,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(extraChoices.value.choices.length, 4);
   assert.equal(summarizeSemanticIssues(extraChoices.semanticErrors).rejectedItemCount, 1);
 
-  const extraBeats = validateProbeResponse(
+  const extraBeats = validateModelResponse(
     validProbe({
       beats: Array.from({ length: 25 }, () => ({ kind: "narration", text: "Beat." })),
       changes: emptyChanges,
@@ -1158,7 +1119,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(extraBeats.value.beats.length, 24);
   assert.equal(summarizeSemanticIssues(extraBeats.semanticErrors).rejectedItemCount, 1);
 
-  const tooManyOps = validateProbeResponse(
+  const tooManyOps = validateModelResponse(
     validProbe({
       changes: {
         ...emptyChanges,
@@ -1177,7 +1138,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(tooManyOps.value.changes.npcs.length, 4);
   assert.equal(summarizeSemanticIssues(tooManyOps.semanticErrors).rejectedItemCount, 1);
 
-  const badQuestRef = validateProbeResponse(
+  const badQuestRef = validateModelResponse(
     validProbe({
       changes: {
         ...emptyChanges,
@@ -1193,7 +1154,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
         ],
       },
     }),
-    { probeId: "req-1", opening: false, existing: PROOF_SCENE_EXISTING },
+    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
   );
   assert.equal(badQuestRef.ok, true);
   if (!badQuestRef.ok) return;
@@ -1204,7 +1165,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   assert.equal(badQuestRef.value.changes.quests.length, 1);
   assert.deepEqual(badQuestRef.value.changes.quests[0].involved, ["npc:1"]);
 
-  const invalidTransition = validateProbeResponse(
+  const invalidTransition = validateModelResponse(
     validProbe({
       changes: {
         ...emptyChanges,
@@ -1214,7 +1175,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
         ],
       },
     }),
-    { probeId: "req-1", opening: false, existing: PROOF_SCENE_EXISTING },
+    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
   );
   assert.equal(invalidTransition.ok, true);
   if (!invalidTransition.ok) return;
@@ -1225,7 +1186,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
   );
   assert.equal(invalidTransition.value.changes.pressures.length, 1);
 
-  const combined = validateProbeResponse(
+  const combined = validateModelResponse(
     validProbe({
       beats: [
         { kind: "narration", text: "Good." },
@@ -1280,7 +1241,7 @@ test("semantic issue effects match the actual validated outcomes", () => {
 
 test("rejected item counts are exact for kind and total limit drops", () => {
   const emptyChanges = { npcs: [], quests: [], facts: [], pressures: [] };
-  const sevenNpcs = validateProbeResponse(
+  const sevenNpcs = validateModelResponse(
     validProbe({
       changes: {
         ...emptyChanges,
@@ -1309,7 +1270,7 @@ test("rejected item counts are exact for kind and total limit drops", () => {
   assert.equal(kindSummary.rejectedItemCountByKind.npc_op, 3);
   assert.equal(sevenNpcs.value.changes.npcs.length, 4);
 
-  const twoPressuresOverBudget = validateProbeResponse(
+  const twoPressuresOverBudget = validateModelResponse(
     validProbe({
       changes: {
         npcs: Array.from({ length: 4 }, (_, index) => ({
@@ -1407,12 +1368,12 @@ test("semantic effect table covers all codes and resolves path-dependent effects
 test("every emitted semantic code exists in the effect table", () => {
   const emptyChanges = { npcs: [], quests: [], facts: [], pressures: [] };
   const cases = [
-    validateProbeResponse(validProbe({ beats: [{ kind: "narration", text: "" }] }), CONTEXT),
-    validateProbeResponse(
+    validateModelResponse(validProbe({ beats: [{ kind: "narration", text: "" }] }), CONTEXT),
+    validateModelResponse(
       validProbe({ beats: Array.from({ length: 25 }, () => ({ kind: "narration", text: "B." })) }),
       CONTEXT,
     ),
-    validateProbeResponse(
+    validateModelResponse(
       validProbe({
         choices: Array.from({ length: 5 }, () => ({ kind: "say", text: "Go." })),
         recap: "x".repeat(301),
@@ -1420,7 +1381,7 @@ test("every emitted semantic code exists in the effect table", () => {
       }),
       CONTEXT,
     ),
-    validateProbeResponse(
+    validateModelResponse(
       validProbe({
         changes: {
           ...emptyChanges,
@@ -1435,7 +1396,7 @@ test("every emitted semantic code exists in the effect table", () => {
       }),
       CONTEXT,
     ),
-    validateProbeResponse(
+    validateModelResponse(
       validProbe({
         check: {
           count: 2,
@@ -1463,7 +1424,7 @@ test("every emitted semantic code exists in the effect table", () => {
       }),
       CONTEXT,
     ),
-    validateProbeResponse(
+    validateModelResponse(
       validProbe({
         changes: {
           ...emptyChanges,
@@ -1497,7 +1458,7 @@ test("every emitted semantic code exists in the effect table", () => {
 });
 
 test("turn context validates fixture references and the player token; pressure create stays opening-only", () => {
-  const turnContext = { probeId: "req-1", opening: false, existing: PROOF_SCENE_EXISTING };
+  const turnContext = { probeId: "req-1", opening: false, existing: TURN_EXISTING };
   const response = validProbe({
     check: {
       count: 2,
@@ -1532,7 +1493,7 @@ test("turn context validates fixture references and the player token; pressure c
       scene: { location: "East dock", present: ["npc:1", PLAYER_REF] },
     },
   });
-  const passed = validateProbeResponse(response, turnContext);
+  const passed = validateModelResponse(response, turnContext);
   assert.equal(passed.ok, true);
   if (!passed.ok) return;
   assert.equal(passed.semanticErrors.length, 0);
@@ -1563,14 +1524,14 @@ test("turn context validates fixture references and the player token; pressure c
       ],
     },
   });
-  const rejected = validateProbeResponse(pressureCreate, turnContext);
+  const rejected = validateModelResponse(pressureCreate, turnContext);
   assert.equal(rejected.ok, true);
   if (rejected.ok) {
     assert.ok(rejected.semanticErrors.some((entry) => entry.code === "pressure.opening_only"));
     assert.equal(rejected.value.changes.pressures.length, 0);
   }
 
-  const openingPlayer = validateProbeResponse(
+  const openingPlayer = validateModelResponse(
     validProbe({
       changes: {
         npcs: [],

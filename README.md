@@ -4,9 +4,9 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Connection that you select in campaign setup or Settings. It does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current release: Tavola 0.2.1. This release contains the complete campaign loop: campaign setup, durable openings, turns, checks, world moves, corrections, history, and backup import.
+Current release: Tavola 0.2.2. This release contains the complete campaign loop: campaign setup, durable openings, turns, checks, world moves, corrections, history, and backup import.
 
-Tavola 0.2.1 keeps Try actions and beat display. Tavola 0.3.0 replaces them with Say and Do options and plain prose.
+Tavola 0.2.2 keeps Try actions and beat display. Tavola 0.3.0 replaces them with Say and Do options and plain prose.
 
 ## What you can do
 
@@ -43,7 +43,7 @@ If Tavola is not listed, use the project catalog or ask the server administrator
 
 ### From the Tavola project catalog
 
-The project catalog serves published version 0.2.1. It is available at:
+The project catalog serves published version 0.2.2. It is available at:
 
 ```text
 https://raw.githubusercontent.com/jambrink/marinara-tavola/catalog/catalog.json
@@ -61,21 +61,21 @@ Remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine to use the latest off
 
 Published packages and release notes are available from [GitHub Releases](https://github.com/jambrink/marinara-tavola/releases).
 
-To upgrade from Tavola 0.1.0 or 0.2.0, install the 0.2.1 package and restart the Engine. Tavola migrates Campaign documents to schema 3 when the campaign is first changed. Campaign IDs and Connections stay the same.
+To upgrade from Tavola 0.1.0, 0.2.0, or 0.2.1, install the 0.2.2 package and restart the Engine. Tavola migrates Campaign documents to schema 3 when the campaign is first changed. Campaign IDs and Connections stay the same.
 
-Campaigns that Tavola 0.2.1 saves do not open in Tavola 0.2.0. Export backups before you upgrade if you may need to return to 0.2.0.
+Campaigns that Tavola 0.2.1 or 0.2.2 saves do not open in Tavola 0.2.0. Export backups before you upgrade if you may need to return to 0.2.0.
 
 ## Start a campaign
 
 1. Open **Tavola** and select **New campaign**.
 2. Enter **Campaign title**, **Premise**, **Tone**, and **Character name**. These fields are required.
 3. Add **Writing directions (optional)** and **Character description** as needed.
-4. Add **Content ratings / boundaries** as needed.
+4. Change or clear **Content ratings / boundaries** as needed. A new campaign starts with this field already filled with a default value.
 5. Select a **Narrator connection**. Tavola shows the Narrator model name and a Records line.
 6. Select **Start campaign**.
 7. Wait for the Narrator to create the opening scene.
 
-Each field has one line of help. Most fields have a collapsed **Example**. **Content ratings / boundaries** shows its example as placeholder text. When a field is above 80% of its limit, Tavola shows a character count. When a field is over its limit, Tavola shows an error and blocks Save and Start. Tavola does not truncate the text.
+Each field has one line of help. Most fields have a collapsed **Example**. **Content ratings / boundaries** starts with an editable default value. If you clear the field, it shows its example as placeholder text. When a field is above 80% of its limit, Tavola shows a character count. When a field is over its limit, Tavola shows an error and blocks Save and Start. Tavola does not truncate the text.
 
 Tavola saves setup drafts in browser session storage. Committed campaign progress stays in Engine document storage.
 
@@ -95,7 +95,7 @@ Before you roll, the check panel shows:
 
 - the title **The GM calls for a roll**.
 - **Your action**, the tier when the offer has one, and the stake.
-- **Success**, **Success, but…**, and **Miss**, with whole percentages and the cost or miss text.
+- **Success**, **Partial success**, and **Miss**, with whole percentages and the cost or miss text.
 
 Select **Roll** to reveal the stored result. Select **Back off** to withdraw without revealing that result. Other actions stay blocked until you resolve the check.
 
@@ -189,6 +189,6 @@ Tavola does not yet provide maps, travel systems, tactical combat, or generated 
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for source setup, builds, tests, platform verification, releases, and model evaluation.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for source setup, builds, tests, platform verification, and releases.
 
 Tavola is available under the [Apache License 2.0](LICENSE).

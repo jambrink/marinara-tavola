@@ -299,7 +299,7 @@ test("exact distributions match brute force and keep exact BigInt totals", () =>
   assert.deepEqual(risky.percent, { success: 50, cost: 41, miss: 9 });
   assert.deepEqual(CHECK_BAND_LABELS, {
     success: "Success",
-    cost: "Success, but…",
+    cost: "Partial success",
     miss: "Miss",
   });
 });

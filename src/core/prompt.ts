@@ -3,8 +3,8 @@ import type { CheckBand, CheckOffer, CheckResult } from "./check.ts";
 import type { ValidationIssue } from "./issues.ts";
 import type { ActActionKind } from "./limits.ts";
 import type { TurnMove } from "./moves.ts";
-import type { ProbeAction, ValidatedBeat } from "./response.ts";
-import { PLAYER_REF, PROOF_SCENE, type ProbeMode } from "./proof-scene.ts";
+import type { ValidatedBeat } from "./response.ts";
+import { PLAYER_REF } from "./limits.ts";
 import type { PendingMove, WorldCarriedEvent, WorldSnapshot } from "./world.ts";
 
 export interface PromptMessage {
@@ -71,9 +71,6 @@ export const RESPONSE_SCHEMA_TEXT = [
 
 export const SYSTEM_MESSAGE_TEXT = [GM_CONTRACT_TEXT, RESPONSE_SCHEMA_TEXT, CHILD_SAFETY_RULE].join("\n\n");
 
-export const PROBE_ACTION_INSTRUCTION =
-  "The player acts now. Write the next beats and the structured changes for this action.";
-
 export const OPENING_INSTRUCTION = [
   "This is the opening response. Establish the starting scene and cast.",
   "Create at least one NPC, one main quest, and a scene location.",
@@ -101,57 +98,8 @@ function systemMessage(): PromptMessage {
   return { role: "system", content: SYSTEM_MESSAGE_TEXT };
 }
 
-function currentRecordsSection(mode: ProbeMode): string {
-  if (mode === "opening") {
-    return "Current records: none. This is the opening response. Pressure creation is allowed.";
-  }
-  const lines = ["Current records (use these short ids in updates and references):"];
-  for (const npc of PROOF_SCENE.npcs) {
-    lines.push(
-      `- NPC ${npc.id} (${npc.status}): name ${npc.name} | role ${npc.role} | summary ${npc.summary} | appearance ${npc.appearance} | speech ${npc.speech} | want ${npc.want} | nextAction ${npc.nextAction}`,
-    );
-  }
-  for (const quest of PROOF_SCENE.quests) {
-    lines.push(
-      `- Quest ${quest.id} (${quest.status}): title ${quest.title} | kind ${quest.kind} | objective ${quest.objective} | stakes ${quest.stakes} | giver ${quest.giver} | involved ${quest.involved.join(",")}`,
-    );
-  }
-  for (const pressure of PROOF_SCENE.pressures) {
-    lines.push(
-      `- Pressure ${pressure.id} (${pressure.status}): name ${pressure.name} | goal ${pressure.goal} | nextMove ${pressure.nextMove} | sign ${pressure.sign} | consequence ${pressure.consequence} | actor ${pressure.actor}`,
-    );
-  }
-  for (const fact of PROOF_SCENE.facts) {
-    lines.push(`- Fact ${fact.id}: kind ${fact.kind} | about ${fact.about} | text ${fact.text}`);
-  }
-  lines.push(
-    `- Scene: location ${PROOF_SCENE.scene.location} | present ${PROOF_SCENE.scene.present.join(",")}`,
-  );
-  return lines.join("\n");
-}
-
-function actionSection(action: ProbeAction): string {
-  const label = action.kind === "say" ? "Say" : action.kind === "do" ? "Do" : "Try";
-  return [`Player action (${label}):`, action.text].join("\n");
-}
-
-function instructionFor(mode: ProbeMode): string {
-  return mode === "opening" ? OPENING_INSTRUCTION : PROBE_ACTION_INSTRUCTION;
-}
-
-export function buildProbeMessages(
-  campaign: Campaign,
-  action: ProbeAction,
-  options: { mode?: ProbeMode } = {},
-): PromptMessage[] {
-  const mode = options.mode ?? "opening";
-  return [
-    systemMessage(),
-    {
-      role: "user",
-      content: `${campaignSection(campaign)}\n\n${currentRecordsSection(mode)}\n\n${actionSection(action)}\n\n${instructionFor(mode)}`,
-    },
-  ];
+function openingRecordsSection(): string {
+  return "Current records: none. This is the opening response. Pressure creation is allowed.";
 }
 
 export const REPAIR_INSTRUCTION =
@@ -179,7 +127,7 @@ export function buildOpeningMessages(
 ): PromptMessage[] {
   const sections = [
     campaignSection(campaign),
-    currentRecordsSection("opening"),
+    openingRecordsSection(),
     ...(options.regeneration ? [regenerationFactsSection({ check: null, move: null })] : []),
     OPENING_INSTRUCTION,
   ];
@@ -200,7 +148,7 @@ export function buildOpeningRepairMessages(input: {
 }): PromptMessage[] {
   const sections = [
     campaignSection(input.campaign),
-    currentRecordsSection("opening"),
+    openingRecordsSection(),
     ...(input.regeneration ? [regenerationFactsSection({ check: null, move: null })] : []),
     OPENING_INSTRUCTION,
   ];
@@ -209,24 +157,6 @@ export function buildOpeningRepairMessages(input: {
     {
       role: "user",
       content: sections.join("\n\n"),
-    },
-    repairTurn(input.campaign, input.previousOutput, input.formatErrors),
-  ];
-}
-
-export function buildRepairMessages(input: {
-  campaign: Campaign;
-  action: ProbeAction;
-  previousOutput: string;
-  formatErrors: ValidationIssue[];
-  mode?: ProbeMode;
-}): PromptMessage[] {
-  const mode = input.mode ?? "opening";
-  return [
-    systemMessage(),
-    {
-      role: "user",
-      content: `${campaignSection(input.campaign)}\n\n${currentRecordsSection(mode)}\n\n${actionSection(input.action)}\n\n${instructionFor(mode)}`,
     },
     repairTurn(input.campaign, input.previousOutput, input.formatErrors),
   ];

@@ -115,18 +115,6 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     "/campaigns/:id/turns/:turnId",
     wrap((request) => service.handleGetTurn(request.params?.id, request.params?.turnId, request.query)),
   );
-  app.post(
-    "/campaigns/:id/probes",
-    wrap((request) => service.handleStartProbe(request.params?.id, request.body)),
-  );
-  app.get(
-    "/probes/:jobId",
-    wrap((request) => service.handleGetProbe(request.params?.jobId)),
-  );
-  app.post(
-    "/probes/:jobId/cancel",
-    wrap((request) => service.handleCancelProbe(request.params?.jobId)),
-  );
   app.get(
     "/jobs/:jobId",
     wrap((request) => service.handleGetJob(request.params?.jobId)),

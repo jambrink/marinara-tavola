@@ -1,0 +1,432 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import * as browserProof from "../browser-proof.mjs";
+import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, SCRIPTED_RESPONSES } from "../scripted-provider.mjs";
+import { randomCredential, sha256Hex } from "../support.mjs";
+import {
+  createUiHelpers,
+  ensureBrowserPage,
+  ensureScriptedProviderAndConnection,
+  findKeysDeep,
+  openActiveCampaign,
+  readCampaignDetail,
+  waitForCampaignDetail,
+  waitForCondition,
+} from "./shared.mjs";
+
+export async function runBackupStep(ctx) {
+  const source = ctx.flowResults.history;
+  assert.ok(source?.campaignId && source?.campaignTitle, "history campaign is available for backup");
+  const connection = await ensureScriptedProviderAndConnection(ctx);
+  const page = await ensureBrowserPage(ctx);
+  const ui = createUiHelpers(ctx, page);
+  const { element } = ui;
+  const provider = ctx.scriptedProvider;
+
+  await openActiveCampaign(page, source.campaignTitle);
+  await element.locator('[data-testid="tab-settings"]').waitFor({ state: "visible", timeout: 20_000 });
+  await element.locator('[data-testid="tab-settings"]').click();
+  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+
+  // Export through Settings. Keep the downloaded backup in the work directory.
+  const backupDir = path.join(ctx.workDir, "downloads");
+  await mkdir(backupDir, { recursive: true });
+  const downloadPromise = page.waitForEvent("download", { timeout: 30_000 });
+  await element.locator('[data-testid="export-backup"]').click();
+  const download = await downloadPromise;
+  const suggestedFileName = download.suggestedFilename();
+  const backupPath = path.join(backupDir, suggestedFileName);
+  await download.saveAs(backupPath);
+  assert.match(
+    suggestedFileName,
+    /^tavola-the-lantern-tower-history-\d{4}-\d{2}-\d{2}\.json$/u,
+    "export backup download filename",
+  );
+  await element
+    .locator('[data-testid="export-done"]')
+    .filter({ hasText: `Backup downloaded: ${suggestedFileName}` })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  const backupText = await readFile(backupPath, "utf8");
+  const backupBytes = Buffer.byteLength(backupText, "utf8");
+  const backupSha256 = sha256Hex(Buffer.from(backupText, "utf8"));
+  const envelope = JSON.parse(backupText);
+  assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
+  assert.equal(envelope.formatVersion, 2, "backup format version");
+  assert.ok(
+    typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
+    "backup exportedAt is an ISO date string",
+  );
+  assert.match(envelope.campaign?.seed ?? "", /^[0-9a-f]{32}$/u, "backup includes a 32-hex seed");
+  assert.equal(envelope.campaign?.narratorConnectionId, null, "backup connection id is null");
+  assert.equal(envelope.campaign?.lifecycle, "ready", "backup campaign lifecycle is ready");
+  assert.equal(envelope.progress?.schemaVersion, 1, "backup progress schema version");
+  for (const field of ["inflight", "interrupted", "turnLost"]) {
+    assert.deepEqual(findKeysDeep(envelope, [field]), [], `backup envelope has no ${field} key anywhere`);
+  }
+  assert.ok(Array.isArray(envelope.progress?.nodes), "backup progress nodes are present");
+  assert.ok(Array.isArray(envelope.turns), "backup turns are present");
+  assert.equal(
+    envelope.turns.length,
+    envelope.progress.nodes.length,
+    "backup turn count matches the node count",
+  );
+  assert.ok(envelope.progress.nodes.length >= 3, "backup includes the history turns");
+  assert.ok(
+    (envelope.campaign?.savePoints ?? []).some((entry) => entry.id === source.savePoint.id),
+    "backup includes the source save point",
+  );
+  for (const promptSample of [
+    "You are the Game Master for a tabletop campaign.",
+    "Return one JSON object only.",
+    "Response JSON shape:",
+    "Current records (use these short ids",
+    "Player action (Say):",
+    "Player action (Do):",
+    "Player action (Try):",
+    "Regeneration facts (established; do not change them):",
+  ]) {
+    assert.equal(backupText.includes(promptSample), false, "backup file contains no prompt text");
+  }
+  assert.equal(backupText.includes(connection.id), false, "backup file contains no Narrator connection id");
+  assert.equal(backupText.includes(ctx.scriptedApiKey), false, "backup file contains no API key");
+  const backupSummary = {
+    suggestedFileName,
+    format: envelope.format,
+    formatVersion: envelope.formatVersion,
+    bytes: backupBytes,
+    sha256: backupSha256,
+    nodeCount: envelope.progress.nodes.length,
+    turnCount: envelope.turns.length,
+    savePointCount: envelope.campaign.savePoints.length,
+    noPromptText: true,
+    noConnectionId: true,
+    noApiKey: true,
+  };
+
+  // A malformed backup must show a bounded error and keep the selected file.
+  const invalidPath = path.join(ctx.workDir, "invalid-backup.json");
+  await writeFile(
+    invalidPath,
+    JSON.stringify({ format: "tavola-campaign-backup", formatVersion: 999 }),
+    "utf8",
+  );
+  await browserProof.backToCampaigns(page);
+  await browserProof.waitForList(page);
+  const listBeforeInvalid = await ctx.api("/api/tavola/campaigns");
+  assert.equal(listBeforeInvalid.status, 200, "campaign list before invalid import");
+  const invalidCountBefore = listBeforeInvalid.json?.campaigns?.length ?? 0;
+  const invalidCallsBefore = provider.totalCalls();
+  await element.locator('[data-testid="import-campaign"]').click();
+  await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="import-file"]').setInputFiles(invalidPath);
+  await element
+    .locator('[data-testid="import-file-name"]')
+    .filter({ hasText: "invalid-backup.json" })
+    .waitFor({ state: "visible", timeout: 10_000 });
+  const invalidResponsePromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "POST" &&
+      new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="import-submit"]').click();
+  const invalidResponse = await invalidResponsePromise;
+  assert.equal(invalidResponse.status(), 400, "invalid backup import returns HTTP 400");
+  const importError = element.locator('[data-testid="import-error"]');
+  await importError.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(await importError.getAttribute("data-reason"), "invalid_backup", "import error reason");
+  const importErrorText = (
+    (await element.locator('[data-testid="import-error-message"]').textContent()) ?? ""
+  ).trim();
+  assert.ok(importErrorText.length > 0 && importErrorText.length <= 500, "bounded import error");
+  assert.equal(
+    await element.locator('[data-testid="import-form"]').isVisible(),
+    true,
+    "invalid import keeps the import form open",
+  );
+  const invalidFileState = await element.locator('[data-testid="import-file"]').evaluate((input) => ({
+    count: input.files?.length ?? 0,
+    name: input.files?.[0]?.name ?? null,
+  }));
+  assert.deepEqual(
+    invalidFileState,
+    { count: 1, name: "invalid-backup.json" },
+    "invalid import keeps the selected file",
+  );
+  assert.equal(
+    await element.locator('[data-testid="import-success"]').count(),
+    0,
+    "invalid import shows no success message",
+  );
+  const listAfterInvalid = await ctx.api("/api/tavola/campaigns");
+  assert.equal(listAfterInvalid.status, 200, "campaign list after invalid import");
+  assert.equal(
+    listAfterInvalid.json?.campaigns?.length,
+    invalidCountBefore,
+    "invalid import writes no campaign",
+  );
+  assert.equal(provider.totalCalls(), invalidCallsBefore, "invalid import makes no provider call");
+
+  // Import the downloaded backup through the real Campaigns form.
+  await element.locator('[data-testid="import-file"]').setInputFiles(backupPath);
+  await element
+    .locator('[data-testid="import-file-name"]')
+    .filter({ hasText: suggestedFileName })
+    .waitFor({ state: "visible", timeout: 10_000 });
+  const importResponsePromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "POST" &&
+      new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="import-submit"]').click();
+  const importResponse = await importResponsePromise;
+  const importBody = await importResponse.json();
+  assert.equal(
+    importResponse.status(),
+    201,
+    `valid import status: ${importResponse.status()} ${JSON.stringify(importBody)}`,
+  );
+  const importedCampaignId = importBody?.campaign?.id;
+  assert.ok(
+    typeof importedCampaignId === "string" && importedCampaignId.startsWith("tavola:campaign:"),
+    "valid import returns a campaign id",
+  );
+  assert.notEqual(importedCampaignId, source.campaignId, "imported campaign id differs from source");
+  assert.equal(importBody?.campaign?.lifecycle, "ready", "imported campaign lifecycle ready");
+  assert.equal(
+    importBody?.campaign?.narratorConnectionId,
+    null,
+    "imported campaign has no Narrator connection",
+  );
+  assert.ok(
+    Number.isInteger(importBody?.revision) && importBody.revision >= 1,
+    "imported campaign revision is returned",
+  );
+  const importSuccess = element.locator('[data-testid="import-success"]');
+  await importSuccess.waitFor({ state: "visible", timeout: 20_000 });
+  const importSuccessText = ((await importSuccess.textContent()) ?? "").trim();
+  assert.ok(
+    importSuccessText.includes(`Imported "${source.campaignTitle}".`),
+    "import success names the campaign",
+  );
+  assert.ok(
+    importSuccessText.includes("Choose a Narrator connection in Setup or Settings before you play."),
+    "import success says the campaign needs a Narrator connection",
+  );
+  await element.locator('[data-testid="import-form"]').waitFor({ state: "detached", timeout: 15_000 });
+  await browserProof.waitForList(page);
+  const importedRow = element.locator(
+    `[data-testid="campaign-row"][data-campaign-id="${importedCampaignId}"]`,
+  );
+  await importedRow.waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal(
+    ((await importedRow.locator("strong").textContent()) ?? "").trim(),
+    source.campaignTitle,
+    "campaign list shows the imported campaign title",
+  );
+  await ui.capture("platform-backup-imported.png", '[data-testid="import-success"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="import-success"]'],
+  });
+
+  // The imported campaign remaps turn ids and keeps request identity.
+  const importedDetail = await readCampaignDetail(ctx, importedCampaignId);
+  assert.equal(importedDetail.state, "active", "imported campaign state is active");
+  assert.equal(
+    importedDetail.progress?.nodeCount,
+    envelope.progress.nodes.length,
+    "imported Progress node count matches the backup",
+  );
+  assert.notEqual(
+    importedDetail.progress?.headTurnId,
+    source.opening.turnId,
+    "imported head turn id is remapped",
+  );
+  assert.equal(
+    importedDetail.headTurn?.requestId,
+    source.opening.requestId,
+    "imported head keeps the source request id",
+  );
+  const importedHistory = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}/history`,
+  );
+  assert.equal(importedHistory.status, 200, "imported history status");
+  const importedSavePoint = importedHistory.json?.savePoints?.find(
+    (entry) => entry.id === source.savePoint.id,
+  );
+  assert.ok(importedSavePoint, "imported history keeps the save point id");
+  assert.notEqual(importedSavePoint.turnId, source.opening.turnId, "imported save point turn id is remapped");
+
+  // The imported campaign opens with the missing-Connection state.
+  await importedRow.locator('[data-testid="campaign-action"]').click();
+  await browserProof.waitForPlay(page);
+  const noConnectionNotice = element.locator('[data-testid="play-no-connection"]');
+  await noConnectionNotice.waitFor({ state: "visible", timeout: 20_000 });
+  const noConnectionText = ((await noConnectionNotice.textContent()) ?? "").trim();
+  assert.ok(noConnectionText.includes("No Narrator connection"), "Play shows the no-Connection notice");
+  assert.equal(
+    await element.locator('[data-testid="composer-send"]').isDisabled(),
+    true,
+    "Send is disabled without a Connection",
+  );
+  const importedHeadRequestId = importedDetail.progress?.headRequestId;
+  assert.ok(typeof importedHeadRequestId === "string", "imported head request id is present");
+  const nullCallsBefore = provider.totalCalls();
+  const nullAttempt = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}/turns`, {
+    method: "POST",
+    body: {
+      requestId: randomCredential(8, "backup-null-"),
+      expectedHeadRequestId: importedHeadRequestId,
+      action: { kind: "say", text: "No connection." },
+    },
+  });
+  assert.equal(nullAttempt.status, 400, "model turn without a Connection returns HTTP 400");
+  assert.equal(nullAttempt.json?.error, "connection_missing", "missing Connection error code");
+  assert.equal(provider.totalCalls(), nullCallsBefore, "missing Connection turn made no provider call");
+  const detailAfterNull = await readCampaignDetail(ctx, importedCampaignId);
+  assert.equal(
+    detailAfterNull.progress?.headTurnId,
+    importedDetail.progress?.headTurnId,
+    "missing Connection turn kept the head",
+  );
+
+  // Select the saved scripted Connection in Settings.
+  await element.locator('[data-testid="tab-settings"]').click();
+  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    ((await element.locator('[data-testid="settings-connection-value"]').textContent()) ?? "").trim(),
+    "No Narrator connection selected.",
+    "imported Settings starts without a Narrator connection",
+  );
+  const picked = await browserProof.selectSettingsConnectionViaUi(page, connection.displayName);
+  assert.ok(
+    picked.notice.includes("Narrator connection selected. Select Save connection to keep it."),
+    "Settings picker shows the selected notice",
+  );
+  assert.ok(picked.selectedText.includes(SCRIPTED_MODEL_ID), "Settings picker shows the model name");
+  const revisionBeforeSave = importedDetail.revision;
+  const saveConnectionPromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "PATCH" &&
+      new URL(candidate.url()).pathname === `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}`,
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="settings-save-connection"]').click();
+  const saveConnectionResponse = await saveConnectionPromise;
+  const saveConnectionBody = await saveConnectionResponse.json();
+  const saveConnectionRequest = saveConnectionResponse.request().postDataJSON();
+  assert.equal(
+    saveConnectionResponse.status(),
+    200,
+    `Settings Save connection status: ${saveConnectionResponse.status()} ${JSON.stringify(saveConnectionBody)}`,
+  );
+  assert.deepEqual(
+    saveConnectionRequest,
+    { expectedRevision: revisionBeforeSave, narratorConnectionId: connection.id },
+    "Settings Save connection PATCH carries only the connection and expected revision",
+  );
+  assert.equal(
+    saveConnectionBody?.campaign?.narratorConnectionId,
+    connection.id,
+    "Settings Save connection sets the scripted Connection",
+  );
+  assert.ok(
+    saveConnectionBody?.revision > revisionBeforeSave,
+    "Settings Save connection bumps the campaign revision",
+  );
+  await element
+    .locator('[data-testid="settings-save-notice"]')
+    .filter({ hasText: "Narrator connection saved." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () =>
+      ((await element.locator('[data-testid="settings-connection-value"]').textContent()) ?? "").includes(
+        SCRIPTED_MODEL_ID,
+      ),
+    10_000,
+    "Settings shows the saved Connection model name",
+  );
+
+  // The imported campaign plays one Act with the saved Connection.
+  await element.locator('[data-testid="tab-play"]').click();
+  await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  const actText = `Leave the quay before the tide. ${SCRIPTED_MARKERS.historyFresh}`;
+  const actUi = await browserProof.sendActViaUi(page, { kind: "say", text: actText });
+  const actTurnId = actUi.body.turnId;
+  const actRequestId = actUi.body.requestId;
+  assert.equal(actUi.requestBody?.expectedHeadRequestId, importedHeadRequestId, "imported Act head");
+  assert.deepEqual(actUi.requestBody?.action, { kind: "say", text: actText }, "imported Act payload");
+  await browserProof.waitForPlayAction(page, actText, 40_000);
+  const actDetail = await waitForCampaignDetail(
+    ctx,
+    importedCampaignId,
+    (detail) =>
+      detail.progress?.headTurnId === actTurnId &&
+      detail.progress?.headRequestId === actRequestId &&
+      detail.progress?.inflightJobId === null,
+    "imported Act head",
+  );
+  assert.equal(actDetail.headTurn?.kind, "act", "imported Act kind");
+  assert.equal(actDetail.headTurn?.parentId, importedDetail.progress?.headTurnId, "imported Act parent");
+  assert.equal(actDetail.headTurn?.storyPoint, 2, "imported Act story point");
+  const historyFreshCalls = provider.callsForScenario("historyFresh");
+  assert.equal(historyFreshCalls.length, 1, "imported Act made one provider call");
+  assert.equal(historyFreshCalls[0].outcome, "completed", "imported Act provider call completed");
+  assert.equal(
+    await element.locator('[data-testid="beats"] li').count(),
+    SCRIPTED_RESPONSES.historyFresh.beats.length,
+    "imported Act UI beat count",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim(),
+    SCRIPTED_RESPONSES.historyFresh.recap,
+    "imported Act UI recap",
+  );
+
+  return {
+    summary:
+      "Settings exported a format 2 backup with no prompt text, connection id, or API key. A malformed backup showed a bounded error and kept the selected file. Campaigns imported the valid backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Connection, and played one Act.",
+    connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
+    export: backupSummary,
+    invalidImport: {
+      status: invalidResponse.status(),
+      reason: "invalid_backup",
+      boundedError: true,
+      formKept: true,
+      fileKept: true,
+      campaignCountUnchanged: true,
+    },
+    validImport: {
+      status: importResponse.status(),
+      campaignIdRemapped: true,
+      lifecycle: importBody.campaign.lifecycle,
+      narratorConnectionIdNull: true,
+      revision: importBody.revision,
+      nodeCount: importedDetail.progress.nodeCount,
+      headRequestIdKept: true,
+      savePointRemapped: true,
+    },
+    missingConnection: {
+      noticeShown: true,
+      sendDisabled: true,
+      modelTurnStatus: nullAttempt.status,
+      modelTurnError: nullAttempt.json?.error,
+      providerCallsUnchanged: true,
+    },
+    connectionSaved: {
+      status: saveConnectionResponse.status(),
+      onlyConnectionAndRevision: true,
+      revisionBumped: true,
+    },
+    playback: {
+      turnId: actTurnId,
+      requestId: actRequestId,
+      storyPoint: 2,
+      providerCalls: historyFreshCalls.length,
+    },
+    screenshotChecks: ui.screenshotChecks,
+    screenshots: ui.screenshots,
+  };
+}

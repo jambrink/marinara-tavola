@@ -1,14 +1,5 @@
 import type { ValidationIssue } from "../core/issues.ts";
-import type { ProbeMode } from "../core/proof-scene.ts";
-import type { RefShape } from "../core/ref-shape.ts";
 import { extractJsonObject, isCapacityFinishReason, isProviderDeclineFinishReason } from "../core/result.ts";
-import {
-  emptyRejectedItemCountByKind,
-  semanticEffectForIssue,
-  summarizeSemanticIssues,
-  type SemanticItemKind,
-  type SemanticViolationEffect,
-} from "../core/semantic-effects.ts";
 import type {
   CapabilityLanguageModelCompletion,
   CapabilityLanguageModelCompletionOptions,
@@ -27,21 +18,6 @@ export const UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS = 8000;
 // Total token budget (prompt plus output) used when a model does not report a context limit.
 export const UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS = UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS + MAX_OUTPUT_TOKENS;
 
-export const REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;
-export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
-
-export const MAX_SEMANTIC_ERROR_CODES = 24;
-
-export type ReasoningTokenSource = "facade_usage" | "unavailable";
-
-export interface SemanticErrorCode {
-  path: string;
-  code: string;
-  refShape: RefShape;
-  effect: SemanticViolationEffect;
-  itemKind: SemanticItemKind | null;
-}
-
 export const CAPACITY_ERROR_MESSAGE =
   "The prompt or response does not fit the context and output limits for this connection. Try a connection with a larger context window.";
 export const CANCELLED_ERROR_MESSAGE = "The request was cancelled.";
@@ -54,7 +30,7 @@ export const SEMANTIC_INVALID_ERROR_MESSAGE = "The model response was not usable
 export const STATE_OVER_BUDGET_ERROR_MESSAGE =
   "The campaign state is too large or full to record this turn. Close or remove older records and try again.";
 
-export type ProbeErrorCode =
+export type GenerationErrorCode =
   | "cancelled"
   | "capacity"
   | "format_invalid"
@@ -63,44 +39,25 @@ export type ProbeErrorCode =
   | "semantic_invalid"
   | "state_over_budget";
 
-export interface ProbeMetrics {
+export interface GenerationMetrics {
   latencyMs: number;
   finishReason: string | null;
   promptTokens: number | null;
   outputTokens: number | null;
   reasoningTokens: number | null;
-  reasoningTokenSource: ReasoningTokenSource;
-  reasoningEffort: ReasoningEffort | null;
-  mode: ProbeMode;
-  contextLimit: number | null;
-  outputLimit: number;
   modelName: string;
   providerImplementation: string;
-  unknownContextLimit: boolean;
-  jsonParsedFirstPass: boolean | null;
-  schemaValidFirstPass: boolean | null;
-  strictCompliantFirstPass: boolean | null;
   repairAttempted: boolean;
   repairSucceeded: boolean;
-  finalUsable: boolean;
-  strictCompliantFinal: boolean;
-  semanticViolationCount: number;
-  rejectedItemCount: number;
-  rejectedItemCountByKind: Record<SemanticItemKind, number>;
-  droppedFieldCount: number;
-  semanticErrorCodes: SemanticErrorCode[];
-  capacityFailure: boolean;
 }
 
-export class ProbeError extends Error {
-  readonly code: ProbeErrorCode;
-  readonly metrics: ProbeMetrics;
+export class GenerationError extends Error {
+  readonly code: GenerationErrorCode;
 
-  constructor(code: ProbeErrorCode, message: string, metrics: ProbeMetrics) {
+  constructor(code: GenerationErrorCode, message: string) {
     super(message);
-    this.name = "ProbeError";
+    this.name = "GenerationError";
     this.code = code;
-    this.metrics = metrics;
   }
 }
 
@@ -112,38 +69,17 @@ export function computeMaxTokens(maxOutputTokens: number | null): number {
   return MAX_OUTPUT_TOKENS;
 }
 
-export function createInitialMetrics(
-  model: CapabilityResolvedLanguageModel,
-  reasoningEffort: ReasoningEffort | null = null,
-  mode: ProbeMode = "opening",
-): ProbeMetrics {
+function createInitialMetrics(model: CapabilityResolvedLanguageModel): GenerationMetrics {
   return {
     latencyMs: 0,
     finishReason: null,
     promptTokens: null,
     outputTokens: null,
     reasoningTokens: null,
-    reasoningTokenSource: "unavailable",
-    reasoningEffort,
-    mode,
-    contextLimit: model.maxContext,
-    outputLimit: computeMaxTokens(model.maxOutputTokens),
     modelName: model.model,
     providerImplementation: model.name,
-    unknownContextLimit: model.maxContext === null,
-    jsonParsedFirstPass: null,
-    schemaValidFirstPass: null,
-    strictCompliantFirstPass: null,
     repairAttempted: false,
     repairSucceeded: false,
-    finalUsable: false,
-    strictCompliantFinal: false,
-    semanticViolationCount: 0,
-    rejectedItemCount: 0,
-    rejectedItemCountByKind: emptyRejectedItemCountByKind(),
-    droppedFieldCount: 0,
-    semanticErrorCodes: [],
-    capacityFailure: false,
   };
 }
 
@@ -161,8 +97,6 @@ export type GeneratorEvaluation<T> =
 export interface GeneratorRequest<T> {
   model: CapabilityResolvedLanguageModel;
   signal: AbortSignal;
-  reasoningEffort?: ReasoningEffort | null;
-  mode?: ProbeMode;
   now?: () => number;
   buildFirstMessages: () => CapabilityLanguageModelMessage[];
   buildRepairMessages: (input: {
@@ -170,26 +104,11 @@ export interface GeneratorRequest<T> {
     formatErrors: ValidationIssue[];
   }) => CapabilityLanguageModelMessage[];
   evaluate: (raw: unknown) => GeneratorEvaluation<T>;
-  // Probe-only sink for raw response text. Normal play routes do not pass it.
-  captureRaw?: (stage: "first" | "repair", content: string) => void;
 }
 
 export interface GeneratorOutcome<T> {
   result: T;
-  metrics: ProbeMetrics;
-}
-
-function semanticErrorSummary(errors: ValidationIssue[]): SemanticErrorCode[] {
-  return errors.slice(0, MAX_SEMANTIC_ERROR_CODES).map((entry) => {
-    const semanticEffect = semanticEffectForIssue(entry.path, entry.code);
-    return {
-      path: entry.path.slice(0, 120),
-      code: entry.code.slice(0, 80),
-      refShape: entry.refShape ?? "other",
-      effect: entry.effect ?? semanticEffect.effect,
-      itemKind: entry.itemKind !== undefined ? entry.itemKind : semanticEffect.itemKind,
-    };
-  });
+  metrics: GenerationMetrics;
 }
 
 function sameMessages(
@@ -213,19 +132,16 @@ function formatErrorsFromExtraction(code: string): ValidationIssue[] {
 // repair for structural or response-level failures, and one stable metrics snapshot.
 export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promise<GeneratorOutcome<T>> {
   const { model, signal } = request;
-  const reasoningEffort = request.reasoningEffort ?? null;
-  const mode = request.mode ?? "opening";
   const now = request.now ?? (() => Date.now());
   const startedAt = now();
-  const metrics = createInitialMetrics(model, reasoningEffort, mode);
+  const metrics = createInitialMetrics(model);
   const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens);
-  metrics.outputLimit = requestedMaxTokens;
 
   let promptTokens: number | null = null;
   let outputTokens: number | null = null;
   let reasoningTokens: number | null = null;
 
-  const snapshot = (): ProbeMetrics => {
+  const snapshot = (): GenerationMetrics => {
     metrics.latencyMs = Math.max(0, now() - startedAt);
     metrics.promptTokens = promptTokens;
     metrics.outputTokens = outputTokens;
@@ -233,8 +149,8 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     return metrics;
   };
 
-  const fail = (code: ProbeErrorCode, message: string): never => {
-    throw new ProbeError(code, message, snapshot());
+  const fail = (code: GenerationErrorCode, message: string): never => {
+    throw new GenerationError(code, message);
   };
 
   const recordUsage = (completion: CapabilityLanguageModelCompletion) => {
@@ -260,7 +176,6 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       usage.completionReasoningTokens >= 0
     ) {
       reasoningTokens = (reasoningTokens ?? 0) + Math.floor(usage.completionReasoningTokens);
-      metrics.reasoningTokenSource = "facade_usage";
     }
   };
 
@@ -277,7 +192,6 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       model.maxContext === null &&
       fit.estimatedTokensBefore + requestedMaxTokens > UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS;
     if (fit.trimmed || changed || reducedOutput || overUnknownBudget) {
-      metrics.capacityFailure = true;
       fail("capacity", CAPACITY_ERROR_MESSAGE);
     }
     return { messages: fit.messages, maxTokens: fit.maxTokens ?? requestedMaxTokens };
@@ -291,7 +205,6 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     let completion: CapabilityLanguageModelCompletion;
     try {
       const completionOptions: CapabilityLanguageModelCompletionOptions = { maxTokens, signal };
-      if (reasoningEffort) completionOptions.reasoningEffort = reasoningEffort;
       completion = await model.chatComplete(messages, completionOptions);
     } catch {
       if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
@@ -299,19 +212,9 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       throw new Error("unreachable");
     }
     if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
-    if (
-      metrics.jsonParsedFirstPass === null &&
-      metrics.schemaValidFirstPass === null &&
-      metrics.strictCompliantFirstPass === null
-    ) {
-      metrics.jsonParsedFirstPass = false;
-      metrics.schemaValidFirstPass = false;
-      metrics.strictCompliantFirstPass = false;
-    }
     metrics.finishReason = typeof completion.finishReason === "string" ? completion.finishReason : null;
     recordUsage(completion);
     if (isCapacityFinishReason(completion.finishReason)) {
-      metrics.capacityFailure = true;
       fail("capacity", CAPACITY_ERROR_MESSAGE);
     }
     if (isProviderDeclineFinishReason(completion.finishReason)) {
@@ -323,55 +226,23 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     return completion;
   };
 
-  const applySemanticMetrics = (errors: ValidationIssue[]) => {
-    const summary = summarizeSemanticIssues(errors);
-    metrics.semanticViolationCount = summary.semanticViolationCount;
-    metrics.rejectedItemCount = summary.rejectedItemCount;
-    metrics.rejectedItemCountByKind = summary.rejectedItemCountByKind;
-    metrics.droppedFieldCount = summary.droppedFieldCount;
-    metrics.semanticErrorCodes = semanticErrorSummary(errors);
-  };
-
   const firstMessages = request.buildFirstMessages();
   const firstPrepared = prepare(firstMessages);
   const firstCompletion = await callModel(firstPrepared.messages, firstPrepared.maxTokens);
-  request.captureRaw?.("first", typeof firstCompletion.content === "string" ? firstCompletion.content : "");
   const firstExtraction = extractJsonObject(firstCompletion.content);
 
   let firstRepairIssues: ValidationIssue[];
   if (firstExtraction.ok) {
-    metrics.jsonParsedFirstPass = true;
     const evaluation = request.evaluate(firstExtraction.value);
     if (evaluation.ok) {
-      metrics.schemaValidFirstPass = true;
-      applySemanticMetrics(evaluation.semanticErrors);
-      metrics.strictCompliantFirstPass = metrics.semanticViolationCount === 0;
-      metrics.finalUsable = true;
-      metrics.strictCompliantFinal = metrics.semanticViolationCount === 0;
       return { result: evaluation.value, metrics: snapshot() };
     }
     if (evaluation.failure === "state_capacity") {
       // The stored state cannot take this response. A repair call would not change that.
-      metrics.schemaValidFirstPass = true;
-      applySemanticMetrics(evaluation.semanticErrors);
-      metrics.strictCompliantFirstPass = false;
       return fail("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
-    }
-    if (evaluation.failure === "format") {
-      metrics.schemaValidFirstPass = false;
-      metrics.strictCompliantFirstPass = false;
-    } else {
-      metrics.schemaValidFirstPass = true;
-      applySemanticMetrics(evaluation.semanticErrors);
-      // A response-level failure is never strict compliant, even when the
-      // semantic issue list was empty before the reducer failure codes were added.
-      metrics.strictCompliantFirstPass = false;
     }
     firstRepairIssues = evaluation.repairIssues;
   } else {
-    metrics.jsonParsedFirstPass = false;
-    metrics.schemaValidFirstPass = false;
-    metrics.strictCompliantFirstPass = false;
     firstRepairIssues = formatErrorsFromExtraction(firstExtraction.code);
   }
 
@@ -382,10 +253,6 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   });
   const repairPrepared = prepare(repairMessages);
   const repairCompletion = await callModel(repairPrepared.messages, repairPrepared.maxTokens);
-  request.captureRaw?.(
-    "repair",
-    typeof repairCompletion.content === "string" ? repairCompletion.content : "",
-  );
   const repairExtraction = extractJsonObject(repairCompletion.content);
   if (!repairExtraction.ok) {
     metrics.repairSucceeded = false;
@@ -398,17 +265,10 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       return fail("format_invalid", FORMAT_ERROR_MESSAGE);
     }
     if (repairEvaluation.failure === "state_capacity") {
-      applySemanticMetrics(repairEvaluation.semanticErrors);
       return fail("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
     }
-    applySemanticMetrics(repairEvaluation.semanticErrors);
-    metrics.finalUsable = false;
-    metrics.strictCompliantFinal = false;
     return fail("semantic_invalid", SEMANTIC_INVALID_ERROR_MESSAGE);
   }
-  applySemanticMetrics(repairEvaluation.semanticErrors);
   metrics.repairSucceeded = true;
-  metrics.finalUsable = true;
-  metrics.strictCompliantFinal = metrics.semanticViolationCount === 0;
   return { result: repairEvaluation.value, metrics: snapshot() };
 }

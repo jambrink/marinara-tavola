@@ -123,7 +123,7 @@ export const CHECK_TIER_TABLE: Readonly<
 
 export const CHECK_BAND_LABELS: Readonly<Record<CheckBand, string>> = Object.freeze({
   success: "Success",
-  cost: "Success, but…",
+  cost: "Partial success",
   miss: "Miss",
 });
 

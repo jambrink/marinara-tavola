@@ -213,7 +213,7 @@ export function createFakeLogger() {
   };
 }
 
-export function defaultProbeResponse() {
+export function defaultOpeningResponse() {
   return JSON.stringify({
     beats: [{ kind: "narration", text: "Rain falls on the river city." }],
     recap: "Rain falls on the river city.",
@@ -250,7 +250,7 @@ export function defaultProbeResponse() {
 
 function defaultCompletion() {
   return {
-    content: defaultProbeResponse(),
+    content: defaultOpeningResponse(),
     finishReason: "stop",
     usage: { promptTokens: 10, completionTokens: 20 },
   };
@@ -457,7 +457,47 @@ export function campaignBody(overrides = {}) {
   };
 }
 
-export async function waitForJob(invoke, jobId, timeoutMs = 1500, basePath = "/probes") {
+export function progressIdFor(campaignId) {
+  return campaignId.replace("tavola:campaign:", "tavola:progress:");
+}
+
+export function writeCounts(documents) {
+  return {
+    create: documents.calls.create,
+    update: documents.calls.update,
+    remove: documents.calls.remove,
+  };
+}
+
+export function responseOk(parsed) {
+  return { content: JSON.stringify(parsed), finishReason: "stop" };
+}
+
+export function actResponse(overrides = {}) {
+  return {
+    beats: [{ kind: "narration", text: "The ferryman looks up." }],
+    recap: "The ferryman answers.",
+    choices: [{ kind: "say", text: "Ask about the locks." }],
+    changes: { npcs: [], quests: [], facts: [], pressures: [] },
+    ...overrides,
+  };
+}
+
+export function finishHost(t, host) {
+  t.after(() => host.cleanup());
+  return host;
+}
+
+export async function waitForCondition(predicate, label, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  throw new Error(`Timeout waiting for ${label}`);
+}
+
+export async function waitForJob(invoke, jobId, timeoutMs = 1500, basePath = "/jobs") {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const response = await invoke("GET", `${basePath}/${jobId}`);

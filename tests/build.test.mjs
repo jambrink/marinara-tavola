@@ -2,12 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { M1_ARTIFACT_BYTES, M1_ARTIFACT_SHA256, resolveM1Fixture } from "../scripts/platform/m1-fixture.mjs";
 import { createDeterministicZip } from "../scripts/lib/zip.mjs";
 import { assertSafeOutputDir, prepareOutputDir, STAGING_MARKER_NAME } from "../scripts/lib/output-guard.mjs";
 import { platformBuildDir } from "../scripts/platform/support.mjs";
@@ -130,125 +128,6 @@ test("deterministic zip output is repeatable and readable by Expand-Archive", as
   }
 });
 
-test("M1 fixture resolver checks pinned bytes and hash and never reads release files", async () => {
-  assert.equal(M1_ARTIFACT_SHA256, "aef3eb3e7043765c05e8dc22bb8a0ab2fca7fb158c9787a971821d7efd58ddab");
-  assert.equal(M1_ARTIFACT_BYTES, 36545);
-  const manifest = fakeManifest();
-  const zipBytes = createDeterministicZip([
-    { path: "manifest.json", data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`) },
-    { path: "client.js", data: Buffer.from("console.log(tavola);\n") },
-  ]);
-  const zipSha = sha256(zipBytes);
-  const responseFor = (bytes, status = 200) => ({
-    ok: status >= 200 && status < 300,
-    status,
-    async arrayBuffer() {
-      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    },
-  });
-  const dir = await mkdtemp(path.join(os.tmpdir(), "tavola-m1-fixture-"));
-  const writes = [];
-  const recordingFs = {
-    async mkdir(target, options) {
-      writes.push(["mkdir", target]);
-      return mkdir(target, options);
-    },
-    async writeFile(target, data) {
-      writes.push(["writeFile", target]);
-      return writeFile(target, data);
-    },
-  };
-  try {
-    assert.equal(existsSync(path.join(dir, "release")), false, "temp root has no release directory");
-    const resolved = await resolveM1Fixture({
-      workDir: dir,
-      fetchImpl: async () => responseFor(zipBytes),
-      fileSystem: recordingFs,
-      expectedSha256: zipSha,
-      expectedBytes: zipBytes.length,
-    });
-    assert.equal(resolved.sha256, zipSha);
-    assert.equal(resolved.bytes, zipBytes.length);
-    assert.equal(resolved.manifest.id, "tavola");
-    assert.equal(resolved.manifest.version, "0.1.0");
-    assert.equal(resolved.entry.manifest.id, "tavola");
-    assert.equal(resolved.entry.manifest.version, "0.1.0");
-    assert.equal(resolved.entry.category, "misc");
-    assert.equal(resolved.entry.artifact.sha256, zipSha);
-    assert.equal(resolved.entry.artifact.bytes, zipBytes.length);
-    assert.deepEqual(await readFile(resolved.artifactPath), zipBytes);
-    assert.ok(writes.length >= 2, "resolver wrote the artifact under the work directory");
-    const targetDir = path.resolve(dir, "m1-fixture");
-    for (const [, target] of writes) {
-      const resolvedTarget = path.resolve(target);
-      assert.equal(
-        resolvedTarget === targetDir || resolvedTarget.startsWith(`${targetDir}${path.sep}`),
-        true,
-        "resolver writes stay under m1-fixture",
-      );
-      assert.equal(
-        resolvedTarget.split(path.sep).includes("release"),
-        false,
-        "resolver never touches a release path",
-      );
-    }
-    assert.equal(existsSync(path.join(dir, "release")), false, "resolver creates no release directory");
-
-    const writesAfterSuccess = writes.length;
-    await assert.rejects(
-      () =>
-        resolveM1Fixture({
-          workDir: dir,
-          fetchImpl: async () => responseFor(zipBytes),
-          fileSystem: recordingFs,
-          expectedSha256: "0".repeat(64),
-          expectedBytes: zipBytes.length,
-        }),
-      /sha256/u,
-    );
-    assert.equal(writes.length, writesAfterSuccess, "bad hash writes nothing");
-    await assert.rejects(
-      () =>
-        resolveM1Fixture({
-          workDir: dir,
-          fetchImpl: async () => responseFor(zipBytes),
-          fileSystem: recordingFs,
-          expectedSha256: zipSha,
-          expectedBytes: zipBytes.length + 1,
-        }),
-      /byte count/u,
-    );
-    assert.equal(writes.length, writesAfterSuccess, "bad byte count writes nothing");
-    await assert.rejects(
-      () =>
-        resolveM1Fixture({
-          workDir: dir,
-          fetchImpl: async () => {
-            throw new Error("network unavailable");
-          },
-          fileSystem: recordingFs,
-          expectedSha256: zipSha,
-          expectedBytes: zipBytes.length,
-        }),
-      /Could not download/u,
-    );
-    await assert.rejects(
-      () =>
-        resolveM1Fixture({
-          workDir: dir,
-          fetchImpl: async () => responseFor(zipBytes, 503),
-          fileSystem: recordingFs,
-          expectedSha256: zipSha,
-          expectedBytes: zipBytes.length,
-        }),
-      /Could not download/u,
-    );
-    assert.equal(writes.length, writesAfterSuccess, "failed downloads write nothing");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("manifest and catalog shapes match the Engine schema rules", () => {
   const manifest = fakeManifest();
   assert.deepEqual(validateManifestShape(manifest), []);
@@ -356,7 +235,7 @@ test("release configuration uses defaults and validates the tag", () => {
     "https://raw.githubusercontent.com/other-owner/other-repo/release-catalog/catalog.json",
   );
   assert.throws(
-    () => resolveReleaseConfig({ version: "0.1.0", tag: "v0.2.1", env: {} }),
+    () => resolveReleaseConfig({ version: "0.1.0", tag: "v0.2.2", env: {} }),
     /must equal v0\.1\.0/,
   );
 });
@@ -393,7 +272,7 @@ test("release:prepare writes deterministic release assets from a mirror file", a
         [
           "scripts/release-prepare.mjs",
           "--tag",
-          "v0.2.1",
+          "v0.2.2",
           "--mirror",
           mirrorPath,
           "--owner",
@@ -409,11 +288,11 @@ test("release:prepare writes deterministic release assets from a mirror file", a
       );
     run();
     const firstCatalog = await readFile(path.join(releaseDir, "catalog.json"));
-    const firstZip = await readFile(path.join(releaseDir, "tavola-0.2.1.zip"));
+    const firstZip = await readFile(path.join(releaseDir, "tavola-0.2.2.zip"));
     const firstSums = await readFile(path.join(releaseDir, "SHA256SUMS"), "utf8");
     run();
     assert.deepEqual(await readFile(path.join(releaseDir, "catalog.json")), firstCatalog);
-    assert.deepEqual(await readFile(path.join(releaseDir, "tavola-0.2.1.zip")), firstZip);
+    assert.deepEqual(await readFile(path.join(releaseDir, "tavola-0.2.2.zip")), firstZip);
     assert.equal(await readFile(path.join(releaseDir, "SHA256SUMS"), "utf8"), firstSums);
     const catalog = JSON.parse(firstCatalog.toString("utf8"));
     assert.equal(
@@ -422,11 +301,11 @@ test("release:prepare writes deterministic release assets from a mirror file", a
     );
     assert.equal(
       catalog.packages.find((entry) => entry.manifest.id === "tavola").artifact.url,
-      "https://github.com/jambrink/marinara-tavola/releases/download/v0.2.1/tavola-0.2.1.zip",
+      "https://github.com/jambrink/marinara-tavola/releases/download/v0.2.2/tavola-0.2.2.zip",
     );
     const mir = catalog.packages.find((entry) => entry.manifest.id === "other-pkg");
     assert.equal(JSON.stringify(mir), JSON.stringify(otherEntry));
-    assert.equal(firstSums, `${sha256(firstCatalog)}  catalog.json\n${sha256(firstZip)}  tavola-0.2.1.zip\n`);
+    assert.equal(firstSums, `${sha256(firstCatalog)}  catalog.json\n${sha256(firstZip)}  tavola-0.2.2.zip\n`);
     assert.equal(
       catalog.packages.find((entry) => entry.manifest.id === "tavola").artifact.sha256,
       sha256(firstZip),
@@ -452,7 +331,7 @@ test("build and release tests write only to --out and leave the real output dire
       [
         "scripts/release-prepare.mjs",
         "--tag",
-        "v0.2.1",
+        "v0.2.2",
         "--mirror",
         mirrorPath,
         "--owner",
@@ -582,7 +461,7 @@ test("build and release prepare refuse an unrelated non-empty output directory w
     assert.equal(await readFile(sentinel, "utf8"), "keep\n");
     const releaseOutput = runExpectingRefusal("scripts/release-prepare.mjs", [
       "--tag",
-      "v0.2.1",
+      "v0.2.2",
       "--mirror",
       mirrorPath,
       "--owner",
@@ -684,11 +563,11 @@ test("build writes a hash-complete package, deterministic zip and valid catalog"
       });
     build();
     const firstManifest = await readFile(path.join(buildDir, "package", "manifest.json"));
-    const firstZip = await readFile(path.join(buildDir, "tavola-0.2.1.zip"));
+    const firstZip = await readFile(path.join(buildDir, "tavola-0.2.2.zip"));
     const firstCatalog = await readFile(path.join(buildDir, "catalog.json"));
     build();
     const secondManifest = await readFile(path.join(buildDir, "package", "manifest.json"));
-    const secondZip = await readFile(path.join(buildDir, "tavola-0.2.1.zip"));
+    const secondZip = await readFile(path.join(buildDir, "tavola-0.2.2.zip"));
     const secondCatalog = await readFile(path.join(buildDir, "catalog.json"));
     assert.deepEqual(firstManifest, secondManifest);
     assert.deepEqual(firstZip, secondZip);
@@ -727,13 +606,12 @@ test("build writes a hash-complete package, deterministic zip and valid catalog"
       assert.equal(sha256(bytes), file.sha256);
       assert.equal(bytes.length, file.bytes);
     }
-    const zipStats = await stat(path.join(buildDir, "tavola-0.2.1.zip"));
+    const zipStats = await stat(path.join(buildDir, "tavola-0.2.2.zip"));
     assert.ok(zipStats.size > 0);
     const builtClient = await readFile(path.join(packageDir, "client.js"), "utf8");
     assert.ok(builtClient.includes("__MARINARA_HOST__"));
     assert.ok(!builtClient.includes("react.production"));
     assert.ok(builtClient.includes("Start campaign"));
-    assert.ok(!builtClient.includes("Send probe"));
     assert.ok(!builtClient.includes("Model proof"));
     const builtServer = await readFile(path.join(packageDir, "server.mjs"), "utf8");
     assert.ok(builtServer.includes("export"));

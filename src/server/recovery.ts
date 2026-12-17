@@ -2,7 +2,7 @@ import type { Campaign } from "../core/campaign.ts";
 import type { ValidationIssue } from "../core/issues.ts";
 import { PROGRESS_LIMITS, type Progress, type ProgressInterruptedEntry } from "../core/progress.ts";
 import type { CapabilityDocumentRecord } from "./host-types.ts";
-import type { ProbeJobManager } from "./jobs.ts";
+import type { JobManager } from "./jobs.ts";
 import type { CampaignQueue } from "./queue.ts";
 import type { TavolaDocumentStore } from "./store.ts";
 
@@ -44,7 +44,7 @@ function cloneProgress(progress: Progress): Progress {
 
 async function transformProgress(
   store: TavolaDocumentStore,
-  jobs: ProbeJobManager,
+  jobs: JobManager,
   campaign: Campaign,
   progress: Progress,
   nowIso: () => string,
@@ -127,7 +127,7 @@ async function transformProgress(
 // interrupted entry and clears the marker.
 export async function recoverCampaignProgress(
   store: TavolaDocumentStore,
-  jobs: ProbeJobManager,
+  jobs: JobManager,
   campaign: Campaign,
   nowIso: () => string,
 ): Promise<RecoveryOutcome> {

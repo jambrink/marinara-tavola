@@ -1,3 +1,5 @@
+export const PLAYER_REF = "player";
+
 export const BEAT_KINDS = ["narration", "dialogue", "thought", "whisper"] as const;
 export type BeatKind = (typeof BEAT_KINDS)[number];
 

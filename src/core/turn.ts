@@ -20,6 +20,7 @@ import {
   MOVE_ACK_OUTCOMES,
   MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
+  PLAYER_REF,
   PRESSURE_ID_PATTERN,
   PRESSURE_STATUSES,
   PROBE_LIMITS,
@@ -39,7 +40,6 @@ import {
   type QuestStatus,
 } from "./limits.ts";
 import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
-import { PLAYER_REF } from "./proof-scene.ts";
 import type { ValidatedBeat, ValidatedChanges, ValidatedChoice } from "./response.ts";
 import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
 import { canonicalJson, canonicalJsonLength, codePointsAtMost } from "./canonical.ts";

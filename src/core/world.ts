@@ -14,6 +14,7 @@ import {
   FACT_KINDS,
   MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
+  PLAYER_REF,
   PRESSURE_ID_PATTERN,
   PROBE_LIMITS,
   QUEST_ID_PATTERN,
@@ -31,7 +32,6 @@ import {
   type PendingCheck,
   type ValidatePendingCheckOptions,
 } from "./check.ts";
-import { PLAYER_REF } from "./proof-scene.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 
 export const WORLD_SCHEMA_VERSION = 1 as const;

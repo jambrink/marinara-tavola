@@ -1,28 +1,13 @@
-import type { ProbeResponse } from "../core/probe.ts";
-import { ProbeError, type ProbeMetrics, type ProbeRawResponses } from "./probe-runner.ts";
+import { GenerationError } from "./generator.ts";
 
-export type ProbeJobStatus = "running" | "succeeded" | "failed" | "cancelled";
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
 export type TurnJobKind = "opening" | "act" | "roll" | "back_off";
-export type JobKind = "probe" | TurnJobKind;
-export type JobStatus = ProbeJobStatus | TurnJobStatus;
+export type JobKind = TurnJobKind;
+export type JobStatus = TurnJobStatus;
 
-export interface ProbeJobError {
+export interface JobError {
   code: string;
   message: string;
-}
-
-export interface ProbeJobView {
-  jobId: string;
-  campaignId: string;
-  requestId: string | null;
-  status: ProbeJobStatus;
-  startedAt: string;
-  finishedAt: string | null;
-  metrics: ProbeMetrics;
-  rawResponses: ProbeRawResponses;
-  result?: ProbeResponse;
-  error?: ProbeJobError;
 }
 
 export interface JobView {
@@ -34,23 +19,7 @@ export interface JobView {
   startedAt: string;
   elapsedMs: number;
   turnId?: string;
-  error?: ProbeJobError;
-}
-
-export interface ExecuteProbe {
-  (signal: AbortSignal, raw: ProbeRawResponses): Promise<{ result: ProbeResponse; metrics: ProbeMetrics }>;
-}
-
-export interface CreateJobInput {
-  jobId: string;
-  campaignId: string;
-  requestId: string | null;
-  initialMetrics: ProbeMetrics;
-  execute: ExecuteProbe;
-}
-
-export interface ExecuteTurnJob {
-  (signal: AbortSignal): Promise<void>;
+  error?: JobError;
 }
 
 export interface CreateTurnJobInput {
@@ -60,7 +29,7 @@ export interface CreateTurnJobInput {
   requestHash: string;
   turnId: string;
   kind: TurnJobKind;
-  execute: ExecuteTurnJob;
+  execute: (signal: AbortSignal) => Promise<void>;
 }
 
 export type CreateJobResult =
@@ -75,15 +44,10 @@ export interface TurnJobLookup {
   status: TurnJobStatus;
   turnId: string | null;
   committedTurnId: string | null;
-  error?: ProbeJobError;
-}
-
-export function isTurnJobKind(kind: JobKind): kind is TurnJobKind {
-  return kind === "opening" || kind === "act" || kind === "roll" || kind === "back_off";
+  error?: JobError;
 }
 
 function cancelMessageFor(kind: JobKind): string {
-  if (kind === "probe") return "The probe was cancelled.";
   if (kind === "opening") return "The opening was cancelled.";
   if (kind === "roll") return "The roll was cancelled.";
   if (kind === "back_off") return "The back off was cancelled.";
@@ -102,16 +66,13 @@ interface InternalJob {
   finishedAt: string | null;
   finishedMs: number | null;
   controller: AbortController;
-  metrics?: ProbeMetrics;
-  rawResponses?: ProbeRawResponses;
-  result?: ProbeResponse;
   plannedTurnId: string | null;
   committedTurnId: string | null;
-  error?: ProbeJobError;
+  error?: JobError;
   promise: Promise<void>;
 }
 
-export interface ProbeJobManagerOptions {
+export interface JobManagerOptions {
   maxJobs?: number;
   ttlMs?: number;
   now?: () => number;
@@ -120,7 +81,7 @@ export interface ProbeJobManagerOptions {
 export const DEFAULT_MAX_JOBS = 64;
 export const DEFAULT_JOB_TTL_MS = 10 * 60 * 1000;
 
-function boundError(error: ProbeJobError | undefined): ProbeJobError | undefined {
+function boundError(error: JobError | undefined): JobError | undefined {
   if (!error) return undefined;
   return {
     code: error.code.slice(0, 80) || "error",
@@ -128,20 +89,16 @@ function boundError(error: ProbeJobError | undefined): ProbeJobError | undefined
   };
 }
 
-export class ProbeJobManager {
+export class JobManager {
   private readonly jobs = new Map<string, InternalJob>();
   private readonly maxJobs: number;
   private readonly ttlMs: number;
   private readonly now: () => number;
 
-  constructor(options: ProbeJobManagerOptions = {}) {
+  constructor(options: JobManagerOptions = {}) {
     this.maxJobs = options.maxJobs ?? DEFAULT_MAX_JOBS;
     this.ttlMs = options.ttlMs ?? DEFAULT_JOB_TTL_MS;
     this.now = options.now ?? (() => Date.now());
-  }
-
-  private isoTimestamp(): string {
-    return new Date(this.now()).toISOString();
   }
 
   private finish(job: InternalJob) {
@@ -174,12 +131,7 @@ export class ProbeJobManager {
   liveTurnJob(campaignId: string, requestId: string): string | null {
     this.prune();
     for (const job of this.jobs.values()) {
-      if (
-        isTurnJobKind(job.kind) &&
-        job.campaignId === campaignId &&
-        job.requestId === requestId &&
-        this.isActive(job)
-      ) {
+      if (job.campaignId === campaignId && job.requestId === requestId && this.isActive(job)) {
         return job.jobId;
       }
     }
@@ -189,12 +141,12 @@ export class ProbeJobManager {
   findTurnJobByRequest(campaignId: string, requestId: string): TurnJobLookup | null {
     this.prune();
     for (const job of this.jobs.values()) {
-      if (isTurnJobKind(job.kind) && job.campaignId === campaignId && job.requestId === requestId) {
+      if (job.campaignId === campaignId && job.requestId === requestId) {
         return {
           jobId: job.jobId,
           requestId,
           requestHash: job.requestHash ?? "",
-          status: job.status as TurnJobStatus,
+          status: job.status,
           turnId: job.plannedTurnId,
           committedTurnId: job.committedTurnId,
           ...(job.error ? { error: boundError(job.error) } : {}),
@@ -218,65 +170,6 @@ export class ProbeJobManager {
   checkCreateCapacity(campaignId: string, jobId: string): Extract<CreateJobResult, { ok: false }> | null {
     const rejected = this.prepareCreate(campaignId, jobId);
     return rejected && !rejected.ok ? rejected : null;
-  }
-
-  create(input: CreateJobInput): CreateJobResult {
-    const rejected = this.prepareCreate(input.campaignId, input.jobId);
-    if (rejected) return rejected;
-    const controller = new AbortController();
-    const startedMs = this.now();
-    const rawResponses: ProbeRawResponses = {
-      first: null,
-      repair: null,
-      truncated: { first: false, repair: false },
-    };
-    const job: InternalJob = {
-      jobId: input.jobId,
-      campaignId: input.campaignId,
-      requestId: input.requestId,
-      requestHash: null,
-      kind: "probe",
-      status: "running",
-      startedAt: new Date(startedMs).toISOString(),
-      startedMs,
-      finishedAt: null,
-      finishedMs: null,
-      controller,
-      metrics: input.initialMetrics,
-      rawResponses,
-      plannedTurnId: null,
-      committedTurnId: null,
-      promise: Promise.resolve(),
-    };
-    this.jobs.set(input.jobId, job);
-    const promise = Promise.resolve()
-      .then(() => input.execute(controller.signal, rawResponses))
-      .then((outcome) => {
-        if (job.status !== "running") return;
-        job.status = "succeeded";
-        job.result = outcome.result;
-        job.metrics = outcome.metrics;
-        this.finish(job);
-      })
-      .catch((error: unknown) => {
-        if (job.status !== "running") return;
-        if (error instanceof ProbeError) {
-          job.metrics = error.metrics;
-          if (error.code === "cancelled") {
-            job.status = "cancelled";
-            job.error = { code: "cancelled", message: "The probe was cancelled." };
-          } else {
-            job.status = "failed";
-            job.error = { code: error.code, message: error.message };
-          }
-        } else {
-          job.status = "failed";
-          job.error = { code: "internal", message: "The probe failed." };
-        }
-        this.finish(job);
-      });
-    job.promise = promise;
-    return { ok: true, jobId: input.jobId, promise };
   }
 
   createTurnJob(input: CreateTurnJobInput): CreateJobResult {
@@ -312,7 +205,7 @@ export class ProbeJobManager {
       })
       .catch((error: unknown) => {
         if (!this.isActive(job)) return;
-        if (error instanceof ProbeError) {
+        if (error instanceof GenerationError) {
           job.status = error.code === "cancelled" ? "cancelled" : "failed";
           job.error = { code: error.code, message: error.message };
         } else {
@@ -327,14 +220,14 @@ export class ProbeJobManager {
 
   beginCommitting(jobId: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job || !isTurnJobKind(job.kind) || job.status !== "running") return false;
+    if (!job || job.status !== "running") return false;
     job.status = "committing";
     return true;
   }
 
   markCommitted(jobId: string, turnId: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job || !isTurnJobKind(job.kind) || job.status !== "committing") return false;
+    if (!job || job.status !== "committing") return false;
     job.status = "committed";
     job.committedTurnId = turnId;
     job.plannedTurnId = turnId;
@@ -342,39 +235,13 @@ export class ProbeJobManager {
     return true;
   }
 
-  markFailed(jobId: string, error: ProbeJobError): boolean {
+  markFailed(jobId: string, error: JobError): boolean {
     const job = this.jobs.get(jobId);
     if (!job || (job.status !== "running" && job.status !== "committing")) return false;
     job.status = "failed";
     job.error = boundError(error);
     this.finish(job);
     return true;
-  }
-
-  private probeView(job: InternalJob): ProbeJobView {
-    if (job.status === "running" && job.metrics) {
-      job.metrics.latencyMs = Math.max(0, this.now() - job.startedMs);
-    }
-    const bounded = boundError(job.error);
-    return {
-      jobId: job.jobId,
-      campaignId: job.campaignId,
-      requestId: job.requestId,
-      status: job.status as ProbeJobStatus,
-      startedAt: job.startedAt,
-      finishedAt: job.finishedAt,
-      metrics: { ...(job.metrics as ProbeMetrics) },
-      rawResponses: {
-        first: job.rawResponses?.first ?? null,
-        repair: job.rawResponses?.repair ?? null,
-        truncated: {
-          first: job.rawResponses?.truncated?.first === true,
-          repair: job.rawResponses?.truncated?.repair === true,
-        },
-      },
-      ...(job.status === "succeeded" && job.result ? { result: job.result } : {}),
-      ...(bounded ? { error: bounded } : {}),
-    };
   }
 
   private jobView(job: InternalJob): JobView {
@@ -388,16 +255,9 @@ export class ProbeJobManager {
       status: job.status,
       startedAt: job.startedAt,
       elapsedMs: Math.max(0, end - job.startedMs),
-      ...(isTurnJobKind(job.kind) && job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),
+      ...(job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),
       ...(bounded ? { error: bounded } : {}),
     };
-  }
-
-  get(jobId: string): ProbeJobView | null {
-    this.prune();
-    const job = this.jobs.get(jobId);
-    if (!job || job.kind !== "probe") return null;
-    return this.probeView(job);
   }
 
   getJob(jobId: string): JobView | null {
@@ -422,9 +282,6 @@ export class ProbeJobManager {
         message: cancelMessageFor(job.kind),
       };
       this.finish(job);
-      if (job.kind === "probe" && job.metrics && job.finishedMs !== null) {
-        job.metrics.latencyMs = Math.max(0, job.finishedMs - job.startedMs);
-      }
       return { kind: job.kind, campaignId: job.campaignId, changed: true, requestId: job.requestId };
     }
     return { kind: job.kind, campaignId: job.campaignId, changed: false, requestId: job.requestId };

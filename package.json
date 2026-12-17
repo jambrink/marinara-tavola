@@ -1,6 +1,6 @@
 {
   "name": "marinara-tavola",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Tavola package for Marinara Engine Home.",
@@ -12,14 +12,12 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/make-icons.mjs",
-    "test": "node --test tests/core.test.mjs tests/world.test.mjs tests/act.test.mjs tests/check.test.mjs tests/moves.test.mjs tests/history.test.mjs tests/backup.test.mjs tests/client.test.mjs tests/build.test.mjs tests/evaluate.test.mjs",
-    "test:host": "node --test tests/host.test.mjs tests/opening-host.test.mjs tests/turns-host.test.mjs tests/history-host.test.mjs tests/backup-host.test.mjs tests/growth-host.test.mjs tests/redaction-host.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/world.test.mjs tests/act.test.mjs tests/check.test.mjs tests/moves.test.mjs tests/history.test.mjs tests/backup.test.mjs tests/client.test.mjs tests/build.test.mjs",
+    "test:host": "node --test tests/host.test.mjs tests/opening-host.test.mjs tests/turns-host.test.mjs tests/history-host.test.mjs tests/backup-host.test.mjs tests/redaction-host.test.mjs",
     "build": "node scripts/build.mjs",
     "catalog": "node scripts/build.mjs --catalog-only",
     "release:prepare": "node scripts/release-prepare.mjs",
-    "test:platform": "node scripts/platform/run-platform.mjs",
-    "evaluate:model": "node scripts/evaluate-model.mjs",
-    "evaluate:rescore": "node scripts/evaluate-rescore.mjs"
+    "test:platform": "node scripts/platform/run-platform.mjs"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
