@@ -27,6 +27,7 @@ import {
   emptyCampaignDraft,
   jobFailureTitle,
   generateRequestId,
+  isUnsupportedCampaignState,
   newCampaignDraftStorageKey,
   openingStorageKey,
   parseStoredCampaignDraft,
@@ -87,7 +88,7 @@ export function SetupView({
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     initialCampaignId ? "loading" : "ready",
   );
-  const [blockedState, setBlockedState] = useState<"invalid" | "unsupported" | null>(null);
+  const [blockedState, setBlockedState] = useState<CampaignState | null>(null);
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [campaign, setCampaign] = useState<Campaign | null>(null);
@@ -117,11 +118,11 @@ export function SetupView({
     getCampaign(loadedCampaignId, controller.signal)
       .then((response) => {
         if (cancelled) return;
-        if (response.state === "invalid" || response.state === "unsupported" || !response.campaign) {
+        if (isUnsupportedCampaignState(response.state) || !response.campaign) {
           setCampaign(null);
           setRevision(response.revision);
           setCampaignState(response.state);
-          setBlockedState(response.state === "unsupported" ? "unsupported" : "invalid");
+          setBlockedState(isUnsupportedCampaignState(response.state) ? response.state : "invalid");
           setStatus("ready");
           return;
         }

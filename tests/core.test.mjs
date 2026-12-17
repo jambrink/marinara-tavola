@@ -2,61 +2,52 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   applyCampaignPatch,
+  CAMPAIGN_LIMITS,
   createCampaignDocument,
-  prepareCampaignFirstMutation,
-  readCampaign,
-  validateCampaignCreateInput,
   validateCampaignDocument,
   validateCampaignPatchInput,
 } from "../src/core/campaign.ts";
-import { assignRecordId, validateModelResponse } from "../src/core/response.ts";
+import { validateRecordsResponse } from "../src/core/response.ts";
+import { validateCheckDecision } from "../src/core/decision.ts";
+import { CHECK_TIER_TABLE } from "../src/core/check.ts";
+import { classifyCompletion, extractJsonObject, stripJsonFence } from "../src/core/result.ts";
 import {
-  classifyCompletion,
-  extractJsonObject,
-  isCapacityFinishReason,
-  isProviderDeclineFinishReason,
-  stripJsonFence,
-} from "../src/core/result.ts";
-import { computeMaxTokens, MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
-import {
-  buildOpeningMessages,
-  buildOpeningRepairMessages,
+  buildDecisionMessages,
+  buildNarratorMessages,
+  buildRecordsMessages,
   CHILD_SAFETY_RULE,
-  GM_CONTRACT_TEXT,
-  OPENING_INSTRUCTION,
-  RESPONSE_SCHEMA_TEXT,
-  SYSTEM_MESSAGE_TEXT,
+  DECISION_SYSTEM_TEXT,
+  fitNarratorMessages,
+  fitSideMessages,
+  NARRATOR_SYSTEM_TEMPLATE,
+  normalizeNarratorProse,
+  PROMPT_SYSTEM_CAPS,
+  recapFromProse,
+  RECORDS_SYSTEM_TEXT,
+  repairTurn,
+  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
 } from "../src/core/prompt.ts";
-import { PLAYER_REF } from "../src/core/limits.ts";
-import { REF_SHAPES, classifyRefShape } from "../src/core/ref-shape.ts";
-import {
-  SEMANTIC_CODE_EFFECTS,
-  SEMANTIC_ITEM_KINDS,
-  SEMANTIC_VIOLATION_EFFECTS,
-  semanticEffectForIssue,
-  summarizeSemanticIssues,
-} from "../src/core/semantic-effects.ts";
+import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 
-const NOW = "2026-12-14T00:00:00.000Z";
-
+const NOW = "2026-12-17T00:00:00.000Z";
 const SEED = "0123456789abcdef0123456789abcdef";
 
-function campaignDocument(overrides = {}) {
+function campaign(overrides = {}) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
     tone: "hopeful mystery",
-    writingDirections: "",
+    writingDirections: "Keep sentences short.",
     playerName: "Mira",
     playerDescription: "A ferry pilot.",
-    contentBoundaries: "",
+    contentBoundaries: "No gore.",
     recordsConnectionId: null,
-    openingPlan: "",
+    openingPlan: "Begin at the dock.",
     narratorConnectionId: "conn-1",
     seed: SEED,
-    rulesVersion: 1,
+    rulesVersion: 2,
     lifecycle: "ready",
     savePoints: [],
     createdAt: NOW,
@@ -65,1488 +56,874 @@ function campaignDocument(overrides = {}) {
   };
 }
 
-function validProbe(overrides = {}) {
+function recordsResponse(overrides = {}) {
   return {
-    beats: [{ kind: "narration", text: "Rain falls on the river city." }],
     recap: "Rain falls on the river city.",
-    choices: [{ kind: "say", text: "Ask the ferryman." }],
-    changes: {
-      npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", role: "Guide" }],
-      quests: [
-        {
-          op: "create",
-          ref: "new:quest:0",
-          title: "Find a boat",
-          kind: "main",
-          objective: "Get across the river.",
-          giver: "new:npc:0",
-        },
-      ],
-      facts: [{ op: "add", text: "The ferryman fears the Lock Guild." }],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "Lock Guild",
-          goal: "Control the locks",
-          nextMove: "Close the gates",
-          sign: "Chains rattle",
-          consequence: "The river is sealed.",
-          actor: "new:npc:0",
-        },
-      ],
-      scene: { location: "River dock", present: ["new:npc:0"] },
-    },
+    usedComplication: false,
+    scene: { location: "River dock", present: ["new:npc:0"] },
+    npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", knownToPlayer: true, role: "Guide" }],
+    quests: [
+      {
+        op: "create",
+        ref: "new:quest:0",
+        title: "Find a boat",
+        kind: "main",
+        objective: "Get across the river.",
+        giver: "new:npc:0",
+      },
+    ],
+    facts: [{ op: "add", text: "The ferryman fears the guild." }],
+    pressures: [
+      {
+        op: "create",
+        ref: "new:pressure:0",
+        name: "Lock Guild",
+        goal: "Control the locks",
+        nextMove: "Close the gates",
+        sign: "Chains rattle",
+        consequence: "The river is sealed.",
+        actor: "new:npc:0",
+      },
+    ],
+    suggestions: [{ kind: "say", text: "Ask the ferryman." }],
     ...overrides,
   };
 }
 
-const CONTEXT = { probeId: "req-1", opening: true };
-const TURN_CONTEXT = { probeId: "req-1", opening: false };
-const TURN_EXISTING = {
-  npcs: { "npc:1": { status: "active" }, "npc:2": { status: "active" } },
-  quests: { "quest:1": { status: "active" } },
-  pressures: { "pressure:1": { status: "active" } },
-  facts: { "fact:1": {}, "fact:2": {} },
-};
-
-test("campaign document validation accepts a valid document", () => {
-  const result = validateCampaignDocument(campaignDocument());
-  assert.equal(result.ok, true);
-  if (result.ok) assert.equal(result.value.title, "Flooded City");
-});
-
-test("campaign document validation rejects unknown keys, bounds and bad ids", () => {
-  const unknown = validateCampaignDocument(campaignDocument({ extra: true }));
-  assert.equal(unknown.ok, false);
-  if (!unknown.ok) assert.equal(unknown.errors[0].code, "unknown_key");
-
-  const longTitle = validateCampaignDocument(campaignDocument({ title: "x".repeat(121) }));
-  assert.equal(longTitle.ok, false);
-  if (!longTitle.ok) assert.ok(longTitle.errors.some((entry) => entry.code === "title.too_long"));
-
-  const longPremise = validateCampaignDocument(campaignDocument({ premise: "x".repeat(4001) }));
-  assert.equal(longPremise.ok, false);
-  if (!longPremise.ok) assert.ok(longPremise.errors.some((entry) => entry.code === "premise.too_long"));
-
-  const badId = validateCampaignDocument(campaignDocument({ id: "campaign-1" }));
-  assert.equal(badId.ok, false);
-  if (!badId.ok) assert.ok(badId.errors.some((entry) => entry.code === "id.invalid"));
-
-  const badSchema = validateCampaignDocument(campaignDocument({ schemaVersion: 4 }));
-  assert.equal(badSchema.ok, false);
-  if (!badSchema.ok) assert.ok(badSchema.errors.some((entry) => entry.code === "schemaVersion.invalid"));
-
-  const badSeed = validateCampaignDocument(campaignDocument({ seed: "ABCD" }));
-  assert.equal(badSeed.ok, false);
-  if (!badSeed.ok) assert.ok(badSeed.errors.some((entry) => entry.code === "seed.invalid"));
-
-  const missingSeed = validateCampaignDocument(campaignDocument({ seed: null }));
-  assert.equal(missingSeed.ok, false);
-
-  const badTextLimit = validateCampaignDocument(campaignDocument({ contentBoundaries: "x".repeat(2401) }));
-  assert.equal(badTextLimit.ok, false);
-  if (!badTextLimit.ok)
-    assert.ok(badTextLimit.errors.some((entry) => entry.code === "contentBoundaries.too_long"));
-});
-
-test("campaign create and patch input validation enforce bounds", () => {
-  const created = validateCampaignCreateInput({
-    title: "Flooded City",
-    premise: "A river city floods.",
-    tone: "mystery",
-    playerName: "Mira",
-    playerDescription: "",
+function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 5 } = {}) {
+  const base = createEmptyWorldSnapshot({
+    rngKey: "0123456789abcdef0123456789abcdef",
+    storyPoint: 12,
+    rulesVersion: 2,
   });
-  assert.equal(created.ok, true);
-  if (created.ok) assert.equal(created.value.narratorConnectionId, null);
-
-  const blankTitle = validateCampaignCreateInput({
-    title: "   ",
-    premise: "A river city floods.",
-    tone: "mystery",
-    playerName: "Mira",
-    playerDescription: "",
-  });
-  assert.equal(blankTitle.ok, false);
-  if (!blankTitle.ok) assert.ok(blankTitle.errors.some((entry) => entry.code === "title.required"));
-
-  const missingRevision = validateCampaignPatchInput({ title: "New title" });
-  assert.equal(missingRevision.ok, false);
-  if (!missingRevision.ok)
-    assert.ok(missingRevision.errors.some((entry) => entry.code === "expectedRevision.invalid"));
-
-  const emptyPatch = validateCampaignPatchInput({ expectedRevision: 1 });
-  assert.equal(emptyPatch.ok, false);
-  if (!emptyPatch.ok) assert.ok(emptyPatch.errors.some((entry) => entry.code === "changes.empty"));
-
-  for (const reserved of ["random", "__local_sidecar__"]) {
-    const createReserved = validateCampaignCreateInput({
-      title: "Flooded City",
-      premise: "A river city floods.",
-      tone: "mystery",
-      playerName: "Mira",
-      playerDescription: "",
-      narratorConnectionId: reserved,
-    });
-    assert.equal(createReserved.ok, false, `create must reject ${reserved}`);
-    if (!createReserved.ok) {
-      assert.ok(
-        createReserved.errors.some(
-          (entry) => entry.path === "narratorConnectionId" && entry.code === "narratorConnectionId.reserved",
-        ),
-      );
-    }
-    const patchReserved = validateCampaignPatchInput({
-      expectedRevision: 1,
-      narratorConnectionId: reserved,
-    });
-    assert.equal(patchReserved.ok, false, `patch must reject ${reserved}`);
-    if (!patchReserved.ok) {
-      assert.ok(
-        patchReserved.errors.some(
-          (entry) => entry.path === "narratorConnectionId" && entry.code === "narratorConnectionId.reserved",
-        ),
-      );
-    }
-  }
-
-  const extraPatch = validateCampaignPatchInput({ expectedRevision: 1, title: "New", id: "other" });
-  assert.equal(extraPatch.ok, false);
-  if (!extraPatch.ok) assert.ok(extraPatch.errors.some((entry) => entry.code === "unknown_key"));
-
-  const goodPatch = validateCampaignPatchInput({
-    expectedRevision: 2,
-    title: "New title",
-    narratorConnectionId: null,
-  });
-  assert.equal(goodPatch.ok, true);
-  if (goodPatch.ok) {
-    assert.equal(goodPatch.value.expectedRevision, 2);
-    assert.equal(goodPatch.value.changes.narratorConnectionId, null);
-  }
-});
-
-test("campaign document creation and patch keep server-owned fields", () => {
-  const created = createCampaignDocument({
-    id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
-    data: {
-      title: "Flooded City",
-      premise: "A river city floods.",
-      tone: "mystery",
-      writingDirections: "",
-      playerName: "Mira",
-      playerDescription: "A ferry pilot.",
-      contentBoundaries: "",
-      narratorConnectionId: "conn-1",
-    },
-    now: NOW,
-    seed: SEED,
-  });
-  assert.equal(created.schemaVersion, 3);
-  assert.equal(created.seed, SEED);
-  assert.equal(created.lifecycle, "ready");
-  const patched = applyCampaignPatch(
-    created,
-    { title: "New title", narratorConnectionId: null, writingDirections: "Keep it rain-soaked." },
-    "2026-12-14T01:00:00.000Z",
-  );
-  assert.equal(patched.id, created.id);
-  assert.equal(patched.createdAt, created.createdAt);
-  assert.equal(patched.updatedAt, "2026-12-14T01:00:00.000Z");
-  assert.equal(patched.title, "New title");
-  assert.equal(patched.writingDirections, "Keep it rain-soaked.");
-  assert.equal(patched.narratorConnectionId, null);
-
-  const first = prepareCampaignFirstMutation(created, "ffffffffffffffffffffffffffffffff", NOW);
-  assert.equal(first.seed, SEED, "an existing seed is never replaced");
-  const noSeed = { ...created, seed: null };
-  const assigned = prepareCampaignFirstMutation(noSeed, "ffffffffffffffffffffffffffffffff", NOW);
-  assert.equal(assigned.seed, "ffffffffffffffffffffffffffffffff");
-  assert.equal(assigned.id, noSeed.id);
-  assert.equal(assigned.createdAt, noSeed.createdAt);
-  assert.equal(assigned.narratorConnectionId, noSeed.narratorConnectionId);
-});
-
-test("probe validation accepts the representative response and resolves local references", () => {
-  const result = validateModelResponse(validProbe(), CONTEXT);
-  assert.equal(result.ok, true);
-  assert.equal(result.formatErrors.length, 0);
-  assert.equal(result.semanticErrors.length, 0);
-  if (!result.ok) return;
-  const npcId = assignRecordId("npc", "req-1", 0);
-  const pressureId = assignRecordId("pressure", "req-1", 1);
-  const questId = assignRecordId("quest", "req-1", 2);
-  const factId = assignRecordId("fact", "req-1", 3);
-  assert.equal(result.value.changes.npcs[0].id, npcId);
-  assert.equal(result.value.changes.quests[0].id, questId);
-  assert.equal(result.value.changes.quests[0].giver, npcId);
-  assert.equal(result.value.changes.facts[0].id, factId);
-  assert.equal(result.value.changes.pressures[0].id, pressureId);
-  assert.equal(result.value.changes.pressures[0].actor, npcId);
-  assert.deepEqual(result.value.changes.scene, { location: "River dock", present: [npcId] });
-});
-
-test("deterministic record ids use probe id and op index", () => {
-  const first = validateModelResponse(validProbe(), CONTEXT);
-  const second = validateModelResponse(validProbe(), CONTEXT);
-  const other = validateModelResponse(validProbe(), { probeId: "req-2", opening: true });
-  assert.equal(first.ok, true);
-  assert.equal(second.ok, true);
-  assert.equal(other.ok, true);
-  if (!first.ok || !second.ok || !other.ok) return;
-  assert.deepEqual(first.value.changes.npcs[0].id, second.value.changes.npcs[0].id);
-  assert.notEqual(first.value.changes.npcs[0].id, other.value.changes.npcs[0].id);
-  assert.equal(assignRecordId("npc", "req-1", 4), "tavola:npc:req-1:4");
-  assert.throws(() => assignRecordId("npc", "bad id!", 0));
-  assert.throws(() => assignRecordId("npc", "req-1", -1));
-});
-
-test("format errors and semantic errors are separate", () => {
-  const notObject = validateModelResponse([], CONTEXT);
-  assert.equal(notObject.ok, false);
-  assert.equal(notObject.value, null);
-  assert.ok(notObject.formatErrors.length > 0);
-  assert.equal(notObject.semanticErrors.length, 0);
-
-  const wrongType = validateModelResponse({ ...validProbe(), beats: "no" }, CONTEXT);
-  assert.equal(wrongType.ok, false);
-  assert.ok(wrongType.formatErrors.some((entry) => entry.path === "beats"));
-
-  const badKind = validateModelResponse({ ...validProbe(), beats: [{ kind: "shout", text: "Hi" }] }, CONTEXT);
-  assert.equal(badKind.ok, false);
-  assert.ok(badKind.formatErrors.some((entry) => entry.code === "enum"));
-
-  const semanticOnly = validateModelResponse(
-    validProbe({ beats: [{ kind: "narration", text: "x".repeat(2001) }] }),
-    CONTEXT,
-  );
-  assert.equal(semanticOnly.ok, true);
-  assert.equal(semanticOnly.formatErrors.length, 0);
-  assert.ok(semanticOnly.semanticErrors.some((entry) => entry.code === "beat.text.too_long"));
-  const responseFailed = semanticOnly.semanticErrors.find((entry) => entry.code === "semantic_invalid");
-  assert.ok(responseFailed);
-  assert.equal(responseFailed.effect, "response_failed");
-  assert.equal(responseFailed.itemKind, null);
-  if (semanticOnly.ok) assert.equal(semanticOnly.value.beats.length, 0);
-});
-
-test("an empty beats array is a format error, not a semantic rejected beat", () => {
-  const noBeats = validateModelResponse(validProbe({ beats: [] }), CONTEXT);
-  assert.equal(noBeats.ok, false);
-  assert.equal(noBeats.value, null);
-  assert.equal(noBeats.semanticErrors.length, 0);
-  assert.ok(noBeats.formatErrors.some((entry) => entry.path === "beats" && entry.code === "beats.count"));
-});
-
-test("local reference and record errors are semantic and recover non-destructively", () => {
-  const response = validProbe({
-    changes: {
-      npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman" }],
-      quests: [
-        {
-          op: "create",
-          ref: "new:quest:0",
-          title: "Broken link",
-          kind: "side",
-          objective: "Find a missing person.",
-          giver: "new:npc:5",
-        },
-        {
-          op: "update",
-          id: "tavola:npc:req-1:99",
-          changes: { objective: "Changed." },
-        },
-      ],
-      facts: [],
-      pressures: [],
-    },
-  });
-  const result = validateModelResponse(response, CONTEXT);
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
-  assert.ok(result.semanticErrors.some((entry) => entry.code === "optional_ref_unknown"));
-  assert.ok(result.semanticErrors.some((entry) => entry.code === "record_unknown"));
-  assert.ok(result.notices.some((entry) => entry.code === "optional_ref_dropped"));
-  assert.equal(result.value.changes.npcs.length, 1);
-  assert.equal(
-    result.value.changes.quests.length,
-    1,
-    "the valid quest create survives without its bad giver",
-  );
-  assert.equal(result.value.changes.quests[0].giver, undefined);
-  assert.ok(result.semanticErrors.some((entry) => entry.code === "record_unknown"));
-});
-
-test("protected fields and unknown fields are semantic errors", () => {
-  const withId = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", id: "tavola:npc:evil" }],
-        quests: [],
-        facts: [],
-        pressures: [],
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(withId.ok, true);
-  if (withId.ok) {
-    assert.ok(withId.semanticErrors.some((entry) => entry.code === "protected_field"));
-    assert.equal(withId.value.changes.npcs.length, 0);
-  }
-
-  const withClock = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: [],
-        quests: [],
-        facts: [],
-        pressures: [
-          {
-            op: "create",
-            ref: "new:pressure:0",
-            name: "Lock Guild",
-            goal: "Control the locks",
-            nextMove: "Close the gates",
-            sign: "Chains rattle",
-            consequence: "The river is sealed.",
-            clock: 4,
-          },
-        ],
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(withClock.ok, true);
-  if (withClock.ok) {
-    assert.ok(withClock.semanticErrors.some((entry) => entry.code === "protected_field"));
-    assert.equal(withClock.value.changes.pressures.length, 0);
-  }
-
-  const unknownField = validateModelResponse(
-    validProbe({
-      notes: "extra",
-      changes: { npcs: [], quests: [], facts: [], pressures: [] },
-    }),
-    CONTEXT,
-  );
-  assert.equal(unknownField.ok, true);
-  if (unknownField.ok) assert.ok(unknownField.semanticErrors.some((entry) => entry.code === "unknown_field"));
-});
-
-test("status transitions are checked", () => {
-  const questOps = {
-    npcs: [],
-    facts: [],
-    pressures: [],
-    quests: [
-      { op: "create", ref: "new:quest:0", title: "Boat", kind: "main", objective: "Get a boat." },
-      { op: "update", id: "new:quest:0", changes: { status: "active" } },
-      { op: "update", id: "new:quest:0", changes: { status: "resolved" } },
-      { op: "update", id: "new:quest:0", changes: { status: "active" } },
-    ],
+  base.counters = { npc: npcs, quest: quests, pressure: pressures, fact: facts };
+  base.npcs = Array.from({ length: npcs }, (_, index) => ({
+    id: `npc:${index + 1}`,
+    name: `Person ${index + 1}`,
+    knownToPlayer: index >= 5,
+    role: "r".repeat(120),
+    summary: "s".repeat(600),
+    appearance: "a".repeat(600),
+    speech: "p".repeat(200),
+    want: "w".repeat(300),
+    nextAction: "n".repeat(300),
+    status: index < present ? "active" : index === npcs - 1 ? "gone" : "active",
+  }));
+  base.quests = Array.from({ length: quests }, (_, index) => ({
+    id: `quest:${index + 1}`,
+    title: "q".repeat(120),
+    kind: "side",
+    status: "active",
+    objective: "o".repeat(300),
+    stakes: "k".repeat(300),
+    giverId: `npc:${(index % present) + 1}`,
+    involvedIds: [`npc:${(index % present) + 1}`],
+    pressureId: `pressure:${(index % pressures) + 1}`,
+  }));
+  base.facts = Array.from({ length: facts }, (_, index) => ({
+    id: `fact:${index + 1}`,
+    text: "f".repeat(300),
+    kind: "other",
+    aboutId: "player",
+    status: "active",
+  }));
+  base.pressures = Array.from({ length: pressures }, (_, index) => ({
+    id: `pressure:${index + 1}`,
+    name: "p".repeat(80),
+    goal: "g".repeat(300),
+    nextMove: "m".repeat(300),
+    sign: "i".repeat(300),
+    consequence: "c".repeat(400),
+    actorId: "npc:1",
+    status: "active",
+    clock: { segments: 4, filled: 1 },
+    cadence: 4,
+    lastMoveStoryPoint: 10,
+    nudgedStoryPoint: null,
+  }));
+  base.scene = {
+    location: "L".repeat(200),
+    presentIds: ["player", ...Array.from({ length: present }, (_, i) => `npc:${i + 1}`)],
   };
-  const result = validateModelResponse(validProbe({ changes: questOps }), CONTEXT);
+  return base;
+}
+
+test("campaign schema 4 PATCH accepts recordsConnectionId and openingPlan and rejects bad values", () => {
+  const created = createCampaignDocument({ id: campaign().id, data: campaign(), now: NOW, seed: SEED });
+  assert.equal(validateCampaignDocument(created).ok, true);
+  const valid = validateCampaignPatchInput({
+    expectedRevision: 1,
+    recordsConnectionId: "conn-records",
+    openingPlan: "Start at the dock.",
+  });
+  assert.equal(valid.ok, true);
+  const patched = applyCampaignPatch(created, valid.value.changes, NOW);
+  assert.equal(patched.recordsConnectionId, "conn-records");
+  assert.equal(patched.openingPlan, "Start at the dock.");
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, recordsConnectionId: "random" }).ok, false);
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(4001) }).ok, false);
+  assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 4000);
+});
+
+test("Records validation resolves local references and keeps knownToPlayer", () => {
+  const result = validateRecordsResponse(recordsResponse(), {
+    probeId: "req-1",
+    opening: true,
+    existing: {},
+  });
   assert.equal(result.ok, true);
-  if (!result.ok) return;
-  assert.ok(result.semanticErrors.some((entry) => entry.code === "invalid_transition"));
-  assert.equal(result.value.changes.quests.length, 3);
-
-  const pressureResponse = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: [],
-        quests: [],
-        facts: [],
-        pressures: [
-          {
-            op: "create",
-            ref: "new:pressure:0",
-            name: "Guild",
-            goal: "G",
-            nextMove: "N",
-            sign: "S",
-            consequence: "C",
-          },
-          { op: "update", id: "new:pressure:0", changes: { status: "resolved" } },
-          { op: "update", id: "new:pressure:0", changes: { status: "active" } },
-        ],
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(pressureResponse.ok, true);
-  if (pressureResponse.ok) {
-    assert.ok(pressureResponse.semanticErrors.some((entry) => entry.code === "invalid_transition"));
-    assert.equal(pressureResponse.value.changes.pressures.length, 2);
-  }
-
-  const nonOpening = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: [],
-        quests: [],
-        facts: [],
-        pressures: [
-          {
-            op: "create",
-            ref: "new:pressure:0",
-            name: "Guild",
-            goal: "G",
-            nextMove: "N",
-            sign: "S",
-            consequence: "C",
-          },
-        ],
-      },
-    }),
-    { probeId: "req-1", opening: false },
-  );
-  assert.equal(nonOpening.ok, true);
-  if (nonOpening.ok) {
-    assert.ok(nonOpening.semanticErrors.some((entry) => entry.code === "pressure.opening_only"));
-    assert.equal(nonOpening.value.changes.pressures.length, 0);
-  }
+  assert.equal(result.notices.length, 0);
+  assert.equal(result.value.usedComplication, false);
+  assert.equal(result.value.changes.npcs[0].knownToPlayer, true);
+  assert.equal(result.value.changes.quests[0].giver, "tavola:npc:req-1:0");
+  assert.deepEqual(result.value.changes.scene?.present, ["tavola:npc:req-1:0"]);
+  assert.deepEqual(result.value.suggestions, [{ kind: "say", text: "Ask the ferryman." }]);
 });
 
-test("beats, choices, operations and check bounds are enforced", () => {
-  const manyBeats = validateModelResponse(
-    validProbe({
-      beats: Array.from({ length: 25 }, () => ({ kind: "narration", text: "Beat." })),
-      changes: {},
-    }),
-    CONTEXT,
-  );
-  assert.equal(manyBeats.ok, true);
-  if (manyBeats.ok) {
-    assert.ok(
-      manyBeats.semanticErrors.some((entry) => entry.path === "beats[24]" && entry.code === "beats.count"),
-    );
-    assert.equal(manyBeats.value.beats.length, 24);
-  }
-
-  const manyChoices = validateModelResponse(
-    validProbe({
-      choices: Array.from({ length: 5 }, () => ({ kind: "say", text: "Talk." })),
-      changes: {},
-    }),
-    CONTEXT,
-  );
-  assert.equal(manyChoices.ok, true);
-  if (manyChoices.ok) {
-    assert.ok(
-      manyChoices.semanticErrors.some(
-        (entry) => entry.path === "choices[4]" && entry.code === "choices.count",
-      ),
-    );
-    assert.equal(manyChoices.value.choices.length, 4);
-  }
-
-  const perKind = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: Array.from({ length: 5 }, (_, index) => ({
-          op: "create",
-          ref: `new:npc:${index}`,
-          name: `Npc ${index}`,
-        })),
-        quests: [],
-        facts: [],
-        pressures: [],
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(perKind.ok, true);
-  if (perKind.ok) {
-    assert.ok(
-      perKind.semanticErrors.some(
-        (entry) => entry.path === "changes.npcs[4]" && entry.code === "changes.kind_limit",
-      ),
-    );
-    assert.equal(perKind.value.changes.npcs.length, 4);
-  }
-
-  const total = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: Array.from({ length: 4 }, (_, index) => ({
-          op: "create",
-          ref: `new:npc:${index}`,
-          name: `Npc ${index}`,
-        })),
-        quests: Array.from({ length: 4 }, (_, index) => ({
-          op: "create",
-          ref: `new:quest:${index}`,
-          title: `Quest ${index}`,
-          kind: "side",
-          objective: "Do the thing.",
-        })),
-        facts: Array.from({ length: 4 }, (_, index) => ({ op: "add", text: `Fact ${index}` })),
-        pressures: [
-          {
-            op: "create",
-            ref: "new:pressure:0",
-            name: "Guild",
-            goal: "G",
-            nextMove: "N",
-            sign: "S",
-            consequence: "C",
-          },
-        ],
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(total.ok, true);
-  if (total.ok) {
-    assert.ok(
-      total.semanticErrors.some(
-        (entry) => entry.path === "changes.facts[3]" && entry.code === "changes.total_limit",
-      ),
-    );
-    const count =
-      total.value.changes.npcs.length +
-      total.value.changes.quests.length +
-      total.value.changes.facts.length +
-      total.value.changes.pressures.length +
-      (total.value.changes.scene ? 1 : 0);
-    assert.equal(count, 12);
-  }
-
-  const CHECK_CONTEXT = { probeId: "req-1", opening: false };
-  const badCheck = validateModelResponse(
-    validProbe({
-      check: {
-        count: 2,
-        sides: 6,
-        costAt: 7,
-        successAt: 10,
-        stake: "Cross",
-        onCost: "Pay",
-        onMiss: "Caught",
-      },
-      changes: {},
-    }),
-    CHECK_CONTEXT,
-  );
-  assert.equal(badCheck.ok, true);
-  if (badCheck.ok) {
-    assert.equal(badCheck.semanticErrors.length, 0);
-    assert.equal(badCheck.value.check.successAt, 10);
-  }
-
-  const ordering = validateModelResponse(
-    validProbe({
-      check: {
-        count: 2,
-        sides: 6,
-        costAt: 2,
-        successAt: 13,
-        stake: "Cross",
-        onCost: "Pay",
-        onMiss: "Caught",
-      },
-      changes: {},
-    }),
-    CHECK_CONTEXT,
-  );
-  assert.equal(ordering.ok, true);
-  if (ordering.ok) {
-    assert.ok(ordering.semanticErrors.some((entry) => entry.code === "check.thresholds"));
-    assert.equal(ordering.value.check, undefined);
-  }
-
-  const countBounds = validateModelResponse(
-    validProbe({
-      check: {
-        count: 13,
-        sides: 6,
-        costAt: 14,
-        successAt: 15,
-        stake: "Cross",
-        onCost: "Pay",
-        onMiss: "Caught",
-      },
-      changes: {},
-    }),
-    CHECK_CONTEXT,
-  );
-  assert.equal(countBounds.ok, true);
-  if (countBounds.ok) assert.ok(countBounds.semanticErrors.some((entry) => entry.code === "check.count"));
-});
-
-test("opening drops a check with a notice while a turn check can link an existing pressure", () => {
-  const opening = validateModelResponse(
-    validProbe({
-      check: {
-        count: 2,
-        sides: 6,
-        costAt: 7,
-        successAt: 10,
-        stake: "Cross the river",
-        onCost: "Lose the map",
-        onMiss: "The warden sees you",
-        pressureId: "new:pressure:0",
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(opening.ok, true);
-  if (!opening.ok) return;
-  assert.equal(opening.value.check, undefined);
-  assert.ok(opening.semanticErrors.some((entry) => entry.code === "check.opening_dropped"));
-  assert.ok(opening.notices.some((entry) => entry.code === "opening_check_dropped"));
-
-  const turn = validateModelResponse(
-    validProbe({
-      beats: [{ kind: "narration", text: "The ferryman waits." }],
-      recap: "The ferryman waits.",
-      choices: [],
-      check: {
-        count: 2,
-        sides: 6,
-        costAt: 7,
-        successAt: 10,
-        stake: "Cross the river",
-        onCost: "Lose the map",
-        onMiss: "The warden sees you",
-        pressureId: "pressure:1",
-      },
-      changes: { npcs: [], quests: [], facts: [], pressures: [] },
-    }),
-    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
-  );
-  assert.equal(turn.ok, true);
-  if (!turn.ok) return;
-  assert.equal(turn.semanticErrors.length, 0);
-  assert.equal(turn.value.check.pressureId, "pressure:1");
-});
-
-test("JSON extraction strips only json fences", () => {
-  assert.deepEqual(extractJsonObject('{"a":1}'), { ok: true, value: { a: 1 } });
-  assert.deepEqual(extractJsonObject('```json\n{"a":1}\n```'), { ok: true, value: { a: 1 } });
-  assert.deepEqual(extractJsonObject('```\n{"a":1}\n```'), { ok: false, code: "not_json" });
-  assert.deepEqual(extractJsonObject('{"a":1} trailing'), { ok: false, code: "not_json" });
-  assert.deepEqual(extractJsonObject("[1,2]"), { ok: false, code: "not_object" });
-  assert.deepEqual(extractJsonObject(""), { ok: false, code: "empty" });
-  assert.equal(stripJsonFence("```json\n{}\n```"), "{}");
-});
-
-test("capacity and provider-decline finish reasons are classified before format", () => {
-  assert.equal(isCapacityFinishReason("length"), true);
-  assert.equal(isCapacityFinishReason("max_tokens"), true);
-  assert.equal(isCapacityFinishReason("MAX_OUTPUT_TOKENS"), true);
-  assert.equal(isCapacityFinishReason("stop"), false);
-  assert.equal(isCapacityFinishReason(null), false);
-  assert.equal(isProviderDeclineFinishReason("content_filter"), true);
-  assert.equal(isProviderDeclineFinishReason("refusal"), true);
-  assert.equal(isProviderDeclineFinishReason("SAFETY"), true);
-  assert.equal(isProviderDeclineFinishReason("stop"), false);
-  assert.equal(isProviderDeclineFinishReason(null), false);
-  assert.deepEqual(classifyCompletion('{"a":1}', "length"), { kind: "capacity" });
-  assert.deepEqual(classifyCompletion("not json", "content_filter"), { kind: "provider_decline" });
-  assert.deepEqual(classifyCompletion('{"a":1}', "refusal"), { kind: "provider_decline" });
-  assert.deepEqual(classifyCompletion("not json", "stop"), { kind: "format", code: "not_json" });
-  assert.deepEqual(classifyCompletion('{"a":1}', "stop"), { kind: "ok", value: { a: 1 } });
-});
-
-test("output token cap treats zero and negative maxOutputTokens as unknown", () => {
-  assert.equal(MAX_OUTPUT_TOKENS, 8192);
-  assert.equal(computeMaxTokens(null), 8192);
-  assert.equal(computeMaxTokens(0), 8192);
-  assert.equal(computeMaxTokens(-100), 8192);
-  assert.equal(computeMaxTokens(Number.NaN), 8192);
-  assert.equal(computeMaxTokens(1), 1);
-  assert.equal(computeMaxTokens(1200), 1200);
-  assert.equal(computeMaxTokens(32768), 8192);
-});
-
-test("prompt builders keep model-facing text constant and omit connection ids", () => {
-  const campaign = campaignDocument({ narratorConnectionId: "SECRET_CONNECTION_ID" });
-  const messages = buildOpeningMessages(campaign);
-  assert.equal(messages.length, 2);
-  assert.equal(messages[0].role, "system");
-  assert.equal(messages[0].content, SYSTEM_MESSAGE_TEXT);
-  assert.ok(messages[0].content.endsWith(CHILD_SAFETY_RULE));
-  assert.ok(messages[1].content.includes("Flooded City"));
-  assert.ok(!JSON.stringify(messages).includes("SECRET_CONNECTION_ID"));
-
-  const other = buildOpeningMessages(campaignDocument({ title: "Other" }));
-  assert.equal(other[0].content, messages[0].content);
-  assert.equal(other[1].role, "user");
-
-  const repair = buildOpeningRepairMessages({
-    campaign,
-    previousOutput: "not json",
-    formatErrors: [{ path: "beats", code: "type", message: "" }],
-  });
-  assert.equal(repair.length, 3);
-  assert.ok(repair[2].content.includes("beats: type"));
-  assert.ok(repair[2].content.includes("not json"));
-
-  const rich = campaignDocument({
-    writingDirections: "KEEP_RAIN_SOAKED",
-    contentBoundaries: "CONTENT_BOUNDARIES_VALUE",
-  });
-  const richMessages = buildOpeningMessages(rich);
-  assert.ok(richMessages[1].content.includes("KEEP_RAIN_SOAKED"));
-  assert.ok(richMessages[1].content.includes("CONTENT_BOUNDARIES_VALUE"));
-  assert.ok(richMessages[1].content.includes("Content ratings / boundaries: CONTENT_BOUNDARIES_VALUE"));
-  assert.equal(richMessages[1].content.includes("Content setting"), false);
-  assert.equal(richMessages[1].content.includes("Content limits"), false);
-  assert.ok(GM_CONTRACT_TEXT.includes("nextMove"));
-  assert.ok(GM_CONTRACT_TEXT.includes("nextAction"));
-  assert.ok(GM_CONTRACT_TEXT.includes("Never put a check inside a choice"));
-  assert.ok(GM_CONTRACT_TEXT.includes("For a Try action"));
-  assert.ok(OPENING_INSTRUCTION.includes("two or three active pressures"));
-  assert.ok(OPENING_INSTRUCTION.includes("one main quest"));
-  assert.ok(OPENING_INSTRUCTION.includes("scene location"));
-  assert.ok(OPENING_INSTRUCTION.includes("new:npc:0"));
-  assert.ok(OPENING_INSTRUCTION.includes("new:pressure:0"));
-  assert.ok(OPENING_INSTRUCTION.includes("new:quest:0"));
-  assert.ok(OPENING_INSTRUCTION.includes("no top-level check"));
-});
-
-test("prompt schema lists exact allowed fields and explains record and player references", () => {
-  const campaign = campaignDocument();
-  const opening = buildOpeningMessages(campaign);
-  assert.ok(opening[1].content.includes("Current records: none."));
-  assert.ok(!opening[1].content.includes("Ferryman"));
-  assert.ok(GM_CONTRACT_TEXT.includes(PLAYER_REF));
-  assert.ok(RESPONSE_SCHEMA_TEXT.includes("record id or player"));
-  assert.ok(RESPONSE_SCHEMA_TEXT.includes("npc id or player"));
-  assert.ok(RESPONSE_SCHEMA_TEXT.includes("Only the listed fields are allowed."));
-  assert.equal(RESPONSE_SCHEMA_TEXT.includes("..."), false);
-  for (const field of [
-    '"name"?: string',
-    '"role"?: string',
-    '"summary"?: string',
-    '"appearance"?: string',
-    '"speech"?: string',
-    '"want"?: string',
-    '"nextAction"?: string',
-    '"status"?: string',
-    '"stakes"?: string',
-    '"giver"?: "npc id"',
-    '"involved"?: ["npc id"]',
-    '"kind"?: "promise|debt|injury|condition|possession|revelation|other"',
-    '"about"?: "record id or player"',
-    '"goal"?: string',
-    '"nextMove"?: string',
-    '"sign"?: string',
-    '"consequence"?: string',
-    '"actor"?: "npc id"',
-    '"pressureId"?: "pressure id"',
-    '"present"?: ["npc id or player"]',
-  ]) {
-    assert.ok(RESPONSE_SCHEMA_TEXT.includes(field), `schema missing ${field}`);
-  }
-});
-
-test("refShape classification uses value shape only and covers every enum value", () => {
-  assert.deepEqual(
-    [...REF_SHAPES],
-    [
-      "new_ref_in_range",
-      "new_ref_out_of_range",
-      "fixture_id",
-      "id_like_unknown",
-      "player_keyword",
-      "name_like",
-      "empty",
-      "other",
-    ],
-  );
-  assert.equal(classifyRefShape("new:npc:0"), "new_ref_in_range");
-  assert.equal(classifyRefShape("new:pressure:12"), "new_ref_in_range");
-  assert.equal(classifyRefShape("new:npc:1000000"), "new_ref_out_of_range");
-  assert.equal(classifyRefShape("new:fact:0"), "new_ref_out_of_range");
-  assert.equal(classifyRefShape("npc:1"), "fixture_id");
-  assert.equal(classifyRefShape("fact:2"), "fixture_id");
-  assert.equal(classifyRefShape("npc-1"), "id_like_unknown");
-  assert.equal(classifyRefShape("tavola:npc:req-1:0"), "id_like_unknown");
-  assert.equal(classifyRefShape("player"), "player_keyword");
-  assert.equal(classifyRefShape("Player"), "player_keyword");
-  assert.equal(classifyRefShape("Ferryman"), "name_like");
-  assert.equal(classifyRefShape("the ferryman"), "name_like");
-  assert.equal(classifyRefShape(""), "empty");
-  assert.equal(classifyRefShape("   "), "empty");
-  assert.equal(classifyRefShape("{}"), "other");
-  assert.equal(classifyRefShape(null), "other");
-  assert.equal(classifyRefShape(5), "other");
-});
-
-test("semantic errors carry refShape without storing the offending value", () => {
-  const leakA = "Leak Name Value";
-  const leakB = "LEAK-ID-VALUE-9";
-  const response = validProbe({
-    notes: "extra field",
-    changes: {
-      npcs: [],
-      quests: [],
-      facts: [
-        { op: "add", text: "A.", about: "new:npc:0" },
-        { op: "add", text: "B.", about: "new:npc:1000000" },
-        { op: "add", text: "C.", about: "npc:1" },
-        { op: "add", text: "D.", about: leakB },
-      ],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "Guild",
-          goal: "G",
-          nextMove: "N",
-          sign: "S",
-          consequence: "C",
-          actor: "player",
-        },
-      ],
-      scene: { location: "Dock", present: ["", leakA] },
+test("Records validation drops malformed items with notices while the rest commits", () => {
+  const cases = [
+    {
+      name: "bad op",
+      raw: recordsResponse({ npcs: [recordsResponse().npcs[0], { op: "explode" }] }),
+      path: "records.npcs[1]",
+      check: (value) => value.changes.npcs.length === 1,
     },
-  });
-  const result = validateModelResponse(response, CONTEXT);
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
-  const byPath = new Map(result.semanticErrors.map((entry) => [entry.path, entry]));
-  assert.equal(byPath.get("changes.facts[0].about")?.refShape, "new_ref_in_range");
-  assert.equal(byPath.get("changes.facts[1].about")?.refShape, "new_ref_out_of_range");
-  assert.equal(byPath.get("changes.facts[2].about")?.refShape, "fixture_id");
-  assert.equal(byPath.get("changes.facts[3].about")?.refShape, "id_like_unknown");
-  assert.equal(byPath.get("changes.pressures[0].actor")?.refShape, "player_keyword");
-  assert.equal(byPath.get("changes.scene.present[0]")?.refShape, "empty");
-  assert.equal(byPath.get("changes.scene.present[1]")?.refShape, "name_like");
-  assert.equal(byPath.get("notes")?.refShape, "other");
-  for (const entry of result.semanticErrors) {
-    assert.ok(REF_SHAPES.includes(entry.refShape), `missing refShape at ${entry.path}`);
-  }
-  const serialized = JSON.stringify(result.semanticErrors);
-  assert.equal(serialized.includes(leakA), false);
-  assert.equal(serialized.includes(leakB), false);
-  assert.equal(serialized.includes("new:npc:0"), false);
-  assert.equal(serialized.includes('"player"'), false);
-});
-
-test("semantic issue effects match the actual validated outcomes", () => {
-  const emptyChanges = { npcs: [], quests: [], facts: [], pressures: [] };
-  const findIssue = (result, path, code) =>
-    result.semanticErrors.find((entry) => entry.path === path && entry.code === code);
-  const assertEffect = (entry, effect, itemKind = null) => {
-    assert.ok(entry, `missing issue ${effect}/${itemKind}`);
-    assert.equal(entry.effect, effect);
-    assert.equal(entry.itemKind, itemKind);
-    const mapped = semanticEffectForIssue(entry.path, entry.code);
-    assert.equal(entry.effect, mapped.effect);
-    assert.equal(entry.itemKind, mapped.itemKind);
-    assert.ok(SEMANTIC_VIOLATION_EFFECTS.includes(entry.effect));
-    assert.ok(entry.itemKind === null || SEMANTIC_ITEM_KINDS.includes(entry.itemKind));
-  };
-
-  const longRecap = validateModelResponse(
-    validProbe({ recap: "x".repeat(301), changes: emptyChanges }),
-    CONTEXT,
-  );
-  assert.equal(longRecap.ok, true);
-  if (!longRecap.ok) return;
-  assertEffect(findIssue(longRecap, "recap", "recap.truncated"), "field_dropped");
-  assert.equal(longRecap.value.recap.length, 300);
-  assert.ok(longRecap.notices.some((entry) => entry.code === "recap_truncated"));
-
-  const longExpression = validateModelResponse(
-    validProbe({
-      beats: [{ kind: "narration", text: "A.", expression: "x".repeat(41) }],
-      changes: emptyChanges,
-    }),
-    CONTEXT,
-  );
-  assert.equal(longExpression.ok, true);
-  if (!longExpression.ok) return;
-  assertEffect(findIssue(longExpression, "beats[0].expression", "beat.expression_dropped"), "field_dropped");
-  assert.equal(longExpression.value.beats.length, 1);
-  assert.equal(longExpression.value.beats[0].expression, undefined);
-  assert.ok(longExpression.notices.some((entry) => entry.code === "expression_dropped"));
-
-  const extraChoice = validateModelResponse(
-    validProbe({
-      choices: [{ kind: "say", text: "Go.", check: { count: 1 }, target: "x" }],
-      changes: emptyChanges,
-    }),
-    CONTEXT,
-  );
-  assert.equal(extraChoice.ok, true);
-  if (!extraChoice.ok) return;
-  assertEffect(findIssue(extraChoice, "choices[0].check", "unknown_field"), "field_dropped");
-  assertEffect(findIssue(extraChoice, "choices[0].target", "unknown_field"), "field_dropped");
-  assert.equal(extraChoice.value.choices.length, 1);
-  assert.deepEqual(Object.keys(extraChoice.value.choices[0]).sort(), ["kind", "text"]);
-  const extraChoiceSummary = summarizeSemanticIssues(extraChoice.semanticErrors);
-  assert.equal(extraChoiceSummary.rejectedItemCount, 0);
-  assert.equal(extraChoiceSummary.droppedFieldCount, 2);
-
-  const extraBeat = validateModelResponse(
-    validProbe({
-      beats: [{ kind: "narration", text: "Hi.", speech: "x" }],
-      changes: emptyChanges,
-    }),
-    CONTEXT,
-  );
-  assert.equal(extraBeat.ok, true);
-  if (!extraBeat.ok) return;
-  assertEffect(findIssue(extraBeat, "beats[0].speech", "unknown_field"), "field_dropped");
-  assert.equal(extraBeat.value.beats.length, 1);
-
-  const extraCheck = validateModelResponse(
-    validProbe({
-      check: {
-        count: 2,
-        sides: 6,
-        successAt: 10,
-        costAt: 7,
-        stake: "Cross.",
-        onCost: "Cost.",
-        onMiss: "Miss.",
-        extra: "x",
-      },
-      changes: emptyChanges,
-    }),
-    TURN_CONTEXT,
-  );
-  assert.equal(extraCheck.ok, true);
-  if (!extraCheck.ok) return;
-  assertEffect(findIssue(extraCheck, "check.extra", "unknown_field"), "field_dropped");
-  assert.ok(extraCheck.value.check);
-
-  const extraMoveAck = validateModelResponse(
-    validProbe({ moveAck: { moveId: "move-1", outcome: "shown", extra: "x" }, changes: emptyChanges }),
-    { ...TURN_CONTEXT, deliveredMoveId: "move-1" },
-  );
-  assert.equal(extraMoveAck.ok, true);
-  if (!extraMoveAck.ok) return;
-  assertEffect(findIssue(extraMoveAck, "moveAck.extra", "unknown_field"), "field_dropped");
-  assert.ok(extraMoveAck.value.moveAck);
-
-  const extraNpc = validateModelResponse(
-    validProbe({
-      changes: {
-        ...emptyChanges,
-        npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", note: "x" }],
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(extraNpc.ok, true);
-  if (!extraNpc.ok) return;
-  assertEffect(findIssue(extraNpc, "changes.npcs[0].note", "operation_field_dropped"), "field_dropped");
-  assert.equal(extraNpc.value.changes.npcs.length, 1);
-  assert.ok(extraNpc.notices.some((entry) => entry.code === "unknown_field_dropped"));
-
-  const extraScene = validateModelResponse(
-    validProbe({
-      changes: { ...emptyChanges, scene: { location: "Dock", present: [], note: "x" } },
-    }),
-    CONTEXT,
-  );
-  assert.equal(extraScene.ok, true);
-  if (!extraScene.ok) return;
-  assertEffect(findIssue(extraScene, "changes.scene.note", "operation_field_dropped"), "field_dropped");
-  assert.equal(extraScene.value.changes.scene.location, "Dock");
-
-  const extraPressureUpdate = validateModelResponse(
-    validProbe({
-      changes: {
-        ...emptyChanges,
-        pressures: [{ op: "update", id: "pressure:1", changes: { nextMove: "N", nextAction: "bad" } }],
-      },
-    }),
-    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
-  );
-  assert.equal(extraPressureUpdate.ok, true);
-  if (!extraPressureUpdate.ok) return;
-  assertEffect(
-    findIssue(extraPressureUpdate, "changes.pressures[0].changes.nextAction", "operation_field_dropped"),
-    "field_dropped",
-  );
-  assert.equal(extraPressureUpdate.value.changes.pressures.length, 1);
-  assert.equal(extraPressureUpdate.value.changes.pressures[0].changes.nextMove, "N");
-
-  const badCheckPressure = validateModelResponse(
-    validProbe({
-      check: {
-        count: 2,
-        sides: 6,
-        successAt: 10,
-        costAt: 7,
-        stake: "Cross.",
-        onCost: "Cost.",
-        onMiss: "Miss.",
-        pressureId: "pressure:99",
-      },
-      changes: emptyChanges,
-    }),
-    TURN_CONTEXT,
-  );
-  assert.equal(badCheckPressure.ok, true);
-  if (!badCheckPressure.ok) return;
-  assertEffect(findIssue(badCheckPressure, "check.pressureId", "optional_ref_unknown"), "field_dropped");
-  assert.ok(badCheckPressure.value.check);
-  assert.equal(badCheckPressure.value.check.pressureId, undefined);
-
-  const extraChoices = validateModelResponse(
-    validProbe({
-      choices: Array.from({ length: 5 }, (_, index) => ({ kind: "say", text: `Choice ${index}.` })),
-      changes: emptyChanges,
-    }),
-    CONTEXT,
-  );
-  assert.equal(extraChoices.ok, true);
-  if (!extraChoices.ok) return;
-  assertEffect(findIssue(extraChoices, "choices[4]", "choices.count"), "item_rejected", "choice");
-  assert.equal(extraChoices.value.choices.length, 4);
-  assert.equal(summarizeSemanticIssues(extraChoices.semanticErrors).rejectedItemCount, 1);
-
-  const extraBeats = validateModelResponse(
-    validProbe({
-      beats: Array.from({ length: 25 }, () => ({ kind: "narration", text: "Beat." })),
-      changes: emptyChanges,
-    }),
-    CONTEXT,
-  );
-  assert.equal(extraBeats.ok, true);
-  if (!extraBeats.ok) return;
-  assertEffect(findIssue(extraBeats, "beats[24]", "beats.count"), "item_rejected", "beat");
-  assert.equal(extraBeats.value.beats.length, 24);
-  assert.equal(summarizeSemanticIssues(extraBeats.semanticErrors).rejectedItemCount, 1);
-
-  const tooManyOps = validateModelResponse(
-    validProbe({
-      changes: {
-        ...emptyChanges,
-        npcs: Array.from({ length: 5 }, (_, index) => ({
+    {
+      name: "NPC create without knownToPlayer",
+      raw: recordsResponse({
+        npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", role: "Guide" }],
+      }),
+      path: "records.npcs[0]",
+      check: (value) => value.changes.npcs.length === 0,
+    },
+    {
+      name: "NPC create with non-boolean knownToPlayer",
+      raw: recordsResponse({
+        npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", knownToPlayer: "yes" }],
+      }),
+      path: "records.npcs[0]",
+      check: (value) => value.changes.npcs.length === 0,
+    },
+    {
+      name: "check key",
+      raw: { ...recordsResponse(), check: { tier: "easy" } },
+      path: "records.check",
+      check: (value) => value.check === undefined,
+    },
+    {
+      name: "non-boolean usedComplication",
+      raw: recordsResponse({ usedComplication: "yes" }),
+      path: "records.usedComplication",
+      check: (value) => value.usedComplication === false,
+    },
+    {
+      name: "bad suggestion",
+      raw: recordsResponse({
+        suggestions: [
+          { kind: "try", text: "Leap." },
+          { kind: "do", text: "Wait." },
+        ],
+      }),
+      path: "records.suggestions[0]",
+      check: (value) => value.suggestions.length === 1 && value.suggestions[0].text === "Wait.",
+    },
+    {
+      name: "fourth opening pressure",
+      raw: recordsResponse({
+        pressures: ["a", "b", "c", "d"].map((suffix, index) => ({
           op: "create",
-          ref: `new:npc:${index}`,
-          name: `Npc ${index}`,
+          ref: `new:pressure:${index}`,
+          name: `P${suffix}`,
+          goal: "Goal",
+          nextMove: "Move",
+          sign: "Sign",
+          consequence: "Consequence",
         })),
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(tooManyOps.ok, true);
-  if (!tooManyOps.ok) return;
-  assertEffect(findIssue(tooManyOps, "changes.npcs[4]", "changes.kind_limit"), "item_rejected", "npc_op");
-  assert.equal(tooManyOps.value.changes.npcs.length, 4);
-  assert.equal(summarizeSemanticIssues(tooManyOps.semanticErrors).rejectedItemCount, 1);
-
-  const badQuestRef = validateModelResponse(
-    validProbe({
-      changes: {
-        ...emptyChanges,
+      }),
+      path: "records.pressures[3]",
+      check: (value) => value.changes.pressures.length === 3,
+    },
+    {
+      name: "non-opening pressure create",
+      raw: recordsResponse(),
+      opening: false,
+      existing: { npcs: { "tavola:npc:req-1:0": { status: "active" } } },
+      path: "records.pressures[0]",
+      check: (value) => value.changes.pressures.length === 0,
+    },
+    {
+      name: "bad scene location",
+      raw: recordsResponse({ scene: { location: "", present: [] } }),
+      opening: false,
+      parentScene: "Old dock",
+      path: "records.scene.location",
+      check: (value) => value.changes.scene?.location === "Old dock",
+    },
+    {
+      name: "unknown optional link keeps the op and drops only the link",
+      raw: recordsResponse({
         quests: [
           {
             op: "create",
             ref: "new:quest:0",
-            title: "Search.",
+            title: "Unlinked",
             kind: "side",
-            objective: "Find the key.",
-            involved: ["npc:1", "npc:99"],
+            objective: "Try.",
+            giver: "npc:99",
           },
         ],
-      },
-    }),
-    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
-  );
-  assert.equal(badQuestRef.ok, true);
-  if (!badQuestRef.ok) return;
-  assertEffect(
-    findIssue(badQuestRef, "changes.quests[0].involved[1]", "optional_ref_unknown"),
-    "field_dropped",
-  );
-  assert.equal(badQuestRef.value.changes.quests.length, 1);
-  assert.deepEqual(badQuestRef.value.changes.quests[0].involved, ["npc:1"]);
-
-  const invalidTransition = validateModelResponse(
-    validProbe({
-      changes: {
-        ...emptyChanges,
-        pressures: [
-          { op: "update", id: "pressure:1", changes: { status: "resolved" } },
-          { op: "update", id: "pressure:1", changes: { status: "active" } },
-        ],
-      },
-    }),
-    { probeId: "req-1", opening: false, existing: TURN_EXISTING },
-  );
-  assert.equal(invalidTransition.ok, true);
-  if (!invalidTransition.ok) return;
-  assertEffect(
-    findIssue(invalidTransition, "changes.pressures[1].changes.status", "invalid_transition"),
-    "item_rejected",
-    "pressure_op",
-  );
-  assert.equal(invalidTransition.value.changes.pressures.length, 1);
-
-  const combined = validateModelResponse(
-    validProbe({
-      beats: [
-        { kind: "narration", text: "Good." },
-        { kind: "narration", text: "Bad.", expression: "x".repeat(41) },
-      ],
-      recap: "x".repeat(301),
-      choices: [{ kind: "say", text: "Go.", extra: "x" }],
-      check: {
-        count: 2,
-        sides: 6,
-        successAt: 10,
-        costAt: 7,
-        stake: "Cross.",
-        onCost: "Cost.",
-        onMiss: "Miss.",
-        pressureId: "pressure:99",
-      },
-      changes: emptyChanges,
-    }),
-    TURN_CONTEXT,
-  );
-  assert.equal(combined.ok, true);
-  if (!combined.ok) return;
-  const summary = summarizeSemanticIssues(combined.semanticErrors);
-  assert.equal(summary.semanticViolationCount, combined.semanticErrors.length);
-  assert.deepEqual(summary.rejectedItemCountByKind, {
-    beat: 0,
-    choice: 0,
-    check: 0,
-    moveAck: 0,
-    npc_op: 0,
-    quest_op: 0,
-    fact_op: 0,
-    pressure_op: 0,
-    scene: 0,
-    recap: 0,
-    other: 0,
-  });
-  assert.equal(summary.rejectedItemCount, 0);
-  assert.equal(summary.droppedFieldCount, combined.semanticErrors.length);
-  assert.equal(combined.value.beats.length, 2);
-  assert.equal(combined.value.recap.length, 300);
-  assert.ok(combined.value.check);
-  assert.equal(combined.value.check.pressureId, undefined);
-  for (const entry of combined.semanticErrors) {
-    const mapped = semanticEffectForIssue(entry.path, entry.code);
-    assert.equal(entry.effect, mapped.effect);
-    assert.equal(entry.itemKind, mapped.itemKind);
-    assert.ok(Object.hasOwn(SEMANTIC_CODE_EFFECTS, entry.code));
-  }
-});
-
-test("rejected item counts are exact for kind and total limit drops", () => {
-  const emptyChanges = { npcs: [], quests: [], facts: [], pressures: [] };
-  const sevenNpcs = validateModelResponse(
-    validProbe({
-      changes: {
-        ...emptyChanges,
-        npcs: Array.from({ length: 7 }, (_, index) => ({
-          op: "create",
-          ref: `new:npc:${index}`,
-          name: `Npc ${index}`,
-        })),
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(sevenNpcs.ok, true);
-  if (!sevenNpcs.ok) return;
-  const kindIssues = sevenNpcs.semanticErrors.filter((entry) => entry.code === "changes.kind_limit");
-  assert.deepEqual(
-    kindIssues.map((entry) => [entry.path, entry.effect, entry.itemKind]),
-    [
-      ["changes.npcs[4]", "item_rejected", "npc_op"],
-      ["changes.npcs[5]", "item_rejected", "npc_op"],
-      ["changes.npcs[6]", "item_rejected", "npc_op"],
-    ],
-  );
-  const kindSummary = summarizeSemanticIssues(sevenNpcs.semanticErrors);
-  assert.equal(kindSummary.rejectedItemCount, 3);
-  assert.equal(kindSummary.rejectedItemCountByKind.npc_op, 3);
-  assert.equal(sevenNpcs.value.changes.npcs.length, 4);
-
-  const twoPressuresOverBudget = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: Array.from({ length: 4 }, (_, index) => ({
-          op: "create",
-          ref: `new:npc:${index}`,
-          name: `Npc ${index}`,
-        })),
-        quests: Array.from({ length: 4 }, (_, index) => ({
-          op: "create",
-          ref: `new:quest:${index}`,
-          title: `Quest ${index}`,
-          kind: "side",
-          objective: "Do the thing.",
-        })),
-        facts: Array.from({ length: 4 }, (_, index) => ({ op: "add", text: `Fact ${index}` })),
-        pressures: Array.from({ length: 2 }, (_, index) => ({
-          op: "create",
-          ref: `new:pressure:${index}`,
-          name: `Pressure ${index}`,
-          goal: "G",
-          nextMove: "N",
-          sign: "S",
-          consequence: "C",
-        })),
-      },
-    }),
-    CONTEXT,
-  );
-  assert.equal(twoPressuresOverBudget.ok, true);
-  if (!twoPressuresOverBudget.ok) return;
-  const totalIssues = twoPressuresOverBudget.semanticErrors.filter(
-    (entry) => entry.code === "changes.total_limit",
-  );
-  assert.deepEqual(
-    totalIssues.map((entry) => [entry.path, entry.effect, entry.itemKind]),
-    [
-      ["changes.facts[2]", "item_rejected", "fact_op"],
-      ["changes.facts[3]", "item_rejected", "fact_op"],
-    ],
-  );
-  const totalSummary = summarizeSemanticIssues(twoPressuresOverBudget.semanticErrors);
-  assert.equal(totalSummary.rejectedItemCount, 2);
-  assert.equal(totalSummary.rejectedItemCountByKind.fact_op, 2);
-  assert.equal(twoPressuresOverBudget.value.changes.facts.length, 2);
-  assert.equal(twoPressuresOverBudget.value.changes.pressures.length, 2);
-});
-
-test("semantic effect table covers all codes and resolves path-dependent effects", () => {
-  assert.equal(Object.hasOwn(SEMANTIC_CODE_EFFECTS, "changes.empty"), false);
-  assert.equal(Object.hasOwn(SEMANTIC_CODE_EFFECTS, "semantic_invalid"), true);
-  for (const [code, rule] of Object.entries(SEMANTIC_CODE_EFFECTS)) {
-    assert.ok(SEMANTIC_VIOLATION_EFFECTS.includes(rule.effect), `bad effect for ${code}`);
-    assert.ok(
-      rule.itemKind === null || SEMANTIC_ITEM_KINDS.includes(rule.itemKind),
-      `bad itemKind for ${code}`,
-    );
-    const resolved = semanticEffectForIssue("", code);
-    assert.ok(SEMANTIC_VIOLATION_EFFECTS.includes(resolved.effect));
-    assert.ok(resolved.itemKind === null || SEMANTIC_ITEM_KINDS.includes(resolved.itemKind));
-  }
-  assert.deepEqual(semanticEffectForIssue("choices[0].check", "unknown_field"), {
-    effect: "field_dropped",
-    itemKind: null,
-  });
-  assert.deepEqual(semanticEffectForIssue("changes.npcs[0].note", "unknown_field"), {
-    effect: "item_rejected",
-    itemKind: "npc_op",
-  });
-  assert.deepEqual(semanticEffectForIssue("changes.scene.note", "protected_field"), {
-    effect: "item_rejected",
-    itemKind: "scene",
-  });
-  assert.deepEqual(semanticEffectForIssue("changes.facts[0].about", "record_unknown"), {
-    effect: "item_rejected",
-    itemKind: "fact_op",
-  });
-  assert.deepEqual(semanticEffectForIssue("check.pressureId", "local_ref_unknown"), {
-    effect: "item_rejected",
-    itemKind: "check",
-  });
-  assert.deepEqual(semanticEffectForIssue("unexpected", "not_a_code"), {
-    effect: "diagnostic_only",
-    itemKind: null,
-  });
-  assert.deepEqual(semanticEffectForIssue("beats", "semantic_invalid"), {
-    effect: "response_failed",
-    itemKind: null,
-  });
-  assert.deepEqual(semanticEffectForIssue("changes.pressures[0]", "changes.total_limit"), {
-    effect: "item_rejected",
-    itemKind: "pressure_op",
-  });
-});
-
-test("every emitted semantic code exists in the effect table", () => {
-  const emptyChanges = { npcs: [], quests: [], facts: [], pressures: [] };
-  const cases = [
-    validateModelResponse(validProbe({ beats: [{ kind: "narration", text: "" }] }), CONTEXT),
-    validateModelResponse(
-      validProbe({ beats: Array.from({ length: 25 }, () => ({ kind: "narration", text: "B." })) }),
-      CONTEXT,
-    ),
-    validateModelResponse(
-      validProbe({
-        choices: Array.from({ length: 5 }, () => ({ kind: "say", text: "Go." })),
-        recap: "x".repeat(301),
-        changes: emptyChanges,
       }),
-      CONTEXT,
-    ),
-    validateModelResponse(
-      validProbe({
-        changes: {
-          ...emptyChanges,
-          npcs: Array.from({ length: 5 }, (_, index) => ({
-            op: "create",
-            ref: `new:npc:${index}`,
-            name: "Npc",
-            id: "bad",
-          })),
-          facts: [{ op: "add", text: "Fact", about: "new:npc:9" }],
-        },
-      }),
-      CONTEXT,
-    ),
-    validateModelResponse(
-      validProbe({
-        check: {
-          count: 2,
-          sides: 6,
-          costAt: 2,
-          successAt: 13,
-          stake: "S",
-          onCost: "C",
-          onMiss: "M",
-          pressureId: "pressure:99",
-        },
-        changes: {
-          ...emptyChanges,
-          quests: [
-            {
-              op: "create",
-              ref: "new:quest:0",
-              title: "Q",
-              kind: "side",
-              objective: "O",
-              involved: ["new:npc:0"],
-            },
-          ],
-        },
-      }),
-      CONTEXT,
-    ),
-    validateModelResponse(
-      validProbe({
-        changes: {
-          ...emptyChanges,
-          pressures: [
-            {
-              op: "create",
-              ref: "new:pressure:0",
-              name: "P",
-              goal: "G",
-              nextMove: "N",
-              sign: "S",
-              consequence: "C",
-            },
-          ],
-        },
-      }),
-      { probeId: "req-1", opening: false },
-    ),
+      path: "records.quests[0].giver",
+      check: (value) => value.changes.quests.length === 1 && value.changes.quests[0].giver === undefined,
+    },
   ];
-  for (const result of cases) {
-    assert.equal(result.ok, true);
-    if (!result.ok) continue;
-    for (const entry of result.semanticErrors) {
-      assert.equal(
-        Object.hasOwn(SEMANTIC_CODE_EFFECTS, entry.code),
-        true,
-        `emitted code not in table: ${entry.code} at ${entry.path}`,
-      );
-    }
+  for (const entry of cases) {
+    const result = validateRecordsResponse(entry.raw, {
+      probeId: "req-1",
+      opening: entry.opening ?? true,
+      existing: entry.existing ?? {},
+      ...(entry.parentScene !== undefined ? { parentSceneLocation: entry.parentScene } : {}),
+    });
+    assert.equal(result.ok, true, entry.name);
+    assert.ok(
+      result.notices.some((notice) => notice.code === "records_item_dropped" && notice.path === entry.path),
+      `${entry.name}: ${JSON.stringify(result.notices)}`,
+    );
+    assert.equal(entry.check(result.value), true, entry.name);
   }
 });
 
-test("turn context validates fixture references and the player token; pressure create stays opening-only", () => {
-  const turnContext = { probeId: "req-1", opening: false, existing: TURN_EXISTING };
-  const response = validProbe({
-    check: {
-      count: 2,
-      sides: 6,
-      costAt: 7,
-      successAt: 10,
-      stake: "Force the gate",
-      onCost: "The warden sees you",
-      onMiss: "The gate holds",
-      pressureId: "pressure:1",
-    },
-    changes: {
-      npcs: [{ op: "update", id: "npc:1", changes: { want: "Open the gate." } }],
-      quests: [
-        {
-          op: "create",
-          ref: "new:quest:0",
-          title: "Find the key",
-          kind: "side",
-          objective: "Find the lock key.",
-          giver: "npc:1",
-          involved: ["npc:1", "npc:2"],
-        },
-        { op: "update", id: "quest:1", changes: { objective: "Open the east gate." } },
-      ],
-      facts: [
-        { op: "add", text: "A promise.", kind: "promise", about: "player" },
-        { op: "add", text: "A debt.", kind: "debt", about: "npc:2" },
-        { op: "add", text: "A note.", about: "fact:1" },
-      ],
-      pressures: [{ op: "update", id: "pressure:1", changes: { nextMove: "Close the quay." } }],
-      scene: { location: "East dock", present: ["npc:1", PLAYER_REF] },
-    },
-  });
-  const passed = validateModelResponse(response, turnContext);
-  assert.equal(passed.ok, true);
-  if (!passed.ok) return;
-  assert.equal(passed.semanticErrors.length, 0);
-  assert.equal(passed.value.changes.npcs[0].id, "npc:1");
-  assert.match(passed.value.changes.quests[0].id, /^tavola:quest:req-1:/u);
-  assert.equal(passed.value.changes.quests[1].id, "quest:1");
-  assert.equal(passed.value.changes.facts[0].about, "player");
-  assert.equal(passed.value.changes.facts[2].about, "fact:1");
-  assert.equal(passed.value.changes.pressures[0].id, "pressure:1");
-  assert.equal(passed.value.check.pressureId, "pressure:1");
-  assert.deepEqual(passed.value.changes.scene.present, ["npc:1", "player"]);
+test("Records validation treats only root shape and missing top-level keys as repair failures", () => {
+  assert.equal(validateRecordsResponse([], { probeId: "req", opening: true }).ok, false);
+  const missing = recordsResponse();
+  delete missing.suggestions;
+  const result = validateRecordsResponse(missing, { probeId: "req", opening: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.formatErrors[0].path, "suggestions");
+});
 
-  const pressureCreate = validProbe({
-    changes: {
-      npcs: [],
-      quests: [],
-      facts: [],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "Flood",
-          goal: "Rise",
-          nextMove: "Overflow",
-          sign: "Water",
-          consequence: "Flooding",
-        },
-      ],
-    },
+test("Check decision validation covers check, none, failed rules, and shape repairs", () => {
+  const valid = validateCheckDecision({
+    check: { tier: "risky", stake: "Cross the gate", onCost: "Lose the map", onMiss: "The guard sees you" },
   });
-  const rejected = validateModelResponse(pressureCreate, turnContext);
-  assert.equal(rejected.ok, true);
-  if (rejected.ok) {
-    assert.ok(rejected.semanticErrors.some((entry) => entry.code === "pressure.opening_only"));
-    assert.equal(rejected.value.changes.pressures.length, 0);
+  assert.equal(valid.ok, true);
+  assert.equal(valid.status, "check");
+  assert.deepEqual(valid.offer, {
+    ...CHECK_TIER_TABLE.risky,
+    stake: "Cross the gate",
+    onCost: "Lose the map",
+    onMiss: "The guard sees you",
+  });
+  assert.deepEqual(validateCheckDecision({ check: null }), { ok: true, status: "none" });
+  for (const bad of [
+    { check: { tier: "legendary", stake: "a", onCost: "b", onMiss: "c" } },
+    { check: { tier: "easy", stake: "", onCost: "b", onMiss: "c" } },
+    { check: { tier: "easy", stake: "x".repeat(301), onCost: "b", onMiss: "c" } },
+    { check: { tier: "easy", stake: "Pressure pressure:1", onCost: "b", onMiss: "c" } },
+  ]) {
+    const result = validateCheckDecision(bad);
+    assert.equal(result.ok, true);
+    assert.equal(result.status, "failed");
   }
-
-  const openingPlayer = validateModelResponse(
-    validProbe({
-      changes: {
-        npcs: [],
-        quests: [],
-        facts: [{ op: "add", text: "The player is here.", about: "player" }],
-        pressures: [],
-        scene: { location: "Dock", present: ["player"] },
+  const genericName = validateCheckDecision({
+    check: { tier: "easy", stake: "Ask The Guard a question", onCost: "b", onMiss: "c" },
+  });
+  assert.equal(genericName.status, "check");
+  assert.equal(validateCheckDecision({}).ok, false);
+  assert.equal(validateCheckDecision({ check: [] }).ok, false);
+  assert.equal(validateCheckDecision("not json").ok, false);
+  const linkDropped = validateCheckDecision(
+    {
+      check: {
+        tier: "easy",
+        stake: "Cross",
+        onCost: "Cost",
+        onMiss: "Miss",
+        pressureId: "pressure:2",
       },
-    }),
-    CONTEXT,
+    },
+    { pressures: { "pressure:2": { status: "resolved" } } },
   );
-  assert.equal(openingPlayer.ok, true);
-  if (openingPlayer.ok) {
-    assert.equal(openingPlayer.semanticErrors.length, 0);
-    assert.equal(openingPlayer.value.changes.facts[0].about, "player");
-    assert.deepEqual(openingPlayer.value.changes.scene.present, ["player"]);
+  assert.equal(linkDropped.status, "check");
+  assert.equal(linkDropped.linkDropped, true);
+  assert.equal(linkDropped.offer.pressureId, undefined);
+});
+
+test("every system message ends with CHILD_SAFETY_RULE and stays under its cap", () => {
+  const narrator = NARRATOR_SYSTEM_TEMPLATE.replaceAll("{player}", "Mira");
+  assert.ok(narrator.length <= PROMPT_SYSTEM_CAPS.narrator);
+  assert.ok(DECISION_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.decision);
+  assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
+  for (const text of [narrator, DECISION_SYSTEM_TEXT, RECORDS_SYSTEM_TEXT]) {
+    assert.equal(text.endsWith(CHILD_SAFETY_RULE), true);
   }
+  assert.match(narrator, /Never add unrequested player-character dialogue/);
+  assert.match(narrator, /one concrete finding to act on/);
+  assert.match(narrator, /state the exact amounts/);
+  assert.match(narrator, /ROLL NEEDED/);
+  assert.match(narrator, /Never quote them or name a hidden pressure/);
+  assert.match(RECORDS_SYSTEM_TEXT, /Always include every top-level key/);
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /In the opening, record carried items from the player description as possession facts/,
+  );
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away/,
+  );
+  assert.match(RECORDS_SYSTEM_TEXT, /never for a different or untouched item/);
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /close it and add a new possession fact for the exact remaining items and count/,
+  );
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /single-use item is spent, add a condition fact that it is spent and close its possession fact/,
+  );
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("Close a possession fact when its item"), false);
+  assert.match(DECISION_SYSTEM_TEXT, /Buying or paying at a posted price/);
+  assert.match(DECISION_SYSTEM_TEXT, /counting exact change, need no roll/);
+});
+
+test("prompt builders keep setup and safety placement, prompts, and repairs", () => {
+  const campaignDoc = campaign();
+  const state = snapshot({ npcs: 2, quests: 1, facts: 1, pressures: 1, present: 1 });
+  const opening = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: createEmptyWorldSnapshot({
+      rngKey: "0123456789abcdef0123456789abcdef",
+      storyPoint: 1,
+      rulesVersion: 2,
+    }),
+    opening: true,
+    recentTurns: [],
+  });
+  assert.equal(opening[0].role, "system");
+  assert.equal(opening[0].content.endsWith(CHILD_SAFETY_RULE), true);
+  assert.match(opening.at(-1).content, /Write the opening scene\./);
+  assert.match(opening.at(-1).content, /Begin at the dock\./);
+
+  const action = { kind: "say", text: "Ask about the tides." };
+  const checkOffer = { ...CHECK_TIER_TABLE.easy, stake: "Learn the truth", onCost: "Cost", onMiss: "Miss" };
+  const narrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [
+      { storyPoint: 1, action: null, prose: "Rain falls.", recap: "Rain falls." },
+      {
+        storyPoint: 2,
+        action: { kind: "do", text: "Open the door." },
+        prose: "The door opens.",
+        recap: "Door.",
+      },
+    ],
+    action,
+    checkOffer,
+  });
+  const narratorText = narrator.map((message) => message.content).join("\n");
+  assert.match(narratorText, /ROLL NEEDED: Learn the truth/);
+  assert.match(narratorText, /PLAYER ACTION \(Say\): Ask about the tides\./);
+  assert.match(narratorText, /GM NOTES \(hidden from the player\)/);
+  for (const system of [narrator[0].content, DECISION_SYSTEM_TEXT, RECORDS_SYSTEM_TEXT]) {
+    assert.equal(system.includes("Flooded City"), false, "campaign text stays in user messages");
+    assert.equal(system.includes("Mira"), false, "player text stays in user messages");
+  }
+  assert.equal(/[{}]/.test(narrator[0].content), false, "no JSON contract in the narrator system");
+  assert.equal(/\b(?:npc|quest|pressure|fact):\d+\b/u.test(narratorText), false, "no record ids");
+  assert.equal(/\bcheck:\d+/u.test(narratorText), false);
+  assert.equal(JSON.stringify(narrator).includes("[]"), false);
+  const noCheckNarrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action,
+  });
+  assert.equal(noCheckNarrator.at(-1).content.includes("ROLL NEEDED"), false);
+
+  const rollNarrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: {
+      ...state,
+      pendingCheck: {
+        id: "check:2:abcdef123456:0",
+        rulesVersion: 2,
+        storyPoint: 2,
+        offer: checkOffer,
+        result: { dice: [1, 2, 3], total: 6, band: "miss" },
+      },
+    },
+    opening: false,
+    recentTurns: [],
+    roll: { offer: checkOffer, result: { dice: [1, 2, 3], total: 6, band: "miss" } },
+  });
+  assert.match(rollNarrator.at(-1).content, /RESULT \(established\): Miss: Miss/);
+  assert.match(rollNarrator.at(-1).content, /Stake: Learn the truth/);
+  assert.match(rollNarrator.at(-1).content, /Do not mention dice\./);
+  assert.equal(JSON.stringify(rollNarrator).includes("[1,2,3]"), false);
+  const backOffNarrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    backOff: { offer: checkOffer },
+  });
+  assert.match(
+    backOffNarrator.at(-1).content,
+    /The player pulls back\. Do not resolve the attempt\. Show the moment passing and what it changes\./,
+  );
+
+  const decisionInput = {
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [
+      { storyPoint: 1, prose: "First prose." },
+      { storyPoint: 2, prose: "Second prose." },
+    ],
+    action,
+  };
+  const decision = buildDecisionMessages(decisionInput);
+  assert.equal(decision.length, 3);
+  assert.equal(decision[0].content, DECISION_SYSTEM_TEXT);
+  assert.match(decision[1].content, /Title: Flooded City/);
+  assert.match(decision[2].content, /First prose\./);
+  assert.match(decision[2].content, /Second prose\./);
+  assert.match(decision[2].content, /PLAYER ACTION \(Say\): Ask about the tides\./);
+
+  const recordsInput = {
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "The ferryman looks up.",
+    action,
+    moveText: "The gate creaks.",
+    checkPending: true,
+  };
+  const records = buildRecordsMessages(recordsInput);
+  assert.equal(records[0].content, RECORDS_SYSTEM_TEXT);
+  assert.match(records[1].content, /Campaign setup:/);
+  assert.match(records[2].content, /Current records/);
+  assert.match(records[2].content, /Optional complication: The gate creaks\./);
+  assert.match(
+    records[2].content,
+    /A roll is pending; the attempt has not happened yet\. Suggest no Ideas\./,
+  );
+  assert.match(records[2].content, /The ferryman looks up\./);
+
+  const errors = Array.from({ length: 25 }, (_, index) => ({
+    path: `field${index}`,
+    code: "bad",
+    message: "Bad.",
+  }));
+  const recordsRepair = repairTurn("records", "x".repeat(6000), errors);
+  assert.ok(recordsRepair.content.includes("x".repeat(4000)));
+  assert.equal(recordsRepair.content.includes("x".repeat(4001)), false);
+  assert.equal((recordsRepair.content.match(/^- /gmu) ?? []).length, 20);
+  const decisionRepair = repairTurn("decision", "y".repeat(2000), errors);
+  assert.ok(decisionRepair.content.includes("y".repeat(1000)));
+  assert.equal(decisionRepair.content.includes("y".repeat(1001)), false);
+});
+
+test("Narrator notes label fact links without raw record ids", () => {
+  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 2, rulesVersion: 2 });
+  const state = {
+    ...base,
+    counters: { npc: 1, quest: 1, pressure: 1, fact: 3 },
+    npcs: [{ id: "npc:1", name: "The ferryman", knownToPlayer: true, status: "active" }],
+    quests: [
+      {
+        id: "quest:1",
+        title: "Find a boat",
+        kind: "side",
+        status: "active",
+        objective: "Get a boat.",
+        giverId: "npc:1",
+        involvedIds: [],
+      },
+    ],
+    pressures: [
+      {
+        id: "pressure:1",
+        name: "Lock Guild",
+        goal: "Seal the river",
+        nextMove: "Close the gates",
+        sign: "Chains rattle",
+        consequence: "The river is sealed.",
+        actorId: "npc:1",
+        status: "active",
+        clock: { segments: 4, filled: 1 },
+        cadence: 4,
+        lastMoveStoryPoint: 1,
+        nudgedStoryPoint: null,
+      },
+    ],
+    facts: [
+      {
+        id: "fact:1",
+        text: "The key is under the third stair.",
+        kind: "revelation",
+        aboutId: "quest:1",
+        status: "active",
+      },
+      {
+        id: "fact:2",
+        text: "The guild meets at dawn.",
+        kind: "other",
+        aboutId: "pressure:1",
+        status: "active",
+      },
+      {
+        id: "fact:3",
+        text: "The ferryman holds the key.",
+        kind: "possession",
+        aboutId: "fact:1",
+        status: "active",
+      },
+    ],
+    scene: { location: "River dock", presentIds: ["player", "npc:1"] },
+  };
+  const narrator = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask about the key." },
+  });
+  const text = narrator.map((message) => message.content).join("\n");
+  assert.equal(/\b(?:npc|quest|pressure|fact):\d+\b/u.test(text), false, "no stored record id");
+  assert.match(text, /about Find a boat/u);
+  assert.match(text, /about Lock Guild/u);
+  assert.match(text, /about The key is under the third stair\./u);
+  assert.match(narrator[0].content, /Never quote them or name a hidden pressure/u);
+});
+
+function capsCampaign() {
+  return campaign({
+    title: "T".repeat(120),
+    premise: "P",
+    tone: "O".repeat(1000),
+    writingDirections: "",
+    playerName: "N".repeat(80),
+    playerDescription: "D",
+    contentBoundaries: "B".repeat(2400),
+  });
+}
+
+function capsSnapshot() {
+  const cap = snapshot({ npcs: 12, quests: 20, facts: 0, pressures: 4, present: 12 });
+  cap.npcs = cap.npcs.map((npc, index) => ({
+    id: `npc:${index + 1}`,
+    name: `N${String(index).padStart(2, "0")}${"x".repeat(70)}`,
+    knownToPlayer: true,
+    status: "active",
+  }));
+  cap.quests = cap.quests.map((quest) => ({
+    id: quest.id,
+    title: "t".repeat(120),
+    kind: "side",
+    status: "active",
+    objective: "o".repeat(120),
+    giverId: "npc:1",
+    involvedIds: ["npc:1"],
+  }));
+  cap.pressures = cap.pressures.map((pressure) => ({
+    ...pressure,
+    name: "p".repeat(80),
+    goal: "g".repeat(300),
+    nextMove: "m",
+    sign: "i",
+    consequence: "c",
+  }));
+  return cap;
+}
+
+test("caps fixture renders within the documented totals and budget", () => {
+  const state = capsSnapshot();
+  const action = { kind: "do", text: "a".repeat(2000) };
+  const decisionInput = {
+    kind: "decision",
+    campaign: capsCampaign(),
+    snapshot: state,
+    recentTurns: [],
+    action,
+  };
+  const decision = buildDecisionMessages(decisionInput);
+  const decisionChars = decision.reduce((total, message) => total + message.content.length, 0);
+  assert.ok(decisionChars <= 17570, `decision ${decisionChars}`);
+  assert.ok(decisionChars <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  const decisionFit = fitSideMessages(decisionInput, {
+    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  });
+  assert.equal(decisionFit.ok, true);
+  assert.ok(decisionFit.characters <= 17570, `fit decision ${decisionFit.characters}`);
+  const decisionRepairFit = fitSideMessages(decisionInput, {
+    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    repair: {
+      previousOutput: "z".repeat(2000),
+      formatErrors: Array.from({ length: 20 }, (_, i) => ({
+        path: `f${i}`,
+        code: "bad",
+        message: "Bad.",
+      })),
+    },
+  });
+  assert.equal(decisionRepairFit.ok, true);
+  assert.ok(decisionRepairFit.characters <= 19800, `decision repair ${decisionRepairFit.characters}`);
+
+  const recordsInput = {
+    kind: "records",
+    campaign: capsCampaign(),
+    snapshot: state,
+    opening: false,
+    prose: "w ".repeat(1350),
+    action,
+    moveText: "m".repeat(300),
+  };
+  const records = buildRecordsMessages(recordsInput);
+  const recordsChars = records.reduce((total, message) => total + message.content.length, 0);
+  assert.ok(recordsChars <= 22100, `records ${recordsChars}`);
+  assert.ok(recordsChars <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  const recordsFit = fitSideMessages(recordsInput, {
+    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  });
+  assert.equal(recordsFit.ok, true);
+  assert.ok(recordsFit.characters <= 22100, `fit records ${recordsFit.characters}`);
+  const cappedRepair = fitSideMessages(recordsInput, {
+    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    repair: {
+      previousOutput: "z".repeat(4000),
+      formatErrors: Array.from({ length: 20 }, (_, i) => ({
+        path: `f${i}`,
+        code: "bad",
+        message: "Bad.",
+      })),
+    },
+  });
+  assert.equal(cappedRepair.ok, false, "a caps-case Records repair takes the fallback");
+
+  const recordsRepairFit = fitSideMessages(recordsInput, {
+    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    repair: {
+      previousOutput: "z".repeat(400),
+      formatErrors: Array.from({ length: 20 }, (_, i) => ({
+        path: `f${i}`,
+        code: "bad",
+        message: "Bad.",
+      })),
+    },
+  });
+  assert.equal(recordsRepairFit.ok, true, "a small Records repair still fits");
+  for (const [name, fit] of [
+    ["decision repair", decisionRepairFit],
+    ["records repair", recordsRepairFit],
+  ]) {
+    assert.equal(fit.ok, true, name);
+    assert.equal(fit.messages[0].role, "system", name);
+    assert.equal(
+      fit.messages[0].content.endsWith(CHILD_SAFETY_RULE),
+      true,
+      `${name} system message ends with CHILD_SAFETY_RULE`,
+    );
+    assert.match(fit.messages[1].content, /Campaign setup:/, `${name} keeps the setup block`);
+    assert.ok(
+      fit.messages[1].content.includes(`Title: ${"T".repeat(120)}`),
+      `${name} keeps the campaign title`,
+    );
+    assert.ok(fit.messages.at(-1).content.includes("Previous reply:"), `${name} ends with the repair turn`);
+  }
+
+  const longProse = fitSideMessages(
+    { ...recordsInput, prose: "w".repeat(11900) },
+    {
+      maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    },
+  );
+  assert.equal(longProse.ok, false, "near-max prose takes the Records fallback");
+
+  const objectiveBoundaryState = structuredClone(state);
+  objectiveBoundaryState.quests = objectiveBoundaryState.quests.map((quest) => ({
+    ...quest,
+    objective: "o".repeat(300),
+  }));
+  for (const boundaryInput of [
+    { ...decisionInput, snapshot: objectiveBoundaryState },
+    { ...recordsInput, snapshot: objectiveBoundaryState },
+  ]) {
+    const boundaryFit = fitSideMessages(boundaryInput, {
+      maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    });
+    assert.equal(boundaryFit.ok, true, `${boundaryInput.kind} objective boundary`);
+    assert.ok(boundaryFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+    assert.ok(boundaryFit.characters <= 22100, `${boundaryInput.kind} objective boundary total`);
+    assert.equal(
+      boundaryFit.cuts.includes("side:cut_objectives_120"),
+      boundaryInput.kind === "records",
+      `${boundaryInput.kind} objective boundary cut`,
+    );
+  }
+});
+
+test("realistic large campaign fits Narrator, decision, and Records prompts without steps 9 and 10", () => {
+  const realisticProse =
+    "Rain falls on the river city and turns the stone quay dark. The ferryman waits beside the mooring post with his hood pulled low, and the rope in his hands is wet and stiff. Across the water the lock gates stand shut, and a red lamp burns on the gatehouse wall. He says the guild closed the locks at dusk and that no boat may pass until morning. When you ask about the missing keel, he looks toward the warehouse roofs and says only that the lock keeper keeps a ledger in a tin box. A bell rings twice somewhere beyond the fog, and the workers on the dock stop to listen. The tide is still rising. It lifts the loose boards of the pier and sets the mooring chains knocking against the iron rings. The ferryman coils the rope, steps into his boat, and holds out one hand for the fare. He does not answer when you ask about the light in the gatehouse window. A gull cries once over the market square and then the only sound is water moving under the pilings. The morning market will open soon, and the road east stays closed.";
+  const proseWords = realisticProse.split(/\s+/u).filter(Boolean).length;
+  assert.ok(proseWords >= 190 && proseWords <= 210, `realistic prose word count ${proseWords}`);
+  assert.ok(
+    realisticProse.length >= 900 && realisticProse.length <= 1200,
+    `realistic prose length ${realisticProse.length}`,
+  );
+  const campaignDoc = campaign({
+    premise: "P".repeat(2000),
+    tone: "O".repeat(500),
+    writingDirections: "W".repeat(2000),
+    playerDescription: "D".repeat(1000),
+    contentBoundaries: "B".repeat(1200),
+  });
+  const state = snapshot({ npcs: 30, quests: 8, facts: 40, pressures: 3, present: 5 });
+  const history = Array.from({ length: 4 }, (_, index) => ({
+    storyPoint: index + 8,
+    action: { kind: "do", text: "Open the door." },
+    prose: realisticProse,
+    recap: "Recap.",
+  }));
+  const narratorInput = {
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: history,
+    olderRecaps: [{ storyPoint: 3, recap: "Older." }],
+    action: { kind: "do", text: "Cross the yard." },
+    moveText: "The gate creaks.",
+  };
+  assert.equal(
+    state.quests.every((quest) => quest.objective.length === 300),
+    true,
+  );
+  const narratorFit = fitNarratorMessages(narratorInput, UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  assert.equal(narratorFit.ok, true);
+  assert.equal(narratorFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET, true);
+  assert.equal(narratorFit.cuts.includes("narrator:notes_cut"), true);
+  assert.equal(narratorFit.messages[0].content, NARRATOR_SYSTEM_TEMPLATE);
+  assert.equal(narratorFit.messages[0].content.endsWith(CHILD_SAFETY_RULE), true);
+  assert.equal(
+    narratorFit.cuts.some((cut) => cut.startsWith("side:")),
+    false,
+    "the Narrator fit never uses side prompt cut names",
+  );
+  const narratorText = narratorFit.messages.map((m) => m.content).join("\n");
+  assert.match(narratorText, /Title: Flooded City/);
+  assert.match(narratorText, /Tone: /);
+  assert.match(narratorText, /Campaign setup:/);
+  assert.match(narratorText, /PLAYER ACTION \(Do\): Cross the yard\./);
+  assert.match(narratorText, /Scene: /);
+  assert.equal(
+    narratorText.includes("o".repeat(300)),
+    true,
+    "tied 300-code-point quest objectives stay read",
+  );
+  const decisionFit = fitSideMessages(
+    {
+      kind: "decision",
+      campaign: campaignDoc,
+      snapshot: state,
+      recentTurns: history.slice(-2).map((turn) => ({ storyPoint: turn.storyPoint, prose: turn.prose })),
+      action: { kind: "say", text: "Ask." },
+    },
+    { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET },
+  );
+  const recordsFit = fitSideMessages(
+    {
+      kind: "records",
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      prose: realisticProse,
+      action: { kind: "say", text: "Ask." },
+    },
+    { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET },
+  );
+  for (const [name, fit] of [
+    ["decision", decisionFit],
+    ["records", recordsFit],
+  ]) {
+    assert.equal(fit.ok, true, `${name}: ${JSON.stringify(fit)}`);
+    assert.equal(fit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET, true, name);
+    for (const cut of ["side:cut_setup_300", "side:omit_setup_fields", "side:omit_untied_quests"]) {
+      assert.equal(fit.cuts.includes(cut), false, `${name} must not use ${cut}`);
+    }
+    assert.equal(
+      fit.messages.some((message) => message.content.includes("o".repeat(300))),
+      true,
+      `${name} keeps the 300-code-point quest objective boundary`,
+    );
+  }
+});
+
+test("Narrator cut order moves turns to recaps then cuts notes while protecting never-cut parts", () => {
+  const state = snapshot({ npcs: 30, quests: 8, facts: 40, pressures: 3, present: 5 });
+  const input = {
+    campaign: campaign({ premise: "P".repeat(4000), playerDescription: "D".repeat(2000) }),
+    snapshot: state,
+    opening: false,
+    recentTurns: Array.from({ length: 4 }, (_, index) => ({
+      storyPoint: index + 1,
+      action: { kind: "say", text: "Action." },
+      prose: "A".repeat(1800),
+      recap: `Recap ${index + 1}.`,
+    })),
+    action: { kind: "say", text: "FINAL ACTION" },
+  };
+  const small = fitNarratorMessages(input, 12000);
+  assert.equal(small.ok, true);
+  assert.equal(small.cuts.includes("narrator:turn_to_recap"), true);
+  const text = small.messages.map((m) => m.content).join("\n");
+  assert.match(text, /FINAL ACTION/);
+  assert.match(text, /Title: Flooded City/);
+  assert.match(text, /Content ratings \/ boundaries:/);
+  const recapInput = {
+    campaign: campaign({ premise: "P".repeat(1000), playerDescription: "D".repeat(400) }),
+    snapshot: snapshot({ npcs: 2, quests: 1, facts: 1, pressures: 1, present: 1 }),
+    opening: false,
+    recentTurns: Array.from({ length: 4 }, (_, index) => ({
+      storyPoint: index + 1,
+      action: { kind: "say", text: "Action." },
+      prose: "A".repeat(1800),
+      recap: `Recap ${index + 1}.`,
+    })),
+    action: { kind: "say", text: "FINAL ACTION" },
+  };
+  const withRecap = fitNarratorMessages(recapInput, 15000);
+  assert.equal(withRecap.ok, true);
+  assert.equal(withRecap.cuts.includes("narrator:turn_to_recap"), true);
+  assert.match(withRecap.messages.map((m) => m.content).join("\n"), /Earlier story recaps:/);
+  const impossible = fitNarratorMessages(input, 100);
+  assert.equal(impossible.ok, false);
+  assert.equal(impossible.code, "prompt_capacity");
+});
+
+test("prose normalization strips a stray table or fence, trims, and enforces bounds", () => {
+  assert.deepEqual(normalizeNarratorProse("  The rain falls.   "), { ok: true, prose: "The rain falls." });
+  assert.deepEqual(normalizeNarratorProse("The rain falls.\n\n[TABLE]\nSAY: hi"), {
+    ok: true,
+    prose: "The rain falls.",
+  });
+  assert.deepEqual(normalizeNarratorProse("The rain falls.\n```"), { ok: true, prose: "The rain falls." });
+  assert.equal(normalizeNarratorProse("   ").ok, false);
+  assert.equal(normalizeNarratorProse("x".repeat(12001)).ok, false);
+  assert.equal(normalizeNarratorProse("x".repeat(12000)).ok, true);
+  assert.equal(recapFromProse("One sentence. Two sentence."), "One sentence.");
+  assert.equal(recapFromProse("x".repeat(400)).length, 300);
+  assert.equal(repairTurn("records", "short", []).content.endsWith("short"), true);
+});
+
+test("JSON extraction and fence stripping stay strict", () => {
+  assert.equal(stripJsonFence("```json\n{}\n```"), "{}");
+  assert.equal(extractJsonObject('{"a":1}').ok, true);
+  assert.equal(extractJsonObject("not json").ok, false);
+  assert.equal(classifyCompletion("{}", "stop").kind, "ok");
+  assert.equal(classifyCompletion("not json", "stop").kind, "format");
+  assert.equal(classifyCompletion("{}", "length").kind, "capacity");
 });

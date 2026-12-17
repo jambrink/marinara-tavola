@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.3.0-beta
+
+This beta release uses the 0.3 save version and the story-first turn flow. It does not open Tavola 0.2.x campaigns and does not import 0.2.x backups.
+
+### Turn flow
+
+- A fresh Say or Do action runs three calls in one job: Check decision, Narrator, and Records.
+- The Check decision call uses the Records Connection. It decides whether the action needs a roll. A failed or unavailable decision plays the action without a roll and shows a notice.
+- The Narrator writes prose only. The Records step writes records, the recap, `usedComplication`, and 0 to 3 Ideas.
+- When the Records step fails, the exact prose still commits. Tavola keeps the earlier records, shows a notice, and offers History and Correct actions.
+- Every model Turn stores three timing timestamps and per-call model metrics.
+- Turns are now schema 2.
+
+### Play
+
+- Try actions and beat display are removed. The composer has Say and Do options.
+- The story view shows plain paragraphs with only `*italic*` inline text and the action line.
+- **Ideas** start behind a collapsed button. An Idea fills the composer and never sends. An act that offers a check has no Ideas. Roll and Back off Turns can show Ideas.
+- The check decision comes before the story. The check panel shows **The GM calls for a roll**, **Your action**, the tier, the stake, and the three bands. Use Roll or Back off.
+- Waiting text shows **Deciding…**, **Writing the story**, **Updating records**, and **Finishing** with elapsed time.
+- Cancel works during **Deciding…** and **Writing the story**. Tavola hides Cancel from **Updating records** on. A refused cancel returns a 409 message and the Turn still commits.
+- Settings has a **Records model (optional)** picker. The default is **Same as Narrator**. The help text is **Decides when a roll is needed and updates records and ideas. A fast model is fine.**
+- People shows unnamed NPCs with **(name not known)**. The NPC correction form has a **Player knows the name** Yes/No select.
+- History shows the GM data block when GM notes are on. It includes timing, check decision status and model metrics, and Records status and model metrics. It never includes pre-rolled dice or the stored check result.
+
+### Pressures
+
+- A due world move is an optional complication for the Narrator.
+- A first decline keeps the move pending for its second offer. A second decline makes the move happen offscreen. Its clock advances and the event becomes an established fact for the next Turn.
+- Tavola does not select a new move on a Roll turn, a Back off turn, or after a shown move.
+- The Records step creates 0 to 3 pressures in the opening.
+
+### Saves and backups
+
+- Campaign schema is 4, Progress schema is 2, Turn schema is 2, world snapshot schema is 2, and rules version is 2 only.
+- Campaigns made with an older Tavola appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete the campaign, its Progress, and its Turns.
+- Campaigns made with a newer Tavola stay read-only and have no Remove action.
+- Backup format is 3. Format 1 and format 2 backups are refused with a message and no write.
+- Backup import checks structure, consistency, and size. It trusts stored dice, check results, moves, and clocks.
+- Opening minimum quotas, rules version 1, and old campaign readers are removed.
+
 ## 0.2.2
 
 This release removes old tooling and test weight. It also includes two play-feedback fixes.

@@ -48,22 +48,22 @@ const FLOW_STEPS = [
   { id: "setup", title: "Browser Setup: create, edit, conflict, and reload", run: runSetupStep },
   {
     id: "story",
-    title: "Scripted provider: opening, turns, check, Roll, Back off, restart replay, and GM notes",
+    title: "Scripted provider: opening, phases, Ideas, Records failure, check, Roll, Back off, and GM notes",
     run: runStoryStep,
   },
   {
     id: "history",
-    title: "Scripted provider: regenerate, Previous version, and save point load",
+    title: "Scripted provider: regenerate with a copied check, History GM data, and save points",
     run: runHistoryStep,
   },
   {
     id: "backup",
-    title: "Scripted provider: backup export, hidden import, remap, and play",
+    title: "Scripted provider: format 3 backup export, hidden import, remap, and play",
     run: runBackupStep,
   },
   {
     id: "responsive",
-    title: "Play at 390 CSS px and 200% text: overflow, labels, and keyboard",
+    title: "Play at 390 CSS px and 200% text: overflow, labels, Ideas, and keyboard",
     run: runResponsiveStep,
   },
 ];

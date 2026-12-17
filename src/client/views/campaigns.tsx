@@ -1,6 +1,13 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
-import { importCampaignBackup, listCampaigns, toMappedError, type CampaignSummary } from "../api.ts";
 import {
+  importCampaignBackup,
+  listCampaigns,
+  removeCampaign,
+  toMappedError,
+  type CampaignSummary,
+} from "../api.ts";
+import {
+  campaignRemoveAvailable,
   campaignRowAction,
   campaignStateLabel,
   clientError,
@@ -34,6 +41,9 @@ export function CampaignsView({
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState<MappedError | null>(null);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
+  const [removeTargetId, setRemoveTargetId] = useState<string | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<MappedError | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,6 +144,24 @@ export function CampaignsView({
     }
   };
 
+  const submitRemove = async (campaignId: string, title: string) => {
+    if (removeBusy) return;
+    setRemoveBusy(true);
+    setRemoveError(null);
+    try {
+      await removeCampaign(campaignId);
+      setRemoveTargetId(null);
+      onAnnounce(`Removed ${title}.`);
+      setReloadKey((value) => value + 1);
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      setRemoveError(mapped);
+      onAnnounce(`The campaign was not removed. ${clipText(mapped.message)}`);
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
+
   return (
     <section
       className="tavola-section"
@@ -228,10 +256,16 @@ export function CampaignsView({
         </p>
       ) : null}
 
+      {removeError ? (
+        <ErrorBox title="Could not remove the campaign" error={removeError} testId="campaign-remove-error" />
+      ) : null}
+
       {loadState === "ready" && campaigns.length > 0 ? (
         <ul className="tavola-list" data-testid="campaign-list">
           {campaigns.map((campaign) => {
             const action = campaignRowAction(campaign.state);
+            const removable = campaignRemoveAvailable(campaign.state);
+            const confirming = removeTargetId === campaign.id;
             const title = campaign.title || "Untitled campaign";
             return (
               <li
@@ -252,6 +286,29 @@ export function CampaignsView({
                   <span className="tavola-muted" data-testid="campaign-last-activity">
                     Last activity {formatUpdatedAt(campaign.lastActivityAt ?? campaign.updatedAt, locale)}
                   </span>
+                  {confirming ? (
+                    <div className="tavola-stack" data-testid="campaign-remove-confirm-box">
+                      <p>Remove this campaign? Its progress and all its turns will be deleted.</p>
+                      <div className="tavola-actions">
+                        <button
+                          type="button"
+                          data-testid="campaign-remove-confirm"
+                          disabled={removeBusy}
+                          onClick={() => void submitRemove(campaign.id, title)}
+                        >
+                          {removeBusy ? "Removing..." : "Confirm remove"}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="campaign-remove-cancel"
+                          disabled={removeBusy}
+                          onClick={() => setRemoveTargetId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
                 {action ? (
                   <button
@@ -261,6 +318,20 @@ export function CampaignsView({
                     onClick={() => onOpen(campaign.id, action.screen)}
                   >
                     {action.label}
+                  </button>
+                ) : null}
+                {removable && !confirming ? (
+                  <button
+                    type="button"
+                    data-testid="campaign-remove"
+                    aria-label={`Remove: ${title}`}
+                    disabled={removeBusy}
+                    onClick={() => {
+                      setRemoveError(null);
+                      setRemoveTargetId(campaign.id);
+                    }}
+                  >
+                    Remove
                   </button>
                 ) : null}
               </li>

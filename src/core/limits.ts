@@ -1,16 +1,23 @@
 export const PLAYER_REF = "player";
 
-export const BEAT_KINDS = ["narration", "dialogue", "thought", "whisper"] as const;
-export type BeatKind = (typeof BEAT_KINDS)[number];
-
-export const CHOICE_KINDS = ["say", "do", "try"] as const;
-export type ChoiceKind = (typeof CHOICE_KINDS)[number];
-
-// Ordinary turn actions. A Try action requires one valid top-level check.
-export const ACT_ACTION_KINDS = ["say", "do", "try"] as const;
+// Player actions in the 0.3 pipeline are Say and Do. The Check decision step
+// decides whether the action needs a roll.
+export const ACT_ACTION_KINDS = ["say", "do"] as const;
 export type ActActionKind = (typeof ACT_ACTION_KINDS)[number];
+export const TURN_ACT_ACTION_KINDS = ACT_ACTION_KINDS;
+export type TurnActActionKind = ActActionKind;
 
-export const MOVE_ACK_OUTCOMES = ["shown", "changed", "deferred"] as const;
+export const SUGGESTION_KINDS = ["say", "do"] as const;
+export type SuggestionKind = (typeof SUGGESTION_KINDS)[number];
+
+export interface TurnSuggestion {
+  kind: SuggestionKind;
+  text: string;
+}
+
+// Stored world-move acknowledgements. A Turn uses shown (complication used)
+// or deferred (not used).
+export const MOVE_ACK_OUTCOMES = ["shown", "deferred"] as const;
 export type MoveAckOutcome = (typeof MOVE_ACK_OUTCOMES)[number];
 
 export const QUEST_KINDS = ["main", "side", "personal"] as const;
@@ -34,19 +41,15 @@ export const FACT_KINDS = [
 export type FactKind = (typeof FACT_KINDS)[number];
 
 export const PROBE_LIMITS = Object.freeze({
-  beatsMin: 1,
-  beatsMax: 24,
-  beatTextMax: 2000,
-  speakerMax: 80,
-  expressionMax: 40,
   recapMax: 300,
-  choicesMax: 4,
-  choiceTextMax: 240,
+  proseMax: 12000,
+  suggestionsMax: 3,
+  suggestionTextMax: 240,
   checkCountMin: 1,
   checkCountMax: 12,
   checkSidesMin: 2,
   checkSidesMax: 100,
-  // Stake, onCost, and onMiss use at most 300 Unicode code points.
+  // Stake, onCost, onMiss, and check decision text use at most 300 Unicode code points.
   checkTextMax: 300,
   moveIdMax: 120,
   opsPerKindMax: 4,

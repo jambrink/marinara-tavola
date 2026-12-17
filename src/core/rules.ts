@@ -1,4 +1,4 @@
-export const RULES_VERSION = 1 as const;
+export const RULES_VERSION = 2 as const;
 
 export interface RulesCaps {
   readonly npcs: number;
@@ -21,22 +21,14 @@ export interface RulesTable {
   readonly moveDeliveriesBeforeOffscreen: number;
   readonly caps: RulesCaps;
   readonly budgets: RulesBudgets;
-  readonly opening: {
-    readonly pressuresRecommendedMin: number;
-    readonly pressuresRecommendedMax: number;
-    readonly pressuresMin: number;
-    readonly beatsTargetMin: number;
-    readonly beatsTargetMax: number;
-    readonly choicesTargetMin: number;
-    readonly choicesTargetMax: number;
-  };
 }
 
-const RULES_V1_OBJECT: RulesTable = Object.freeze({
+// The only rules set in 0.3.0. There is one save version and one rules version.
+export const RULES: RulesTable = Object.freeze({
   version: RULES_VERSION,
   clockSegments: 4,
-  pressureCadence: Object.freeze([3, 4, 5, 6]),
-  // A move survives one committed model delivery without shown/changed
+  pressureCadence: Object.freeze([4, 6, 8]),
+  // A move survives one committed model delivery without shown
   // acknowledgment. The second committed delivery records it offscreen.
   moveDeliveriesBeforeOffscreen: 2,
   caps: Object.freeze({
@@ -51,25 +43,10 @@ const RULES_V1_OBJECT: RulesTable = Object.freeze({
     snapshotCharacters: 160000,
     turnCharacters: 200000,
   }),
-  opening: Object.freeze({
-    pressuresRecommendedMin: 2,
-    pressuresRecommendedMax: 3,
-    pressuresMin: 1,
-    beatsTargetMin: 4,
-    beatsTargetMax: 8,
-    choicesTargetMin: 2,
-    choicesTargetMax: 4,
-  }),
 });
-
-const RULES_BY_VERSION: Readonly<Record<number, RulesTable>> = Object.freeze({
-  1: RULES_V1_OBJECT,
-});
-
-export const RULES_V1 = RULES_V1_OBJECT;
 
 export function rulesForVersion(version: number): RulesTable | null {
-  return RULES_BY_VERSION[version] ?? null;
+  return version === RULES_VERSION ? RULES : null;
 }
 
 export function pressureCadenceForVersion(version: number, acceptedIndex: number): number | null {

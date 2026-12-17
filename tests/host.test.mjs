@@ -65,6 +65,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "POST /campaigns/:id/head",
       "POST /campaigns/:id/opening",
       "POST /campaigns/:id/regenerate",
+      "POST /campaigns/:id/remove",
       "POST /campaigns/:id/roll",
       "POST /campaigns/:id/save-points",
       "POST /campaigns/:id/save-points/:savePointId/remove",
@@ -80,7 +81,8 @@ test("activate registers routes under /api/tavola and campaign create, list, get
 
   const created = await createCampaign(host.invoke);
   assert.equal(created.revision, 1);
-  assert.equal(created.campaign.schemaVersion, 3);
+  assert.equal(created.campaign.schemaVersion, 4);
+  assert.equal(created.campaign.rulesVersion, 2);
   assert.equal(Object.hasOwn(created.campaign, "seed"), false);
   assert.match(created.campaign.id, /^tavola:campaign:[0-9a-f-]{36}$/);
   assert.equal(created.campaign.title, "Flooded City");
@@ -102,6 +104,13 @@ test("activate registers routes under /api/tavola and campaign create, list, get
   assert.equal(missing.status, 404);
   const badId = await host.invoke("GET", "/campaigns/not-an-id");
   assert.equal(badId.status, 400);
+  for (const invalid of ["not-an-id", "tavola:campaign:bad"]) {
+    const badRemove = await host.invoke("POST", `/campaigns/${invalid}/remove`);
+    assert.equal(badRemove.status, 400, invalid);
+    assert.equal(badRemove.body.error, "invalid_input", invalid);
+    assert.deepEqual(badRemove.body.issues, [{ path: "id", code: "id.invalid" }], invalid);
+  }
+  assert.equal(host.documents.calls.remove, 0);
 });
 
 test("duplicate create does not overwrite the existing document", async () => {
@@ -140,11 +149,15 @@ test("patch checks expectedRevision and returns a conflict without overwriting",
     expectedRevision: 1,
     title: "Newer title",
     tone: "grim",
+    recordsConnectionId: "conn-records",
+    openingPlan: "Start at the east dock.",
   });
   assert.equal(first.status, 200);
   assert.equal(first.body.revision, 2);
   assert.equal(first.body.campaign.title, "Newer title");
   assert.equal(first.body.campaign.tone, "grim");
+  assert.equal(first.body.campaign.recordsConnectionId, "conn-records");
+  assert.equal(first.body.campaign.openingPlan, "Start at the east dock.");
 
   const stale = await host.invoke("PATCH", `/campaigns/${id}`, {
     expectedRevision: 1,
@@ -158,6 +171,25 @@ test("patch checks expectedRevision and returns a conflict without overwriting",
   assert.equal(detail.body.revision, 2);
   assert.equal(detail.body.campaign.title, "Newer title");
   assert.equal(detail.body.campaign.tone, "grim");
+  assert.equal(detail.body.campaign.recordsConnectionId, "conn-records");
+  assert.equal(detail.body.campaign.openingPlan, "Start at the east dock.");
+
+  const reserved = await host.invoke("PATCH", `/campaigns/${id}`, {
+    expectedRevision: 2,
+    recordsConnectionId: "random",
+  });
+  assert.equal(reserved.status, 400);
+  assert.ok(
+    reserved.body.issues.some(
+      (entry) => entry.path === "recordsConnectionId" && entry.code === "recordsConnectionId.reserved",
+    ),
+  );
+  const longPlan = await host.invoke("PATCH", `/campaigns/${id}`, {
+    expectedRevision: 2,
+    openingPlan: "p".repeat(4001),
+  });
+  assert.equal(longPlan.status, 400);
+  assert.ok(longPlan.body.issues.some((entry) => entry.code === "openingPlan.too_long"));
 });
 
 test("invalid and oversized inputs fail before document writes or model calls", async (t) => {

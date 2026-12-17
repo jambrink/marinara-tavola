@@ -1,24 +1,48 @@
 import { prepareCampaignFirstMutation, validateCampaignDocument, type Campaign } from "../core/campaign.ts";
 import { isPlainObject, type ValidationIssue } from "../core/issues.ts";
 import { TURN_ID_PREFIX, isValidTurnId } from "../core/ids.ts";
-import { createEmptyWorldSnapshot, type WorldSnapshot } from "../core/world.ts";
-import { boundNotices, makeNotice } from "../core/notices.ts";
-import { evaluateOpeningResponse, openingRepairIssues, type OpeningOutcome } from "../core/opening.ts";
-import { evaluateActResponse, actRepairIssues, type ActOutcome } from "../core/act.ts";
-import { CHECK_ID_PATTERN } from "../core/check.ts";
+import { createEmptyWorldSnapshot, type PendingMove, type WorldSnapshot } from "../core/world.ts";
+import { boundNotices, makeNotice, type Notice } from "../core/notices.ts";
 import {
-  evaluateBackOffResponse,
-  evaluateRollResponse,
-  backOffRepairIssues,
-  rollRepairIssues,
-  type BackOffOutcome,
-  type RollOutcome,
-} from "../core/check-turns.ts";
+  CHECK_ID_PATTERN,
+  cloneCheckOffer,
+  type CheckOffer,
+  type CheckResult,
+  type PendingCheck,
+} from "../core/check.ts";
 import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } from "../core/correction.ts";
-import { targetCheckWasRevealed } from "../core/history.ts";
-import { deliveredMoveForTurn } from "../core/moves.ts";
+import { skipAncestor, targetCheckWasRevealed } from "../core/history.ts";
+import { deliveredMoveForTurn, type MoveSkipFrom, type MoveTurnKind, type TurnMove } from "../core/moves.ts";
 import { copiedCheckForTarget, copiedMoveForTarget, type RegenerationPolicy } from "../core/regenerate.ts";
 import { rulesForVersion, RULES_VERSION } from "../core/rules.ts";
+import {
+  existingFromSnapshot,
+  isStateCapacityFailure,
+  reduceSnapshotResponse,
+  type ReduceSnapshotOptions,
+} from "../core/reducer.ts";
+import {
+  validateRecordsResponse,
+  type ExistingRecords,
+  type ProbeResponse,
+  type ValidatedChanges,
+} from "../core/response.ts";
+import {
+  CHECK_DECISION_FAILED_FAILURE_CODE,
+  CHECK_DECISION_FAILED_NOTICE_MESSAGE,
+  validateCheckDecision,
+} from "../core/decision.ts";
+import {
+  fitNarratorMessages,
+  fitSideMessages,
+  normalizeNarratorProse,
+  recapFromProse,
+  type DecisionPromptInput,
+  type NarratorHistoryTurn,
+  type NarratorPromptInput,
+  type PromptMessage,
+  type RecordsPromptInput,
+} from "../core/prompt.ts";
 import {
   checkCorrectionCommitBudget,
   checkTurnDocumentBudget,
@@ -26,16 +50,7 @@ import {
   recordIdsIn,
   snapshotBudgetCharacters,
 } from "../core/budget.ts";
-import {
-  buildOpeningMessages,
-  buildOpeningRepairMessages,
-  fitActMessages,
-  fitActRepairMessages,
-  type ActPromptInput,
-  type ActPromptRecap,
-  type ActPromptTurn,
-} from "../core/prompt.ts";
-import { PROBE_LIMITS, type ActActionKind } from "../core/limits.ts";
+import { PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
 import {
   PROGRESS_SCHEMA_VERSION,
   progressNodeFromTurn,
@@ -46,8 +61,10 @@ import {
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
+  STATE_OVER_BUDGET_ERROR_MESSAGE,
   UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS,
   computeMaxTokens,
+  generateText,
   generateWithRepair,
   type GenerationMetrics,
   type GeneratorEvaluation,
@@ -56,10 +73,11 @@ import {
 import type {
   CapabilityDocumentRecord,
   CapabilityLanguageModelHost,
+  CapabilityLanguageModelMessage,
   CapabilityResolvedLanguageModel,
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
-import { invalidInput, issue, type RouteResult } from "./http.ts";
+import { invalidInput, issue, unsupportedCampaign, type RouteResult } from "./http.ts";
 import {
   REQUEST_ID_PATTERN,
   deriveRngKey,
@@ -68,29 +86,32 @@ import {
   sha256Hex,
 } from "./identity.ts";
 import { JobManager, type JobError, type TurnJobKind, type TurnJobLookup } from "./jobs.ts";
-import { resolveNarratorModel } from "./model-resolve.ts";
+import { resolveNarratorModel, resolveRecordsModel } from "./model-resolve.ts";
 import { CampaignQueue } from "./queue.ts";
 import { clearInflightForRequest, recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
-import type { CampaignRecordRead, TavolaDocumentStore } from "./store.ts";
+import {
+  worstUnsupportedCampaignReason,
+  type CampaignRecordRead,
+  type TavolaDocumentStore,
+} from "./store.ts";
 import {
   TURN_SCHEMA_VERSION,
   validateTurnDocument,
   type TurnActRequestTuple,
   type TurnBackOffRequestTuple,
+  type TurnCheckDecisionInfo,
   type TurnCorrectionRequestTuple,
   type TurnDocument,
   type TurnModelInfo,
   type TurnOpeningRequestTuple,
+  type TurnRecordsInfo,
   type TurnRequestTuple,
+  type TurnRoll,
   type TurnRollRequestTuple,
+  type TurnSuggestion,
+  type TurnTiming,
 } from "../core/turn.ts";
 
-export type OpeningSuccessOutcome = Extract<OpeningOutcome, { ok: true }>;
-export type ActSuccessOutcome = Extract<ActOutcome, { ok: true }>;
-export type RollSuccessOutcome = Extract<RollOutcome, { ok: true }>;
-export type BackOffSuccessOutcome = Extract<BackOffOutcome, { ok: true }>;
-type ModelSuccessOutcome =
-  OpeningSuccessOutcome | ActSuccessOutcome | RollSuccessOutcome | BackOffSuccessOutcome;
 type ModelRequestTuple =
   TurnOpeningRequestTuple | TurnActRequestTuple | TurnRollRequestTuple | TurnBackOffRequestTuple;
 
@@ -137,11 +158,73 @@ interface ModelJobContext {
   guardHeadTurnId: string | null;
   campaign: Campaign;
   model: CapabilityResolvedLanguageModel;
+  recordsModel: CapabilityResolvedLanguageModel;
+  requestedAt: string;
   kind: TurnJobKind;
   parentSnapshot: WorldSnapshot;
-  action: { kind: ActActionKind; text: string } | null;
+  action: { kind: TurnActActionKind; text: string } | null;
   pathNodes: ProgressNode[];
   regeneration?: RegenerationPolicy;
+}
+
+interface DecisionStepResult {
+  info: TurnCheckDecisionInfo;
+  offer: CheckOffer | null;
+  notices: Notice[];
+}
+
+interface RecordsStepResult {
+  response: ProbeResponse;
+  notices: Notice[];
+  records: TurnRecordsInfo;
+  failureCode: string | null;
+  snapshot: WorldSnapshot;
+  operations: ValidatedChanges;
+  move: TurnMove | null;
+}
+
+interface DecisionCallValue {
+  status: "check" | "none" | "failed";
+  offer?: CheckOffer;
+  linkDropped?: boolean;
+  failureCode?: string;
+}
+
+interface RecordsCallValue {
+  response: ProbeResponse;
+  notices: Notice[];
+}
+
+interface TimingState {
+  requestedAt: string;
+  startedAt: string | null;
+  proseReadyAt: string | null;
+}
+
+interface PromptHistory {
+  recentTurns: NarratorHistoryTurn[];
+  olderRecaps: { storyPoint: number; recap: string }[];
+  decisionTurns: { storyPoint: number; prose: string }[];
+  skipFrom: MoveSkipFrom | null;
+}
+
+interface NarratorStepResult {
+  prose: string;
+  metrics: GenerationMetrics;
+}
+
+interface ModelJobResult {
+  response: TurnDocument["response"];
+  roll: TurnRoll | null;
+  backOff: TurnDocument["backOff"];
+  move: TurnMove | null;
+  operations: ValidatedChanges;
+  notices: Notice[];
+  stateAfter: WorldSnapshot;
+  modelMetrics: GenerationMetrics;
+  records: TurnRecordsInfo;
+  checkDecision: TurnCheckDecisionInfo | null;
+  timing: TurnTiming;
 }
 
 export type OpeningBodyValidation =
@@ -152,7 +235,7 @@ export type ActBodyValidation =
       ok: true;
       requestId: string;
       expectedHeadRequestId: string;
-      action: { kind: ActActionKind; text: string };
+      action: { kind: TurnActActionKind; text: string };
     }
   | { ok: false; issues: ValidationIssue[] };
 
@@ -222,7 +305,7 @@ export function validateActBody(body: unknown): ActBodyValidation {
   } else {
     expectedHeadRequestId = body.expectedHeadRequestId;
   }
-  let action: { kind: ActActionKind; text: string } | null = null;
+  let action: { kind: TurnActActionKind; text: string } | null = null;
   if (!isPlainObject(body.action)) {
     issues.push(issue("action", "action.type"));
   } else {
@@ -232,7 +315,7 @@ export function validateActBody(body: unknown): ActBodyValidation {
     const kind = body.action.kind;
     const text = body.action.text;
     let kindValid = false;
-    if (typeof kind !== "string" || (kind !== "say" && kind !== "do" && kind !== "try")) {
+    if (typeof kind !== "string" || !(TURN_ACT_ACTION_KINDS as readonly string[]).includes(kind)) {
       issues.push(issue("action.kind", "action.kind"));
     } else {
       kindValid = true;
@@ -246,7 +329,7 @@ export function validateActBody(body: unknown): ActBodyValidation {
       } else if (trimmed.length > PROBE_LIMITS.actionTextMax) {
         issues.push(issue("action.text", "action.text.too_long"));
       } else if (kindValid) {
-        action = { kind: kind as ActActionKind, text: trimmed };
+        action = { kind: kind as TurnActActionKind, text: trimmed };
       }
     }
   }
@@ -415,120 +498,16 @@ function mapGenerationError(error: unknown, kind: TurnJobKind): JobError {
       return {
         code: "semantic_invalid",
         message:
-          kind === "opening"
-            ? "The model response could not establish a playable opening after one repair attempt."
-            : "The model response could not be committed after one repair attempt.",
+          error.message.trim().length > 0
+            ? error.message
+            : kind === "opening"
+              ? "The model response could not establish a playable opening after one repair attempt."
+              : "The model response could not be committed after one repair attempt.",
       };
     }
     return { code: error.code, message: error.message };
   }
   return { code: "internal", message: `The ${kindLabel(kind)} failed.` };
-}
-
-function openingEvaluate(
-  raw: unknown,
-  input: { requestId: string; rngKey: string; parent: WorldSnapshot },
-): GeneratorEvaluation<OpeningSuccessOutcome> {
-  const outcome = evaluateOpeningResponse({
-    raw,
-    probeId: input.requestId,
-    rngKey: input.rngKey,
-    parent: input.parent,
-    storyPoint: 1,
-    rulesVersion: 1,
-  });
-  if (outcome.ok) {
-    return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
-  }
-  return {
-    ok: false,
-    failure: outcome.failure,
-    formatErrors: outcome.formatErrors,
-    semanticErrors: outcome.semanticErrors,
-    repairIssues: openingRepairIssues(outcome),
-  };
-}
-
-function actEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<ActSuccessOutcome> {
-  const outcome = evaluateActResponse({
-    raw,
-    probeId: ctx.requestId,
-    rngKey: ctx.rngKey,
-    parent: ctx.parentSnapshot,
-    storyPoint: ctx.storyPoint,
-    rulesVersion: ctx.rulesVersion,
-    ...(ctx.action ? { actionKind: ctx.action.kind } : {}),
-    seed: ctx.campaign.seed,
-    sha256: sha256Hex,
-    ...(ctx.regeneration ? { regeneration: ctx.regeneration } : {}),
-  });
-  if (outcome.ok) {
-    return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
-  }
-  return {
-    ok: false,
-    failure: outcome.failure,
-    formatErrors: outcome.formatErrors,
-    semanticErrors: outcome.semanticErrors,
-    repairIssues: actRepairIssues(outcome),
-  };
-}
-
-function resolvingCheckId(ctx: ModelJobContext): string {
-  if (ctx.requestTuple.kind === "roll" || ctx.requestTuple.kind === "back_off") {
-    return ctx.requestTuple.checkId;
-  }
-  throw new Error("A resolving turn needs a check id.");
-}
-
-function rollEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<RollSuccessOutcome> {
-  const outcome = evaluateRollResponse({
-    raw,
-    probeId: ctx.requestId,
-    rngKey: ctx.rngKey,
-    parent: ctx.parentSnapshot,
-    storyPoint: ctx.storyPoint,
-    rulesVersion: ctx.rulesVersion,
-    checkId: resolvingCheckId(ctx),
-    seed: ctx.campaign.seed,
-    sha256: sha256Hex,
-    ...(ctx.regeneration ? { regeneration: ctx.regeneration } : {}),
-  });
-  if (outcome.ok) {
-    return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
-  }
-  return {
-    ok: false,
-    failure: outcome.failure === "invalid_request" ? "response_semantic" : outcome.failure,
-    formatErrors: outcome.formatErrors,
-    semanticErrors: outcome.semanticErrors,
-    repairIssues: rollRepairIssues(outcome),
-  };
-}
-
-function backOffEvaluate(raw: unknown, ctx: ModelJobContext): GeneratorEvaluation<BackOffSuccessOutcome> {
-  const outcome = evaluateBackOffResponse({
-    raw,
-    probeId: ctx.requestId,
-    rngKey: ctx.rngKey,
-    parent: ctx.parentSnapshot,
-    storyPoint: ctx.storyPoint,
-    rulesVersion: ctx.rulesVersion,
-    checkId: resolvingCheckId(ctx),
-    seed: ctx.campaign.seed,
-    sha256: sha256Hex,
-    ...(ctx.regeneration ? { regeneration: ctx.regeneration } : {}),
-  });
-  if (outcome.ok) {
-    return { ok: true, value: outcome, semanticErrors: outcome.semanticErrors };
-  }
-  return {
-    ok: false,
-    failure: outcome.failure === "invalid_request" ? "response_semantic" : outcome.failure,
-    formatErrors: outcome.formatErrors,
-    semanticErrors: outcome.semanticErrors,
-    repairIssues: backOffRepairIssues(outcome),
-  };
 }
 
 function settingsSnapshotOf(campaign: Campaign): Campaign {
@@ -585,7 +564,7 @@ export class TurnPipeline {
     campaignId: string,
     requestId: string,
     expectedHeadRequestId: string,
-    action: { kind: ActActionKind; text: string },
+    action: { kind: TurnActActionKind; text: string },
   ): Promise<RouteResult> {
     const requestTuple: TurnActRequestTuple = {
       kind: "act",
@@ -745,6 +724,9 @@ export class TurnPipeline {
     const targetNode = progress.nodes.find((node) => node.turnId === targetTurnId) ?? null;
     if (targetNode && targetNode.lost !== true && targetNode.kind !== "correction") {
       const targetRead = await this.store.readTurn(targetTurnId);
+      if (!targetRead.ok && targetRead.reason !== "not_found") {
+        return unsupportedCampaign(targetRead.reason);
+      }
       if (targetRead.ok) {
         const built = this.buildRegenerateTuple({
           campaignId,
@@ -832,10 +814,7 @@ export class TurnPipeline {
           body: { error: "regenerate_lost", message: "The regenerate target turn could not be loaded." },
         };
       }
-      return {
-        status: 500,
-        body: { error: "stored_invalid", message: "The regenerate target turn document is not valid." },
-      };
+      return unsupportedCampaign(targetRead.reason);
     }
     const targetTurn = targetRead.turn;
     const built = this.buildRegenerateTuple({
@@ -896,7 +875,7 @@ export class TurnPipeline {
     let pathNodes: ProgressNode[];
     let storyPoint: number;
     let rulesVersion: number;
-    let action: { kind: ActActionKind; text: string } | null;
+    let action: { kind: TurnActActionKind; text: string } | null;
     if (targetNode.kind === "opening") {
       parentId = null;
       guardHeadTurnId = targetNode.turnId;
@@ -915,7 +894,17 @@ export class TurnPipeline {
         };
       }
       const parentRead = await this.store.readTurn(parentId);
-      if (!parentRead.ok || parentRead.turn.campaignId !== campaignId) {
+      if (!parentRead.ok) {
+        if (parentRead.reason !== "not_found") return unsupportedCampaign(parentRead.reason);
+        return {
+          status: 409,
+          body: {
+            error: "regenerate_lost",
+            message: "The parent turn for this regenerate target could not be loaded.",
+          },
+        };
+      }
+      if (parentRead.turn.campaignId !== campaignId) {
         return {
           status: 409,
           body: {
@@ -938,6 +927,13 @@ export class TurnPipeline {
 
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;
+    const resolvedRecords = await resolveRecordsModel(
+      this.languageModels,
+      this.logger,
+      campaign,
+      resolved.model,
+    );
+    if (!resolvedRecords.ok) return resolvedRecords.result;
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
@@ -1000,6 +996,8 @@ export class TurnPipeline {
       guardHeadTurnId,
       campaign: settingsSnapshot,
       model: resolved.model,
+      recordsModel: resolvedRecords.model,
+      requestedAt: startedAt,
       kind,
       parentSnapshot,
       action,
@@ -1014,6 +1012,7 @@ export class TurnPipeline {
       requestHash,
       turnId,
       kind,
+      initialPhase: "writing",
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -1048,21 +1047,11 @@ export class TurnPipeline {
           result: { status: 404, body: { error: "not_found", message: "Campaign not found." } },
         };
       }
-      if (read.reason === "unsupported") {
-        return {
-          ok: false,
-          result: {
-            status: 409,
-            body: { error: "unsupported", message: "This campaign uses a newer schema version." },
-          },
-        };
-      }
       return {
         ok: false,
-        result: {
-          status: 500,
-          body: { error: "stored_invalid", message: "The stored campaign document is not valid." },
-        },
+        result: unsupportedCampaign(
+          await worstUnsupportedCampaignReason(this.store, campaignId, read.reason),
+        ),
       };
     }
     if (read.campaign.lifecycle === "importing") {
@@ -1078,6 +1067,9 @@ export class TurnPipeline {
 
     const recovery = await recoverCampaignProgress(this.store, this.jobs, campaign, this.now);
     if (!recovery.ok) {
+      if (recovery.reason === "unsupported") {
+        return { ok: false, result: unsupportedCampaign(recovery.kind) };
+      }
       if (recovery.reason === "invalid_progress") {
         return {
           ok: false,
@@ -1200,7 +1192,8 @@ export class TurnPipeline {
           body: { error: "turn_lost", message: "The stored turn for this request was lost." },
         };
       }
-      if (!body.ok || body.turn.campaignId !== campaignId) {
+      if (!body.ok) return unsupportedCampaign(body.reason);
+      if (body.turn.campaignId !== campaignId) {
         return {
           status: 500,
           body: { error: "stored_invalid", message: "The stored turn document is not valid." },
@@ -1222,6 +1215,15 @@ export class TurnPipeline {
         return {
           status: 200,
           body: { status: "committed", turnId: existingJob.committedTurnId ?? existingJob.turnId },
+        };
+      }
+      if (existingJob.error?.code === "interrupted") {
+        return {
+          status: 409,
+          body: {
+            error: "interrupted",
+            message: "This request was interrupted before it finished. Start a new request.",
+          },
         };
       }
       return {
@@ -1376,6 +1378,13 @@ export class TurnPipeline {
 
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;
+    const resolvedRecords = await resolveRecordsModel(
+      this.languageModels,
+      this.logger,
+      campaign,
+      resolved.model,
+    );
+    if (!resolvedRecords.ok) return resolvedRecords.result;
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
@@ -1418,13 +1427,15 @@ export class TurnPipeline {
       turnId,
       rngKey,
       storyPoint: 1,
-      rulesVersion: 1,
+      rulesVersion: RULES_VERSION,
       parentId: null,
       guardHeadTurnId,
       campaign: settingsSnapshot,
       model: resolved.model,
+      recordsModel: resolvedRecords.model,
+      requestedAt: startedAt,
       kind: "opening",
-      parentSnapshot: createEmptyWorldSnapshot({ rngKey, storyPoint: 1, rulesVersion: 1 }),
+      parentSnapshot: createEmptyWorldSnapshot({ rngKey, storyPoint: 1, rulesVersion: RULES_VERSION }),
       action: null,
       pathNodes: [],
     };
@@ -1436,6 +1447,7 @@ export class TurnPipeline {
       requestHash,
       turnId,
       kind: "opening",
+      initialPhase: "writing",
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -1494,7 +1506,17 @@ export class TurnPipeline {
     headNode: ProgressNode,
   ): Promise<{ ok: true; turn: TurnDocument } | { ok: false; result: RouteResult }> {
     const read = await this.store.readTurn(headNode.turnId);
-    if (!read.ok || read.turn.campaignId !== campaignId) {
+    if (!read.ok) {
+      if (read.reason !== "not_found") return { ok: false, result: unsupportedCampaign(read.reason) };
+      return {
+        ok: false,
+        result: {
+          status: 500,
+          body: { error: "stored_invalid", message: "The head turn document is not valid." },
+        },
+      };
+    }
+    if (read.turn.campaignId !== campaignId) {
       return {
         ok: false,
         result: {
@@ -1555,6 +1577,13 @@ export class TurnPipeline {
 
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;
+    const resolvedRecords = await resolveRecordsModel(
+      this.languageModels,
+      this.logger,
+      campaign,
+      resolved.model,
+    );
+    if (!resolvedRecords.ok) return resolvedRecords.result;
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
@@ -1605,6 +1634,8 @@ export class TurnPipeline {
       guardHeadTurnId,
       campaign: settingsSnapshot,
       model: resolved.model,
+      recordsModel: resolvedRecords.model,
+      requestedAt: startedAt,
       kind,
       parentSnapshot: headTurn.stateAfter,
       action: requestTuple.kind === "act" ? requestTuple.action : null,
@@ -1618,6 +1649,7 @@ export class TurnPipeline {
       requestHash,
       turnId,
       kind,
+      initialPhase: kind === "act" ? "deciding" : "writing",
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -1690,9 +1722,9 @@ export class TurnPipeline {
       storyPoint: correctedSnapshot.storyPoint,
       rulesVersion: correctedSnapshot.rulesVersion,
       response: {
-        beats: [],
+        prose: "",
         recap,
-        choices: [],
+        suggestions: [],
       },
       roll: null,
       backOff: null,
@@ -1700,6 +1732,13 @@ export class TurnPipeline {
       operations: { npcs: [], quests: [], facts: [], pressures: [] },
       notices: boundNotices([makeNotice("correction_applied", "", "Player correction applied.")]),
       model: null,
+      records: null,
+      checkDecision: null,
+      timing: {
+        requestedAt: createdAt,
+        startedAt: null,
+        proseReadyAt: null,
+      },
       stateAfter: correctedSnapshot,
       createdAt,
     };
@@ -1880,217 +1919,591 @@ export class TurnPipeline {
   }
 
   private async runModelJob(ctx: ModelJobContext, signal: AbortSignal): Promise<void> {
-    let outcome: GeneratorOutcome<ModelSuccessOutcome>;
+    const timing: TimingState = {
+      requestedAt: ctx.requestedAt,
+      startedAt: null,
+      proseReadyAt: null,
+    };
     try {
-      outcome =
-        ctx.kind === "opening"
-          ? await this.generateOpening(ctx, signal)
-          : await this.generateModelTurn(ctx, signal);
-    } catch (error) {
-      await this.handleGenerationFailure(ctx, error);
-      return;
-    }
-    if (!this.jobs.beginCommitting(ctx.jobId)) return;
-    try {
-      await this.queue.run(ctx.campaignId, () => this.publishModelTurn(ctx, outcome.result, outcome.metrics));
-    } catch {
-      try {
-        await this.queue.run(ctx.campaignId, () => this.handlePublicationFailure(ctx, true));
-      } catch {
-        // Publication cleanup must never throw. Failure marking is the last step.
-        try {
-          this.jobs.markFailed(ctx.jobId, {
-            code: "publication_failed",
-            message: "The turn could not be published.",
-          });
-        } catch {
-          // Ignore.
+      await this.throwIfAborted(signal);
+      const opening = ctx.kind === "opening";
+      const history = await this.loadPromptHistory(ctx);
+      const pendingCheck = ctx.parentSnapshot.pendingCheck;
+
+      let decisionInfo: TurnCheckDecisionInfo | null = null;
+      let decisionOffer: CheckOffer | null = null;
+      let decisionNotices: Notice[] = [];
+      if (ctx.kind === "act") {
+        if (ctx.regeneration !== undefined) {
+          decisionInfo = { status: "copied", model: null, failureCode: null };
+          decisionOffer = ctx.regeneration.copiedCheck?.offer ?? null;
+        } else {
+          this.jobs.setPhase(ctx.jobId, "deciding");
+          await this.throwIfAborted(signal);
+          const decisionInput = this.buildDecisionInput(ctx, history);
+          const decision = await this.runDecisionStep(ctx, signal, decisionInput, timing);
+          decisionInfo = decision.info;
+          decisionOffer = decision.offer;
+          decisionNotices = decision.notices;
+          await this.throwIfAborted(signal);
         }
       }
+
+      let rollPrompt: { offer: CheckOffer; result: CheckResult } | null = null;
+      let backOffPrompt: { offer: CheckOffer } | null = null;
+      let rollFacts: TurnRoll | null = null;
+      let backOffFacts: TurnDocument["backOff"] = null;
+      let checkOfferForTurn: CheckOffer | null = null;
+      if (ctx.kind === "roll") {
+        if (!pendingCheck) throw new Error("A roll job needs a pending check.");
+        rollPrompt = { offer: pendingCheck.offer, result: pendingCheck.result };
+        checkOfferForTurn = pendingCheck.offer;
+        rollFacts = {
+          checkId: pendingCheck.id,
+          dice: [...pendingCheck.result.dice],
+          total: pendingCheck.result.total,
+          band: pendingCheck.result.band,
+        };
+      } else if (ctx.kind === "back_off") {
+        if (!pendingCheck) throw new Error("A back off job needs a pending check.");
+        backOffPrompt = { offer: pendingCheck.offer };
+        backOffFacts = { checkId: this.resolvingCheckId(ctx) };
+      } else if (ctx.kind === "act") {
+        checkOfferForTurn = decisionOffer;
+      }
+
+      let moveText: string | null = null;
+      if (ctx.regeneration !== undefined) {
+        moveText = ctx.regeneration.storedMove?.text ?? null;
+      } else if (!opening) {
+        const rules = rulesForVersion(ctx.rulesVersion);
+        if (!rules) throw new Error("Unsupported rules version.");
+        const delivered = deliveredMoveForTurn({
+          parent: ctx.parentSnapshot,
+          storyPoint: ctx.storyPoint,
+          rulesVersion: ctx.rulesVersion,
+          rules: rules,
+          seed: ctx.campaign.seed,
+          sha256: sha256Hex,
+          turnKind: ctx.kind,
+          skipFrom: history.skipFrom,
+        });
+        if (!delivered.ok) throw new Error("Could not prepare the world move.");
+        moveText = delivered.move?.text ?? null;
+      }
+
+      this.jobs.setPhase(ctx.jobId, "writing");
+      await this.throwIfAborted(signal);
+      const narratorInput: NarratorPromptInput = {
+        campaign: ctx.campaign,
+        snapshot: ctx.parentSnapshot,
+        opening,
+        recentTurns: history.recentTurns,
+        olderRecaps: history.olderRecaps,
+        carriedEvents: ctx.parentSnapshot.carriedEvents,
+        moveText,
+        action: ctx.action,
+        checkOffer: ctx.kind === "act" ? checkOfferForTurn : null,
+        roll: rollPrompt,
+        backOff: backOffPrompt,
+      };
+      const narrator = await this.runNarratorStep(ctx, signal, narratorInput, timing);
+      await this.throwIfAborted(signal);
+
+      this.jobs.setPhase(ctx.jobId, "recording");
+      await this.throwIfAborted(signal);
+      const recordsInput: RecordsPromptInput = {
+        kind: "records",
+        campaign: ctx.campaign,
+        snapshot: ctx.parentSnapshot,
+        opening,
+        prose: narrator.prose,
+        action: ctx.action,
+        roll: rollPrompt,
+        backOff: backOffPrompt,
+        moveText,
+        ...(opening ? { openingPlan: ctx.campaign.openingPlan } : {}),
+        checkPending: ctx.kind === "act" && checkOfferForTurn !== null,
+      };
+      const records = await this.runRecordsStep(ctx, signal, recordsInput, {
+        opening,
+        prose: narrator.prose,
+        checkOffer: checkOfferForTurn,
+        skipFrom: history.skipFrom,
+      });
+      await this.throwIfAborted(signal);
+
+      this.jobs.setPhase(ctx.jobId, "finishing");
+      await this.throwIfAborted(signal);
+      const response: TurnDocument["response"] = {
+        prose: narrator.prose,
+        recap: records.response.recap,
+        suggestions: records.response.suggestions.map((suggestion) => ({
+          kind: suggestion.kind,
+          text: suggestion.text,
+        })),
+        ...(records.response.check !== undefined ? { check: records.response.check } : {}),
+      };
+      const result: ModelJobResult = {
+        response,
+        roll: rollFacts,
+        backOff: backOffFacts,
+        move: records.move,
+        operations: records.operations,
+        notices: [...decisionNotices, ...records.notices],
+        stateAfter: records.snapshot,
+        modelMetrics: narrator.metrics,
+        records: records.records,
+        checkDecision: ctx.kind === "act" ? decisionInfo : null,
+        timing: {
+          requestedAt: timing.requestedAt,
+          startedAt: timing.startedAt,
+          proseReadyAt: timing.proseReadyAt,
+        },
+      };
+      if (!this.jobs.beginCommitting(ctx.jobId)) return;
+      try {
+        await this.queue.run(ctx.campaignId, () => this.publishModelTurn(ctx, result, signal));
+      } catch {
+        try {
+          await this.queue.run(ctx.campaignId, () => this.handlePublicationFailure(ctx, true));
+        } catch {
+          try {
+            this.jobs.markFailed(ctx.jobId, {
+              code: "publication_failed",
+              message: "The turn could not be published.",
+            });
+          } catch {
+            // Ignore.
+          }
+        }
+      }
+    } catch (error) {
+      await this.handleJobError(ctx, error, signal);
     }
   }
 
-  private async generateOpening(
-    ctx: ModelJobContext,
-    signal: AbortSignal,
-  ): Promise<GeneratorOutcome<ModelSuccessOutcome>> {
-    return generateWithRepair<OpeningSuccessOutcome>({
-      model: ctx.model,
-      signal,
-      buildFirstMessages: () =>
-        buildOpeningMessages(ctx.campaign, { ...(ctx.regeneration ? { regeneration: true } : {}) }),
-      buildRepairMessages: ({ previousOutput, formatErrors }) =>
-        buildOpeningRepairMessages({
-          campaign: ctx.campaign,
-          previousOutput,
-          formatErrors,
-          ...(ctx.regeneration ? { regeneration: true } : {}),
-        }),
-      evaluate: (raw) =>
-        openingEvaluate(raw, { requestId: ctx.requestId, rngKey: ctx.rngKey, parent: ctx.parentSnapshot }),
-    });
+  private hostMessages(messages: readonly PromptMessage[]): CapabilityLanguageModelMessage[] {
+    return messages.map((message) => ({ role: message.role, content: message.content }));
   }
 
-  private async buildModelPromptInput(ctx: ModelJobContext): Promise<ActPromptInput> {
-    const storyNodes = ctx.pathNodes.filter((node) => node.kind !== "correction");
-    const recentNodes = storyNodes.slice(-ACT_RECENT_TURN_WINDOW);
-    const loadedRecentIds = new Set<string>();
-    const recentTurns: ActPromptTurn[] = [];
-    for (const node of recentNodes) {
-      const read = await this.store.readTurn(node.turnId);
-      if (!read.ok || read.turn.campaignId !== ctx.campaignId) continue;
-      const turn = read.turn;
-      if (node.kind === "opening" && turn.request.kind === "opening") {
-        recentTurns.push({
-          storyPoint: turn.storyPoint,
-          action: null,
-          beats: turn.response.beats,
-        });
-        loadedRecentIds.add(node.turnId);
-        continue;
-      }
-      if (node.kind === "act" && turn.request.kind === "act") {
-        recentTurns.push({
-          storyPoint: turn.storyPoint,
-          action: turn.request.action,
-          beats: turn.response.beats,
-        });
-        loadedRecentIds.add(node.turnId);
-        continue;
-      }
-      if (node.kind === "roll" && turn.request.kind === "roll" && turn.roll) {
-        recentTurns.push({
-          storyPoint: turn.storyPoint,
-          action: null,
-          beats: turn.response.beats,
-          roll: {
-            dice: [...turn.roll.dice],
-            total: turn.roll.total,
-            band: turn.roll.band,
-          },
-        });
-        loadedRecentIds.add(node.turnId);
-        continue;
-      }
-      if (node.kind === "back_off" && turn.request.kind === "back_off" && turn.backOff) {
-        recentTurns.push({
-          storyPoint: turn.storyPoint,
-          action: null,
-          beats: turn.response.beats,
-          backOff: true,
-        });
-        loadedRecentIds.add(node.turnId);
-      }
+  private async throwIfAborted(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) throw new GenerationError("cancelled", "The request was cancelled.");
+  }
+
+  private resolvingCheckId(ctx: ModelJobContext): string {
+    if (ctx.requestTuple.kind === "roll" || ctx.requestTuple.kind === "back_off") {
+      return ctx.requestTuple.checkId;
     }
-    // A recent node whose body could not be loaded keeps its Progress recap so
-    // the story point is never lost from the prompt.
-    const pathRecaps: ActPromptRecap[] = storyNodes
-      .filter((node) => !loadedRecentIds.has(node.turnId))
-      .map((node) => ({ storyPoint: node.storyPoint, recap: node.recap }));
-    const rulesVersion = ctx.rulesVersion ?? RULES_VERSION;
-    const rules = rulesForVersion(rulesVersion);
-    if (!rules) throw new Error("Unsupported rules version.");
-    const promptInput: ActPromptInput = {
+    throw new Error("A resolving turn needs a check id.");
+  }
+
+  private buildDecisionInput(ctx: ModelJobContext, history: PromptHistory): DecisionPromptInput {
+    if (!ctx.action) throw new Error("An act decision needs an action.");
+    return {
+      kind: "decision",
       campaign: ctx.campaign,
       snapshot: ctx.parentSnapshot,
-      pathRecaps,
-      recentTurns,
-      carriedEvents: ctx.parentSnapshot.carriedEvents,
+      recentTurns: history.decisionTurns,
+      action: ctx.action,
     };
-    if (ctx.regeneration) {
-      const pending = ctx.parentSnapshot.pendingCheck;
-      let copiedCheck = null;
-      if (ctx.kind === "act") {
-        copiedCheck = ctx.regeneration.copiedCheck?.offer ?? null;
-      } else if (ctx.kind === "roll" || ctx.kind === "back_off") {
-        if (!pending) throw new Error("A resolving job needs a pending check.");
-        copiedCheck = pending.offer;
-      }
-      promptInput.regeneration = { check: copiedCheck, move: ctx.regeneration.storedMove };
-    } else {
-      const deliveredMove = deliveredMoveForTurn({
-        parent: ctx.parentSnapshot,
-        storyPoint: ctx.storyPoint,
-        rulesVersion,
-        rules,
-        seed: ctx.campaign.seed,
-        sha256: sha256Hex,
-      });
-      if (!deliveredMove.ok) throw new Error("Could not prepare the world move.");
-      promptInput.move = deliveredMove.move;
-    }
-    if (ctx.kind === "roll") {
-      const pending = ctx.parentSnapshot.pendingCheck;
-      if (!pending) throw new Error("A roll job needs a pending check.");
-      promptInput.roll = { checkId: pending.id, offer: pending.offer, result: pending.result };
-    } else if (ctx.kind === "back_off") {
-      const pending = ctx.parentSnapshot.pendingCheck;
-      if (!pending) throw new Error("A back off job needs a pending check.");
-      promptInput.backOff = { checkId: pending.id, offer: pending.offer };
-    } else {
-      if (!ctx.action) throw new Error("An act job needs an action.");
-      promptInput.action = ctx.action;
-    }
-    return promptInput;
   }
 
-  private async generateModelTurn(
+  private async loadPromptHistory(ctx: ModelJobContext): Promise<PromptHistory> {
+    const storyNodes = ctx.pathNodes.filter((node) => node.kind !== "correction");
+    const recentNodes = storyNodes.slice(-ACT_RECENT_TURN_WINDOW);
+    const recentIds = new Set(recentNodes.map((node) => node.turnId));
+    const recentTurns: NarratorHistoryTurn[] = [];
+    const loadedIds = new Set<string>();
+    for (const node of recentNodes) {
+      let read;
+      try {
+        read = await this.store.readTurn(node.turnId);
+      } catch {
+        read = null;
+      }
+      if (!read || !read.ok || read.turn.campaignId !== ctx.campaignId) continue;
+      const turn = read.turn;
+      recentTurns.push({
+        storyPoint: turn.storyPoint,
+        action: turn.kind === "act" && turn.request.kind === "act" ? turn.request.action : null,
+        prose: turn.response.prose,
+        recap: turn.response.recap,
+        ...(turn.kind === "roll" && turn.roll ? { rollBand: turn.roll.band } : {}),
+        ...(turn.kind === "back_off" ? { backOff: true } : {}),
+      });
+      loadedIds.add(node.turnId);
+    }
+    const olderRecaps: { storyPoint: number; recap: string }[] = [];
+    for (const node of storyNodes) {
+      if (recentIds.has(node.turnId) && loadedIds.has(node.turnId)) continue;
+      olderRecaps.push({ storyPoint: node.storyPoint, recap: node.recap });
+    }
+    const decisionTurns = recentTurns
+      .filter((turn) => turn.prose.trim().length > 0)
+      .slice(-2)
+      .map((turn) => ({ storyPoint: turn.storyPoint, prose: turn.prose }));
+    let skipFrom: MoveSkipFrom | null = null;
+    const ancestor = skipAncestor(ctx.pathNodes, ctx.parentId);
+    if (ancestor) {
+      let moveShown = false;
+      try {
+        const read = await this.store.readTurn(ancestor.turnId);
+        if (read.ok) moveShown = read.turn.move?.outcome === "shown" || read.turn.move?.ack === "shown";
+      } catch {
+        moveShown = false;
+      }
+      skipFrom = {
+        kind: ancestor.kind as MoveTurnKind,
+        moveShown,
+      };
+    }
+    return { recentTurns, olderRecaps, decisionTurns, skipFrom };
+  }
+
+  private async runDecisionStep(
     ctx: ModelJobContext,
     signal: AbortSignal,
-  ): Promise<GeneratorOutcome<ModelSuccessOutcome>> {
-    const promptInput = await this.buildModelPromptInput(ctx);
-    const maxCharacters = promptCharacterBudget(ctx.model);
-    const fitted = fitActMessages(promptInput, maxCharacters);
+    input: DecisionPromptInput,
+    timing: TimingState,
+  ): Promise<DecisionStepResult> {
+    const maxCharacters = promptCharacterBudget(ctx.recordsModel);
+    const fitted = fitSideMessages(input, { maxCharacters });
     if (!fitted.ok) {
-      throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+      return {
+        info: { status: "failed", model: null, failureCode: "capacity" },
+        offer: null,
+        notices: [this.checkDecisionFailedNotice()],
+      };
     }
-    const evaluate = (
-      raw: unknown,
-    ):
-      | GeneratorEvaluation<ActSuccessOutcome>
-      | GeneratorEvaluation<RollSuccessOutcome>
-      | GeneratorEvaluation<BackOffSuccessOutcome> => {
-      if (ctx.kind === "roll") return rollEvaluate(raw, ctx);
-      if (ctx.kind === "back_off") return backOffEvaluate(raw, ctx);
-      return actEvaluate(raw, ctx);
-    };
-    return generateWithRepair<ModelSuccessOutcome>({
-      model: ctx.model,
-      signal,
-      buildFirstMessages: () => fitted.messages,
-      buildRepairMessages: ({ previousOutput, formatErrors }) => {
-        const repair = fitActRepairMessages(promptInput, {
-          maxCharacters,
-          previousOutput,
-          formatErrors,
-        });
-        if (!repair.ok) {
-          throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
-        }
-        return repair.messages;
-      },
-      evaluate: evaluate as (raw: unknown) => GeneratorEvaluation<ModelSuccessOutcome>,
-    });
+    if (timing.startedAt === null) timing.startedAt = this.now();
+    try {
+      const outcome = await generateWithRepair<DecisionCallValue>({
+        model: ctx.recordsModel,
+        signal,
+        buildFirstMessages: () => this.hostMessages(fitted.messages),
+        buildRepairMessages: ({ previousOutput, formatErrors }) => {
+          const repair = fitSideMessages(input, {
+            maxCharacters,
+            repair: { previousOutput, formatErrors },
+          });
+          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          return this.hostMessages(repair.messages);
+        },
+        evaluate: (raw) => {
+          const validation = validateCheckDecision(raw, {
+            pressures: existingFromSnapshot(ctx.parentSnapshot).pressures,
+          });
+          if (!validation.ok) {
+            return {
+              ok: false,
+              failure: "format",
+              formatErrors: validation.formatErrors,
+              semanticErrors: [],
+              repairIssues: validation.formatErrors,
+            };
+          }
+          if (validation.status === "check") {
+            return {
+              ok: true,
+              value: { status: "check", offer: validation.offer, linkDropped: validation.linkDropped },
+              semanticErrors: [],
+            };
+          }
+          if (validation.status === "none") {
+            return { ok: true, value: { status: "none" }, semanticErrors: [] };
+          }
+          return {
+            ok: true,
+            value: { status: "failed", failureCode: validation.failureCode },
+            semanticErrors: [],
+          };
+        },
+      });
+      const modelInfo = modelInfoFromMetrics(outcome.metrics);
+      const value = outcome.result;
+      if (value.status === "check" && value.offer) {
+        const notices = value.linkDropped
+          ? [
+              makeNotice(
+                "check_link_dropped",
+                "checkDecision.pressureId",
+                "An inactive pressure link was removed.",
+              ),
+            ]
+          : [];
+        return {
+          info: { status: "check", model: modelInfo, failureCode: null },
+          offer: cloneCheckOffer(value.offer),
+          notices,
+        };
+      }
+      if (value.status === "none") {
+        return {
+          info: { status: "none", model: modelInfo, failureCode: null },
+          offer: null,
+          notices: [],
+        };
+      }
+      return {
+        info: {
+          status: "failed",
+          model: modelInfo,
+          failureCode: value.failureCode ?? CHECK_DECISION_FAILED_FAILURE_CODE,
+        },
+        offer: null,
+        notices: [this.checkDecisionFailedNotice()],
+      };
+    } catch (error) {
+      if (error instanceof GenerationError && error.code === "cancelled") throw error;
+      const failureCode = error instanceof GenerationError ? error.code : "internal";
+      const model =
+        error instanceof GenerationError &&
+        (error.code === "format_invalid" || error.code === "semantic_invalid") &&
+        error.metrics
+          ? modelInfoFromMetrics(error.metrics)
+          : null;
+      return {
+        info: { status: "failed", model, failureCode },
+        offer: null,
+        notices: [this.checkDecisionFailedNotice()],
+      };
+    }
   }
 
-  private async handleGenerationFailure(ctx: ModelJobContext, error: unknown): Promise<void> {
-    const current = this.jobs.getJob(ctx.jobId);
-    if (
-      !current ||
-      current.status === "cancelled" ||
-      current.status === "committed" ||
-      current.status === "failed"
-    ) {
-      return;
+  private checkDecisionFailedNotice(): Notice {
+    return makeNotice("check_decision_failed", "checkDecision", CHECK_DECISION_FAILED_NOTICE_MESSAGE);
+  }
+
+  private async runNarratorStep(
+    ctx: ModelJobContext,
+    signal: AbortSignal,
+    input: NarratorPromptInput,
+    timing: TimingState,
+  ): Promise<NarratorStepResult> {
+    const maxCharacters = promptCharacterBudget(ctx.model);
+    const fitted = fitNarratorMessages(input, maxCharacters);
+    if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+    if (timing.startedAt === null) timing.startedAt = this.now();
+    const outcome = await generateText({
+      model: ctx.model,
+      signal,
+      buildMessages: () => this.hostMessages(fitted.messages),
+    });
+    const normalized = normalizeNarratorProse(outcome.content);
+    if (!normalized.ok) {
+      throw new GenerationError(
+        "semantic_invalid",
+        "The story prose was empty or too long.",
+        outcome.metrics,
+      );
     }
-    const mapped = mapGenerationError(error, ctx.kind);
-    if (mapped.code === "cancelled") {
-      const cancelled = this.jobs.cancel(ctx.jobId, ctx.kind);
-      if (cancelled?.changed) {
-        await scheduleClearInflight(this.queue, this.store, ctx.campaignId, ctx.requestId, this.now);
+    timing.proseReadyAt = this.now();
+    return { prose: normalized.prose, metrics: outcome.metrics };
+  }
+
+  private reduceOptionsFor(
+    ctx: ModelJobContext,
+    skipFrom: MoveSkipFrom | null,
+    notices: readonly Notice[],
+  ): ReduceSnapshotOptions {
+    return {
+      kind: ctx.kind,
+      rngKey: ctx.rngKey,
+      parent: ctx.parentSnapshot,
+      storyPoint: ctx.storyPoint,
+      rulesVersion: ctx.rulesVersion,
+      seed: ctx.campaign.seed,
+      sha256: sha256Hex,
+      notices,
+      ...(ctx.kind === "roll" || ctx.kind === "back_off" ? { checkId: this.resolvingCheckId(ctx) } : {}),
+      ...(ctx.regeneration !== undefined ? { regeneration: ctx.regeneration } : {}),
+      ...(skipFrom !== null ? { skipFrom } : {}),
+    };
+  }
+
+  private async runRecordsStep(
+    ctx: ModelJobContext,
+    signal: AbortSignal,
+    input: RecordsPromptInput,
+    context: {
+      opening: boolean;
+      prose: string;
+      checkOffer: CheckOffer | null;
+      skipFrom: MoveSkipFrom | null;
+    },
+  ): Promise<RecordsStepResult> {
+    const maxCharacters = promptCharacterBudget(ctx.recordsModel);
+    const fitted = fitSideMessages(input, { maxCharacters });
+    if (!fitted.ok) {
+      return this.recordsFailure(ctx, context, {
+        failureCode: "capacity",
+        model: null,
+        baseNotices: [],
+      });
+    }
+    try {
+      const outcome = await generateWithRepair<RecordsCallValue>({
+        model: ctx.recordsModel,
+        signal,
+        buildFirstMessages: () => this.hostMessages(fitted.messages),
+        buildRepairMessages: ({ previousOutput, formatErrors }) => {
+          const repair = fitSideMessages(input, {
+            maxCharacters,
+            repair: { previousOutput, formatErrors },
+          });
+          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          return this.hostMessages(repair.messages);
+        },
+        evaluate: (raw) => {
+          const validation = validateRecordsResponse(raw, {
+            probeId: ctx.requestId,
+            opening: context.opening,
+            existing: existingFromSnapshot(ctx.parentSnapshot),
+            parentSceneLocation: ctx.parentSnapshot.scene?.location ?? "Location not recorded",
+          });
+          if (!validation.ok) {
+            return {
+              ok: false,
+              failure: "format",
+              formatErrors: validation.formatErrors,
+              semanticErrors: validation.semanticErrors,
+              repairIssues: validation.formatErrors,
+            };
+          }
+          return {
+            ok: true,
+            value: { response: validation.value, notices: validation.notices },
+            semanticErrors: validation.semanticErrors,
+          };
+        },
+      });
+      const modelInfo = modelInfoFromMetrics(outcome.metrics);
+      const responseValue = outcome.result.response;
+      const responseWithCheck: ProbeResponse = {
+        ...responseValue,
+        ...(context.checkOffer !== null ? { check: cloneCheckOffer(context.checkOffer) } : {}),
+      };
+      if (ctx.kind === "act" && context.checkOffer !== null) responseWithCheck.suggestions = [];
+      const reduced = reduceSnapshotResponse(
+        responseWithCheck,
+        this.reduceOptionsFor(ctx, context.skipFrom, outcome.result.notices),
+      );
+      if (!reduced.ok) {
+        return this.recordsFailure(ctx, context, {
+          failureCode: reduced.code,
+          model: modelInfo,
+          baseNotices: [],
+        });
       }
+      const responsePendingOffer =
+        reduced.snapshot.pendingCheck !== null ? reduced.snapshot.pendingCheck.offer : undefined;
+      const responseCheck =
+        responsePendingOffer ??
+        (ctx.kind === "roll" && context.checkOffer !== null
+          ? cloneCheckOffer(context.checkOffer)
+          : undefined);
+      const response: ProbeResponse = {
+        ...responseWithCheck,
+        ...(responseCheck !== undefined ? { check: cloneCheckOffer(responseCheck) } : {}),
+      };
+      if (responseCheck === undefined) delete response.check;
+      return {
+        response,
+        notices: reduced.notices,
+        records: { status: "applied", model: modelInfo, failureCode: null },
+        failureCode: null,
+        snapshot: reduced.snapshot,
+        operations: reduced.operations,
+        move: reduced.move,
+      };
+    } catch (error) {
+      if (error instanceof GenerationError && error.code === "cancelled") throw error;
+      const failureCode = error instanceof GenerationError ? error.code : "internal";
+      const model =
+        error instanceof GenerationError &&
+        (error.code === "format_invalid" || error.code === "semantic_invalid") &&
+        error.metrics
+          ? modelInfoFromMetrics(error.metrics)
+          : null;
+      return this.recordsFailure(ctx, context, { failureCode, model, baseNotices: [] });
+    }
+  }
+
+  private recordsFailure(
+    ctx: ModelJobContext,
+    context: {
+      opening: boolean;
+      prose: string;
+      checkOffer: CheckOffer | null;
+      skipFrom: MoveSkipFrom | null;
+    },
+    input: { failureCode: string; model: TurnModelInfo | null; baseNotices: readonly Notice[] },
+  ): RecordsStepResult {
+    const changes: ValidatedChanges = {
+      npcs: [],
+      quests: [],
+      facts: [],
+      pressures: [],
+      ...(context.opening ? { scene: { location: "Location not recorded" } } : {}),
+    };
+    const emptyResponse: ProbeResponse = {
+      recap: "",
+      suggestions: [],
+      usedComplication: false,
+      changes,
+      ...(context.checkOffer !== null ? { check: cloneCheckOffer(context.checkOffer) } : {}),
+    };
+    const reduced = reduceSnapshotResponse(emptyResponse, this.reduceOptionsFor(ctx, context.skipFrom, []));
+    if (!reduced.ok) {
+      throw new GenerationError("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
+    }
+    const pendingOffer =
+      reduced.snapshot.pendingCheck !== null ? reduced.snapshot.pendingCheck.offer : undefined;
+    const responseCheck =
+      ctx.kind === "act" && pendingOffer !== undefined
+        ? pendingOffer
+        : ctx.kind === "roll" && context.checkOffer !== null
+          ? cloneCheckOffer(context.checkOffer)
+          : undefined;
+    const response: ProbeResponse = {
+      recap: recapFromProse(context.prose),
+      suggestions: [],
+      usedComplication: false,
+      changes,
+      ...(responseCheck !== undefined ? { check: cloneCheckOffer(responseCheck) } : {}),
+    };
+    const failedNotice = makeNotice(
+      "records_failed",
+      "records",
+      "Story saved. Records were not updated for this turn. Use Correct in People, Quests, or Facts, or regenerate the turn in History.",
+    );
+    return {
+      response,
+      notices: [...input.baseNotices, failedNotice, ...reduced.notices],
+      records: { status: "failed", model: input.model, failureCode: input.failureCode },
+      failureCode: input.failureCode,
+      snapshot: reduced.snapshot,
+      operations: reduced.operations,
+      move: reduced.move,
+    };
+  }
+
+  private async handleJobError(ctx: ModelJobContext, error: unknown, signal: AbortSignal): Promise<void> {
+    const current = this.jobs.getJob(ctx.jobId);
+    if (current?.status === "cancelled") return;
+    const abortError = error instanceof GenerationError && error.code === "cancelled";
+    if (signal.aborted || abortError) {
+      this.jobs.markFailed(ctx.jobId, {
+        code: "interrupted",
+        message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
+      });
       return;
     }
+    const mapped =
+      error instanceof GenerationError
+        ? mapGenerationError(error, ctx.kind)
+        : { code: "internal", message: `The ${kindLabel(ctx.kind)} failed.` };
     this.jobs.markFailed(ctx.jobId, mapped);
     this.logger.warn("Tavola %s failed (%s)", ctx.kind, mapped.code);
     await scheduleClearInflight(this.queue, this.store, ctx.campaignId, ctx.requestId, this.now);
@@ -2130,12 +2543,17 @@ export class TurnPipeline {
 
   private async publishModelTurn(
     ctx: ModelJobContext,
-    result: ModelSuccessOutcome,
-    metrics: GenerationMetrics,
+    result: ModelJobResult,
+    signal: AbortSignal,
   ): Promise<void> {
+    if (signal.aborted) {
+      this.jobs.markFailed(ctx.jobId, {
+        code: "interrupted",
+        message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
+      });
+      return;
+    }
     const createdAt = this.now();
-    const roll = "roll" in result ? result.roll : null;
-    const backOff = ctx.requestTuple.kind === "back_off" ? { checkId: ctx.requestTuple.checkId } : null;
     const turn: TurnDocument = {
       schemaVersion: TURN_SCHEMA_VERSION,
       id: ctx.turnId,
@@ -2148,18 +2566,28 @@ export class TurnPipeline {
       storyPoint: ctx.storyPoint,
       rulesVersion: ctx.rulesVersion,
       response: {
-        beats: result.response.beats,
+        prose: result.response.prose,
         recap: result.response.recap,
-        choices: result.response.choices,
+        suggestions: result.response.suggestions.map((suggestion) => ({
+          kind: suggestion.kind,
+          text: suggestion.text,
+        })),
         ...(result.response.check !== undefined ? { check: result.response.check } : {}),
       },
-      roll,
-      backOff,
+      roll: result.roll,
+      backOff: result.backOff,
       move: result.move,
       operations: result.operations,
       notices: boundNotices(result.notices),
-      model: modelInfoFromMetrics(metrics),
-      stateAfter: result.snapshot,
+      model: modelInfoFromMetrics(result.modelMetrics),
+      records: result.records,
+      checkDecision: result.checkDecision,
+      timing: {
+        requestedAt: result.timing.requestedAt,
+        startedAt: result.timing.startedAt,
+        proseReadyAt: result.timing.proseReadyAt,
+      },
+      stateAfter: result.stateAfter,
       createdAt,
     };
     const turnBudget = checkTurnDocumentBudget(turn, ctx.rulesVersion);
@@ -2184,6 +2612,13 @@ export class TurnPipeline {
       }
       return;
     }
+    if (signal.aborted) {
+      this.jobs.markFailed(ctx.jobId, {
+        code: "interrupted",
+        message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
+      });
+      return;
+    }
     const turnValidation = validateTurnDocument(turn);
     if (!turnValidation.ok) {
       await this.handlePublicationFailure(ctx, false);
@@ -2205,8 +2640,6 @@ export class TurnPipeline {
         this.logger.warn("Tavola %s publication stopped because the inflight marker changed.", ctx.kind);
         return;
       case "ambiguous":
-        // The indexed state is unknown. The Turn and inflight marker stay for recovery.
-        // A replay with the same request id resolves it from Progress.
         this.jobs.markFailed(ctx.jobId, {
           code: "publication_unverified",
           message: UNVERIFIED_PUBLICATION_MESSAGE,

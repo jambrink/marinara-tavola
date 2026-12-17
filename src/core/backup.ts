@@ -19,13 +19,13 @@ import {
   type Progress,
   type ProgressNode,
 } from "./progress.ts";
-import { RULES_V1 } from "./rules.ts";
+import { RULES } from "./rules.ts";
 import { validateTurnDocument, type TurnDocument } from "./turn.ts";
 import type { WorldSnapshot } from "./world.ts";
 
 export const BACKUP_FORMAT = "tavola-campaign-backup" as const;
-export const BACKUP_FORMAT_VERSION = 2 as const;
-export const BACKUP_FORMAT_VERSIONS = [1, 2] as const;
+export const BACKUP_FORMAT_VERSION = 3 as const;
+export const BACKUP_FORMAT_VERSIONS = [3] as const;
 export type BackupFormatVersion = (typeof BACKUP_FORMAT_VERSIONS)[number];
 export const BACKUP_MAX_BYTES = 128 * 1024 * 1024;
 export const BACKUP_ERROR_LIMIT = 20;
@@ -707,7 +707,7 @@ export function validateBackupEnvelope(
       parentSnapshot !== null
     ) {
       const pending = turn.stateAfter.pendingMove;
-      if (pending !== null && pending.deliveries >= RULES_V1.moveDeliveriesBeforeOffscreen) {
+      if (pending !== null && pending.deliveries >= RULES.moveDeliveriesBeforeOffscreen) {
         add(
           `turns[${index}].stateAfter.pendingMove.deliveries`,
           "backup.move_delivery",

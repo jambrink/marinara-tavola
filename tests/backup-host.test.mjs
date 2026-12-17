@@ -1,1464 +1,761 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { BACKUP_MAX_BYTES } from "../src/core/backup.ts";
-import { canonicalJson } from "../src/core/canonical.ts";
-import { createTavolaService } from "../src/server/service.ts";
-import { registerTavolaRoutes } from "../src/server/routes.ts";
+import { BACKUP_FORMAT, BACKUP_FORMAT_VERSION } from "../src/core/backup.ts";
+import { campaignStateLabel } from "../src/client/pure.ts";
+import { turnListCalls } from "./fake-host.mjs";
 import {
-  campaignBody,
-  createFakeApp,
-  createFakeDocuments,
-  createFakeLanguageModels,
-  createFakeLogger,
-  actResponse,
-  defaultOpeningResponse,
-  finishHost,
+  commitAct,
+  commitRegenerate,
+  commitRoll,
+  createCampaign,
+  createHost,
+  decisionCheckReply,
+  decisionReply,
+  openCampaign,
+  openingRecordsReply,
   progressIdFor,
-  responseOk,
-  turnListCalls,
-  waitForCondition,
-  waitForOpeningJob,
+  proseReply,
+  recordsReply,
+  scriptedChat,
   writeCounts,
-} from "./fake-host.mjs";
+} from "./host-kit.mjs";
 
-const NOW = "2026-12-15T00:00:00.000Z";
-const CHECK_OFFER = {
-  count: 2,
-  sides: 6,
-  successAt: 10,
-  costAt: 7,
-  stake: "Cross the river",
-  onCost: "Lose the map",
-  onMiss: "The warden sees you",
-  pressureId: "pressure:1",
+function queueChat() {
+  const counters = { decision: 0, narrator: 0, records: 0 };
+  return scriptedChat({
+    decision: () => {
+      counters.decision += 1;
+      return decisionReply(null);
+    },
+    narrator: () => {
+      counters.narrator += 1;
+      return counters.narrator === 1
+        ? proseReply("Rain falls on the river city.")
+        : proseReply("The ferryman looks up.");
+    },
+    records: () => {
+      counters.records += 1;
+      return counters.records === 1 ? openingRecordsReply() : recordsReply();
+    },
+  });
+}
+
+const UNSUPPORTED_MESSAGES = {
+  older: "This campaign was made with an older Tavola. It is not supported.",
+  newer: "This campaign was made with a newer Tavola. It is read only.",
+  invalid: "This campaign's stored data is not valid. It is not supported.",
 };
 
-function expectedRngKey(seed, turnId) {
-  return createHash("sha256").update(`${seed}|turn|${turnId}`, "utf8").digest("hex").slice(0, 32);
-}
-
-function fixedUuidSequence(start = 1) {
-  let next = start - 1;
-  return () => `00000000-0000-4000-8000-${String((next += 1)).padStart(12, "0")}`;
-}
-
-async function setup(handler = defaultHandler, options = {}) {
-  const documents = createFakeDocuments();
-  const models = createFakeLanguageModels({
-    "conn-1": { chat: handler },
-  });
-  const logger = createFakeLogger();
-  const service = createTavolaService(
-    { documents: documents.store, languageModels: models.host, logger: logger.logger },
-    options,
-  );
-  const fakeApp = createFakeApp();
-  registerTavolaRoutes(fakeApp.app, service);
+async function baselineDocumentSet(t) {
+  const host = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const created = await createCampaign(host);
+  const opened = await openCampaign(host, created.campaign.id);
   return {
-    documents,
-    models,
-    logger,
-    service,
-    fakeApp,
-    routes: fakeApp.routes,
-    invoke: fakeApp.invoke,
-    cleanup: () => service.dispose(),
+    campaignId: created.campaign.id,
+    turnId: opened.turnId,
+    requestId: opened.requestId,
+    records: [...host.documents.records.values()].map((record) => structuredClone(record)),
   };
 }
 
-function defaultHandler(_messages, _options, callNumber) {
-  if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
-  return responseOk(actResponse());
-}
-
-async function createCampaign(invoke, overrides = {}) {
-  const response = await invoke("POST", "/campaigns", campaignBody(overrides));
-  assert.equal(response.status, 201, JSON.stringify(response.body));
-  return response.body;
-}
-
-async function openCampaign(invoke, campaignId, requestId = "req-open") {
-  const started = await invoke("POST", `/campaigns/${campaignId}/opening`, {
-    requestId,
-    expectedHeadRequestId: null,
-  });
-  assert.equal(started.status, 202, JSON.stringify(started.body));
-  const settled = await waitForOpeningJob(invoke, started.body.jobId);
-  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
-  return { jobId: started.body.jobId, turnId: started.body.turnId, requestId };
-}
-
-async function commitAct(invoke, campaignId, requestId, expectedHeadRequestId, action) {
-  const started = await invoke("POST", `/campaigns/${campaignId}/turns`, {
-    requestId,
-    expectedHeadRequestId,
-    action,
-  });
-  assert.equal(started.status, 202, JSON.stringify(started.body));
-  const settled = await waitForOpeningJob(invoke, started.body.jobId);
-  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
-  return { jobId: started.body.jobId, turnId: settled.body.turnId, requestId };
-}
-
-async function commitCorrection(invoke, campaignId, requestId, expectedHeadRequestId, edits) {
-  const response = await invoke("POST", `/campaigns/${campaignId}/corrections`, {
-    requestId,
-    expectedHeadRequestId,
-    edits,
-  });
-  assert.equal(response.status, 200, JSON.stringify(response.body));
-  return { turnId: response.body.turnId, requestId };
-}
-
-async function commitRegenerate(invoke, campaignId, requestId, targetTurnId, expectedHeadRequestId) {
-  const started = await invoke("POST", `/campaigns/${campaignId}/regenerate`, {
-    requestId,
-    targetTurnId,
-    expectedHeadRequestId,
-  });
-  assert.equal(started.status, 202, JSON.stringify(started.body));
-  const settled = await waitForOpeningJob(invoke, started.body.jobId);
-  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
-  return { jobId: started.body.jobId, turnId: settled.body.turnId, requestId };
-}
-
-async function commitRoll(invoke, campaignId, requestId, expectedHeadRequestId, checkId) {
-  const started = await invoke("POST", `/campaigns/${campaignId}/roll`, {
-    requestId,
-    expectedHeadRequestId,
-    checkId,
-  });
-  assert.equal(started.status, 202, JSON.stringify(started.body));
-  const settled = await waitForOpeningJob(invoke, started.body.jobId);
-  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
-  return { jobId: started.body.jobId, turnId: settled.body.turnId, requestId };
-}
-
-async function moveHead(invoke, campaignId, expectedHeadRequestId, mode, fields = {}) {
-  const response = await invoke("POST", `/campaigns/${campaignId}/head`, {
-    expectedHeadRequestId,
-    mode,
-    ...fields,
-  });
-  assert.equal(response.status, 200, JSON.stringify(response.body));
-  return response.body;
-}
-
-async function addSavePoint(invoke, campaignId, name, turnId) {
-  const detail = await invoke("GET", `/campaigns/${campaignId}`);
-  assert.equal(detail.status, 200, JSON.stringify(detail.body));
-  const response = await invoke("POST", `/campaigns/${campaignId}/save-points`, {
-    expectedRevision: detail.body.revision,
-    name,
-    turnId,
-  });
-  assert.equal(response.status, 200, JSON.stringify(response.body));
-  return response.body;
-}
-
-function callCount(documents, op, predicate = () => true) {
-  return documents.calls.callLog.filter((entry) => entry.op === op && predicate(entry)).length;
-}
-
-async function exportEnvelope(invoke, campaignId) {
-  const response = await invoke("GET", `/campaigns/${campaignId}/backup`);
-  assert.equal(response.status, 200, JSON.stringify(response.body));
-  return response.body;
-}
-
-function nodeForRequest(progress, requestId) {
-  const node = progress.nodes.find((entry) => entry.requestId === requestId);
-  assert.ok(node, `missing node for ${requestId}`);
-  return node;
-}
-
-function normalizeBackupEnvelope(envelope) {
-  const requestByTurn = new Map(envelope.progress.nodes.map((node) => [node.turnId, node.requestId]));
-  return {
-    campaign: {
-      title: envelope.campaign.title,
-      premise: envelope.campaign.premise,
-      tone: envelope.campaign.tone,
-      writingDirections: envelope.campaign.writingDirections,
-      playerName: envelope.campaign.playerName,
-      playerDescription: envelope.campaign.playerDescription,
-      contentBoundaries: envelope.campaign.contentBoundaries,
-      recordsConnectionId: envelope.campaign.recordsConnectionId,
-      openingPlan: envelope.campaign.openingPlan,
-      narratorConnectionId: envelope.campaign.narratorConnectionId,
-      seed: envelope.campaign.seed,
-      rulesVersion: envelope.campaign.rulesVersion,
-      lifecycle: envelope.campaign.lifecycle,
-      createdAt: envelope.campaign.createdAt,
-      savePoints: envelope.campaign.savePoints.map((savePoint) => ({
-        id: savePoint.id,
-        name: savePoint.name,
-        createdAt: savePoint.createdAt,
-        requestId: requestByTurn.get(savePoint.turnId),
-      })),
-    },
-    progress: {
-      headRequestId:
-        envelope.progress.headTurnId === null
-          ? null
-          : (requestByTurn.get(envelope.progress.headTurnId) ?? null),
-      nodes: envelope.progress.nodes.map((node) => ({
-        kind: node.kind,
-        parentRequestId: node.parentId === null ? null : requestByTurn.get(node.parentId),
-        requestId: node.requestId,
-        requestHash: node.requestHash,
-        versionKey: node.versionKey,
-        storyPoint: node.storyPoint,
-        recap: node.recap,
-        createdAt: node.createdAt,
-        schemaVersion: node.schemaVersion,
-        rulesVersion: node.rulesVersion,
-        offeredCheckId: node.offeredCheckId,
-        revealedCheckId: node.revealedCheckId,
-      })),
-    },
-    turns: envelope.progress.nodes.map((node) => {
-      const turn = envelope.turns.find((entry) => entry.id === node.turnId);
-      assert.ok(turn, `missing turn for ${node.requestId}`);
-      return {
-        kind: turn.kind,
-        requestId: turn.requestId,
-        requestHash: turn.requestHash,
-        request: turn.request,
-        parentRequestId: turn.parentId === null ? null : requestByTurn.get(turn.parentId),
-        storyPoint: turn.storyPoint,
-        rulesVersion: turn.rulesVersion,
-        response: turn.response,
-        roll: turn.roll,
-        backOff: turn.backOff,
-        move: turn.move,
-        operations: turn.operations,
-        notices: turn.notices,
-        model: turn.model,
-        stateAfter: turn.stateAfter,
-        createdAt: turn.createdAt,
-      };
-    }),
-  };
-}
-
-function treeHandler(_messages, _options, callNumber) {
-  switch (callNumber) {
-    case 1:
-      return { content: defaultOpeningResponse(), finishReason: "stop" };
-    case 2:
-      return responseOk(actResponse({ recap: "Act one." }));
-    case 3:
-      return responseOk(actResponse({ recap: "Act two." }));
-    case 4:
-      return responseOk(
-        actResponse({
-          recap: "Try gate.",
-          check: { ...CHECK_OFFER },
-          moveAck: { moveId: "move:4:pressure:1", outcome: "deferred" },
-        }),
-      );
-    case 5:
-      return responseOk(
-        actResponse({
-          recap: "Regenerated try.",
-          moveAck: { moveId: "move:4:pressure:1", outcome: "deferred" },
-        }),
-      );
-    case 6:
-      return responseOk(actResponse({ recap: "Roll resolved." }));
-    case 7:
-      return responseOk(actResponse({ recap: "Branch act." }));
-    default:
-      return responseOk(
-        actResponse({
-          recap: "Branch try.",
-          check: { ...CHECK_OFFER },
-          moveAck: { moveId: "move:4:pressure:1", outcome: "shown" },
-        }),
-      );
+async function seedHost(t, records, mutate) {
+  const host = await createHost(t, { "conn-1": {} });
+  for (const record of records) {
+    const data =
+      record.kind === mutate.kind
+        ? mutate.change(structuredClone(record.data))
+        : structuredClone(record.data);
+    await host.documents.store.create({
+      id: record.id,
+      packageId: record.packageId,
+      kind: record.kind,
+      name: record.name,
+      description: record.description,
+      data,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    });
   }
+  return host;
 }
 
-test("campaign backup round trip preserves deterministic state, alternatives, saves, and hidden import rules", async (t) => {
-  const source = finishHost(t, await setup(treeHandler));
-  const created = await createCampaign(source.invoke);
-  const campaignId = created.campaign.id;
-  const opened = await openCampaign(source.invoke, campaignId, "req-open");
-  const a1 = await commitAct(source.invoke, campaignId, "req-act-1", "req-open", {
-    kind: "say",
-    text: "One.",
+function snapshotDocuments(host) {
+  return JSON.stringify([...host.documents.records.values()]);
+}
+
+function unsupportedVariant(kind, reason) {
+  return {
+    kind,
+    reason,
+    async seed(t, baseline) {
+      const host = await seedHost(
+        t,
+        baseline.records,
+        kind === "campaign"
+          ? {
+              kind: "campaign",
+              change: (data) => {
+                if (reason === "older") return { ...data, schemaVersion: 3 };
+                if (reason === "newer") return { ...data, schemaVersion: 5 };
+                return { ...data, title: "" };
+              },
+            }
+          : kind === "progress"
+            ? {
+                kind: "progress",
+                change: (data) => {
+                  if (reason === "older") return { ...data, schemaVersion: 1 };
+                  if (reason === "newer") return { ...data, schemaVersion: 3 };
+                  return {
+                    ...data,
+                    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
+                  };
+                },
+              }
+            : {
+                kind: "turn",
+                change: (data) => {
+                  if (reason === "older") return { ...data, schemaVersion: 1 };
+                  if (reason === "newer") return { ...data, schemaVersion: 3 };
+                  return { ...data, response: { ...data.response, prose: "" } };
+                },
+              },
+      );
+      return host;
+    },
+  };
+}
+
+test("format 3 export and import round-trip and clear connection ids", async (t) => {
+  const take = (queue) => {
+    let index = 0;
+    return () => queue[Math.min(index++, queue.length - 1)];
+  };
+  const chat = scriptedChat({
+    decision: take([
+      decisionReply(null),
+      decisionReply(null),
+      decisionReply(null),
+      decisionCheckReply({ tier: "risky" }),
+    ]),
+    narrator: take([
+      proseReply("Rain falls on the river city."),
+      proseReply("Act one."),
+      proseReply("Act two."),
+      proseReply("Act three."),
+      proseReply("Original offer prose."),
+      proseReply("Regenerated prose."),
+    ]),
+    records: take([
+      openingRecordsReply(),
+      recordsReply({ recap: "Act one." }),
+      recordsReply({ recap: "Act two." }),
+      recordsReply({ recap: "Act three." }),
+      recordsReply({ recap: "Original recap." }),
+      recordsReply({ recap: "Regenerated recap." }),
+    ]),
   });
-  const a2 = await commitAct(source.invoke, campaignId, "req-act-2", a1.requestId, {
-    kind: "say",
-    text: "Two.",
+  const source = await createHost(t, {
+    "conn-1": { chat },
+    "conn-records": { chat },
   });
-  const a3 = await commitAct(source.invoke, campaignId, "req-try-a", a2.requestId, {
-    kind: "try",
+  const created = await createCampaign(source, { recordsConnectionId: "conn-records" });
+  const sourceId = created.campaign.id;
+  const opened = await openCampaign(source, sourceId);
+  let head = opened;
+  for (let index = 1; index <= 3; index += 1) {
+    head = await commitAct(source, sourceId, `req-act-${index}`, head.requestId, {
+      kind: "say",
+      text: `Step ${index}.`,
+    });
+  }
+  const target = await commitAct(source, sourceId, "req-act-offer", head.requestId, {
+    kind: "do",
     text: "Force the gate.",
   });
-  const a3Turn = source.documents.peek(a3.turnId).data;
-  const checkId = a3Turn.stateAfter.pendingCheck.id;
-  const correction = await commitCorrection(source.invoke, campaignId, "req-corr-a", a3.requestId, [
-    { kind: "npc", id: "npc:1", changes: { summary: "Corrected." } },
-  ]);
-  const sibling = await commitRegenerate(
-    source.invoke,
-    campaignId,
-    "req-regen-try",
-    a3.turnId,
-    correction.requestId,
-  );
-  const siblingTurn = source.documents.peek(sibling.turnId).data;
-  assert.equal(siblingTurn.parentId, a2.turnId);
-  assert.equal(siblingTurn.stateAfter.rngKey, a3Turn.stateAfter.rngKey);
-  const roll = await commitRoll(source.invoke, campaignId, "req-roll", sibling.requestId, checkId);
-  const savePointS = await addSavePoint(source.invoke, campaignId, "Pending gate", sibling.turnId);
-  assert.equal(savePointS.campaign.savePoints.length, 1);
-  const savePointSId = savePointS.campaign.savePoints[0].id;
+  const targetTurn = source.documents.peek(target.turnId).data;
+  assert.ok(targetTurn.response.check, "the offer turn carries a check");
+  assert.notEqual(targetTurn.move, null, "the offer turn carries a stored move");
+  const regen = await commitRegenerate(source, sourceId, "req-regen-offer", target.turnId, target.requestId);
+  const regenTurn = source.documents.peek(regen.turnId).data;
+  assert.equal(regenTurn.checkDecision.status, "copied");
+  assert.equal(regenTurn.response.check.stake, targetTurn.response.check.stake);
+  assert.deepEqual(regenTurn.move, targetTurn.move);
+  assert.deepEqual(regenTurn.stateAfter.pendingCheck, targetTurn.stateAfter.pendingCheck);
+  assert.equal(regenTurn.stateAfter.rngKey, targetTurn.stateAfter.rngKey);
 
-  await moveHead(source.invoke, campaignId, roll.requestId, "branch", { turnId: a1.turnId });
-  const branch = await commitAct(source.invoke, campaignId, "req-branch-b", a1.requestId, {
-    kind: "say",
-    text: "Branch.",
-  });
-  const branchTry = await commitAct(source.invoke, campaignId, "req-try-branch-t", branch.requestId, {
-    kind: "try",
-    text: "Branch try.",
-  });
-  const branchTryTurn = source.documents.peek(branchTry.turnId).data;
-  const savePointT = await addSavePoint(source.invoke, campaignId, "Branch check", branchTry.turnId);
-  assert.equal(savePointT.campaign.savePoints.length, 2);
-  await moveHead(source.invoke, campaignId, branchTry.requestId, "save_point", {
-    savePointId: savePointSId,
-  });
-  const sourceProgress = source.documents.peek(progressIdFor(campaignId)).data;
-  assert.equal(sourceProgress.headTurnId, sibling.turnId);
-
-  const envelope = await exportEnvelope(source.invoke, campaignId);
-  assert.equal(envelope.format, "tavola-campaign-backup");
-  assert.equal(envelope.formatVersion, 2);
+  const exported = await source.invoke("GET", `/campaigns/${sourceId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  assert.equal(envelope.format, BACKUP_FORMAT);
+  assert.equal(envelope.formatVersion, BACKUP_FORMAT_VERSION);
+  assert.equal(envelope.turns.length, 6);
+  assert.equal(envelope.progress.nodes.length, 6);
+  const exportedTarget = envelope.turns.find((turn) => turn.requestId === target.requestId);
+  const exportedRegen = envelope.turns.find((turn) => turn.requestId === regen.requestId);
+  assert.equal(exportedRegen.request.regenerateTargetRequestId, target.requestId);
+  assert.equal(exportedRegen.checkDecision.status, "copied");
+  assert.deepEqual(exportedRegen.response.check, exportedTarget.response.check);
+  assert.deepEqual(exportedRegen.move, exportedTarget.move);
+  assert.deepEqual(exportedRegen.stateAfter.pendingCheck, exportedTarget.stateAfter.pendingCheck);
   assert.equal(envelope.campaign.narratorConnectionId, null);
-  assert.equal(envelope.campaign.lifecycle, "ready");
-  assert.equal(envelope.progress.nodes.length, 9);
-  assert.equal(envelope.turns.length, 9);
-  assert.equal(envelope.turns.filter((turn) => turn.kind === "correction").length, 1);
-  assert.equal(envelope.progress.nodes.filter((node) => node.revealedCheckId !== null).length, 1);
-  assert.equal(JSON.stringify(envelope).includes("conn-1"), false);
-  const oldIds = [campaignId, ...envelope.progress.nodes.map((node) => node.turnId)];
-  const target = finishHost(
-    t,
-    await setup((_messages, _options, callNumber) => {
-      if (callNumber === 1) return responseOk(actResponse({ recap: "Imported regeneration." }));
-      return responseOk(actResponse({ recap: "Fresh act." }));
-    }),
-  );
-  target.documents.resetCalls();
-  const importedResponse = await target.invoke("POST", "/campaigns/import", envelope);
-  assert.equal(importedResponse.status, 201, JSON.stringify(importedResponse.body));
-  const importedCampaignId = importedResponse.body.campaign.id;
-  assert.notEqual(importedCampaignId, campaignId);
-  assert.equal(importedResponse.body.revision, 2);
-  assert.equal(importedResponse.body.campaign.lifecycle, "ready");
-  assert.equal(importedResponse.body.campaign.narratorConnectionId, null);
-  assert.equal(importedResponse.body.campaign.savePoints.length, 2);
-  assert.equal(importedResponse.body.campaign.savePoints[0].name, "Pending gate");
-  assert.equal(importedResponse.body.campaign.savePoints[1].name, "Branch check");
-  const targetSerialized = JSON.stringify([...target.documents.records.values()]);
-  for (const oldId of oldIds) assert.equal(targetSerialized.includes(oldId), false);
-  const progressId = progressIdFor(importedCampaignId);
-  const importedProgress = target.documents.peek(progressId).data;
-  assert.equal(importedProgress.nodes.length, 9);
-  for (const savePoint of importedResponse.body.campaign.savePoints) {
-    assert.ok(importedProgress.nodes.some((node) => node.turnId === savePoint.turnId));
-  }
-  const importedS = nodeForRequest(importedProgress, "req-regen-try");
-  const importedA3 = nodeForRequest(importedProgress, "req-try-a");
-  const importedT = nodeForRequest(importedProgress, "req-try-branch-t");
-  const importedB = nodeForRequest(importedProgress, "req-branch-b");
-  const importedA1 = nodeForRequest(importedProgress, "req-act-1");
-  const importedCorrection = nodeForRequest(importedProgress, "req-corr-a");
-  assert.equal(importedProgress.headTurnId, importedS.turnId);
-  const importedTargetT = target.documents.peek(importedT.turnId).data;
-  assert.equal(importedTargetT.requestId, "req-try-branch-t");
-  assert.equal(importedTargetT.stateAfter.pendingCheck.id, branchTryTurn.stateAfter.pendingCheck.id);
-  assert.deepEqual(importedTargetT.move, branchTryTurn.move);
+  assert.equal(envelope.campaign.recordsConnectionId, null);
 
-  // Same-ID replay of a source regenerate request returns the imported sibling
-  // with no provider call and no write.
-  target.documents.resetCalls();
-  const replayRegenerate = await target.invoke("POST", `/campaigns/${importedCampaignId}/regenerate`, {
-    requestId: "req-regen-try",
-    targetTurnId: importedA3.turnId,
-    expectedHeadRequestId: "req-corr-a",
-  });
-  assert.equal(replayRegenerate.status, 200, JSON.stringify(replayRegenerate.body));
-  assert.deepEqual(replayRegenerate.body, { status: "committed", turnId: importedS.turnId });
-  assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(target.models.calls.chatComplete, 0);
-
-  // Same-ID replay of a source correction request returns the imported
-  // correction with no provider call and no write.
-  target.documents.resetCalls();
-  const replayCorrection = await target.invoke("POST", `/campaigns/${importedCampaignId}/corrections`, {
-    requestId: "req-corr-a",
-    expectedHeadRequestId: "req-try-a",
-    edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
-  });
-  assert.equal(replayCorrection.status, 200, JSON.stringify(replayCorrection.body));
-  assert.deepEqual(replayCorrection.body, { status: "committed", turnId: importedCorrection.turnId });
-  assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(target.models.calls.chatComplete, 0);
-
-  // Import has no Connection and refuses model actions without writes.
-  const progressBeforeNull = canonicalJson(target.documents.peek(progressId).data);
-  const progressRevisionBeforeNull = target.documents.peek(progressId).revision;
-  target.documents.resetCalls();
-  const importedHeadNode = importedProgress.nodes.find((node) => node.turnId === importedProgress.headTurnId);
-  const nullRegenerate = await target.invoke("POST", `/campaigns/${importedCampaignId}/regenerate`, {
-    requestId: "req-null-regen",
-    targetTurnId: importedT.turnId,
-    expectedHeadRequestId: importedHeadNode.requestId,
-  });
-  assert.equal(nullRegenerate.status, 400, JSON.stringify(nullRegenerate.body));
-  assert.equal(nullRegenerate.body.error, "connection_missing");
-  assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(target.models.calls.chatComplete, 0);
-
-  const movedToBranch = await moveHead(
-    target.invoke,
-    importedCampaignId,
-    importedHeadNode.requestId,
-    "branch",
-    { turnId: importedB.turnId },
-  );
-  assert.equal(movedToBranch.headRequestId, "req-branch-b");
-  const progressBeforeNullAct = canonicalJson(target.documents.peek(progressId).data);
-  const progressRevisionBeforeNullAct = target.documents.peek(progressId).revision;
-  target.documents.resetCalls();
-  const nullAct = await target.invoke("POST", `/campaigns/${importedCampaignId}/turns`, {
-    requestId: "req-null-act",
-    expectedHeadRequestId: "req-branch-b",
-    action: { kind: "say", text: "No connection." },
-  });
-  assert.equal(nullAct.status, 400, JSON.stringify(nullAct.body));
-  assert.equal(nullAct.body.error, "connection_missing");
-  assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(target.documents.peek(progressId).revision, progressRevisionBeforeNullAct);
-  assert.equal(canonicalJson(target.documents.peek(progressId).data), progressBeforeNullAct);
-  assert.equal(target.models.calls.chatComplete, 0);
-
-  const patchedConnection = await target.invoke("PATCH", `/campaigns/${importedCampaignId}`, {
-    expectedRevision: importedResponse.body.revision,
-    narratorConnectionId: "conn-1",
-  });
-  assert.equal(patchedConnection.status, 200, JSON.stringify(patchedConnection.body));
-  assert.equal(patchedConnection.body.campaign.narratorConnectionId, "conn-1");
-
-  // Post-import regenerate keeps the target check, dice, move, and key.
-  const regenerated = await commitRegenerate(
-    target.invoke,
-    importedCampaignId,
-    "req-regen-imported",
-    importedT.turnId,
-    "req-branch-b",
-  );
-  assert.equal(target.models.calls.chatComplete, 1);
-  const regeneratedTurn = target.documents.peek(regenerated.turnId).data;
-  assert.equal(regeneratedTurn.kind, "act");
-  assert.equal(regeneratedTurn.parentId, importedB.turnId);
-  assert.equal(regeneratedTurn.storyPoint, importedTargetT.storyPoint);
-  assert.equal(regeneratedTurn.stateAfter.rngKey, importedTargetT.stateAfter.rngKey);
-  assert.equal(regeneratedTurn.request.regenerateTargetRequestId, "req-try-branch-t");
-  assert.equal(canonicalJson(regeneratedTurn.stateAfter), canonicalJson(importedTargetT.stateAfter));
-  assert.equal(
-    canonicalJson(regeneratedTurn.stateAfter.pendingCheck),
-    canonicalJson(importedTargetT.stateAfter.pendingCheck),
-  );
-  assert.deepEqual(regeneratedTurn.move, importedTargetT.move);
-
-  // Same-ID replay returns the imported Turn without a model call.
-  const replay = await target.invoke("POST", `/campaigns/${importedCampaignId}/turns`, {
-    requestId: "req-try-branch-t",
-    expectedHeadRequestId: "req-branch-b",
-    action: { kind: "try", text: "Branch try." },
-  });
-  assert.equal(replay.status, 200, JSON.stringify(replay.body));
-  assert.deepEqual(replay.body, { status: "committed", turnId: importedT.turnId });
-  assert.equal(target.models.calls.chatComplete, 1);
-
-  // The global revealed-check refusal still applies after import.
-  const regeneratedHead = nodeForRequest(target.documents.peek(progressId).data, "req-regen-imported");
-  const refused = await target.invoke("POST", `/campaigns/${importedCampaignId}/regenerate`, {
-    requestId: "req-revealed-refused",
-    targetTurnId: importedA3.turnId,
-    expectedHeadRequestId: regeneratedHead.requestId,
-  });
-  assert.equal(refused.status, 409, JSON.stringify(refused.body));
-  assert.equal(refused.body.error, "regenerate_revealed");
-  assert.equal(target.models.calls.chatComplete, 1);
-
-  // A new Act receives a fresh key derived from the preserved seed and new id.
-  await moveHead(target.invoke, importedCampaignId, regeneratedHead.requestId, "branch", {
-    turnId: importedB.turnId,
-  });
-  const freshAct = await commitAct(target.invoke, importedCampaignId, "req-after-import", "req-branch-b", {
-    kind: "say",
-    text: "After import.",
-  });
-  assert.equal(target.models.calls.chatComplete, 2);
-  const freshTurn = target.documents.peek(freshAct.turnId).data;
-  const seed = target.documents.peek(importedCampaignId).data.seed;
-  assert.equal(freshTurn.stateAfter.rngKey, expectedRngKey(seed, freshAct.turnId));
-  const importedKeys = new Set(envelope.turns.map((turn) => turn.stateAfter.rngKey));
-  assert.equal(importedKeys.has(freshTurn.stateAfter.rngKey), false);
-  const importedA1Turn = target.documents.peek(importedA1.turnId).data;
-  assert.equal(
-    importedA1Turn.stateAfter.rngKey,
-    envelope.turns.find((turn) => turn.requestId === "req-act-1").stateAfter.rngKey,
-  );
-  assert.equal(
-    callCount(target.documents, "list", (entry) => entry.kind === "turn"),
-    0,
-  );
-});
-
-test("imported empty drafts refuse an opening with no Connection and no writes", async (t) => {
-  const source = finishHost(t, await setup());
-  const sourceCampaignId = "tavola:campaign:00000000-0000-4000-8000-0000000000a1";
-  const v1 = {
-    schemaVersion: 1,
-    id: sourceCampaignId,
-    title: "Flooded City",
-    premise: "A river city floods while the locks stay closed.",
-    tone: "hopeful mystery",
-    playerName: "Mira",
-    playerDescription: "A ferry pilot.",
-    narratorConnectionId: "conn-1",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  };
-  await source.documents.store.create({
-    id: sourceCampaignId,
-    packageId: "tavola",
-    kind: "campaign",
-    name: "Flooded City",
-    description: "",
-    data: v1,
-    createdAt: NOW,
-    updatedAt: NOW,
-  });
-  source.documents.resetCalls();
-  const draftEnvelope = await exportEnvelope(source.invoke, sourceCampaignId);
-  assert.equal(draftEnvelope.campaign.seed, null);
-  assert.deepEqual(writeCounts(source.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(source.documents.peek(sourceCampaignId).data.schemaVersion, 1);
-  assert.deepEqual(draftEnvelope.progress, { schemaVersion: 1, headTurnId: null, nodes: [] });
-  assert.deepEqual(draftEnvelope.turns, []);
-  const target = finishHost(t, await setup());
-  const imported = await target.invoke("POST", "/campaigns/import", draftEnvelope);
+  const targetHost = await createHost(t, { "conn-1": {} });
+  const imported = await targetHost.invoke("POST", "/campaigns/import", structuredClone(envelope));
   assert.equal(imported.status, 201, JSON.stringify(imported.body));
-  const campaignId = imported.body.campaign.id;
+  assert.notEqual(imported.body.campaign.id, sourceId);
+  assert.equal(imported.body.campaign.lifecycle, "ready");
   assert.equal(imported.body.campaign.narratorConnectionId, null);
-  assert.equal(target.documents.peek(campaignId).data.seed.length, 32);
-  assert.equal(target.documents.peek(progressIdFor(campaignId)), null);
+  assert.equal(imported.body.campaign.recordsConnectionId, null);
+  const importedId = imported.body.campaign.id;
+  const detail = await targetHost.invoke("GET", `/campaigns/${importedId}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.state, "active");
+  assert.equal(detail.body.headTurn.prose, "Regenerated prose.");
+  assert.equal(detail.body.progress.nodeCount, 6);
+  const importedTurns = [...targetHost.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  assert.equal(importedTurns.length, 6);
+  const importedTarget = importedTurns.find((turn) => turn.requestId === target.requestId);
+  const importedRegen = importedTurns.find((turn) => turn.requestId === regen.requestId);
+  assert.equal(importedRegen.checkDecision.status, "copied");
+  assert.deepEqual(importedRegen.response.check, importedTarget.response.check);
+  assert.deepEqual(importedRegen.move, importedTarget.move);
+  assert.deepEqual(importedRegen.stateAfter.pendingCheck, importedTarget.stateAfter.pendingCheck);
+  assert.equal(importedRegen.stateAfter.rngKey, importedTarget.stateAfter.rngKey);
+  const importedTurnIds = [...targetHost.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.id);
+  assert.equal(importedTurnIds.includes(target.turnId), false);
+  assert.equal(importedTurnIds.includes(regen.turnId), false);
+});
+
+test("format 1 and 2 backups are refused with backup_unsupported and write nothing", async (t) => {
+  const target = await createHost(t, { "conn-1": {} });
   target.documents.resetCalls();
-  const opening = await target.invoke("POST", `/campaigns/${campaignId}/opening`, {
-    requestId: "req-draft-open",
-    expectedHeadRequestId: null,
-  });
-  assert.equal(opening.status, 400, JSON.stringify(opening.body));
-  assert.equal(opening.body.error, "connection_missing");
-  assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(target.documents.peek(progressIdFor(campaignId)), null);
-  assert.equal(target.models.calls.chatComplete, 0);
-  const list = await target.invoke("GET", "/campaigns");
-  assert.equal(list.status, 200);
-  assert.equal(list.body.campaigns.length, 1);
-  assert.equal(list.body.campaigns[0].state, "draft");
-});
-
-async function simpleExport(t) {
-  const source = finishHost(t, await setup());
-  const created = await createCampaign(source.invoke);
-  const campaignId = created.campaign.id;
-  await openCampaign(source.invoke, campaignId, "req-open");
-  await commitAct(source.invoke, campaignId, "req-act-1", "req-open", {
-    kind: "say",
-    text: "One.",
-  });
-  const envelope = await exportEnvelope(source.invoke, campaignId);
-  assert.equal(envelope.turns.length, 2);
-  return envelope;
-}
-
-test("export refuses missing, invalid, foreign, and lost turn bodies", async (t) => {
-  const cases = [
-    [
-      "missing body",
-      async (host, campaignId, turnId) => {
-        const record = host.documents.peek(turnId);
-        const removed = await host.documents.store.remove("tavola", turnId, record.revision);
-        assert.equal(removed, true);
-      },
-    ],
-    [
-      "invalid body",
-      async (host, _campaignId, turnId) => {
-        const record = host.documents.records.get(`tavola\u0000${turnId}`);
-        record.data = { schemaVersion: 1, id: turnId };
-      },
-    ],
-    [
-      "foreign campaign body",
-      async (host, _campaignId, turnId) => {
-        const record = host.documents.records.get(`tavola\u0000${turnId}`);
-        record.data = {
-          ...record.data,
-          campaignId: "tavola:campaign:99999999-9999-4999-8999-999999999999",
-        };
-      },
-    ],
-    [
-      "lost marker",
-      async (host, campaignId) => {
-        const progressId = progressIdFor(campaignId);
-        const record = host.documents.peek(progressId);
-        const data = structuredClone(record.data);
-        data.nodes[0].lost = true;
-        const updated = await host.documents.store.update({
-          id: progressId,
-          packageId: "tavola",
-          expectedRevision: record.revision,
-          name: record.name,
-          description: "",
-          data,
-          updatedAt: NOW,
-        });
-        assert.ok(updated);
-      },
-    ],
-  ];
-  for (const [label, mutate] of cases) {
-    const host = await setup();
-    try {
-      const created = await createCampaign(host.invoke);
-      const campaignId = created.campaign.id;
-      const opened = await openCampaign(host.invoke, campaignId, "req-open");
-      await mutate(host, campaignId, opened.turnId);
-      const response = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
-      assert.equal(response.status, 409, `${label}: ${JSON.stringify(response.body)}`);
-      assert.equal(response.body.error, "backup_incomplete", label);
-      assert.equal(response.body.count, 1, label);
-      assert.deepEqual(response.body.lostTurnIds, [opened.turnId], label);
-    } finally {
-      host.cleanup();
-    }
+  for (const version of [1, 2]) {
+    const response = await target.invoke("POST", "/campaigns/import", {
+      format: BACKUP_FORMAT,
+      formatVersion: version,
+    });
+    assert.equal(response.status, 400, `${version}: ${JSON.stringify(response.body)}`);
+    assert.equal(response.body.error, "backup_unsupported");
+    assert.equal(
+      response.body.message,
+      "This backup was made with an older Tavola and can't be imported into this version.",
+    );
   }
-});
-
-test("export reports oversize backups and registers the exact import body limit", async (t) => {
-  const host = finishHost(t, await setup(defaultHandler, { backupMaxBytes: 50 }));
-  const created = await createCampaign(host.invoke);
-  const campaignId = created.campaign.id;
-  await openCampaign(host.invoke, campaignId, "req-open");
-  const response = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
-  assert.equal(response.status, 413, JSON.stringify(response.body));
-  assert.equal(response.body.error, "backup_too_large");
-  assert.equal(response.body.maxBytes, 50);
-  assert.ok(response.body.bytes > 50);
-  assert.equal(Object.hasOwn(response.body, "format"), false);
-  assert.equal(Object.hasOwn(response.body, "turns"), false);
-  const importRoute = host.routes.find(
-    (route) => route.method === "POST" && route.path === "/campaigns/import",
+  const newer = await target.invoke("POST", "/campaigns/import", {
+    format: BACKUP_FORMAT,
+    formatVersion: 4,
+  });
+  assert.equal(newer.status, 400);
+  assert.equal(newer.body.error, "backup_unsupported");
+  assert.equal(
+    newer.body.message,
+    "This backup was made with a newer Tavola and can't be imported into this version.",
   );
-  assert.ok(importRoute);
-  assert.equal(importRoute.options.bodyLimit, BACKUP_MAX_BYTES);
-  assert.equal(BACKUP_MAX_BYTES, 128 * 1024 * 1024);
-  assert.ok(host.routes.some((route) => route.method === "GET" && route.path === "/campaigns/:id/backup"));
-});
-
-test("invalid imports are refused before any document write", async (t) => {
-  const envelope = await simpleExport(t);
-  const target = finishHost(t, await setup());
-  const invalid = structuredClone(envelope);
-  invalid.turns[0].move = { id: "move:1:pressure:1" };
-  target.documents.resetCalls();
-  const response = await target.invoke("POST", "/campaigns/import", invalid);
-  assert.equal(response.status, 400, JSON.stringify(response.body));
-  assert.equal(response.body.error, "invalid_backup");
-  assert.ok(response.body.issues.length > 0 && response.body.issues.length <= 20);
-  for (const entry of response.body.issues) {
-    assert.deepEqual(Object.keys(entry).sort(), ["code", "path"]);
-  }
   assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(target.documents.records.size, 0);
-  const notObject = await target.invoke("POST", "/campaigns/import", []);
-  assert.equal(notObject.status, 400);
-  assert.equal(notObject.body.error, "invalid_backup");
-  assert.equal(target.documents.records.size, 0);
+  assert.equal([...target.documents.records.values()].length, 0);
 });
 
-test("import rejects pending-state structural violations without partial writes", async (t) => {
-  const openingPendingMove = structuredClone(await simpleExport(t));
-  openingPendingMove.turns[0].stateAfter.pendingMove = {
-    id: "move:1:pressure:1",
-    pressureId: "pressure:1",
-    text: "Close the gates",
-    selectedStoryPoint: 1,
-    deliveries: 0,
-  };
+test("invalid imports are refused before any write with bounded issues", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const created = await createCampaign(host);
+  const opened = await openCampaign(host, created.campaign.id);
+  const exported = await host.invoke("GET", `/campaigns/${created.campaign.id}/backup`);
+  const baseline = exported.body;
+  const cases = [
+    {
+      name: "invalid turn snapshot",
+      expectedCode: "scene.location.required",
+      mutate: (envelope) => {
+        envelope.turns[0].stateAfter.scene.location = "";
+      },
+    },
+    {
+      name: "turn and node count mismatch",
+      expectedCode: "backup.turns_count",
+      mutate: (envelope) => {
+        envelope.turns.pop();
+      },
+    },
+    {
+      name: "request hash mismatch",
+      expectedCode: "backup.request_hash",
+      mutate: (envelope) => {
+        envelope.turns[0].requestHash = "b".repeat(64);
+      },
+    },
+    {
+      name: "node does not match its turn",
+      expectedCode: "backup.node_mismatch",
+      mutate: (envelope) => {
+        envelope.progress.nodes[0].recap = "Different recap.";
+      },
+    },
+    {
+      name: "save point names a missing turn",
+      expectedCode: "backup.save_point_turn",
+      mutate: (envelope) => {
+        envelope.campaign.savePoints = [
+          {
+            id: "tavola:savepoint:00000000-0000-4000-8000-000000000099",
+            name: "Lost point",
+            turnId: "tavola:turn:00000000-0000-4000-8000-000000000099",
+            createdAt: "2026-12-15T00:00:00.000Z",
+          },
+        ];
+      },
+    },
+  ];
+  for (const entry of cases) {
+    const invalid = structuredClone(baseline);
+    entry.mutate(invalid);
+    const target = await createHost(t, { "conn-1": {} });
+    target.documents.resetCalls();
+    const response = await target.invoke("POST", "/campaigns/import", invalid);
+    assert.equal(response.status, 400, `${entry.name}: ${JSON.stringify(response.body)}`);
+    assert.equal(response.body.error, "invalid_backup", entry.name);
+    assert.ok(response.body.issues.length > 0 && response.body.issues.length <= 20, entry.name);
+    assert.equal(
+      response.body.issues.some((issue) => issue.code === entry.expectedCode),
+      true,
+      `${entry.name}: ${JSON.stringify(response.body.issues)}`,
+    );
+    assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 }, entry.name);
+    assert.equal([...target.documents.records.values()].length, 0, entry.name);
+  }
+  assert.equal(opened.turnId.startsWith("tavola:turn:"), true);
+});
 
-  const handler = (_messages, _options, callNumber) => {
-    if (callNumber === 1) return { content: defaultOpeningResponse(), finishReason: "stop" };
-    if (callNumber === 2) return responseOk(actResponse({ recap: "Act one." }));
-    return responseOk(actResponse({ recap: "Try gate.", check: { ...CHECK_OFFER } }));
-  };
-  const source = finishHost(t, await setup(handler));
-  const created = await createCampaign(source.invoke);
-  const campaignId = created.campaign.id;
-  await openCampaign(source.invoke, campaignId, "req-open");
-  const acted = await commitAct(source.invoke, campaignId, "req-act-1", "req-open", {
-    kind: "say",
-    text: "One.",
+test("format 3 imports stored mechanics that do not match the seed and plays", async (t) => {
+  const counters = { decision: 0, narrator: 0, records: 0 };
+  const sourceChat = scriptedChat({
+    decision: () => {
+      counters.decision += 1;
+      return decisionCheckReply({ tier: "easy", pressureId: "pressure:1" });
+    },
+    narrator: () => {
+      counters.narrator += 1;
+      return proseReply(counters.narrator === 1 ? "Rain falls on the river city." : "The gate opens.");
+    },
+    records: () => {
+      counters.records += 1;
+      return counters.records === 1
+        ? openingRecordsReply()
+        : recordsReply({ suggestions: [{ kind: "do", text: "Push." }] });
+    },
   });
-  const tried = await commitAct(source.invoke, campaignId, "req-try-a", acted.requestId, {
-    kind: "try",
+  const source = await createHost(t, { "conn-1": { chat: sourceChat } });
+  const created = await createCampaign(source);
+  const sourceId = created.campaign.id;
+  const opened = await openCampaign(source, sourceId);
+  const act = await commitAct(source, sourceId, "req-act", opened.requestId, {
+    kind: "do",
     text: "Force the gate.",
   });
-  const corrected = await commitCorrection(source.invoke, campaignId, "req-corr-a", tried.requestId, [
-    { kind: "npc", id: "npc:1", changes: { summary: "Corrected." } },
-  ]);
-  const actAfterCheck = structuredClone(await exportEnvelope(source.invoke, campaignId));
-  const forged = actAfterCheck.turns.find((turn) => turn.requestId === "req-act-1");
-  const correction = actAfterCheck.turns.find((turn) => turn.requestId === "req-corr-a");
-  const forgedNode = actAfterCheck.progress.nodes.find((node) => node.turnId === forged.id);
-  forged.parentId = correction.id;
-  forged.request.parentRequestId = correction.requestId;
-  forged.request.expectedHeadRequestId = corrected.requestId;
-  forged.requestHash = createHash("sha256").update(canonicalJson(forged.request), "utf8").digest("hex");
-  forgedNode.parentId = correction.id;
-
-  for (const [label, envelope, code] of [
-    ["opening pending move", openingPendingMove, "backup.move_delivery"],
-    ["act after pending check", actAfterCheck, "backup.act_pending_check"],
-  ]) {
-    const target = finishHost(t, await setup());
-    target.documents.resetCalls();
-    const response = await target.invoke("POST", "/campaigns/import", envelope);
-    assert.equal(response.status, 400, `${label}: ${JSON.stringify(response.body)}`);
-    assert.equal(response.body.error, "invalid_backup", label);
-    assert.ok(
-      response.body.issues.some((entry) => entry.code === code),
-      `${label}: ${JSON.stringify(response.body.issues)}`,
-    );
-    assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 }, label);
-    assert.equal(target.documents.records.size, 0, label);
-  }
-});
-
-test("import write boundary faults clean up inline and return import_failed", async (t) => {
-  const envelope = await simpleExport(t);
-  const cases = [
-    [
-      "campaign create",
-      (documents) => {
-        documents.faults.add({
-          op: "create",
-          when: (input) => input.kind === "campaign",
-          mode: "error",
-          times: 1,
-        });
-      },
-    ],
-    [
-      "progress create",
-      (documents) => {
-        documents.faults.add({
-          op: "create",
-          when: (input) => input.kind === "progress",
-          mode: "error",
-          times: 1,
-        });
-      },
-    ],
-    [
-      "first turn create",
-      (documents) => {
-        documents.faults.add({
-          op: "create",
-          when: (input) => input.kind === "turn",
-          mode: "error",
-          times: 1,
-        });
-      },
-    ],
-    [
-      "first turn create after write",
-      (documents) => {
-        documents.faults.add({
-          op: "create",
-          when: (input) => input.kind === "turn",
-          mode: "error_after_write",
-          times: 1,
-        });
-      },
-    ],
-    [
-      "second turn create",
-      (documents) => {
-        let createdTurns = 0;
-        documents.faults.add({
-          op: "create",
-          when: (input) => input.kind === "turn" && (createdTurns += 1) === 2,
-          mode: "error",
-          times: 1,
-        });
-      },
-    ],
-    [
-      "ready update",
-      (documents) => {
-        documents.faults.add({
-          op: "update",
-          when: (input, current) => current?.kind === "campaign" && input.data?.lifecycle === "ready",
-          mode: "error",
-          times: 1,
-        });
-      },
-    ],
-    [
-      "ready update after write",
-      (documents) => {
-        documents.faults.add({
-          op: "update",
-          when: (input, current) => current?.kind === "campaign" && input.data?.lifecycle === "ready",
-          mode: "error_after_write",
-          times: 1,
-        });
-      },
-    ],
-    [
-      "ready update returns null",
-      (documents) => {
-        documents.faults.add({
-          op: "update",
-          when: (input, current) => current?.kind === "campaign" && input.data?.lifecycle === "ready",
-          mode: "null",
-          times: 1,
-        });
-      },
-    ],
-  ];
-  for (const [label, installFault] of cases) {
-    const target = await setup();
-    try {
-      installFault(target.documents);
-      const response = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
-      assert.equal(response.status, 500, `${label}: ${JSON.stringify(response.body)}`);
-      assert.deepEqual(response.body, {
-        error: "import_failed",
-        message: "The campaign could not be imported.",
-      });
-      assert.equal(target.documents.records.size, 0, `${label}: documents remain`);
-    } finally {
-      target.cleanup();
-    }
-  }
-});
-
-test("a failed cleanup leaves a hidden importing campaign that lazy cleanup removes on the next list", async (t) => {
-  const envelope = await simpleExport(t);
-  const target = finishHost(t, await setup());
-  target.documents.faults.add({
-    op: "update",
-    when: (input, current) => current?.kind === "campaign" && input.data?.lifecycle === "ready",
-    mode: "error",
-    times: 1,
-  });
-  target.documents.faults.add({
-    op: "remove",
-    when: (input) => input.id.startsWith("tavola:turn:"),
-    mode: "error",
-    times: 1,
-  });
-  const failed = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
-  assert.equal(failed.status, 500, JSON.stringify(failed.body));
-  const records = [...target.documents.records.values()];
-  const importing = records.find((record) => record.kind === "campaign");
-  assert.ok(importing);
-  assert.equal(importing.data.lifecycle, "importing");
-  assert.ok(records.some((record) => record.kind === "progress"));
-  assert.ok(records.some((record) => record.kind === "turn"));
-  const getImporting = await target.invoke("GET", `/campaigns/${importing.id}`);
-  assert.equal(getImporting.status, 404);
-  const hidden = await target.invoke("GET", "/campaigns");
-  assert.equal(hidden.status, 200, JSON.stringify(hidden.body));
-  assert.deepEqual(hidden.body, { campaigns: [] });
-  assert.equal(target.documents.records.size, 0);
-});
-
-test("live import ownership blocks lazy cleanup of its hidden campaign", async (t) => {
-  const envelope = await simpleExport(t);
-  const target = finishHost(t, await setup());
-  let releaseGate;
-  const gate = new Promise((resolve) => {
-    releaseGate = resolve;
-  });
-  let paused = false;
-  target.documents.hooks.beforeCreate = async (input) => {
-    if (input.kind === "progress" && !paused) {
-      paused = true;
-      await gate;
-    }
+  const actTurn = source.documents.peek(act.turnId).data;
+  const pending = actTurn.stateAfter.pendingCheck;
+  const roll = await commitRoll(source, sourceId, "req-roll", act.requestId, pending.id);
+  const exported = await source.invoke("GET", `/campaigns/${sourceId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = structuredClone(exported.body);
+  const rollTurn = envelope.turns.find((turn) => turn.id === roll.turnId);
+  const offer = rollTurn.response.check;
+  rollTurn.roll = {
+    checkId: rollTurn.roll.checkId,
+    dice: [1, 1, 1],
+    total: 3,
+    band: 3 >= offer.successAt ? "success" : 3 >= offer.costAt ? "cost" : "miss",
   };
-  const importPromise = target.invoke("POST", "/campaigns/import", structuredClone(envelope));
-  await waitForCondition(() => paused, "import pause after campaign create");
-  const listDuring = await target.invoke("GET", "/campaigns");
-  assert.equal(listDuring.status, 200, JSON.stringify(listDuring.body));
-  assert.deepEqual(listDuring.body, { campaigns: [] });
-  const duringRecords = [...target.documents.records.values()];
-  assert.equal(duringRecords.filter((record) => record.kind === "campaign").length, 1);
-  assert.equal(duringRecords[0].data.lifecycle, "importing");
-  releaseGate();
-  const imported = await importPromise;
-  assert.equal(imported.status, 201, JSON.stringify(imported.body));
-  target.documents.hooks.beforeCreate = null;
-  const listAfter = await target.invoke("GET", "/campaigns");
-  assert.equal(listAfter.status, 200, JSON.stringify(listAfter.body));
-  assert.equal(listAfter.body.campaigns.length, 1);
-  assert.equal(listAfter.body.campaigns[0].id, imported.body.campaign.id);
-  assert.equal(listAfter.body.campaigns[0].state, "active");
-});
+  rollTurn.stateAfter.pressures[0].clock.filled = 2;
 
-test("cleanup never removes another campaign's Turn with a colliding id", async (t) => {
-  const envelope = await simpleExport(t);
-  const documents = createFakeDocuments();
-  const otherCampaignId = "tavola:campaign:99999999-9999-4999-8999-999999999999";
-  const collidingTurnId = "tavola:turn:00000000-0000-4000-8000-000000000002";
-  const foreignTurn = structuredClone(envelope.turns[0]);
-  foreignTurn.id = collidingTurnId;
-  foreignTurn.campaignId = otherCampaignId;
-  await documents.store.create({
-    id: collidingTurnId,
-    packageId: "tavola",
-    kind: "turn",
-    name: collidingTurnId,
-    description: "",
-    data: foreignTurn,
-    createdAt: NOW,
-    updatedAt: NOW,
+  const target = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        decision: () => decisionReply(null),
+        narrator: () => proseReply("The next morning is quiet."),
+        records: () => recordsReply({ recap: "The next morning is quiet." }),
+      }),
+    },
   });
-  const logger = createFakeLogger();
-  const models = createFakeLanguageModels({ "conn-1": {} });
-  const service = createTavolaService(
-    { documents: documents.store, languageModels: models.host, logger: logger.logger },
-    { randomUUID: fixedUuidSequence(1), now: () => NOW },
-  );
-  t.after(() => service.dispose());
-  const fakeApp = createFakeApp();
-  registerTavolaRoutes(fakeApp.app, service);
-  const foreignBefore = canonicalJson(documents.peek(collidingTurnId).data);
-  const response = await fakeApp.invoke("POST", "/campaigns/import", structuredClone(envelope));
-  assert.equal(response.status, 500, JSON.stringify(response.body));
-  assert.equal(response.body.error, "import_failed");
-  const remaining = [...documents.records.values()];
-  assert.equal(remaining.length, 1);
-  assert.equal(remaining[0].id, collidingTurnId);
-  assert.equal(canonicalJson(remaining[0].data), foreignBefore);
-});
-
-test("importing campaigns refuse reads and writes without changes, then list cleanup removes them", async (t) => {
-  const host = finishHost(t, await setup());
-  const created = await createCampaign(host.invoke);
-  const campaignId = created.campaign.id;
-  const opened = await openCampaign(host.invoke, campaignId, "req-open");
-  const record = host.documents.peek(campaignId);
-  const updated = await host.documents.store.update({
-    id: campaignId,
-    packageId: "tavola",
-    expectedRevision: record.revision,
-    name: record.name,
-    description: "",
-    data: { ...record.data, lifecycle: "importing", updatedAt: NOW },
-    updatedAt: NOW,
-  });
-  assert.ok(updated);
-  const campaignRevision = host.documents.peek(campaignId).revision;
-  const progressId = progressIdFor(campaignId);
-  const progressBefore = canonicalJson(host.documents.peek(progressId).data);
-  const progressRevision = host.documents.peek(progressId).revision;
-  const turnBefore = canonicalJson(host.documents.peek(opened.turnId).data);
-  const turnRevision = host.documents.peek(opened.turnId).revision;
-  host.documents.resetCalls();
-  const cases = [
-    ["get campaign", () => host.invoke("GET", `/campaigns/${campaignId}`), 404, "not_found"],
-    [
-      "patch campaign",
-      () =>
-        host.invoke("PATCH", `/campaigns/${campaignId}`, {
-          expectedRevision: campaignRevision,
-          title: "Changed",
-        }),
-      409,
-      "not_ready",
-    ],
-    ["export", () => host.invoke("GET", `/campaigns/${campaignId}/backup`), 409, "not_ready"],
-    ["plans", () => host.invoke("GET", `/campaigns/${campaignId}/plans`), 409, "not_ready"],
-    ["history", () => host.invoke("GET", `/campaigns/${campaignId}/history`), 409, "not_ready"],
-    [
-      "turn read",
-      () => host.invoke("GET", `/campaigns/${campaignId}/turns/${opened.turnId}`),
-      404,
-      "not_found",
-    ],
-    [
-      "head",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/head`, {
-          expectedHeadRequestId: "req-open",
-          mode: "branch",
-          turnId: opened.turnId,
-        }),
-      409,
-      "not_ready",
-    ],
-    [
-      "save point",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/save-points`, {
-          expectedRevision: campaignRevision,
-          name: "Gate",
-          turnId: opened.turnId,
-        }),
-      409,
-      "not_ready",
-    ],
-    [
-      "opening",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/opening`, {
-          requestId: "req-blocked-open",
-          expectedHeadRequestId: null,
-        }),
-      409,
-      "not_ready",
-    ],
-    [
-      "act",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/turns`, {
-          requestId: "req-blocked-act",
-          expectedHeadRequestId: "req-open",
-          action: { kind: "say", text: "Blocked." },
-        }),
-      409,
-      "not_ready",
-    ],
-    [
-      "regenerate",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/regenerate`, {
-          requestId: "req-blocked-regen",
-          targetTurnId: opened.turnId,
-          expectedHeadRequestId: "req-open",
-        }),
-      409,
-      "not_ready",
-    ],
-    [
-      "correction",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
-          requestId: "req-blocked-corr",
-          expectedHeadRequestId: "req-open",
-          edits: [{ kind: "scene", changes: { location: "Quay" } }],
-        }),
-      409,
-      "not_ready",
-    ],
-    [
-      "roll",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/roll`, {
-          requestId: "req-blocked-roll",
-          expectedHeadRequestId: "req-open",
-          checkId: "check:1:aaaaaaaaaaaa:0",
-        }),
-      409,
-      "not_ready",
-    ],
-    [
-      "back off",
-      () =>
-        host.invoke("POST", `/campaigns/${campaignId}/back-off`, {
-          requestId: "req-blocked-backoff",
-          expectedHeadRequestId: "req-open",
-          checkId: "check:1:aaaaaaaaaaaa:0",
-        }),
-      409,
-      "not_ready",
-    ],
-  ];
-  for (const [label, invoke, status, code] of cases) {
-    const response = await invoke();
-    assert.equal(response.status, status, `${label}: ${JSON.stringify(response.body)}`);
-    assert.equal(response.body.error, code, label);
-  }
-  assert.deepEqual(writeCounts(host.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(host.documents.peek(campaignId).revision, campaignRevision);
-  assert.equal(host.documents.peek(progressId).revision, progressRevision);
-  assert.equal(canonicalJson(host.documents.peek(progressId).data), progressBefore);
-  assert.equal(host.documents.peek(opened.turnId).revision, turnRevision);
-  assert.equal(canonicalJson(host.documents.peek(opened.turnId).data), turnBefore);
-  const hidden = await host.invoke("GET", "/campaigns");
-  assert.equal(hidden.status, 200, JSON.stringify(hidden.body));
-  assert.deepEqual(hidden.body, { campaigns: [] });
-  assert.equal(host.documents.records.size, 0);
-});
-
-test("backup round trip preserves a root regeneration", async (t) => {
-  const source = finishHost(
-    t,
-    await setup(() => ({ content: defaultOpeningResponse(), finishReason: "stop" })),
-  );
-  const created = await createCampaign(source.invoke);
-  const campaignId = created.campaign.id;
-  const opened = await openCampaign(source.invoke, campaignId, "req-open");
-  const regenerated = await commitRegenerate(
-    source.invoke,
-    campaignId,
-    "req-regen-root",
-    opened.turnId,
-    opened.requestId,
-  );
-  const envelope = await exportEnvelope(source.invoke, campaignId);
-  assert.equal(envelope.turns.length, 2);
-  assert.equal(envelope.turns[1].id, regenerated.turnId);
-  assert.equal(envelope.progress.nodes[1].kind, "opening");
-  assert.equal(envelope.turns[1].request.kind, "opening");
-  assert.equal(envelope.turns[1].request.regenerateTargetRequestId, envelope.turns[0].requestId);
-  assert.equal(envelope.turns[1].stateAfter.rngKey, envelope.turns[0].stateAfter.rngKey);
-  const target = finishHost(t, await setup());
   const imported = await target.invoke("POST", "/campaigns/import", envelope);
   assert.equal(imported.status, 201, JSON.stringify(imported.body));
-  const importedCampaignId = imported.body.campaign.id;
-  const importedProgress = target.documents.peek(progressIdFor(importedCampaignId)).data;
-  assert.equal(importedProgress.nodes.length, 2);
-  assert.equal(importedProgress.headTurnId, importedProgress.nodes[1].turnId);
-  assert.equal(importedProgress.nodes[1].kind, "opening");
-  assert.equal(importedProgress.nodes[1].parentId, null);
-  assert.equal(importedProgress.nodes[1].versionKey, importedProgress.nodes[0].versionKey);
-});
-
-test("first-touch recovery does not mark an importing campaign as recovered", async (t) => {
-  const host = finishHost(t, await setup());
-  const created = await createCampaign(host.invoke);
-  const campaignId = created.campaign.id;
-  const opened = await openCampaign(host.invoke, campaignId, "req-open");
-  const progressId = progressIdFor(campaignId);
-  const progressRecord = host.documents.peek(progressId);
-  const data = structuredClone(progressRecord.data);
-  data.inflight = {
-    requestId: "req-stale",
-    requestHash: "0".repeat(64),
-    turnId: opened.turnId,
-    kind: "opening",
-    parentId: null,
-    guardHeadTurnId: null,
-    regenerateTargetId: null,
-    startedAt: NOW,
-  };
-  const updated = await host.documents.store.update({
-    id: progressId,
-    packageId: "tavola",
-    expectedRevision: progressRecord.revision,
-    name: progressRecord.name,
-    description: "",
-    data,
-    updatedAt: NOW,
+  const importedId = imported.body.campaign.id;
+  const patched = await target.invoke("PATCH", `/campaigns/${importedId}`, {
+    expectedRevision: imported.body.revision,
+    narratorConnectionId: "conn-1",
   });
-  assert.ok(updated);
-  const campaign = host.documents.peek(campaignId).data;
-  await host.service.recoverFirstTouchWithCampaign({ ...campaign, lifecycle: "importing" });
-  assert.equal(host.documents.peek(progressId).data.inflight.requestId, "req-stale");
-  await host.service.recoverFirstTouchWithCampaign(campaign);
-  const recovered = host.documents.peek(progressId).data;
-  assert.equal(recovered.inflight, null);
-  assert.equal(recovered.interrupted.length, 1);
-  assert.equal(recovered.interrupted[0].requestId, "req-stale");
-  assert.notEqual(host.documents.peek(opened.turnId), null);
-});
-
-test("export, import, export, and re-import preserve keys and second-generation documents", async (t) => {
-  const handler = (_messages, _options, callNumber) => {
-    switch (callNumber) {
-      case 1:
-        return { content: defaultOpeningResponse(), finishReason: "stop" };
-      case 2:
-        return responseOk(actResponse({ recap: "Act one." }));
-      case 3:
-        return responseOk(
-          actResponse({
-            recap: "Try gate.",
-            check: { ...CHECK_OFFER },
-          }),
-        );
-      case 4:
-        return responseOk(actResponse({ recap: "Regenerated try." }));
-      case 5:
-        return responseOk(actResponse({ recap: "Roll resolved." }));
-      default:
-        return responseOk(actResponse({ recap: "Extra." }));
-    }
-  };
-  const source = finishHost(t, await setup(handler));
-  const created = await createCampaign(source.invoke);
-  const sourceCampaignId = created.campaign.id;
-  await openCampaign(source.invoke, sourceCampaignId, "req-open");
-  const a1 = await commitAct(source.invoke, sourceCampaignId, "req-act-1", "req-open", {
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  const importedRollId = [...target.documents.records.values()].find(
+    (record) => record.kind === "turn" && record.data.requestId === "req-roll",
+  ).id;
+  const storedRoll = target.documents.peek(importedRollId).data;
+  assert.deepEqual(storedRoll.roll.dice, [1, 1, 1]);
+  assert.equal(storedRoll.stateAfter.pressures[0].clock.filled, 2);
+  const detail = await target.invoke("GET", `/campaigns/${importedId}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.deepEqual(detail.body.headTurn.roll.dice, [1, 1, 1]);
+  const played = await commitAct(target, importedId, "req-next", detail.body.progress.headRequestId, {
     kind: "say",
-    text: "One.",
+    text: "Ask about the gate.",
   });
-  const a2 = await commitAct(source.invoke, sourceCampaignId, "req-try-a", a1.requestId, {
-    kind: "try",
-    text: "Force the gate.",
-  });
-  const checkId = source.documents.peek(a2.turnId).data.stateAfter.pendingCheck.id;
-  const correction = await commitCorrection(source.invoke, sourceCampaignId, "req-corr-a", a2.requestId, [
-    { kind: "npc", id: "npc:1", changes: { summary: "Corrected." } },
-  ]);
-  const sibling = await commitRegenerate(
-    source.invoke,
-    sourceCampaignId,
-    "req-regen-try",
-    a2.turnId,
-    correction.requestId,
-  );
-  const roll = await commitRoll(source.invoke, sourceCampaignId, "req-roll", sibling.requestId, checkId);
-  await addSavePoint(source.invoke, sourceCampaignId, "Check", sibling.turnId);
-  await addSavePoint(source.invoke, sourceCampaignId, "Resolved", roll.turnId);
-  const envelope1 = await exportEnvelope(source.invoke, sourceCampaignId);
-
-  const first = finishHost(t, await setup());
-  const imported1 = await first.invoke("POST", "/campaigns/import", structuredClone(envelope1));
-  assert.equal(imported1.status, 201, JSON.stringify(imported1.body));
-  const importedCampaignId1 = imported1.body.campaign.id;
-  const envelope2 = await exportEnvelope(first.invoke, importedCampaignId1);
-  assert.equal(envelope2.campaign.id, importedCampaignId1);
-  assert.notEqual(envelope2.campaign.id, sourceCampaignId);
-  assert.equal(
-    canonicalJson(normalizeBackupEnvelope(envelope2)),
-    canonicalJson(normalizeBackupEnvelope(envelope1)),
-  );
-  const sourceSerialized = JSON.stringify(envelope1.turns);
-  for (const turn of envelope2.turns) {
-    assert.equal(sourceSerialized.includes(`"id":${JSON.stringify(turn.id)}`), false);
-  }
+  const nextTurn = target.documents.peek(played.turnId).data;
+  assert.equal(nextTurn.parentId, importedRollId);
+  assert.equal(nextTurn.stateAfter.rulesVersion, 2);
 });
 
-test("a tampered backup with a records connection id is rejected and writes nothing", async (t) => {
-  const host = finishHost(t, await setup());
-  const created = await createCampaign(host.invoke);
-  const envelope = await exportEnvelope(host.invoke, created.campaign.id);
-  const tampered = structuredClone(envelope);
-  tampered.campaign.recordsConnectionId = "conn-records";
-  host.documents.resetCalls();
-  const before = JSON.stringify([...host.documents.records.values()]);
-  const response = await host.invoke("POST", "/campaigns/import", tampered);
-  assert.equal(response.status, 400, JSON.stringify(response.body));
-  assert.equal(response.body.error, "invalid_backup");
-  assert.ok(
-    response.body.issues.some(
-      (entry) => entry.path === "campaign.recordsConnectionId" && entry.code === "backup.connection_id",
-    ),
-    JSON.stringify(response.body.issues),
-  );
-  assert.deepEqual(writeCounts(host.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(JSON.stringify([...host.documents.records.values()]), before);
-});
-
-test("backup format 1 and format 2 envelopes import through the host", async (t) => {
-  const source = finishHost(t, await setup());
-  const created = await createCampaign(source.invoke);
-  const format2 = await exportEnvelope(source.invoke, created.campaign.id);
-  assert.equal(format2.formatVersion, 2);
-
-  const format1 = structuredClone(format2);
-  format1.formatVersion = 1;
-  format1.campaign = {
-    schemaVersion: 2,
-    id: format2.campaign.id,
-    title: format2.campaign.title,
-    premise: format2.campaign.premise,
-    tone: format2.campaign.tone,
-    writingDirections: format2.campaign.writingDirections,
-    playerName: format2.campaign.playerName,
-    playerDescription: format2.campaign.playerDescription,
-    contentSetting: "Teen mystery.",
-    contentLimits: "No graphic harm.",
-    narratorConnectionId: null,
-    seed: format2.campaign.seed,
-    rulesVersion: 1,
-    lifecycle: "ready",
-    savePoints: [],
-    createdAt: format2.campaign.createdAt,
-    updatedAt: format2.campaign.updatedAt,
-  };
-
-  const target1 = finishHost(t, await setup());
-  const imported1 = await target1.invoke("POST", "/campaigns/import", format1);
-  assert.equal(imported1.status, 201, JSON.stringify(imported1.body));
-  assert.equal(imported1.body.campaign.schemaVersion, 3);
-  assert.equal(imported1.body.campaign.contentBoundaries, "Teen mystery.\n\nNo graphic harm.");
-  assert.equal(imported1.body.campaign.recordsConnectionId, null);
-  assert.equal(imported1.body.campaign.openingPlan, "");
-
-  const target2 = finishHost(t, await setup());
-  const imported2 = await target2.invoke("POST", "/campaigns/import", format2);
-  assert.equal(imported2.status, 201, JSON.stringify(imported2.body));
-  assert.equal(imported2.body.campaign.schemaVersion, 3);
-  assert.equal(imported2.body.campaign.recordsConnectionId, null);
-});
-
-test("export self-check failure returns bounded safe issues and logs only safe codes", async (t) => {
-  const host = finishHost(t, await setup());
-  const created = await createCampaign(host.invoke, { title: "SECRET_BACKUP_TITLE" });
-  const campaignId = created.campaign.id;
-  const opened = await openCampaign(host.invoke, campaignId, "req-open");
-  const progressId = progressIdFor(campaignId);
-  const record = host.documents.records.get(`tavola\u0000${progressId}`);
-  const data = structuredClone(record.data);
-  data.nodes[0].recap = "Mismatched recap.";
-  record.data = data;
-  host.logger.lines.length = 0;
-  const response = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
-  assert.equal(response.status, 500, JSON.stringify(response.body));
-  assert.equal(response.body.error, "backup_invalid");
-  assert.ok(Array.isArray(response.body.issues));
-  assert.ok(response.body.issues.length > 0 && response.body.issues.length <= 20);
-  for (const entry of response.body.issues) {
-    assert.deepEqual(Object.keys(entry).sort(), ["code", "path"]);
-  }
-  assert.ok(response.body.issues.some((entry) => entry.code === "backup.node_mismatch"));
-  const bodyText = JSON.stringify(response.body);
-  assert.equal(bodyText.includes("SECRET_BACKUP_TITLE"), false);
-  assert.equal(bodyText.includes("Rain falls on the river city."), false);
-  const logText = host.logger.lines.join("\n");
-  assert.equal(logText.includes("SECRET_BACKUP_TITLE"), false);
-  assert.equal(logText.includes("Rain falls on the river city."), false);
-  assert.ok(logText.includes("backup.node_mismatch"), logText);
-});
-
-test("import uses the manager maxBytes gate", async (t) => {
-  const envelope = await simpleExport(t);
-  const target = finishHost(t, await setup(defaultHandler, { backupMaxBytes: 100 }));
-  target.documents.resetCalls();
-  const response = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
-  assert.equal(response.status, 413, JSON.stringify(response.body));
-  assert.equal(response.body.error, "body_too_large");
-  assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
-  assert.equal(target.documents.records.size, 0);
-});
-
-test("zero-node import ready-update failure cleans up its campaign", async (t) => {
-  const source = finishHost(t, await setup());
-  const created = await createCampaign(source.invoke);
-  const draftEnvelope = await exportEnvelope(source.invoke, created.campaign.id);
-  assert.equal(draftEnvelope.turns.length, 0);
-  const target = finishHost(t, await setup());
-  target.documents.faults.add({
-    op: "update",
-    when: (input, current) => current?.kind === "campaign" && input.data?.lifecycle === "ready",
-    mode: "error",
-    times: 1,
-  });
-  const response = await target.invoke("POST", "/campaigns/import", draftEnvelope);
-  assert.equal(response.status, 500, JSON.stringify(response.body));
-  assert.deepEqual(response.body, {
-    error: "import_failed",
-    message: "The campaign could not be imported.",
-  });
-  assert.equal(target.documents.records.size, 0);
-});
-
-test("lazy cleanup removes an importing campaign with no progress", async (t) => {
-  const host = finishHost(t, await setup());
-  const created = await createCampaign(host.invoke);
-  const campaignId = created.campaign.id;
-  const record = host.documents.peek(campaignId);
-  const updated = await host.documents.store.update({
-    id: campaignId,
+test("unsupported campaigns stay listed and can be removed through Remove", async (t) => {
+  const host = await createHost(t, { "conn-1": {} });
+  const id = "tavola:campaign:00000000-0000-4000-8000-000000000001";
+  await host.documents.store.create({
+    id,
     packageId: "tavola",
-    expectedRevision: record.revision,
-    name: record.name,
+    kind: "campaign",
+    name: "Old City",
     description: "",
-    data: { ...record.data, lifecycle: "importing", updatedAt: NOW },
-    updatedAt: NOW,
+    data: {
+      schemaVersion: 3,
+      id,
+      title: "Old City",
+      premise: "Old.",
+      tone: "Old.",
+      writingDirections: "",
+      playerName: "Mira",
+      playerDescription: "Old.",
+      contentBoundaries: "",
+      narratorConnectionId: "conn-1",
+      seed: "0123456789abcdef0123456789abcdef",
+      rulesVersion: 1,
+      lifecycle: "ready",
+      savePoints: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   });
-  assert.ok(updated);
-  assert.equal(host.documents.peek(progressIdFor(campaignId)), null);
+  const list = await host.invoke("GET", "/campaigns");
+  assert.equal(list.status, 200);
+  assert.equal(list.body.campaigns.length, 1);
+  assert.equal(list.body.campaigns[0].state, "older");
+  const detail = await host.invoke("GET", `/campaigns/${id}`);
+  assert.equal(detail.status, 409);
+  assert.equal(detail.body.error, "unsupported");
+  const removed = await host.invoke("POST", `/campaigns/${id}/remove`);
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual(removed.body, { removed: true });
+  assert.equal(host.documents.peek(id), null);
+});
+
+test("Remove refuses a supported current campaign and writes nothing", async (t) => {
+  const baseline = await baselineDocumentSet(t);
+  const host = await seedHost(t, baseline.records, { kind: "campaign", change: (data) => data });
   const list = await host.invoke("GET", "/campaigns");
   assert.equal(list.status, 200, JSON.stringify(list.body));
-  assert.deepEqual(list.body, { campaigns: [] });
-  assert.equal(host.documents.records.size, 0);
+  assert.equal(list.body.campaigns[0].state, "active");
+  host.documents.resetCalls();
+  const before = snapshotDocuments(host);
+  const removed = await host.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(removed.status, 409, JSON.stringify(removed.body));
+  assert.equal(removed.body.error, "not_removable");
+  assert.equal(removed.body.message, "Only unsupported campaigns can be removed.");
+  assert.equal(snapshotDocuments(host), before, "the document snapshot stays byte-identical");
+  assert.deepEqual(writeCounts(host.documents), { create: 0, update: 0, remove: 0 });
 });
 
-test("cleanup removal failures leave hidden state that lazy cleanup later completes", async (t) => {
-  for (const [label, installFault, remainingKinds] of [
-    [
-      "progress removal",
-      (documents) => {
-        documents.faults.add({
-          op: "remove",
-          when: (input) => input.id.startsWith("tavola:progress:"),
-          mode: "error",
-          times: 1,
-        });
-      },
-      ["campaign", "progress"],
-    ],
-    [
-      "campaign removal",
-      (documents) => {
-        documents.faults.add({
-          op: "remove",
-          when: (input) => input.id.startsWith("tavola:campaign:"),
-          mode: "error",
-          times: 1,
-        });
-      },
-      ["campaign"],
-    ],
-  ]) {
-    const envelope = await simpleExport(t);
-    const target = finishHost(t, await setup());
-    target.documents.faults.add({
-      op: "update",
-      when: (input, current) => current?.kind === "campaign" && input.data?.lifecycle === "ready",
-      mode: "error",
-      times: 1,
-    });
-    installFault(target.documents);
-    const failed = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
-    assert.equal(failed.status, 500, `${label}: ${JSON.stringify(failed.body)}`);
-    const remaining = [...target.documents.records.values()];
-    assert.deepEqual(
-      remaining.map((record) => record.kind).sort(),
-      remainingKinds,
-      `${label}: remaining documents`,
-    );
-    const importing = remaining.find((record) => record.kind === "campaign");
-    assert.ok(importing);
-    assert.equal(importing.data.lifecycle, "importing", label);
-    const list = await target.invoke("GET", "/campaigns");
-    assert.equal(list.status, 200, `${label}: ${JSON.stringify(list.body)}`);
-    assert.deepEqual(list.body, { campaigns: [] }, label);
-    assert.equal(target.documents.records.size, 0, label);
+test("Remove allows a current Campaign with older or invalid Progress or Turn data", async (t) => {
+  const baseline = await baselineDocumentSet(t);
+  const variants = [
+    ["progress", "older", "older"],
+    ["progress", "invalid", "invalid"],
+    ["turn", "older", "older"],
+    ["turn", "invalid", "invalid"],
+  ];
+  for (const [kind, reason, state] of variants) {
+    const variant = unsupportedVariant(kind, reason);
+    const host = await variant.seed(t, baseline);
+    const list = await host.invoke("GET", "/campaigns");
+    assert.equal(list.status, 200, `${kind} ${reason}: ${JSON.stringify(list.body)}`);
+    assert.equal(list.body.campaigns[0].state, state, `${kind} ${reason}`);
+    const removed = await host.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+    assert.equal(removed.status, 200, `${kind} ${reason}: ${JSON.stringify(removed.body)}`);
+    assert.deepEqual(removed.body, { removed: true });
+    assert.equal([...host.documents.records.values()].length, 0, `${kind} ${reason}`);
   }
 });
 
-test("backup host routes never list turn documents", () => {
-  assert.deepEqual(turnListCalls, []);
+test("Remove deletes unindexed Turns by raw campaign id and spares another campaign", async (t) => {
+  const baseline = await baselineDocumentSet(t);
+  const host = await seedHost(t, baseline.records, {
+    kind: "campaign",
+    change: (data) => ({ ...data, schemaVersion: 3 }),
+  });
+  const unindexedId = "tavola:turn:00000000-0000-4000-8000-000000000077";
+  const foreignId = "tavola:turn:00000000-0000-4000-8000-000000000078";
+  const foreignCampaignId = "tavola:campaign:00000000-0000-4000-8000-000000000099";
+  for (const [id, campaignId] of [
+    [unindexedId, baseline.campaignId],
+    [foreignId, foreignCampaignId],
+  ]) {
+    await host.documents.store.create({
+      id,
+      packageId: "tavola",
+      kind: "turn",
+      name: id,
+      description: "",
+      data: { schemaVersion: 1, id, campaignId },
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+  }
+  const turnListsBefore = turnListCalls.length;
+  const removed = await host.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  const removeLists = turnListCalls.slice(turnListsBefore);
+  assert.ok(removeLists.length > 0, "Remove lists Turns");
+  assert.equal(
+    removeLists.every((entry) => entry.allowed),
+    true,
+    "Remove lists Turns while the route allows it",
+  );
+  assert.equal(host.documents.peek(unindexedId), null);
+  assert.equal(host.documents.peek(baseline.turnId), null);
+  assert.notEqual(host.documents.peek(foreignId), null);
+  assert.equal(host.documents.peek(baseline.campaignId), null);
+});
+
+test("Remove refuses newer Progress or Turn data even in mixed-version trees", async (t) => {
+  const baseline = await baselineDocumentSet(t);
+  const newerProgress = await unsupportedVariant("progress", "newer").seed(t, baseline);
+  const listProgress = await newerProgress.invoke("GET", "/campaigns");
+  assert.equal(listProgress.body.campaigns[0].state, "newer");
+  assert.equal(campaignStateLabel(listProgress.body.campaigns[0].state), "Made with a newer Tavola.");
+  const beforeProgress = snapshotDocuments(newerProgress);
+  const blockedProgress = await newerProgress.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(blockedProgress.status, 409, JSON.stringify(blockedProgress.body));
+  assert.equal(blockedProgress.body.error, "not_removable");
+  assert.equal(
+    blockedProgress.body.message,
+    "A campaign from a newer Tavola is read only and cannot be removed.",
+  );
+  assert.equal(snapshotDocuments(newerProgress), beforeProgress);
+
+  const newerTurn = await unsupportedVariant("turn", "newer").seed(t, baseline);
+  const listTurn = await newerTurn.invoke("GET", "/campaigns");
+  assert.equal(listTurn.body.campaigns[0].state, "newer");
+  const beforeTurn = snapshotDocuments(newerTurn);
+  const blockedTurn = await newerTurn.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(blockedTurn.status, 409, JSON.stringify(blockedTurn.body));
+  assert.equal(
+    blockedTurn.body.message,
+    "A campaign from a newer Tavola is read only and cannot be removed.",
+  );
+  assert.equal(snapshotDocuments(newerTurn), beforeTurn);
+
+  const foreignIndexed = await seedHost(t, baseline.records, {
+    kind: "turn",
+    change: (data) => ({
+      ...data,
+      schemaVersion: 3,
+      campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
+    }),
+  });
+  const listForeignIndexed = await foreignIndexed.invoke("GET", "/campaigns");
+  assert.equal(listForeignIndexed.body.campaigns[0].state, "newer");
+  const beforeForeignIndexed = snapshotDocuments(foreignIndexed);
+  const blockedForeignIndexed = await foreignIndexed.invoke(
+    "POST",
+    `/campaigns/${baseline.campaignId}/remove`,
+  );
+  assert.equal(blockedForeignIndexed.status, 409, JSON.stringify(blockedForeignIndexed.body));
+  assert.equal(
+    blockedForeignIndexed.body.message,
+    "A campaign from a newer Tavola is read only and cannot be removed.",
+  );
+  assert.equal(snapshotDocuments(foreignIndexed), beforeForeignIndexed);
+
+  const mixed = await seedHost(t, baseline.records, {
+    kind: "progress",
+    change: (data) => ({ ...data, schemaVersion: 1 }),
+  });
+  const newerUnindexedId = "tavola:turn:00000000-0000-4000-8000-000000000088";
+  await mixed.documents.store.create({
+    id: newerUnindexedId,
+    packageId: "tavola",
+    kind: "turn",
+    name: newerUnindexedId,
+    description: "",
+    data: { schemaVersion: 3, id: newerUnindexedId, campaignId: baseline.campaignId },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const mixedList = await mixed.invoke("GET", "/campaigns");
+  assert.equal(mixedList.body.campaigns[0].state, "older");
+  const beforeMixed = snapshotDocuments(mixed);
+  const blockedMixed = await mixed.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(blockedMixed.status, 409, JSON.stringify(blockedMixed.body));
+  assert.equal(blockedMixed.body.error, "not_removable");
+  assert.equal(snapshotDocuments(mixed), beforeMixed);
+});
+
+test("Remove retries after interruption following Turn and Progress deletion", async (t) => {
+  const baseline = await baselineDocumentSet(t);
+  const host = await seedHost(t, baseline.records, {
+    kind: "progress",
+    change: (data) => ({ ...data, schemaVersion: 1 }),
+  });
+  const progressId = progressIdFor(baseline.campaignId);
+  host.documents.faults.add({
+    op: "remove",
+    when: (input) => input.id === progressId,
+    mode: "false",
+  });
+  host.documents.faults.add({
+    op: "remove",
+    when: (input) => input.id === baseline.campaignId,
+    mode: "false",
+  });
+  const first = await host.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(first.status, 500, JSON.stringify(first.body));
+  assert.equal(first.body.error, "remove_failed");
+  assert.equal(host.documents.peek(baseline.turnId), null, "Turn deleted before the Progress failure");
+  assert.notEqual(host.documents.peek(progressId), null, "Progress stays for retry");
+  const marked = host.documents.peek(baseline.campaignId).data;
+  assert.equal(marked.removing, true);
+  const listedRemoving = await host.invoke("GET", "/campaigns");
+  assert.equal(listedRemoving.body.campaigns[0].state, "removing");
+  assert.equal(campaignStateLabel(listedRemoving.body.campaigns[0].state), "Removing…");
+
+  const second = await host.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(second.status, 500, JSON.stringify(second.body));
+  assert.equal(second.body.error, "remove_failed");
+  assert.equal(host.documents.peek(progressId), null, "Progress deleted");
+  assert.notEqual(host.documents.peek(baseline.campaignId), null, "Campaign stays for retry");
+  assert.equal(host.documents.peek(baseline.campaignId).data.removing, true);
+
+  const third = await host.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(third.status, 200, JSON.stringify(third.body));
+  assert.deepEqual(third.body, { removed: true });
+  assert.equal(host.documents.peek(baseline.campaignId), null);
+  assert.equal([...host.documents.records.values()].length, 0);
+});
+
+test("every campaign route short-circuits unsupported documents with 409 and no write", async (t) => {
+  const baseline = await baselineDocumentSet(t);
+  const variants = [
+    ["campaign", "older"],
+    ["campaign", "newer"],
+    ["campaign", "invalid"],
+    ["progress", "older"],
+    ["progress", "newer"],
+    ["progress", "invalid"],
+    ["turn", "older"],
+    ["turn", "newer"],
+    ["turn", "invalid"],
+  ];
+  for (const [kind, reason] of variants) {
+    const host = await unsupportedVariant(kind, reason).seed(t, baseline);
+    const list = await host.invoke("GET", "/campaigns");
+    assert.equal(list.status, 200, `${kind} ${reason}: ${JSON.stringify(list.body)}`);
+    const state = list.body.campaigns[0].state;
+    assert.equal(state, reason, `${kind} ${reason}`);
+    assert.equal(
+      campaignStateLabel(state),
+      reason === "newer" ? "Made with a newer Tavola." : "Made with an older Tavola. Not supported.",
+      `${kind} ${reason}`,
+    );
+    const before = snapshotDocuments(host);
+    const callsBefore = host.models.calls.chatComplete;
+    const id = baseline.campaignId;
+    const requests = [
+      ["GET", `/campaigns/${id}`],
+      ["PATCH", `/campaigns/${id}`, { expectedRevision: 1, title: "Changed title" }],
+      ["GET", `/campaigns/${id}/history`],
+      ["GET", `/campaigns/${id}/plans`],
+      ["GET", `/campaigns/${id}/turns/${baseline.turnId}`],
+      ["POST", `/campaigns/${id}/opening`, { requestId: "req-other-open", expectedHeadRequestId: null }],
+      [
+        "POST",
+        `/campaigns/${id}/turns`,
+        {
+          requestId: "req-other-act",
+          expectedHeadRequestId: baseline.requestId,
+          action: { kind: "say", text: "Hello." },
+        },
+      ],
+      [
+        "POST",
+        `/campaigns/${id}/roll`,
+        {
+          requestId: "req-other-roll",
+          expectedHeadRequestId: baseline.requestId,
+          checkId: "check:1:abcdef012345:0",
+        },
+      ],
+      [
+        "POST",
+        `/campaigns/${id}/back-off`,
+        {
+          requestId: "req-other-back",
+          expectedHeadRequestId: baseline.requestId,
+          checkId: "check:1:abcdef012345:0",
+        },
+      ],
+      [
+        "POST",
+        `/campaigns/${id}/corrections`,
+        {
+          requestId: "req-other-corr",
+          expectedHeadRequestId: baseline.requestId,
+          edits: [{ kind: "npc", id: "npc:1", changes: { summary: "x" } }],
+        },
+      ],
+      [
+        "POST",
+        `/campaigns/${id}/regenerate`,
+        {
+          requestId: "req-other-regen",
+          targetTurnId: baseline.turnId,
+          expectedHeadRequestId: baseline.requestId,
+        },
+      ],
+      ["GET", `/campaigns/${id}/backup`],
+      [
+        "POST",
+        `/campaigns/${id}/head`,
+        {
+          expectedHeadRequestId: baseline.requestId,
+          mode: "branch",
+          turnId: baseline.turnId,
+        },
+      ],
+      [
+        "POST",
+        `/campaigns/${id}/save-points`,
+        { expectedRevision: 1, name: "Point", turnId: baseline.turnId },
+      ],
+      ["PATCH", `/campaigns/${id}/save-points/sp-1`, { expectedRevision: 1, name: "Renamed" }],
+      ["POST", `/campaigns/${id}/save-points/sp-1/remove`, { expectedRevision: 1 }],
+    ];
+    for (const [method, path, body] of requests) {
+      const response = await host.invoke(method, path, body);
+      assert.equal(
+        response.status,
+        409,
+        `${kind} ${reason} ${method} ${path}: ${JSON.stringify(response.body)}`,
+      );
+      assert.equal(response.body.error, "unsupported", `${kind} ${reason} ${method} ${path}`);
+      assert.equal(
+        response.body.message,
+        UNSUPPORTED_MESSAGES[reason],
+        `${kind} ${reason} ${method} ${path}`,
+      );
+    }
+    assert.equal(host.models.calls.chatComplete, callsBefore, `${kind} ${reason} model calls`);
+    assert.equal(snapshotDocuments(host), before, `${kind} ${reason} writes`);
+  }
 });

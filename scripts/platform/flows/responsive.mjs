@@ -34,7 +34,7 @@ async function inspectPlayScreen(page, label) {
     return {
       radioSay: labelOf(find("composer-kind-say")),
       radioDo: labelOf(find("composer-kind-do")),
-      radioTry: labelOf(find("composer-kind-try")),
+      tryRadioCount: root?.querySelectorAll('[data-testid="composer-kind-try"]').length ?? 0,
       textarea: labelOf(find("composer-text")),
       send: textOf(find("composer-send")),
       back: textOf(find("play-back")),
@@ -43,7 +43,7 @@ async function inspectPlayScreen(page, label) {
   });
   assert.equal(controls.radioSay, "Say", `${label}: Say radio has a label`);
   assert.equal(controls.radioDo, "Do", `${label}: Do radio has a label`);
-  assert.equal(controls.radioTry, "Try", `${label}: Try radio has a label`);
+  assert.equal(controls.tryRadioCount, 0, `${label}: Try radio is removed`);
   assert.equal(controls.textarea, "Action text", `${label}: composer textarea has a label`);
   assert.equal(controls.send, "Send", `${label}: Send control has a name`);
   assert.equal(controls.back, "Back to Campaigns", `${label}: back control has a name`);
@@ -52,16 +52,41 @@ async function inspectPlayScreen(page, label) {
   }
 
   const composer = element.locator('[data-testid="composer-text"]');
-  const choiceButton = element.locator('[data-testid="choice-0"]');
-  await choiceButton.waitFor({ state: "visible", timeout: 15_000 });
-  await choiceButton.focus();
+  const ideasDetails = element.locator('[data-testid="ideas"]');
+  await ideasDetails.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(await ideasDetails.evaluate((node) => node.open), false, `${label}: Ideas start collapsed`);
+  const ideasToggle = element.locator('[data-testid="ideas-toggle"]');
+  await ideasToggle.focus();
+  await page.keyboard.press("Enter");
+  await waitForCondition(
+    async () => await ideasDetails.evaluate((node) => node.open),
+    5_000,
+    `${label}: Enter opens Ideas`,
+  );
+  const ideaButton = element.locator('[data-testid="idea-0"]');
+  await ideaButton.waitFor({ state: "visible", timeout: 5_000 });
+  const ideaKind = (await ideaButton.getAttribute("data-choice-kind")) ?? "";
+  await ideaButton.focus();
   await page.keyboard.press("Enter");
   await waitForCondition(
     async () => (await composer.inputValue()).length > 0,
     5_000,
-    `${label}: Enter on a choice fills the composer`,
+    `${label}: Enter on an Idea fills the composer`,
   );
-  const choiceFilledComposer = (await composer.inputValue()).length > 0;
+  const ideaFilledComposer = (await composer.inputValue()).length > 0;
+  if (ideaKind === "do") {
+    assert.equal(
+      await element.locator('[data-testid="composer-kind-do"]').isChecked(),
+      true,
+      `${label}: Idea selected Do`,
+    );
+  } else {
+    assert.equal(
+      await element.locator('[data-testid="composer-kind-say"]').isChecked(),
+      true,
+      `${label}: Idea selected Say`,
+    );
+  }
   const doRadio = element.locator('[data-testid="composer-kind-do"]');
   await doRadio.focus();
   await page.keyboard.press("Space");
@@ -79,7 +104,9 @@ async function inspectPlayScreen(page, label) {
     overflow,
     controls,
     keyboard: {
-      choiceActivated: choiceFilledComposer,
+      ideaCollapsed: true,
+      ideaActivated: ideaFilledComposer,
+      ideaKind,
       radioSelectedByKeyboard: true,
       textEntryWorks: true,
     },
@@ -188,7 +215,7 @@ export async function runResponsiveStep(ctx) {
 
   return {
     summary:
-      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow. Primary controls had labels, and choice activation, radio selection, and text entry worked by keyboard in both states.",
+      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states.",
     viewport: { width: 390, height: 844 },
     normal,
     zoom,

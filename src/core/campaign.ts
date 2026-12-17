@@ -13,12 +13,11 @@ import { codePointsAtMost } from "./canonical.ts";
 import { RNG_KEY_PATTERN } from "./limits.ts";
 import { isValidTurnId } from "./ids.ts";
 
-export const CAMPAIGN_SCHEMA_VERSION = 3 as const;
+export const CAMPAIGN_SCHEMA_VERSION = 4 as const;
 export const CAMPAIGN_DOCUMENT_KIND = "campaign";
 export const CAMPAIGN_ID_PREFIX = "tavola:campaign:";
-export const CAMPAIGN_RULES_VERSION = 1 as const;
-export const CAMPAIGN_RULES_VERSIONS = [1, 2] as const;
-export type CampaignRulesVersion = (typeof CAMPAIGN_RULES_VERSIONS)[number];
+export const CAMPAIGN_RULES_VERSION = 2 as const;
+export type CampaignRulesVersion = typeof CAMPAIGN_RULES_VERSION;
 
 export const CAMPAIGN_LIMITS = Object.freeze({
   titleMax: 120,
@@ -33,13 +32,6 @@ export const CAMPAIGN_LIMITS = Object.freeze({
   savePointsMax: 100,
   savePointNameMax: 80,
   savePointIdMax: 80,
-});
-
-// Schema 2 stored documents keep their original field limits.
-const CAMPAIGN_V2_LIMITS = Object.freeze({
-  toneMax: 120,
-  contentSettingMax: 200,
-  contentLimitsMax: 2000,
 });
 
 export const CAMPAIGN_LIFECYCLES = ["ready", "importing"] as const;
@@ -106,6 +98,8 @@ export interface CampaignPatchChange {
   playerDescription?: string;
   contentBoundaries?: string;
   narratorConnectionId?: string | null;
+  recordsConnectionId?: string | null;
+  openingPlan?: string;
 }
 
 export type CampaignValidationResult<T> = { ok: true; value: T } | { ok: false; errors: ValidationIssue[] };
@@ -116,11 +110,11 @@ export type CampaignReadResult =
   | {
       ok: true;
       campaign: Campaign;
-      storedVersion: 1 | 2 | 3;
+      storedVersion: typeof CAMPAIGN_SCHEMA_VERSION;
       needsPersist: boolean;
     }
-  | { ok: false; kind: "invalid"; errors: ValidationIssue[] }
-  | { ok: false; kind: "unsupported"; schemaVersion: number };
+  | { ok: false; kind: "older" | "newer"; schemaVersion: number }
+  | { ok: false; kind: "invalid"; errors: ValidationIssue[] };
 
 const CAMPAIGN_KEYS = [
   "schemaVersion",
@@ -139,39 +133,6 @@ const CAMPAIGN_KEYS = [
   "rulesVersion",
   "lifecycle",
   "savePoints",
-  "createdAt",
-  "updatedAt",
-] as const;
-
-const CAMPAIGN_V2_KEYS = [
-  "schemaVersion",
-  "id",
-  "title",
-  "premise",
-  "tone",
-  "writingDirections",
-  "playerName",
-  "playerDescription",
-  "contentSetting",
-  "contentLimits",
-  "narratorConnectionId",
-  "seed",
-  "rulesVersion",
-  "lifecycle",
-  "savePoints",
-  "createdAt",
-  "updatedAt",
-] as const;
-
-const CAMPAIGN_V1_KEYS = [
-  "schemaVersion",
-  "id",
-  "title",
-  "premise",
-  "tone",
-  "playerName",
-  "playerDescription",
-  "narratorConnectionId",
   "createdAt",
   "updatedAt",
 ] as const;
@@ -197,6 +158,8 @@ const PATCH_KEYS = [
   "playerDescription",
   "contentBoundaries",
   "narratorConnectionId",
+  "recordsConnectionId",
+  "openingPlan",
 ] as const;
 
 const SAVE_POINT_KEYS = ["id", "name", "turnId", "createdAt"] as const;
@@ -233,12 +196,7 @@ function validatePremise(value: unknown, path: string, errors: ValidationIssue[]
   return true;
 }
 
-function validateTone(
-  value: unknown,
-  path: string,
-  errors: ValidationIssue[],
-  max: number = CAMPAIGN_LIMITS.toneMax,
-) {
+function validateTone(value: unknown, path: string, errors: ValidationIssue[]) {
   if (typeof value !== "string") {
     errors.push(issue(path, "tone.type", "Tone must be a string."));
     return false;
@@ -247,7 +205,7 @@ function validateTone(
     errors.push(issue(path, "tone.required", "Tone must not be empty."));
     return false;
   }
-  if (!codePointsAtMost(value, max)) {
+  if (!codePointsAtMost(value, CAMPAIGN_LIMITS.toneMax)) {
     errors.push(issue(path, "tone.too_long", "Tone is too long."));
     return false;
   }
@@ -441,7 +399,7 @@ export function validateCampaignDocument(
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   if (input.schemaVersion !== CAMPAIGN_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 3."));
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 4."));
   }
   if (!isValidCampaignId(input.id)) {
     errors.push(issue("id", "id.invalid", "Campaign id must start with tavola:campaign: and hold a UUID."));
@@ -477,8 +435,8 @@ export function validateCampaignDocument(
   if (!isValidCampaignSeed(input.seed)) {
     errors.push(issue("seed", "seed.invalid", "Seed must be 32 lowercase hex characters."));
   }
-  if (!CAMPAIGN_RULES_VERSIONS.includes(input.rulesVersion as CampaignRulesVersion)) {
-    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1 or 2."));
+  if (input.rulesVersion !== CAMPAIGN_RULES_VERSION) {
+    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 2."));
   }
   if (
     typeof input.lifecycle !== "string" ||
@@ -489,9 +447,7 @@ export function validateCampaignDocument(
   if (bounded && errors.length >= errorLimit) {
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
-  if (!validateSavePoints(input.savePoints, "savePoints", errors, options)) {
-    // Errors were recorded above.
-  }
+  validateSavePoints(input.savePoints, "savePoints", errors, options);
   if (bounded && errors.length >= errorLimit) {
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
@@ -514,7 +470,7 @@ export function validateCampaignDocument(
       openingPlan: input.openingPlan as string,
       narratorConnectionId: input.narratorConnectionId as string | null,
       seed: input.seed as string,
-      rulesVersion: input.rulesVersion as CampaignRulesVersion,
+      rulesVersion: CAMPAIGN_RULES_VERSION,
       lifecycle: input.lifecycle as CampaignLifecycle,
       savePoints: input.savePoints as CampaignSavePoint[],
       createdAt: input.createdAt as string,
@@ -523,180 +479,8 @@ export function validateCampaignDocument(
   };
 }
 
-export interface CampaignV2Document {
-  schemaVersion: 2;
-  id: string;
-  title: string;
-  premise: string;
-  tone: string;
-  writingDirections: string;
-  playerName: string;
-  playerDescription: string;
-  contentSetting: string;
-  contentLimits: string;
-  narratorConnectionId: string | null;
-  seed: string;
-  rulesVersion: 1;
-  lifecycle: CampaignLifecycle;
-  savePoints: CampaignSavePoint[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export function validateCampaignV2Document(
-  input: unknown,
-  options: CampaignValidationOptions = {},
-): CampaignValidationResult<CampaignV2Document> {
-  const errorLimit = errorLimitOf(options);
-  const bounded = isBoundedValidation(options);
-  if (errorLimit <= 0) return { ok: false, errors: [] };
-  if (!isPlainObject(input)) {
-    return { ok: false, errors: [issue("", "campaign.type", "Campaign must be an object.")] };
-  }
-  const errors: ValidationIssue[] = unknownKeys(input, CAMPAIGN_V2_KEYS, "", errorLimit);
-  if (bounded && errors.length >= errorLimit) {
-    return { ok: false, errors: errors.slice(0, errorLimit) };
-  }
-  if (input.schemaVersion !== 2) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2."));
-  }
-  if (!isValidCampaignId(input.id)) {
-    errors.push(issue("id", "id.invalid", "Campaign id must start with tavola:campaign: and hold a UUID."));
-  }
-  validateTitle(input.title, "title", errors);
-  validatePremise(input.premise, "premise", errors);
-  validateTone(input.tone, "tone", errors, CAMPAIGN_V2_LIMITS.toneMax);
-  validateOptionalText(
-    input.writingDirections,
-    "writingDirections",
-    "writingDirections",
-    CAMPAIGN_LIMITS.writingDirectionsMax,
-    errors,
-  );
-  validatePlayerName(input.playerName, "playerName", errors);
-  validatePlayerDescription(input.playerDescription, "playerDescription", errors);
-  validateOptionalText(
-    input.contentSetting,
-    "contentSetting",
-    "contentSetting",
-    CAMPAIGN_V2_LIMITS.contentSettingMax,
-    errors,
-  );
-  validateOptionalText(
-    input.contentLimits,
-    "contentLimits",
-    "contentLimits",
-    CAMPAIGN_V2_LIMITS.contentLimitsMax,
-    errors,
-  );
-  validateConnectionId(input.narratorConnectionId, "narratorConnectionId", errors);
-  if (!isValidCampaignSeed(input.seed)) {
-    errors.push(issue("seed", "seed.invalid", "Seed must be 32 lowercase hex characters."));
-  }
-  if (input.rulesVersion !== 1) {
-    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
-  }
-  if (
-    typeof input.lifecycle !== "string" ||
-    !CAMPAIGN_LIFECYCLES.includes(input.lifecycle as CampaignLifecycle)
-  ) {
-    errors.push(issue("lifecycle", "lifecycle.invalid", "Lifecycle must be ready or importing."));
-  }
-  if (bounded && errors.length >= errorLimit) {
-    return { ok: false, errors: errors.slice(0, errorLimit) };
-  }
-  validateSavePoints(input.savePoints, "savePoints", errors, options);
-  if (bounded && errors.length >= errorLimit) {
-    return { ok: false, errors: errors.slice(0, errorLimit) };
-  }
-  validateTimestamp(input.createdAt, "createdAt", errors);
-  validateTimestamp(input.updatedAt, "updatedAt", errors);
-  if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
-  return {
-    ok: true,
-    value: {
-      schemaVersion: 2,
-      id: input.id as string,
-      title: input.title as string,
-      premise: input.premise as string,
-      tone: input.tone as string,
-      writingDirections: input.writingDirections as string,
-      playerName: input.playerName as string,
-      playerDescription: input.playerDescription as string,
-      contentSetting: input.contentSetting as string,
-      contentLimits: input.contentLimits as string,
-      narratorConnectionId: input.narratorConnectionId as string | null,
-      seed: input.seed as string,
-      rulesVersion: 1,
-      lifecycle: input.lifecycle as CampaignLifecycle,
-      savePoints: input.savePoints as CampaignSavePoint[],
-      createdAt: input.createdAt as string,
-      updatedAt: input.updatedAt as string,
-    },
-  };
-}
-
-export function validateCampaignV1Document(
-  input: unknown,
-  options: CampaignValidationOptions = {},
-): CampaignValidationResult<
-  Omit<
-    Campaign,
-    | "schemaVersion"
-    | "writingDirections"
-    | "contentBoundaries"
-    | "recordsConnectionId"
-    | "openingPlan"
-    | "seed"
-    | "rulesVersion"
-    | "lifecycle"
-    | "savePoints"
-  > & { schemaVersion: 1 }
-> {
-  const errorLimit = errorLimitOf(options);
-  if (errorLimit <= 0) return { ok: false, errors: [] };
-  if (!isPlainObject(input)) {
-    return { ok: false, errors: [issue("", "campaign.type", "Campaign must be an object.")] };
-  }
-  const errors: ValidationIssue[] = unknownKeys(input, CAMPAIGN_V1_KEYS, "", errorLimit);
-  if (input.schemaVersion !== 1) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
-  }
-  if (!isValidCampaignId(input.id)) {
-    errors.push(issue("id", "id.invalid", "Campaign id must start with tavola:campaign: and hold a UUID."));
-  }
-  validateTitle(input.title, "title", errors);
-  validatePremise(input.premise, "premise", errors);
-  validateTone(input.tone, "tone", errors, CAMPAIGN_V2_LIMITS.toneMax);
-  validatePlayerName(input.playerName, "playerName", errors);
-  validatePlayerDescription(input.playerDescription, "playerDescription", errors);
-  validateConnectionId(input.narratorConnectionId, "narratorConnectionId", errors);
-  validateTimestamp(input.createdAt, "createdAt", errors);
-  validateTimestamp(input.updatedAt, "updatedAt", errors);
-  if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
-  return {
-    ok: true,
-    value: {
-      schemaVersion: 1,
-      id: input.id as string,
-      title: input.title as string,
-      premise: input.premise as string,
-      tone: input.tone as string,
-      playerName: input.playerName as string,
-      playerDescription: input.playerDescription as string,
-      narratorConnectionId: input.narratorConnectionId as string | null,
-      createdAt: input.createdAt as string,
-      updatedAt: input.updatedAt as string,
-    },
-  };
-}
-
-export function mergeContentBoundaries(contentSetting: string, contentLimits: string): string {
-  if (contentSetting.length === 0) return contentLimits;
-  if (contentLimits.length === 0) return contentSetting;
-  return `${contentSetting}\n\n${contentLimits}`;
-}
-
+// Raw classification: only schema 4 is read as a campaign. Older and newer
+// documents are reported by their schema version and never migrated.
 export function readCampaign(data: unknown, options: CampaignValidationOptions = {}): CampaignReadResult {
   if (!isPlainObject(data)) {
     return {
@@ -707,70 +491,24 @@ export function readCampaign(data: unknown, options: CampaignValidationOptions =
   }
   if (typeof data.schemaVersion === "number" && Number.isInteger(data.schemaVersion)) {
     if (data.schemaVersion > CAMPAIGN_SCHEMA_VERSION) {
-      return { ok: false, kind: "unsupported", schemaVersion: data.schemaVersion };
+      return { ok: false, kind: "newer", schemaVersion: data.schemaVersion };
     }
-    if (data.schemaVersion === CAMPAIGN_SCHEMA_VERSION) {
-      const validation = validateCampaignDocument(data, options);
-      if (!validation.ok) return { ok: false, kind: "invalid", errors: validation.errors };
-      return { ok: true, campaign: validation.value, storedVersion: 3, needsPersist: false };
+    if (data.schemaVersion < CAMPAIGN_SCHEMA_VERSION) {
+      return { ok: false, kind: "older", schemaVersion: data.schemaVersion };
     }
-    if (data.schemaVersion === 2) {
-      const validation = validateCampaignV2Document(data, options);
-      if (!validation.ok) return { ok: false, kind: "invalid", errors: validation.errors };
-      const v2 = validation.value;
-      const migrated: Campaign = {
-        schemaVersion: CAMPAIGN_SCHEMA_VERSION,
-        id: v2.id,
-        title: v2.title,
-        premise: v2.premise,
-        tone: v2.tone,
-        writingDirections: v2.writingDirections,
-        playerName: v2.playerName,
-        playerDescription: v2.playerDescription,
-        contentBoundaries: mergeContentBoundaries(v2.contentSetting, v2.contentLimits),
-        recordsConnectionId: null,
-        openingPlan: "",
-        narratorConnectionId: v2.narratorConnectionId,
-        seed: v2.seed,
-        rulesVersion: CAMPAIGN_RULES_VERSION,
-        lifecycle: v2.lifecycle,
-        savePoints: v2.savePoints,
-        createdAt: v2.createdAt,
-        updatedAt: v2.updatedAt,
-      };
-      return { ok: true, campaign: migrated, storedVersion: 2, needsPersist: true };
-    }
-    if (data.schemaVersion === 1) {
-      const validation = validateCampaignV1Document(data, options);
-      if (!validation.ok) return { ok: false, kind: "invalid", errors: validation.errors };
-      const v1 = validation.value;
-      const migrated: Campaign = {
-        schemaVersion: CAMPAIGN_SCHEMA_VERSION,
-        id: v1.id,
-        title: v1.title,
-        premise: v1.premise,
-        tone: v1.tone,
-        writingDirections: "",
-        playerName: v1.playerName,
-        playerDescription: v1.playerDescription,
-        contentBoundaries: "",
-        recordsConnectionId: null,
-        openingPlan: "",
-        narratorConnectionId: v1.narratorConnectionId,
-        seed: null,
-        rulesVersion: CAMPAIGN_RULES_VERSION,
-        lifecycle: "ready",
-        savePoints: [],
-        createdAt: v1.createdAt,
-        updatedAt: v1.updatedAt,
-      };
-      return { ok: true, campaign: migrated, storedVersion: 1, needsPersist: true };
-    }
+    const validation = validateCampaignDocument(data, options);
+    if (!validation.ok) return { ok: false, kind: "invalid", errors: validation.errors };
+    return {
+      ok: true,
+      campaign: validation.value,
+      storedVersion: CAMPAIGN_SCHEMA_VERSION,
+      needsPersist: false,
+    };
   }
   return {
     ok: false,
     kind: "invalid",
-    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1, 2, or 3.")],
+    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 4.")],
   };
 }
 
@@ -788,15 +526,7 @@ export function prepareCampaignFirstMutation(current: Campaign, seed: string, no
   }
   return {
     ...current,
-    schemaVersion: CAMPAIGN_SCHEMA_VERSION,
-    writingDirections: current.writingDirections ?? "",
-    contentBoundaries: current.contentBoundaries ?? "",
-    recordsConnectionId: current.recordsConnectionId ?? null,
-    openingPlan: current.openingPlan ?? "",
     seed: current.seed ?? seed,
-    rulesVersion: current.rulesVersion === 2 ? 2 : CAMPAIGN_RULES_VERSION,
-    lifecycle: current.lifecycle ?? "ready",
-    savePoints: current.savePoints ?? [],
     updatedAt: now,
   };
 }
@@ -914,6 +644,22 @@ export function validateCampaignPatchInput(input: unknown): CampaignValidationRe
     changes.narratorConnectionId = input.narratorConnectionId as string | null;
     changeCount += 1;
   }
+  if (Object.prototype.hasOwnProperty.call(input, "recordsConnectionId")) {
+    validateConnectionId(input.recordsConnectionId, "recordsConnectionId", errors, "recordsConnectionId");
+    changes.recordsConnectionId = input.recordsConnectionId as string | null;
+    changeCount += 1;
+  }
+  if (Object.prototype.hasOwnProperty.call(input, "openingPlan")) {
+    validateOptionalText(
+      input.openingPlan,
+      "openingPlan",
+      "openingPlan",
+      CAMPAIGN_LIMITS.openingPlanMax,
+      errors,
+    );
+    changes.openingPlan = input.openingPlan as string;
+    changeCount += 1;
+  }
   if (changeCount === 0) {
     errors.push(issue("changes", "changes.empty", "The request must change at least one field."));
   }
@@ -972,6 +718,9 @@ export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChan
       changes.narratorConnectionId !== undefined
         ? changes.narratorConnectionId
         : current.narratorConnectionId,
+    recordsConnectionId:
+      changes.recordsConnectionId !== undefined ? changes.recordsConnectionId : current.recordsConnectionId,
+    openingPlan: changes.openingPlan ?? current.openingPlan,
     updatedAt: now,
   };
 }

@@ -1,5 +1,6 @@
 import {
   BACKUP_FORMAT,
+  BACKUP_FORMAT_VERSION,
   BACKUP_LOST_TURN_IDS_MAX,
   BACKUP_MAX_BYTES,
   buildBackupEnvelope,
@@ -18,11 +19,11 @@ import { TURN_ID_PREFIX } from "../core/ids.ts";
 import { isPlainObject } from "../core/issues.ts";
 import type { CheckSha256 } from "../core/check.ts";
 import type { Progress } from "../core/progress.ts";
-import type { TurnDocument } from "../core/turn.ts";
-import type { CapabilityRuntimeLogger } from "./host-types.ts";
-import { bodyTooLarge, jsonByteLength, type RouteResult } from "./http.ts";
+import { readTurn, type TurnDocument } from "../core/turn.ts";
+import type { CapabilityDocumentRecord, CapabilityRuntimeLogger } from "./host-types.ts";
+import { bodyTooLarge, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
 import type { CampaignQueue } from "./queue.ts";
-import type { TavolaDocumentStore } from "./store.ts";
+import { worstUnsupportedCampaignReason, type TavolaDocumentStore } from "./store.ts";
 
 export type CleanupResult = "removed" | "kept" | "not_importing";
 
@@ -35,7 +36,7 @@ export interface BackupManagerDeps {
   logger: CapabilityRuntimeLogger;
   sha256: CheckSha256;
   maxBytes?: number;
-  recoverFirstTouch: (campaign: Campaign) => Promise<void>;
+  recoverFirstTouch: (campaign: Campaign) => Promise<{ ok: true } | { ok: false; result: RouteResult }>;
 }
 
 function isDuplicateError(error: unknown): boolean {
@@ -81,8 +82,28 @@ function conflictResult(): RouteResult {
   };
 }
 
-// Export, hidden import writing, and interrupted-import cleanup. Turn documents
-// are always accessed by known id; this module never lists Turns.
+export const BACKUP_UNSUPPORTED_OLDER_MESSAGE =
+  "This backup was made with an older Tavola and can't be imported into this version.";
+export const BACKUP_UNSUPPORTED_NEWER_MESSAGE =
+  "This backup was made with a newer Tavola and can't be imported into this version.";
+
+function notRemovable(message: string): RouteResult {
+  return { status: 409, body: { error: "not_removable", message } };
+}
+
+function removeFailed(): RouteResult {
+  return {
+    status: 500,
+    body: { error: "remove_failed", message: "The campaign could not be removed. Try again." },
+  };
+}
+
+function backupUnsupported(message: string): RouteResult {
+  return { status: 400, body: { error: "backup_unsupported", message } };
+}
+
+// Export, hidden import writing, interrupted-import cleanup, and Remove. Export,
+// import, and cleanup access Turns by known id; only Remove lists the Turn kind.
 export class BackupManager {
   private readonly store: TavolaDocumentStore;
   private readonly queue: CampaignQueue;
@@ -92,7 +113,9 @@ export class BackupManager {
   private readonly logger: CapabilityRuntimeLogger;
   private readonly sha256: CheckSha256;
   private readonly maxBytes: number;
-  private readonly recoverFirstTouch: (campaign: Campaign) => Promise<void>;
+  private readonly recoverFirstTouch: (
+    campaign: Campaign,
+  ) => Promise<{ ok: true } | { ok: false; result: RouteResult }>;
   private readonly importsInProgress = new Set<string>();
 
   constructor(deps: BackupManagerDeps) {
@@ -121,27 +144,14 @@ export class BackupManager {
       if (read.reason === "not_found") {
         return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
       }
-      if (read.reason === "unsupported") {
-        return {
-          status: 409,
-          body: { error: "unsupported", message: "This campaign uses a newer schema version." },
-        };
-      }
-      return {
-        status: 500,
-        body: { error: "stored_invalid", message: "The stored campaign document is not valid." },
-      };
+      return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, campaignId, read.reason));
     }
     const campaign = read.campaign;
     if (campaign.lifecycle === "importing") return notReady();
-    await this.recoverFirstTouch(campaign);
+    const recovered = await this.recoverFirstTouch(campaign);
+    if (!recovered.ok) return recovered.result;
     const progressRead = await this.store.readProgress(campaignId);
-    if (!progressRead.ok) {
-      return {
-        status: 500,
-        body: { error: "stored_invalid", message: "The stored progress document is not valid." },
-      };
-    }
+    if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
     const nodes = progressRead.progress?.nodes ?? [];
     const turns: TurnDocument[] = [];
     const lostTurnIds: string[] = [];
@@ -157,7 +167,14 @@ export class BackupManager {
         lostTurnIds.push(node.turnId);
         continue;
       }
-      if (!turnRead.ok || turnRead.turn.campaignId !== campaign.id) {
+      if (!turnRead.ok) {
+        if (turnRead.reason === "not_found") {
+          lostTurnIds.push(node.turnId);
+          continue;
+        }
+        return unsupportedCampaign(turnRead.reason);
+      }
+      if (turnRead.turn.campaignId !== campaign.id) {
         lostTurnIds.push(node.turnId);
         continue;
       }
@@ -232,6 +249,20 @@ export class BackupManager {
 
   private async importCampaignInner(body: unknown): Promise<RouteResult> {
     if (jsonByteLength(body) > this.maxBytes) return bodyTooLarge();
+    if (isPlainObject(body) && body.format === BACKUP_FORMAT) {
+      const formatVersion = body.formatVersion;
+      if (
+        typeof formatVersion === "number" &&
+        Number.isInteger(formatVersion) &&
+        formatVersion !== BACKUP_FORMAT_VERSION
+      ) {
+        return backupUnsupported(
+          formatVersion < BACKUP_FORMAT_VERSION
+            ? BACKUP_UNSUPPORTED_OLDER_MESSAGE
+            : BACKUP_UNSUPPORTED_NEWER_MESSAGE,
+        );
+      }
+    }
     const validation = validateBackupEnvelope(body, { sha256: this.sha256 });
     if (!validation.ok) {
       return {
@@ -414,6 +445,115 @@ export class BackupManager {
       if (!after.ok && after.reason !== "not_found") return "kept";
     }
     return "removed";
+  }
+
+  // Remove an unsupported campaign. Steps are idempotent and ordered: mark the
+  // raw Campaign, delete every Turn whose raw campaign id matches (including
+  // unindexed Turns), delete Progress, then delete the Campaign last. Only this
+  // path lists the turn document kind.
+  removeUnsupportedCampaign(campaignId: string): Promise<RouteResult> {
+    return this.queue.run(campaignId, () => this.removeUnsupportedCampaignInQueue(campaignId));
+  }
+
+  private async removeUnsupportedCampaignInQueue(campaignId: string): Promise<RouteResult> {
+    const now = this.now();
+    let record;
+    try {
+      record = await this.store.getCampaignRecord(campaignId);
+    } catch {
+      return removeFailed();
+    }
+    if (record === null) return { status: 200, body: { removed: true } };
+    const parsed = this.store.parseCampaignRecord(record);
+    const alreadyRemoving = isPlainObject(record.data) && record.data.removing === true;
+    if (!parsed.ok && parsed.reason === "newer") {
+      return notRemovable("A campaign from a newer Tavola is read only and cannot be removed.");
+    }
+    let hasNewer = false;
+    let hasUnsupported = !parsed.ok;
+    let progressRead;
+    try {
+      progressRead = await this.store.readProgress(campaignId);
+    } catch {
+      return removeFailed();
+    }
+    let indexedTurnIds = new Set<string>();
+    if (!progressRead.ok) {
+      if (progressRead.reason === "newer") hasNewer = true;
+      else hasUnsupported = true;
+    } else if (progressRead.progress) {
+      indexedTurnIds = new Set(progressRead.progress.nodes.map((node) => node.turnId));
+      if (progressRead.progress.headTurnId !== null) indexedTurnIds.add(progressRead.progress.headTurnId);
+    }
+    let turnRecords: CapabilityDocumentRecord[];
+    if (!hasNewer) {
+      try {
+        turnRecords = await this.store.listTurnRecords();
+      } catch {
+        return removeFailed();
+      }
+    } else {
+      turnRecords = [];
+    }
+    const campaignTurnRecords: CapabilityDocumentRecord[] = [];
+    for (const turnRecord of turnRecords) {
+      const data = turnRecord.data;
+      const matchesCampaign = isPlainObject(data) && data.campaignId === campaignId;
+      const indexed = indexedTurnIds.has(turnRecord.id);
+      if (!matchesCampaign && !indexed) continue;
+      if (matchesCampaign) campaignTurnRecords.push(turnRecord);
+      const turnRead = readTurn(data);
+      if (!turnRead.ok) {
+        if (turnRead.kind === "newer") hasNewer = true;
+        else hasUnsupported = true;
+      } else if (turnRead.turn.id !== turnRecord.id) {
+        hasUnsupported = true;
+      }
+    }
+    if (hasNewer) {
+      return notRemovable("A campaign from a newer Tavola is read only and cannot be removed.");
+    }
+    if (!alreadyRemoving && !hasUnsupported) {
+      return notRemovable("Only unsupported campaigns can be removed.");
+    }
+    if (!alreadyRemoving) {
+      let marked;
+      try {
+        marked = await this.store.markCampaignRemoving(record, now);
+      } catch {
+        return removeFailed();
+      }
+      if (!marked) {
+        return {
+          status: 409,
+          body: { error: "conflict", message: "The campaign changed. Try again." },
+        };
+      }
+    }
+    for (const turnRecord of campaignTurnRecords) {
+      let removed;
+      try {
+        removed = await this.store.removeListedTurn(turnRecord);
+      } catch {
+        return removeFailed();
+      }
+      if (!removed) return removeFailed();
+    }
+    let progressRemoved;
+    try {
+      progressRemoved = await this.store.removeProgressIfPresent(campaignId);
+    } catch {
+      return removeFailed();
+    }
+    if (!progressRemoved) return removeFailed();
+    let campaignRemoved;
+    try {
+      campaignRemoved = await this.store.removeCampaignIfPresent(campaignId);
+    } catch {
+      return removeFailed();
+    }
+    if (!campaignRemoved) return removeFailed();
+    return { status: 200, body: { removed: true } };
   }
 
   // Lazy trigger from the campaign list. Live imports own their campaign id and

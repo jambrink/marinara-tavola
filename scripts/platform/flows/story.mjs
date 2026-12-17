@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
 import {
+  SCRIPTED_DECISIONS,
   SCRIPTED_MARKERS,
   SCRIPTED_MODEL_ID,
-  SCRIPTED_RESPONSES,
-  SCRIPTED_TRY_ROLL_OFFERS,
+  SCRIPTED_PROSE,
+  SCRIPTED_RECORDS,
 } from "../scripted-provider.mjs";
-import { bandForTotal, checkIdFor, publicCheckView, rollCheck } from "../../../src/core/check.ts";
+import { CHECK_BAND_LABELS, checkIdFor, publicCheckView, rollCheck } from "../../../src/core/check.ts";
+import { offerForCheckTier } from "../../../src/core/decision.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { delay, restartEngine, sha256Hex } from "../support.mjs";
 import {
   assertNoHiddenKeys,
+  assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
@@ -36,8 +39,16 @@ const HIDDEN_TURN_KEYS = [
   "pendingMove",
   "causeLog",
   "pressureId",
+  "timing",
+  "checkDecision",
+  "records",
 ];
 const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
+const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];
+
+function assertIso(value, label) {
+  assert.ok(typeof value === "string" && !Number.isNaN(Date.parse(value)), `${label} is an ISO timestamp`);
+}
 
 async function assertPublicCheckResponses(ctx, campaignId, jobId, turnId, label) {
   const responses = [
@@ -59,6 +70,30 @@ async function assertPublicCheckResponses(ctx, campaignId, jobId, turnId, label)
       assert.equal(response.text.includes(literal), false, `${label} ${name} hides ${literal}`);
     }
   }
+}
+
+async function readGmTurn(ctx, campaignId, turnId, label) {
+  const response = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}?gm=1`,
+  );
+  assert.equal(response.status, 200, `${label} gm turn status`);
+  assert.ok(response.json?.gm && typeof response.json.gm === "object", `${label} gm block present`);
+  assertNoHiddenKeys(response.json.gm, HIDDEN_GM_KEYS, `${label} gm block`);
+  return response.json;
+}
+
+async function waitForActPhase(element, phase, label, timeoutMs = 15_000) {
+  await waitForCondition(
+    async () => {
+      const locator = element.locator('[data-testid="act-phase"]');
+      if ((await locator.count()) === 0) return false;
+      const found = await locator.first().getAttribute("data-phase");
+      const text = ((await locator.first().textContent()) ?? "").trim();
+      return found === phase && text.length > 0;
+    },
+    timeoutMs,
+    `${label} showed phase ${phase}`,
+  );
 }
 
 export async function runStoryStep(ctx) {
@@ -103,11 +138,15 @@ export async function runStoryStep(ctx) {
   await running.waitFor({ state: "visible", timeout: 15_000 });
   const elapsedLocator = element.locator('[data-testid="play-elapsed"]');
   await elapsedLocator.waitFor({ state: "visible", timeout: 15_000 });
+  const openingPhase = element.locator('[data-testid="play-phase"]');
+  assert.equal(((await openingPhase.textContent()) ?? "").trim(), "Writing the story", "opening phase label");
+  assert.equal(await openingPhase.getAttribute("data-phase"), "writing", "opening phase attribute");
   const elapsedBeforeReload = ((await elapsedLocator.textContent()) ?? "").trim();
   assert.match(elapsedBeforeReload, /^\d+:\d{2}$/u, "play elapsed time is formatted");
   const runningJob = await ctx.api(`/api/tavola/jobs/${encodeURIComponent(openingJobId)}`);
   assert.equal(runningJob.status, 200, "opening job view while running");
   assert.equal(runningJob.json?.status, "running", "opening job is running before reload");
+  assert.equal(runningJob.json?.phase, "writing", "opening job phase is writing");
 
   await browserProof.reloadTavola(page);
   await browserProof.waitForPlay(page);
@@ -117,17 +156,19 @@ export async function runStoryStep(ctx) {
   assert.match(elapsedAfterReload, /^\d+:\d{2}$/u, "play elapsed time after reload");
 
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
-  await element.locator('[data-testid="beats"]').waitFor({ state: "visible", timeout: 10_000 });
-  const openingBeats = await element.locator('[data-testid="beats"] li').allTextContents();
-  assert.ok(openingBeats.length >= 1, "UI shows at least one opening beat");
-  const openingRecap = ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim();
-  assert.ok(openingRecap.length > 0, "UI shows the opening recap");
-  const openingNotices = await element.locator('[data-testid="notice"]').allTextContents();
-  assert.equal(
-    openingNotices.some((text) => /invalid optional expression/iu.test(text)),
-    true,
-    "UI shows the recovered expression notice",
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(await element.locator('[data-testid="beats"]').count(), 0, "beats display is removed");
+  const openingParagraphs = await element.locator('[data-testid="story"] p').allTextContents();
+  assert.equal(openingParagraphs.length, 3, "UI shows three opening story paragraphs");
+  assert.ok(
+    openingParagraphs.some((text) => text.includes("Fog rolls over the harbor")),
+    "UI shows the opening story prose",
   );
+  const openingEm = await element.locator('[data-testid="story"] em').allTextContents();
+  assert.ok(openingEm.includes("dark"), "UI renders only the marked italic prose");
+  const openingRecap = ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim();
+  assert.equal(openingRecap, SCRIPTED_RECORDS.opening.recap, "UI shows the Records opening recap");
+  assert.equal(await element.locator('[data-testid="turn-action"]').count(), 0, "opening has no action line");
 
   const openingDetail = await waitForCampaignDetail(
     ctx,
@@ -155,24 +196,29 @@ export async function runStoryStep(ctx) {
   assert.equal(turn?.kind, "opening", "turn kind");
   assert.equal(turn?.storyPoint, 1, "turn story point");
   assert.equal(turn?.requestId, openingRequestId, "turn request id");
+  assert.equal(turn?.prose, SCRIPTED_PROSE.opening, "opening turn stores the Narrator prose");
+  assert.equal(turn?.recap, SCRIPTED_RECORDS.opening.recap, "opening turn stores the Records recap");
+  assert.deepEqual(
+    turn?.suggestions,
+    SCRIPTED_RECORDS.opening.suggestions,
+    "opening turn stores Records Ideas",
+  );
   assert.equal(turn?.model?.modelName, SCRIPTED_MODEL_ID, "turn model name");
   assert.equal(turn?.model?.finishReason, "stop", "turn finish reason");
-  assert.equal(turn?.model?.repairAttempted, false, "recoverable defect did not trigger repair");
-  assert.ok(
-    Array.isArray(turn?.notices) && turn.notices.some((entry) => entry.code === "expression_dropped"),
-    "turn notices include the recovered expression defect",
-  );
+  assert.equal(turn?.model?.repairAttempted, false, "normal opening made no repair call");
+  assert.deepEqual(turn?.notices, [], "opening has no notices");
   const snapshot = turn?.stateAfter;
   assert.deepEqual(
     snapshot?.npcs?.map((entry) => entry.id),
-    ["npc:1", "npc:2", "npc:3"],
+    ["npc:1", "npc:2", "npc:3", "npc:4"],
     "public NPC ids",
   );
   assert.deepEqual(
-    snapshot?.npcs?.map((entry) => entry.status),
-    ["active", "active", "active"],
-    "public NPC statuses",
+    snapshot?.npcs?.map((entry) => entry.knownToPlayer),
+    [true, true, true, false],
+    "public NPC known-name flags",
   );
+  assert.equal(snapshot?.npcs?.[3]?.name, "Hooded stranger", "unknown NPC stores a description");
   assert.equal(snapshot?.quests?.length, 1, "public quest count");
   assert.equal(snapshot?.quests?.[0]?.id, "quest:1", "public quest id");
   assert.equal(snapshot?.quests?.[0]?.kind, "main", "public quest kind");
@@ -185,12 +231,54 @@ export async function runStoryStep(ctx) {
   assertNoHiddenKeys(openingDetail.headTurn, HIDDEN_TURN_KEYS, "opening detail head turn");
   assert.equal(/pressure:\d+/u.test(JSON.stringify(turn)), false, "opening turn view hides pressure ids");
 
-  const delayCalls = provider.callsForScenario("delay");
-  assert.equal(delayCalls.length, 1, "opening made one delayed provider call");
-  assert.equal(delayCalls[0].outcome, "completed", "opening provider call completed");
-  assert.equal(provider.totalCalls(), callsBeforeStart + 1, "opening used one provider call");
+  const openingGm = await readGmTurn(ctx, campaignId, openingTurnId, "opening");
+  assertIso(openingGm.gm.timing?.requestedAt, "opening requestedAt");
+  assertIso(openingGm.gm.timing?.startedAt, "opening startedAt");
+  assertIso(openingGm.gm.timing?.proseReadyAt, "opening proseReadyAt");
+  assert.equal(openingGm.gm.checkDecision, null, "opening has no check decision");
+  assert.equal(openingGm.gm.records?.status, "applied", "opening Records status");
+  assert.equal(openingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "opening Records model");
+
+  const openingCalls = provider.callsSince(callsBeforeStart);
+  assertScriptedCallKinds(openingCalls, ["narrator", "records"], "opening");
+  assert.deepEqual(
+    openingCalls.map((call) => call.scenario),
+    ["opening", "opening"],
+    "opening provider scenarios",
+  );
+  assert.deepEqual(
+    openingCalls.map((call) => call.marker),
+    ["delay", "delay"],
+    "opening provider markers",
+  );
+  assert.equal(
+    openingCalls.every((call) => call.signals.repair === false),
+    true,
+    "opening made no repair call",
+  );
+  assert.ok((openingCalls[0].durationMs ?? 0) >= 9_000, "opening Narrator call used the scripted delay");
 
   const seed = await readRawCampaignSeed(ctx, campaignId);
+
+  // Collapsed Ideas fill the composer and never send.
+  const callsBeforeIdea = provider.totalCalls();
+  const ideasDetails = element.locator('[data-testid="ideas"]');
+  await ideasDetails.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(await ideasDetails.evaluate((node) => node.open), false, "Ideas start collapsed");
+  await element.locator('[data-testid="ideas-toggle"]').click();
+  await waitForCondition(async () => await ideasDetails.evaluate((node) => node.open), 5_000, "Ideas opened");
+  const openingIdea = SCRIPTED_RECORDS.opening.suggestions[0];
+  const openingIdeaKind = await browserProof.clickIdeaButton(page, 0);
+  await delay(300);
+  const afterIdea = await browserProof.composerState(page);
+  assert.equal(openingIdeaKind, openingIdea.kind, "Idea chip exposes its action kind");
+  assert.equal(afterIdea.sayChecked, openingIdea.kind === "say", "Idea filled the Say action type");
+  assert.equal(afterIdea.doChecked, openingIdea.kind === "do", "Idea filled the Do action type");
+  assert.equal(afterIdea.text, openingIdea.text, "Idea filled the composer");
+  assert.equal(provider.totalCalls(), callsBeforeIdea, "Idea fill made no provider call");
+  const ideaDetail = await readCampaignDetail(ctx, campaignId);
+  assert.equal(ideaDetail.progress.headTurnId, openingTurnId, "Idea fill kept the head");
+  assert.equal(ideaDetail.progress.nodeCount, 1, "Idea fill wrote no node");
 
   // One real Engine restart with the same opening request replay.
   const replayBody = { requestId: openingRequestId, expectedHeadRequestId: null };
@@ -216,18 +304,18 @@ export async function runStoryStep(ctx) {
   await browserProof.reloadTavola(page);
   await browserProof.waitForPlay(page);
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
-  const beatsAfterRestart = await element.locator('[data-testid="beats"] li').allTextContents();
-  assert.equal(
-    JSON.stringify(beatsAfterRestart),
-    JSON.stringify(openingBeats),
-    "same opening beats after restart and reload",
+  const paragraphsAfterRestart = await element.locator('[data-testid="story"] p').allTextContents();
+  assert.deepEqual(
+    paragraphsAfterRestart,
+    openingParagraphs,
+    "same opening prose paragraphs after restart and reload",
   );
   await ui.capture("platform-story-opening-wide.png", '[data-testid="play-turn"]', {
     block: "center",
-    mustBeVisible: ['[data-testid="beats"]'],
+    mustBeVisible: ['[data-testid="story"]', '[data-testid="ideas"]'],
   });
   await ui.setNarrow();
-  await ui.capture("platform-story-opening-390.png", '[data-testid="beats"]', { block: "center" });
+  await ui.capture("platform-story-opening-390.png", '[data-testid="story"]', { block: "center" });
   await ui.setWide();
 
   await browserProof.backToCampaigns(page);
@@ -245,19 +333,8 @@ export async function runStoryStep(ctx) {
 
   await openActiveCampaign(page, openingTitle);
 
-  // A choice fills the composer and never sends.
-  const callsBeforeChoice = provider.totalCalls();
-  await browserProof.clickChoiceButton(page, 0);
-  await delay(300);
-  const afterChoice = await browserProof.composerState(page);
-  assert.equal(afterChoice.sayChecked, true, "choice filled the Say action type");
-  assert.equal(afterChoice.text, "Ask Nerissa what she saw at the tower.", "choice filled the composer");
-  assert.equal(provider.totalCalls(), callsBeforeChoice, "choice fill made no provider call");
-  const choiceDetail = await readCampaignDetail(ctx, campaignId);
-  assert.equal(choiceDetail.progress.headTurnId, openingTurnId, "choice fill kept the head");
-  assert.equal(choiceDetail.progress.nodeCount, 1, "choice fill wrote no node");
-
-  // Act 1: one Say Turn with recoverable notices.
+  // Act 1: one Say Turn with Check decision, Narrator, and Records calls plus recoverable notices.
+  const callsBeforeAct1 = provider.totalCalls();
   const act1Text = `Ask Nerissa what she saw at the tower. ${SCRIPTED_MARKERS.act1}`;
   const act1Ui = await browserProof.sendActViaUi(page, { kind: "say", text: act1Text });
   const act1TurnId = act1Ui.body.turnId;
@@ -270,7 +347,7 @@ export async function runStoryStep(ctx) {
   );
   assert.deepEqual(act1Ui.requestBody?.action, { kind: "say", text: act1Text }, "Act 1 UI action payload");
   await browserProof.waitForPlayAction(page, act1Text, 40_000);
-  await element.locator('[data-testid="beats"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
   const act1Detail = await waitForCampaignDetail(
     ctx,
     campaignId,
@@ -284,14 +361,9 @@ export async function runStoryStep(ctx) {
   assert.equal(act1Detail.headTurn?.kind, "act", "Act 1 head kind");
   assert.equal(act1Detail.headTurn?.storyPoint, 2, "Act 1 story point");
   assert.deepEqual(act1Detail.headTurn?.action, { kind: "say", text: act1Text }, "Act 1 action");
-  const act1Beats = await element.locator('[data-testid="beats"] li').allTextContents();
-  assert.equal(act1Beats.length, 3, "Act 1 UI beat count");
-  for (const beat of SCRIPTED_RESPONSES.act1.beats) {
-    assert.ok(
-      act1Beats.some((text) => text.includes(beat.text)),
-      "Act 1 UI shows each beat",
-    );
-  }
+  const act1Paragraphs = await element.locator('[data-testid="story"] p').allTextContents();
+  assert.equal(act1Paragraphs.length, 3, "Act 1 UI story paragraphs");
+  assert.ok(act1Paragraphs.join("\n").includes("Nerissa lifts the lantern"), "Act 1 UI prose");
   assert.equal(
     ((await element.locator('[data-testid="turn-action"]').textContent()) ?? "").trim(),
     `You say: ${act1Text}`,
@@ -299,13 +371,12 @@ export async function runStoryStep(ctx) {
   );
   const act1Notices = await element.locator('[data-testid="notice"]').allTextContents();
   for (const expectedNotice of [
-    "An invalid optional expression was removed.",
     "An unknown optional reference was removed.",
-    "An update with an unknown target was rejected.",
+    "An NPC update target was not found.",
   ]) {
     assert.ok(
       act1Notices.some((text) => text.includes(expectedNotice)),
-      "Act 1 UI notice",
+      `Act 1 UI notice: ${expectedNotice}`,
     );
   }
   const act1TurnResponse = await ctx.api(
@@ -316,20 +387,62 @@ export async function runStoryStep(ctx) {
   assert.equal(act1View?.kind, "act", "Act 1 turn view kind");
   assert.equal(act1View?.parentId, openingTurnId, "Act 1 turn view parent");
   assert.equal(act1View?.storyPoint, 2, "Act 1 turn view story point");
+  assert.equal(act1View?.prose, SCRIPTED_PROSE.act1, "Act 1 turn prose");
+  assert.equal(act1View?.recap, SCRIPTED_RECORDS.act1.recap, "Act 1 turn recap");
+  assert.deepEqual(act1View?.suggestions, SCRIPTED_RECORDS.act1.suggestions, "Act 1 turn Ideas");
+  assert.deepEqual(
+    act1View?.stateAfter?.npcs?.map((entry) => entry.id),
+    ["npc:1", "npc:2", "npc:3", "npc:4", "npc:5"],
+    "Act 1 created the new NPC",
+  );
   assertNoHiddenKeys(act1View, HIDDEN_TURN_KEYS, "Act 1 turn view");
-  const act1Calls = provider.callsForScenario("act1");
-  assert.equal(act1Calls.length, 1, "Act 1 made one provider call");
-  assert.equal(act1Calls[0].outcome, "completed", "Act 1 provider call completed");
+  const act1Calls = provider.callsSince(callsBeforeAct1);
+  assertScriptedCallKinds(act1Calls, ["decision", "narrator", "records"], "Act 1");
+  assert.deepEqual(
+    act1Calls.map((call) => call.scenario),
+    ["act1", "act1", "act1"],
+    "Act 1 provider scenarios",
+  );
 
-  // Act 2: one Do Turn with no notices.
+  // Act 2: one Do Turn with phase labels and streaming-free wait states.
+  const callsBeforeAct2 = provider.totalCalls();
   const act2Text = `Check the lock chain with Sister Halden. ${SCRIPTED_MARKERS.act2}`;
   const act2Ui = await browserProof.sendActViaUi(page, { kind: "do", text: act2Text });
   const act2TurnId = act2Ui.body.turnId;
   const act2RequestId = act2Ui.body.requestId;
   assert.equal(act2Ui.requestBody?.expectedHeadRequestId, act1RequestId, "Act 2 expected head");
   assert.deepEqual(act2Ui.requestBody?.action, { kind: "do", text: act2Text }, "Act 2 action payload");
+  await element.locator('[data-testid="act-running"]').waitFor({ state: "visible", timeout: 10_000 });
+  await waitForActPhase(element, "deciding", "Act 2");
+  assert.equal(
+    ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
+    "Deciding…",
+    "Act 2 deciding phase label",
+  );
+  assert.equal(
+    await element.locator('[data-testid="act-cancel"]').count(),
+    1,
+    "Cancel is shown while deciding",
+  );
+  await waitForActPhase(element, "writing", "Act 2");
+  assert.equal(
+    ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
+    "Writing the story",
+    "Act 2 writing phase label",
+  );
+  await waitForActPhase(element, "recording", "Act 2");
+  assert.equal(
+    ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
+    "Updating records",
+    "Act 2 recording phase label",
+  );
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="act-cancel"]').count()) === 0,
+    5_000,
+    "Cancel is hidden from recording on",
+  );
   await browserProof.waitForPlayAction(page, act2Text, 40_000);
-  await element.locator('[data-testid="beats"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
   const act2Detail = await waitForCampaignDetail(
     ctx,
     campaignId,
@@ -341,16 +454,31 @@ export async function runStoryStep(ctx) {
   );
   assert.equal(act2Detail.progress.nodeCount, 3, "Act 2 created the third Progress node");
   assert.equal(act2Detail.headTurn?.storyPoint, 3, "Act 2 story point");
-  assert.equal(await element.locator('[data-testid="beats"] li').count(), 2, "Act 2 UI beat count");
   assert.equal(
     ((await element.locator('[data-testid="turn-action"]').textContent()) ?? "").trim(),
     `You do: ${act2Text}`,
     "Act 2 UI action line",
   );
   assert.equal(await element.locator('[data-testid="notice"]').count(), 0, "Act 2 UI has no notices");
-  const act2Calls = provider.callsForScenario("act2");
-  assert.equal(act2Calls.length, 1, "Act 2 made one provider call");
-  assert.equal(act2Calls[0].outcome, "completed", "Act 2 provider call completed");
+  const act2Paragraphs = await element.locator('[data-testid="story"] p').allTextContents();
+  assert.ok(act2Paragraphs.join("\n").includes("The lock chain hangs slack"), "Act 2 UI prose");
+  assert.equal(
+    ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim(),
+    SCRIPTED_RECORDS.act2.recap,
+    "Act 2 UI recap",
+  );
+  const act2Calls = provider.callsSince(callsBeforeAct2);
+  assertScriptedCallKinds(act2Calls, ["decision", "narrator", "records"], "Act 2");
+  assert.deepEqual(
+    act2Calls.map((call) => call.scenario),
+    ["act2", "act2", "act2"],
+    "Act 2 provider scenarios",
+  );
+  assert.equal(
+    act2Calls.every((call) => (call.durationMs ?? 0) >= 2_000),
+    true,
+    "Act 2 provider calls used the phase delays",
+  );
 
   // GM notes show plans only on demand. A UI correction edits a record with no model call.
   await browserProof.openCampaignTab(page, "people");
@@ -362,6 +490,33 @@ export async function runStoryStep(ctx) {
     0,
     "plan field hidden while GM notes is off",
   );
+  const unknownNpcHeading = (
+    (await element.locator('[data-testid="npc-record"][data-record-id="npc:4"] h4').textContent()) ?? ""
+  ).trim();
+  assert.ok(
+    unknownNpcHeading.includes("Hooded stranger (name not known)"),
+    "People marks the unknown NPC name",
+  );
+  await element.locator('[data-testid="correction-details-npc-4"] summary').click();
+  const knownSelect = element.locator('[data-testid="correction-field-npc-4-knownToPlayer"]');
+  await knownSelect.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(await knownSelect.inputValue(), "false", "unknown NPC known-name select starts No");
+  assert.equal(
+    await knownSelect.evaluate((node) => node.labels?.[0]?.textContent?.trim() ?? ""),
+    "Player knows the name",
+    "known-name select label",
+  );
+  assert.deepEqual(
+    await knownSelect.evaluate((node) =>
+      [...node.options].map((option) => ({ value: option.value, label: option.textContent?.trim() })),
+    ),
+    [
+      { value: "true", label: "Yes" },
+      { value: "false", label: "No" },
+    ],
+    "known-name select options",
+  );
+
   await gmNotesToggle.click();
   await element.locator('[data-testid="npc-plan"]').first().waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(await gmNotesToggle.getAttribute("aria-pressed"), "true", "GM notes is pressed");
@@ -376,13 +531,13 @@ export async function runStoryStep(ctx) {
     npc1Plan.includes("Hold the lantern at the tower stair."),
     "npc:1 plan shows the Act 1 nextAction",
   );
-  const npc4Plan = (
+  const npc5Plan = (
     (await element
-      .locator('[data-testid="npc-record"][data-record-id="npc:4"] [data-testid="npc-plan"]')
+      .locator('[data-testid="npc-record"][data-record-id="npc:5"] [data-testid="npc-plan"]')
       .textContent()) ?? ""
   ).trim();
-  assert.ok(npc4Plan.includes("Keep the tower door sealed until dawn."), "npc:4 plan want");
-  assert.ok(npc4Plan.includes("Check the lock chain at the tower foot."), "npc:4 plan nextAction");
+  assert.ok(npc5Plan.includes("Keep the tower door sealed until dawn."), "npc:5 plan want");
+  assert.ok(npc5Plan.includes("Check the lock chain at the tower foot."), "npc:5 plan nextAction");
 
   const npcDetails = element.locator('[data-testid="correction-details-npc-1"]');
   await npcDetails.locator("summary").click();
@@ -460,9 +615,9 @@ export async function runStoryStep(ctx) {
   assert.equal(correctionView?.model, null, "correction model is null");
   assert.equal(correctionView?.action, null, "correction has no action");
   assert.equal(correctionView?.parentId, act2TurnId, "correction parent");
-  assert.deepEqual(correctionView?.beats, [], "correction has no beats");
-  assert.deepEqual(correctionView?.choices, [], "correction has no choices");
-  assert.equal(correctionView?.recap, SCRIPTED_RESPONSES.act2.recap, "correction inherits the Act 2 recap");
+  assert.equal(correctionView?.prose, "", "correction has no story prose");
+  assert.deepEqual(correctionView?.suggestions, [], "correction has no Ideas");
+  assert.equal(correctionView?.recap, SCRIPTED_RECORDS.act2.recap, "correction inherits the Act 2 recap");
   assert.deepEqual(
     correctionView?.correction,
     { edits: [{ kind: "npc", id: "npc:1", fields: ["summary"] }] },
@@ -506,89 +661,303 @@ export async function runStoryStep(ctx) {
     "World shows pressure clocks with GM notes on",
   );
 
+  // Settings Records picker, separate save, clear, and default state.
+  const revisionBeforeRecords = (await readCampaignDetail(ctx, campaignId)).revision;
+  await element.locator('[data-testid="tab-settings"]').click();
+  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    ((await element.locator('[data-testid="settings-records-help"]').textContent()) ?? "").trim(),
+    "Decides when a roll is needed and updates records and ideas. A fast model is fine.",
+    "Records model help text",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="settings-records-model"]').last().textContent()) ?? "").trim(),
+    "Same as Narrator",
+    "Records model defaults to Same as Narrator",
+  );
+  assert.equal(
+    await element.locator('[data-testid="settings-records-selected"]').count(),
+    0,
+    "Records selection notice is hidden before a pick",
+  );
+  assert.equal(
+    await element.locator('[data-testid="settings-records-clear"]').count(),
+    0,
+    "Records clear is hidden for Same as Narrator",
+  );
+  const pickedRecords = await browserProof.selectSettingsRecordsConnectionViaUi(page, connection.displayName);
+  assert.equal(
+    pickedRecords.notice,
+    "Records connection selected. Select Save records connection to keep it.",
+    "Records picker notice",
+  );
+  assert.ok(
+    pickedRecords.selectedText.includes(SCRIPTED_MODEL_ID),
+    "Records picker shows the selected model name",
+  );
+  assert.equal(pickedRecords.modelText, SCRIPTED_MODEL_ID, "Records model line shows the selected model");
+  const saveRecordsPromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "PATCH" &&
+      new URL(candidate.url()).pathname === `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="settings-save-records"]').click();
+  const saveRecordsResponse = await saveRecordsPromise;
+  const saveRecordsBody = await saveRecordsResponse.json();
+  const saveRecordsRequest = saveRecordsResponse.request().postDataJSON();
+  assert.equal(
+    saveRecordsResponse.status(),
+    200,
+    `Save records connection status: ${saveRecordsResponse.status()} ${JSON.stringify(saveRecordsBody)}`,
+  );
+  assert.deepEqual(
+    saveRecordsRequest,
+    { expectedRevision: revisionBeforeRecords, recordsConnectionId: connection.id },
+    "Save records connection PATCH sends only the records connection and revision",
+  );
+  assert.equal(
+    saveRecordsBody?.campaign?.recordsConnectionId,
+    connection.id,
+    "Save records connection stores the scripted Connection",
+  );
+  assert.ok(saveRecordsBody?.revision > revisionBeforeRecords, "Save records connection bumped the revision");
+  await element
+    .locator('[data-testid="settings-records-save-notice"]')
+    .filter({ hasText: "Records connection saved." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  const revisionAfterRecords = saveRecordsBody.revision;
+
+  await element.locator('[data-testid="settings-records-clear"]').click();
+  await element
+    .locator('[data-testid="settings-records-notice"]')
+    .filter({ hasText: "Same as Narrator selected. Select Save records connection to keep it." })
+    .waitFor({ state: "visible", timeout: 10_000 });
+  const clearRecordsPromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "PATCH" &&
+      new URL(candidate.url()).pathname === `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`,
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="settings-save-records"]').click();
+  const clearRecordsResponse = await clearRecordsPromise;
+  const clearRecordsBody = await clearRecordsResponse.json();
+  const clearRecordsRequest = clearRecordsResponse.request().postDataJSON();
+  assert.equal(
+    clearRecordsResponse.status(),
+    200,
+    `Clear records connection status: ${clearRecordsResponse.status()} ${JSON.stringify(clearRecordsBody)}`,
+  );
+  assert.deepEqual(
+    clearRecordsRequest,
+    { expectedRevision: revisionAfterRecords, recordsConnectionId: null },
+    "Clear records connection PATCH sends null and the current revision",
+  );
+  assert.equal(
+    clearRecordsBody?.campaign?.recordsConnectionId,
+    null,
+    "Clear records connection returns to Same as Narrator",
+  );
+  await element
+    .locator('[data-testid="settings-records-save-notice"]')
+    .filter({ hasText: "Records connection saved." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () =>
+      (
+        (await element.locator('[data-testid="settings-records-model"]').last().textContent()) ?? ""
+      ).trim() === "Same as Narrator",
+    10_000,
+    "Records model line returned to Same as Narrator",
+  );
+
+  // A Records failure commits the prose, shows the notice, and offers working links.
   await element.locator('[data-testid="tab-play"]').click();
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
-
-  // First check flow: Try offer, labeled panel, no pre-roll leak, then Roll with the keyboard.
-  const tryStoryPoint = (correctionDetail.headTurn?.storyPoint ?? 3) + 1;
-  const tryText = `Cross the flooded stair to the lantern tower. ${SCRIPTED_MARKERS.tryRoll}`;
-  const tryUi = await browserProof.sendActViaUi(page, { kind: "try", text: tryText });
-  const tryTurnId = tryUi.body.turnId;
-  const tryJobId = tryUi.body.jobId;
-  const tryRequestId = tryUi.body.requestId;
-  assert.equal(tryUi.requestBody?.requestId, tryRequestId, "Try UI request id");
+  const callsBeforeRecordsFail = provider.totalCalls();
+  const failText = `Check the tide gauge before the next climb. ${SCRIPTED_MARKERS.recordsFail}`;
+  const failUi = await browserProof.sendActViaUi(page, { kind: "do", text: failText });
+  const failTurnId = failUi.body.turnId;
+  const failRequestId = failUi.body.requestId;
   assert.equal(
-    tryUi.requestBody?.expectedHeadRequestId,
+    failUi.requestBody?.expectedHeadRequestId,
     correctionRequestId,
-    "Try expected head is the correction head",
+    "Records failure act expected head",
   );
-  assert.deepEqual(tryUi.requestBody?.action, { kind: "try", text: tryText }, "Try action payload");
-  const tryRngKey = deriveRngKey(seed, tryTurnId);
-  const tryCheckId = checkIdFor(tryStoryPoint, tryRngKey);
-  const tryOffer = SCRIPTED_TRY_ROLL_OFFERS.find(
-    (offer) => rollCheck({ seed, checkId: tryCheckId, offer, sha256: sha256Hex }).band === "miss",
-  );
-  assert.ok(tryOffer, "a canned Try offer yields a Miss for the deterministic check id");
-  const tryExpectedResult = rollCheck({ seed, checkId: tryCheckId, offer: tryOffer, sha256: sha256Hex });
-  assert.equal(tryExpectedResult.band, "miss", "deterministic rules roll is a Miss");
-  assert.equal(bandForTotal(tryOffer, tryExpectedResult.total), "miss", "stored total maps to Miss");
-  provider.provideCheckOffer("tryRoll", tryOffer);
-
-  await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
-  const tryDetail = await waitForCampaignDetail(
+  await browserProof.waitForPlayAction(page, failText, 40_000);
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
+  const failDetail = await waitForCampaignDetail(
     ctx,
     campaignId,
     (detail) =>
-      detail.progress?.headTurnId === tryTurnId &&
-      detail.progress?.headRequestId === tryRequestId &&
+      detail.progress?.headTurnId === failTurnId &&
+      detail.progress?.headRequestId === failRequestId &&
       detail.progress?.inflightJobId === null,
-    "Try offer head",
+    "Records failure head",
   );
-  assert.equal(tryDetail.progress.nodeCount, 5, "Try added the fifth Progress node");
-  assert.equal(tryDetail.headTurn?.storyPoint, tryStoryPoint, "Try story point");
-  assert.deepEqual(tryDetail.headTurn?.action, { kind: "try", text: tryText }, "Try head action");
-  const tryCalls = provider.callsForScenario("tryRoll");
-  assert.equal(tryCalls.length, 1, "Try made one provider call");
-  assert.equal(tryCalls[0].outcome, "completed", "Try provider call completed");
-
-  await assertPublicCheckResponses(ctx, campaignId, tryJobId, tryTurnId, "Try");
-  const expectedPublicCheck = publicCheckView({ id: tryCheckId, offer: tryOffer, rulesVersion: 1 });
-  const tryTurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(tryTurnId)}`,
-  );
-  const publicPending = tryTurnResponse.json?.turn?.stateAfter?.pendingCheck;
-  assert.deepEqual(publicPending, expectedPublicCheck, "public pending check matches the public view");
+  assert.equal(failDetail.progress.nodeCount, 5, "Records failure act added the fifth Progress node");
+  assert.equal(failDetail.headTurn?.storyPoint, 4, "Records failure act story point");
+  const failParagraphs = await element.locator('[data-testid="story"] p').allTextContents();
   assert.deepEqual(
-    tryDetail.headTurn?.check,
-    expectedPublicCheck,
-    "public Turn check view matches the public view",
+    failParagraphs,
+    SCRIPTED_PROSE.recordsFail.split(/\n{2,}/u),
+    "Records failure keeps the prose",
   );
-  assert.equal(publicPending.id, tryCheckId, "public pending check id");
-  assert.equal(publicPending.tier, null, "a rules-1 offer matches no tier");
   assert.equal(
-    publicPending.percent.success + publicPending.percent.cost + publicPending.percent.miss,
-    100,
-    "public check whole percentages sum to 100",
+    ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim(),
+    "The tide gauge needle sticks at the high mark.",
+    "Records failure recap falls back to the prose first sentence",
   );
+  const failNotices = await element.locator('[data-testid="notice"]').allTextContents();
+  assert.ok(
+    failNotices.some((text) =>
+      text.includes(
+        "Story saved. Records were not updated for this turn. Use Correct in People, Quests, or Facts, or regenerate the turn in History.",
+      ),
+    ),
+    "Records failure notice is shown",
+  );
+  assert.equal(
+    await element.locator('[data-testid="records-failed-actions"]').isVisible(),
+    true,
+    "Records failure actions are visible",
+  );
+  assert.equal(
+    await element.locator('[data-testid="records-failed-history"]').isVisible(),
+    true,
+    "Records failure History link is visible",
+  );
+  assert.equal(
+    await element.locator('[data-testid="records-failed-correct"]').isVisible(),
+    true,
+    "Records failure Correct link is visible",
+  );
+  const failCalls = provider.callsSince(callsBeforeRecordsFail);
+  assertScriptedCallKinds(failCalls, ["decision", "narrator", "records", "records"], "Records failure");
+  assert.deepEqual(
+    failCalls.map((call) => call.scenario),
+    ["recordsFail", "recordsFail", "recordsFail", "recordsFail"],
+    "Records failure provider scenarios",
+  );
+  assert.deepEqual(
+    failCalls.map((call) => call.isRepair),
+    [false, false, false, true],
+    "Records failure used one repair call",
+  );
+  const failTurnResponse = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(failTurnId)}`,
+  );
+  assert.equal(failTurnResponse.status, 200, "Records failure GET turn");
+  const failView = failTurnResponse.json?.turn;
+  assert.equal(failView?.prose, SCRIPTED_PROSE.recordsFail, "Records failure turn stores the prose");
+  assert.deepEqual(failView?.suggestions, [], "Records failure turn has no Ideas");
+  assert.ok(
+    (failView?.notices ?? []).some((entry) => entry.code === "records_failed"),
+    "Records failure notice code is stored",
+  );
+  assertNoHiddenKeys(failView, HIDDEN_TURN_KEYS, "Records failure turn view");
+  const failGm = await readGmTurn(ctx, campaignId, failTurnId, "Records failure");
+  assert.equal(failGm.gm.records?.status, "failed", "Records failure GM status");
+  assert.equal(failGm.gm.records?.failureCode, "format_invalid", "Records failure GM code");
+  assert.equal(failGm.gm.records?.model?.repairAttempted, true, "Records failure GM repair flag");
+  assert.equal(failGm.gm.checkDecision?.status, "none", "Records failure decision status");
+  assertIso(failGm.gm.timing?.requestedAt, "Records failure requestedAt");
+  assertIso(failGm.gm.timing?.proseReadyAt, "Records failure proseReadyAt");
+  const callsBeforeCorrectLink = provider.totalCalls();
+  await element.locator('[data-testid="records-failed-correct"]').click();
+  await element.locator('[data-testid="campaign-people"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(provider.totalCalls(), callsBeforeCorrectLink, "Records failure Correct link made no call");
+  await element.locator('[data-testid="tab-play"]').click();
+  await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
+
+  // First check flow: decided check, labeled panel, no pre-roll leak, then Roll with the keyboard.
+  const check1StoryPoint = 5;
+  const check1Text = `Cross the flooded stair to the lantern tower. ${SCRIPTED_MARKERS.checkRoll}`;
+  const callsBeforeCheck1 = provider.totalCalls();
+  const check1Ui = await browserProof.sendActViaUi(page, { kind: "do", text: check1Text });
+  const check1TurnId = check1Ui.body.turnId;
+  const check1JobId = check1Ui.body.jobId;
+  const check1RequestId = check1Ui.body.requestId;
+  assert.equal(check1Ui.requestBody?.requestId, check1RequestId, "check 1 UI request id");
+  assert.equal(
+    check1Ui.requestBody?.expectedHeadRequestId,
+    failRequestId,
+    "check 1 expected head is the records failure head",
+  );
+  assert.deepEqual(check1Ui.requestBody?.action, { kind: "do", text: check1Text }, "check 1 action payload");
+  await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
+  const check1Detail = await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === check1TurnId &&
+      detail.progress?.headRequestId === check1RequestId &&
+      detail.progress?.inflightJobId === null,
+    "check 1 head",
+  );
+  assert.equal(check1Detail.progress.nodeCount, 6, "check 1 added the sixth Progress node");
+  assert.equal(check1Detail.headTurn?.kind, "act", "check 1 head kind");
+  assert.equal(check1Detail.headTurn?.storyPoint, check1StoryPoint, "check 1 story point");
+  assert.deepEqual(check1Detail.headTurn?.action, { kind: "do", text: check1Text }, "check 1 action");
+  const check1Calls = provider.callsSince(callsBeforeCheck1);
+  assertScriptedCallKinds(check1Calls, ["decision", "narrator", "records"], "check 1");
+  assert.deepEqual(
+    check1Calls.map((call) => call.scenario),
+    ["checkRoll", "checkRoll", "checkRoll"],
+    "check 1 provider scenarios",
+  );
+
+  const check1Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkRoll);
+  const check1CheckId = checkIdFor(check1StoryPoint, deriveRngKey(seed, check1TurnId));
+  const expectedCheck1Result = rollCheck({
+    seed,
+    checkId: check1CheckId,
+    offer: check1Offer,
+    sha256: sha256Hex,
+  });
+  const expectedCheck1Public = publicCheckView({
+    id: check1CheckId,
+    offer: check1Offer,
+    rulesVersion: 2,
+  });
+  await assertPublicCheckResponses(ctx, campaignId, check1JobId, check1TurnId, "check 1");
+  const check1TurnResponse = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(check1TurnId)}`,
+  );
+  assert.equal(check1TurnResponse.status, 200, "check 1 GET turn");
+  const check1View = check1TurnResponse.json?.turn;
+  assert.deepEqual(
+    check1View?.stateAfter?.pendingCheck,
+    expectedCheck1Public,
+    "check 1 public pending check matches the public view",
+  );
+  assert.deepEqual(check1View?.check, expectedCheck1Public, "check 1 public turn check view");
+  assert.deepEqual(
+    check1View?.suggestions,
+    [],
+    "Ideas from Records are dropped on an act that offers a check",
+  );
+  assertNoHiddenKeys(check1View, HIDDEN_TURN_KEYS, "check 1 turn view");
+  assertNoHiddenKeys(check1View, HIDDEN_CHECK_KEYS, "check 1 turn view");
 
   assert.equal(
     ((await element.locator('[data-testid="pending-check"] h3').textContent()) ?? "").trim(),
     "The GM calls for a roll",
     "check panel heading",
   );
-  assert.equal(await ui.textOf("check-action"), `Your action: ${tryText}`, "check panel action line");
-  assert.equal(await element.locator('[data-testid="check-tier"]').count(), 0, "tier row omitted");
-  assert.equal(await ui.textOf("check-stake"), tryOffer.stake, "UI stake");
+  assert.equal(await ui.textOf("check-action"), `Your action: ${check1Text}`, "check panel action line");
+  assert.equal(await ui.textOf("check-tier"), "Risky", "check panel tier");
+  assert.equal(await ui.textOf("check-stake"), check1Offer.stake, "UI stake");
   const bandExpectations = [
     { key: "success", label: "Success", detail: null },
-    { key: "cost", label: "Partial success", detail: tryOffer.onCost },
-    { key: "miss", label: "Miss", detail: tryOffer.onMiss },
+    { key: "cost", label: "Partial success", detail: check1Offer.onCost },
+    { key: "miss", label: "Miss", detail: check1Offer.onMiss },
   ];
   for (const entry of bandExpectations) {
     assert.equal(await ui.textOf(`check-label-${entry.key}`), entry.label, `UI band label ${entry.key}`);
     assert.equal(
       await ui.textOf(`check-percent-${entry.key}`),
-      `${expectedPublicCheck.percent[entry.key]}%`,
+      `${expectedCheck1Public.percent[entry.key]}%`,
       `UI band percent ${entry.key}`,
     );
     if (entry.detail) {
@@ -597,7 +966,7 @@ export async function runStoryStep(ctx) {
       assert.equal(
         await element.locator(`[data-testid="check-detail-${entry.key}"]`).count(),
         0,
-        `UI success band has no detail`,
+        "UI success band has no detail",
       );
     }
   }
@@ -629,6 +998,7 @@ export async function runStoryStep(ctx) {
     true,
     "Back off is enabled",
   );
+  assert.equal(await element.locator('[data-testid="ideas"]').count(), 0, "pending check has no Ideas");
   assert.equal(
     await element.locator('[data-testid="composer-send"]').isDisabled(),
     true,
@@ -639,13 +1009,14 @@ export async function runStoryStep(ctx) {
     true,
     "composer text is disabled while a check is pending",
   );
-  for (const kind of ["say", "do", "try"]) {
+  for (const kind of ["say", "do"]) {
     assert.equal(
       await element.locator(`[data-testid="composer-kind-${kind}"]`).isDisabled(),
       true,
       `composer ${kind} radio is disabled while a check is pending`,
     );
   }
+  assert.equal(await element.locator('[data-testid="composer-kind-try"]').count(), 0, "Try radio is removed");
   assert.equal(
     await ui.textOf("composer-blocked"),
     "Resolve the pending check with Roll or Back off before sending another action.",
@@ -664,6 +1035,7 @@ export async function runStoryStep(ctx) {
   });
 
   const rollButton = element.locator('[data-testid="check-roll"]');
+  const callsBeforeRoll = provider.totalCalls();
   const rollResponsePromise = page.waitForResponse(
     (candidate) =>
       candidate.request().method() === "POST" &&
@@ -688,8 +1060,8 @@ export async function runStoryStep(ctx) {
   const rollTurnId = rollResponseBody.turnId;
   const rollRequestId = rollResponseBody.requestId;
   assert.equal(rollRequest?.requestId, rollRequestId, "Roll UI request id");
-  assert.equal(rollRequest?.expectedHeadRequestId, tryRequestId, "Roll expected head");
-  assert.equal(rollRequest?.checkId, tryCheckId, "Roll UI check id");
+  assert.equal(rollRequest?.expectedHeadRequestId, check1RequestId, "Roll expected head");
+  assert.equal(rollRequest?.checkId, check1CheckId, "Roll UI check id");
   await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 40_000 });
   const rollDetail = await waitForCampaignDetail(
     ctx,
@@ -700,31 +1072,44 @@ export async function runStoryStep(ctx) {
       detail.progress?.inflightJobId === null,
     "Roll head",
   );
-  assert.equal(rollDetail.progress.nodeCount, 6, "Roll added the sixth Progress node");
+  assert.equal(rollDetail.progress.nodeCount, 7, "Roll added the seventh Progress node");
   assert.equal(rollDetail.headTurn?.kind, "roll", "Roll head kind");
-  assert.equal(rollDetail.headTurn?.storyPoint, tryStoryPoint + 1, "Roll story point");
-  assert.equal(rollDetail.headTurn?.parentId, tryTurnId, "Roll parent is the Try offer");
+  assert.equal(rollDetail.headTurn?.storyPoint, 6, "Roll story point");
+  assert.equal(rollDetail.headTurn?.parentId, check1TurnId, "Roll parent is the check 1 act");
   assert.deepEqual(
     rollDetail.headTurn?.roll,
-    { checkId: tryCheckId, ...tryExpectedResult },
+    { checkId: check1CheckId, ...expectedCheck1Result },
     "public Roll reveals the stored result",
   );
   assert.equal(rollDetail.headTurn?.stateAfter?.pendingCheck, null, "Roll clears pendingCheck");
   assert.equal(
     await ui.textOf("roll-dice"),
-    tryExpectedResult.dice.join(", "),
+    expectedCheck1Result.dice.join(", "),
     "UI Roll dice match the stored dice",
   );
-  assert.equal(await ui.textOf("roll-total"), String(tryExpectedResult.total), "UI Roll total");
-  assert.equal(await ui.textOf("roll-band"), "Miss", "UI Roll band shows Miss");
+  assert.equal(await ui.textOf("roll-total"), String(expectedCheck1Result.total), "UI Roll total");
+  assert.equal(
+    await ui.textOf("roll-band"),
+    CHECK_BAND_LABELS[expectedCheck1Result.band],
+    "UI Roll band label",
+  );
   assert.equal(
     await element.locator('[data-testid="pending-check"]').count(),
     0,
     "pending check panel is gone after Roll",
   );
-  const rollCalls = provider.callsForScenario("rollMiss");
-  assert.equal(rollCalls.length, 1, "Roll made one provider call");
-  assert.equal(rollCalls[0].outcome, "completed", "Roll provider call completed");
+  const rollCalls = provider.callsSince(callsBeforeRoll);
+  assertScriptedCallKinds(rollCalls, ["narrator", "records"], "Roll");
+  assert.deepEqual(
+    rollCalls.map((call) => call.scenario),
+    ["rollResolution", "rollResolution"],
+    "Roll provider scenarios",
+  );
+  const check1DecisionCalls = provider
+    .callsForScenario("checkRoll")
+    .filter((call) => call.callKind === "decision");
+  assert.equal(check1DecisionCalls.length, 1, "Roll made no new Check decision call");
+  assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "Roll turn can show Ideas");
   await ui.capture("platform-story-check-roll.png", '[data-testid="play-turn"]', {
     block: "start",
     mustBeVisible: [
@@ -735,43 +1120,60 @@ export async function runStoryStep(ctx) {
     ],
   });
 
-  // Second check flow: a distinct offer resolved by Back off with no dice reveal.
-  const try2StoryPoint = (rollDetail.headTurn?.storyPoint ?? tryStoryPoint + 1) + 1;
-  const try2Text = `Slip past the lock keeper along the dark stair. ${SCRIPTED_MARKERS.tryBackOff}`;
-  const try2Ui = await browserProof.sendActViaUi(page, { kind: "try", text: try2Text });
-  const try2TurnId = try2Ui.body.turnId;
-  const try2RequestId = try2Ui.body.requestId;
-  assert.equal(try2Ui.requestBody?.expectedHeadRequestId, rollRequestId, "second Try expected head");
-  assert.deepEqual(try2Ui.requestBody?.action, { kind: "try", text: try2Text }, "second Try payload");
+  // Second check flow: a decided check resolved by Back off with no dice reveal.
+  const check2StoryPoint = 7;
+  const check2Text = `Slip past the lock keeper along the dark stair. ${SCRIPTED_MARKERS.checkBackOff}`;
+  const callsBeforeCheck2 = provider.totalCalls();
+  const check2Ui = await browserProof.sendActViaUi(page, { kind: "say", text: check2Text });
+  const check2TurnId = check2Ui.body.turnId;
+  const check2RequestId = check2Ui.body.requestId;
+  assert.equal(check2Ui.requestBody?.expectedHeadRequestId, rollRequestId, "check 2 expected head");
+  assert.deepEqual(check2Ui.requestBody?.action, { kind: "say", text: check2Text }, "check 2 payload");
   await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
-  const try2Detail = await waitForCampaignDetail(
+  const check2Detail = await waitForCampaignDetail(
     ctx,
     campaignId,
     (detail) =>
-      detail.progress?.headTurnId === try2TurnId &&
-      detail.progress?.headRequestId === try2RequestId &&
+      detail.progress?.headTurnId === check2TurnId &&
+      detail.progress?.headRequestId === check2RequestId &&
       detail.progress?.inflightJobId === null,
-    "second Try head",
+    "check 2 head",
   );
-  assert.equal(try2Detail.progress.nodeCount, 7, "second Try added the seventh Progress node");
-  assert.equal(try2Detail.headTurn?.storyPoint, try2StoryPoint, "second Try story point");
-  assert.deepEqual(try2Detail.headTurn?.action, { kind: "try", text: try2Text }, "second Try action");
-  const try2Calls = provider.callsForScenario("tryBackOff");
-  assert.equal(try2Calls.length, 1, "second Try made one provider call");
-  assert.equal(try2Calls[0].outcome, "completed", "second Try provider call completed");
-  const try2CheckId = checkIdFor(try2StoryPoint, deriveRngKey(seed, try2TurnId));
-  const try2Offer = SCRIPTED_RESPONSES.tryBackOff.check;
-  const expectedTry2Public = publicCheckView({ id: try2CheckId, offer: try2Offer, rulesVersion: 1 });
-  assert.equal(await ui.textOf("check-action"), `Your action: ${try2Text}`, "second check panel action line");
-  assert.equal(await ui.textOf("check-stake"), try2Offer.stake, "second check stake");
+  assert.equal(check2Detail.progress.nodeCount, 8, "check 2 added the eighth Progress node");
+  assert.equal(check2Detail.headTurn?.kind, "act", "check 2 head kind");
+  assert.equal(check2Detail.headTurn?.storyPoint, check2StoryPoint, "check 2 story point");
+  assert.deepEqual(check2Detail.headTurn?.action, { kind: "say", text: check2Text }, "check 2 action");
+  const check2Calls = provider.callsSince(callsBeforeCheck2);
+  assertScriptedCallKinds(check2Calls, ["decision", "narrator", "records"], "check 2");
+  assert.deepEqual(
+    check2Calls.map((call) => call.scenario),
+    ["checkBackOff", "checkBackOff", "checkBackOff"],
+    "check 2 provider scenarios",
+  );
+  const check2Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkBackOff);
+  const check2CheckId = checkIdFor(check2StoryPoint, deriveRngKey(seed, check2TurnId));
+  const expectedCheck2Public = publicCheckView({
+    id: check2CheckId,
+    offer: check2Offer,
+    rulesVersion: 2,
+  });
+  assert.equal(await ui.textOf("check-action"), `Your action: ${check2Text}`, "second check action line");
+  assert.equal(await ui.textOf("check-tier"), "Easy", "second check tier");
+  assert.equal(await ui.textOf("check-stake"), check2Offer.stake, "second check stake");
   assert.equal(
     await ui.textOf("check-percent-miss"),
-    `${expectedTry2Public.percent.miss}%`,
+    `${expectedCheck2Public.percent.miss}%`,
     "second check miss percent",
   );
   assert.equal(await ui.textOf("check-label-cost"), "Partial success", "second check cost label");
+  assert.equal(
+    await element.locator('[data-testid="ideas"]').count(),
+    0,
+    "second pending check has no Ideas",
+  );
 
   const backOffButton = element.locator('[data-testid="check-back-off"]');
+  const callsBeforeBackOff = provider.totalCalls();
   const backOffResponsePromise = page.waitForResponse(
     (candidate) =>
       candidate.request().method() === "POST" &&
@@ -789,8 +1191,8 @@ export async function runStoryStep(ctx) {
   );
   const backOffTurnId = backOffResponseBody.turnId;
   const backOffRequestId = backOffResponseBody.requestId;
-  assert.equal(backOffRequest?.expectedHeadRequestId, try2RequestId, "Back off expected head");
-  assert.equal(backOffRequest?.checkId, try2CheckId, "Back off UI check id");
+  assert.equal(backOffRequest?.expectedHeadRequestId, check2RequestId, "Back off expected head");
+  assert.equal(backOffRequest?.checkId, check2CheckId, "Back off UI check id");
   await element.locator('[data-testid="back-off-result"]').waitFor({ state: "visible", timeout: 40_000 });
   const backOffDetail = await waitForCampaignDetail(
     ctx,
@@ -801,16 +1203,17 @@ export async function runStoryStep(ctx) {
       detail.progress?.inflightJobId === null,
     "Back off head",
   );
-  assert.equal(backOffDetail.progress.nodeCount, 8, "Back off added the eighth Progress node");
+  assert.equal(backOffDetail.progress.nodeCount, 9, "Back off added the ninth Progress node");
   assert.equal(backOffDetail.headTurn?.kind, "back_off", "Back off head kind");
-  assert.equal(backOffDetail.headTurn?.storyPoint, try2StoryPoint + 1, "Back off story point");
-  assert.equal(backOffDetail.headTurn?.parentId, try2TurnId, "Back off parent is the second Try");
+  assert.equal(backOffDetail.headTurn?.storyPoint, 8, "Back off story point");
+  assert.equal(backOffDetail.headTurn?.parentId, check2TurnId, "Back off parent is the second check");
   assert.equal(backOffDetail.headTurn?.stateAfter?.pendingCheck, null, "Back off clears pendingCheck");
   assert.equal(backOffDetail.headTurn?.roll, null, "public Back off has no roll");
-  assert.equal(
-    backOffDetail.headTurn?.beats?.length,
-    SCRIPTED_RESPONSES.backOff.beats.length,
-    "public Back off has narration beats",
+  assert.equal(backOffDetail.headTurn?.prose, SCRIPTED_PROSE.backOff, "Back off prose");
+  assert.deepEqual(
+    backOffDetail.headTurn?.suggestions,
+    SCRIPTED_RECORDS.backOff.suggestions,
+    "Back off keeps Ideas",
   );
   assert.equal(await element.locator('[data-testid="pending-check"]').count(), 0, "pending panel gone");
   assert.equal(await element.locator('[data-testid="roll-result"]').count(), 0, "no roll reveal");
@@ -821,7 +1224,7 @@ export async function runStoryStep(ctx) {
     backOffText.includes("You withdrew from the check. No dice were revealed."),
     "UI Back off no-dice narration",
   );
-  assert.equal(await ui.textOf("play-recap"), SCRIPTED_RESPONSES.backOff.recap, "UI Back off recap");
+  assert.equal(await ui.textOf("play-recap"), SCRIPTED_RECORDS.backOff.recap, "UI Back off recap");
   assert.equal(
     await element.locator('[data-testid="composer-blocked"]').count(),
     0,
@@ -832,9 +1235,18 @@ export async function runStoryStep(ctx) {
     false,
     "composer text enabled after Back off",
   );
-  const backOffCalls = provider.callsForScenario("backOff");
-  assert.equal(backOffCalls.length, 1, "Back off made one provider call");
-  assert.equal(backOffCalls[0].outcome, "completed", "Back off provider call completed");
+  assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "Back off turn shows Ideas");
+  const backOffCalls = provider.callsSince(callsBeforeBackOff);
+  assertScriptedCallKinds(backOffCalls, ["narrator", "records"], "Back off");
+  assert.deepEqual(
+    backOffCalls.map((call) => call.scenario),
+    ["backOffResolution", "backOffResolution"],
+    "Back off provider scenarios",
+  );
+  const check2DecisionCalls = provider
+    .callsForScenario("checkBackOff")
+    .filter((call) => call.callKind === "decision");
+  assert.equal(check2DecisionCalls.length, 1, "Back off made no new Check decision call");
   const backOffTurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(backOffTurnId)}`,
   );
@@ -845,7 +1257,7 @@ export async function runStoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "The saved scripted Connection opened a campaign with a delayed response. The browser reloaded and rejoined the running job, then a real Engine restart and same-request replay returned the same opening Turn with no provider call. Say, Do, and no-model correction turns passed with GM notes controls. A Try offer showed the labeled pre-roll panel with no hidden result in public responses. Roll by keyboard revealed the stored Miss result, and a second Try offer resolved by Back off with no dice reveal.",
+      "The saved scripted Connection opened a campaign with a delayed response and the Writing the story phase. The browser reloaded and rejoined the running job, then a real Engine restart and same-request replay returned the same opening Turn with no provider call. Say, Do, Idea fill, no-model correction, phase labels, Records picker state, and a Records failure with working links passed. Decided checks ran Check decision, Narrator, and Records calls. Roll by keyboard revealed the stored dice without a new decision call, and a second decided check resolved by Back off with no dice reveal.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle: openingTitle,
@@ -859,13 +1271,22 @@ export async function runStoryStep(ctx) {
       nodeCount: openingDetail.progress.nodeCount,
       state: openingDetail.state,
       storyPoint: 1,
+      phaseLabel: "Writing the story",
       noticeCodes: turn.notices.map((entry) => entry.code),
       model: { modelName: turn.model.modelName, finishReason: turn.model.finishReason },
+      providerCalls: openingCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        marker: call.marker,
+        outcome: call.outcome,
+        durationMs: call.durationMs,
+      })),
       ui: {
-        beatsCount: openingBeats.length,
-        noticesCount: openingNotices.length,
-        recoveredNoticeShown: true,
-        beatsUnchangedAfterRestart: true,
+        paragraphCount: openingParagraphs.length,
+        italicRendered: true,
+        beatsDisplayRemoved: true,
+        ideasCollapsedThenFilled: true,
+        proseUnchangedAfterRestart: true,
       },
     },
     restartReplay: {
@@ -882,15 +1303,25 @@ export async function runStoryStep(ctx) {
       turnId: act1TurnId,
       requestId: act1RequestId,
       storyPoint: 2,
-      beatsCount: act1Beats.length,
       noticesCount: act1Notices.length,
-      providerCalls: act1Calls.length,
+      providerCalls: act1Calls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
     act2: {
       turnId: act2TurnId,
       requestId: act2RequestId,
       storyPoint: 3,
-      providerCalls: act2Calls.length,
+      phaseLabels: ["Deciding…", "Writing the story", "Updating records"],
+      cancelHiddenFromRecording: true,
+      providerCalls: act2Calls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+        durationMs: call.durationMs,
+      })),
     },
     correction: {
       turnId: correctionTurnId,
@@ -902,6 +1333,26 @@ export async function runStoryStep(ctx) {
       modelNull: true,
       nodeCount: correctionDetail.progress.nodeCount,
     },
+    recordsConnection: {
+      defaultLabel: "Same as Narrator",
+      pickedConnectionId: connection.id,
+      savedRevision: revisionAfterRecords,
+      clearedToSameAsNarrator: true,
+    },
+    recordsFailure: {
+      turnId: failTurnId,
+      requestId: failRequestId,
+      storyPoint: 4,
+      noticeShown: true,
+      historyLinkShown: true,
+      correctLinkOpenedPeople: true,
+      providerCalls: failCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        isRepair: call.isRepair,
+        outcome: call.outcome,
+      })),
+    },
     gmNotes: {
       hiddenByDefault: true,
       plansRevealed: true,
@@ -909,49 +1360,77 @@ export async function runStoryStep(ctx) {
       worldHintShownOff: true,
       worldPressuresShownOn: 3,
       pressureClocksShown: true,
+      unknownNpcMarked: true,
+      knownNameControl: true,
     },
-    tryOffer: {
-      turnId: tryTurnId,
-      requestId: tryRequestId,
-      jobId: tryJobId,
-      storyPoint: tryStoryPoint,
-      checkId: tryCheckId,
-      publicCheck: expectedPublicCheck,
-      expectedBand: tryExpectedResult.band,
-      providerCalls: tryCalls.length,
+    check1: {
+      turnId: check1TurnId,
+      requestId: check1RequestId,
+      jobId: check1JobId,
+      storyPoint: check1StoryPoint,
+      checkId: check1CheckId,
+      tierLabel: "Risky",
+      publicCheck: expectedCheck1Public,
+      providerCalls: check1Calls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
     roll: {
       turnId: rollTurnId,
       requestId: rollRequestId,
-      storyPoint: tryStoryPoint + 1,
+      storyPoint: 6,
       revealed: {
-        dice: [...tryExpectedResult.dice],
-        total: tryExpectedResult.total,
-        band: tryExpectedResult.band,
-        bandLabel: "Miss",
+        dice: [...expectedCheck1Result.dice],
+        total: expectedCheck1Result.total,
+        band: expectedCheck1Result.band,
+        bandLabel: CHECK_BAND_LABELS[expectedCheck1Result.band],
       },
       keyboardActivated: true,
       clearedPendingCheck: true,
-      providerCalls: rollCalls.length,
+      decisionCallsUnchanged: true,
+      providerCalls: rollCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
     secondOffer: {
-      turnId: try2TurnId,
-      requestId: try2RequestId,
-      storyPoint: try2StoryPoint,
-      checkId: try2CheckId,
-      publicCheck: expectedTry2Public,
-      providerCalls: try2Calls.length,
+      turnId: check2TurnId,
+      requestId: check2RequestId,
+      storyPoint: check2StoryPoint,
+      checkId: check2CheckId,
+      tierLabel: "Easy",
+      publicCheck: expectedCheck2Public,
+      providerCalls: check2Calls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
     backOff: {
       turnId: backOffTurnId,
       requestId: backOffRequestId,
-      storyPoint: try2StoryPoint + 1,
+      storyPoint: 8,
       clearedPendingCheck: true,
       noDiceReveal: true,
       composerUnblocked: true,
-      providerCalls: backOffCalls.length,
+      ideasShown: true,
+      decisionCallsUnchanged: true,
+      providerCalls: backOffCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
     providerCalls: providerSummary,
+    providerCallSequence: provider.getCalls().map((call) => ({
+      callKind: call.callKind,
+      scenario: call.scenario,
+      isRepair: call.isRepair,
+      outcome: call.outcome,
+    })),
     screenshotChecks: ui.screenshotChecks,
     screenshots: ui.screenshots,
   };

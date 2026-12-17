@@ -30,6 +30,7 @@ import {
   getCorrectionDraft,
   keepsPendingCorrectionRequest,
   nextCorrectionRequestId,
+  npcPeopleName,
   parseCorrectionDrafts,
   plansForHead,
   pressureCorrectionBaseValues,
@@ -73,6 +74,7 @@ function npcBaseValues(
 ): Record<string, string> {
   const values: Record<string, string> = {
     name: npc.name,
+    knownToPlayer: npc.knownToPlayer ? "true" : "false",
     role: npc.role ?? "",
     summary: npc.summary ?? "",
     appearance: npc.appearance ?? "",
@@ -425,6 +427,12 @@ export function CampaignView({
       }));
     }
     if (descriptor.optionSource === "factKind") return correctionFactKindOptions();
+    if (descriptor.optionSource === "yesNo") {
+      return [
+        { value: "true", label: "Yes" },
+        { value: "false", label: "No" },
+      ];
+    }
     if (descriptor.optionSource === "giver") {
       return [
         { value: "", label: "None" },
@@ -662,7 +670,7 @@ export function CampaignView({
               return (
                 <li className="tavola-card" key={npc.id} data-testid="npc-record" data-record-id={npc.id}>
                   <h4>
-                    {npc.name} <span className="tavola-muted">({npc.id})</span>
+                    {npcPeopleName(npc)} <span className="tavola-muted">({npc.id})</span>
                   </h4>
                   <span className="tavola-label" data-testid="npc-presence">
                     {present ? "In the scene" : "Not in the scene"}

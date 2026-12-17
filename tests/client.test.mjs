@@ -9,6 +9,7 @@ import {
   applyChoiceToComposer,
   applyPendingConnectionChange,
   applyPendingFieldChange,
+  applyPendingRecordsConnectionChange,
   BACKUP_ISSUE_DISPLAY_LIMIT,
   BACKUP_MAX_BYTES,
   backupFileName,
@@ -18,7 +19,9 @@ import {
   buildCorrectionEdit,
   buildSettingsConnectionPatch,
   buildSettingsFieldPatch,
+  buildSettingsRecordsConnectionPatch,
   CAMPAIGN_FIELD_LIMITS,
+  cancelBlockedError,
   CAMPAIGN_TEXT_FIELDS,
   campaignDraftStorageKey,
   campaignFieldsEqual,
@@ -42,18 +45,22 @@ import {
   WAITING_STILL_HINT,
   WAITING_STILL_NO_CANCEL_HINT,
   formatWholePercent,
+  campaignRemoveAvailable,
   campaignRowAction,
   campaignStateLabel,
   campaignToDraft,
   changedCampaignFields,
   checkBandLabel,
+  checkDecisionStatusLabel,
   DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
   checkTierLabel,
   choiceKindLabel,
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
+  clearPendingRecordsConnectionEdits,
   clearSavedConnectionEdit,
   clearSavedFieldEdits,
+  clearSavedRecordsConnectionEdit,
   clipText,
   clientError,
   composerLocked,
@@ -88,7 +95,13 @@ import {
   formatUpdatedAt,
   causeLabel,
   CAUSE_LOG_DISPLAY_LIMIT,
+  gmModelDisplay,
+  gmTimingDisplay,
   headMoveControlAvailable,
+  ideaChips,
+  ideasControlVisible,
+  jobCancelAvailable,
+  jobPhaseLabel,
   historyAvailability,
   historyErrorMessage,
   isEmptyRegenerateState,
@@ -126,6 +139,7 @@ import {
   mapImportBackupError,
   newCampaignDraftStorageKey,
   normalizeBackupError,
+  npcPeopleName,
   parseBackupFileText,
   nextCorrectionRequestId,
   nextPollDelayMs,
@@ -142,9 +156,20 @@ import {
   plansForHead,
   POLL_BACKOFF_MS,
   pollDelayMs,
+  RECORDS_FAILURE_NOTICE_CODE,
+  RECORDS_MODEL_HELP,
+  RECORDS_MODEL_LABEL,
+  RECORDS_SAME_AS_NARRATOR_LABEL,
+  recordsCorrectionTarget,
+  recordsFailureNotice,
+  recordsModelDisplayLabel,
+  recordsStatusLabel,
   settingsDisplayValues,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
+  settingsHasRecordsConnectionChange,
+  storyInlineSegments,
+  storyParagraphs,
   resolutionActionAvailable,
   serializeActState,
   serializeCampaignDraft,
@@ -252,7 +277,24 @@ test("API errors map auth, network, conflict, opening, validation, and bounded m
 
   const unsupported = mapApiError(409, { error: "unsupported" });
   assert.equal(unsupported.kind, "unsupported");
-  assert.match(unsupported.message, /newer schema version/);
+  assert.match(unsupported.message, /not supported by this version/);
+  const olderUnsupported = mapApiError(409, {
+    error: "unsupported",
+    message: "This campaign was made with an older Tavola. It is not supported.",
+  });
+  assert.equal(olderUnsupported.message, "This campaign was made with an older Tavola. It is not supported.");
+  const oldBackup = mapApiError(400, {
+    error: "backup_unsupported",
+    message: "This backup was made with an older Tavola and can't be imported into this version.",
+  });
+  assert.equal(oldBackup.kind, "backup_unsupported");
+  assert.match(oldBackup.message, /older Tavola/);
+  const newBackup = mapApiError(400, {
+    error: "backup_unsupported",
+    message: "This backup was made with a newer Tavola and can't be imported into this version.",
+  });
+  assert.equal(newBackup.kind, "backup_unsupported");
+  assert.match(newBackup.message, /newer Tavola/);
 
   const unavailable = mapApiError(409, { error: "connection_unavailable" });
   assert.equal(unavailable.kind, "connection_unavailable");
@@ -309,15 +351,28 @@ test("campaign state labels and row actions are honest", () => {
   assert.equal(campaignStateLabel("draft"), "Draft");
   assert.equal(campaignStateLabel("active"), "Active");
   assert.equal(campaignStateLabel("running"), "Turn in progress");
-  assert.equal(campaignStateLabel("invalid"), "Stored data is not valid");
-  assert.equal(campaignStateLabel("unsupported"), "Newer version, read only");
+  assert.equal(campaignStateLabel("older"), "Made with an older Tavola. Not supported.");
+  assert.equal(campaignStateLabel("invalid"), "Made with an older Tavola. Not supported.");
+  assert.equal(campaignStateLabel("newer"), "Made with a newer Tavola.");
+  assert.equal(campaignStateLabel("removing"), "Removing…");
+  assert.equal(campaignStateLabel("unsupported"), "Made with a newer Tavola.");
   assert.equal(campaignStateLabel("other"), "Unknown");
 
   assert.deepEqual(campaignRowAction("draft"), { label: "Resume setup", screen: "setup" });
   assert.deepEqual(campaignRowAction("active"), { label: "Continue", screen: "play" });
   assert.deepEqual(campaignRowAction("running"), { label: "Continue", screen: "play" });
+  assert.equal(campaignRowAction("older"), null);
+  assert.equal(campaignRowAction("newer"), null);
   assert.equal(campaignRowAction("invalid"), null);
+  assert.equal(campaignRowAction("removing"), null);
   assert.equal(campaignRowAction("unsupported"), null);
+
+  for (const state of ["older", "invalid", "removing"]) {
+    assert.equal(campaignRemoveAvailable(state), true, state);
+  }
+  for (const state of ["draft", "active", "running", "newer", "unsupported", "other"]) {
+    assert.equal(campaignRemoveAvailable(state), false, state);
+  }
 });
 
 test("storage keys are scoped and validated", () => {
@@ -493,15 +548,7 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
   const legacyBoth = parseStoredCampaignDraft(
     JSON.stringify({ fields: { contentSetting: "Teen mystery.", contentLimits: "No graphic harm." } }),
   );
-  assert.equal(legacyBoth?.fields.contentBoundaries, "Teen mystery.\n\nNo graphic harm.");
-  const legacySetting = parseStoredCampaignDraft(
-    JSON.stringify({ fields: { contentSetting: "Teen mystery." } }),
-  );
-  assert.equal(legacySetting?.fields.contentBoundaries, "Teen mystery.");
-  const legacyLimits = parseStoredCampaignDraft(
-    JSON.stringify({ fields: { contentLimits: "No graphic harm." } }),
-  );
-  assert.equal(legacyLimits?.fields.contentBoundaries, "No graphic harm.");
+  assert.equal(legacyBoth?.fields.contentBoundaries, "");
   const mergedDraft = parseStoredCampaignDraft(
     JSON.stringify({
       fields: {
@@ -512,7 +559,6 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
     }),
   );
   assert.equal(mergedDraft?.fields.contentBoundaries, "Merged boundaries.");
-  assert.equal(parseStoredCampaignDraft(JSON.stringify({ fields: { contentSetting: 3 } })), null);
 
   assert.equal(parseStoredCampaignDraft(null), null);
   assert.equal(parseStoredCampaignDraft("{"), null);
@@ -717,6 +763,76 @@ test("settings save success clears only sent edits that did not change during th
   });
   assert.equal(clearSavedFieldEdits(pending, OTHER_CAMPAIGN_ID, sentFields), pending);
   assert.equal(clearSavedConnectionEdit(pending, OTHER_CAMPAIGN_ID, "conn-sent"), pending);
+});
+
+test("settings keeps a separate Records connection selection and patch", () => {
+  const stored = {
+    ...fullFields(),
+    narratorConnectionId: "conn-narrator",
+    recordsConnectionId: "conn-records",
+  };
+  let pending = applyPendingRecordsConnectionChange(null, CAMPAIGN_ID, "conn-fast");
+  assert.equal(settingsHasRecordsConnectionChange(stored, pending), true);
+  assert.equal(settingsHasConnectionChange(stored, pending), false);
+  assert.equal(settingsHasFieldChanges(stored, pending), false);
+  assert.equal(settingsDisplayValues(stored, pending).recordsConnectionId, "conn-fast");
+  assert.deepEqual(buildSettingsRecordsConnectionPatch(stored, pending, 4), {
+    expectedRevision: 4,
+    recordsConnectionId: "conn-fast",
+  });
+
+  const cleared = applyPendingRecordsConnectionChange(pending, CAMPAIGN_ID, null);
+  assert.equal(settingsDisplayValues(stored, cleared).recordsConnectionId, null);
+  assert.equal(settingsHasRecordsConnectionChange(stored, cleared), true);
+  assert.deepEqual(buildSettingsRecordsConnectionPatch(stored, cleared, 4), {
+    expectedRevision: 4,
+    recordsConnectionId: null,
+  });
+
+  const storedNull = { ...fullFields(), narratorConnectionId: "conn-narrator", recordsConnectionId: null };
+  assert.equal(settingsDisplayValues(storedNull, null).recordsConnectionId, null);
+  assert.equal(settingsHasRecordsConnectionChange(storedNull, null), false);
+  assert.equal(
+    buildSettingsRecordsConnectionPatch(
+      storedNull,
+      applyPendingRecordsConnectionChange(null, CAMPAIGN_ID, null),
+      4,
+    ),
+    null,
+  );
+
+  let both = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Local title");
+  both = applyPendingConnectionChange(both, CAMPAIGN_ID, "conn-narrator-2");
+  both = applyPendingRecordsConnectionChange(both, CAMPAIGN_ID, "conn-fast");
+  const afterNarratorSave = clearSavedConnectionEdit(both, CAMPAIGN_ID, "conn-narrator-2");
+  assert.equal(afterNarratorSave.connection, null);
+  assert.deepEqual(afterNarratorSave.recordsConnection, { connectionId: "conn-fast" });
+  const afterRecordsSave = clearSavedRecordsConnectionEdit(both, CAMPAIGN_ID, "conn-fast");
+  assert.equal(afterRecordsSave.recordsConnection, null);
+  assert.deepEqual(afterRecordsSave.connection, { connectionId: "conn-narrator-2" });
+  const changedDuringSave = applyPendingRecordsConnectionChange(both, CAMPAIGN_ID, "conn-later");
+  assert.deepEqual(
+    clearSavedRecordsConnectionEdit(changedDuringSave, CAMPAIGN_ID, "conn-fast").recordsConnection,
+    {
+      connectionId: "conn-later",
+    },
+  );
+  const afterDiscardRecords = clearPendingRecordsConnectionEdits(both, CAMPAIGN_ID);
+  assert.equal(afterDiscardRecords.recordsConnection, null);
+  assert.deepEqual(afterDiscardRecords.connection, { connectionId: "conn-narrator-2" });
+  assert.equal(afterDiscardRecords.fieldEdits.title, "Local title");
+  assert.equal(clearSavedRecordsConnectionEdit(pending, OTHER_CAMPAIGN_ID, "conn-fast"), pending);
+  assert.equal(clearPendingRecordsConnectionEdits(pending, OTHER_CAMPAIGN_ID), pending);
+
+  assert.equal(recordsModelDisplayLabel(null, null), RECORDS_SAME_AS_NARRATOR_LABEL);
+  assert.equal(RECORDS_SAME_AS_NARRATOR_LABEL, "Same as Narrator");
+  assert.equal(recordsModelDisplayLabel({ model: "Fast Model", available: true }, "conn-fast"), "Fast Model");
+  assert.equal(recordsModelDisplayLabel(null, "conn-fast"), CONNECTION_LOADING_LABEL);
+  assert.equal(RECORDS_MODEL_LABEL, "Records model (optional)");
+  assert.equal(
+    RECORDS_MODEL_HELP,
+    "Decides when a roll is needed and updates records and ideas. A fast model is fine.",
+  );
 });
 
 test("opening start payloads parse and map to replay decisions", () => {
@@ -961,7 +1077,7 @@ test("Play waiting text ticks real elapsed seconds and shows the 20 s and 90 s h
   };
   const atZero = waitingDisplay(elapsedMsForJob(running, 10_000, 10_000), "Kestrel 3");
   assert.equal(atZero.phaseLabel, WAITING_PHASE_LABEL);
-  assert.equal(atZero.phaseLabel, "Writing the story…");
+  assert.equal(atZero.phaseLabel, "Writing the story");
   assert.equal(atZero.elapsedSeconds, 0);
   assert.equal(atZero.elapsedText, "0:00");
   assert.equal(atZero.hint, null);
@@ -988,6 +1104,46 @@ test("Play waiting text ticks real elapsed seconds and shows the 20 s and 90 s h
   assert.equal(stillWithoutCancel.hint.includes("cancel"), false);
 });
 
+test("job phases label waiting text and hide Cancel from recording onward", () => {
+  assert.equal(jobPhaseLabel("deciding"), "Deciding…");
+  assert.equal(jobPhaseLabel("writing"), "Writing the story");
+  assert.equal(jobPhaseLabel("recording"), "Updating records");
+  assert.equal(jobPhaseLabel("finishing"), "Finishing");
+  assert.equal(jobPhaseLabel(null), "Writing the story");
+  assert.equal(jobPhaseLabel(undefined, "committing"), "Finishing");
+
+  assert.equal(
+    waitingDisplay(0, null, true, { phase: "deciding", status: "running" }).phaseLabel,
+    "Deciding…",
+  );
+  assert.equal(
+    waitingDisplay(0, null, false, { phase: "recording", status: "running" }).phaseLabel,
+    "Updating records",
+  );
+  assert.equal(
+    waitingDisplay(WAITING_STILL_AFTER_MS, null, false, { phase: "recording", status: "running" }).hint,
+    WAITING_STILL_NO_CANCEL_HINT,
+  );
+
+  assert.equal(jobCancelAvailable({ status: "running", phase: "deciding" }), true);
+  assert.equal(jobCancelAvailable({ status: "running", phase: "writing" }), true);
+  assert.equal(jobCancelAvailable({ status: "running", phase: "recording" }), false);
+  assert.equal(jobCancelAvailable({ status: "running", phase: "finishing" }), false);
+  assert.equal(jobCancelAvailable({ status: "committing", phase: "finishing" }), false);
+  assert.equal(jobCancelAvailable({ status: "committed", phase: "finishing" }), false);
+  assert.equal(jobCancelAvailable(null), false);
+
+  const blocked = mapApiError(409, {
+    error: "cancel_blocked",
+    message: "The story is written; records are being saved.",
+  });
+  assert.equal(blocked.kind, "cancel_blocked");
+  assert.equal(blocked.message, "The story is written; records are being saved.");
+  assert.equal(cancelBlockedError(blocked), true);
+  assert.equal(cancelBlockedError(mapApiError(409, { error: "cancel_blocked" })), true);
+  assert.equal(cancelBlockedError(mapApiError(500, { error: "other" })), false);
+});
+
 test("connection model text shows the model name, a loading label, and falls back to the connection ID", () => {
   assert.equal(connectionModelLabel({ model: "Kestrel 3", available: true }, "conn-1"), "Kestrel 3");
   assert.equal(connectionModelLabel({ model: "Kestrel 3", available: false }, "conn-1"), "conn-1");
@@ -1010,6 +1166,69 @@ test("Connection display shows the model name and uses the raw ID only as an una
   );
 });
 
+test("History GM display formats timing, decision, records, and model metrics without extra fields", () => {
+  const timing = gmTimingDisplay(
+    {
+      requestedAt: "2026-12-17T00:00:00.000Z",
+      startedAt: "2026-12-17T00:00:01.000Z",
+      proseReadyAt: "2026-12-17T00:00:04.000Z",
+    },
+    "2026-12-17T00:00:06.000Z",
+  );
+  assert.equal(timing.requestedAt, "2026-12-17T00:00:00.000Z");
+  assert.equal(timing.startedAt, "2026-12-17T00:00:01.000Z");
+  assert.equal(timing.proseReadyAt, "2026-12-17T00:00:04.000Z");
+  assert.equal(timing.createdAt, "2026-12-17T00:00:06.000Z");
+  assert.equal(timing.timeToStart, "0:01");
+  assert.equal(timing.timeToProse, "0:04");
+  assert.equal(timing.timeToSettle, "0:06");
+
+  const empty = gmTimingDisplay(
+    { requestedAt: "2026-12-17T00:00:00.000Z", startedAt: null, proseReadyAt: null },
+    null,
+  );
+  assert.equal(empty.startedAt, "Not recorded");
+  assert.equal(empty.proseReadyAt, "Not recorded");
+  assert.equal(empty.createdAt, "Not recorded");
+  assert.equal(empty.timeToProse, null);
+  assert.equal(empty.timeToSettle, null);
+
+  assert.equal(checkDecisionStatusLabel("check"), "Check called");
+  assert.equal(checkDecisionStatusLabel("none"), "No check");
+  assert.equal(checkDecisionStatusLabel("failed"), "Decision failed");
+  assert.equal(checkDecisionStatusLabel("copied"), "Check copied");
+  assert.equal(recordsStatusLabel("applied"), "Records updated");
+  assert.equal(recordsStatusLabel("failed"), "Records failed");
+
+  const model = gmModelDisplay({
+    modelName: "Kestrel 3",
+    providerImplementation: "openai",
+    usage: { promptTokens: 12, outputTokens: 34, reasoningTokens: null },
+    latencyMs: 1500,
+    finishReason: "stop",
+    repairAttempted: true,
+    repairSucceeded: false,
+    dice: [6, 6, 6],
+    result: "success",
+  });
+  assert.equal(model?.modelName, "Kestrel 3");
+  assert.equal(model?.providerImplementation, "openai");
+  assert.equal(model?.latencyText, "1500 ms");
+  assert.equal(model?.tokensText, "Prompt 12, output 34, reasoning not reported");
+  assert.equal(model?.finishReason, "stop");
+  assert.equal(model?.repairText, "Repair failed");
+  assert.equal(JSON.stringify(model).includes("dice"), false);
+  assert.equal(JSON.stringify(model).includes("success"), false);
+  assert.equal(gmModelDisplay(null), null);
+  const noRepair = gmModelDisplay({ modelName: "Model", latencyMs: 0, repairAttempted: false });
+  assert.equal(noRepair?.repairText, "No repair");
+  assert.equal(noRepair?.latencyText, "0 ms");
+  assert.equal(
+    gmModelDisplay({})?.tokensText,
+    "Prompt not reported, output not reported, reasoning not reported",
+  );
+});
+
 test("display formatting keeps text bounded", () => {
   assert.equal(formatUpdatedAt("not a date"), "Unknown");
   assert.ok(formatUpdatedAt("2026-12-14T10:30:00.000Z", "en").length > 0);
@@ -1018,7 +1237,7 @@ test("display formatting keeps text bounded", () => {
   assert.equal(clientError("x".repeat(500)).message.length, 300);
 });
 
-test("choices fill the composer and never send; Try fills as Try", () => {
+test("Ideas fill the composer for Say and Do and never send", () => {
   assert.deepEqual(applyChoiceToComposer({ kind: "say", text: "Hello there." }), {
     kind: "say",
     text: "Hello there.",
@@ -1028,16 +1247,79 @@ test("choices fill the composer and never send; Try fills as Try", () => {
     text: "Open the door.",
   });
   assert.deepEqual(applyChoiceToComposer({ kind: "try", text: "Leap the gap." }), {
-    kind: "try",
+    kind: "say",
     text: "Leap the gap.",
   });
   assert.equal(choiceKindLabel("say"), "Say");
   assert.equal(choiceKindLabel("do"), "Do");
-  assert.equal(choiceKindLabel("try"), "Try");
   assert.equal(actActionVerb("say"), "say");
   assert.equal(actActionVerb("do"), "do");
-  assert.equal(actActionVerb("try"), "try");
   assert.equal(applyChoiceToComposer({ kind: "say", text: "x".repeat(3000) }).text.length, 2000);
+});
+
+test("story prose keeps plain paragraphs and renders only italic inline segments", () => {
+  assert.deepEqual(storyInlineSegments("Plain *italic* text."), [
+    { text: "Plain ", italic: false },
+    { text: "italic", italic: true },
+    { text: " text.", italic: false },
+  ]);
+  assert.deepEqual(storyInlineSegments("2 * 3 = 6"), [{ text: "2 * 3 = 6", italic: false }]);
+  assert.deepEqual(storyInlineSegments("*open italic"), [{ text: "*open italic", italic: false }]);
+  assert.deepEqual(storyInlineSegments(""), []);
+  assert.deepEqual(storyParagraphs("First line.\n\n  Second *part*.  \n\n"), [
+    {
+      text: "First line.",
+      segments: [{ text: "First line.", italic: false }],
+    },
+    {
+      text: "Second *part*.",
+      segments: [
+        { text: "Second ", italic: false },
+        { text: "part", italic: true },
+        { text: ".", italic: false },
+      ],
+    },
+  ]);
+  assert.deepEqual(storyParagraphs("   \n\n  "), []);
+});
+
+test("Ideas stay collapsed at three chips and off while a check is pending", () => {
+  assert.equal(ideasControlVisible({ turnKind: "act", pendingCheckPresent: false }), true);
+  assert.equal(ideasControlVisible({ turnKind: "act", pendingCheckPresent: true }), false);
+  assert.equal(ideasControlVisible({ turnKind: "opening", pendingCheckPresent: false }), true);
+  assert.equal(ideasControlVisible({ turnKind: "roll", pendingCheckPresent: false }), true);
+  assert.equal(ideasControlVisible({ turnKind: "back_off", pendingCheckPresent: false }), true);
+  assert.equal(ideasControlVisible({ turnKind: "correction", pendingCheckPresent: false }), false);
+
+  const chips = ideaChips([
+    { kind: "say", text: "Ask the ferryman." },
+    { kind: "do", text: "Cross the bridge." },
+    { kind: "say", text: "Wait." },
+    { kind: "do", text: "Fourth chip." },
+  ]);
+  assert.equal(chips.length, 3);
+  assert.deepEqual(chips[1], { kind: "do", text: "Cross the bridge." });
+  assert.deepEqual(
+    ideaChips([
+      { kind: "try", text: "Leap." },
+      { kind: "say", text: "   " },
+    ]),
+    [{ kind: "say", text: "Leap." }],
+  );
+});
+
+test("records failure notices identify the record and point Correct at a populated surface", () => {
+  const failure = { code: RECORDS_FAILURE_NOTICE_CODE, message: "Story saved." };
+  assert.equal(
+    recordsFailureNotice([failure, { code: "records_item_dropped", message: "Dropped." }]),
+    failure,
+  );
+  assert.equal(recordsFailureNotice([{ code: "other", message: "Other." }]), null);
+  assert.equal(recordsCorrectionTarget({ npcs: [{}], quests: [], facts: [] }), "people");
+  assert.equal(recordsCorrectionTarget({ npcs: [], quests: [{}], facts: [{}] }), "quests");
+  assert.equal(recordsCorrectionTarget({ npcs: [], quests: [], facts: [{}] }), "facts");
+  assert.equal(recordsCorrectionTarget({ npcs: [], quests: [], facts: [] }), "people");
+  assert.equal(recordsCorrectionTarget(null), "people");
 });
 
 test("composer drafts serialize, clamp, and parse invalid input", () => {
@@ -1045,7 +1327,7 @@ test("composer drafts serialize, clamp, and parse invalid input", () => {
   assert.equal(stored?.kind, "do");
   assert.equal(stored?.text.length, 2000);
   assert.deepEqual(parseStoredComposer(serializeComposerDraft({ kind: "try", text: "Jump." })), {
-    kind: "try",
+    kind: "say",
     text: "Jump.",
   });
   assert.deepEqual(parseStoredComposer(serializeComposerDraft(emptyComposerDraft())), {
@@ -1055,7 +1337,7 @@ test("composer drafts serialize, clamp, and parse invalid input", () => {
   assert.equal(parseStoredComposer(null), null);
   assert.equal(parseStoredComposer("{"), null);
   assert.deepEqual(parseStoredComposer(JSON.stringify({ kind: "try", text: 3 })), {
-    kind: "try",
+    kind: "say",
     text: "",
   });
   assert.deepEqual(parseStoredComposer(JSON.stringify({ kind: "shout", text: "Hello" })), {
@@ -1076,7 +1358,7 @@ test("act storage serializes and rejects invalid input", () => {
     ...state,
     action: { kind: "try", text: "Leap the gap." },
   };
-  assert.deepEqual(parseStoredActState(serializeActState(tryState)), tryState);
+  assert.equal(parseStoredActState(serializeActState(tryState)).action, null);
   assert.equal(isEmptyActState(parseStoredActState(null)), true);
   assert.equal(isEmptyActState(state), false);
   assert.deepEqual(parseStoredActState("{"), {
@@ -1337,6 +1619,44 @@ test("correction field descriptors and status options match core transitions", (
       consequence: "The docks close",
     },
   );
+
+  const npcFields = correctionFields("npc");
+  const knownField = npcFields.find((descriptor) => descriptor.field === "knownToPlayer");
+  assert.equal(knownField?.label, "Player knows the name");
+  assert.equal(knownField?.control, "select");
+  assert.equal(knownField?.optionSource, "yesNo");
+});
+
+test("People mark unknown NPC names and correction edits knownToPlayer as Yes or No", () => {
+  assert.equal(
+    npcPeopleName({ name: "Cloaked figure", knownToPlayer: false }),
+    "Cloaked figure (name not known)",
+  );
+  assert.equal(npcPeopleName({ name: "Odile", knownToPlayer: true }), "Odile");
+  const base = {
+    name: "Cloaked figure",
+    knownToPlayer: "false",
+    role: "",
+    summary: "",
+    appearance: "",
+    speech: "",
+    status: "Calm",
+  };
+  assert.deepEqual(buildCorrectionEdit("npc", "npc:1", base, { ...base, knownToPlayer: "true" }), {
+    kind: "npc",
+    id: "npc:1",
+    changes: { knownToPlayer: true },
+  });
+  assert.deepEqual(
+    buildCorrectionEdit(
+      "npc",
+      "npc:1",
+      { ...base, knownToPlayer: "true" },
+      { ...base, knownToPlayer: "false" },
+    ),
+    { kind: "npc", id: "npc:1", changes: { knownToPlayer: false } },
+  );
+  assert.equal(buildCorrectionEdit("npc", "npc:1", base, { ...base }), null);
 });
 
 test("GM notes stay on for the session per campaign", () => {
@@ -1733,7 +2053,6 @@ test("pressure clocks format as plain text", () => {
 test("world move causes label and format with newest first and a bound", () => {
   assert.equal(causeLabel("check_miss"), "Miss on check");
   assert.equal(causeLabel("move_shown"), "Move shown");
-  assert.equal(causeLabel("move_changed"), "Move changed");
   assert.equal(causeLabel("move_offscreen"), "Move happened offscreen");
   assert.equal(causeLabel("custom_cause"), "custom_cause");
 
@@ -1807,12 +2126,12 @@ test("Play move lines show only shown and offscreen text and hide pending outcom
     ),
     "Offscreen: The water reaches the market steps. (The Rising Tide)",
   );
-  const changedLine = turnMoveLine(
-    { pressureId: "pressure:1", delivery: 2, outcome: "changed", text: "HIDDEN_CHANGED_TEXT" },
+  const pendingLine = turnMoveLine(
+    { pressureId: "pressure:1", delivery: 2, outcome: "deferred", text: "HIDDEN_DEFERRED_TEXT" },
     pressures,
   );
-  assert.equal(changedLine, "World move changed (The Rising Tide)");
-  assert.equal(changedLine.includes("HIDDEN_CHANGED_TEXT"), false);
+  assert.equal(pendingLine, "A world move is pending (delivery 2 of 2)");
+  assert.equal(pendingLine.includes("HIDDEN_DEFERRED_TEXT"), false);
   const supersededLine = turnMoveLine(
     { pressureId: "pressure:1", delivery: 2, outcome: "superseded", text: "HIDDEN_SUPERSEDED_TEXT" },
     pressures,
@@ -1940,7 +2259,7 @@ test("the check panel shows band labels, whole percentages, and cost and miss te
   assert.equal(checkTierLabel("hard"), "Hard");
   assert.equal(checkTierLabel(null), null);
   assert.equal(
-    publicCheckActionText({ action: { kind: "try", text: "Try the river gate." } }),
+    publicCheckActionText({ action: { kind: "do", text: "Try the river gate." } }),
     "Try the river gate.",
   );
   assert.equal(
@@ -2009,7 +2328,7 @@ test("resolution storage keeps Roll and Back off identity for reload replay", ()
       actAction: { kind: "back_off", checkId: CHECK_ID },
     },
   );
-  assert.equal(isResolvingAction({ kind: "try", text: "Jump." }), false);
+  assert.equal(isResolvingAction({ kind: "do", text: "Jump." }), false);
   assert.equal(isOrdinaryActAction({ kind: "roll", checkId: CHECK_ID }), false);
 });
 

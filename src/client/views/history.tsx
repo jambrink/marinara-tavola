@@ -20,30 +20,31 @@ import {
 import {
   actActionVerb,
   branchAvailable,
+  checkDecisionStatusLabel,
   checkTierLabel,
   clipText,
   clientError,
   decideHeadMoveError,
+  gmModelDisplay,
+  gmTimingDisplay,
   headMoveControlAvailable,
   historyAvailability,
   historyErrorMessage,
+  isUnsupportedCampaignState,
   nextHistorySelection,
   normalizeSavePointName,
   publicCheckRows,
+  RECORDS_FAILURE_NOTICE_CODE,
+  recordsFailureNotice,
+  recordsStatusLabel,
   savePointLoadAvailable,
   turnKindLabel,
   turnResolutionDisplay,
   versionEntries,
+  type GmModelDisplay,
   type MappedError,
 } from "../pure.ts";
-import { ErrorBox } from "./shared.tsx";
-
-const BEAT_KIND_LABELS: Record<string, string> = {
-  narration: "Narration",
-  dialogue: "Dialogue",
-  thought: "Thought",
-  whisper: "Whisper",
-};
+import { ErrorBox, StoryProse } from "./shared.tsx";
 
 export interface RegenerateOutcome {
   reason: string;
@@ -91,6 +92,7 @@ export function HistoryView({
   onHeadMoved,
   onRefreshHead,
   onCampaignUpdated,
+  onOpenCorrection,
   onAnnounce,
 }: {
   campaignId: string;
@@ -110,9 +112,10 @@ export function HistoryView({
   onHeadMoved: (result: HeadMoveResponse) => void;
   onRefreshHead: () => Promise<unknown>;
   onCampaignUpdated: (response: CampaignWriteResponse) => void;
+  onOpenCorrection?: () => void;
   onAnnounce: (message: string) => void;
 }) {
-  const readOnly = campaignState === "unsupported";
+  const readOnly = isUnsupportedCampaignState(campaignState);
   const [history, setHistory] = useState<HistoryResponse | null>(null);
   const [historyStatus, setHistoryStatus] = useState<"loading" | "ready" | "error">("loading");
   const [historyError, setHistoryError] = useState<MappedError | null>(null);
@@ -505,12 +508,58 @@ export function HistoryView({
     }
   };
 
+  const renderGmModelMetrics = (testId: string, model: GmModelDisplay | null) => {
+    if (!model) {
+      return (
+        <p className="tavola-muted" data-testid={`${testId}-no-model`}>
+          No model response recorded.
+        </p>
+      );
+    }
+    return (
+      <dl className="tavola-dl" data-testid={testId}>
+        <div>
+          <dt>Model</dt>
+          <dd>
+            {model.modelName}
+            {model.providerImplementation ? ` (${model.providerImplementation})` : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>Latency</dt>
+          <dd>{model.latencyText}</dd>
+        </div>
+        <div>
+          <dt>Tokens</dt>
+          <dd>{model.tokensText}</dd>
+        </div>
+        {model.finishReason ? (
+          <div>
+            <dt>Finish reason</dt>
+            <dd>{model.finishReason}</dd>
+          </div>
+        ) : null}
+        {model.repairText ? (
+          <div>
+            <dt>Repair</dt>
+            <dd>{model.repairText}</dd>
+          </div>
+        ) : null}
+      </dl>
+    );
+  };
+
   const renderTurnBody = (selectedTurn: TurnView) => {
     const resolution = turnResolutionDisplay({
       kind: selectedTurn.kind,
       roll: selectedTurn.roll,
       backOff: selectedTurn.backOff,
     });
+    const recordsFailure = recordsFailureNotice(selectedTurn.notices);
+    const gmTiming = gmNotesOn && gmTurn ? gmTimingDisplay(gmTurn.timing, selectedTurn.createdAt) : null;
+    const checkDecisionModel =
+      gmNotesOn && gmTurn?.checkDecision ? gmModelDisplay(gmTurn.checkDecision.model) : null;
+    const recordsModel = gmNotesOn && gmTurn?.records ? gmModelDisplay(gmTurn.records.model) : null;
     return (
       <div className="tavola-stack" data-testid="history-selected-turn">
         {selectedTurn.action ? (
@@ -521,7 +570,7 @@ export function HistoryView({
         {selectedTurn.kind === "correction" ? (
           <section aria-labelledby="tavola-history-correction-heading">
             <h5 id="tavola-history-correction-heading">Records corrected</h5>
-            <p>This turn corrects stored records. It has no new story beats.</p>
+            <p>This turn corrects stored records. It adds no story text.</p>
             {selectedTurn.correction && selectedTurn.correction.edits.length > 0 ? (
               <ul className="tavola-notice-list" data-testid="history-turn-correction-edits">
                 {selectedTurn.correction.edits.map((edit, index) => (
@@ -536,20 +585,9 @@ export function HistoryView({
             ) : null}
           </section>
         ) : (
-          <section aria-labelledby="tavola-history-beats-heading">
-            <h5 id="tavola-history-beats-heading">Beats</h5>
-            <ol className="tavola-beats" data-testid="history-turn-beats">
-              {selectedTurn.beats.map((beat, index) => (
-                <li key={index}>
-                  <span className="tavola-label">
-                    {BEAT_KIND_LABELS[beat.kind] ?? beat.kind}
-                    {beat.speaker ? `: ${beat.speaker}` : ""}
-                    {beat.expression ? ` (${beat.expression})` : ""}
-                  </span>
-                  <p>{beat.text}</p>
-                </li>
-              ))}
-            </ol>
+          <section aria-labelledby="tavola-history-story-heading">
+            <h5 id="tavola-history-story-heading">Story</h5>
+            <StoryProse prose={selectedTurn.prose} testId="history-turn-story" />
           </section>
         )}
         {selectedTurn.check ? (
@@ -610,7 +648,20 @@ export function HistoryView({
             <h5 id="tavola-history-notices-heading">Notices</h5>
             <ul className="tavola-notice-list" data-testid="history-turn-notices">
               {selectedTurn.notices.map((notice, index) => (
-                <li key={`${notice.code}:${index}`}>{notice.message}</li>
+                <li key={`${notice.code}:${index}`}>
+                  {notice.message}
+                  {recordsFailure && notice.code === RECORDS_FAILURE_NOTICE_CODE && onOpenCorrection ? (
+                    <div className="tavola-actions" data-testid="history-records-failed-actions">
+                      <button
+                        type="button"
+                        data-testid="history-records-failed-correct"
+                        onClick={onOpenCorrection}
+                      >
+                        Correct
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
               ))}
             </ul>
           </section>
@@ -634,6 +685,95 @@ export function HistoryView({
             ) : (
               <p className="tavola-muted">No world move in this turn.</p>
             )}
+            {gmTiming ? (
+              <section aria-labelledby="tavola-history-gm-timing-heading">
+                <h5 id="tavola-history-gm-timing-heading">Timing</h5>
+                <dl className="tavola-dl" data-testid="history-gm-timing">
+                  <div>
+                    <dt>Requested</dt>
+                    <dd data-testid="history-gm-requested-at">{gmTiming.requestedAt}</dd>
+                  </div>
+                  <div>
+                    <dt>Started</dt>
+                    <dd data-testid="history-gm-started-at">{gmTiming.startedAt}</dd>
+                  </div>
+                  <div>
+                    <dt>Prose ready</dt>
+                    <dd data-testid="history-gm-prose-ready-at">{gmTiming.proseReadyAt}</dd>
+                  </div>
+                  <div>
+                    <dt>Committed</dt>
+                    <dd data-testid="history-gm-created-at">{gmTiming.createdAt}</dd>
+                  </div>
+                  {gmTiming.timeToStart ? (
+                    <div>
+                      <dt>Time to start</dt>
+                      <dd data-testid="history-gm-time-to-start">{gmTiming.timeToStart}</dd>
+                    </div>
+                  ) : null}
+                  {gmTiming.timeToProse ? (
+                    <div>
+                      <dt>Time to prose</dt>
+                      <dd data-testid="history-gm-time-to-prose">{gmTiming.timeToProse}</dd>
+                    </div>
+                  ) : null}
+                  {gmTiming.timeToSettle ? (
+                    <div>
+                      <dt>Time to settle</dt>
+                      <dd data-testid="history-gm-time-to-settle">{gmTiming.timeToSettle}</dd>
+                    </div>
+                  ) : null}
+                </dl>
+              </section>
+            ) : null}
+            <section aria-labelledby="tavola-history-gm-check-decision-heading">
+              <h5 id="tavola-history-gm-check-decision-heading">Check decision</h5>
+              {gmTurn.checkDecision ? (
+                <div data-testid="history-gm-check-decision">
+                  <dl className="tavola-dl">
+                    <div>
+                      <dt>Status</dt>
+                      <dd data-testid="history-gm-check-decision-status">
+                        {checkDecisionStatusLabel(gmTurn.checkDecision.status)}
+                      </dd>
+                    </div>
+                    {gmTurn.checkDecision.failureCode ? (
+                      <div>
+                        <dt>Failure code</dt>
+                        <dd>{gmTurn.checkDecision.failureCode}</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                  {renderGmModelMetrics("history-gm-check-decision-model", checkDecisionModel)}
+                </div>
+              ) : (
+                <p className="tavola-muted">No check decision for this turn.</p>
+              )}
+            </section>
+            <section aria-labelledby="tavola-history-gm-records-heading">
+              <h5 id="tavola-history-gm-records-heading">Records</h5>
+              {gmTurn.records ? (
+                <div data-testid="history-gm-records">
+                  <dl className="tavola-dl">
+                    <div>
+                      <dt>Status</dt>
+                      <dd data-testid="history-gm-records-status">
+                        {recordsStatusLabel(gmTurn.records.status)}
+                      </dd>
+                    </div>
+                    {gmTurn.records.failureCode ? (
+                      <div>
+                        <dt>Failure code</dt>
+                        <dd>{gmTurn.records.failureCode}</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                  {renderGmModelMetrics("history-gm-records-model", recordsModel)}
+                </div>
+              ) : (
+                <p className="tavola-muted">No Records step for this turn.</p>
+              )}
+            </section>
           </section>
         ) : null}
       </div>

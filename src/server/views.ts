@@ -9,10 +9,18 @@ import {
   type CheckTier,
   type PublicCheckView,
 } from "../core/check.ts";
-import type { MoveAckOutcome } from "../core/limits.ts";
+import type { MoveAckOutcome, TurnSuggestion } from "../core/limits.ts";
 import type { TurnMove, TurnMoveOutcome } from "../core/moves.ts";
-import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
-import type { TurnBackOff, TurnDocument, TurnKind, TurnModelUsage, TurnRoll } from "../core/turn.ts";
+import type {
+  TurnBackOff,
+  TurnCheckDecisionInfo,
+  TurnDocument,
+  TurnKind,
+  TurnModelUsage,
+  TurnRecordsInfo,
+  TurnRoll,
+  TurnTiming,
+} from "../core/turn.ts";
 import type {
   WorldCarriedEvent,
   WorldCauseLogEntry,
@@ -40,6 +48,7 @@ export interface TurnModelView {
 export interface PublicNpcView {
   id: string;
   name: string;
+  knownToPlayer: boolean;
   role?: string;
   summary?: string;
   appearance?: string;
@@ -119,9 +128,9 @@ export interface TurnView {
   check: PublicCheckView | null;
   roll: TurnRoll | null;
   backOff: TurnBackOff | null;
-  beats: ValidatedBeat[];
+  prose: string;
   recap: string;
-  choices: ValidatedChoice[];
+  suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
   stateAfter: PublicWorldSnapshot;
   model: TurnModelView | null;
@@ -188,8 +197,18 @@ export interface TurnPlansView {
   pendingCheck: TurnPlansPendingCheck | null;
 }
 
+export interface TurnGmNoticeView {
+  code: string;
+  path: string;
+  message: string;
+}
+
 export interface TurnGmView {
   move: TurnPlansMove | null;
+  timing: TurnTiming;
+  checkDecision: TurnCheckDecisionInfo | null;
+  records: TurnRecordsInfo | null;
+  notices: TurnGmNoticeView[];
 }
 
 function plansMoveView(move: TurnMove): TurnPlansMove {
@@ -266,6 +285,34 @@ export function plansView(turn: TurnDocument): TurnPlansView {
 export function turnGmView(turn: TurnDocument): TurnGmView {
   return {
     move: turn.move ? plansMoveView(turn.move) : null,
+    timing: {
+      requestedAt: turn.timing.requestedAt,
+      startedAt: turn.timing.startedAt,
+      proseReadyAt: turn.timing.proseReadyAt,
+    },
+    checkDecision: turn.checkDecision
+      ? {
+          status: turn.checkDecision.status,
+          model: turn.checkDecision.model
+            ? { ...turn.checkDecision.model, usage: { ...turn.checkDecision.model.usage } }
+            : null,
+          failureCode: turn.checkDecision.failureCode,
+        }
+      : null,
+    records: turn.records
+      ? {
+          status: turn.records.status,
+          model: turn.records.model
+            ? { ...turn.records.model, usage: { ...turn.records.model.usage } }
+            : null,
+          failureCode: turn.records.failureCode,
+        }
+      : null,
+    notices: turn.notices.map((notice) => ({
+      code: notice.code,
+      path: notice.path,
+      message: notice.message,
+    })),
   };
 }
 
@@ -273,6 +320,7 @@ function publicNpcView(npc: WorldNpc): PublicNpcView {
   return {
     id: npc.id,
     name: npc.name,
+    knownToPlayer: npc.knownToPlayer,
     ...(npc.role !== undefined ? { role: npc.role } : {}),
     ...(npc.summary !== undefined ? { summary: npc.summary } : {}),
     ...(npc.appearance !== undefined ? { appearance: npc.appearance } : {}),
@@ -331,14 +379,23 @@ function publicCorrectionView(turn: TurnDocument): TurnCorrectionView | null {
   return edits.length === 0 ? { edits: [], summary: "GM records corrected" } : { edits };
 }
 
-const HIDDEN_NOTICE_PATH_PREFIXES = ["changes.pressures", "check.pressureId", "moveAck", "move"] as const;
-const HIDDEN_NOTICE_CODES = new Set(["regenerate_move_ack_ignored", "opening_single_pressure"]);
+const HIDDEN_NOTICE_PATH_PREFIXES = ["changes.pressures", "check.pressureId", "move"] as const;
+const HIDDEN_NOTICE_CODES = new Set(["check_link_dropped"]);
+const HIDDEN_NPC_FIELD_NOTICE = /^records\.npcs\[\d+\](?:\.changes)?\.(want|nextAction)(?:\.|$)/u;
+
+function isHiddenNotice(notice: Notice): boolean {
+  if (HIDDEN_NOTICE_CODES.has(notice.code)) return true;
+  if (HIDDEN_NOTICE_PATH_PREFIXES.some((prefix) => notice.path.startsWith(prefix))) return true;
+  if (notice.path.startsWith("records.pressures")) return true;
+  if (notice.path.startsWith("records.usedComplication")) return true;
+  if (HIDDEN_NPC_FIELD_NOTICE.test(notice.path)) return true;
+  return false;
+}
 
 function publicNotices(notices: readonly Notice[]): PublicNoticeView[] {
   const result: PublicNoticeView[] = [];
   for (const notice of notices) {
-    if (HIDDEN_NOTICE_CODES.has(notice.code)) continue;
-    if (HIDDEN_NOTICE_PATH_PREFIXES.some((prefix) => notice.path.startsWith(prefix))) continue;
+    if (isHiddenNotice(notice)) continue;
     result.push({ code: notice.code, message: notice.message });
   }
   return result;
@@ -406,9 +463,12 @@ export function turnView(turn: TurnDocument, offeringAction: string | null = nul
     check,
     roll,
     backOff,
-    beats: turn.response.beats.map((beat) => ({ ...beat })),
+    prose: turn.response.prose,
     recap: turn.response.recap,
-    choices: turn.response.choices.map((choice) => ({ ...choice })),
+    suggestions: turn.response.suggestions.map((suggestion) => ({
+      kind: suggestion.kind,
+      text: suggestion.text,
+    })),
     notices: publicNotices(turn.notices),
     stateAfter: publicSnapshotView(turn.stateAfter),
     model: turn.model

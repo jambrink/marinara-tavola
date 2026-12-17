@@ -15,7 +15,7 @@ import { PROBE_LIMITS, RNG_KEY_PATTERN, SAFE_REQUEST_ID_PATTERN, SHA256_HEX_PATT
 import { CHECK_ID_PATTERN } from "./check.ts";
 import { TURN_KINDS, type TurnDocument, type TurnKind } from "./turn.ts";
 
-export const PROGRESS_SCHEMA_VERSION = 1 as const;
+export const PROGRESS_SCHEMA_VERSION = 2 as const;
 export const PROGRESS_DOCUMENT_KIND = "progress";
 
 export const PROGRESS_LIMITS = Object.freeze({
@@ -58,7 +58,7 @@ export function progressNodeFromTurn(turn: TurnDocument): ProgressNode {
     storyPoint: turn.storyPoint,
     recap: turn.response.recap,
     createdAt: turn.createdAt,
-    schemaVersion: 1,
+    schemaVersion: 2,
     rulesVersion: turn.rulesVersion,
     offeredCheckId,
     revealedCheckId,
@@ -99,6 +99,11 @@ export interface Progress {
 
 export type ProgressValidationResult =
   { ok: true; value: Progress } | { ok: false; errors: ValidationIssue[] };
+
+export type ProgressReadResult =
+  | { ok: true; progress: Progress }
+  | { ok: false; kind: "older" | "newer"; schemaVersion: number }
+  | { ok: false; kind: "invalid"; errors: ValidationIssue[] };
 
 export interface ProgressValidationOptions extends ValidationOptions {}
 
@@ -179,7 +184,7 @@ export function validateProgressDocument(
     if (errors.length < errorLimit) errors.push(entry);
   };
   if (input.schemaVersion !== PROGRESS_SCHEMA_VERSION) {
-    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2."));
   }
   if (!isValidCampaignDocumentId(input.campaignId)) {
     pushError(issue("campaignId", "campaignId.invalid", "Campaign id is not valid."));
@@ -250,13 +255,13 @@ export function validateProgressDocument(
       }
       checkRecap(raw.recap, `${path}.recap`, recordErrors);
       checkTimestamp(raw.createdAt, `${path}.createdAt`, recordErrors);
-      if (raw.schemaVersion !== 1) {
+      if (raw.schemaVersion !== 2) {
         recordErrors.push(
-          issue(`${path}.schemaVersion`, "schemaVersion.invalid", "Node schema version must be 1."),
+          issue(`${path}.schemaVersion`, "schemaVersion.invalid", "Node schema version must be 2."),
         );
       }
-      if (raw.rulesVersion !== 1) {
-        recordErrors.push(issue(`${path}.rulesVersion`, "rulesVersion.invalid", "Rules version must be 1."));
+      if (raw.rulesVersion !== 2) {
+        recordErrors.push(issue(`${path}.rulesVersion`, "rulesVersion.invalid", "Rules version must be 2."));
       }
       for (const key of ["offeredCheckId", "revealedCheckId"] as const) {
         const value = raw[key];
@@ -520,5 +525,33 @@ export function validateProgressDocument(
       interrupted,
       turnLost,
     },
+  };
+}
+
+// Raw classification: only schema 2 is read as progress. Older and newer
+// documents are reported by their schema version and never migrated.
+export function readProgress(data: unknown, options: ProgressValidationOptions = {}): ProgressReadResult {
+  if (!isPlainObject(data)) {
+    return {
+      ok: false,
+      kind: "invalid",
+      errors: [issue("", "progress.type", "Progress must be an object.")],
+    };
+  }
+  if (typeof data.schemaVersion === "number" && Number.isInteger(data.schemaVersion)) {
+    if (data.schemaVersion > PROGRESS_SCHEMA_VERSION) {
+      return { ok: false, kind: "newer", schemaVersion: data.schemaVersion };
+    }
+    if (data.schemaVersion < PROGRESS_SCHEMA_VERSION) {
+      return { ok: false, kind: "older", schemaVersion: data.schemaVersion };
+    }
+    const validation = validateProgressDocument(data, options);
+    if (!validation.ok) return { ok: false, kind: "invalid", errors: validation.errors };
+    return { ok: true, progress: validation.value };
+  }
+  return {
+    ok: false,
+    kind: "invalid",
+    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2.")],
   };
 }

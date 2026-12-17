@@ -451,6 +451,59 @@ export async function selectSettingsConnectionViaUi(page, connectionName) {
   return { notice: (await notice.textContent())?.trim() ?? "", selectedText };
 }
 
+export async function selectSettingsRecordsConnectionViaUi(page, connectionName) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="settings-records-picker"]').click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  try {
+    await row.waitFor({ state: "visible", timeout: 20_000 });
+  } catch (error) {
+    const snapshot = await dialog.evaluate((node) => ({
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1200),
+      buttons: [...node.querySelectorAll("button")]
+        .map((button) => ({
+          label: button.getAttribute("aria-label"),
+          text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+        }))
+        .slice(0, 40),
+    }));
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Records Connection picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
+    );
+  }
+  const modelPromise = waitForConnectionModel(page);
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const notice = element.locator('[data-testid="settings-records-notice"]');
+  await notice
+    .filter({ hasText: "Records connection selected. Select Save records connection to keep it." })
+    .waitFor({ timeout: 15_000 });
+  const model = await modelPromise;
+  const selectedRecords = element.locator('[data-testid="settings-records-selected"]');
+  const recordsModel = element.locator('[data-testid="settings-records-model"]').last();
+  if (model) {
+    await selectedRecords.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+    await recordsModel.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+  }
+  return {
+    notice: ((await notice.textContent()) ?? "").trim(),
+    selectedText: ((await selectedRecords.textContent()) ?? "").trim(),
+    modelText: ((await recordsModel.textContent()) ?? "").trim(),
+  };
+}
+
+export async function clickIdeaButton(page, index) {
+  const element = tavolaElement(page);
+  const button = element.locator(`[data-testid="idea-${index}"]`);
+  await button.waitFor({ state: "visible", timeout: 15_000 });
+  const kind = (await button.getAttribute("data-choice-kind")) ?? "";
+  await button.click();
+  return kind;
+}
+
 export async function startCampaignViaUi(page) {
   const element = tavolaElement(page);
   const createPromise = page.waitForResponse(
@@ -501,14 +554,6 @@ export async function composerState(page) {
     text: await element.locator('[data-testid="composer-text"]').inputValue(),
     sendDisabled: await element.locator('[data-testid="composer-send"]').isDisabled(),
   };
-}
-
-export async function clickChoiceButton(page, index) {
-  const element = tavolaElement(page);
-  const button = element.locator(`[data-testid="choice-${index}"]`);
-  await button.waitFor({ state: "visible", timeout: 15_000 });
-  await button.click();
-  return ((await button.textContent()) ?? "").trim();
 }
 
 export async function sendActViaUi(page, action) {

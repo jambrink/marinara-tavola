@@ -2,6 +2,7 @@ import { GenerationError } from "./generator.ts";
 
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
 export type TurnJobKind = "opening" | "act" | "roll" | "back_off";
+export type TurnJobPhase = "deciding" | "writing" | "recording" | "finishing";
 export type JobKind = TurnJobKind;
 export type JobStatus = TurnJobStatus;
 
@@ -16,6 +17,7 @@ export interface JobView {
   requestId: string | null;
   kind: JobKind;
   status: JobStatus;
+  phase: TurnJobPhase;
   startedAt: string;
   elapsedMs: number;
   turnId?: string;
@@ -29,6 +31,7 @@ export interface CreateTurnJobInput {
   requestHash: string;
   turnId: string;
   kind: TurnJobKind;
+  initialPhase?: TurnJobPhase;
   execute: (signal: AbortSignal) => Promise<void>;
 }
 
@@ -42,9 +45,18 @@ export interface TurnJobLookup {
   requestId: string;
   requestHash: string;
   status: TurnJobStatus;
+  phase: TurnJobPhase;
   turnId: string | null;
   committedTurnId: string | null;
   error?: JobError;
+}
+
+export interface CancelJobResult {
+  kind: JobKind;
+  campaignId: string;
+  changed: boolean;
+  blocked?: boolean;
+  requestId: string | null;
 }
 
 function cancelMessageFor(kind: JobKind): string {
@@ -54,6 +66,13 @@ function cancelMessageFor(kind: JobKind): string {
   return "The act was cancelled.";
 }
 
+export function interruptedMessageFor(kind: JobKind): string {
+  if (kind === "opening") return "The opening was interrupted before publication.";
+  if (kind === "roll") return "The roll was interrupted before publication.";
+  if (kind === "back_off") return "The back off was interrupted before publication.";
+  return "The act was interrupted before publication.";
+}
+
 interface InternalJob {
   jobId: string;
   campaignId: string;
@@ -61,6 +80,7 @@ interface InternalJob {
   requestHash: string | null;
   kind: JobKind;
   status: JobStatus;
+  phase: TurnJobPhase;
   startedAt: string;
   startedMs: number;
   finishedAt: string | null;
@@ -147,6 +167,7 @@ export class JobManager {
           requestId,
           requestHash: job.requestHash ?? "",
           status: job.status,
+          phase: job.phase,
           turnId: job.plannedTurnId,
           committedTurnId: job.committedTurnId,
           ...(job.error ? { error: boundError(job.error) } : {}),
@@ -184,6 +205,7 @@ export class JobManager {
       requestHash: input.requestHash,
       kind: input.kind,
       status: "running",
+      phase: input.initialPhase ?? "writing",
       startedAt: new Date(startedMs).toISOString(),
       startedMs,
       finishedAt: null,
@@ -218,6 +240,13 @@ export class JobManager {
     return { ok: true, jobId: input.jobId, promise };
   }
 
+  setPhase(jobId: string, phase: TurnJobPhase): boolean {
+    const job = this.jobs.get(jobId);
+    if (!job || job.status !== "running") return false;
+    job.phase = phase;
+    return true;
+  }
+
   beginCommitting(jobId: string): boolean {
     const job = this.jobs.get(jobId);
     if (!job || job.status !== "running") return false;
@@ -229,6 +258,7 @@ export class JobManager {
     const job = this.jobs.get(jobId);
     if (!job || job.status !== "committing") return false;
     job.status = "committed";
+    job.phase = "finishing";
     job.committedTurnId = turnId;
     job.plannedTurnId = turnId;
     this.finish(job);
@@ -253,6 +283,7 @@ export class JobManager {
       requestId: job.requestId,
       kind: job.kind,
       status: job.status,
+      phase: job.phase,
       startedAt: job.startedAt,
       elapsedMs: Math.max(0, end - job.startedMs),
       ...(job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),
@@ -266,14 +297,23 @@ export class JobManager {
     return job ? this.jobView(job) : null;
   }
 
-  cancel(
-    jobId: string,
-    expectedKind?: JobKind,
-  ): { kind: JobKind; campaignId: string; changed: boolean; requestId: string | null } | null {
+  cancel(jobId: string, expectedKind?: JobKind): CancelJobResult | null {
     this.prune();
     const job = this.jobs.get(jobId);
     if (!job) return null;
     if (expectedKind && job.kind !== expectedKind) return null;
+    if (
+      job.status === "committing" ||
+      (job.status === "running" && (job.phase === "recording" || job.phase === "finishing"))
+    ) {
+      return {
+        kind: job.kind,
+        campaignId: job.campaignId,
+        changed: false,
+        blocked: true,
+        requestId: job.requestId,
+      };
+    }
     if (job.status === "running") {
       job.controller.abort();
       job.status = "cancelled";
@@ -282,23 +322,36 @@ export class JobManager {
         message: cancelMessageFor(job.kind),
       };
       this.finish(job);
-      return { kind: job.kind, campaignId: job.campaignId, changed: true, requestId: job.requestId };
+      return {
+        kind: job.kind,
+        campaignId: job.campaignId,
+        changed: true,
+        blocked: false,
+        requestId: job.requestId,
+      };
     }
-    return { kind: job.kind, campaignId: job.campaignId, changed: false, requestId: job.requestId };
+    return {
+      kind: job.kind,
+      campaignId: job.campaignId,
+      changed: false,
+      blocked: false,
+      requestId: job.requestId,
+    };
   }
 
+  // Engine shutdown or disposal aborts active work. The in-memory job ends
+  // with error interrupted and the Progress inflight marker stays for lazy
+  // recovery on the next touch.
   dispose() {
     for (const job of this.jobs.values()) {
-      if (job.status === "running") {
-        job.controller.abort();
-        job.status = "cancelled";
-        job.error = {
-          code: "cancelled",
-          message: cancelMessageFor(job.kind),
-        };
-        this.finish(job);
-      }
+      if (!this.isActive(job)) continue;
+      job.controller.abort();
+      job.status = "failed";
+      job.error = {
+        code: "interrupted",
+        message: interruptedMessageFor(job.kind),
+      };
+      this.finish(job);
     }
-    this.jobs.clear();
   }
 }

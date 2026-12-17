@@ -2,8 +2,10 @@ function clone(value) {
   return value === undefined ? undefined : structuredClone(value);
 }
 
-// Every call to list documents of kind "turn" is a contract violation.
+// Every call to list documents of kind "turn" is recorded so tests can assert
+// that only the Remove route lists turns.
 export const turnListCalls = [];
+let turnListAllowed = false;
 
 export function createFakeDocuments() {
   const records = new Map();
@@ -82,7 +84,10 @@ export function createFakeDocuments() {
       calls.list += 1;
       calls.listKinds.push(kind);
       calls.callLog.push({ op: "list", packageId, kind });
-      if (kind === "turn") turnListCalls.push({ packageId, kind });
+      if (kind === "turn") {
+        turnListCalls.push({ packageId, kind, allowed: turnListAllowed });
+        if (!turnListAllowed) throw new Error("Turn list is allowed only in the Remove route.");
+      }
       return [...records.values()]
         .filter((record) => record.packageId === packageId && record.kind === kind)
         .map(clone)
@@ -213,47 +218,117 @@ export function createFakeLogger() {
   };
 }
 
-export function defaultOpeningResponse() {
-  return JSON.stringify({
-    beats: [{ kind: "narration", text: "Rain falls on the river city." }],
+export function defaultOpeningRecords(overrides = {}) {
+  return {
     recap: "Rain falls on the river city.",
-    choices: [{ kind: "say", text: "Ask the ferryman." }],
-    changes: {
-      npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", role: "Guide" }],
-      quests: [
-        {
-          op: "create",
-          ref: "new:quest:0",
-          title: "Find a boat",
-          kind: "main",
-          objective: "Get across the river.",
-          giver: "new:npc:0",
-        },
-      ],
-      facts: [{ op: "add", text: "The ferryman fears the Lock Guild." }],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "Lock Guild",
-          goal: "Control the locks",
-          nextMove: "Close the gates",
-          sign: "Chains rattle",
-          consequence: "The river is sealed.",
-          actor: "new:npc:0",
-        },
-      ],
-      scene: { location: "River dock", present: ["new:npc:0"] },
-    },
-  });
+    usedComplication: false,
+    scene: { location: "River dock", present: ["new:npc:0"] },
+    npcs: [
+      {
+        op: "create",
+        ref: "new:npc:0",
+        name: "Ferryman",
+        knownToPlayer: true,
+        role: "Guide",
+      },
+    ],
+    quests: [
+      {
+        op: "create",
+        ref: "new:quest:0",
+        title: "Find a boat",
+        kind: "main",
+        objective: "Get across the river.",
+        giver: "new:npc:0",
+      },
+    ],
+    facts: [{ op: "add", text: "The ferryman fears the Lock Guild." }],
+    pressures: [
+      {
+        op: "create",
+        ref: "new:pressure:0",
+        name: "Lock Guild",
+        goal: "Control the locks",
+        nextMove: "Close the gates",
+        sign: "Chains rattle",
+        consequence: "The river is sealed.",
+        actor: "new:npc:0",
+      },
+    ],
+    suggestions: [{ kind: "say", text: "Ask the ferryman." }],
+    ...overrides,
+  };
 }
 
-function defaultCompletion() {
+export function defaultOpeningResponse() {
+  return JSON.stringify(defaultOpeningRecords());
+}
+
+function defaultActRecords(sceneLocation = "River dock") {
   return {
-    content: defaultOpeningResponse(),
-    finishReason: "stop",
-    usage: { promptTokens: 10, completionTokens: 20 },
+    recap: "The ferryman answers.",
+    usedComplication: false,
+    scene: { location: sceneLocation },
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    suggestions: [{ kind: "say", text: "Ask about the locks." }],
   };
+}
+
+function defaultRecordsForMessages(messages) {
+  const lastUser = lastMessageContent(messages, "user");
+  if (/Turn type:\s*opening/u.test(lastUser)) return JSON.stringify(defaultOpeningRecords());
+  const match = /Scene:\s*([^.;\n]+)/u.exec(lastUser);
+  return JSON.stringify(defaultActRecords(match ? match[1].trim() : "River dock"));
+}
+
+function lastMessageContent(messages, role) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message && message.role === role && typeof message.content === "string") return message.content;
+  }
+  return "";
+}
+
+function scriptedCallKind(messages) {
+  const system = messages.find((message) => message.role === "system")?.content ?? "";
+  if (system.startsWith("You decide one thing only")) return "decision";
+  if (system.startsWith("You are the narrator and game master")) return "narrator";
+  if (system.startsWith("You read one finished turn")) return "records";
+  return "other";
+}
+
+function defaultCompletion(messages) {
+  const kind = scriptedCallKind(messages);
+  if (kind === "decision") {
+    return { content: JSON.stringify({ check: null }), finishReason: "stop" };
+  }
+  if (kind === "narrator") {
+    const opening = /Write the opening scene/u.test(lastMessageContent(messages, "user"));
+    return {
+      content: opening ? "Rain falls on the river city." : "The ferryman looks up.",
+      finishReason: "stop",
+      usage: { promptTokens: 10, completionTokens: 20 },
+    };
+  }
+  if (kind === "records") {
+    return { content: defaultRecordsForMessages(messages), finishReason: "stop" };
+  }
+  return { content: defaultOpeningResponse(), finishReason: "stop" };
+}
+
+export function scriptedChat(handlers = {}) {
+  const chat = (messages, options, callNumber) => {
+    const kind = scriptedCallKind(messages);
+    const handler = handlers[kind];
+    if (typeof handler === "function") return handler(messages, options, callNumber);
+    if (handler !== undefined) return handler;
+    return defaultCompletion(messages);
+  };
+  chat.__tavolaScripted = true;
+  return chat;
 }
 
 function waitDelay(ms, signal, ignoreAbort) {
@@ -320,8 +395,10 @@ export function createFakeLanguageModels(definitions = {}) {
         if (typeof definition.delayMs === "number" && definition.delayMs > 0) {
           await waitDelay(definition.delayMs, options.signal, definition.ignoreAbort === true);
         }
-        if (definition.chat) return definition.chat(messages, options, calls.chatComplete);
-        return defaultCompletion();
+        if (definition.chat) {
+          return definition.chat(messages, options, calls.chatComplete);
+        }
+        return defaultCompletion(messages);
       },
     };
     return model;
@@ -409,7 +486,14 @@ export function createFakeApp() {
         return this;
       },
     };
-    await matched.handler({ body, params, query, headers: options.headers ?? {} }, reply);
+    const allowTurnList = matched.path === "/campaigns/:id/remove";
+    const previousTurnListAllowed = turnListAllowed;
+    if (allowTurnList) turnListAllowed = true;
+    try {
+      await matched.handler({ body, params, query, headers: options.headers ?? {} }, reply);
+    } finally {
+      turnListAllowed = previousTurnListAllowed;
+    }
     return { status: reply.statusCode, body: reply.body };
   }
 
@@ -471,16 +555,6 @@ export function writeCounts(documents) {
 
 export function responseOk(parsed) {
   return { content: JSON.stringify(parsed), finishReason: "stop" };
-}
-
-export function actResponse(overrides = {}) {
-  return {
-    beats: [{ kind: "narration", text: "The ferryman looks up." }],
-    recap: "The ferryman answers.",
-    choices: [{ kind: "say", text: "Ask about the locks." }],
-    changes: { npcs: [], quests: [], facts: [], pressures: [] },
-    ...overrides,
-  };
 }
 
 export function finishHost(t, host) {

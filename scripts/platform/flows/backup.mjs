@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
-import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, SCRIPTED_RESPONSES } from "../scripted-provider.mjs";
+import {
+  SCRIPTED_MARKERS,
+  SCRIPTED_MODEL_ID,
+  SCRIPTED_PROSE,
+  SCRIPTED_RECORDS,
+} from "../scripted-provider.mjs";
 import { randomCredential, sha256Hex } from "../support.mjs";
 import {
+  assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
@@ -52,43 +58,50 @@ export async function runBackupStep(ctx) {
   const backupSha256 = sha256Hex(Buffer.from(backupText, "utf8"));
   const envelope = JSON.parse(backupText);
   assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
-  assert.equal(envelope.formatVersion, 2, "backup format version");
+  assert.equal(envelope.formatVersion, 3, "backup format version");
   assert.ok(
     typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
     "backup exportedAt is an ISO date string",
   );
+  assert.equal(envelope.campaign?.schemaVersion, 4, "backup campaign schema version");
   assert.match(envelope.campaign?.seed ?? "", /^[0-9a-f]{32}$/u, "backup includes a 32-hex seed");
-  assert.equal(envelope.campaign?.narratorConnectionId, null, "backup connection id is null");
+  assert.equal(envelope.campaign?.narratorConnectionId, null, "backup narrator connection id is null");
+  assert.equal(envelope.campaign?.recordsConnectionId, null, "backup records connection id is null");
   assert.equal(envelope.campaign?.lifecycle, "ready", "backup campaign lifecycle is ready");
-  assert.equal(envelope.progress?.schemaVersion, 1, "backup progress schema version");
+  assert.equal(envelope.progress?.schemaVersion, 2, "backup progress schema version");
   for (const field of ["inflight", "interrupted", "turnLost"]) {
     assert.deepEqual(findKeysDeep(envelope, [field]), [], `backup envelope has no ${field} key anywhere`);
   }
   assert.ok(Array.isArray(envelope.progress?.nodes), "backup progress nodes are present");
   assert.ok(Array.isArray(envelope.turns), "backup turns are present");
+  assert.ok(
+    envelope.turns.every((turn) => turn?.schemaVersion === 2),
+    "backup turns use Turn schema 2",
+  );
   assert.equal(
     envelope.turns.length,
     envelope.progress.nodes.length,
     "backup turn count matches the node count",
   );
-  assert.ok(envelope.progress.nodes.length >= 3, "backup includes the history turns");
+  assert.ok(envelope.progress.nodes.length >= 4, "backup includes the history turns");
   assert.ok(
     (envelope.campaign?.savePoints ?? []).some((entry) => entry.id === source.savePoint.id),
     "backup includes the source save point",
   );
   for (const promptSample of [
-    "You are the Game Master for a tabletop campaign.",
+    "You are the narrator and game master of a solo tabletop role-playing game.",
+    "You decide one thing only:",
+    "You read one finished turn of a tabletop role-playing story",
     "Return one JSON object only.",
-    "Response JSON shape:",
-    "Current records (use these short ids",
-    "Player action (Say):",
-    "Player action (Do):",
-    "Player action (Try):",
-    "Regeneration facts (established; do not change them):",
+    "PLAYER ACTION (Say):",
+    "PLAYER ACTION (Do):",
+    "Current records (use these exact ids",
+    "Story text:",
+    "RESULT (established):",
   ]) {
     assert.equal(backupText.includes(promptSample), false, "backup file contains no prompt text");
   }
-  assert.equal(backupText.includes(connection.id), false, "backup file contains no Narrator connection id");
+  assert.equal(backupText.includes(connection.id), false, "backup file contains no Connection id");
   assert.equal(backupText.includes(ctx.scriptedApiKey), false, "backup file contains no API key");
   const backupSummary = {
     suggestedFileName,
@@ -104,11 +117,11 @@ export async function runBackupStep(ctx) {
     noApiKey: true,
   };
 
-  // A malformed backup must show a bounded error and keep the selected file.
+  // A malformed format 3 backup must show a bounded error and keep the selected file.
   const invalidPath = path.join(ctx.workDir, "invalid-backup.json");
   await writeFile(
     invalidPath,
-    JSON.stringify({ format: "tavola-campaign-backup", formatVersion: 999 }),
+    JSON.stringify({ format: "tavola-campaign-backup", formatVersion: 3 }),
     "utf8",
   );
   await browserProof.backToCampaigns(page);
@@ -199,6 +212,11 @@ export async function runBackupStep(ctx) {
     importBody?.campaign?.narratorConnectionId,
     null,
     "imported campaign has no Narrator connection",
+  );
+  assert.equal(
+    importBody?.campaign?.recordsConnectionId,
+    null,
+    "imported campaign has no Records connection",
   );
   assert.ok(
     Number.isInteger(importBody?.revision) && importBody.revision >= 1,
@@ -300,6 +318,11 @@ export async function runBackupStep(ctx) {
     "No Narrator connection selected.",
     "imported Settings starts without a Narrator connection",
   );
+  assert.equal(
+    ((await element.locator('[data-testid="settings-records-model"]').last().textContent()) ?? "").trim(),
+    "Same as Narrator",
+    "imported Settings starts with Records same as Narrator",
+  );
   const picked = await browserProof.selectSettingsConnectionViaUi(page, connection.displayName);
   assert.ok(
     picked.notice.includes("Narrator connection selected. Select Save connection to keep it."),
@@ -332,6 +355,11 @@ export async function runBackupStep(ctx) {
     connection.id,
     "Settings Save connection sets the scripted Connection",
   );
+  assert.equal(
+    saveConnectionBody?.campaign?.recordsConnectionId,
+    null,
+    "Settings Save connection leaves Records same as Narrator",
+  );
   assert.ok(
     saveConnectionBody?.revision > revisionBeforeSave,
     "Settings Save connection bumps the campaign revision",
@@ -352,6 +380,7 @@ export async function runBackupStep(ctx) {
   // The imported campaign plays one Act with the saved Connection.
   await element.locator('[data-testid="tab-play"]').click();
   await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  const callsBeforeFreshAct = provider.totalCalls();
   const actText = `Leave the quay before the tide. ${SCRIPTED_MARKERS.historyFresh}`;
   const actUi = await browserProof.sendActViaUi(page, { kind: "say", text: actText });
   const actTurnId = actUi.body.turnId;
@@ -359,6 +388,7 @@ export async function runBackupStep(ctx) {
   assert.equal(actUi.requestBody?.expectedHeadRequestId, importedHeadRequestId, "imported Act head");
   assert.deepEqual(actUi.requestBody?.action, { kind: "say", text: actText }, "imported Act payload");
   await browserProof.waitForPlayAction(page, actText, 40_000);
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
   const actDetail = await waitForCampaignDetail(
     ctx,
     importedCampaignId,
@@ -371,23 +401,25 @@ export async function runBackupStep(ctx) {
   assert.equal(actDetail.headTurn?.kind, "act", "imported Act kind");
   assert.equal(actDetail.headTurn?.parentId, importedDetail.progress?.headTurnId, "imported Act parent");
   assert.equal(actDetail.headTurn?.storyPoint, 2, "imported Act story point");
-  const historyFreshCalls = provider.callsForScenario("historyFresh");
-  assert.equal(historyFreshCalls.length, 1, "imported Act made one provider call");
-  assert.equal(historyFreshCalls[0].outcome, "completed", "imported Act provider call completed");
-  assert.equal(
-    await element.locator('[data-testid="beats"] li').count(),
-    SCRIPTED_RESPONSES.historyFresh.beats.length,
-    "imported Act UI beat count",
+  const historyFreshCalls = provider.callsSince(callsBeforeFreshAct);
+  assertScriptedCallKinds(historyFreshCalls, ["decision", "narrator", "records"], "imported Act");
+  assert.deepEqual(
+    historyFreshCalls.map((call) => call.scenario),
+    ["historyFresh", "historyFresh", "historyFresh"],
+    "imported Act provider scenarios",
   );
+  const freshParagraphs = await element.locator('[data-testid="story"] p').allTextContents();
+  assert.deepEqual(freshParagraphs, SCRIPTED_PROSE.historyFresh.split(/\n{2,}/u), "imported Act UI prose");
+  assert.equal(await element.locator('[data-testid="beats"]').count(), 0, "beats display is removed");
   assert.equal(
     ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim(),
-    SCRIPTED_RESPONSES.historyFresh.recap,
+    SCRIPTED_RECORDS.historyFresh.recap,
     "imported Act UI recap",
   );
 
   return {
     summary:
-      "Settings exported a format 2 backup with no prompt text, connection id, or API key. A malformed backup showed a bounded error and kept the selected file. Campaigns imported the valid backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Connection, and played one Act.",
+      "Settings exported a format 3 backup with no prompt text, Connection id, or API key. A malformed format 3 backup showed a bounded error and kept the selected file. Campaigns imported the valid backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     export: backupSummary,
     invalidImport: {
@@ -403,6 +435,7 @@ export async function runBackupStep(ctx) {
       campaignIdRemapped: true,
       lifecycle: importBody.campaign.lifecycle,
       narratorConnectionIdNull: true,
+      recordsConnectionIdNull: true,
       revision: importBody.revision,
       nodeCount: importedDetail.progress.nodeCount,
       headRequestIdKept: true,
@@ -418,14 +451,20 @@ export async function runBackupStep(ctx) {
     connectionSaved: {
       status: saveConnectionResponse.status(),
       onlyConnectionAndRevision: true,
+      recordsStillSameAsNarrator: true,
       revisionBumped: true,
     },
     playback: {
       turnId: actTurnId,
       requestId: actRequestId,
       storyPoint: 2,
-      providerCalls: historyFreshCalls.length,
+      providerCalls: historyFreshCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
+    providerCalls: provider.summary(),
     screenshotChecks: ui.screenshotChecks,
     screenshots: ui.screenshots,
   };

@@ -11,9 +11,6 @@ import {
 } from "./issues.ts";
 import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
 import {
-  ACT_ACTION_KINDS,
-  BEAT_KINDS,
-  CHOICE_KINDS,
   FACT_KINDS,
   FACT_ID_PATTERN,
   LOCAL_REF_PATTERN,
@@ -30,17 +27,18 @@ import {
   RECORD_ID_PATTERN,
   SAFE_REQUEST_ID_PATTERN,
   SHA256_HEX_PATTERN,
-  type ActActionKind,
-  type BeatKind,
-  type ChoiceKind,
+  TURN_ACT_ACTION_KINDS,
   type FactKind,
   type MoveAckOutcome,
   type PressureStatus,
   type QuestKind,
   type QuestStatus,
+  type TurnActActionKind,
+  type TurnSuggestion,
 } from "./limits.ts";
+export type { TurnSuggestion };
 import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
-import type { ValidatedBeat, ValidatedChanges, ValidatedChoice } from "./response.ts";
+import type { ValidatedChanges } from "./response.ts";
 import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
 import { canonicalJson, canonicalJsonLength, codePointsAtMost } from "./canonical.ts";
 import {
@@ -51,11 +49,11 @@ import {
   type CheckBand,
   type CheckOffer,
 } from "./check.ts";
-import { RULES_V1, rulesForVersion, RULES_VERSION } from "./rules.ts";
+import { RULES, rulesForVersion, RULES_VERSION } from "./rules.ts";
 import { TURN_MOVE_OUTCOMES, type TurnMove, type TurnMoveOutcome } from "./moves.ts";
 import { canonicalizeCorrectionEdits, type CorrectionEdit } from "./correction.ts";
 
-export const TURN_SCHEMA_VERSION = 1 as const;
+export const TURN_SCHEMA_VERSION = 2 as const;
 export const TURN_DOCUMENT_KIND = "turn";
 export const TURN_KINDS = ["opening", "act", "correction", "roll", "back_off"] as const;
 export type TurnKind = (typeof TURN_KINDS)[number];
@@ -73,7 +71,7 @@ export interface TurnActRequestTuple {
   parentRequestId: string;
   expectedHeadRequestId: string;
   regenerateTargetRequestId: string | null;
-  action: { kind: ActActionKind; text: string };
+  action: { kind: TurnActActionKind; text: string };
 }
 
 export interface TurnCorrectionRequestTuple {
@@ -108,10 +106,28 @@ export type TurnRequestTuple =
   | TurnBackOffRequestTuple;
 
 export interface TurnResponse {
-  beats: ValidatedBeat[];
+  prose: string;
   recap: string;
-  choices: ValidatedChoice[];
+  suggestions: TurnSuggestion[];
   check?: CheckOffer;
+}
+
+export interface TurnRecordsInfo {
+  status: "applied" | "failed";
+  model: TurnModelInfo | null;
+  failureCode: string | null;
+}
+
+export interface TurnCheckDecisionInfo {
+  status: "check" | "none" | "failed" | "copied";
+  model: TurnModelInfo | null;
+  failureCode: string | null;
+}
+
+export interface TurnTiming {
+  requestedAt: string;
+  startedAt: string | null;
+  proseReadyAt: string | null;
 }
 
 export interface TurnRoll {
@@ -163,12 +179,20 @@ export interface TurnDocument {
   notices: Notice[];
   // Corrections make no model call and store a null model block.
   model: TurnModelInfo | null;
+  records: TurnRecordsInfo | null;
+  checkDecision: TurnCheckDecisionInfo | null;
+  timing: TurnTiming;
   stateAfter: WorldSnapshot;
   createdAt: string;
 }
 
 export type TurnValidationResult =
   { ok: true; value: TurnDocument } | { ok: false; errors: ValidationIssue[] };
+
+export type TurnReadResult =
+  | { ok: true; turn: TurnDocument }
+  | { ok: false; kind: "older" | "newer"; schemaVersion: number }
+  | { ok: false; kind: "invalid"; errors: ValidationIssue[] };
 
 export interface TurnValidationOptions extends ValidationOptions {}
 
@@ -190,6 +214,9 @@ const TURN_KEYS = [
   "operations",
   "notices",
   "model",
+  "records",
+  "checkDecision",
+  "timing",
   "stateAfter",
   "createdAt",
 ] as const;
@@ -214,12 +241,11 @@ const RESOLVING_REQUEST_KEYS = [
   "regenerateTargetRequestId",
   "checkId",
 ] as const;
-const RESPONSE_KEYS = ["beats", "recap", "choices", "check"] as const;
+const RESPONSE_KEYS = ["prose", "recap", "suggestions", "check"] as const;
+const SUGGESTION_KEYS = ["kind", "text"] as const;
 const ROLL_KEYS = ["checkId", "dice", "total", "band"] as const;
 const BACK_OFF_KEYS = ["checkId"] as const;
 const TURN_MOVE_KEYS = ["id", "pressureId", "text", "delivery", "outcome", "ack"] as const;
-const BEAT_KEYS = ["kind", "speaker", "text", "expression"] as const;
-const CHOICE_KEYS = ["kind", "text"] as const;
 const MODEL_KEYS = [
   "modelName",
   "providerImplementation",
@@ -231,6 +257,9 @@ const MODEL_KEYS = [
 ] as const;
 const USAGE_KEYS = ["promptTokens", "outputTokens", "reasoningTokens"] as const;
 const OPERATIONS_KEYS = ["npcs", "quests", "facts", "pressures", "scene"] as const;
+const RECORDS_KEYS = ["status", "model", "failureCode"] as const;
+const CHECK_DECISION_KEYS = ["status", "model", "failureCode"] as const;
+const TIMING_KEYS = ["requestedAt", "startedAt", "proseReadyAt"] as const;
 
 function isTimestamp(value: unknown): value is string {
   return typeof value === "string" && !Number.isNaN(Date.parse(value));
@@ -287,85 +316,62 @@ function checkResponse(
     unknownKeys(input, RESPONSE_KEYS, "response", Math.max(0, errorLimit - errors.length)),
     errorLimit,
   );
-  const beats: ValidatedBeat[] = [];
-  const minBeats = kind === "correction" ? 0 : 1;
-  if (!Array.isArray(input.beats)) {
-    errors.push(issue("response.beats", "beats.type", "Beats must be an array."));
+  let prose = "";
+  if (typeof input.prose !== "string") {
+    errors.push(issue("response.prose", "prose.type", "Prose must be a string."));
+  } else if (kind === "correction") {
+    if (input.prose !== "") {
+      errors.push(issue("response.prose", "prose.invalid", "A correction carries no prose."));
+    }
+  } else if (input.prose.trim().length === 0) {
+    errors.push(issue("response.prose", "prose.required", "Prose must not be empty."));
+  } else if (!codePointsAtMost(input.prose, PROBE_LIMITS.proseMax)) {
+    errors.push(issue("response.prose", "prose.too_long", "Prose is too long."));
   } else {
-    const tooMany = input.beats.length > PROBE_LIMITS.beatsMax;
-    if (input.beats.length < minBeats || tooMany) {
-      if (errors.length < errorLimit) {
-        errors.push(issue("response.beats", "beats.count", `A response needs ${minBeats} to 24 beats.`));
-      }
-    }
-    const scanLength = bounded && tooMany ? 0 : input.beats.length;
-    for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
-      const raw = input.beats[index];
-      const path = `response.beats[${index}]`;
-      if (!isPlainObject(raw)) {
-        errors.push(issue(path, "beat.type", "A beat must be an object."));
-        continue;
-      }
-      const recordErrors: ValidationIssue[] = unknownKeys(
-        raw,
-        BEAT_KEYS,
-        path,
-        Math.max(0, errorLimit - errors.length),
-      );
-      if (typeof raw.kind !== "string" || !BEAT_KINDS.includes(raw.kind as BeatKind)) {
-        recordErrors.push(issue(`${path}.kind`, "beat.kind", "Beat kind is not valid."));
-      }
-      checkString(raw.text, `${path}.text`, PROBE_LIMITS.beatTextMax, recordErrors);
-      checkOptionalString(raw.speaker, `${path}.speaker`, PROBE_LIMITS.speakerMax, recordErrors);
-      checkOptionalString(raw.expression, `${path}.expression`, PROBE_LIMITS.expressionMax, recordErrors);
-      if (recordErrors.length === 0) {
-        beats.push({
-          kind: raw.kind as BeatKind,
-          text: raw.text as string,
-          ...(raw.speaker !== undefined ? { speaker: raw.speaker as string } : {}),
-          ...(raw.expression !== undefined ? { expression: raw.expression as string } : {}),
-        });
-      }
-      for (const entry of recordErrors) {
-        if (errors.length >= errorLimit) break;
-        errors.push(entry);
-      }
-    }
+    prose = input.prose;
   }
   if (typeof input.recap !== "string" || !codePointsAtMost(input.recap, PROBE_LIMITS.recapMax)) {
     if (errors.length < errorLimit) {
       errors.push(issue("response.recap", "recap.invalid", "Recap must be at most 300 code points."));
     }
   }
-  const choices: ValidatedChoice[] = [];
-  if (!Array.isArray(input.choices)) {
+  const suggestions: TurnSuggestion[] = [];
+  if (!Array.isArray(input.suggestions)) {
     if (errors.length < errorLimit) {
-      errors.push(issue("response.choices", "choices.type", "Choices must be an array."));
+      errors.push(issue("response.suggestions", "suggestions.type", "Suggestions must be an array."));
     }
   } else {
-    const tooMany = input.choices.length > PROBE_LIMITS.choicesMax;
+    const tooMany = input.suggestions.length > PROBE_LIMITS.suggestionsMax;
     if (tooMany && errors.length < errorLimit) {
-      errors.push(issue("response.choices", "choices.count", "A response can offer at most 4 choices."));
+      errors.push(
+        issue("response.suggestions", "suggestions.count", "A response can offer at most 3 suggestions."),
+      );
     }
-    const scanLength = bounded && tooMany ? 0 : input.choices.length;
+    const scanLength = bounded && tooMany ? 0 : input.suggestions.length;
     for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
-      const raw = input.choices[index];
-      const path = `response.choices[${index}]`;
+      const raw = input.suggestions[index];
+      const path = `response.suggestions[${index}]`;
       if (!isPlainObject(raw)) {
-        errors.push(issue(path, "choice.type", "A choice must be an object."));
+        errors.push(issue(path, "suggestion.type", "A suggestion must be an object."));
         continue;
       }
       const recordErrors: ValidationIssue[] = unknownKeys(
         raw,
-        CHOICE_KEYS,
+        SUGGESTION_KEYS,
         path,
         Math.max(0, errorLimit - errors.length),
       );
-      if (typeof raw.kind !== "string" || !CHOICE_KINDS.includes(raw.kind as ChoiceKind)) {
-        recordErrors.push(issue(`${path}.kind`, "choice.kind", "Choice kind is not valid."));
+      if (raw.kind !== "say" && raw.kind !== "do") {
+        recordErrors.push(issue(`${path}.kind`, "suggestion.kind", "Suggestion kind must be say or do."));
       }
-      checkString(raw.text, `${path}.text`, PROBE_LIMITS.choiceTextMax, recordErrors);
-      if (recordErrors.length === 0) choices.push({ kind: raw.kind as ChoiceKind, text: raw.text as string });
+      if (typeof raw.text !== "string" || raw.text.trim().length === 0) {
+        recordErrors.push(issue(`${path}.text`, "suggestion.text", "Suggestion text must not be empty."));
+      } else if (!codePointsAtMost(raw.text, PROBE_LIMITS.suggestionTextMax)) {
+        recordErrors.push(issue(`${path}.text`, "suggestion.too_long", "Suggestion text is too long."));
+      }
+      if (recordErrors.length === 0) {
+        suggestions.push({ kind: raw.kind as "say" | "do", text: raw.text as string });
+      }
       for (const entry of recordErrors) {
         if (errors.length >= errorLimit) break;
         errors.push(entry);
@@ -388,7 +394,7 @@ function checkResponse(
     }
   }
   if (errors.length > 0 && errors.some((entry) => entry.path.startsWith("response"))) return null;
-  return { beats, recap: input.recap as string, choices, ...(check !== undefined ? { check } : {}) };
+  return { prose, recap: input.recap as string, suggestions, ...(check !== undefined ? { check } : {}) };
 }
 
 function pushIssuesBounded(
@@ -496,7 +502,19 @@ function checkOps(
         recordErrors,
         errors,
         raw,
-        ["op", "id", "name", "role", "summary", "appearance", "speech", "want", "nextAction", "status"],
+        [
+          "op",
+          "id",
+          "name",
+          "knownToPlayer",
+          "role",
+          "summary",
+          "appearance",
+          "speech",
+          "want",
+          "nextAction",
+          "status",
+        ],
         path,
         errorLimit,
       );
@@ -506,6 +524,11 @@ function checkOps(
         recordErrors.push(issue(`${path}.id`, "id.unknown", "NPC id is not in the snapshot."));
       }
       checkString(raw.name, `${path}.name`, PROBE_LIMITS.nameMax, recordErrors);
+      if (typeof raw.knownToPlayer !== "boolean") {
+        recordErrors.push(
+          issue(`${path}.knownToPlayer`, "npc.knownToPlayer", "Known to player must be a boolean."),
+        );
+      }
       checkOptionalString(raw.role, `${path}.role`, PROBE_LIMITS.roleMax, recordErrors);
       checkOptionalString(raw.summary, `${path}.summary`, PROBE_LIMITS.summaryMax, recordErrors);
       checkOptionalString(raw.appearance, `${path}.appearance`, PROBE_LIMITS.appearanceMax, recordErrors);
@@ -518,6 +541,7 @@ function checkOps(
           op: "create",
           id: raw.id as string,
           name: raw.name as string,
+          knownToPlayer: raw.knownToPlayer as boolean,
           ...(raw.role !== undefined ? { role: raw.role as string } : {}),
           ...(raw.summary !== undefined ? { summary: raw.summary as string } : {}),
           ...(raw.appearance !== undefined ? { appearance: raw.appearance as string } : {}),
@@ -535,7 +559,7 @@ function checkOps(
         recordErrors.push(issue(`${path}.id`, "id.unknown", "NPC id is not in the snapshot."));
       }
       const changes = raw.changes;
-      const built: Record<string, string> = {};
+      const built: Record<string, string | boolean> = {};
       if (!isPlainObject(changes)) {
         recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
       } else {
@@ -548,12 +572,28 @@ function checkOps(
           "want",
           "nextAction",
           "status",
+          "knownToPlayer",
         ];
         addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
         let fieldCount = 0;
         for (const key of changeKeys) {
           const value = changes[key];
           if (value === undefined) continue;
+          if (key === "knownToPlayer") {
+            if (typeof value !== "boolean") {
+              recordErrors.push(
+                issue(
+                  `${path}.changes.knownToPlayer`,
+                  "npc.knownToPlayer",
+                  "Known to player must be a boolean.",
+                ),
+              );
+            } else {
+              built.knownToPlayer = value;
+              fieldCount += 1;
+            }
+            continue;
+          }
           const max =
             key === "name"
               ? PROBE_LIMITS.nameMax
@@ -986,8 +1026,9 @@ function checkOps(
   };
 }
 
-function checkModel(
+function parseModelInfo(
   input: unknown,
+  path: string,
   errors: ValidationIssue[],
   options: TurnValidationOptions = {},
 ): TurnModelInfo | null {
@@ -996,25 +1037,25 @@ function checkModel(
   if (bounded && errors.length >= errorLimit) return null;
   if (!isPlainObject(input)) {
     if (errors.length < errorLimit) {
-      errors.push(issue("model", "model.type", "Model info must be an object."));
+      errors.push(issue(path, "model.type", "Model info must be an object."));
     }
     return null;
   }
   const recordErrors: ValidationIssue[] = [];
-  addRecordUnknownKeys(recordErrors, errors, input, MODEL_KEYS, "model", errorLimit);
-  checkString(input.modelName, "model.modelName", 200, recordErrors);
-  checkString(input.providerImplementation, "model.providerImplementation", 200, recordErrors);
+  addRecordUnknownKeys(recordErrors, errors, input, MODEL_KEYS, path, errorLimit);
+  checkString(input.modelName, `${path}.modelName`, 200, recordErrors);
+  checkString(input.providerImplementation, `${path}.providerImplementation`, 200, recordErrors);
   let usage: TurnModelUsage = { promptTokens: null, outputTokens: null, reasoningTokens: null };
   if (!isPlainObject(input.usage)) {
-    recordErrors.push(issue("model.usage", "model.usage.type", "Usage must be an object."));
+    recordErrors.push(issue(`${path}.usage`, "model.usage.type", "Usage must be an object."));
   } else {
-    addRecordUnknownKeys(recordErrors, errors, input.usage, USAGE_KEYS, "model.usage", errorLimit);
+    addRecordUnknownKeys(recordErrors, errors, input.usage, USAGE_KEYS, `${path}.usage`, errorLimit);
     for (const key of USAGE_KEYS) {
       const value = input.usage[key];
       if (value !== null && !isIntegerInRange(value, 0, 1_000_000_000)) {
         recordErrors.push(
           issue(
-            `model.usage.${key}`,
+            `${path}.usage.${key}`,
             "model.usage.invalid",
             "Token usage must be null or a non-negative integer.",
           ),
@@ -1030,21 +1071,23 @@ function checkModel(
     }
   }
   if (typeof input.latencyMs !== "number" || !Number.isFinite(input.latencyMs) || input.latencyMs < 0) {
-    recordErrors.push(issue("model.latencyMs", "model.latencyMs", "Latency must be a non-negative number."));
+    recordErrors.push(
+      issue(`${path}.latencyMs`, "model.latencyMs", "Latency must be a non-negative number."),
+    );
   }
   if (input.finishReason !== null) {
     if (typeof input.finishReason !== "string" || input.finishReason.length > 60) {
-      recordErrors.push(issue("model.finishReason", "model.finishReason", "Finish reason is not valid."));
+      recordErrors.push(issue(`${path}.finishReason`, "model.finishReason", "Finish reason is not valid."));
     }
   }
   if (typeof input.repairAttempted !== "boolean") {
     recordErrors.push(
-      issue("model.repairAttempted", "model.repairAttempted", "Repair attempted must be boolean."),
+      issue(`${path}.repairAttempted`, "model.repairAttempted", "Repair attempted must be boolean."),
     );
   }
   if (typeof input.repairSucceeded !== "boolean") {
     recordErrors.push(
-      issue("model.repairSucceeded", "model.repairSucceeded", "Repair succeeded must be boolean."),
+      issue(`${path}.repairSucceeded`, "model.repairSucceeded", "Repair succeeded must be boolean."),
     );
   }
   pushValidationIssues(errors, recordErrors, errorLimit);
@@ -1057,6 +1100,162 @@ function checkModel(
     finishReason: input.finishReason as string | null,
     repairAttempted: input.repairAttempted as boolean,
     repairSucceeded: input.repairSucceeded as boolean,
+  };
+}
+
+function checkFailureCode(
+  value: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  required: boolean,
+): string | null {
+  if (value === null) {
+    if (required) errors.push(issue(path, "failureCode.required", "A failed step needs a failure code."));
+    return null;
+  }
+  if (typeof value !== "string" || value.trim().length === 0 || value.length > 120) {
+    errors.push(issue(path, "failureCode.invalid", "Failure code is not valid."));
+    return null;
+  }
+  if (!required) errors.push(issue(path, "failureCode.unexpected", "A successful step has no failure code."));
+  return value;
+}
+
+function checkRecordsInfo(
+  input: unknown,
+  errors: ValidationIssue[],
+  options: TurnValidationOptions = {},
+): TurnRecordsInfo | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
+  if (!isPlainObject(input)) {
+    if (errors.length < errorLimit) {
+      errors.push(issue("records", "records.type", "Records info must be an object."));
+    }
+    return null;
+  }
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(recordErrors, errors, input, RECORDS_KEYS, "records", errorLimit);
+  const status = input.status;
+  if (status !== "applied" && status !== "failed") {
+    recordErrors.push(issue("records.status", "records.status", "Records status must be applied or failed."));
+  }
+  let model: TurnModelInfo | null = null;
+  if (input.model !== null) {
+    model = parseModelInfo(input.model, "records.model", recordErrors, options);
+  }
+  const failureCode = checkFailureCode(
+    input.failureCode,
+    "records.failureCode",
+    recordErrors,
+    status === "failed",
+  );
+  if (status === "applied" && input.model === null) {
+    recordErrors.push(
+      issue("records.model", "records.model", "An applied records result needs its model info."),
+    );
+  }
+  pushValidationIssues(errors, recordErrors, errorLimit);
+  if (recordErrors.length > 0 || (status !== "applied" && status !== "failed")) return null;
+  return { status, model, failureCode };
+}
+
+function checkCheckDecisionInfo(
+  input: unknown,
+  errors: ValidationIssue[],
+  options: TurnValidationOptions = {},
+): TurnCheckDecisionInfo | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
+  if (!isPlainObject(input)) {
+    if (errors.length < errorLimit) {
+      errors.push(issue("checkDecision", "checkDecision.type", "Check decision info must be an object."));
+    }
+    return null;
+  }
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(recordErrors, errors, input, CHECK_DECISION_KEYS, "checkDecision", errorLimit);
+  const status = input.status;
+  if (status !== "check" && status !== "none" && status !== "failed" && status !== "copied") {
+    recordErrors.push(
+      issue("checkDecision.status", "checkDecision.status", "Check decision status is not valid."),
+    );
+  }
+  let model: TurnModelInfo | null = null;
+  if (input.model !== null) {
+    model = parseModelInfo(input.model, "checkDecision.model", recordErrors, options);
+  }
+  const failureCode = checkFailureCode(
+    input.failureCode,
+    "checkDecision.failureCode",
+    recordErrors,
+    status === "failed",
+  );
+  if ((status === "check" || status === "none") && input.model === null) {
+    recordErrors.push(
+      issue("checkDecision.model", "checkDecision.model", "A decided check needs its model info."),
+    );
+  }
+  if (status === "copied" && (input.model !== null || input.failureCode !== null)) {
+    recordErrors.push(
+      issue(
+        "checkDecision.status",
+        "checkDecision.copied",
+        "A copied decision has no model or failure code.",
+      ),
+    );
+  }
+  pushValidationIssues(errors, recordErrors, errorLimit);
+  if (
+    recordErrors.length > 0 ||
+    (status !== "check" && status !== "none" && status !== "failed" && status !== "copied")
+  ) {
+    return null;
+  }
+  return { status, model, failureCode };
+}
+
+function checkTiming(
+  input: unknown,
+  errors: ValidationIssue[],
+  kind: TurnKind | null,
+  options: TurnValidationOptions = {},
+): TurnTiming | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
+  if (!isPlainObject(input)) {
+    if (errors.length < errorLimit) {
+      errors.push(issue("timing", "timing.type", "Timing must be an object."));
+    }
+    return null;
+  }
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(recordErrors, errors, input, TIMING_KEYS, "timing", errorLimit);
+  if (!isTimestamp(input.requestedAt)) {
+    recordErrors.push(
+      issue("timing.requestedAt", "timing.requestedAt", "Requested time must be an ISO date string."),
+    );
+  }
+  for (const key of ["startedAt", "proseReadyAt"] as const) {
+    const value = input[key];
+    if (value !== null && !isTimestamp(value)) {
+      recordErrors.push(issue(`timing.${key}`, `timing.${key}`, "Time must be null or an ISO date string."));
+    }
+  }
+  if (kind === "correction" && (input.startedAt !== null || input.proseReadyAt !== null)) {
+    recordErrors.push(
+      issue("timing.startedAt", "timing.correction", "A correction has no started or prose-ready time."),
+    );
+  }
+  pushValidationIssues(errors, recordErrors, errorLimit);
+  if (recordErrors.length > 0) return null;
+  return {
+    requestedAt: input.requestedAt as string,
+    startedAt: (input.startedAt as string | null) ?? null,
+    proseReadyAt: (input.proseReadyAt as string | null) ?? null,
   };
 }
 
@@ -1239,7 +1438,7 @@ function parseRequestTuple(
       );
     }
     if (rawKind === "act") {
-      let action: { kind: ActActionKind; text: string } | undefined;
+      let action: { kind: TurnActActionKind; text: string } | undefined;
       if (!isPlainObject(raw.action)) {
         requestErrors.push(issue("request.action", "request.action.type", "Action must be an object."));
       } else {
@@ -1254,7 +1453,7 @@ function parseRequestTuple(
         );
         if (
           typeof raw.action.kind !== "string" ||
-          !ACT_ACTION_KINDS.includes(raw.action.kind as ActActionKind)
+          !TURN_ACT_ACTION_KINDS.includes(raw.action.kind as TurnActActionKind)
         ) {
           actionErrors.push(issue("request.action.kind", "request.action.kind", "Action kind is not valid."));
         }
@@ -1262,7 +1461,7 @@ function parseRequestTuple(
         pushValidationIssues(requestErrors, actionErrors, requestLimit);
         if (actionErrors.length === 0) {
           action = {
-            kind: raw.action.kind as ActActionKind,
+            kind: raw.action.kind as TurnActActionKind,
             text: raw.action.text as string,
           };
         }
@@ -1277,7 +1476,7 @@ function parseRequestTuple(
         action,
       };
     }
-    if (bounded && Array.isArray(raw.edits) && raw.edits.length > RULES_V1.budgets.turnCharacters) {
+    if (bounded && Array.isArray(raw.edits) && raw.edits.length > RULES.budgets.turnCharacters) {
       if (requestErrors.length < requestLimit) {
         requestErrors.push(issue("request.edits", "correction.too_many", "A correction has too many edits."));
       }
@@ -1416,9 +1615,9 @@ function checkTurnMove(
   }
   if (outcomeValid) {
     const resolvedOutcome = outcome as TurnMoveOutcome;
-    if (resolvedOutcome === "shown" || resolvedOutcome === "changed") {
-      if (ack !== resolvedOutcome) {
-        recordErrors.push(issue("move.ack", "move.ack", "A shown or changed move needs its matching ack."));
+    if (resolvedOutcome === "shown") {
+      if (ack !== "shown") {
+        recordErrors.push(issue("move.ack", "move.ack", "A shown move needs its matching ack."));
       }
     } else if (resolvedOutcome === "deferred") {
       if (ack !== "deferred") {
@@ -1486,7 +1685,7 @@ export function validateTurnDocument(
   }
   const errors: ValidationIssue[] = unknownKeys(input, TURN_KEYS, "", errorLimit);
   if (input.schemaVersion !== TURN_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2."));
   }
   if (!isValidTurnId(input.id)) {
     errors.push(issue("id", "id.invalid", "Turn id must start with tavola:turn: and hold a UUID."));
@@ -1533,7 +1732,7 @@ export function validateTurnDocument(
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
   if (!rules || input.rulesVersion !== RULES_VERSION) {
-    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
+    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 2."));
   }
   if (!isTimestamp(input.createdAt)) {
     errors.push(issue("createdAt", "timestamp.invalid", "Timestamp must be an ISO date string."));
@@ -1541,6 +1740,13 @@ export function validateTurnDocument(
 
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   const response = checkResponse(input.response, errors, kind, options);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const records = input.records === null ? null : checkRecordsInfo(input.records, errors, options);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const checkDecision =
+    input.checkDecision === null ? null : checkCheckDecisionInfo(input.checkDecision, errors, options);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const timing = checkTiming(input.timing, errors, kind, options);
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   let snapshot: WorldSnapshot | null = null;
   const worldRemaining = bounded ? Math.max(0, errorLimit - errors.length) : Number.POSITIVE_INFINITY;
@@ -1609,7 +1815,7 @@ export function validateTurnDocument(
       }
     }
   } else {
-    model = checkModel(input.model, errors, options);
+    model = parseModelInfo(input.model, "model", errors, options);
   }
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
 
@@ -1724,6 +1930,30 @@ export function validateTurnDocument(
     }
   }
 
+  if (kind === "correction") {
+    if (input.records !== null) {
+      errors.push(issue("records", "records.unexpected", "A correction carries no records result."));
+    }
+    if (input.checkDecision !== null) {
+      errors.push(
+        issue("checkDecision", "checkDecision.unexpected", "A correction carries no check decision."),
+      );
+    }
+  } else {
+    if (input.records === null) {
+      errors.push(issue("records", "records.required", "A non-correction turn needs a records result."));
+    }
+    if (kind === "act") {
+      if (input.checkDecision === null) {
+        errors.push(issue("checkDecision", "checkDecision.required", "An act turn needs a check decision."));
+      }
+    } else if (input.checkDecision !== null) {
+      errors.push(
+        issue("checkDecision", "checkDecision.unexpected", "Only an act turn carries a check decision."),
+      );
+    }
+  }
+
   if (response && snapshot) {
     const offer = response.check;
     if (kind === "opening" || kind === "correction" || kind === "back_off") {
@@ -1732,9 +1962,6 @@ export function validateTurnDocument(
       }
     }
     if (kind === "act" && request && request.kind === "act") {
-      if (request.action.kind === "try" && !offer) {
-        errors.push(issue("response.check", "check.required", "A try turn needs a check."));
-      }
       if (offer) {
         if (!snapshot.pendingCheck) {
           errors.push(
@@ -1757,6 +1984,58 @@ export function validateTurnDocument(
             "An act without an offered check cannot hold a pending check.",
           ),
         );
+      }
+      if (snapshot.pendingCheck !== null && response.suggestions.length > 0) {
+        errors.push(
+          issue(
+            "response.suggestions",
+            "suggestions.check_offer",
+            "An act that offers a check cannot offer ideas.",
+          ),
+        );
+      }
+      if (checkDecision) {
+        const regenerated = request.regenerateTargetRequestId !== null;
+        if (regenerated) {
+          if (checkDecision.status !== "copied") {
+            errors.push(
+              issue(
+                "checkDecision.status",
+                "checkDecision.copied",
+                "A regenerated act copies its check decision.",
+              ),
+            );
+          }
+        } else if (checkDecision.status === "copied") {
+          errors.push(
+            issue(
+              "checkDecision.status",
+              "checkDecision.copied",
+              "Only a regenerated act copies a check decision.",
+            ),
+          );
+        }
+        if (checkDecision.status === "check" && (!offer || snapshot.pendingCheck === null)) {
+          errors.push(
+            issue(
+              "checkDecision.status",
+              "checkDecision.check_missing",
+              "A check decision needs the offered check.",
+            ),
+          );
+        }
+        if (
+          (checkDecision.status === "none" || checkDecision.status === "failed") &&
+          (offer !== undefined || snapshot.pendingCheck !== null)
+        ) {
+          errors.push(
+            issue(
+              "checkDecision.status",
+              "checkDecision.check_unexpected",
+              "A check decision without a check cannot carry a check.",
+            ),
+          );
+        }
       }
     }
     if (kind === "roll") {
@@ -1793,7 +2072,10 @@ export function validateTurnDocument(
     !response ||
     !snapshot ||
     !operations ||
+    !timing ||
     (kind !== "correction" && !model) ||
+    (kind !== "correction" && !records) ||
+    (kind === "act" && !checkDecision) ||
     (kind === "roll" && !roll) ||
     (kind === "back_off" && !backOff)
   ) {
@@ -1817,6 +2099,9 @@ export function validateTurnDocument(
     operations,
     notices,
     model,
+    records: kind === "correction" ? null : records,
+    checkDecision: kind === "act" ? checkDecision : null,
+    timing,
     stateAfter: snapshot,
     createdAt: input.createdAt as string,
   };
@@ -1831,4 +2116,32 @@ export function validateTurnDocument(
     };
   }
   return { ok: true, value: turn };
+}
+
+// Raw classification: only schema 2 is read as a Turn. Older and newer
+// documents are reported by their schema version and never migrated.
+export function readTurn(data: unknown, options: TurnValidationOptions = {}): TurnReadResult {
+  if (!isPlainObject(data)) {
+    return {
+      ok: false,
+      kind: "invalid",
+      errors: [issue("", "turn.type", "Turn must be an object.")],
+    };
+  }
+  if (typeof data.schemaVersion === "number" && Number.isInteger(data.schemaVersion)) {
+    if (data.schemaVersion > TURN_SCHEMA_VERSION) {
+      return { ok: false, kind: "newer", schemaVersion: data.schemaVersion };
+    }
+    if (data.schemaVersion < TURN_SCHEMA_VERSION) {
+      return { ok: false, kind: "older", schemaVersion: data.schemaVersion };
+    }
+    const validation = validateTurnDocument(data, options);
+    if (!validation.ok) return { ok: false, kind: "invalid", errors: validation.errors };
+    return { ok: true, turn: validation.value };
+  }
+  return {
+    ok: false,
+    kind: "invalid",
+    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2.")],
+  };
 }

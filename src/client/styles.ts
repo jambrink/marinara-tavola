@@ -90,8 +90,6 @@ export const STYLES = `
   .tavola-row-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
   .tavola-state { font-weight: 600; }
   .tavola-notice p { overflow-wrap: anywhere; }
-  .tavola-beats { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 10px; }
-  .tavola-beats li p { margin-top: 4px; overflow-wrap: anywhere; }
   .tavola-choice-list, .tavola-notice-list {
     margin: 0;
     padding-inline-start: 1.25rem;

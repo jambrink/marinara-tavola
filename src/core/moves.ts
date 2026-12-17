@@ -14,14 +14,7 @@ import {
 // Pure pressure-clock and world-move rules. This module has no I/O and no Node
 // imports. Hashing is injected so tests and the server share the same code.
 
-export const TURN_MOVE_OUTCOMES = [
-  "shown",
-  "changed",
-  "deferred",
-  "missing",
-  "offscreen",
-  "superseded",
-] as const;
+export const TURN_MOVE_OUTCOMES = ["shown", "deferred", "missing", "offscreen", "superseded"] as const;
 export type TurnMoveOutcome = (typeof TURN_MOVE_OUTCOMES)[number];
 
 // Established move resolution stored on a Turn document. The text is the move
@@ -78,6 +71,14 @@ export function eligiblePressuresForMove(
     });
 }
 
+export type MoveTurnKind = "opening" | "act" | "roll" | "back_off";
+
+// The nearest non-correction ancestor used by the Rules 2 selection skip.
+export interface MoveSkipFrom {
+  kind: MoveTurnKind;
+  moveShown: boolean;
+}
+
 export interface DeliveredMoveInput {
   parent: WorldSnapshot;
   storyPoint: number;
@@ -85,6 +86,18 @@ export interface DeliveredMoveInput {
   rules: RulesTable;
   seed?: string | null;
   sha256?: CheckSha256 | null;
+  turnKind?: MoveTurnKind;
+  skipFrom?: MoveSkipFrom | null;
+}
+
+export function shouldSkipMoveSelection(input: {
+  turnKind?: MoveTurnKind;
+  skipFrom?: MoveSkipFrom | null;
+}): boolean {
+  if (input.turnKind === "roll" || input.turnKind === "back_off") return true;
+  const skipFrom = input.skipFrom ?? null;
+  if (skipFrom === null) return false;
+  return skipFrom.kind === "roll" || skipFrom.moveShown;
 }
 
 export type DeliveredMoveResult =
@@ -93,11 +106,12 @@ export type DeliveredMoveResult =
 
 // The move a non-opening model Turn delivers to the GM. An existing pending
 // move is delivered unchanged. Otherwise selection runs only when no move is
-// pending and picks at most one eligible pressure from the parent snapshot.
+// pending, Rules 2 does not skip it, and at least one pressure is eligible.
 export function deliveredMoveForTurn(input: DeliveredMoveInput): DeliveredMoveResult {
   if (input.parent.pendingMove !== null) {
     return { ok: true, move: clonePendingMove(input.parent.pendingMove), selected: false };
   }
+  if (shouldSkipMoveSelection(input)) return { ok: true, move: null, selected: false };
   const eligible = eligiblePressuresForMove(input.parent.pressures, input.storyPoint);
   if (eligible.length === 0) return { ok: true, move: null, selected: false };
   if (typeof input.seed !== "string" || !RNG_KEY_PATTERN.test(input.seed)) {
@@ -211,8 +225,8 @@ export interface MoveAckInput {
 }
 
 // Applies the model's acknowledgment (or missing acknowledgment) for the move
-// delivered in this Turn. A shown or changed ack advances the pressure clock
-// once and clears the move. Deferred or missing moves survive one committed
+// delivered in this Turn. A shown ack advances the pressure clock once and
+// clears the move. Deferred or missing moves survive one committed
 // delivery while their pressure is active; the second committed delivery
 // records the move offscreen, advances the clock once, and clears it. If the
 // pressure is resolved or triggered at resolution time the move is superseded:
@@ -242,12 +256,12 @@ export function processMoveResolution(input: {
       ...(ackOutcome !== null ? { ack: ackOutcome } : {}),
     };
   }
-  if (ackOutcome === "shown" || ackOutcome === "changed") {
+  if (ackOutcome === "shown") {
     advancePressureClock(input.state, {
       pressureId: pressure.id,
       storyPoint: input.storyPoint,
       ref: delivered.id,
-      cause: ackOutcome === "shown" ? "move_shown" : "move_changed",
+      cause: "move_shown",
       rules: input.rules,
     });
     pressure.lastMoveStoryPoint = input.storyPoint;
@@ -257,8 +271,8 @@ export function processMoveResolution(input: {
       pressureId: delivered.pressureId,
       text: delivered.text,
       delivery,
-      outcome: ackOutcome,
-      ack: ackOutcome,
+      outcome: "shown",
+      ack: "shown",
     };
   }
   const deferred = ackOutcome === "deferred";
@@ -344,12 +358,12 @@ export function applyStoredMoveOutcome(input: {
     state.pendingMove = null;
     return { ...result, outcome: "superseded" };
   }
-  if (stored.outcome === "shown" || stored.outcome === "changed") {
+  if (stored.outcome === "shown") {
     advancePressureClock(state, {
       pressureId: pressure.id,
       storyPoint,
       ref: stored.id,
-      cause: stored.outcome === "shown" ? "move_shown" : "move_changed",
+      cause: "move_shown",
       rules,
     });
     pressure.lastMoveStoryPoint = storyPoint;

@@ -22,7 +22,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.2.2
+npm run release:prepare -- --tag v0.3.0-beta
 ```
 
 - `npm run check` runs Prettier check, TypeScript strict check, and the source boundary check.
@@ -51,7 +51,7 @@ npm run build -- --base-url https://example.com/tavola --mirror official-catalog
 
 The mirror build copies each other entry without changes to its URL, hash, or size. It adds the Tavola entry or replaces the Tavola entry in place.
 
-The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.2.2 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
+The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.3.0-beta --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
 
 Set the build output directory with `--out <dir>` or `TAVOLA_BUILD_OUT`. The default is `dist`. The build tests use this option with temporary directories. The build refuses a non-empty output directory that has no staging marker from an earlier build. The default `dist` directory is the only output directory inside the repository that the build accepts.
 
@@ -62,7 +62,7 @@ npm run build -- --out C:\temp\tavola-build
 Set the catalog provenance URL with `--catalog-url`. It accepts an `https://` URL only. When omitted, the provenance URL is `<base-url>/catalog.json`.
 
 ```powershell
-npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.2.2 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
+npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.3.0-beta --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
 ```
 
 The build output is deterministic. The same source and options give byte-identical files and hashes.
@@ -72,7 +72,7 @@ The build output is deterministic. The same source and options give byte-identic
 `npm run release:prepare` builds the release assets for a public GitHub Release and a raw GitHub catalog branch.
 
 ```powershell
-npm run release:prepare -- --tag v0.2.2
+npm run release:prepare -- --tag v0.3.0-beta
 ```
 
 The command builds in a temporary directory and writes these files to `release`:
@@ -153,10 +153,10 @@ The proof has eight steps:
 1. `catalog`: the local HTTPS catalog lists Tavola with the built artifact URL, hash, and byte length.
 2. `install`: Tavola installs through the Engine install API, becomes active and ready, serves its bundles and routes, and keeps its documents across uninstall and reinstall.
 3. `setup`: the browser creates one campaign, saves an edit, survives a stale save conflict, and reloads the Setup view. A new campaign starts with the default content boundaries value.
-4. `story`: a scripted provider runs the opening, Say and Do turns, a GM note correction, one Try offer with the check panel labels, Roll, a second offer with Back off, a restart replay, and GM notes show and hide.
-5. `history`: the browser regenerates a turn, moves to a previous version, and loads a save point.
-6. `backup`: the browser exports a backup, imports it through Campaigns, checks the remapped campaign, and checks the missing connection state.
-7. `responsive`: one Play screen at 390 CSS px and at 200% host text size checks overflow, labels, and keyboard operation.
+4. `story`: a scripted provider answers Check decision, Narrator, and Records calls by marker. The browser checks the delayed opening and its **Writing the story** phase, then reloads and replays the opening. The browser also runs Say and Do turns, the phase labels, collapsed fill-only Ideas, and a decided check with **Your action** shown and Roll by keyboard. A second decided check resolves by Back off. The flow also covers a no-model correction, the Records Connection picker and clear state, one Records failure with working links, and GM notes show and hide with the unknown NPC known-name control.
+5. `history`: the browser regenerates an act with a check. The new version has new prose and makes no new Check decision call. The browser moves to a previous version, loads a save point, and checks the History GM data block while GM notes are on. The block shows timing, check decision status, Records status, and model metrics. The block never shows pre-rolled dice.
+6. `backup`: the browser exports a format 3 backup and rejects a malformed format 3 backup. It imports the backup through Campaigns, checks the remapped campaign and missing connection state, and plays one Act with Check decision, Narrator, and Records calls.
+7. `responsive`: one Play screen runs at 390 CSS px and at 200% host text size. It checks overflow, labels, removed Try controls, keyboard fill from collapsed Ideas, and keyboard operation.
 8. `secrets_scan`: the final scan checks the platform evidence directory and repository files for the per-run credentials and the scripted provider key.
 
 The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, artifact hashes and sizes, step results and timings, cleanup results, and the secrets scan result. It does not contain credentials, prompt text, or model prose.
@@ -193,6 +193,7 @@ The proxy and test certificate exist only for the proof. For a real installation
 ## Package baseline
 
 - Package id: `tavola`
+- Package version: `0.3.0-beta`
 - Manifest schema version: 2
 - Capability API: 1.341
 - Engine range: `2.5.3` to below `4.0.0`

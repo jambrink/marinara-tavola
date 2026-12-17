@@ -53,11 +53,13 @@ export interface GenerationMetrics {
 
 export class GenerationError extends Error {
   readonly code: GenerationErrorCode;
+  readonly metrics?: GenerationMetrics;
 
-  constructor(code: GenerationErrorCode, message: string) {
+  constructor(code: GenerationErrorCode, message: string, metrics?: GenerationMetrics) {
     super(message);
     this.name = "GenerationError";
     this.code = code;
+    this.metrics = metrics;
   }
 }
 
@@ -150,7 +152,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   };
 
   const fail = (code: GenerationErrorCode, message: string): never => {
-    throw new GenerationError(code, message);
+    throw new GenerationError(code, message, snapshot());
   };
 
   const recordUsage = (completion: CapabilityLanguageModelCompletion) => {
@@ -271,4 +273,101 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   }
   metrics.repairSucceeded = true;
   return { result: repairEvaluation.value, metrics: snapshot() };
+}
+
+export interface TextGenerationRequest {
+  model: CapabilityResolvedLanguageModel;
+  signal: AbortSignal;
+  now?: () => number;
+  buildMessages: () => CapabilityLanguageModelMessage[];
+}
+
+export interface TextGenerationOutcome {
+  content: string;
+  metrics: GenerationMetrics;
+}
+
+// Shared prose generation: one fit/capacity check, one model call, and one
+// stable metrics snapshot. Narrator prose is free text, so there is no JSON
+// extraction or repair.
+export async function generateText(request: TextGenerationRequest): Promise<TextGenerationOutcome> {
+  const { model, signal } = request;
+  const now = request.now ?? (() => Date.now());
+  const startedAt = now();
+  const metrics = createInitialMetrics(model);
+  const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens);
+  let promptTokens: number | null = null;
+  let outputTokens: number | null = null;
+  let reasoningTokens: number | null = null;
+
+  const snapshot = (): GenerationMetrics => {
+    metrics.latencyMs = Math.max(0, now() - startedAt);
+    metrics.promptTokens = promptTokens;
+    metrics.outputTokens = outputTokens;
+    metrics.reasoningTokens = reasoningTokens;
+    return metrics;
+  };
+  const fail = (code: GenerationErrorCode, message: string): never => {
+    throw new GenerationError(code, message, snapshot());
+  };
+  const recordUsage = (completion: CapabilityLanguageModelCompletion) => {
+    const usage = completion.usage;
+    if (!usage) return;
+    if (
+      typeof usage.promptTokens === "number" &&
+      Number.isFinite(usage.promptTokens) &&
+      usage.promptTokens >= 0
+    ) {
+      promptTokens = (promptTokens ?? 0) + Math.floor(usage.promptTokens);
+    }
+    if (
+      typeof usage.completionTokens === "number" &&
+      Number.isFinite(usage.completionTokens) &&
+      usage.completionTokens >= 0
+    ) {
+      outputTokens = (outputTokens ?? 0) + Math.floor(usage.completionTokens);
+    }
+    if (
+      typeof usage.completionReasoningTokens === "number" &&
+      Number.isFinite(usage.completionReasoningTokens) &&
+      usage.completionReasoningTokens >= 0
+    ) {
+      reasoningTokens = (reasoningTokens ?? 0) + Math.floor(usage.completionReasoningTokens);
+    }
+  };
+
+  const messages = request.buildMessages();
+  const fit = model.fitContext(messages, { maxTokens: requestedMaxTokens });
+  const changed = !sameMessages(fit.messages, messages);
+  const reducedOutput =
+    typeof fit.maxTokens === "number" && Number.isFinite(fit.maxTokens) && fit.maxTokens < requestedMaxTokens;
+  const overUnknownBudget =
+    model.maxContext === null &&
+    fit.estimatedTokensBefore + requestedMaxTokens > UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS;
+  if (fit.trimmed || changed || reducedOutput || overUnknownBudget) {
+    fail("capacity", CAPACITY_ERROR_MESSAGE);
+  }
+  const maxTokens = fit.maxTokens ?? requestedMaxTokens;
+  if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
+  let completion: CapabilityLanguageModelCompletion;
+  try {
+    const completionOptions: CapabilityLanguageModelCompletionOptions = { maxTokens, signal };
+    completion = await model.chatComplete(fit.messages, completionOptions);
+  } catch {
+    if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
+    fail("provider_error", PROVIDER_ERROR_MESSAGE);
+    throw new Error("unreachable");
+  }
+  if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
+  metrics.finishReason = typeof completion.finishReason === "string" ? completion.finishReason : null;
+  recordUsage(completion);
+  if (isCapacityFinishReason(completion.finishReason)) {
+    fail("capacity", CAPACITY_ERROR_MESSAGE);
+  }
+  if (isProviderDeclineFinishReason(completion.finishReason)) {
+    fail("provider_declined", PROVIDER_DECLINED_ERROR_MESSAGE);
+  }
+  if (completion.finishReason === "abort") fail("cancelled", CANCELLED_ERROR_MESSAGE);
+  if (completion.finishReason === "error") fail("provider_error", PROVIDER_ERROR_MESSAGE);
+  return { content: completion.content ?? "", metrics: snapshot() };
 }

@@ -34,7 +34,7 @@ import {
 } from "./check.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 
-export const WORLD_SCHEMA_VERSION = 1 as const;
+export const WORLD_SCHEMA_VERSION = 2 as const;
 
 export const WORLD_PRESSURE_STATUSES = ["active", "dormant", "resolved", "triggered"] as const;
 export type WorldPressureStatus = (typeof WORLD_PRESSURE_STATUSES)[number];
@@ -52,6 +52,7 @@ export interface WorldCounters {
 export interface WorldNpc {
   id: string;
   name: string;
+  knownToPlayer: boolean;
   role?: string;
   summary?: string;
   appearance?: string;
@@ -101,7 +102,7 @@ export interface WorldScene {
   presentIds: string[];
 }
 
-export const CAUSE_LOG_CAUSES = ["check_miss", "move_shown", "move_changed", "move_offscreen"] as const;
+export const CAUSE_LOG_CAUSES = ["check_miss", "move_shown", "move_offscreen"] as const;
 export type WorldCauseLogCause = (typeof CAUSE_LOG_CAUSES)[number];
 
 export interface WorldCauseLogEntry {
@@ -201,6 +202,7 @@ const COUNTER_KEYS = ["npc", "quest", "pressure", "fact"] as const;
 const NPC_KEYS = [
   "id",
   "name",
+  "knownToPlayer",
   "role",
   "summary",
   "appearance",
@@ -304,11 +306,11 @@ export function validateWorldSnapshot(
   const recordBudget = (recordErrors: ValidationIssue[]) =>
     Math.max(0, errorLimit - errors.length - recordErrors.length);
   if (input.schemaVersion !== WORLD_SCHEMA_VERSION) {
-    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 1."));
+    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2."));
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
   if (!rules || input.rulesVersion !== RULES_VERSION) {
-    pushError(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 1."));
+    pushError(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 2."));
     if (bounded) return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   if (!isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
@@ -473,6 +475,11 @@ export function validateWorldSnapshot(
         }
       }
       checkString(raw.name, `${path}.name`, "npc.name", PROBE_LIMITS.nameMax, recordErrors);
+      if (typeof raw.knownToPlayer !== "boolean") {
+        recordErrors.push(
+          issue(`${path}.knownToPlayer`, "npc.knownToPlayer", "Known to player must be a boolean."),
+        );
+      }
       checkOptionalString(raw.role, `${path}.role`, "npc.role", PROBE_LIMITS.roleMax, recordErrors);
       checkOptionalString(
         raw.summary,
@@ -502,6 +509,7 @@ export function validateWorldSnapshot(
         npcs.push({
           id: raw.id as string,
           name: raw.name as string,
+          knownToPlayer: raw.knownToPlayer as boolean,
           ...(raw.role !== undefined ? { role: raw.role as string } : {}),
           ...(raw.summary !== undefined ? { summary: raw.summary as string } : {}),
           ...(raw.appearance !== undefined ? { appearance: raw.appearance as string } : {}),

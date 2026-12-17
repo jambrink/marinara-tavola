@@ -19,6 +19,16 @@ export function invalidInput(issues: ValidationIssue[]): RouteResult {
   };
 }
 
+export function unsupportedCampaign(reason: "older" | "newer" | "invalid"): RouteResult {
+  const message =
+    reason === "older"
+      ? "This campaign was made with an older Tavola. It is not supported."
+      : reason === "newer"
+        ? "This campaign was made with a newer Tavola. It is read only."
+        : "This campaign's stored data is not valid. It is not supported.";
+  return { status: 409, body: { error: "unsupported", message } };
+}
+
 export function bodyTooLarge(): RouteResult {
   return {
     status: 413,

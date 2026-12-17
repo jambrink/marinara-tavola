@@ -1,9 +1,9 @@
-import { CAMPAIGN_LIMITS, isValidCampaignId, mergeContentBoundaries } from "../core/campaign.ts";
+import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
 import { codePointLength } from "../core/canonical.ts";
 import { CHECK_BAND_LABELS, CHECK_ID_PATTERN, type CheckBand, type CheckTier } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
-import { FACT_KINDS, PROBE_LIMITS, type ActActionKind, type ChoiceKind } from "../core/limits.ts";
+import { FACT_KINDS, PROBE_LIMITS, type ActActionKind } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
 
 export const POLL_INTERVAL_MS = 1000;
@@ -43,6 +43,7 @@ export interface CampaignDraftState {
 
 export interface CampaignDraftSource extends CampaignFieldsShape {
   narratorConnectionId: string | null;
+  recordsConnectionId?: string | null;
 }
 
 export const CAMPAIGN_FIELD_LIMITS: Readonly<Record<CampaignTextField, number>> = Object.freeze({
@@ -218,33 +219,23 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     if (typeof value !== "string") return null;
     fields[field] = value;
   }
-  // 0.2.0 drafts keep the old content setting and limits keys. Merge them only
-  // when the new merged field is absent, so newer drafts stay authoritative.
-  if (parsed.fields.contentBoundaries === undefined) {
-    const contentSetting = parsed.fields.contentSetting;
-    const contentLimits = parsed.fields.contentLimits;
-    if (contentSetting !== undefined && typeof contentSetting !== "string") return null;
-    if (contentLimits !== undefined && typeof contentLimits !== "string") return null;
-    if (contentSetting !== undefined || contentLimits !== undefined) {
-      fields.contentBoundaries = mergeContentBoundaries(contentSetting ?? "", contentLimits ?? "");
-    }
-  }
   return { fields, narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId) };
 }
 
 // Pending Settings edits for one campaign. Field edits are sparse so untouched
-// fields follow the latest saved campaign after a refresh or conflict. The
-// connection is optional and keeps a pending clear (null) distinct from no edit.
+// fields follow the latest saved campaign after a refresh or conflict. Each
+// connection picker keeps a pending clear (null) distinct from no edit.
 export interface PendingSettings {
   campaignId: string;
   fieldEdits: Partial<CampaignFieldsShape>;
   connection: { connectionId: string | null } | null;
+  recordsConnection: { connectionId: string | null } | null;
 }
 
 function pendingSettingsBase(pending: PendingSettings | null, campaignId: string): PendingSettings {
   return pending !== null && pending.campaignId === campaignId
     ? pending
-    : { campaignId, fieldEdits: {}, connection: null };
+    : { campaignId, fieldEdits: {}, connection: null, recordsConnection: null };
 }
 
 export function applyPendingFieldChange(
@@ -272,12 +263,25 @@ export function applyPendingConnectionChange(
   };
 }
 
+export function applyPendingRecordsConnectionChange(
+  pending: PendingSettings | null,
+  campaignId: string,
+  connectionId: string | null,
+): PendingSettings {
+  const base = pendingSettingsBase(pending, campaignId);
+  return {
+    ...base,
+    recordsConnection: { connectionId: normalizeCampaignConnectionId(connectionId) },
+  };
+}
+
 export interface SettingsDisplayValues {
   fields: CampaignFieldsShape;
   narratorConnectionId: string | null;
+  recordsConnectionId: string | null;
 }
 
-// Values shown in Settings: local field text and pending connection where set,
+// Values shown in Settings: local field text and pending connections where set,
 // and the latest saved values for untouched fields.
 export function settingsDisplayValues(
   stored: CampaignDraftSource,
@@ -295,7 +299,10 @@ export function settingsDisplayValues(
   const narratorConnectionId = pending?.connection
     ? normalizeCampaignConnectionId(pending.connection.connectionId)
     : base.narratorConnectionId;
-  return { fields, narratorConnectionId };
+  const recordsConnectionId = pending?.recordsConnection
+    ? normalizeCampaignConnectionId(pending.recordsConnection.connectionId)
+    : normalizeCampaignConnectionId(stored.recordsConnectionId ?? null);
+  return { fields, narratorConnectionId, recordsConnectionId };
 }
 
 // Field changes are computed from the displayed values against the latest
@@ -324,6 +331,14 @@ export function settingsHasConnectionChange(
   return settingsDisplayValues(stored, pending).narratorConnectionId !== base;
 }
 
+export function settingsHasRecordsConnectionChange(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): boolean {
+  const base = normalizeCampaignConnectionId(stored.recordsConnectionId ?? null);
+  return settingsDisplayValues(stored, pending).recordsConnectionId !== base;
+}
+
 export interface SettingsFieldPatch extends Partial<CampaignFieldsShape> {
   expectedRevision: number;
 }
@@ -331,6 +346,11 @@ export interface SettingsFieldPatch extends Partial<CampaignFieldsShape> {
 export interface SettingsConnectionPatch {
   expectedRevision: number;
   narratorConnectionId: string | null;
+}
+
+export interface SettingsRecordsConnectionPatch {
+  expectedRevision: number;
+  recordsConnectionId: string | null;
 }
 
 // Builds a field-only PATCH with the changed fields against the latest saved
@@ -346,8 +366,8 @@ export function buildSettingsFieldPatch(
   return { expectedRevision, ...changes };
 }
 
-// Builds a connection-only PATCH. Returns null when no pending connection
-// differs from the latest saved campaign.
+// Builds a Narrator connection-only PATCH. Returns null when no pending
+// selection differs from the latest saved campaign.
 export function buildSettingsConnectionPatch(
   stored: CampaignDraftSource,
   pending: PendingSettings | null,
@@ -360,13 +380,32 @@ export function buildSettingsConnectionPatch(
   return { expectedRevision, narratorConnectionId: connectionId };
 }
 
+// Builds a Records connection-only PATCH. A null selection means Same as
+// Narrator. Returns null when the pending selection matches the saved campaign.
+export function buildSettingsRecordsConnectionPatch(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+  expectedRevision: number,
+): SettingsRecordsConnectionPatch | null {
+  if (!pending || !pending.recordsConnection) return null;
+  const base = normalizeCampaignConnectionId(stored.recordsConnectionId ?? null);
+  const connectionId = normalizeCampaignConnectionId(pending.recordsConnection.connectionId);
+  if (connectionId === base) return null;
+  return { expectedRevision, recordsConnectionId: connectionId };
+}
+
 export function clearPendingFieldEdits(
   pending: PendingSettings | null,
   campaignId: string,
 ): PendingSettings | null {
   if (!pending || pending.campaignId !== campaignId) return pending;
-  if (pending.connection === null) return null;
-  return { campaignId, fieldEdits: {}, connection: pending.connection };
+  if (pending.connection === null && pending.recordsConnection === null) return null;
+  return {
+    campaignId,
+    fieldEdits: {},
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+  };
 }
 
 export function clearPendingConnectionEdits(
@@ -374,8 +413,35 @@ export function clearPendingConnectionEdits(
   campaignId: string,
 ): PendingSettings | null {
   if (!pending || pending.campaignId !== campaignId) return pending;
-  if (Object.keys(pending.fieldEdits).length === 0) return null;
-  return { campaignId, fieldEdits: pending.fieldEdits, connection: null };
+  if (Object.keys(pending.fieldEdits).length === 0 && pending.recordsConnection === null) return null;
+  return {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: null,
+    recordsConnection: pending.recordsConnection,
+  };
+}
+
+export function clearPendingRecordsConnectionEdits(
+  pending: PendingSettings | null,
+  campaignId: string,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  if (Object.keys(pending.fieldEdits).length === 0 && pending.connection === null) return null;
+  return {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection: null,
+  };
+}
+
+function hasPendingSettingsEdits(pending: PendingSettings): boolean {
+  return (
+    Object.keys(pending.fieldEdits).length > 0 ||
+    pending.connection !== null ||
+    pending.recordsConnection !== null
+  );
 }
 
 // Clears only the field edits that were sent and still match the sent value.
@@ -392,8 +458,13 @@ export function clearSavedFieldEdits(
     const sentValue = sent[field];
     if (typeof sentValue === "string" && fieldEdits[field] === sentValue) delete fieldEdits[field];
   }
-  if (Object.keys(fieldEdits).length === 0 && pending.connection === null) return null;
-  return { campaignId, fieldEdits, connection: pending.connection };
+  const next: PendingSettings = {
+    campaignId,
+    fieldEdits,
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+  };
+  return hasPendingSettingsEdits(next) ? next : null;
 }
 
 // Clears the connection edit only if it still equals the sent connection id.
@@ -409,8 +480,35 @@ export function clearSavedConnectionEdit(
     pending.connection !== null && normalizeCampaignConnectionId(pending.connection.connectionId) === sent
       ? null
       : pending.connection;
-  if (connection === null && Object.keys(pending.fieldEdits).length === 0) return null;
-  return { campaignId, fieldEdits: pending.fieldEdits, connection };
+  const next: PendingSettings = {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection,
+    recordsConnection: pending.recordsConnection,
+  };
+  return hasPendingSettingsEdits(next) ? next : null;
+}
+
+// Clears the Records connection edit only if it still equals the sent id.
+export function clearSavedRecordsConnectionEdit(
+  pending: PendingSettings | null,
+  campaignId: string,
+  sentConnectionId: string | null,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  const sent = normalizeCampaignConnectionId(sentConnectionId);
+  const recordsConnection =
+    pending.recordsConnection !== null &&
+    normalizeCampaignConnectionId(pending.recordsConnection.connectionId) === sent
+      ? null
+      : pending.recordsConnection;
+  const next: PendingSettings = {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection,
+  };
+  return hasPendingSettingsEdits(next) ? next : null;
 }
 
 const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
@@ -580,7 +678,6 @@ export function emptyComposerDraft(): ComposerDraftState {
 
 function parseComposerKind(value: unknown): ActActionKind {
   if (value === "do") return "do";
-  if (value === "try") return "try";
   return "say";
 }
 
@@ -610,25 +707,134 @@ export interface ComposerFill {
 }
 
 // Choice buttons fill the composer for review. They never send a request.
-export function applyChoiceToComposer(choice: { kind: ChoiceKind | string; text: string }): ComposerFill {
+export function applyChoiceToComposer(choice: { kind: ActActionKind | string; text: string }): ComposerFill {
   const text = (typeof choice.text === "string" ? choice.text : "").slice(0, PROBE_LIMITS.actionTextMax);
   if (choice.kind === "do") return { kind: "do", text };
-  if (choice.kind === "try") return { kind: "try", text };
   return { kind: "say", text };
 }
 
 export function choiceKindLabel(kind: string): string {
   if (kind === "say") return "Say";
   if (kind === "do") return "Do";
-  if (kind === "try") return "Try";
   return kind;
 }
 
 export function actActionVerb(kind: string): string {
   if (kind === "say") return "say";
   if (kind === "do") return "do";
-  if (kind === "try") return "try";
   return kind;
+}
+
+export interface StoryInlineSegment {
+  text: string;
+  italic: boolean;
+}
+
+export interface StoryParagraph {
+  text: string;
+  segments: StoryInlineSegment[];
+}
+
+// Plain story paragraphs. Only *italic* is rendered; all other characters stay
+// literal text.
+export function storyInlineSegments(paragraph: string): StoryInlineSegment[] {
+  const source = typeof paragraph === "string" ? paragraph : "";
+  const segments: StoryInlineSegment[] = [];
+  const push = (text: string, italic: boolean) => {
+    if (text.length === 0) return;
+    const last = segments[segments.length - 1];
+    if (last && last.italic === italic) last.text += text;
+    else segments.push({ text, italic });
+  };
+  let index = 0;
+  while (index < source.length) {
+    const open = source.indexOf("*", index);
+    if (open === -1) {
+      push(source.slice(index), false);
+      break;
+    }
+    const close = source.indexOf("*", open + 1);
+    if (close === -1) {
+      push(source.slice(index), false);
+      break;
+    }
+    if (close === open + 1) {
+      push(source.slice(index, open + 1), false);
+      index = open + 1;
+      continue;
+    }
+    push(source.slice(index, open), false);
+    push(source.slice(open + 1, close), true);
+    index = close + 1;
+  }
+  return segments;
+}
+
+export function storyParagraphs(prose: string): StoryParagraph[] {
+  if (typeof prose !== "string") return [];
+  return prose
+    .split(/\n{2,}/u)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph.length > 0)
+    .map((text) => ({ text, segments: storyInlineSegments(text) }));
+}
+
+export interface IdeaChip {
+  kind: "say" | "do";
+  text: string;
+}
+
+// The Records step can propose 0 to 3 Ideas. A chip only fills the composer.
+export function ideaChips(suggestions: readonly { kind: string; text: string }[]): IdeaChip[] {
+  if (!Array.isArray(suggestions)) return [];
+  const result: IdeaChip[] = [];
+  for (const suggestion of suggestions) {
+    if (result.length >= 3) break;
+    if (!suggestion || typeof suggestion.text !== "string") continue;
+    const text = suggestion.text.trim();
+    if (text.length === 0) continue;
+    result.push({ kind: suggestion.kind === "do" ? "do" : "say", text });
+  }
+  return result;
+}
+
+// Ideas stay behind a collapsed button. An act that offers a check has no Ideas
+// because the player must Roll or Back off first.
+export function ideasControlVisible(input: { turnKind: string; pendingCheckPresent: boolean }): boolean {
+  if (input.pendingCheckPresent) return false;
+  return input.turnKind !== "correction";
+}
+
+export const RECORDS_FAILURE_NOTICE_CODE = "records_failed";
+
+export function recordsFailureNotice<T extends { code: string }>(notices: readonly T[]): T | null {
+  if (!Array.isArray(notices)) return null;
+  return notices.find((notice) => notice.code === RECORDS_FAILURE_NOTICE_CODE) ?? null;
+}
+
+export type RecordsCorrectionTab = "people" | "quests" | "facts";
+
+// The Correct action opens a correction surface that has at least one record.
+export function recordsCorrectionTarget(
+  snapshot:
+    | {
+        npcs?: readonly unknown[];
+        quests?: readonly unknown[];
+        facts?: readonly unknown[];
+      }
+    | null
+    | undefined,
+): RecordsCorrectionTab {
+  if (!snapshot) return "people";
+  if (Array.isArray(snapshot.npcs) && snapshot.npcs.length > 0) return "people";
+  if (Array.isArray(snapshot.quests) && snapshot.quests.length > 0) return "quests";
+  if (Array.isArray(snapshot.facts) && snapshot.facts.length > 0) return "facts";
+  return "people";
+}
+
+export function npcPeopleName(npc: { name: string; knownToPlayer?: boolean }): string {
+  const name = typeof npc.name === "string" ? npc.name : "";
+  return npc.knownToPlayer === true ? name : `${name} (name not known)`;
 }
 
 export interface ActAction {
@@ -653,7 +859,7 @@ export function isOrdinaryActAction(action: StoredTurnAction | null | undefined)
   return (
     action !== null &&
     action !== undefined &&
-    (action.kind === "say" || action.kind === "do" || action.kind === "try") &&
+    (action.kind === "say" || action.kind === "do") &&
     "text" in action
   );
 }
@@ -693,7 +899,7 @@ function parseActAction(raw: unknown): StoredTurnAction | null {
     if (typeof raw.checkId !== "string" || !CHECK_ID_PATTERN.test(raw.checkId)) return null;
     return { kind: raw.kind, checkId: raw.checkId };
   }
-  if (raw.kind !== "say" && raw.kind !== "do" && raw.kind !== "try") return null;
+  if (raw.kind !== "say" && raw.kind !== "do") return null;
   if (typeof raw.text !== "string") return null;
   const text = raw.text.trim();
   if (text.length === 0 || text.length > PROBE_LIMITS.actionTextMax) return null;
@@ -1070,6 +1276,7 @@ export type MappedErrorKind =
   | "not_found"
   | "busy"
   | "server"
+  | "cancel_blocked"
   | "request"
   | "interrupted"
   | "request_mismatch"
@@ -1094,6 +1301,7 @@ export type MappedErrorKind =
   | "unverified"
   | "backup_incomplete"
   | "backup_too_large"
+  | "backup_unsupported"
   | "invalid_backup"
   | "import_failed";
 
@@ -1306,6 +1514,13 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       message: "A turn is already running for this campaign.",
     };
   }
+  if (status === 409 && code === "cancel_blocked") {
+    return {
+      ...base,
+      kind: "cancel_blocked",
+      message: serverMessage ?? "The story is written; records are being saved.",
+    };
+  }
   if (status === 409 && code === "connection_unavailable") {
     return {
       ...base,
@@ -1383,7 +1598,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
     return {
       ...base,
       kind: "unsupported",
-      message: serverMessage ?? "This campaign uses a newer schema version. It is read only.",
+      message: serverMessage ?? "This campaign is not supported by this version of Tavola.",
     };
   }
   if (status === 409 && code === "turn_lost") {
@@ -1448,6 +1663,13 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       kind: "unverified",
       message:
         "The result is not known yet. Save again to check it. The same request is reused, so the correction is not applied twice.",
+    };
+  }
+  if (status === 400 && code === "backup_unsupported") {
+    return {
+      ...base,
+      kind: "backup_unsupported",
+      message: serverMessage ?? "This backup was made with another version of Tavola and can't be imported.",
     };
   }
   if (status === 400 && code === "invalid_backup") {
@@ -1632,6 +1854,18 @@ export function decideActStartError(error: MappedError): ActStartDecision {
   };
 }
 
+export type ActiveCampaignReadOnlyState = "older" | "newer" | "invalid" | "removing" | "unsupported";
+
+function readOnlyState(state: string): ActiveCampaignReadOnlyState | null {
+  return state === "older" ||
+    state === "newer" ||
+    state === "invalid" ||
+    state === "removing" ||
+    state === "unsupported"
+    ? state
+    : null;
+}
+
 export type ActEntryDecision =
   | { action: "poll"; jobId: string; requestId: string | null }
   | {
@@ -1641,15 +1875,16 @@ export type ActEntryDecision =
       actAction: StoredTurnAction;
     }
   | { action: "show_head" }
-  | { action: "read_only"; state: "invalid" | "unsupported" };
+  | { action: "read_only"; state: ActiveCampaignReadOnlyState };
 
 export function decideActEntry(input: {
   state: string;
   inflightJobId: string | null;
   stored: ActStorageState;
 }): ActEntryDecision {
-  if (input.state === "invalid" || input.state === "unsupported") {
-    return { action: "read_only", state: input.state };
+  const readOnly = readOnlyState(input.state);
+  if (readOnly !== null) {
+    return { action: "read_only", state: readOnly };
   }
   const { stored } = input;
   if (stored.jobId) return { action: "poll", jobId: stored.jobId, requestId: stored.requestId };
@@ -1867,11 +2102,12 @@ export type OpeningEntryDecision =
   | { action: "replay"; requestId: string }
   | { action: "turn_lost" }
   | { action: "draft" }
-  | { action: "read_only"; state: "invalid" | "unsupported" };
+  | { action: "read_only"; state: ActiveCampaignReadOnlyState };
 
 export function decideOpeningEntry(input: OpeningEntryInput): OpeningEntryDecision {
-  if (input.state === "invalid" || input.state === "unsupported") {
-    return { action: "read_only", state: input.state };
+  const readOnly = readOnlyState(input.state);
+  if (readOnly !== null) {
+    return { action: "read_only", state: readOnly };
   }
   if (input.headTurnId !== null && input.hasHeadTurn) return { action: "show_turn", clearOpening: true };
   if (input.stored.jobId) {
@@ -1964,12 +2200,51 @@ export function formatElapsedTime(ms: number): string {
   return `${minutes}:${pad(seconds)}`;
 }
 
-export const WAITING_PHASE_LABEL = "Writing the story…";
+export const WAITING_PHASE_LABEL = "Writing the story";
 export const WAITING_SLOW_AFTER_MS = 20_000;
 export const WAITING_STILL_AFTER_MS = 90_000;
 export const WAITING_SLOW_HINT = "Slow models can take a minute or two.";
 export const WAITING_STILL_HINT = "Still working. You can cancel or keep waiting.";
 export const WAITING_STILL_NO_CANCEL_HINT = "Still working. Keep waiting.";
+
+export const TURN_JOB_PHASES = ["deciding", "writing", "recording", "finishing"] as const;
+export type TurnJobPhase = (typeof TURN_JOB_PHASES)[number];
+
+export const TURN_JOB_PHASE_LABELS: Readonly<Record<TurnJobPhase, string>> = Object.freeze({
+  deciding: "Deciding…",
+  writing: "Writing the story",
+  recording: "Updating records",
+  finishing: "Finishing",
+});
+
+export function jobPhaseLabel(
+  phase: string | null | undefined,
+  status: string | null | undefined = null,
+): string {
+  if (phase === "deciding" || phase === "writing" || phase === "recording" || phase === "finishing") {
+    return TURN_JOB_PHASE_LABELS[phase];
+  }
+  if (status === "committing") return TURN_JOB_PHASE_LABELS.finishing;
+  return TURN_JOB_PHASE_LABELS.writing;
+}
+
+// Cancel is available only until the Records call starts. From recording on,
+// the server refuses cancellation so the written story can commit.
+export function jobCancelAvailable(
+  job: { status?: string | null; phase?: string | null } | null | undefined,
+): boolean {
+  if (!job || job.status !== "running") return false;
+  return job.phase !== "recording" && job.phase !== "finishing";
+}
+
+export function cancelBlockedError(error: MappedError): boolean {
+  return error.kind === "cancel_blocked" || error.code === "cancel_blocked";
+}
+
+export interface WaitingJobInfo {
+  status?: string | null;
+  phase?: string | null;
+}
 
 export interface WaitingDisplay {
   phaseLabel: string;
@@ -1986,6 +2261,7 @@ export function waitingDisplay(
   elapsedMs: number,
   narratorLabel: string | null = null,
   canCancel = true,
+  job: WaitingJobInfo | null = null,
 ): WaitingDisplay {
   const safe = Number.isFinite(elapsedMs) && elapsedMs > 0 ? Math.floor(elapsedMs) : 0;
   const hint =
@@ -1997,7 +2273,7 @@ export function waitingDisplay(
         ? WAITING_SLOW_HINT
         : null;
   return {
-    phaseLabel: WAITING_PHASE_LABEL,
+    phaseLabel: jobPhaseLabel(job?.phase, job?.status),
     elapsedMs: safe,
     elapsedSeconds: Math.floor(safe / 1000),
     elapsedText: formatElapsedTime(safe),
@@ -2029,6 +2305,18 @@ export function connectionValueLabel(
   connectionId: string | null,
 ): string {
   return connectionModelLabel(response, connectionId) ?? "No Narrator connection selected.";
+}
+
+export const RECORDS_SAME_AS_NARRATOR_LABEL = "Same as Narrator";
+export const RECORDS_MODEL_LABEL = "Records model (optional)";
+export const RECORDS_MODEL_HELP =
+  "Decides when a roll is needed and updates records and ideas. A fast model is fine.";
+
+export function recordsModelDisplayLabel(
+  response: { model?: unknown; available?: unknown } | null,
+  recordsConnectionId: string | null,
+): string {
+  return connectionModelLabel(response, recordsConnectionId) ?? RECORDS_SAME_AS_NARRATOR_LABEL;
 }
 
 export function gmNotesStorageKey(campaignId: string): string {
@@ -2073,16 +2361,40 @@ export function pressureCorrectionBaseValues(plan: {
   };
 }
 
-export const CAMPAIGN_STATES = ["draft", "active", "running", "invalid", "unsupported"] as const;
+export const CAMPAIGN_STATES = [
+  "draft",
+  "active",
+  "running",
+  "older",
+  "newer",
+  "invalid",
+  "removing",
+  "unsupported",
+] as const;
 export type CampaignState = (typeof CAMPAIGN_STATES)[number];
 
 export function campaignStateLabel(state: string): string {
   if (state === "draft") return "Draft";
   if (state === "active") return "Active";
   if (state === "running") return "Turn in progress";
-  if (state === "invalid") return "Stored data is not valid";
-  if (state === "unsupported") return "Newer version, read only";
+  if (state === "older" || state === "invalid") return "Made with an older Tavola. Not supported.";
+  if (state === "newer" || state === "unsupported") return "Made with a newer Tavola.";
+  if (state === "removing") return "Removing…";
   return "Unknown";
+}
+
+export function campaignRemoveAvailable(state: string): boolean {
+  return state === "older" || state === "invalid" || state === "removing";
+}
+
+export function isUnsupportedCampaignState(state: string): boolean {
+  return (
+    state === "older" ||
+    state === "newer" ||
+    state === "invalid" ||
+    state === "removing" ||
+    state === "unsupported"
+  );
 }
 
 export interface HeadTied {
@@ -2107,7 +2419,6 @@ export const CAUSE_LOG_DISPLAY_LIMIT = 10;
 export const CAUSE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   check_miss: "Miss on check",
   move_shown: "Move shown",
-  move_changed: "Move changed",
   move_offscreen: "Move happened offscreen",
 });
 
@@ -2206,7 +2517,6 @@ export function turnMoveLine(
     }
     return move.outcome === "offscreen" ? `Offscreen (${pressureName})` : `World move (${pressureName})`;
   }
-  if (move.outcome === "changed") return `World move changed (${pressureName})`;
   if (move.outcome === "superseded") return `World move superseded (${pressureName})`;
   const delivery = move.delivery === 2 ? 2 : 1;
   return `A world move is pending (delivery ${delivery} of 2)`;
@@ -2217,7 +2527,7 @@ export type CorrectionRecordKind = (typeof CORRECTION_RECORD_KINDS)[number];
 
 export type CorrectionControl = "text" | "textarea" | "select" | "list";
 export type CorrectionOptionSource =
-  "questStatus" | "pressureStatus" | "factStatus" | "factKind" | "giver" | "pressureId";
+  "questStatus" | "pressureStatus" | "factStatus" | "factKind" | "giver" | "pressureId" | "yesNo";
 
 export interface CorrectionFieldDescriptor {
   field: string;
@@ -2232,6 +2542,12 @@ export interface CorrectionFieldDescriptor {
 
 const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
   { field: "name", label: "Name", control: "text", maxLength: PROBE_LIMITS.nameMax },
+  {
+    field: "knownToPlayer",
+    label: "Player knows the name",
+    control: "select",
+    optionSource: "yesNo",
+  },
   { field: "role", label: "Role", control: "text", optional: true, maxLength: PROBE_LIMITS.roleMax },
   {
     field: "summary",
@@ -2527,7 +2843,15 @@ export function staleDraftRows(
     .filter((descriptor) => Object.prototype.hasOwnProperty.call(draft.values, descriptor.field))
     .map((descriptor) => {
       const value = draft.values[descriptor.field] ?? "";
-      return { field: descriptor.field, label: descriptor.label, value: value === "" ? "(empty)" : value };
+      const shown =
+        descriptor.optionSource === "yesNo"
+          ? value === "true"
+            ? "Yes"
+            : value === "false"
+              ? "No"
+              : value
+          : value;
+      return { field: descriptor.field, label: descriptor.label, value: shown === "" ? "(empty)" : shown };
     });
 }
 
@@ -2639,7 +2963,9 @@ export function buildCorrectionEdit(
       continue;
     }
     if (descriptor.control === "select") {
-      if (draft !== base) changes[field] = draft;
+      if (draft !== base) {
+        changes[field] = descriptor.optionSource === "yesNo" ? draft === "true" : draft;
+      }
       continue;
     }
     if (draft === base) continue;
@@ -2705,6 +3031,7 @@ const FIELD_LABELS: Record<string, string> = {
   playerDescription: "Character description",
   contentBoundaries: "Content ratings / boundaries",
   narratorConnectionId: "Narrator connection",
+  recordsConnectionId: "Records connection",
   expectedRevision: "Revision",
   id: "Campaign ID",
   campaignId: "Campaign",
@@ -2755,6 +3082,134 @@ export function turnKindLabel(kind: string): string {
   if (kind === "roll") return "Roll";
   if (kind === "back_off") return "Back off";
   return kind;
+}
+
+export interface GmTimingSource {
+  requestedAt?: unknown;
+  startedAt?: unknown;
+  proseReadyAt?: unknown;
+}
+
+export interface GmTimingDisplay {
+  requestedAt: string;
+  startedAt: string;
+  proseReadyAt: string;
+  createdAt: string;
+  timeToStart: string | null;
+  timeToProse: string | null;
+  timeToSettle: string | null;
+}
+
+const GM_NOT_RECORDED = "Not recorded";
+
+function gmTimestampText(value: unknown): string {
+  return typeof value === "string" && value.trim().length > 0 ? value : GM_NOT_RECORDED;
+}
+
+function gmDurationText(start: unknown, end: unknown): string | null {
+  if (typeof start !== "string" || typeof end !== "string") return null;
+  const startMs = Date.parse(start);
+  const endMs = Date.parse(end);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
+  return formatElapsedTime(endMs - startMs);
+}
+
+// GM timing block. The timestamps come from the server clock. Durations are
+// shown only when both timestamps parse and stay in order.
+export function gmTimingDisplay(
+  timing: GmTimingSource | null | undefined,
+  createdAt: unknown,
+): GmTimingDisplay {
+  const source = timing && typeof timing === "object" ? timing : {};
+  return {
+    requestedAt: gmTimestampText(source.requestedAt),
+    startedAt: gmTimestampText(source.startedAt),
+    proseReadyAt: gmTimestampText(source.proseReadyAt),
+    createdAt: gmTimestampText(createdAt),
+    timeToStart: gmDurationText(source.requestedAt, source.startedAt),
+    timeToProse: gmDurationText(source.requestedAt, source.proseReadyAt),
+    timeToSettle: gmDurationText(source.requestedAt, createdAt),
+  };
+}
+
+export interface GmModelSource {
+  modelName?: unknown;
+  providerImplementation?: unknown;
+  usage?: {
+    promptTokens?: unknown;
+    outputTokens?: unknown;
+    reasoningTokens?: unknown;
+  } | null;
+  latencyMs?: unknown;
+  finishReason?: unknown;
+  repairAttempted?: unknown;
+  repairSucceeded?: unknown;
+}
+
+export interface GmModelDisplay {
+  modelName: string;
+  providerImplementation: string | null;
+  latencyText: string;
+  tokensText: string;
+  finishReason: string | null;
+  repairText: string | null;
+}
+
+function gmNonNegativeInteger(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+
+// Explicit allow-list for the GM model metrics. Unknown fields are ignored.
+export function gmModelDisplay(model: GmModelSource | null | undefined): GmModelDisplay | null {
+  if (!model || typeof model !== "object") return null;
+  const usage = model.usage && typeof model.usage === "object" ? model.usage : null;
+  const tokenText = (value: unknown): string => {
+    const token = gmNonNegativeInteger(value);
+    return token === null ? "not reported" : String(token);
+  };
+  const latency = gmNonNegativeInteger(model.latencyMs);
+  const modelName =
+    typeof model.modelName === "string" && model.modelName.trim().length > 0
+      ? model.modelName
+      : "Unknown model";
+  const provider =
+    typeof model.providerImplementation === "string" && model.providerImplementation.trim().length > 0
+      ? model.providerImplementation
+      : null;
+  const finishReason =
+    typeof model.finishReason === "string" && model.finishReason.trim().length > 0
+      ? model.finishReason
+      : null;
+  const repairText =
+    model.repairAttempted === true
+      ? model.repairSucceeded === true
+        ? "Repair succeeded"
+        : "Repair failed"
+      : model.repairAttempted === false
+        ? "No repair"
+        : null;
+  return {
+    modelName,
+    providerImplementation: provider,
+    latencyText: latency === null ? "Not reported" : `${latency} ms`,
+    tokensText: `Prompt ${tokenText(usage?.promptTokens)}, output ${tokenText(usage?.outputTokens)}, reasoning ${tokenText(usage?.reasoningTokens)}`,
+    finishReason,
+    repairText,
+  };
+}
+
+export function checkDecisionStatusLabel(status: unknown): string {
+  if (status === "check") return "Check called";
+  if (status === "none") return "No check";
+  if (status === "failed") return "Decision failed";
+  if (status === "copied") return "Check copied";
+  return typeof status === "string" && status.length > 0 ? status : GM_NOT_RECORDED;
+}
+
+export function recordsStatusLabel(status: unknown): string {
+  if (status === "applied") return "Records updated";
+  if (status === "failed") return "Records failed";
+  return typeof status === "string" && status.length > 0 ? status : GM_NOT_RECORDED;
 }
 
 export interface VersionEntryInput {

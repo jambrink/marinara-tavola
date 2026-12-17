@@ -1,7 +1,13 @@
 import type { CheckBand, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
-import type { ActActionKind, FactKind, PressureStatus, QuestKind, QuestStatus } from "../core/limits.ts";
-import type { ValidatedBeat, ValidatedChoice } from "../core/response.ts";
+import type {
+  ActActionKind,
+  FactKind,
+  PressureStatus,
+  QuestKind,
+  QuestStatus,
+  TurnSuggestion,
+} from "../core/limits.ts";
 import {
   clientError,
   mapApiError,
@@ -226,6 +232,7 @@ export interface ProgressSummary {
 export interface PublicNpcView {
   id: string;
   name: string;
+  knownToPlayer: boolean;
   role?: string;
   summary?: string;
   appearance?: string;
@@ -330,9 +337,9 @@ export interface TurnView {
   check: PublicCheckView | null;
   roll: TurnRollView | null;
   backOff: TurnBackOffView | null;
-  beats: ValidatedBeat[];
+  prose: string;
   recap: string;
-  choices: ValidatedChoice[];
+  suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
   stateAfter: PublicWorldSnapshot;
   model: TurnModelView | null;
@@ -419,8 +426,36 @@ export interface TurnPlansView {
   pendingCheck?: TurnPlansPendingCheck | null;
 }
 
+export interface TurnGmTiming {
+  requestedAt: string;
+  startedAt: string | null;
+  proseReadyAt: string | null;
+}
+
+export interface TurnGmCheckDecision {
+  status: "check" | "none" | "failed" | "copied" | string;
+  model: TurnModelView | null;
+  failureCode: string | null;
+}
+
+export interface TurnGmRecords {
+  status: "applied" | "failed" | string;
+  model: TurnModelView | null;
+  failureCode: string | null;
+}
+
+export interface TurnGmNotice {
+  code: string;
+  path: string;
+  message: string;
+}
+
 export interface TurnGmView {
   move: TurnPlansMove | null;
+  timing: TurnGmTiming;
+  checkDecision: TurnGmCheckDecision | null;
+  records: TurnGmRecords | null;
+  notices: TurnGmNotice[];
 }
 
 export interface TurnResponse {
@@ -472,6 +507,7 @@ export interface OpeningJobView {
   requestId: string | null;
   kind: string;
   status: string;
+  phase?: string;
   startedAt: string;
   elapsedMs: number;
   turnId?: string;
@@ -485,6 +521,8 @@ export interface CampaignCreateInput extends CampaignFieldsShape {
 export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
   expectedRevision: number;
   narratorConnectionId?: string | null;
+  recordsConnectionId?: string | null;
+  openingPlan?: string;
 }
 
 export function listCampaigns(signal?: AbortSignal): Promise<CampaignListResponse> {
@@ -505,6 +543,20 @@ export function patchCampaign(id: string, patch: CampaignPatchInput): Promise<Ca
     path: `/campaigns/${encodeURIComponent(id)}`,
     body: patch,
   });
+}
+
+export async function removeCampaign(campaignId: string): Promise<void> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/remove`,
+  });
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    (payload as { removed?: unknown }).removed !== true
+  ) {
+    throw new TavolaApiError(clientError("The remove response was not valid."));
+  }
 }
 
 export async function exportCampaignBackup(campaignId: string, signal?: AbortSignal): Promise<string> {

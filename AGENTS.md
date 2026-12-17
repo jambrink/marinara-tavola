@@ -9,7 +9,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.2.2
+npm run release:prepare -- --tag v0.3.0-beta
 ```
 
 - `npm run check` runs the Prettier check, the TypeScript check, and the source boundary check.
@@ -21,7 +21,7 @@ npm run release:prepare -- --tag v0.2.2
 
 ## Platform proof
 
-The platform proof has eight steps: `catalog`, `install`, `setup`, `story`, `history`, `backup`, `responsive`, and `secrets_scan`. The flow modules are below `scripts/platform/flows/`. The runner writes `platform-results.json`, `platform-summary.md`, and screenshots to the evidence directory. `scripts/platform/post-publish-check.mjs` checks the published GitHub catalog and release URL with an isolated Engine.
+The platform proof has eight steps: `catalog`, `install`, `setup`, `story`, `history`, `backup`, `responsive`, and `secrets_scan`. The flow modules are below `scripts/platform/flows/`. The runner writes `platform-results.json`, `platform-summary.md`, and screenshots to the evidence directory. `scripts/platform/post-publish-check.mjs` checks the published GitHub catalog and release URL with an isolated Engine. The `story` flow uses the scripted provider for Check decision, Narrator, and Records calls. It covers Say and Do, phase labels, Ideas, the Records Connection picker, a Records failure, a decided check with Roll, a second check with Back off, a correction, and GM notes. The `history` flow covers regeneration of an act with a check, versions, save points, and the History GM data block. The regenerated act makes no new decision call.
 
 Keep the platform proof free of private paths, private addresses, credentials, and personal Engine data.
 

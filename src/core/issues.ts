@@ -1,17 +1,11 @@
-import type { RefShape } from "./ref-shape.ts";
-import type { SemanticItemKind, SemanticViolationEffect } from "./semantic-effects.ts";
-
 export interface ValidationIssue {
   path: string;
   code: string;
   message: string;
-  refShape?: RefShape;
-  effect?: SemanticViolationEffect;
-  itemKind?: SemanticItemKind | null;
 }
 
-export function issue(path: string, code: string, message: string, refShape?: RefShape): ValidationIssue {
-  return refShape ? { path, code, message, refShape } : { path, code, message };
+export function issue(path: string, code: string, message: string): ValidationIssue {
+  return { path, code, message };
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {

@@ -12,6 +12,8 @@ import {
   connectionValueLabel,
   formatIssue,
   normalizeBackupError,
+  recordsModelDisplayLabel,
+  storyParagraphs,
   type CampaignTextField,
   type MappedError,
   type ServerIssue,
@@ -131,14 +133,19 @@ export function ConnectionModelLines({
   response,
   testIdPrefix,
   connectionLabel = "Connection",
+  recordsConnectionId = null,
+  recordsResponse = null,
 }: {
   connectionId: string | null;
   response: ConnectionModelResponse | null;
   testIdPrefix: string;
   connectionLabel?: string;
+  recordsConnectionId?: string | null;
+  recordsResponse?: ConnectionModelResponse | null;
 }) {
   const narrator = connectionModelLabel(response, connectionId) ?? "No connection selected.";
   const connectionValue = connectionValueLabel(response, connectionId);
+  const records = recordsModelDisplayLabel(recordsResponse, recordsConnectionId);
   return (
     <div data-testid={`${testIdPrefix}-models`}>
       <p>
@@ -151,8 +158,27 @@ export function ConnectionModelLines({
       </p>
       <p>
         <span className="tavola-label">Records: </span>
-        <span data-testid={`${testIdPrefix}-records-model`}>Same as Narrator</span>
+        <span data-testid={`${testIdPrefix}-records-model`}>{records}</span>
       </p>
+    </div>
+  );
+}
+
+export function StoryProse({ prose, testId }: { prose: string; testId?: string }) {
+  const paragraphs = storyParagraphs(prose);
+  return (
+    <div className="tavola-story" data-testid={testId}>
+      {paragraphs.map((paragraph, index) => (
+        <p key={index}>
+          {paragraph.segments.map((segment, segmentIndex) =>
+            segment.italic ? (
+              <em key={segmentIndex}>{segment.text}</em>
+            ) : (
+              <span key={segmentIndex}>{segment.text}</span>
+            ),
+          )}
+        </p>
+      ))}
     </div>
   );
 }

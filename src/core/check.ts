@@ -14,7 +14,7 @@ import { LOCAL_REF_PATTERN, PRESSURE_ID_PATTERN, PROBE_LIMITS, RNG_KEY_PATTERN }
 
 // Narrative checks are pure game rules. This module has no I/O and no Node
 // imports. Hashing is injected so tests and the server can share the same code.
-export const CHECK_RULES_VERSION = 1 as const;
+export const CHECK_RULES_VERSION = 2 as const;
 export const CHECK_ID_PATTERN = /^check:[1-9]\d{0,9}:[0-9a-f]{12}:0$/u;
 
 export const CHECK_BANDS = ["success", "cost", "miss"] as const;
@@ -711,13 +711,13 @@ export function wholeCheckPercents(distribution: CheckProbabilities): PublicChec
   };
 }
 
-// Only rules version 2 offers get a tier. Rules version 1 offers keep their
-// own dice and thresholds, so their tier is always null.
+// Rules 2 is the only rules set. The parameter stays for callers that carry a
+// stored rules version.
 export function checkTierForRulesVersion(
-  rulesVersion: number,
+  _rulesVersion: number,
   offer: Pick<CheckOffer, "count" | "sides" | "successAt" | "costAt">,
 ): CheckTier | null {
-  return rulesVersion === 2 ? checkTierFor(offer) : null;
+  return checkTierFor(offer);
 }
 
 export function publicCheckView(

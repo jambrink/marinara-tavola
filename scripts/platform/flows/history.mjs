@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
-import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, SCRIPTED_TRY_ROLL_OFFERS } from "../scripted-provider.mjs";
-import { checkIdFor, publicCheckView, rollCheck } from "../../../src/core/check.ts";
+import {
+  SCRIPTED_DECISIONS,
+  SCRIPTED_MARKERS,
+  SCRIPTED_MODEL_ID,
+  SCRIPTED_PROSE,
+  SCRIPTED_RECORDS,
+} from "../scripted-provider.mjs";
+import { checkIdFor, publicCheckView } from "../../../src/core/check.ts";
+import { offerForCheckTier } from "../../../src/core/decision.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { sha256Hex } from "../support.mjs";
 import {
   assertNoHiddenKeys,
+  assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
@@ -15,6 +23,61 @@ import {
 } from "./shared.mjs";
 
 const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
+const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];
+const HIDDEN_TURN_KEYS = ["timing", "checkDecision", "records", "seed", "rngKey"];
+
+function assertIso(value, label, allowNull = false) {
+  if (allowNull && value === null) return;
+  assert.ok(typeof value === "string" && !Number.isNaN(Date.parse(value)), `${label} is an ISO timestamp`);
+}
+
+async function readGmTurn(ctx, campaignId, turnId, label) {
+  const response = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}?gm=1`,
+  );
+  assert.equal(response.status, 200, `${label} gm turn status`);
+  assert.ok(response.json?.gm && typeof response.json.gm === "object", `${label} gm block present`);
+  assertNoHiddenKeys(response.json.gm, HIDDEN_GM_KEYS, `${label} gm block`);
+  return response.json;
+}
+
+async function waitForHistoryReady(element) {
+  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+}
+
+async function assertHistoryGmTiming(element, ui, label) {
+  await element.locator('[data-testid="history-gm-timing"]').waitFor({ state: "visible", timeout: 15_000 });
+  assertIso(await ui.textOf("history-gm-requested-at"), `${label} requested`);
+  assertIso(await ui.textOf("history-gm-started-at"), `${label} started`);
+  assertIso(await ui.textOf("history-gm-prose-ready-at"), `${label} prose ready`);
+  assertIso(await ui.textOf("history-gm-created-at"), `${label} created`);
+  for (const testId of [
+    "history-gm-time-to-start",
+    "history-gm-time-to-prose",
+    "history-gm-time-to-settle",
+  ]) {
+    const value = await ui.textOf(testId);
+    assert.match(value, /^\d+:\d{2}$/u, `${label} ${testId} is formatted`);
+  }
+}
+
+async function assertGmBlockHasNoDice(element, label) {
+  const gmSection = element.locator('[data-testid="history-turn-gm"]');
+  await gmSection.waitFor({ state: "visible", timeout: 15_000 });
+  const text = await gmSection.innerText();
+  assert.equal(
+    /\b(?:dice|total|band|result)\b/iu.test(text),
+    false,
+    `${label} GM block hides pre-rolled dice`,
+  );
+  assert.equal(await element.locator('[data-testid="roll-dice"]').count(), 0, `${label} has no dice rows`);
+  assert.equal(
+    await element.locator('[data-testid="history-turn-roll"]').count(),
+    0,
+    `${label} has no roll reveal`,
+  );
+}
 
 export async function runHistoryStep(ctx) {
   const page = await ensureBrowserPage(ctx);
@@ -22,6 +85,7 @@ export async function runHistoryStep(ctx) {
   const { element } = ui;
   const connection = await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
+  const providerStart = provider.totalCalls();
 
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
@@ -41,6 +105,7 @@ export async function runHistoryStep(ctx) {
   });
   const picked = await browserProof.selectConnectionViaUi(page, connection.displayName);
   assert.equal(picked.connectionText, SCRIPTED_MODEL_ID, "history Connection model selected");
+  const callsBeforeOpening = provider.totalCalls();
   const started = await browserProof.startCampaignViaUi(page);
   const campaignId = started.createBody.campaign.id;
   const openingTurnId = started.openingBody.turnId;
@@ -49,7 +114,8 @@ export async function runHistoryStep(ctx) {
   assert.match(campaignId, /^tavola:campaign:/u, "history campaign id");
   assert.ok(typeof openingTurnId === "string" && openingTurnId.length > 0, "history opening turn id");
   await browserProof.waitForPlay(page);
-  await element.locator('[data-testid="choice-0"]').waitFor({ state: "visible", timeout: 30_000 });
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
   const openingDetail = await waitForCampaignDetail(
     ctx,
     campaignId,
@@ -61,12 +127,18 @@ export async function runHistoryStep(ctx) {
   );
   assert.equal(openingDetail.state, "active", "history campaign active after opening");
   assert.equal(openingDetail.headTurn?.storyPoint, 1, "history opening story point");
+  const openingCalls = provider.callsSince(callsBeforeOpening);
+  assertScriptedCallKinds(openingCalls, ["narrator", "records"], "history opening");
+  assert.deepEqual(
+    openingCalls.map((call) => call.scenario),
+    ["opening", "opening"],
+    "history opening provider scenarios",
+  );
   const seed = await readRawCampaignSeed(ctx, campaignId);
 
   // Add one save point at the opening head through the History UI.
   await element.locator('[data-testid="tab-history"]').click();
-  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
-  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+  await waitForHistoryReady(element);
   const savePointName = "Opening checkpoint";
   await element.locator('[data-testid="savepoint-add-name"]').fill(savePointName);
   await ui.waitEnabled(element.locator('[data-testid="savepoint-add"]'), "save point Add is enabled");
@@ -96,32 +168,31 @@ export async function runHistoryStep(ctx) {
     timeout: 15_000,
   });
 
+  // GM notes stay on for the session and feed the History GM data block.
+  await browserProof.openCampaignTab(page, "people");
+  const gmToggle = element.locator('[data-testid="gm-notes-toggle"]');
+  await gmToggle.click();
+  await waitForCondition(
+    async () => (await gmToggle.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "History GM notes are on",
+  );
+  await element.locator('[data-testid="tab-history"]').click();
+  await waitForHistoryReady(element);
+  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
   await element.locator('[data-testid="tab-play"]').click();
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
-  // Try target: one check offer from the selected canned set.
-  const targetText = `Cross the flooded stair to the lantern tower. ${SCRIPTED_MARKERS.historyTry}`;
-  const targetUi = await browserProof.sendActViaUi(page, { kind: "try", text: targetText });
+  // Target act: a decided check left pending for regeneration.
+  const targetText = `Search the tower stair for the spare key. ${SCRIPTED_MARKERS.historyCheck}`;
+  const callsBeforeTarget = provider.totalCalls();
+  const targetUi = await browserProof.sendActViaUi(page, { kind: "do", text: targetText });
   const targetTurnId = targetUi.body.turnId;
   const targetRequestId = targetUi.body.requestId;
   const targetJobId = targetUi.body.jobId;
   assert.ok(typeof targetTurnId === "string" && targetTurnId.length > 0, "target turn id");
   assert.equal(targetUi.requestBody?.expectedHeadRequestId, openingRequestId, "target expected head");
-  assert.deepEqual(targetUi.requestBody?.action, { kind: "try", text: targetText }, "target action");
-  const targetStoryPoint = openingDetail.headTurn.storyPoint + 1;
-  const targetRngKey = deriveRngKey(seed, targetTurnId);
-  const targetCheckId = checkIdFor(targetStoryPoint, targetRngKey);
-  const historyOffer = SCRIPTED_TRY_ROLL_OFFERS.find(
-    (offer) => rollCheck({ seed, checkId: targetCheckId, offer, sha256: sha256Hex }).band === "miss",
-  );
-  assert.ok(historyOffer, "a canned Try offer yields a Miss for the history target");
-  const expectedTargetResult = rollCheck({
-    seed,
-    checkId: targetCheckId,
-    offer: historyOffer,
-    sha256: sha256Hex,
-  });
-  provider.provideCheckOffer("historyTry", historyOffer);
+  assert.deepEqual(targetUi.requestBody?.action, { kind: "do", text: targetText }, "target action");
   await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
   const targetDetail = await waitForCampaignDetail(
     ctx,
@@ -134,28 +205,39 @@ export async function runHistoryStep(ctx) {
   );
   assert.equal(targetDetail.progress.nodeCount, 2, "target created the second Progress node");
   assert.equal(targetDetail.headTurn?.kind, "act", "target head kind");
-  assert.equal(targetDetail.headTurn?.storyPoint, targetStoryPoint, "target story point");
-  assert.deepEqual(targetDetail.headTurn?.action, { kind: "try", text: targetText }, "target action");
-  const targetCalls = provider.callsForScenario("historyTry");
-  assert.equal(targetCalls.length, 1, "target made one provider call");
-  assert.equal(targetCalls[0].outcome, "completed", "target provider call completed");
-
+  assert.equal(targetDetail.headTurn?.storyPoint, 2, "target story point");
+  assert.deepEqual(targetDetail.headTurn?.action, { kind: "do", text: targetText }, "target action");
+  const targetCalls = provider.callsSince(callsBeforeTarget);
+  assertScriptedCallKinds(targetCalls, ["decision", "narrator", "records"], "history target");
+  assert.deepEqual(
+    targetCalls.map((call) => call.scenario),
+    ["historyCheck", "historyCheck", "historyCheck"],
+    "history target provider scenarios",
+  );
+  const targetOffer = offerForCheckTier(SCRIPTED_DECISIONS.historyCheck);
+  const targetCheckId = checkIdFor(2, deriveRngKey(seed, targetTurnId));
+  const expectedPublicCheck = publicCheckView({
+    id: targetCheckId,
+    offer: targetOffer,
+    rulesVersion: 2,
+  });
   const targetTurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}`,
   );
   assert.equal(targetTurnResponse.status, 200, "target turn view status");
   const targetView = targetTurnResponse.json?.turn;
-  const expectedPublicCheck = publicCheckView({
-    id: targetCheckId,
-    offer: historyOffer,
-    rulesVersion: 1,
-  });
+  assert.equal(targetView?.prose, SCRIPTED_PROSE.historyCheck, "target turn prose");
+  assert.deepEqual(targetView?.suggestions, [], "check-offer act drops Records Ideas");
   assert.deepEqual(
     targetView?.stateAfter?.pendingCheck,
     expectedPublicCheck,
     "target public pending check matches the public view",
   );
+  assert.deepEqual(targetView?.check, expectedPublicCheck, "target public turn check matches");
   assertNoHiddenKeys(targetView, HIDDEN_CHECK_KEYS, "target turn view");
+  assertNoHiddenKeys(targetView, HIDDEN_TURN_KEYS, "target turn view");
+  assert.equal(await ui.textOf("check-tier"), "Hard", "target check tier");
+  assert.equal(await ui.textOf("check-action"), `Your action: ${targetText}`, "target check action line");
 
   // A no-model correction at the target head. It copies the pending check.
   const correctionSummary = "Keeps the harbor log and watches the rising stair.";
@@ -207,7 +289,7 @@ export async function runHistoryStep(ctx) {
   );
   assert.equal(correctionDetail.progress.nodeCount, 3, "correction added the third Progress node");
   assert.equal(correctionDetail.headTurn?.kind, "correction", "correction head kind");
-  assert.equal(correctionDetail.headTurn?.storyPoint, targetStoryPoint, "correction story point");
+  assert.equal(correctionDetail.headTurn?.storyPoint, 2, "correction story point");
   const correctionTurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(correctionTurnId)}`,
   );
@@ -225,18 +307,19 @@ export async function runHistoryStep(ctx) {
     (correctionView?.notices ?? []).some((entry) => entry.code === "correction_applied"),
     "correction notice present",
   );
+  assertNoHiddenKeys(correctionView, HIDDEN_CHECK_KEYS, "correction turn view");
 
-  // Regenerate the target through History. The sibling copies the stored check.
+  // Regenerate the target through History. The sibling copies the stored check and makes no decision call.
   await element.locator('[data-testid="tab-history"]').click();
-  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
-  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
-  const targetEntry = element.locator(`[data-testid="history-entry-${targetTurnId}"]`);
+  await waitForHistoryReady(element);
+  const targetEntry = element.locator(`[data-testid="history-entry-${targetTurnId}"]`).first();
   await targetEntry.waitFor({ state: "visible", timeout: 20_000 });
   await targetEntry.click();
   await element
     .locator('[data-testid="history-turn-action"]')
     .filter({ hasText: targetText })
     .waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-turn-check"]').waitFor({ state: "visible", timeout: 15_000 });
   const regenerateButton = element.locator('[data-testid="history-regenerate"]');
   await ui.waitEnabled(regenerateButton, "History Regenerate button is enabled");
   await regenerateButton.click();
@@ -244,6 +327,10 @@ export async function runHistoryStep(ctx) {
     .locator('[data-testid="history-regenerate-confirm-panel"]')
     .waitFor({ state: "visible", timeout: 10_000 });
   const regenerateCallsBefore = provider.totalCalls();
+  const decisionsBeforeRegenerate = provider
+    .callsForScenario("historyCheck")
+    .filter((call) => call.callKind === "decision").length;
+  assert.equal(decisionsBeforeRegenerate, 1, "target made one Check decision call");
   const regenerateResponsePromise = page.waitForResponse(
     (candidate) =>
       candidate.request().method() === "POST" &&
@@ -263,7 +350,7 @@ export async function runHistoryStep(ctx) {
   const regenerateRequestId = regenerateBody.requestId;
   const regenerateJobId = regenerateBody.jobId;
   assert.ok(typeof siblingTurnId === "string" && siblingTurnId.length > 0, "sibling turn id");
-  assert.equal(regenerateRequest?.targetTurnId, targetTurnId, "UI regenerate targets the Try turn");
+  assert.equal(regenerateRequest?.targetTurnId, targetTurnId, "UI regenerate targets the check act");
   assert.equal(
     regenerateRequest?.expectedHeadRequestId,
     correctionRequestId,
@@ -280,14 +367,22 @@ export async function runHistoryStep(ctx) {
     "history sibling head",
     45_000,
   );
-  const regenerateCalls = provider.callsForScenario("historyRegenerate");
-  assert.equal(regenerateCalls.length, 1, "history regeneration made one provider call");
-  assert.equal(regenerateCalls[0].outcome, "completed", "history regeneration provider call completed");
+  const regenerateCalls = provider.callsSince(regenerateCallsBefore);
+  assertScriptedCallKinds(regenerateCalls, ["narrator", "records"], "History regeneration");
   assert.deepEqual(
-    regenerateCalls[0].signals?.regenerationFacts?.copiedCheck,
-    historyOffer,
-    "regeneration prompt copied the target check offer",
+    regenerateCalls.map((call) => call.scenario),
+    ["historyCheck", "historyCheck"],
+    "History regeneration provider scenarios",
   );
+  assert.deepEqual(
+    regenerateCalls.map((call) => call.kindIndex),
+    [2, 2],
+    "History regeneration used the second prose and Records replies",
+  );
+  const decisionsAfterRegenerate = provider
+    .callsForScenario("historyCheck")
+    .filter((call) => call.callKind === "decision").length;
+  assert.equal(decisionsAfterRegenerate, 1, "regeneration made no new Check decision call");
   const siblingTurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(siblingTurnId)}`,
   );
@@ -295,29 +390,135 @@ export async function runHistoryStep(ctx) {
   const siblingView = siblingTurnResponse.json?.turn;
   assert.equal(siblingView?.kind, "act", "sibling kind");
   assert.equal(siblingView?.parentId, openingTurnId, "sibling parent is the opening");
-  assert.equal(siblingView?.storyPoint, targetStoryPoint, "sibling story point");
-  assert.deepEqual(siblingView?.action, { kind: "try", text: targetText }, "sibling action");
+  assert.equal(siblingView?.storyPoint, 2, "sibling story point");
+  assert.deepEqual(siblingView?.action, { kind: "do", text: targetText }, "sibling action");
+  assert.equal(siblingView?.prose, SCRIPTED_PROSE.historyRegenerate, "sibling has new prose");
+  assert.equal(siblingView?.recap, SCRIPTED_RECORDS.historyRegenerate.recap, "sibling has new recap");
+  assert.deepEqual(siblingView?.suggestions, [], "a regenerated act with a copied check drops Ideas");
   assert.deepEqual(
     siblingView?.stateAfter?.pendingCheck,
     expectedPublicCheck,
     "sibling copies the target pending check",
   );
-  const siblingNoticeCodes = (siblingView?.notices ?? []).map((entry) => entry.code);
-  assert.equal(
-    siblingNoticeCodes.includes("regenerate_check_ignored"),
-    true,
-    "sibling records the ignored conflicting model check",
-  );
+  assert.deepEqual(siblingView?.check, expectedPublicCheck, "sibling public check matches");
   assertNoHiddenKeys(siblingView, HIDDEN_CHECK_KEYS, "sibling turn view");
+  assertNoHiddenKeys(siblingView, HIDDEN_TURN_KEYS, "sibling turn view");
   const oldTargetRead = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}`,
   );
   assert.equal(oldTargetRead.status, 200, "old target turn remains readable");
 
-  await element.locator(`[data-testid="history-entry-${siblingTurnId}"]`).waitFor({
-    state: "visible",
-    timeout: 20_000,
-  });
+  // History GM data block: timing, check decision, Records metrics, and no pre-rolled dice.
+  const siblingEntry = element.locator(`[data-testid="history-entry-${siblingTurnId}"]`).first();
+  await siblingEntry.waitFor({ state: "visible", timeout: 20_000 });
+  await siblingEntry.click();
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "The tower stair is cold under your hand." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
+  await assertHistoryGmTiming(element, ui, "sibling");
+  assert.equal(
+    await ui.textOf("history-gm-check-decision-status"),
+    "Check copied",
+    "sibling decision status",
+  );
+  assert.equal(
+    (
+      (await element.locator('[data-testid="history-gm-check-decision-model-no-model"]').textContent()) ?? ""
+    ).trim(),
+    "No model response recorded.",
+    "sibling copied check has no model response",
+  );
+  assert.equal(await ui.textOf("history-gm-records-status"), "Records updated", "sibling records status");
+  const siblingRecordsModel = await element.locator('[data-testid="history-gm-records-model"]').innerText();
+  assert.ok(siblingRecordsModel.includes(SCRIPTED_MODEL_ID), "sibling Records model name");
+  assert.ok(siblingRecordsModel.includes("Latency"), "sibling Records latency field");
+  assert.ok(siblingRecordsModel.includes("Tokens"), "sibling Records tokens field");
+  await assertGmBlockHasNoDice(element, "sibling");
+  const siblingGm = await readGmTurn(ctx, campaignId, siblingTurnId, "sibling");
+  assertIso(siblingGm.gm.timing?.requestedAt, "sibling requestedAt");
+  assertIso(siblingGm.gm.timing?.startedAt, "sibling startedAt");
+  assertIso(siblingGm.gm.timing?.proseReadyAt, "sibling proseReadyAt");
+  assert.equal(siblingGm.gm.checkDecision?.status, "copied", "sibling GM decision status");
+  assert.equal(siblingGm.gm.checkDecision?.model, null, "sibling GM decision model is null");
+  assert.equal(siblingGm.gm.records?.status, "applied", "sibling GM records status");
+  assert.equal(siblingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "sibling GM Records model");
+  assertNoHiddenKeys(siblingGm.turn.stateAfter?.pendingCheck, HIDDEN_CHECK_KEYS, "sibling GM pending check");
+
+  const openingEntry = element.locator(`[data-testid="history-entry-${openingTurnId}"]`).first();
+  await openingEntry.click();
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "Fog rolls over the harbor" })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await assertHistoryGmTiming(element, ui, "opening history");
+  assert.equal(
+    await element.locator('[data-testid="history-gm-check-decision"]').count(),
+    0,
+    "opening has no decision block",
+  );
+  const openingTurnText = await element.locator('[data-testid="history-selected-turn"]').innerText();
+  assert.ok(openingTurnText.includes("No check decision for this turn."), "opening GM decision text");
+  assert.equal(
+    await ui.textOf("history-gm-records-status"),
+    "Records updated",
+    "opening history records status",
+  );
+  const openingRecordsModel = await element.locator('[data-testid="history-gm-records-model"]').innerText();
+  assert.ok(openingRecordsModel.includes(SCRIPTED_MODEL_ID), "opening history Records model");
+  await assertGmBlockHasNoDice(element, "opening history");
+  const openingGm = await readGmTurn(ctx, campaignId, openingTurnId, "opening history");
+  assertIso(openingGm.gm.timing?.requestedAt, "opening history requestedAt");
+  assert.equal(openingGm.gm.checkDecision, null, "opening GM check decision is null");
+  assert.equal(openingGm.gm.records?.status, "applied", "opening GM records applied");
+  assert.equal(openingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "opening GM Records model");
+
+  const correctionEntry = element.locator(`[data-testid="history-entry-${correctionTurnId}"]`).first();
+  await correctionEntry.click();
+  await element
+    .locator('[data-testid="history-turn-correction-edits"]')
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
+  assertIso(await ui.textOf("history-gm-requested-at"), "correction history requested");
+  assert.equal(await ui.textOf("history-gm-started-at"), "Not recorded", "correction history startedAt");
+  assert.equal(
+    await ui.textOf("history-gm-prose-ready-at"),
+    "Not recorded",
+    "correction history proseReadyAt",
+  );
+  assertIso(await ui.textOf("history-gm-created-at"), "correction history created");
+  assert.equal(
+    await element.locator('[data-testid="history-gm-time-to-start"]').count(),
+    0,
+    "correction has no time-to-start duration",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-gm-check-decision"]').count(),
+    0,
+    "correction has no decision",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-gm-records"]').count(),
+    0,
+    "correction has no Records step",
+  );
+  const correctionTurnText = await element.locator('[data-testid="history-selected-turn"]').innerText();
+  assert.ok(correctionTurnText.includes("No check decision for this turn."), "correction GM decision text");
+  assert.ok(correctionTurnText.includes("No Records step for this turn."), "correction GM Records text");
+  await assertGmBlockHasNoDice(element, "correction history");
+  const correctionGm = await readGmTurn(ctx, campaignId, correctionTurnId, "correction history");
+  assert.equal(correctionGm.gm.checkDecision, null, "correction GM check decision is null");
+  assert.equal(correctionGm.gm.records, null, "correction GM records is null");
+  assertIso(correctionGm.gm.timing?.requestedAt, "correction GM requestedAt");
+  assert.equal(correctionGm.gm.timing?.startedAt, null, "correction GM startedAt is null");
+  assert.equal(correctionGm.gm.timing?.proseReadyAt, null, "correction GM proseReadyAt is null");
+
+  await siblingEntry.click();
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "The tower stair is cold under your hand." })
+    .waitFor({ state: "visible", timeout: 15_000 });
   await ui.capture("platform-history.png", '[data-testid="history-path"]', {
     block: "center",
     mustBeVisible: ['[data-testid="history-path"]'],
@@ -339,6 +540,43 @@ export async function runHistoryStep(ctx) {
     "Previous version head",
   );
   assert.equal(provider.totalCalls(), previousCallsBefore, "Previous version made no provider call");
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "At the foot of the tower stair" })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
+  await assertHistoryGmTiming(element, ui, "target");
+  assert.equal(await ui.textOf("history-gm-check-decision-status"), "Check called", "target decision status");
+  const targetDecisionModel = await element
+    .locator('[data-testid="history-gm-check-decision-model"]')
+    .innerText();
+  assert.ok(targetDecisionModel.includes(SCRIPTED_MODEL_ID), "target decision model name");
+  assert.ok(targetDecisionModel.includes("Latency"), "target decision latency");
+  assert.ok(targetDecisionModel.includes("Tokens"), "target decision tokens");
+  assert.ok(targetDecisionModel.includes("No repair"), "target decision repair flag");
+  assert.equal(await ui.textOf("history-gm-records-status"), "Records updated", "target Records status");
+  const targetRecordsModel = await element.locator('[data-testid="history-gm-records-model"]').innerText();
+  assert.ok(targetRecordsModel.includes(SCRIPTED_MODEL_ID), "target Records model name");
+  await assertGmBlockHasNoDice(element, "target");
+  assert.equal(
+    await element.locator('[data-testid="history-turn-check"]').isVisible(),
+    true,
+    "target shows the public check offer",
+  );
+  const targetGm = await readGmTurn(ctx, campaignId, targetTurnId, "target");
+  assertIso(targetGm.gm.timing?.requestedAt, "target requestedAt");
+  assertIso(targetGm.gm.timing?.startedAt, "target startedAt");
+  assertIso(targetGm.gm.timing?.proseReadyAt, "target proseReadyAt");
+  assert.equal(targetGm.gm.checkDecision?.status, "check", "target GM decision status");
+  assert.equal(targetGm.gm.checkDecision?.model?.modelName, SCRIPTED_MODEL_ID, "target GM decision model");
+  assert.equal(targetGm.gm.records?.status, "applied", "target GM records status");
+  assert.equal(targetGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "target GM records model");
+  assert.deepEqual(
+    targetGm.turn.stateAfter?.pendingCheck,
+    expectedPublicCheck,
+    "target GM view keeps the public pending check view",
+  );
+  assertNoHiddenKeys(targetGm.turn.stateAfter?.pendingCheck, HIDDEN_CHECK_KEYS, "target GM pending check");
 
   // Save point load moves the head to the opening turn.
   const loadButton = element.locator(`[data-testid="savepoint-load-${savePointId}"]`);
@@ -359,6 +597,7 @@ export async function runHistoryStep(ctx) {
     async () =>
       (await element
         .locator(`[data-testid="history-entry-${openingTurnId}"]`)
+        .first()
         .getAttribute("aria-current")) === "true",
     20_000,
     "History marked the loaded save point head as current",
@@ -367,7 +606,7 @@ export async function runHistoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "A fresh scripted campaign opened and stored one save point at the opening head. A Try turn showed a stored check. A no-model correction copied the pending check. History regeneration created a sibling that kept the target check and recorded the ignored model check. Previous version and save-point load moved the head without provider calls.",
+      "A fresh scripted campaign opened with Narrator and Records calls. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no new decision call. The History GM block showed timing, check decision status and model metrics, and Records status and model metrics without pre-rolled dice. Previous version and save-point load moved the head without provider calls.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle,
@@ -376,6 +615,11 @@ export async function runHistoryStep(ctx) {
       requestId: openingRequestId,
       jobId: openingJobId,
       storyPoint: 1,
+      providerCalls: openingCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
     savePoint: {
       id: savePointId,
@@ -386,17 +630,21 @@ export async function runHistoryStep(ctx) {
       turnId: targetTurnId,
       requestId: targetRequestId,
       jobId: targetJobId,
-      storyPoint: targetStoryPoint,
+      storyPoint: 2,
       checkId: targetCheckId,
+      tierLabel: "Hard",
       publicCheck: expectedPublicCheck,
-      expectedBand: expectedTargetResult.band,
-      providerCalls: targetCalls.length,
+      providerCalls: targetCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
     },
     correction: {
       turnId: correctionTurnId,
       requestId: correctionRequestId,
       providerCalls: 0,
-      storyPoint: targetStoryPoint,
+      storyPoint: 2,
       modelNull: true,
       copiedPendingCheck: true,
     },
@@ -406,9 +654,24 @@ export async function runHistoryStep(ctx) {
       jobId: regenerateJobId,
       copiedCheckInPrompt: true,
       pendingCheckEqual: true,
-      ignoredConflictNotice: true,
+      newProse: true,
+      decisionCallsUnchanged: true,
       oldTargetReadable: true,
-      providerCalls: regenerateCalls.length,
+      providerCalls: regenerateCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        kindIndex: call.kindIndex,
+        outcome: call.outcome,
+      })),
+    },
+    gmData: {
+      timingShown: true,
+      checkDecisionModelMetricsShown: true,
+      recordsModelMetricsShown: true,
+      copiedDecisionShown: true,
+      openingHasNoDecision: true,
+      correctionHasNoModelOrRecords: true,
+      noPreRolledDice: true,
     },
     previousVersion: {
       toHead: targetTurnId,
@@ -420,6 +683,13 @@ export async function runHistoryStep(ctx) {
       providerCalls: 0,
     },
     providerCalls: providerSummary,
+    providerCallSequence: provider.callsSince(providerStart).map((call) => ({
+      callKind: call.callKind,
+      scenario: call.scenario,
+      kindIndex: call.kindIndex,
+      isRepair: call.isRepair,
+      outcome: call.outcome,
+    })),
     screenshotChecks: ui.screenshotChecks,
     screenshots: ui.screenshots,
   };

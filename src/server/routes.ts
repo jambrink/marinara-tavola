@@ -64,6 +64,10 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     wrap((request) => service.handleStartOpening(request.params?.id, request.body)),
   );
   app.post(
+    "/campaigns/:id/remove",
+    wrap((request) => service.handleRemoveCampaign(request.params?.id)),
+  );
+  app.post(
     "/campaigns/:id/turns",
     wrap((request) => service.handleStartAct(request.params?.id, request.body)),
   );

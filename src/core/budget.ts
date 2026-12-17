@@ -1,7 +1,7 @@
 import { canonicalJsonLength } from "./canonical.ts";
 import type { ValidationOptions } from "./issues.ts";
 import { clonePendingCheck } from "./check.ts";
-import { RULES_V1, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
+import { RULES, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
 import {
   clonePendingMove,
   validateWorldSnapshot,
@@ -47,7 +47,7 @@ export interface TurnBudgetFailure {
 export type TurnBudgetResult = TurnBudgetSuccess | TurnBudgetFailure;
 
 function rulesBudget(rulesVersion: number): RulesTable {
-  return rulesForVersion(rulesVersion) ?? RULES_V1;
+  return rulesForVersion(rulesVersion) ?? RULES;
 }
 
 export function snapshotBudgetCharacters(rulesVersion: number = RULES_VERSION): number {

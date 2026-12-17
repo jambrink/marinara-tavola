@@ -3,6 +3,30 @@ import type { ProgressNode } from "./progress.ts";
 
 // Pure history and version helpers. This module has no I/O and no Node imports.
 
+interface AncestorNode {
+  turnId: string;
+  parentId: string | null;
+  kind: string;
+}
+
+// The nearest non-correction ancestor of a parent node. Corrections are
+// transparent copies, so Rules 2 move selection and prompt delivery skip back
+// over them to the turn that actually stands for the story point.
+export function skipAncestor<T extends AncestorNode>(nodes: readonly T[], parentId: string | null): T | null {
+  if (parentId === null) return null;
+  const byId = new Map(nodes.map((node) => [node.turnId, node]));
+  let cursor: string | null = parentId;
+  const visited = new Set<string>();
+  while (cursor !== null && !visited.has(cursor)) {
+    visited.add(cursor);
+    const node = byId.get(cursor);
+    if (!node) return null;
+    if (node.kind !== "correction") return node;
+    cursor = node.parentId;
+  }
+  return null;
+}
+
 // Versions of a node are indexed non-correction nodes with the same parent and
 // versionKey. Corrections are transparent copies, not versions.
 export function versionGroupForNode(

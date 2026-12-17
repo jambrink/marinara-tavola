@@ -60,6 +60,7 @@ export const CORRECTION_PROTECTED_FIELDS: ReadonlySet<string> = new Set([
 
 export interface NpcCorrectionChanges {
   name?: string;
+  knownToPlayer?: boolean;
   role?: string | null;
   summary?: string | null;
   appearance?: string | null;
@@ -145,6 +146,7 @@ export type CorrectionApplyResult =
 
 const NPC_FIELDS = [
   "appearance",
+  "knownToPlayer",
   "name",
   "nextAction",
   "role",
@@ -258,6 +260,16 @@ function validateFields(
       fieldCount += 1;
       const value = checkText(rawChanges.name, `${recordPath}.name`, PROBE_LIMITS.nameMax, errors);
       if (value !== undefined) built.name = value;
+    }
+    if ("knownToPlayer" in rawChanges) {
+      fieldCount += 1;
+      if (typeof rawChanges.knownToPlayer !== "boolean") {
+        errors.push(
+          issue(`${recordPath}.knownToPlayer`, "npc.knownToPlayer", "Known to player must be a boolean."),
+        );
+      } else {
+        built.knownToPlayer = rawChanges.knownToPlayer;
+      }
     }
     for (const [key, max] of [
       ["role", PROBE_LIMITS.roleMax],
@@ -662,6 +674,7 @@ export function applyValidatedCorrection(
       for (const key of NPC_FIELDS) {
         if (!(key in edit.changes)) continue;
         const value = (edit.changes as Record<string, unknown>)[key];
+        if (value === undefined) continue;
         if (value === null) delete target[key];
         else target[key] = value;
       }

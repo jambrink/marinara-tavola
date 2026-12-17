@@ -31,12 +31,19 @@ import type {
 } from "./host-types.ts";
 import { BackupManager } from "./backup.ts";
 import { historyViewFor, type HistoryBusyView } from "./history.ts";
-import { bodyTooLarge, invalidInput, issue, jsonByteLength, type RouteResult } from "./http.ts";
+import {
+  bodyTooLarge,
+  invalidInput,
+  issue,
+  jsonByteLength,
+  unsupportedCampaign,
+  type RouteResult,
+} from "./http.ts";
 import { REQUEST_ID_PATTERN, isValidJobId, sha256Hex } from "./identity.ts";
 import { JobManager, type JobManagerOptions } from "./jobs.ts";
 import { CampaignQueue } from "./queue.ts";
 import { recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
-import { PACKAGE_ID, TavolaDocumentStore } from "./store.ts";
+import { PACKAGE_ID, TavolaDocumentStore, worstUnsupportedCampaignReason } from "./store.ts";
 import {
   TurnPipeline,
   validateActBody,
@@ -62,7 +69,7 @@ export const ACTION_TEXT_MAX = 2000;
 const CAMPAIGN_SUMMARY_LIMIT = 200;
 const CAMPAIGN_SUMMARY_TITLE_MAX = 120;
 
-export type CampaignState = "draft" | "active" | "running" | "invalid" | "unsupported";
+export type CampaignState = "draft" | "active" | "running" | "older" | "newer" | "invalid" | "removing";
 
 export interface TavolaServiceDeps {
   documents: CapabilityDocumentStore;
@@ -313,16 +320,59 @@ export class TavolaService {
     return isValidCampaignSeed(seed) ? seed : nodeRandomBytes(16).toString("hex");
   }
 
-  // Runs once per process per campaign under the campaign queue.
-  private async recoverFirstTouchWithCampaign(campaign: Campaign): Promise<void> {
-    if (this.recovered.has(campaign.id)) return;
-    if (campaign.lifecycle === "importing") return;
+  // Runs once per process per campaign under the campaign queue. A failure
+  // leaves the campaign untouched so every route can report it.
+  private async recoverFirstTouchWithCampaign(campaign: Campaign): Promise<
+    | { ok: true }
+    | {
+        ok: false;
+        kind: "older" | "newer" | "invalid" | "invalid_progress" | "conflict";
+        result: RouteResult;
+      }
+  > {
+    if (this.recovered.has(campaign.id)) return { ok: true };
+    if (campaign.lifecycle === "importing") return { ok: true };
     const outcome = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
     if (!outcome.ok) {
-      if (outcome.reason === "conflict") return;
-      this.logger.warn("Tavola could not recover progress for campaign %s", campaign.id);
+      if (outcome.reason === "unsupported") {
+        return { ok: false, kind: outcome.kind, result: unsupportedCampaign(outcome.kind) };
+      }
+      if (outcome.reason === "invalid_progress") {
+        return { ok: false, kind: "invalid_progress", result: storedInvalid() };
+      }
+      // A concurrent writer changed the revision. Recovery can retry later.
+      return { ok: true };
     }
     this.recovered.add(campaign.id);
+    return { ok: true };
+  }
+
+  private summaryStateForUnsupported(
+    reason: "older" | "newer" | "invalid",
+    removing: boolean,
+  ): CampaignState {
+    if (reason === "newer") return "newer";
+    if (removing) return "removing";
+    return reason === "older" ? "older" : "invalid";
+  }
+
+  private summaryBase(
+    record: CapabilityDocumentRecord,
+    title: string,
+    state: CampaignState,
+    latestRecap: string | null,
+    updatedAt: string,
+    lastActivityAt: string,
+  ): CampaignSummary {
+    return {
+      id: record.id,
+      title: title.slice(0, CAMPAIGN_SUMMARY_TITLE_MAX),
+      state,
+      latestRecap,
+      updatedAt,
+      lastActivityAt,
+      revision: record.revision,
+    };
   }
 
   private async listCampaigns(): Promise<RouteResult> {
@@ -331,15 +381,18 @@ export class TavolaService {
     for (const record of records) {
       const parsed = this.store.parseCampaignRecord(record);
       if (!parsed.ok) {
-        campaigns.push({
-          id: record.id,
-          title: (typeof record.name === "string" ? record.name : "").slice(0, CAMPAIGN_SUMMARY_TITLE_MAX),
-          state: parsed.reason === "unsupported" ? "unsupported" : "invalid",
-          latestRecap: null,
-          updatedAt: record.updatedAt,
-          lastActivityAt: record.updatedAt,
-          revision: record.revision,
-        });
+        const title = typeof record.name === "string" ? record.name : "";
+        const reason = await worstUnsupportedCampaignReason(this.store, record.id, parsed.reason);
+        campaigns.push(
+          this.summaryBase(
+            record,
+            title,
+            this.summaryStateForUnsupported(reason, parsed.removing),
+            null,
+            record.updatedAt,
+            record.updatedAt,
+          ),
+        );
         continue;
       }
       const campaign = parsed.campaign;
@@ -347,41 +400,85 @@ export class TavolaService {
         await this.backups.cleanupIfInterrupted(campaign.id);
         continue;
       }
-      const progressRead = await this.queue.run(campaign.id, async () => {
-        await this.recoverFirstTouchWithCampaign(campaign);
-        return this.store.readProgress(campaign.id);
+      // Classify Progress and the head Turn before any recovery write.
+      const progressRead = await this.store.readProgress(campaign.id);
+      if (!progressRead.ok) {
+        campaigns.push(
+          this.summaryBase(
+            record,
+            campaign.title,
+            this.summaryStateForUnsupported(progressRead.reason, false),
+            null,
+            campaign.updatedAt,
+            campaign.updatedAt,
+          ),
+        );
+        continue;
+      }
+      let unsupportedHead: "older" | "newer" | "invalid" | null = null;
+      if (progressRead.progress?.headTurnId !== null && progressRead.progress?.headTurnId !== undefined) {
+        const headRead = await this.store.readTurn(progressRead.progress.headTurnId);
+        if (!headRead.ok && headRead.reason !== "not_found") unsupportedHead = headRead.reason;
+      }
+      if (unsupportedHead !== null) {
+        campaigns.push(
+          this.summaryBase(
+            record,
+            campaign.title,
+            this.summaryStateForUnsupported(unsupportedHead, false),
+            null,
+            campaign.updatedAt,
+            campaign.updatedAt,
+          ),
+        );
+        continue;
+      }
+      const loaded = await this.queue.run(campaign.id, async () => {
+        const recovery = await this.recoverFirstTouchWithCampaign(campaign);
+        if (!recovery.ok) return { ok: false as const, recovery };
+        const after = await this.store.readProgress(campaign.id);
+        if (!after.ok) return { ok: false as const, recovery: null, readReason: after.reason };
+        return { ok: true as const, progressRead: after };
       });
+      if (!loaded.ok) {
+        const state =
+          loaded.recovery !== null
+            ? loaded.recovery.kind === "older" ||
+              loaded.recovery.kind === "newer" ||
+              loaded.recovery.kind === "invalid"
+              ? this.summaryStateForUnsupported(loaded.recovery.kind, false)
+              : "invalid"
+            : this.summaryStateForUnsupported(loaded.readReason, false);
+        campaigns.push(
+          this.summaryBase(record, campaign.title, state, null, campaign.updatedAt, campaign.updatedAt),
+        );
+        continue;
+      }
+      const afterRead = loaded.progressRead;
       let state: CampaignState;
       let latestRecap: string | null = null;
       let headCreatedAt: string | null = null;
-      if (!progressRead.ok) {
-        state = "invalid";
-      } else {
-        const progress = progressRead.progress;
-        let headInvalid = false;
-        if (progress && progress.headTurnId !== null) {
-          const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
-          if (node) {
-            latestRecap = node.recap;
-            headCreatedAt = node.createdAt;
-          }
-          const turnRead = await this.store.readTurn(progress.headTurnId);
-          if (!turnRead.ok && turnRead.reason === "invalid") headInvalid = true;
+      const progress = afterRead.progress;
+      if (progress && progress.headTurnId !== null) {
+        const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
+        if (node) {
+          latestRecap = node.recap;
+          headCreatedAt = node.createdAt;
         }
-        if (this.jobs.activeJobForCampaign(campaign.id)) state = "running";
-        else if (headInvalid) state = "invalid";
-        else if (!progress || (progress.headTurnId === null && progress.nodes.length === 0)) state = "draft";
-        else state = "active";
       }
-      campaigns.push({
-        id: campaign.id,
-        title: campaign.title.slice(0, CAMPAIGN_SUMMARY_TITLE_MAX),
-        state,
-        latestRecap,
-        updatedAt: campaign.updatedAt,
-        lastActivityAt: laterTimestamp(campaign.updatedAt, headCreatedAt),
-        revision: record.revision,
-      });
+      if (this.jobs.activeJobForCampaign(campaign.id)) state = "running";
+      else if (!progress || (progress.headTurnId === null && progress.nodes.length === 0)) state = "draft";
+      else state = "active";
+      campaigns.push(
+        this.summaryBase(
+          record,
+          campaign.title,
+          state,
+          latestRecap,
+          campaign.updatedAt,
+          laterTimestamp(campaign.updatedAt, headCreatedAt),
+        ),
+      );
     }
     campaigns.sort((left, right) => {
       if (left.lastActivityAt === right.lastActivityAt) {
@@ -485,58 +582,38 @@ export class TavolaService {
         if (read.reason === "not_found") {
           return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
         }
-        return {
-          status: 200,
-          body: {
-            campaign: null,
-            revision: read.record.revision,
-            state: read.reason === "unsupported" ? "unsupported" : "invalid",
-            progress: null,
-            headTurn: null,
-          },
-        };
+        return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, id, read.reason));
       }
       const campaign = read.campaign;
       if (campaign.lifecycle === "importing") {
         return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
       }
-      await this.recoverFirstTouchWithCampaign(campaign);
+      const recovered = await this.recoverFirstTouchWithCampaign(campaign);
+      if (!recovered.ok) return recovered.result;
       const progressRead = await this.store.readProgress(id);
-      if (!progressRead.ok) {
-        return {
-          status: 200,
-          body: {
-            campaign: read.view,
-            revision: read.record.revision,
-            state: "invalid",
-            progress: null,
-            headTurn: null,
-          },
-        };
-      }
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
       const progress = progressRead.progress;
       const activeJobId = this.jobs.activeJobForCampaign(id);
       const inflightJobId = progress?.inflight
         ? this.jobs.liveTurnJob(id, progress.inflight.requestId)
         : null;
       let headTurn: TurnView | null = null;
-      let headInvalid = false;
       let headRequestId: string | null = null;
       if (progress && progress.headTurnId !== null) {
         const headNode = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
         if (headNode) headRequestId = headNode.requestId;
         const turnRead = await this.store.readTurn(progress.headTurnId);
-        if (turnRead.ok && turnRead.turn.campaignId === id) {
+        if (!turnRead.ok) {
+          if (turnRead.reason !== "not_found") return unsupportedCampaign(turnRead.reason);
+        } else if (turnRead.turn.campaignId === id) {
           headTurn = turnView(turnRead.turn, await this.checkActionForTurn(progress, turnRead.turn));
-        } else if (!turnRead.ok && turnRead.reason === "invalid") headInvalid = true;
+        }
       }
       const state: CampaignState = activeJobId
         ? "running"
-        : headInvalid
-          ? "invalid"
-          : !progress || (progress.headTurnId === null && progress.nodes.length === 0)
-            ? "draft"
-            : "active";
+        : !progress || (progress.headTurnId === null && progress.nodes.length === 0)
+          ? "draft"
+          : "active";
       const summary: ProgressSummary | null = progress
         ? {
             headTurnId: progress.headTurnId,
@@ -583,17 +660,12 @@ export class TavolaService {
         if (read.reason === "not_found") {
           return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
         }
-        if (read.reason === "unsupported") {
-          return {
-            status: 409,
-            body: { error: "unsupported", message: "This campaign uses a newer schema version." },
-          };
-        }
-        return storedInvalid();
+        return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, id, read.reason));
       }
       const current = read.campaign;
       if (current.lifecycle === "importing") return campaignNotReady();
-      await this.recoverFirstTouchWithCampaign(current);
+      const recovered = await this.recoverFirstTouchWithCampaign(current);
+      if (!recovered.ok) return recovered.result;
       if (read.record.revision !== validation.value.expectedRevision) {
         return {
           status: 409,
@@ -712,6 +784,33 @@ export class TavolaService {
     );
   }
 
+  // Read-only unsupported classification for routes that do not run first-touch
+  // recovery. The Progress document and the head Turn chain must be readable
+  // before any route may write.
+  private async unsupportedReasonForCampaign(
+    campaignId: string,
+  ): Promise<"older" | "newer" | "invalid" | null> {
+    let progressRead;
+    try {
+      progressRead = await this.store.readProgress(campaignId);
+    } catch {
+      return "invalid";
+    }
+    if (!progressRead.ok) return progressRead.reason;
+    if (!progressRead.progress || progressRead.progress.headTurnId === null) return null;
+    let cursor: string | null = progressRead.progress.headTurnId;
+    const visited = new Set<string>();
+    while (cursor !== null && !visited.has(cursor)) {
+      visited.add(cursor);
+      const node = progressRead.progress.nodes.find((entry) => entry.turnId === cursor);
+      if (!node) break;
+      const turnRead = await this.store.readTurn(cursor);
+      if (!turnRead.ok && turnRead.reason !== "not_found") return turnRead.reason;
+      cursor = node.parentId;
+    }
+    return null;
+  }
+
   private async loadCampaignForWrite(
     id: string,
   ): Promise<
@@ -725,16 +824,17 @@ export class TavolaService {
           result: { status: 404, body: { error: "not_found", message: "Campaign not found." } },
         };
       }
-      if (read.reason === "unsupported") {
-        return {
-          ok: false,
-          result: {
-            status: 409,
-            body: { error: "unsupported", message: "This campaign uses a newer schema version." },
-          },
-        };
-      }
-      return { ok: false, result: storedInvalid() };
+      return {
+        ok: false,
+        result: unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, id, read.reason)),
+      };
+    }
+    if (read.removing) {
+      return { ok: false, result: unsupportedCampaign("invalid") };
+    }
+    const childReason = await this.unsupportedReasonForCampaign(id);
+    if (childReason !== null) {
+      return { ok: false, result: unsupportedCampaign(childReason) };
     }
     return { ok: true, record: read.record, campaign: read.campaign };
   }
@@ -793,12 +893,7 @@ export class TavolaService {
         };
       }
       const progressRead = await this.store.readProgress(campaignId);
-      if (!progressRead.ok) {
-        return {
-          status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
-        };
-      }
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
       const node = progressRead.progress?.nodes.find((entry) => entry.turnId === validation.turnId);
       if (!node) {
         return {
@@ -969,17 +1064,13 @@ export class TavolaService {
         return { status: 409, body: { error: "job_running", jobId: active } };
       }
       const progressRead = await this.store.readProgress(campaignId);
-      if (!progressRead.ok) {
-        return {
-          status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
-        };
-      }
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
       let progress = progressRead.progress;
       let progressRecord = progressRead.record;
       if (progress && progress.inflight) {
         const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
         if (!recovered.ok) {
+          if (recovered.reason === "unsupported") return unsupportedCampaign(recovered.kind);
           if (recovered.reason === "invalid_progress") {
             return {
               status: 500,
@@ -1089,6 +1180,7 @@ export class TavolaService {
             // head-loss walk so the head moves to the nearest loadable ancestor.
             const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
             if (!recovered.ok) {
+              if (recovered.reason === "unsupported") return unsupportedCampaign(recovered.kind);
               if (recovered.reason === "invalid_progress") {
                 return {
                   status: 500,
@@ -1117,10 +1209,7 @@ export class TavolaService {
             body: { error: "turn_lost", message: "The turn body is missing and was marked lost." },
           };
         }
-        return {
-          status: 500,
-          body: { error: "stored_invalid", message: "The stored turn document is not valid." },
-        };
+        return unsupportedCampaign(targetRead.reason);
       }
       if (targetRead.turn.campaignId !== campaignId) {
         return {
@@ -1178,12 +1267,7 @@ export class TavolaService {
       if (!campaignRead.ok) return campaignRead.result;
       if (campaignRead.campaign.lifecycle === "importing") return campaignNotReady();
       const progressRead = await this.store.readProgress(campaignId);
-      if (!progressRead.ok) {
-        return {
-          status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
-        };
-      }
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
       const progress = progressRead.progress;
       const activeJobId = this.jobs.activeJobForCampaign(campaignId);
       const activeJobView = activeJobId ? this.jobs.getJob(activeJobId) : null;
@@ -1235,23 +1319,13 @@ export class TavolaService {
         if (read.reason === "not_found") {
           return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
         }
-        if (read.reason === "unsupported") {
-          return {
-            status: 409,
-            body: { error: "unsupported", message: "This campaign uses a newer schema version." },
-          };
-        }
-        return storedInvalid();
+        return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, campaignId, read.reason));
       }
       if (read.campaign.lifecycle === "importing") return campaignNotReady();
-      await this.recoverFirstTouchWithCampaign(read.campaign);
+      const recovered = await this.recoverFirstTouchWithCampaign(read.campaign);
+      if (!recovered.ok) return recovered.result;
       const progressRead = await this.store.readProgress(campaignId);
-      if (!progressRead.ok) {
-        return {
-          status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
-        };
-      }
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
       const progress = progressRead.progress;
       if (!progress || progress.headTurnId === null) {
         return {
@@ -1272,7 +1346,16 @@ export class TavolaService {
       }
       const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
       const turnRead = await this.store.readTurn(progress.headTurnId);
-      if (!node || !turnRead.ok || turnRead.turn.campaignId !== campaignId) {
+      if (!node) {
+        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+      }
+      if (!turnRead.ok) {
+        if (turnRead.reason === "not_found") {
+          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        }
+        return unsupportedCampaign(turnRead.reason);
+      }
+      if (turnRead.turn.campaignId !== campaignId) {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
       const view = plansView(turnRead.turn);
@@ -1310,14 +1393,19 @@ export class TavolaService {
     return this.queue.run(cid, async () => {
       const read = await this.store.readCampaignRecord(cid);
       if (!read.ok) {
-        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        if (read.reason === "not_found") {
+          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        }
+        return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, cid, read.reason));
       }
       if (read.campaign.lifecycle === "importing") {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
-      await this.recoverFirstTouchWithCampaign(read.campaign);
+      const recovered = await this.recoverFirstTouchWithCampaign(read.campaign);
+      if (!recovered.ok) return recovered.result;
       const progressRead = await this.store.readProgress(cid);
-      if (!progressRead.ok || !progressRead.progress) {
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
+      if (!progressRead.progress) {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
       const node = progressRead.progress.nodes.find((entry) => entry.turnId === tid);
@@ -1325,7 +1413,13 @@ export class TavolaService {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
       const turnRead = await this.store.readTurn(tid);
-      if (!turnRead.ok || turnRead.turn.campaignId !== cid) {
+      if (!turnRead.ok) {
+        if (turnRead.reason === "not_found") {
+          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        }
+        return unsupportedCampaign(turnRead.reason);
+      }
+      if (turnRead.turn.campaignId !== cid) {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
       const body: Record<string, unknown> = {
@@ -1343,6 +1437,13 @@ export class TavolaService {
     return this.backups.exportCampaign(campaignId);
   }
 
+  async handleRemoveCampaign(campaignId: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    return this.backups.removeUnsupportedCampaign(campaignId);
+  }
+
   async handleImportCampaign(body: unknown): Promise<RouteResult> {
     return this.backups.importCampaign(body);
   }
@@ -1358,6 +1459,12 @@ export class TavolaService {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const cancelled = this.jobs.cancel(jobId);
     if (!cancelled) return { status: 404, body: { error: "not_found", message: "Job not found." } };
+    if (cancelled.blocked) {
+      return {
+        status: 409,
+        body: { error: "cancel_blocked", message: "The story is written; records are being saved." },
+      };
+    }
     if (cancelled.changed && cancelled.requestId) {
       await scheduleClearInflight(
         this.queue,

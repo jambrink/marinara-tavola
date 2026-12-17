@@ -13,7 +13,13 @@ export type RecoveryOutcome =
       progress: Progress | null;
       changed: boolean;
     }
-  | { ok: false; reason: "invalid_progress" | "conflict"; errors: ValidationIssue[] };
+  | { ok: false; reason: "invalid_progress" | "conflict"; errors: ValidationIssue[] }
+  | {
+      ok: false;
+      reason: "unsupported";
+      kind: "older" | "newer" | "invalid";
+      errors: ValidationIssue[];
+    };
 
 export function appendInterrupted(
   current: readonly ProgressInterruptedEntry[],
@@ -86,9 +92,9 @@ async function transformProgress(
       }
       const read = await store.readTurn(cursor);
       if (read.ok && read.turn.campaignId === campaign.id) break;
-      if (!read.ok && read.reason === "invalid") {
-        // The body exists but fails validation. Never drop the head for it.
-        // The campaign detail reports the stored-invalid state.
+      if (!read.ok && read.reason !== "not_found") {
+        // Unsupported or invalid Turn bodies are never rewritten by recovery.
+        // The campaign is reported as unsupported instead.
         break;
       }
       if (node.lost !== true) {
@@ -122,9 +128,9 @@ async function transformProgress(
 }
 
 // Lazy recovery for one campaign. Reads never write when there is nothing to
-// recover. The caller must hold the campaign queue. Inflight recovery applies to
-// every Turn kind, including roll and back_off: a stale marker leaves an
-// interrupted entry and clears the marker.
+// recover or when a stored document is unsupported. The caller must hold the
+// campaign queue. Inflight recovery applies to every Turn kind, including roll
+// and back_off: a stale marker leaves an interrupted entry and clears the marker.
 export async function recoverCampaignProgress(
   store: TavolaDocumentStore,
   jobs: JobManager,
@@ -134,13 +140,33 @@ export async function recoverCampaignProgress(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const read = await store.readProgress(campaign.id);
     if (!read.ok) {
-      return { ok: false, reason: "invalid_progress", errors: read.errors };
+      return { ok: false, reason: "unsupported", kind: read.reason, errors: read.errors };
     }
     if (!read.progress || !read.record) {
       return { ok: true, record: null, progress: null, changed: false };
     }
     if (campaign.lifecycle === "importing") {
       return { ok: true, record: read.record, progress: read.progress, changed: false };
+    }
+    // Classify the Turns recovery or prompt reads would touch before any
+    // write. A Turn from another schema version or a malformed Turn makes the
+    // whole campaign unsupported, so recovery leaves every document untouched.
+    let cursor: string | null = read.progress.headTurnId;
+    const visited = new Set<string>();
+    while (cursor !== null && !visited.has(cursor)) {
+      visited.add(cursor);
+      const node = read.progress.nodes.find((entry) => entry.turnId === cursor);
+      if (!node) break;
+      const turnRead = await store.readTurn(cursor);
+      if (!turnRead.ok && turnRead.reason !== "not_found") {
+        return {
+          ok: false,
+          reason: "unsupported",
+          kind: turnRead.reason,
+          errors: turnRead.errors,
+        };
+      }
+      cursor = node.parentId;
     }
     const transformed = await transformProgress(store, jobs, campaign, read.progress, nowIso);
     if (!transformed.changed) {

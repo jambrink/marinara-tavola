@@ -107,6 +107,16 @@ export async function ensureBrowserPage(ctx) {
   return ctx.page;
 }
 
+export function scriptedCallKinds(calls) {
+  return calls.map((call) => call.callKind);
+}
+
+export function assertScriptedCallKinds(calls, expected, label) {
+  assert.deepEqual(scriptedCallKinds(calls), expected, `${label} provider call sequence`);
+  const unfinished = calls.filter((call) => call.outcome !== "completed");
+  assert.deepEqual(unfinished, [], `${label} provider calls completed`);
+}
+
 export function createUiHelpers(ctx, page) {
   const element = page.locator("marinara-capability-tavola").first();
   const screenshotChecks = [];
@@ -150,7 +160,7 @@ export async function openActiveCampaign(page, title) {
 
 export async function ensureScriptedProviderAndConnection(ctx) {
   if (!ctx.scriptedProvider) {
-    ctx.scriptedProvider = await startScriptedProvider({ delayMs: 10_000 });
+    ctx.scriptedProvider = await startScriptedProvider({ delayMs: 10_000, phaseDelayMs: 2_500 });
   }
   if (!ctx.scriptedConnection) {
     const displayName = "Tavola scripted provider";
