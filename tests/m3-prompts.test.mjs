@@ -53,6 +53,7 @@ function campaign(overrides = {}) {
     contentBoundaries: "No graphic harm.",
     recordsConnectionId: null,
     openingPlan: "A flooded quay where the lock guild holds the only key.",
+    storeRawModelOutput: true,
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: SAVE_VERSION,
@@ -335,6 +336,23 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     const limits = REPAIR_PACKET_LIMITS[kind];
     assert.ok(message.content.length < limits.previousOutputMax + limits.errorTextMax + 500, kind);
   }
+});
+
+test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
+  assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /On a Say turn without a roll, the player character says the player's words as quoted dialogue/,
+  );
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /nearly verbatim with light grammar cleanup only/);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /at most a short action beat/);
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /On a Do turn without a roll, narrate the declared action in one or two polished second-person sentences/,
+  );
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Add nothing beyond the declared action\./);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("On a Say or Do turn"), false);
 });
 
 test("shared UTF-16 measurement uses actual JavaScript .length including non-BMP characters", () => {

@@ -25,6 +25,7 @@ import {
   applyPendingConnectionChange,
   applyPendingFieldChange,
   applyPendingRecordsConnectionChange,
+  applyPendingStoreRawOutputChange,
   campaignStateLabel,
   cancelBlockedError,
   checkTierLabel,
@@ -32,9 +33,11 @@ import {
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
   clearPendingRecordsConnectionEdits,
+  clearPendingStoreRawOutputEdit,
   clearSavedConnectionEdit,
   clearSavedFieldEdits,
   clearSavedRecordsConnectionEdit,
+  clearSavedStoreRawOutputEdit,
   clipText,
   clientError,
   composerLocked as composerLockedFor,
@@ -306,6 +309,7 @@ export function PlayView({
   const [settingsSavingFields, setSettingsSavingFields] = useState(false);
   const [settingsSavingConnection, setSettingsSavingConnection] = useState(false);
   const [settingsSavingRecords, setSettingsSavingRecords] = useState(false);
+  const [settingsSavingStoreRawOutput, setSettingsSavingStoreRawOutput] = useState(false);
   const [detailStatus, setDetailStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -2305,9 +2309,11 @@ export function PlayView({
       savingFields={settingsSavingFields}
       savingConnection={settingsSavingConnection}
       savingRecords={settingsSavingRecords}
+      savingStoreRawOutput={settingsSavingStoreRawOutput}
       onSavingFieldsChange={setSettingsSavingFields}
       onSavingConnectionChange={setSettingsSavingConnection}
       onSavingRecordsChange={setSettingsSavingRecords}
+      onSavingStoreRawOutputChange={setSettingsSavingStoreRawOutput}
       onFieldChange={(field, value) =>
         setPendingSettings((previous) => applyPendingFieldChange(previous, campaignId, field, value))
       }
@@ -2319,6 +2325,9 @@ export function PlayView({
           applyPendingRecordsConnectionChange(previous, campaignId, connectionId),
         )
       }
+      onStoreRawOutputChange={(value) =>
+        setPendingSettings((previous) => applyPendingStoreRawOutputChange(previous, campaignId, value))
+      }
       onFieldEditsSaved={(patch) =>
         setPendingSettings((previous) => clearSavedFieldEdits(previous, campaignId, patch))
       }
@@ -2328,6 +2337,9 @@ export function PlayView({
       onRecordsConnectionSaved={(connectionId) =>
         setPendingSettings((previous) => clearSavedRecordsConnectionEdit(previous, campaignId, connectionId))
       }
+      onStoreRawOutputSaved={(value) =>
+        setPendingSettings((previous) => clearSavedStoreRawOutputEdit(previous, campaignId, value))
+      }
       onDiscardFieldEdits={() =>
         setPendingSettings((previous) => clearPendingFieldEdits(previous, campaignId))
       }
@@ -2336,6 +2348,9 @@ export function PlayView({
       }
       onDiscardRecordsConnection={() =>
         setPendingSettings((previous) => clearPendingRecordsConnectionEdits(previous, campaignId))
+      }
+      onDiscardStoreRawOutput={() =>
+        setPendingSettings((previous) => clearPendingStoreRawOutputEdit(previous, campaignId))
       }
       capabilityProps={capabilityProps}
       onCampaignUpdated={applyCampaignWrite}

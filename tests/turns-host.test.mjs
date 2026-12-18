@@ -4,10 +4,12 @@ import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
+import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { buildDecisionMessages, fitSideMessages, repairTurn } from "../src/core/prompt.ts";
+import { CAPACITY_ERROR_MESSAGE, GenerationError, generateWithRepair } from "../src/server/generator.ts";
 import { waitForCondition } from "./fake-host.mjs";
 import {
   commitAct,
@@ -319,7 +321,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
       rollNeeded: false,
       repair: false,
       failureCode: "provider_error",
-      modelPresent: false,
+      modelPresent: true,
     },
     {
       name: "prompt capacity",
@@ -374,9 +376,10 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
       offers: false,
       notice: "check_decision_failed",
       rollNeeded: false,
-      repair: false,
+      repair: true,
       failureCode: "capacity",
-      modelPresent: false,
+      modelPresent: true,
+      expectedRawText: "{}",
     },
   ];
   for (const entry of cases) {
@@ -414,6 +417,10 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     }
     if (entry.modelPresent !== undefined) {
       assert.equal(turn.checkDecision.model !== null, entry.modelPresent, entry.name);
+    }
+    if (entry.expectedRawText !== undefined) {
+      assert.equal(turn.checkDecision.model?.rawOutputs[0]?.attempt, "first", entry.name);
+      assert.equal(turn.checkDecision.model?.rawOutputs[0]?.text, entry.expectedRawText, entry.name);
     }
     if (entry.notice) {
       assert.equal(
@@ -796,6 +803,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 100,
+    rawOutputs: [],
   };
   const openingTurn = {
     schemaVersion: SAVE_VERSION,
@@ -960,4 +968,141 @@ test("cancel during deciding aborts a fresh act and clears the marker", async (t
   resolveDecision(decisionReply(null));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal([...host.documents.records.values()].filter((record) => record.kind === "turn").length, 1);
+});
+
+test("Store raw model output defaults on, saves through PATCH, and off stores no raw output", async (t) => {
+  const { chat } = queueChat({});
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  assert.equal(created.campaign.storeRawModelOutput, true, "new campaigns default the setting on");
+  const patched = await host.invoke("PATCH", `/campaigns/${created.campaign.id}`, {
+    expectedRevision: created.revision,
+    storeRawModelOutput: false,
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  assert.equal(patched.body.campaign.storeRawModelOutput, false);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const opening = host.documents.peek(opened.turnId).data;
+  assert.deepEqual(opening.planCall.model.rawOutputs, []);
+  assert.deepEqual(opening.model.rawOutputs, []);
+  assert.deepEqual(opening.records.model.rawOutputs, []);
+  const act = await commitAct(host, campaignId, "req-raw-off", opened.requestId, {
+    kind: "say",
+    text: "Ask about the lock.",
+  });
+  const turn = host.documents.peek(act.turnId).data;
+  assert.deepEqual(turn.checkDecision.model.rawOutputs, []);
+  assert.deepEqual(turn.model.rawOutputs, []);
+  assert.deepEqual(turn.records.model.rawOutputs, []);
+  const badPatch = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: patched.body.revision,
+    storeRawModelOutput: "no",
+  });
+  assert.equal(badPatch.status, 400);
+});
+
+test("act calls capture raw output per call and long text keeps the cap and marker", async (t) => {
+  let narratorCalls = 0;
+  const longProse = "x".repeat(RAW_OUTPUT_LIMITS.maxCodePoints + 500);
+  const decision = decisionReply(null);
+  const { chat } = queueChat({
+    decision: [decision],
+    narrator: [
+      () => {
+        narratorCalls += 1;
+        return proseReply(narratorCalls === 1 ? "Rain falls on the river city." : longProse);
+      },
+    ],
+    records: [openingRecordsReply(), recordsReply({ recap: "The ferryman answers." })],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-raw-act", opened.requestId, {
+    kind: "say",
+    text: "Ask about the lock.",
+  });
+  const turn = host.documents.peek(act.turnId).data;
+  assert.deepEqual(turn.checkDecision.model.rawOutputs, [
+    { attempt: "first", text: decision.content, truncated: false },
+  ]);
+  assert.equal(turn.model.rawOutputs.length, 1);
+  assert.equal(turn.model.rawOutputs[0].attempt, "first");
+  assert.equal(turn.model.rawOutputs[0].truncated, true);
+  assert.equal(turn.response.prose, longProse, "story prose is not truncated for raw output");
+  assert.equal([...turn.model.rawOutputs[0].text].length, RAW_OUTPUT_LIMITS.maxCodePoints);
+  assert.equal(turn.model.rawOutputs[0].text.endsWith(RAW_OUTPUT_LIMITS.marker), true);
+  assert.equal(turn.records.model.rawOutputs.length, 1);
+  assert.equal(turn.records.model.rawOutputs[0].attempt, "first");
+  assert.match(turn.records.model.rawOutputs[0].text, /"recap":"The ferryman answers\."/u);
+});
+
+test("repair prompt fit failures after a first response keep first attempt raw output", async () => {
+  const rawFirst = "RAW_FIRST_ATTEMPT";
+  const rows = [
+    {
+      name: "buildRepairMessages throws capacity",
+      fitRepairTrimmed: false,
+      buildRepairMessages: () => {
+        throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+      },
+    },
+    {
+      name: "repair prompt fit trims",
+      fitRepairTrimmed: true,
+      buildRepairMessages: () => [{ role: "user", content: "repair prompt" }],
+    },
+  ];
+  for (const row of rows) {
+    let fitCalls = 0;
+    const model = {
+      name: "FakeProvider",
+      connectionId: "conn-1",
+      model: "fake-model",
+      maxContext: 20000,
+      maxOutputTokens: 8192,
+      chatComplete: async () => ({ content: rawFirst, finishReason: "stop" }),
+      fitContext: (messages, options) => {
+        fitCalls += 1;
+        const trimmed = fitCalls > 1 && row.fitRepairTrimmed;
+        return {
+          messages,
+          maxTokens: options?.maxTokens,
+          estimatedTokensBefore: 100,
+          estimatedTokensAfter: trimmed ? 90 : 100,
+          trimmed,
+        };
+      },
+    };
+    await assert.rejects(
+      generateWithRepair({
+        model,
+        signal: new AbortController().signal,
+        captureRawOutput: true,
+        buildFirstMessages: () => [{ role: "user", content: "first prompt" }],
+        buildRepairMessages: () => row.buildRepairMessages(),
+        evaluate: () => ({
+          ok: false,
+          failure: "format",
+          formatErrors: [{ path: "", code: "test", message: "Test failure." }],
+          semanticErrors: [],
+          repairIssues: [{ path: "", code: "test", message: "Test failure." }],
+        }),
+      }),
+      (error) => {
+        assert.equal(error instanceof GenerationError, true, row.name);
+        assert.equal(error.code, "capacity", row.name);
+        assert.equal(error.message, CAPACITY_ERROR_MESSAGE, row.name);
+        assert.equal(error.metrics?.repairAttempted, true, row.name);
+        assert.deepEqual(
+          error.metrics?.rawOutputs,
+          [{ attempt: "first", text: rawFirst, truncated: false }],
+          row.name,
+        );
+        return true;
+      },
+    );
+  }
 });

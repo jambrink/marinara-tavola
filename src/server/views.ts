@@ -21,6 +21,7 @@ import type {
   TurnModelUsage,
   TurnPlanCallInfo,
   TurnPush,
+  TurnRawOutput,
   TurnRecordsInfo,
   TurnRoll,
   TurnTiming,
@@ -47,6 +48,7 @@ export interface TurnModelView {
   repairAttempted: boolean;
   repairSucceeded: boolean;
   promptCharacters: number;
+  rawOutputs: TurnRawOutput[];
 }
 
 // Public snapshot DTO. Plans, keys, counters, pressures, world moves, and the
@@ -251,6 +253,14 @@ export interface TurnGmView {
   notices: TurnGmNoticeView[];
 }
 
+function rawOutputsCopy(rawOutputs: readonly TurnRawOutput[]): TurnRawOutput[] {
+  return rawOutputs.map((entry) => ({
+    attempt: entry.attempt,
+    text: entry.text,
+    truncated: entry.truncated,
+  }));
+}
+
 function modelView(info: TurnModelInfo): TurnModelView {
   return {
     modelName: info.modelName,
@@ -261,6 +271,7 @@ function modelView(info: TurnModelInfo): TurnModelView {
     repairAttempted: info.repairAttempted,
     repairSucceeded: info.repairSucceeded,
     promptCharacters: info.promptCharacters,
+    rawOutputs: rawOutputsCopy(info.rawOutputs),
   };
 }
 
@@ -268,6 +279,7 @@ function modelInfoCopy(info: TurnModelInfo): TurnModelInfo {
   return {
     ...info,
     usage: { ...info.usage },
+    rawOutputs: rawOutputsCopy(info.rawOutputs),
   };
 }
 

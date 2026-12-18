@@ -11,9 +11,12 @@ import {
   CAMPAIGN_FIELD_LAYOUT,
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
+  STORE_RAW_MODEL_OUTPUT_HELP,
+  STORE_RAW_MODEL_OUTPUT_LABEL,
   buildSettingsConnectionPatch,
   buildSettingsFieldPatch,
   buildSettingsRecordsConnectionPatch,
+  buildSettingsStoreRawOutputPatch,
   campaignFieldsOverLimit,
   campaignToDraft,
   clipText,
@@ -23,6 +26,7 @@ import {
   settingsHasConnectionChange,
   settingsHasFieldChanges,
   settingsHasRecordsConnectionChange,
+  settingsHasStoreRawOutputChange,
   connectionValueLabel,
   type CampaignTextField,
   type MappedError,
@@ -64,18 +68,23 @@ export function SettingsView({
   savingFields,
   savingConnection,
   savingRecords,
+  savingStoreRawOutput,
   onSavingFieldsChange,
   onSavingConnectionChange,
   onSavingRecordsChange,
+  onSavingStoreRawOutputChange,
   onFieldChange,
   onConnectionChange,
   onRecordsConnectionChange,
+  onStoreRawOutputChange,
   onFieldEditsSaved,
   onConnectionSaved,
   onRecordsConnectionSaved,
+  onStoreRawOutputSaved,
   onDiscardFieldEdits,
   onDiscardConnection,
   onDiscardRecordsConnection,
+  onDiscardStoreRawOutput,
   capabilityProps,
   onCampaignUpdated,
   onRefreshCampaign,
@@ -87,18 +96,23 @@ export function SettingsView({
   savingFields: boolean;
   savingConnection: boolean;
   savingRecords: boolean;
+  savingStoreRawOutput: boolean;
   onSavingFieldsChange: (saving: boolean) => void;
   onSavingConnectionChange: (saving: boolean) => void;
   onSavingRecordsChange: (saving: boolean) => void;
+  onSavingStoreRawOutputChange: (saving: boolean) => void;
   onFieldChange: (field: CampaignTextField, value: string) => void;
   onConnectionChange: (connectionId: string | null) => void;
   onRecordsConnectionChange: (connectionId: string | null) => void;
+  onStoreRawOutputChange: (value: boolean) => void;
   onFieldEditsSaved: (patch: SettingsFieldPatch) => void;
   onConnectionSaved: (connectionId: string | null) => void;
   onRecordsConnectionSaved: (connectionId: string | null) => void;
+  onStoreRawOutputSaved: (value: boolean) => void;
   onDiscardFieldEdits: () => void;
   onDiscardConnection: () => void;
   onDiscardRecordsConnection: () => void;
+  onDiscardStoreRawOutput: () => void;
   capabilityProps: TavolaCapabilityProps;
   onCampaignUpdated: (response: CampaignWriteResponse) => void;
   onRefreshCampaign: () => Promise<CampaignDetailResponse | null>;
@@ -119,9 +133,12 @@ export function SettingsView({
   const [fieldsConflict, setFieldsConflict] = useState<string | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const [recordsConflict, setRecordsConflict] = useState<string | null>(null);
+  const [rawOutputSaveError, setRawOutputSaveError] = useState<MappedError | null>(null);
+  const [rawOutputConflict, setRawOutputConflict] = useState<string | null>(null);
+  const [rawOutputNotice, setRawOutputNotice] = useState<string | null>(null);
 
   const pickConnection = capabilityProps.ui?.pickConnection;
-  const busy = savingFields || savingConnection || savingRecords;
+  const busy = savingFields || savingConnection || savingRecords || savingStoreRawOutput;
   const stored = campaignToDraft(campaign);
   const storedRecordsConnectionId = campaign.recordsConnectionId ?? null;
   const display = settingsDisplayValues(campaign, pending);
@@ -130,6 +147,7 @@ export function SettingsView({
   const hasFieldEdits = settingsHasFieldChanges(campaign, pending);
   const hasConnectionEdit = settingsHasConnectionChange(campaign, pending);
   const hasRecordsEdit = settingsHasRecordsConnectionChange(campaign, pending);
+  const hasRawOutputEdit = settingsHasStoreRawOutputChange(campaign, pending);
   const overLimit = campaignFieldsOverLimit(display.fields).length > 0;
   const issuePaths = new Set(fieldsError?.issues.map((issue) => issue.path) ?? []);
 
@@ -378,6 +396,56 @@ export function SettingsView({
     } finally {
       onSavingRecordsChange(false);
     }
+  };
+
+  const saveStoreRawOutput = async () => {
+    if (busy) return;
+    setRawOutputSaveError(null);
+    setRawOutputConflict(null);
+    setRawOutputNotice(null);
+    const patch = buildSettingsStoreRawOutputPatch(campaign, pending, revision);
+    if (!patch) {
+      setRawOutputNotice("No changes to save.");
+      onAnnounce("No changes to save.");
+      return;
+    }
+    onSavingStoreRawOutputChange(true);
+    try {
+      const response = await patchCampaign(campaign.id, patch);
+      onCampaignUpdated(response);
+      onStoreRawOutputSaved(patch.storeRawModelOutput);
+      setRawOutputNotice("Debug setting saved.");
+      onAnnounce("Debug setting saved.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        const kept = "Your debug setting selection is kept.";
+        const refreshed = await onRefreshCampaign();
+        if (refreshed) {
+          onAnnounce(`This campaign changed elsewhere. Reloaded the latest campaign. ${kept}`);
+          setRawOutputConflict(
+            `${kept} The latest saved campaign is loaded. Select Save debug setting to try again.`,
+          );
+        } else {
+          onAnnounce(`This campaign changed elsewhere. The latest campaign could not be reloaded. ${kept}`);
+          setRawOutputConflict(`${kept} The latest campaign could not be reloaded.`);
+        }
+        return;
+      }
+      setRawOutputSaveError(mapped);
+      onAnnounce(`Debug setting was not saved. ${clipText(mapped.message)}`);
+    } finally {
+      onSavingStoreRawOutputChange(false);
+    }
+  };
+
+  const discardStoreRawOutput = () => {
+    if (busy) return;
+    onDiscardStoreRawOutput();
+    setRawOutputSaveError(null);
+    setRawOutputConflict(null);
+    setRawOutputNotice(null);
+    onAnnounce("Debug setting discarded.");
   };
 
   return (
@@ -654,6 +722,71 @@ export function SettingsView({
           <p className="tavola-muted" data-testid="settings-records-save-notice">
             {recordsSaveNotice}
           </p>
+        ) : null}
+      </section>
+
+      <section className="tavola-card" aria-labelledby="tavola-settings-debug-heading">
+        <h4 id="tavola-settings-debug-heading">Debugging</h4>
+        <div className="tavola-field">
+          <label htmlFor="tavola-settings-store-raw-output">
+            <input
+              id="tavola-settings-store-raw-output"
+              type="checkbox"
+              data-testid="settings-store-raw-output"
+              checked={display.storeRawModelOutput}
+              onChange={(event) => {
+                onStoreRawOutputChange(event.target.checked);
+                setRawOutputSaveError(null);
+                setRawOutputConflict(null);
+                setRawOutputNotice(null);
+              }}
+              disabled={busy}
+            />{" "}
+            {STORE_RAW_MODEL_OUTPUT_LABEL}
+          </label>
+          <p className="tavola-muted" data-testid="settings-store-raw-output-help">
+            {STORE_RAW_MODEL_OUTPUT_HELP}
+          </p>
+        </div>
+        <div className="tavola-actions">
+          <button
+            type="button"
+            className="tavola-primary"
+            data-testid="settings-save-store-raw-output"
+            onClick={() => void saveStoreRawOutput()}
+            disabled={busy}
+          >
+            {savingStoreRawOutput ? "Saving..." : "Save debug setting"}
+          </button>
+          {hasRawOutputEdit ? (
+            <button
+              type="button"
+              data-testid="settings-discard-store-raw-output"
+              onClick={discardStoreRawOutput}
+              disabled={busy}
+            >
+              Discard selection
+            </button>
+          ) : null}
+        </div>
+        {rawOutputNotice ? (
+          <p className="tavola-muted" data-testid="settings-store-raw-output-notice">
+            {rawOutputNotice}
+          </p>
+        ) : null}
+        {rawOutputConflict ? (
+          <div className="tavola-notice tavola-conflict" data-testid="settings-store-raw-output-conflict">
+            <p className="tavola-error-title">This campaign changed elsewhere</p>
+            <p>{rawOutputConflict}</p>
+          </div>
+        ) : null}
+        {rawOutputSaveError ? (
+          <ErrorBox
+            title="Could not save the debug setting"
+            error={rawOutputSaveError}
+            testId="settings-store-raw-output-error"
+            reason={rawOutputSaveError.code ?? rawOutputSaveError.kind}
+          />
         ) : null}
       </section>
 

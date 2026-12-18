@@ -57,6 +57,7 @@ const HIDDEN_TURN_KEYS = [
   "plan",
   "threads",
   "promptCharacters",
+  "rawOutputs",
 ];
 const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
 const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];

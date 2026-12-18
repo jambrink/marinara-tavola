@@ -26,7 +26,9 @@ import {
   clientError,
   decideHeadMoveError,
   gmModelDisplay,
+  gmRawOutputDisplay,
   gmTimingDisplay,
+  GM_RAW_OUTPUT_LABEL,
   headMoveControlAvailable,
   historyAvailability,
   historyErrorMessage,
@@ -559,6 +561,30 @@ export function HistoryView({
     );
   };
 
+  const renderGmRawOutput = (
+    testId: string,
+    source: { rawOutputs?: unknown } | null | undefined,
+  ): ReactNode => {
+    const entries = gmRawOutputDisplay(source);
+    if (entries.length === 0) return null;
+    return (
+      <details className="tavola-details" data-testid={testId}>
+        <summary>{GM_RAW_OUTPUT_LABEL}</summary>
+        <dl className="tavola-dl">
+          {entries.map((entry, index) => (
+            <div key={`${entry.label}:${index}`}>
+              <dt>
+                {entry.label}
+                {entry.truncated ? " (truncated)" : ""}
+              </dt>
+              <dd data-testid={`${testId}-text-${index}`}>{entry.text}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    );
+  };
+
   const renderTurnBody = (selectedTurn: TurnView) => {
     const resolution = turnResolutionDisplay({
       kind: selectedTurn.kind,
@@ -748,6 +774,7 @@ export function HistoryView({
               {gmTurn.model ? (
                 <div data-testid="history-gm-narrator">
                   {renderGmModelMetrics("history-gm-narrator-model", narratorModel)}
+                  {renderGmRawOutput("history-gm-narrator-raw-output", gmTurn.model)}
                 </div>
               ) : (
                 <p className="tavola-muted" data-testid="history-gm-narrator-no-model">
@@ -780,6 +807,7 @@ export function HistoryView({
                     ) : null}
                   </dl>
                   {renderGmModelMetrics("history-gm-plan-model", planModel)}
+                  {renderGmRawOutput("history-gm-plan-raw-output", gmTurn.planCall.model)}
                 </div>
               ) : (
                 <p className="tavola-muted" data-testid="history-gm-plan-call-none">
@@ -806,6 +834,7 @@ export function HistoryView({
                     ) : null}
                   </dl>
                   {renderGmModelMetrics("history-gm-check-decision-model", checkDecisionModel)}
+                  {renderGmRawOutput("history-gm-check-decision-raw-output", gmTurn.checkDecision.model)}
                 </div>
               ) : (
                 <p className="tavola-muted">No check decision for this turn.</p>
@@ -830,6 +859,7 @@ export function HistoryView({
                     ) : null}
                   </dl>
                   {renderGmModelMetrics("history-gm-records-model", recordsModel)}
+                  {renderGmRawOutput("history-gm-records-raw-output", gmTurn.records.model)}
                 </div>
               ) : (
                 <p className="tavola-muted">No Records step for this turn.</p>

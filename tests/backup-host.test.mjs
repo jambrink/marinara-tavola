@@ -194,6 +194,8 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   assert.equal(envelope.progress.nodes.length, 6);
   const exportedTarget = envelope.turns.find((turn) => turn.requestId === target.requestId);
   const exportedRegen = envelope.turns.find((turn) => turn.requestId === regen.requestId);
+  assert.equal(exportedTarget.model.rawOutputs[0].attempt, "first");
+  assert.ok(exportedTarget.model.rawOutputs[0].text.length > 0, "backup keeps GM raw model output");
   assert.equal(exportedRegen.request.regenerateTargetRequestId, target.requestId);
   assert.equal(exportedRegen.checkDecision.status, "copied");
   assert.deepEqual(exportedRegen.response.check, exportedTarget.response.check);
@@ -221,6 +223,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   assert.equal(importedTurns.length, 6);
   const importedTarget = importedTurns.find((turn) => turn.requestId === target.requestId);
   const importedRegen = importedTurns.find((turn) => turn.requestId === regen.requestId);
+  assert.deepEqual(importedTarget.model.rawOutputs, exportedTarget.model.rawOutputs);
   assert.equal(importedRegen.checkDecision.status, "copied");
   assert.deepEqual(importedRegen.response.check, importedTarget.response.check);
   assert.deepEqual(importedRegen.move, importedTarget.move);
@@ -236,7 +239,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
 test("older backups, including 0.3.0-beta.2 format 4, are refused with backup_unsupported and write nothing", async (t) => {
   const target = await createHost(t, { "conn-1": {} });
   target.documents.resetCalls();
-  for (const version of [1, 2, 3, 4, SAVE_VERSION - 1]) {
+  for (const version of [1, 2, 3, 4, 5, SAVE_VERSION - 1]) {
     const response = await target.invoke("POST", "/campaigns/import", {
       format: BACKUP_FORMAT,
       formatVersion: version,
@@ -295,6 +298,13 @@ test("invalid imports are refused before any write with bounded issues", async (
       expectedCode: "backup.node_mismatch",
       mutate: (envelope) => {
         envelope.progress.nodes[0].recap = "Different recap.";
+      },
+    },
+    {
+      name: "raw model output exceeds the cap",
+      expectedCode: "rawOutput.too_long",
+      mutate: (envelope) => {
+        envelope.turns[0].model.rawOutputs = [{ attempt: "first", text: "x".repeat(8001), truncated: true }];
       },
     },
     {

@@ -343,6 +343,10 @@ test("opening Plan repair, invalid main, provider, capacity, and Narrator failur
   assert.equal(repaired.planCall.model.repairSucceeded, true);
   assert.equal(repaired.planCall.model.usage.promptTokens, 11);
   assert.equal(repaired.planCall.model.usage.outputTokens, 15);
+  assert.deepEqual(
+    repaired.planCall.model.rawOutputs.map((entry) => entry.attempt),
+    ["first", "repair"],
+  );
   const planInputs = repairHost.models.calls.chatInputs.filter(
     (call) => kindForSystem(call.messages[0].content) === "plan",
   );
@@ -665,6 +669,9 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   assert.equal(turn.planCall.trigger, "no_thread");
   assert.equal(turn.planCall.failureCode, null);
   assert.ok(turn.planCall.model.promptCharacters > 0);
+  assert.equal(turn.planCall.model.rawOutputs.length, 1);
+  assert.equal(turn.planCall.model.rawOutputs[0].attempt, "first");
+  assert.match(turn.planCall.model.rawOutputs[0].text, /"title":"New lead"/u);
   assert.ok(turn.timing.startedAt !== null && turn.timing.proseReadyAt !== null);
   assert.equal(Date.parse(turn.timing.startedAt) <= Date.parse(turn.timing.proseReadyAt), true);
   assert.equal(turn.stateAfter.plan.lastReplanAttemptStoryPoint, null);
@@ -745,6 +752,10 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
   assert.equal(failedTurn.planCall.failureCode, "format_invalid");
   assert.equal(failedTurn.planCall.model.repairAttempted, true);
   assert.equal(failedTurn.planCall.model.repairSucceeded, false);
+  assert.deepEqual(failedTurn.planCall.model.rawOutputs, [
+    { attempt: "first", text: "not json", truncated: false },
+    { attempt: "repair", text: "not json", truncated: false },
+  ]);
   assert.equal(failedTurn.stateAfter.plan.threads.length, 0, "the old plan stays");
   assert.equal(failedTurn.stateAfter.plan.lastReplanAttemptStoryPoint, 3);
   assert.equal(
@@ -782,6 +793,48 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
     (call) => kindForSystem(call.messages[0].content) === "replan",
   ).length;
   assert.equal(replanCountDuringGap, replanCountAfterFailure);
+});
+
+test("Replan provider error keeps failed plan call model info on the committed Turn", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "Step one." }),
+      recordsReply({ recap: "Step two.", closedThreads: ["thread:1", "thread:2"] }),
+      recordsReply({ recap: "After failed replan." }),
+    ],
+    replan: [
+      () => {
+        throw new Error("replan provider failed");
+      },
+    ],
+  });
+  const host = await createHost(t, {
+    "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 },
+  });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const act1 = await commitAct(host, campaignId, "req-replan-provider-1", opening.requestId, {
+    kind: "do",
+    text: "Step one.",
+  });
+  const act2 = await commitAct(host, campaignId, "req-replan-provider-2", act1.requestId, {
+    kind: "do",
+    text: "Step two.",
+  });
+  const failedAct = await commitAct(host, campaignId, "req-replan-provider-3", act2.requestId, {
+    kind: "do",
+    text: "Try to replan.",
+  });
+  const turn = host.documents.peek(failedAct.turnId).data;
+  assert.equal(turn.planCall.status, "failed");
+  assert.equal(turn.planCall.trigger, "no_thread");
+  assert.equal(turn.planCall.failureCode, "provider_error");
+  assert.notEqual(turn.planCall.model, null);
+  assert.deepEqual(turn.planCall.model.rawOutputs, []);
+  assert.notEqual(turn.planCall.model.modelName, "");
 });
 
 test("Replan recovers after the gap with a new live thread", async (t) => {

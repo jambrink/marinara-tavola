@@ -9,7 +9,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.3.0-beta.3
+npm run release:prepare -- --tag v0.3.0-beta.4
 ```
 
 - `npm run check` runs the Prettier check, the TypeScript check, and the source boundary check.
@@ -21,7 +21,7 @@ npm run release:prepare -- --tag v0.3.0-beta.3
 
 ## Platform proof
 
-The platform proof has eight steps: `catalog`, `install`, `setup`, `story`, `history`, `backup`, `responsive`, and `secrets_scan`. The flow modules are below `scripts/platform/flows/`. The runner writes `platform-results.json`, `platform-summary.md`, and screenshots to the evidence directory. `scripts/platform/post-publish-check.mjs` checks the published GitHub catalog and release URL with an isolated Engine. The `setup` flow covers Guided Propose and Refine, Confirm into Edit setup, the pre-opening Records model picker with its Same as Narrator default and saved selection, Pitch review, stale proposal and New pitch, and Save without starting. The `story` flow uses the scripted provider for Pitch, Plan, Guided, Decision, Narrator, and Records calls. It covers the approved Story pitch, Planning the story and Writing the story phases, Say and Do, Ideas, Leads and Quests, public and GM Facts, the Story plan spoiler, the Records Connection picker, a Records failure, a decided check with Roll, a second check with Back off, a correction, and GM notes. The `history` flow covers a typed Story pitch, regeneration of an act with a check, versions, save points, and the History GM data block with prompt character and provider token metrics. The regenerated act makes no Plan, Replan, or decision call. The `backup` flow covers format 6 export and import and refusal of format 5 and 0.3.0-beta.2 format 4. The release is 0.3.0-beta.3 with save version 6 shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 6 only.
+The platform proof has eight steps: `catalog`, `install`, `setup`, `story`, `history`, `backup`, `responsive`, and `secrets_scan`. The flow modules are below `scripts/platform/flows/`. The runner writes `platform-results.json`, `platform-summary.md`, and screenshots to the evidence directory. `scripts/platform/post-publish-check.mjs` checks the published GitHub catalog and release URL with an isolated Engine. The `setup` flow covers Guided Propose and Refine, Confirm into Edit setup, the pre-opening Records model picker with its Same as Narrator default and saved selection, Pitch review, stale proposal and New pitch, and Save without starting. The `story` flow uses the scripted provider for Pitch, Plan, Guided, Decision, Narrator, and Records calls. It covers the approved Story pitch, Planning the story and Writing the story phases, Say and Do, Ideas, Leads and Quests, public and GM Facts, the Story plan spoiler, the Records Connection picker, a Records failure, a decided check with Roll, a second check with Back off, a correction, and GM notes. The `history` flow covers a typed Story pitch, regeneration of an act with a check, versions, save points, and the History GM data block with prompt character and provider token metrics. It also checks the collapsed raw model output section for each call. The regenerated act makes no Plan, Replan, or decision call. The `backup` flow covers format 7 export and import and refusal of format 6 and 0.3.0-beta.2 format 4. The source version is 0.3.0-beta.4 with save version 7 shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 7 only.
 
 Keep the platform proof free of private paths, private addresses, credentials, and personal Engine data.
 
@@ -38,7 +38,7 @@ Keep the platform proof free of private paths, private addresses, credentials, a
 
 - The client calls routes below `/api/tavola` with `credentials: "same-origin"` and the Engine CSRF header. It reads host props from `capabilityProps` and the `marinara-capability-props` event.
 - Campaign, Progress, and immutable Turn are the durable document types. Code owns IDs, random keys, dice results, clocks, world-move selection, and plan thread/pressure IDs. The model proposes checks, plans, the Story pitch, and narration. Code validates them.
-- Save version 6 is shared by Campaign schema, Progress schema, Turn schema, world snapshot schema, rules version, check rules version, and backup format. Backup format 6 is the only accepted backup format. Older campaigns show as unsupported and older backups are refused with no migration.
+- Save version 7 is shared by Campaign schema, Progress schema, Turn schema, world snapshot schema, rules version, check rules version, and backup format. Backup format 7 is the only accepted backup format. Older campaigns show as unsupported and older backups are refused with no migration.
 - `src/core/save-version.ts` is the only source of the save version. A version bump is one edit there plus docs and changelog.
 - Setup jobs are separate bounded in-memory jobs. They write no durable documents and never lock Turn admission.
 - Backup import checks structure, schemas, IDs, parent links, node correspondence, save points, historical thread operations, non-empty committed pitch, and bounds. It trusts stored mechanics. Export runs a structural self-check.

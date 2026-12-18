@@ -77,8 +77,8 @@ import {
 import { fitPlanMessages, fitReplanMessages, type ReplanPromptInput } from "../core/prompt-m3.ts";
 import {
   checkCorrectionCommitBudget,
-  checkTurnDocumentBudget,
   fitSnapshotToBudget,
+  fitTurnDocumentToBudget,
   recordIdsIn,
   snapshotBudgetCharacters,
 } from "../core/budget.ts";
@@ -520,7 +520,7 @@ function usageNumber(value: number | null): number | null {
   return Math.floor(Math.min(value, 1_000_000_000));
 }
 
-function modelInfoFromMetrics(metrics: GenerationMetrics): TurnModelInfo {
+function modelInfoFromMetrics(metrics: GenerationMetrics, includeRawOutput: boolean): TurnModelInfo {
   const modelName = (metrics.modelName || "unknown").slice(0, 200);
   const providerImplementation = (metrics.providerImplementation || "unknown").slice(0, 200);
   return {
@@ -544,6 +544,7 @@ function modelInfoFromMetrics(metrics: GenerationMetrics): TurnModelInfo {
       metrics.promptCharacters >= 0
         ? Math.floor(metrics.promptCharacters)
         : 0,
+    rawOutputs: includeRawOutput ? metrics.rawOutputs.map((entry) => ({ ...entry })) : [],
   };
 }
 
@@ -2318,6 +2319,7 @@ export class TurnPipeline {
         if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
         return this.hostMessages(repair.messages);
       },
+      captureRawOutput: ctx.campaign.storeRawModelOutput,
       evaluate: (
         raw,
       ):
@@ -2346,7 +2348,7 @@ export class TurnPipeline {
         };
       },
     });
-    const modelInfo = modelInfoFromMetrics(outcome.metrics);
+    const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
     const draft = outcome.result.draft;
     return {
       info: { status: "created", trigger: "opening", model: modelInfo, failureCode: null },
@@ -2428,6 +2430,7 @@ export class TurnPipeline {
           if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
           return this.hostMessages(repair.messages);
         },
+        captureRawOutput: ctx.campaign.storeRawModelOutput,
         evaluate: (
           raw,
         ):
@@ -2458,7 +2461,7 @@ export class TurnPipeline {
           return { ok: true, value: { application: parsed.application }, semanticErrors: [] };
         },
       });
-      const modelInfo = modelInfoFromMetrics(outcome.metrics);
+      const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
       return {
         planCall: { status: "replanned", trigger, model: modelInfo, failureCode: null },
         planOption: { mode: "replan", application: outcome.result.application },
@@ -2469,10 +2472,8 @@ export class TurnPipeline {
       if (error instanceof GenerationError && error.code === "cancelled") throw error;
       const failureCode = error instanceof GenerationError ? error.code : "internal";
       const model =
-        error instanceof GenerationError &&
-        (error.code === "format_invalid" || error.code === "semantic_invalid") &&
-        error.metrics
-          ? modelInfoFromMetrics(error.metrics)
+        error instanceof GenerationError && error.metrics
+          ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)
           : null;
       return failed(failureCode, model);
     }
@@ -2620,6 +2621,7 @@ export class TurnPipeline {
           if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
           return this.hostMessages(repair.messages);
         },
+        captureRawOutput: ctx.campaign.storeRawModelOutput,
         evaluate: (raw) => {
           const validation = validateCheckDecision(raw, {
             pressures: existingFromSnapshot(ctx.parentSnapshot).pressures,
@@ -2650,7 +2652,7 @@ export class TurnPipeline {
           };
         },
       });
-      const modelInfo = modelInfoFromMetrics(outcome.metrics);
+      const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
       const value = outcome.result;
       if (value.status === "check" && value.offer) {
         const notices = value.linkDropped
@@ -2688,10 +2690,8 @@ export class TurnPipeline {
       if (error instanceof GenerationError && error.code === "cancelled") throw error;
       const failureCode = error instanceof GenerationError ? error.code : "internal";
       const model =
-        error instanceof GenerationError &&
-        (error.code === "format_invalid" || error.code === "semantic_invalid") &&
-        error.metrics
-          ? modelInfoFromMetrics(error.metrics)
+        error instanceof GenerationError && error.metrics
+          ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)
           : null;
       return {
         info: { status: "failed", model, failureCode },
@@ -2719,6 +2719,7 @@ export class TurnPipeline {
       model: ctx.model,
       signal,
       buildMessages: () => this.hostMessages(fitted.messages),
+      captureRawOutput: ctx.campaign.storeRawModelOutput,
     });
     const normalized = normalizeNarratorProse(outcome.content);
     if (!normalized.ok) {
@@ -2799,6 +2800,7 @@ export class TurnPipeline {
           if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
           return this.hostMessages(repair.messages);
         },
+        captureRawOutput: ctx.campaign.storeRawModelOutput,
         evaluate: (raw) => {
           const validation = validateRecordsResponse(raw, {
             probeId: ctx.requestId,
@@ -2824,7 +2826,7 @@ export class TurnPipeline {
           };
         },
       });
-      const modelInfo = modelInfoFromMetrics(outcome.metrics);
+      const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
       const responseValue = outcome.result.response;
       const responseWithCheck: ProbeResponse = {
         ...responseValue,
@@ -2870,10 +2872,8 @@ export class TurnPipeline {
       if (error instanceof GenerationError && error.code === "cancelled") throw error;
       const failureCode = error instanceof GenerationError ? error.code : "internal";
       const model =
-        error instanceof GenerationError &&
-        (error.code === "format_invalid" || error.code === "semantic_invalid") &&
-        error.metrics
-          ? modelInfoFromMetrics(error.metrics)
+        error instanceof GenerationError && error.metrics
+          ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)
           : null;
       return this.recordsFailure(ctx, context, { failureCode, model, baseNotices: [] });
     }
@@ -3038,7 +3038,7 @@ export class TurnPipeline {
       move: result.move,
       operations: result.operations,
       notices: boundNotices(result.notices),
-      model: modelInfoFromMetrics(result.modelMetrics),
+      model: modelInfoFromMetrics(result.modelMetrics, ctx.campaign.storeRawModelOutput),
       records: result.records,
       checkDecision: result.checkDecision,
       planCall: result.planCall,
@@ -3051,7 +3051,7 @@ export class TurnPipeline {
       stateAfter: result.stateAfter,
       createdAt,
     };
-    const turnBudget = checkTurnDocumentBudget(turn, ctx.rulesVersion);
+    const turnBudget = fitTurnDocumentToBudget(turn, ctx.rulesVersion);
     if (!turnBudget.ok) {
       try {
         await clearInflightForRequest(this.store, ctx.campaignId, ctx.requestId, this.now);
@@ -3080,7 +3080,7 @@ export class TurnPipeline {
       });
       return;
     }
-    const turnValidation = validateTurnDocument(turn);
+    const turnValidation = validateTurnDocument(turnBudget.turn);
     if (!turnValidation.ok) {
       await this.handlePublicationFailure(ctx, false);
       return;

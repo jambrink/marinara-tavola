@@ -26,6 +26,7 @@ const HIDDEN_KEYS = [
   "records",
   "hook",
   "secret",
+  "rawOutputs",
 ];
 
 function hiddenKeyPaths(value, path = "", keys = HIDDEN_KEYS) {
@@ -128,6 +129,8 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   ];
   const crafted = structuredClone(stored);
   crafted.notices = hiddenNotices;
+  crafted.model.rawOutputs = [{ attempt: "first", text: "HIDDEN_RAW_OUTPUT", truncated: false }];
+  crafted.records.model.rawOutputs = [{ attempt: "first", text: "HIDDEN_RAW_RECORDS", truncated: false }];
   crafted.planCall = { status: "replanned", trigger: "no_thread", model: crafted.model, failureCode: null };
   crafted.push = { threadId: "thread:1" };
   crafted.stateAfter.facts.push({
@@ -178,6 +181,8 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
     "HIDDEN_PRESSURE_SIGN",
     "HIDDEN_PRESSURE_CONSEQUENCE",
     "HIDDEN_MOVE_ONE",
+    "HIDDEN_RAW_OUTPUT",
+    "HIDDEN_RAW_RECORDS",
     "threadId",
     "thread_progress",
     "thread_closed",
@@ -235,6 +240,9 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   assert.equal(gm.records.model.promptCharacters > 0, true);
   assert.equal(gm.planCall.status, "replanned");
   assert.equal(gm.planCall.model.promptCharacters > 0, true);
+  assert.equal(gm.model.rawOutputs[0].text, "HIDDEN_RAW_OUTPUT");
+  assert.equal(gm.records.model.rawOutputs[0].text, "HIDDEN_RAW_RECORDS");
+  assert.equal(gm.planCall.model.rawOutputs[0].text, "HIDDEN_RAW_OUTPUT");
   assert.deepEqual(gm.push, { threadId: "thread:1" });
   assert.deepEqual(gm.operations.threads.advanced, ["thread:1"]);
   assert.ok(
@@ -310,10 +318,13 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   assert.equal(Object.hasOwn(normalTurn.body, "gm"), false);
   assert.equal(Object.hasOwn(normalTurn.body.turn, "model"), false);
   assert.equal(JSON.stringify(normalTurn.body).includes("HIDDEN_"), false);
+  assert.equal(JSON.stringify(normalTurn.body).includes("rawOutputs"), false);
 
   const gmTurn = await host.invoke("GET", `/campaigns/${campaignId}/turns/${act.turnId}?gm=1`);
   assert.equal(gmTurn.status, 200);
   assert.ok(gmTurn.body.gm.model.promptCharacters > 0);
+  assert.equal(gmTurn.body.gm.model.rawOutputs[0].attempt, "first");
+  assert.equal(gmTurn.body.gm.model.rawOutputs[0].text, "The ferryman looks up.");
   assert.equal(Object.hasOwn(gmTurn.body.gm, "planCall"), true);
   assert.equal(gmTurn.body.gm.planCall, null);
   assert.equal(Object.hasOwn(gmTurn.body.gm, "push"), true);

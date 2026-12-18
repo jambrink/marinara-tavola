@@ -10,6 +10,7 @@ import {
   applyPendingConnectionChange,
   applyPendingFieldChange,
   applyPendingRecordsConnectionChange,
+  applyPendingStoreRawOutputChange,
   BACKUP_ISSUE_DISPLAY_LIMIT,
   BACKUP_MAX_BYTES,
   backupFileName,
@@ -20,6 +21,7 @@ import {
   buildSettingsConnectionPatch,
   buildSettingsFieldPatch,
   buildSettingsRecordsConnectionPatch,
+  buildSettingsStoreRawOutputPatch,
   CAMPAIGN_FIELD_LIMITS,
   cancelBlockedError,
   CAMPAIGN_TEXT_FIELDS,
@@ -58,9 +60,11 @@ import {
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
   clearPendingRecordsConnectionEdits,
+  clearPendingStoreRawOutputEdit,
   clearSavedConnectionEdit,
   clearSavedFieldEdits,
   clearSavedRecordsConnectionEdit,
+  clearSavedStoreRawOutputEdit,
   clipText,
   clientError,
   composerLocked,
@@ -96,7 +100,9 @@ import {
   causeLabel,
   CAUSE_LOG_DISPLAY_LIMIT,
   gmModelDisplay,
+  gmRawOutputDisplay,
   gmTimingDisplay,
+  GM_RAW_OUTPUT_LABEL,
   headMoveControlAvailable,
   ideaChips,
   ideasControlVisible,
@@ -168,6 +174,8 @@ import {
   settingsHasConnectionChange,
   settingsHasFieldChanges,
   settingsHasRecordsConnectionChange,
+  settingsHasStoreRawOutputChange,
+  STORE_RAW_MODEL_OUTPUT_LABEL,
   storyInlineSegments,
   storyParagraphs,
   resolutionActionAvailable,
@@ -3549,6 +3557,52 @@ test("offered quests group under Leads and active quests stay under Quests", () 
     ["quest:1", "quest:3"],
   );
   assert.deepEqual(groupQuestsByStatus(null), { leads: [], quests: [] });
+});
+
+test("raw model output setting stays pending on its own and builds a boolean patch", () => {
+  const stored = { ...fullFields(), narratorConnectionId: "conn-narrator", storeRawModelOutput: true };
+  assert.equal(STORE_RAW_MODEL_OUTPUT_LABEL, "Store raw model output");
+  const defaulted = { ...fullFields(), narratorConnectionId: "conn-narrator" };
+  assert.equal(settingsDisplayValues(defaulted, null).storeRawModelOutput, true);
+  let pending = applyPendingStoreRawOutputChange(null, CAMPAIGN_ID, false);
+  assert.equal(settingsHasStoreRawOutputChange(stored, pending), true);
+  assert.equal(settingsDisplayValues(stored, pending).storeRawModelOutput, false);
+  assert.deepEqual(buildSettingsStoreRawOutputPatch(stored, pending, 4), {
+    expectedRevision: 4,
+    storeRawModelOutput: false,
+  });
+  const cleared = clearSavedStoreRawOutputEdit(pending, CAMPAIGN_ID, false);
+  assert.equal(cleared, null);
+  pending = applyPendingFieldChange(pending, CAMPAIGN_ID, "title", "Local title");
+  const afterFieldClear = clearPendingFieldEdits(pending, CAMPAIGN_ID);
+  assert.equal(settingsHasStoreRawOutputChange(stored, afterFieldClear), true);
+  const afterSettingClear = clearPendingStoreRawOutputEdit(pending, CAMPAIGN_ID);
+  assert.equal(settingsHasFieldChanges(stored, afterSettingClear), true);
+  assert.equal(settingsHasStoreRawOutputChange(stored, afterSettingClear), false);
+  const same = applyPendingStoreRawOutputChange(null, CAMPAIGN_ID, true);
+  assert.equal(buildSettingsStoreRawOutputPatch(stored, same, 4), null);
+  const storedOff = { ...stored, storeRawModelOutput: false };
+  assert.equal(buildSettingsStoreRawOutputPatch(storedOff, same, 4)?.storeRawModelOutput, true);
+});
+
+test("collapsed GM raw output display maps attempts and bounds entries", () => {
+  assert.equal(GM_RAW_OUTPUT_LABEL, "Raw model output");
+  const entries = gmRawOutputDisplay({
+    rawOutputs: [
+      { attempt: "first", text: "First text.", truncated: false, ignored: true },
+      { attempt: "repair", text: "Repair text.", truncated: true },
+      { attempt: "first", text: "Extra ignored.", truncated: false },
+    ],
+  });
+  assert.deepEqual(entries, [
+    { label: "First attempt", text: "First text.", truncated: false },
+    { label: "Repair attempt", text: "Repair text.", truncated: true },
+  ]);
+  assert.deepEqual(gmRawOutputDisplay(null), []);
+  assert.deepEqual(gmRawOutputDisplay({ rawOutputs: "bad" }), []);
+  assert.equal(gmRawOutputDisplay({ rawOutputs: [{ attempt: "first", text: 5 }] }).length, 0);
+  const long = gmRawOutputDisplay({ rawOutputs: [{ attempt: "first", text: "z".repeat(9000) }] });
+  assert.equal(long[0].text.length <= 8000, true);
 });
 
 test("GM prompt size text keeps character and provider token counts separate", () => {

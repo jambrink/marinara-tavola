@@ -32,6 +32,18 @@ export type PressureStatus = (typeof PRESSURE_STATUSES)[number];
 export const FACT_KINDS = ["promise", "debt", "injury", "condition", "possession", "clue", "scene"] as const;
 export type FactKind = (typeof FACT_KINDS)[number];
 
+export const RAW_OUTPUT_ATTEMPTS = ["first", "repair"] as const;
+export type RawOutputAttempt = (typeof RAW_OUTPUT_ATTEMPTS)[number];
+
+// GM-only raw model output cap. Each stored attempt holds at most 8000 Unicode
+// code points including the truncation marker. Longer output keeps the first
+// code points that fit before the marker and appends the marker text.
+export const RAW_OUTPUT_LIMITS = Object.freeze({
+  maxCodePoints: 8000,
+  attemptsMax: 2,
+  marker: "\n[Raw model output truncated.]",
+});
+
 export const PROBE_LIMITS = Object.freeze({
   recapMax: 300,
   proseMax: 12000,

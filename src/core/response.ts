@@ -363,6 +363,13 @@ function resolveRequiredRef(
   norm: Normalizer,
   path: string,
 ): string | null {
+  if (typeof rawRef === "number") {
+    if (!Number.isInteger(rawRef) || rawRef < 0 || rawRef > 999_999) return null;
+    const candidate = `${kind}:${rawRef}`;
+    if (!stores[kind].records.has(candidate)) return null;
+    norm.normalized(path, "A bare numeric id was normalized to its exact record id.");
+    return candidate;
+  }
   if (typeof rawRef !== "string") return null;
   const ref = rawRef.trim();
   if (ref.length === 0) return null;
@@ -425,21 +432,34 @@ function resolveOptionalAnyRef(
     norm.normalized(path, "An optional null reference was omitted.");
     return { dropped: false, omitted: true };
   }
-  if (typeof rawRef !== "string") return { dropped: true, omitted: false };
-  if (isPlayerReference(rawRef, context.playerName)) {
-    if (rawRef !== PLAYER_REF) norm.normalized(path, "The player reference was normalized.");
-    return { value: PLAYER_REF, dropped: false, omitted: false };
+  let reference = rawRef;
+  let wrappedId = false;
+  if (isPlainObject(rawRef)) {
+    const keys = Object.keys(rawRef);
+    if (keys.length === 1 && keys[0] === "id" && typeof rawRef.id === "string") {
+      reference = rawRef.id;
+      wrappedId = true;
+    }
   }
-  const ref = rawRef.trim();
+  if (typeof reference !== "string") return { dropped: true, omitted: false };
+  const accepted = (value: string): { value: string; dropped: false; omitted: false } => {
+    if (wrappedId) norm.normalized(path, "A reference object was normalized to its exact id.");
+    return { value, dropped: false, omitted: false };
+  };
+  if (isPlayerReference(reference, context.playerName)) {
+    if (reference !== PLAYER_REF) norm.normalized(path, "The player reference was normalized.");
+    return accepted(PLAYER_REF);
+  }
+  const ref = reference.trim();
   if (ref.length === 0) return { dropped: true, omitted: false };
-  if (ref === PLAYER_REF) return { value: PLAYER_REF, dropped: false, omitted: false };
+  if (ref === PLAYER_REF) return accepted(PLAYER_REF);
   if (ref.startsWith("new:")) {
     for (const kind of ["npc", "quest", "pressure"] as const) {
       if (LOCAL_REF_PATTERNS[kind].test(ref)) {
         const resolved = stores[kind].localRefs.get(ref);
         if (resolved !== undefined) {
-          if (rawRef !== ref) norm.normalized(path, "The local reference was trimmed.");
-          return { value: resolved, dropped: false, omitted: false };
+          if (reference !== ref) norm.normalized(path, "The local reference was trimmed.");
+          return accepted(resolved);
         }
       }
     }
@@ -447,8 +467,8 @@ function resolveOptionalAnyRef(
   }
   for (const kind of ["npc", "quest", "pressure", "fact"] as const) {
     if (stores[kind].records.has(ref)) {
-      if (rawRef !== ref) norm.normalized(path, "The reference was trimmed.");
-      return { value: ref, dropped: false, omitted: false };
+      if (reference !== ref) norm.normalized(path, "The reference was trimmed.");
+      return accepted(ref);
     }
   }
   return { dropped: true, omitted: false };
@@ -1365,10 +1385,18 @@ export function validateRecordsResponse(
         norm.dropped(path, "The Idea was not an object.");
         return;
       }
-      const kind = normalizeEnumWithNotice(raw.kind, `${path}.kind`, normalizeEnumToken, norm);
+      let kind = normalizeEnumWithNotice(raw.kind, `${path}.kind`, normalizeEnumToken, norm);
       if (kind === null || !SUGGESTION_KINDS.includes(kind as TurnSuggestion["kind"])) {
-        norm.dropped(path, "The Idea kind is not valid.");
-        return;
+        // Bounded fallback: an Idea with no valid kind but op say or do takes
+        // that op as its kind. Other invalid shapes still drop.
+        const opKind = normalizeEnumToken(raw.op);
+        if (opKind === "say" || opKind === "do") {
+          kind = opKind;
+          norm.normalized(`${path}.kind`, "The Idea kind came from its op.");
+        } else {
+          norm.dropped(path, "The Idea kind is not valid.");
+          return;
+        }
       }
       if (typeof raw.text !== "string") {
         norm.dropped(path, "The Idea text is not valid.");

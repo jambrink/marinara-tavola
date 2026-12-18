@@ -3,7 +3,7 @@ import { codePointLength, codePointsAtMost, truncateCodePoints } from "../core/c
 import { CHECK_BAND_LABELS, CHECK_ID_PATTERN, type CheckBand, type CheckTier } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
-import { FACT_KINDS, PROBE_LIMITS, type ActActionKind } from "../core/limits.ts";
+import { FACT_KINDS, PROBE_LIMITS, RAW_OUTPUT_LIMITS, type ActActionKind } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
 import {
   GUIDED_LIMITS,
@@ -55,6 +55,7 @@ export interface CampaignDraftState {
 export interface CampaignDraftSource extends CampaignFieldsShape {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
+  storeRawModelOutput?: boolean;
 }
 
 export const CAMPAIGN_FIELD_LIMITS: Readonly<Record<CampaignTextField, number>> = Object.freeze({
@@ -255,12 +256,19 @@ export interface PendingSettings {
   fieldEdits: Partial<CampaignFieldsShape>;
   connection: { connectionId: string | null } | null;
   recordsConnection: { connectionId: string | null } | null;
+  storeRawModelOutput: { value: boolean } | null;
 }
 
 function pendingSettingsBase(pending: PendingSettings | null, campaignId: string): PendingSettings {
   return pending !== null && pending.campaignId === campaignId
     ? pending
-    : { campaignId, fieldEdits: {}, connection: null, recordsConnection: null };
+    : {
+        campaignId,
+        fieldEdits: {},
+        connection: null,
+        recordsConnection: null,
+        storeRawModelOutput: null,
+      };
 }
 
 export function applyPendingFieldChange(
@@ -300,10 +308,31 @@ export function applyPendingRecordsConnectionChange(
   };
 }
 
+export function applyPendingStoreRawOutputChange(
+  pending: PendingSettings | null,
+  campaignId: string,
+  value: boolean,
+): PendingSettings {
+  const base = pendingSettingsBase(pending, campaignId);
+  return {
+    ...base,
+    storeRawModelOutput: { value: value === true },
+  };
+}
+
+export const STORE_RAW_MODEL_OUTPUT_LABEL = "Store raw model output";
+export const STORE_RAW_MODEL_OUTPUT_HELP =
+  "Store raw model text from each call for History GM notes. Tavola never stores prompt text. Each stored output is at most 8000 Unicode code points, including the truncation marker.";
+
+export function campaignStoreRawOutput(stored: { storeRawModelOutput?: unknown }): boolean {
+  return stored.storeRawModelOutput !== false;
+}
+
 export interface SettingsDisplayValues {
   fields: CampaignFieldsShape;
   narratorConnectionId: string | null;
   recordsConnectionId: string | null;
+  storeRawModelOutput: boolean;
 }
 
 // Values shown in Settings: local field text and pending connections where set,
@@ -327,7 +356,10 @@ export function settingsDisplayValues(
   const recordsConnectionId = pending?.recordsConnection
     ? normalizeCampaignConnectionId(pending.recordsConnection.connectionId)
     : normalizeCampaignConnectionId(stored.recordsConnectionId ?? null);
-  return { fields, narratorConnectionId, recordsConnectionId };
+  const storeRawModelOutput = pending?.storeRawModelOutput
+    ? pending.storeRawModelOutput.value === true
+    : campaignStoreRawOutput(stored);
+  return { fields, narratorConnectionId, recordsConnectionId, storeRawModelOutput };
 }
 
 // Field changes are computed from the displayed values against the latest
@@ -364,6 +396,13 @@ export function settingsHasRecordsConnectionChange(
   return settingsDisplayValues(stored, pending).recordsConnectionId !== base;
 }
 
+export function settingsHasStoreRawOutputChange(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): boolean {
+  return settingsDisplayValues(stored, pending).storeRawModelOutput !== campaignStoreRawOutput(stored);
+}
+
 export interface SettingsFieldPatch extends Partial<CampaignFieldsShape> {
   expectedRevision: number;
 }
@@ -376,6 +415,11 @@ export interface SettingsConnectionPatch {
 export interface SettingsRecordsConnectionPatch {
   expectedRevision: number;
   recordsConnectionId: string | null;
+}
+
+export interface SettingsStoreRawOutputPatch {
+  expectedRevision: number;
+  storeRawModelOutput: boolean;
 }
 
 // Builds a field-only PATCH with the changed fields against the latest saved
@@ -419,17 +463,34 @@ export function buildSettingsRecordsConnectionPatch(
   return { expectedRevision, recordsConnectionId: connectionId };
 }
 
+export function buildSettingsStoreRawOutputPatch(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+  expectedRevision: number,
+): SettingsStoreRawOutputPatch | null {
+  if (!pending || !pending.storeRawModelOutput) return null;
+  const value = pending.storeRawModelOutput.value === true;
+  if (value === campaignStoreRawOutput(stored)) return null;
+  return { expectedRevision, storeRawModelOutput: value };
+}
+
 export function clearPendingFieldEdits(
   pending: PendingSettings | null,
   campaignId: string,
 ): PendingSettings | null {
   if (!pending || pending.campaignId !== campaignId) return pending;
-  if (pending.connection === null && pending.recordsConnection === null) return null;
+  if (
+    pending.connection === null &&
+    pending.recordsConnection === null &&
+    pending.storeRawModelOutput === null
+  )
+    return null;
   return {
     campaignId,
     fieldEdits: {},
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
 
@@ -438,12 +499,18 @@ export function clearPendingConnectionEdits(
   campaignId: string,
 ): PendingSettings | null {
   if (!pending || pending.campaignId !== campaignId) return pending;
-  if (Object.keys(pending.fieldEdits).length === 0 && pending.recordsConnection === null) return null;
+  if (
+    Object.keys(pending.fieldEdits).length === 0 &&
+    pending.recordsConnection === null &&
+    pending.storeRawModelOutput === null
+  )
+    return null;
   return {
     campaignId,
     fieldEdits: pending.fieldEdits,
     connection: null,
     recordsConnection: pending.recordsConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
 
@@ -452,12 +519,38 @@ export function clearPendingRecordsConnectionEdits(
   campaignId: string,
 ): PendingSettings | null {
   if (!pending || pending.campaignId !== campaignId) return pending;
-  if (Object.keys(pending.fieldEdits).length === 0 && pending.connection === null) return null;
+  if (
+    Object.keys(pending.fieldEdits).length === 0 &&
+    pending.connection === null &&
+    pending.storeRawModelOutput === null
+  )
+    return null;
   return {
     campaignId,
     fieldEdits: pending.fieldEdits,
     connection: pending.connection,
     recordsConnection: null,
+    storeRawModelOutput: pending.storeRawModelOutput,
+  };
+}
+
+export function clearPendingStoreRawOutputEdit(
+  pending: PendingSettings | null,
+  campaignId: string,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  if (
+    Object.keys(pending.fieldEdits).length === 0 &&
+    pending.connection === null &&
+    pending.recordsConnection === null
+  )
+    return null;
+  return {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+    storeRawModelOutput: null,
   };
 }
 
@@ -465,7 +558,8 @@ function hasPendingSettingsEdits(pending: PendingSettings): boolean {
   return (
     Object.keys(pending.fieldEdits).length > 0 ||
     pending.connection !== null ||
-    pending.recordsConnection !== null
+    pending.recordsConnection !== null ||
+    pending.storeRawModelOutput !== null
   );
 }
 
@@ -488,6 +582,7 @@ export function clearSavedFieldEdits(
     fieldEdits,
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
 }
@@ -510,6 +605,7 @@ export function clearSavedConnectionEdit(
     fieldEdits: pending.fieldEdits,
     connection,
     recordsConnection: pending.recordsConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
 }
@@ -532,6 +628,25 @@ export function clearSavedRecordsConnectionEdit(
     fieldEdits: pending.fieldEdits,
     connection: pending.connection,
     recordsConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
+  };
+  return hasPendingSettingsEdits(next) ? next : null;
+}
+
+// Clears the raw output setting edit only if it still equals the sent value.
+export function clearSavedStoreRawOutputEdit(
+  pending: PendingSettings | null,
+  campaignId: string,
+  sentValue: boolean,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  const matches = pending.storeRawModelOutput !== null && pending.storeRawModelOutput.value === sentValue;
+  const next: PendingSettings = {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+    storeRawModelOutput: matches ? null : pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
 }
@@ -3248,6 +3363,37 @@ export function gmModelDisplay(model: GmModelSource | null | undefined): GmModel
     finishReason,
     repairText,
   };
+}
+
+export interface GmRawOutputEntryDisplay {
+  label: string;
+  text: string;
+  truncated: boolean;
+}
+
+export const GM_RAW_OUTPUT_LABEL = "Raw model output";
+
+// Explicit allow-list for collapsed GM raw model output entries. Text is
+// bounded again for display, so stored or malformed data cannot grow this list.
+export function gmRawOutputDisplay(
+  source: { rawOutputs?: unknown } | null | undefined,
+): GmRawOutputEntryDisplay[] {
+  if (!source || typeof source !== "object" || !Array.isArray(source.rawOutputs)) return [];
+  const entries: GmRawOutputEntryDisplay[] = [];
+  for (const raw of source.rawOutputs) {
+    if (entries.length >= 2) break;
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as { attempt?: unknown; text?: unknown; truncated?: unknown };
+    if (typeof entry.text !== "string") continue;
+    const label =
+      entry.attempt === "first" ? "First attempt" : entry.attempt === "repair" ? "Repair attempt" : "Attempt";
+    entries.push({
+      label,
+      text: truncateCodePoints(entry.text, RAW_OUTPUT_LIMITS.maxCodePoints),
+      truncated: entry.truncated === true,
+    });
+  }
+  return entries;
 }
 
 export function checkDecisionStatusLabel(status: unknown): string {

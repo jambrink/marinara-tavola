@@ -34,7 +34,7 @@ export interface RulesTable {
   readonly budgets: RulesBudgets;
 }
 
-// The only rules set in 0.3.0-beta.3. There is one save version and one rules
+// The only rules set in 0.3.0-beta.4. There is one save version and one rules
 // version.
 export const RULES: RulesTable = Object.freeze({
   version: RULES_VERSION,

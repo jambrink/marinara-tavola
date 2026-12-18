@@ -24,6 +24,8 @@ import {
   QUEST_ID_PATTERN,
   QUEST_KINDS,
   QUEST_STATUSES,
+  RAW_OUTPUT_ATTEMPTS,
+  RAW_OUTPUT_LIMITS,
   RECORD_ID_PATTERN,
   SAFE_REQUEST_ID_PATTERN,
   SHA256_HEX_PATTERN,
@@ -34,6 +36,7 @@ import {
   type PressureStatus,
   type QuestKind,
   type QuestStatus,
+  type RawOutputAttempt,
   type TurnActActionKind,
   type TurnSuggestion,
 } from "./limits.ts";
@@ -149,6 +152,14 @@ export interface TurnModelUsage {
   reasoningTokens: number | null;
 }
 
+// GM-only debug record of one raw model response. An empty array means raw
+// output storage was off or no response text was available.
+export interface TurnRawOutput {
+  attempt: RawOutputAttempt;
+  text: string;
+  truncated: boolean;
+}
+
 export interface TurnModelInfo {
   modelName: string;
   providerImplementation: string;
@@ -158,6 +169,7 @@ export interface TurnModelInfo {
   repairAttempted: boolean;
   repairSucceeded: boolean;
   promptCharacters: number;
+  rawOutputs: TurnRawOutput[];
 }
 
 export interface TurnPlanCallInfo {
@@ -273,7 +285,9 @@ const MODEL_KEYS = [
   "repairAttempted",
   "repairSucceeded",
   "promptCharacters",
+  "rawOutputs",
 ] as const;
+const RAW_OUTPUT_KEYS = ["attempt", "text", "truncated"] as const;
 const USAGE_KEYS = ["promptTokens", "outputTokens", "reasoningTokens"] as const;
 const OPERATIONS_KEYS = ["npcs", "quests", "facts", "pressures", "threads", "scene"] as const;
 const RECORDS_KEYS = ["status", "model", "failureCode"] as const;
@@ -1187,6 +1201,78 @@ function checkOps(
   };
 }
 
+function parseRawOutputs(
+  input: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  options: TurnValidationOptions = {},
+): TurnRawOutput[] | null {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  if (bounded && errors.length >= errorLimit) return null;
+  if (!Array.isArray(input)) {
+    if (errors.length < errorLimit) {
+      errors.push(issue(path, "rawOutputs.type", "Raw outputs must be an array."));
+    }
+    return null;
+  }
+  const recordErrors: ValidationIssue[] = [];
+  const tooMany = input.length > RAW_OUTPUT_LIMITS.attemptsMax;
+  if (tooMany) {
+    recordErrors.push(issue(path, "rawOutputs.count", "A call can store at most two raw outputs."));
+  }
+  const scanLength = bounded && tooMany ? 0 : input.length;
+  const outputs: TurnRawOutput[] = [];
+  const seenAttempts = new Set<string>();
+  for (let index = 0; index < scanLength; index += 1) {
+    const raw = input[index];
+    const entryPath = `${path}[${index}]`;
+    if (!isPlainObject(raw)) {
+      recordErrors.push(issue(entryPath, "rawOutput.type", "Raw output must be an object."));
+      continue;
+    }
+    addRecordUnknownKeys(recordErrors, errors, raw, RAW_OUTPUT_KEYS, entryPath, errorLimit);
+    const attempt = raw.attempt;
+    if (typeof attempt !== "string" || !RAW_OUTPUT_ATTEMPTS.includes(attempt as RawOutputAttempt)) {
+      recordErrors.push(
+        issue(`${entryPath}.attempt`, "rawOutput.attempt", "Raw output attempt must be first or repair."),
+      );
+    } else if (seenAttempts.has(attempt)) {
+      recordErrors.push(
+        issue(`${entryPath}.attempt`, "rawOutput.duplicate", "Raw output attempts must be unique."),
+      );
+    } else {
+      seenAttempts.add(attempt);
+    }
+    if (typeof raw.text !== "string") {
+      recordErrors.push(issue(`${entryPath}.text`, "rawOutput.text", "Raw output text must be a string."));
+    } else if (!codePointsAtMost(raw.text, RAW_OUTPUT_LIMITS.maxCodePoints)) {
+      recordErrors.push(issue(`${entryPath}.text`, "rawOutput.too_long", "Raw output text is too long."));
+    }
+    if (typeof raw.truncated !== "boolean") {
+      recordErrors.push(
+        issue(`${entryPath}.truncated`, "rawOutput.truncated", "Raw output truncated must be a boolean."),
+      );
+    }
+    if (
+      typeof attempt === "string" &&
+      RAW_OUTPUT_ATTEMPTS.includes(attempt as RawOutputAttempt) &&
+      typeof raw.text === "string" &&
+      codePointsAtMost(raw.text, RAW_OUTPUT_LIMITS.maxCodePoints) &&
+      typeof raw.truncated === "boolean"
+    ) {
+      outputs.push({
+        attempt: attempt as RawOutputAttempt,
+        text: raw.text,
+        truncated: raw.truncated,
+      });
+    }
+  }
+  pushValidationIssues(errors, recordErrors, errorLimit);
+  if (recordErrors.length > 0 || tooMany) return null;
+  return outputs;
+}
+
 function parseModelInfo(
   input: unknown,
   path: string,
@@ -1260,8 +1346,9 @@ function parseModelInfo(
       ),
     );
   }
+  const rawOutputs = parseRawOutputs(input.rawOutputs, `${path}.rawOutputs`, recordErrors, options);
   pushValidationIssues(errors, recordErrors, errorLimit);
-  if (recordErrors.length > 0) return null;
+  if (recordErrors.length > 0 || rawOutputs === null) return null;
   return {
     modelName: input.modelName as string,
     providerImplementation: input.providerImplementation as string,
@@ -1271,6 +1358,7 @@ function parseModelInfo(
     repairAttempted: input.repairAttempted as boolean,
     repairSucceeded: input.repairSucceeded as boolean,
     promptCharacters: input.promptCharacters as number,
+    rawOutputs,
   };
 }
 

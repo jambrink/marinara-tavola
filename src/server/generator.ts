@@ -1,5 +1,7 @@
 import type { ValidationIssue } from "../core/issues.ts";
 import { extractJsonObject, isCapacityFinishReason, isProviderDeclineFinishReason } from "../core/result.ts";
+import { boundRawOutputText } from "../core/text.ts";
+import type { TurnRawOutput } from "../core/turn.ts";
 import type {
   CapabilityLanguageModelCompletion,
   CapabilityLanguageModelCompletionOptions,
@@ -51,6 +53,8 @@ export interface GenerationMetrics {
   repairSucceeded: boolean;
   // Largest request measured in JavaScript UTF-16 units across all attempts.
   promptCharacters: number;
+  // Bounded raw response text per attempt when the caller requests capture.
+  rawOutputs: TurnRawOutput[];
 }
 
 export class GenerationError extends Error {
@@ -93,7 +97,17 @@ function createInitialMetrics(model: CapabilityResolvedLanguageModel): Generatio
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 0,
+    rawOutputs: [],
   };
+}
+
+function recordRawOutput(
+  target: TurnRawOutput[],
+  attempt: TurnRawOutput["attempt"],
+  content: string | null,
+): void {
+  const bounded = boundRawOutputText(typeof content === "string" ? content : "");
+  target.push({ attempt, text: bounded.text, truncated: bounded.truncated });
 }
 
 export interface GeneratorAttemptFailure {
@@ -117,6 +131,9 @@ export interface GeneratorRequest<T> {
     formatErrors: ValidationIssue[];
   }) => CapabilityLanguageModelMessage[];
   evaluate: (raw: unknown) => GeneratorEvaluation<T>;
+  // Capture bounded raw response text in metrics. Durable Turn storage
+  // requests this only when the campaign setting is on.
+  captureRawOutput?: boolean;
 }
 
 export interface GeneratorOutcome<T> {
@@ -148,6 +165,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   const now = request.now ?? (() => Date.now());
   const startedAt = now();
   const metrics = createInitialMetrics(model);
+  const captureRawOutput = request.captureRawOutput === true;
   const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens);
 
   let promptTokens: number | null = null;
@@ -219,6 +237,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   const callModel = async (
     messages: CapabilityLanguageModelMessage[],
     maxTokens: number,
+    attempt: TurnRawOutput["attempt"],
   ): Promise<CapabilityLanguageModelCompletion> => {
     if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
     let completion: CapabilityLanguageModelCompletion;
@@ -229,6 +248,9 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
       fail("provider_error", PROVIDER_ERROR_MESSAGE);
       throw new Error("unreachable");
+    }
+    if (captureRawOutput) {
+      recordRawOutput(metrics.rawOutputs, attempt, completion.content ?? null);
     }
     if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
     metrics.finishReason = typeof completion.finishReason === "string" ? completion.finishReason : null;
@@ -247,7 +269,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
 
   const firstMessages = request.buildFirstMessages();
   const firstPrepared = prepare(firstMessages);
-  const firstCompletion = await callModel(firstPrepared.messages, firstPrepared.maxTokens);
+  const firstCompletion = await callModel(firstPrepared.messages, firstPrepared.maxTokens, "first");
   const firstExtraction = extractJsonObject(firstCompletion.content);
 
   let firstRepairIssues: ValidationIssue[];
@@ -266,12 +288,22 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   }
 
   metrics.repairAttempted = true;
-  const repairMessages = request.buildRepairMessages({
-    previousOutput: firstCompletion.content ?? "",
-    formatErrors: firstRepairIssues,
-  });
-  const repairPrepared = prepare(repairMessages);
-  const repairCompletion = await callModel(repairPrepared.messages, repairPrepared.maxTokens);
+  let repairPrepared: { messages: CapabilityLanguageModelMessage[]; maxTokens: number };
+  try {
+    const repairMessages = request.buildRepairMessages({
+      previousOutput: firstCompletion.content ?? "",
+      formatErrors: firstRepairIssues,
+    });
+    repairPrepared = prepare(repairMessages);
+  } catch (error) {
+    if (error instanceof GenerationError && error.metrics === undefined) {
+      // Keep the first attempt metrics, including captured raw output, when
+      // repair prompt construction or fitting fails after a model response.
+      throw new GenerationError(error.code, error.message, snapshot());
+    }
+    throw error;
+  }
+  const repairCompletion = await callModel(repairPrepared.messages, repairPrepared.maxTokens, "repair");
   const repairExtraction = extractJsonObject(repairCompletion.content);
   if (!repairExtraction.ok) {
     metrics.repairSucceeded = false;
@@ -297,6 +329,7 @@ export interface TextGenerationRequest {
   signal: AbortSignal;
   now?: () => number;
   buildMessages: () => CapabilityLanguageModelMessage[];
+  captureRawOutput?: boolean;
 }
 
 export interface TextGenerationOutcome {
@@ -312,6 +345,7 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
   const now = request.now ?? (() => Date.now());
   const startedAt = now();
   const metrics = createInitialMetrics(model);
+  const captureRawOutput = request.captureRawOutput === true;
   const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens);
   let promptTokens: number | null = null;
   let outputTokens: number | null = null;
@@ -375,6 +409,9 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
     if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
     fail("provider_error", PROVIDER_ERROR_MESSAGE);
     throw new Error("unreachable");
+  }
+  if (captureRawOutput) {
+    recordRawOutput(metrics.rawOutputs, "first", completion.content ?? null);
   }
   if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
   metrics.finishReason = typeof completion.finishReason === "string" ? completion.finishReason : null;

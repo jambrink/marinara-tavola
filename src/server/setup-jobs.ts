@@ -122,6 +122,8 @@ function usageNumber(value: number | null): number | null {
   return Math.floor(Math.min(value, 1_000_000_000));
 }
 
+// Setup jobs are ephemeral and have no campaign debug setting. They do not
+// capture or return raw model output.
 function metricsView(metrics: GenerationMetrics): SetupJobMetrics {
   return {
     modelName: (metrics.modelName || "unknown").slice(0, 200),
@@ -426,6 +428,7 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     contentBoundaries: fields.contentBoundaries,
     recordsConnectionId: null,
     openingPlan: "",
+    storeRawModelOutput: true,
     narratorConnectionId: connectionId,
     seed: "0".repeat(32),
     rulesVersion: CAMPAIGN_RULES_VERSION,

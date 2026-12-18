@@ -36,6 +36,7 @@ const HIDDEN_TURN_KEYS = [
   "plan",
   "threads",
   "promptCharacters",
+  "rawOutputs",
 ];
 
 function promptCharactersText(characters) {
@@ -586,6 +587,44 @@ export async function runHistoryStep(ctx) {
   assert.ok(openingGm.gm.model.promptCharacters > 0, "opening GM Narrator prompt characters");
   assert.ok(openingGm.gm.planCall.model.promptCharacters > 0, "opening GM Plan prompt characters");
   assert.ok(openingGm.gm.records.model.promptCharacters > 0, "opening GM Records prompt characters");
+  for (const [label, model] of [
+    ["Narrator", openingGm.gm.model],
+    ["Plan", openingGm.gm.planCall.model],
+    ["Records", openingGm.gm.records.model],
+  ]) {
+    assert.equal(model.rawOutputs.length, 1, `opening ${label} raw output captured`);
+    assert.equal(model.rawOutputs[0].attempt, "first", `opening ${label} raw output attempt`);
+    assert.equal(model.rawOutputs[0].truncated, false, `opening ${label} raw output not truncated`);
+    assert.ok(model.rawOutputs[0].text.length > 0, `opening ${label} raw output text`);
+  }
+  const narratorRawDetails = element.locator('[data-testid="history-gm-narrator-raw-output"]');
+  assert.equal(await narratorRawDetails.getAttribute("open"), null, "Narrator raw output is collapsed");
+  assert.equal(
+    (await narratorRawDetails.locator("summary").innerText()).trim(),
+    "Raw model output",
+    "Narrator raw output summary label",
+  );
+  await narratorRawDetails.locator("summary").click();
+  await element
+    .locator('[data-testid="history-gm-narrator-raw-output-text-0"]')
+    .waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await ui.textOf("history-gm-narrator-raw-output-text-0"),
+    SCRIPTED_PROSE.opening,
+    "Narrator raw output text",
+  );
+  await narratorRawDetails.locator("summary").click();
+  assert.equal(await narratorRawDetails.getAttribute("open"), null, "Narrator raw output collapses again");
+  assert.equal(
+    await element.locator('[data-testid="history-gm-plan-raw-output"]').getAttribute("open"),
+    null,
+    "Plan raw output is collapsed",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-gm-records-raw-output"]').getAttribute("open"),
+    null,
+    "Records raw output is collapsed",
+  );
 
   const correctionEntry = element.locator(`[data-testid="history-entry-${correctionTurnId}"]`).first();
   await correctionEntry.click();
@@ -716,6 +755,16 @@ export async function runHistoryStep(ctx) {
   assertIso(targetGm.gm.timing?.proseReadyAt, "target proseReadyAt");
   assert.equal(targetGm.gm.checkDecision?.status, "check", "target GM decision status");
   assert.equal(targetGm.gm.checkDecision?.model?.modelName, SCRIPTED_MODEL_ID, "target GM decision model");
+  assert.equal(
+    targetGm.gm.checkDecision.model.rawOutputs[0].attempt,
+    "first",
+    "target GM decision raw output captured",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-gm-check-decision-raw-output"]').getAttribute("open"),
+    null,
+    "Check decision raw output is collapsed",
+  );
   assert.equal(targetGm.gm.records?.status, "applied", "target GM records status");
   assert.equal(targetGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "target GM records model");
   assert.deepEqual(
@@ -753,7 +802,7 @@ export async function runHistoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes and provider prompt tokens separately without pre-rolled dice. Previous version and save-point load moved the head without provider calls.",
+      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes and provider prompt tokens separately without pre-rolled dice. Each call showed its raw model output in a collapsed section. Previous version and save-point load moved the head without provider calls.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle,
@@ -838,6 +887,8 @@ export async function runHistoryStep(ctx) {
       openingHasNoDecision: true,
       correctionHasNoModelOrRecords: true,
       noPreRolledDice: true,
+      rawOutputShownPerCall: true,
+      rawOutputCollapsedByDefault: true,
     },
     previousVersion: {
       toHead: targetTurnId,

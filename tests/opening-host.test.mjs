@@ -66,6 +66,15 @@ test("opening commits one Turn with phase prompts, model info, timing, and the e
   assert.equal(turn.model.modelName, "fake-model");
   assert.equal(turn.model.repairAttempted, false);
   assert.ok(turn.model.promptCharacters > 0);
+  assert.deepEqual(turn.model.rawOutputs, [
+    { attempt: "first", text: "Rain falls on the river city.", truncated: false },
+  ]);
+  assert.equal(turn.planCall.model.rawOutputs.length, 1);
+  assert.equal(turn.planCall.model.rawOutputs[0].attempt, "first");
+  assert.match(turn.planCall.model.rawOutputs[0].text, /"hook":/u);
+  assert.equal(turn.records.model.rawOutputs.length, 1);
+  assert.equal(turn.records.model.rawOutputs[0].attempt, "first");
+  assert.match(turn.records.model.rawOutputs[0].text, /"recap":/u);
   assert.ok(turn.timing.requestedAt && turn.timing.startedAt && turn.timing.proseReadyAt);
   for (const key of ["requestedAt", "startedAt", "proseReadyAt", "createdAt"]) {
     assert.equal(Number.isNaN(Date.parse(turn[key] ?? turn.timing[key])), false, key);
@@ -94,7 +103,17 @@ test("Records failure commits the exact prose through an empty reduction and rep
         throw new Error("record provider failed");
       },
       expectedCode: "provider_error",
-      expectedModel: false,
+      expectedModel: true,
+      expectedRawOutputs: [],
+      expectedCalls: 3,
+    },
+    {
+      name: "finish reason length",
+      connections: { "conn-1": {} },
+      records: () => ({ content: "RUNAWAY_RAW_RECORDS", finishReason: "length" }),
+      expectedCode: "capacity",
+      expectedModel: true,
+      expectedRawOutputs: ["RUNAWAY_RAW_RECORDS"],
       expectedCalls: 3,
     },
     {
@@ -136,6 +155,16 @@ test("Records failure commits the exact prose through an empty reduction and rep
       assert.notEqual(turn.records.model, null, scenario.name);
     } else {
       assert.equal(turn.records.model, null, scenario.name);
+    }
+    if (scenario.expectedRawOutputs !== undefined) {
+      assert.deepEqual(
+        turn.records.model?.rawOutputs.map((entry) => entry.text),
+        scenario.expectedRawOutputs,
+        scenario.name,
+      );
+      if (scenario.expectedRawOutputs.length === 1) {
+        assert.equal(turn.records.model.rawOutputs[0].attempt, "first", scenario.name);
+      }
     }
     assert.equal(
       turn.notices.some(
@@ -309,6 +338,8 @@ test("an abort after the Records response leaves the marker for recovery and rep
 
 test("structural Records failure gets one repair and a repaired response commits", async (t) => {
   let recordsCalls = 0;
+  let rejectedContent = "";
+  let acceptedContent = "";
   const host = await createHost(t, {
     "conn-1": {
       chat: scriptedChat({
@@ -317,8 +348,10 @@ test("structural Records failure gets one repair and a repaired response commits
           recordsCalls += 1;
           if (recordsCalls === 1) {
             const { suggestions: _suggestions, ...missing } = JSON.parse(openingRecordsReply().content);
-            return { content: JSON.stringify(missing), finishReason: "stop" };
+            rejectedContent = JSON.stringify(missing);
+            return { content: rejectedContent, finishReason: "stop" };
           }
+          acceptedContent = openingRecordsReply().content;
           return openingRecordsReply();
         },
       }),
@@ -332,6 +365,10 @@ test("structural Records failure gets one repair and a repaired response commits
   assert.equal(turn.records.status, "applied");
   assert.equal(turn.records.model.repairAttempted, true);
   assert.equal(turn.records.model.repairSucceeded, true);
+  assert.deepEqual(turn.records.model.rawOutputs, [
+    { attempt: "first", text: rejectedContent, truncated: false },
+    { attempt: "repair", text: acceptedContent, truncated: false },
+  ]);
 });
 
 test("Narrator prompt capacity fails the job before any model call and clears the marker", async (t) => {

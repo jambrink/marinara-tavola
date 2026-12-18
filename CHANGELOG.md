@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+This beta adds GM-only raw model output storage, adds bounded Records reference normalization, and prepares version 0.3.0-beta.4.
+
+**Save compatibility:** Tavola 0.3.0-beta.4 uses save version 7 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x campaigns, Progress, Turns, or snapshots. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backups in formats 1 through 6 with an older-version message and writes nothing. This includes format 6 backups from 0.3.0-beta.3 and format 4 backups from 0.3.0-beta.2. There is no migration.
+
+### Raw model output
+
+- Each durable Turn stores the raw response text from its Plan, Replan, Check decision, Narrator, and Records calls. Each repair attempt stores its own raw response text. Tavola never stores prompt text.
+- Settings has a **Debugging** card with the setting **Store raw model output**. The setting is on by default and saves on the campaign field `storeRawModelOutput`. When the setting is off, Tavola stores no raw model output on new Turns.
+- Each stored response text is at most 8000 Unicode code points, including the truncation marker. Longer text keeps the leading text and appends the marker `[Raw model output truncated.]` on a new line. The stored entry also sets `truncated` to true.
+- When a Turn exceeds the Turn budget, Tavola drops the raw model output first and checks the budget again. Story data is never cut for raw model output.
+- Raw model output is GM-only. Normal routes and views omit it. History shows it in a collapsed **Raw model output** section for each call while GM notes are on. Backups include raw model output with the other hidden GM state.
+- Setup jobs for Pitch and Guided skip raw model output because they are ephemeral and have no campaign setting.
+
+### Records reference normalization
+
+- A Records NPC update, quest update, or fact close accepts a bare non-negative integer id only when the exact prefixed stored id exists. For example, `2` becomes `npc:2` or `quest:2`, and `10` becomes `fact:10`. An unknown numeric id, a quoted numeric string, or an out-of-range number still drops with the usual notice.
+- A fact `about` reference accepts a single-key object such as `{"id":"npc:2"}`. Tavola unwraps it to the exact id string and checks it with the same strict reference rules. Objects with other keys or unknown ids still drop the link.
+- An Idea with no valid `kind` but `op` `say` or `do` takes that op as its kind and gets a GM-only normalization notice. Other invalid Idea shapes still drop.
+
+### Narrator dialogue
+
+- On a Say turn without a roll, the Narrator shows the player character speaking the player's words as quoted dialogue, nearly verbatim, with light grammar cleanup only and at most a short action beat. The result and world response follow.
+- On a Do turn without a roll, the Narrator opens with one or two polished second-person sentences that show the declared action. The result and world response follow.
+- The Narrator system message keeps its 5,000-character cap.
+
+### Versions and backups
+
+- Package version is 0.3.0-beta.4.
+- Save version 7 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 7 only.
+
 ## 0.3.0-beta.3
 
 This beta release sharpens story direction and narration, and adds a Records model picker to campaign setup.

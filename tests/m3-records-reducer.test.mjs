@@ -356,6 +356,114 @@ test("Records normalization applies bounded deterministic changes with GM-only n
       },
     },
     {
+      name: "bare numeric NPC update id maps only to the exact existing id",
+      raw: records({
+        npcs: [{ op: "update", id: 2, changes: { nextAction: "Closes in." } }],
+      }),
+      existing: { npcs: { "npc:1": { status: "active" }, "npc:2": { status: "active" } } },
+      assert: (value, notices) => {
+        assert.equal(value.changes.npcs[0].id, "npc:2");
+        assert.equal(value.changes.npcs[0].changes.nextAction, "Closes in.");
+        assert.ok(
+          notices.some((n) => n.code === "records_item_normalized" && n.path === "records.npcs[0].id"),
+        );
+      },
+    },
+    {
+      name: "bare numeric quest update and fact close ids map only to exact existing ids",
+      raw: records({
+        quests: [{ op: "update", id: 2, changes: { title: "New title" } }],
+        facts: [{ op: "close", id: 10 }],
+      }),
+      existing: {
+        quests: { "quest:2": { status: "offered" } },
+        facts: { "fact:10": { status: "active" } },
+      },
+      assert: (value, notices) => {
+        assert.equal(value.changes.quests[0].id, "quest:2");
+        assert.equal(value.changes.quests[0].changes.title, "New title");
+        assert.deepEqual(value.changes.facts, [{ op: "close", id: "fact:10" }]);
+        for (const path of ["records.quests[0].id", "records.facts[0].id"]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_normalized" && n.path === path),
+            path,
+          );
+        }
+      },
+    },
+    {
+      name: "bare numeric ids with no exact existing target still drop",
+      raw: records({
+        npcs: [{ op: "update", id: 7, changes: { nextAction: "Closes in." } }],
+        quests: [{ op: "update", id: 4, changes: { status: "active" } }],
+        facts: [
+          { op: "close", id: 99 },
+          { op: "close", id: "10" },
+          { op: "close", id: 1000000 },
+          { op: "close", id: 2.5 },
+          { op: "close", id: -1 },
+        ],
+      }),
+      existing: {
+        npcs: { "npc:2": { status: "active" } },
+        quests: { "quest:2": { status: "offered" } },
+        facts: { "fact:10": { status: "active" } },
+      },
+      assert: (value, notices) => {
+        assert.equal(value.changes.npcs.length, 0);
+        assert.equal(value.changes.quests.length, 0);
+        assert.equal(value.changes.facts.length, 0);
+        for (const path of [
+          "records.npcs[0]",
+          "records.quests[0]",
+          "records.facts[0]",
+          "records.facts[1]",
+          "records.facts[2]",
+          "records.facts[3]",
+          "records.facts[4]",
+        ]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_dropped" && n.path === path),
+            path,
+          );
+        }
+        assert.equal(
+          notices.some((n) => n.code === "records_item_normalized" && n.path.endsWith(".id")),
+          false,
+        );
+      },
+    },
+    {
+      name: "about object with a single id unwraps only to an exact valid reference",
+      raw: records({
+        facts: [
+          { op: "add", text: "Clue one.", kind: "clue", about: { id: "npc:2" } },
+          { op: "add", text: "Clue two.", kind: "clue", about: { id: "npc:99" } },
+          { op: "add", text: "Clue three.", kind: "clue", about: { id: "npc:2", name: "Lantern man" } },
+        ],
+      }),
+      existing: { npcs: { "npc:2": { status: "active" } } },
+      assert: (value, notices) => {
+        assert.equal(value.changes.facts[0].about, "npc:2");
+        assert.equal(value.changes.facts[1].about, undefined);
+        assert.equal(value.changes.facts[2].about, undefined);
+        assert.ok(
+          notices.some((n) => n.code === "records_item_normalized" && n.path === "records.facts[0].about"),
+        );
+        for (const path of ["records.facts[1].about", "records.facts[2].about"]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_dropped" && n.path === path),
+            path,
+          );
+          assert.equal(
+            notices.some((n) => n.code === "records_item_normalized" && n.path === path),
+            false,
+            path,
+          );
+        }
+      },
+    },
+    {
       name: "duplicate local refs fail the creates",
       raw: records({
         npcs: [
@@ -412,6 +520,36 @@ test("Records normalization applies bounded deterministic changes with GM-only n
           { kind: "do", text: "tell the ferryman the truth" },
         ]);
         assert.ok(notices.some((n) => n.code === "records_item_normalized"));
+      },
+    },
+    {
+      name: "Idea kind falls back to op say or do and other invalid shapes drop",
+      raw: records({
+        suggestions: [
+          { op: " Say ", text: "The locks close at dusk." },
+          { kind: "maybe", op: "DO", text: "Pull the rope." },
+          { op: "try", text: "No mapping." },
+          { text: "No op either." },
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, [
+          { kind: "say", text: "The locks close at dusk." },
+          { kind: "do", text: "Pull the rope." },
+        ]);
+        for (const path of ["records.suggestions[0].kind", "records.suggestions[1].kind"]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_normalized" && n.path === path),
+            path,
+          );
+        }
+        for (const path of ["records.suggestions[2]", "records.suggestions[3]"]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_dropped" && n.path === path),
+            path,
+          );
+        }
       },
     },
     {

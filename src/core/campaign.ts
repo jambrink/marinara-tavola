@@ -63,6 +63,7 @@ export interface Campaign {
   contentBoundaries: string;
   recordsConnectionId: string | null;
   openingPlan: string;
+  storeRawModelOutput: boolean;
   narratorConnectionId: string | null;
   seed: string | null;
   rulesVersion: CampaignRulesVersion;
@@ -83,6 +84,7 @@ export interface CampaignCreateInput {
   playerDescription: string;
   contentBoundaries: string;
   openingPlan?: string;
+  storeRawModelOutput?: boolean;
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
 }
@@ -103,6 +105,7 @@ export interface CampaignPatchChange {
   narratorConnectionId?: string | null;
   recordsConnectionId?: string | null;
   openingPlan?: string;
+  storeRawModelOutput?: boolean;
 }
 
 export type CampaignValidationResult<T> = { ok: true; value: T } | { ok: false; errors: ValidationIssue[] };
@@ -131,6 +134,7 @@ const CAMPAIGN_KEYS = [
   "contentBoundaries",
   "recordsConnectionId",
   "openingPlan",
+  "storeRawModelOutput",
   "narratorConnectionId",
   "seed",
   "rulesVersion",
@@ -149,6 +153,7 @@ const CREATE_KEYS = [
   "playerDescription",
   "contentBoundaries",
   "openingPlan",
+  "storeRawModelOutput",
   "narratorConnectionId",
   "recordsConnectionId",
 ] as const;
@@ -165,6 +170,7 @@ const PATCH_KEYS = [
   "narratorConnectionId",
   "recordsConnectionId",
   "openingPlan",
+  "storeRawModelOutput",
 ] as const;
 
 const SAVE_POINT_KEYS = ["id", "name", "turnId", "createdAt"] as const;
@@ -436,6 +442,15 @@ export function validateCampaignDocument(
     CAMPAIGN_LIMITS.openingPlanMax,
     errors,
   );
+  if (typeof input.storeRawModelOutput !== "boolean") {
+    errors.push(
+      issue(
+        "storeRawModelOutput",
+        "storeRawModelOutput.invalid",
+        "Store raw model output must be a boolean.",
+      ),
+    );
+  }
   validateConnectionId(input.narratorConnectionId, "narratorConnectionId", errors);
   if (!isValidCampaignSeed(input.seed)) {
     errors.push(issue("seed", "seed.invalid", "Seed must be 32 lowercase hex characters."));
@@ -473,6 +488,7 @@ export function validateCampaignDocument(
       contentBoundaries: input.contentBoundaries as string,
       recordsConnectionId: input.recordsConnectionId as string | null,
       openingPlan: input.openingPlan as string,
+      storeRawModelOutput: input.storeRawModelOutput as boolean,
       narratorConnectionId: input.narratorConnectionId as string | null,
       seed: input.seed as string,
       rulesVersion: CAMPAIGN_RULES_VERSION,
@@ -570,6 +586,17 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
   if (input.openingPlan !== undefined) {
     validateOptionalText(openingPlan, "openingPlan", "openingPlan", CAMPAIGN_LIMITS.openingPlanMax, errors);
   }
+  const storeRawPresent = Object.prototype.hasOwnProperty.call(input, "storeRawModelOutput");
+  const storeRawModelOutput = storeRawPresent ? input.storeRawModelOutput : true;
+  if (storeRawPresent && typeof storeRawModelOutput !== "boolean") {
+    errors.push(
+      issue(
+        "storeRawModelOutput",
+        "storeRawModelOutput.invalid",
+        "Store raw model output must be a boolean.",
+      ),
+    );
+  }
   const connectionPresent = Object.prototype.hasOwnProperty.call(input, "narratorConnectionId");
   const connectionId = connectionPresent ? input.narratorConnectionId : null;
   if (connectionPresent) validateConnectionId(connectionId, "narratorConnectionId", errors);
@@ -590,6 +617,7 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
       playerDescription: input.playerDescription as string,
       contentBoundaries: contentBoundaries as string,
       openingPlan: openingPlan as string,
+      storeRawModelOutput: storeRawModelOutput as boolean,
       narratorConnectionId: connectionId as string | null,
       recordsConnectionId: recordsConnectionId as string | null,
     },
@@ -676,6 +704,20 @@ export function validateCampaignPatchInput(input: unknown): CampaignValidationRe
     changes.openingPlan = input.openingPlan as string;
     changeCount += 1;
   }
+  if (Object.prototype.hasOwnProperty.call(input, "storeRawModelOutput")) {
+    if (typeof input.storeRawModelOutput !== "boolean") {
+      errors.push(
+        issue(
+          "storeRawModelOutput",
+          "storeRawModelOutput.invalid",
+          "Store raw model output must be a boolean.",
+        ),
+      );
+    } else {
+      changes.storeRawModelOutput = input.storeRawModelOutput;
+      changeCount += 1;
+    }
+  }
   if (changeCount === 0) {
     errors.push(issue("changes", "changes.empty", "The request must change at least one field."));
   }
@@ -710,6 +752,7 @@ export function createCampaignDocument(input: {
     contentBoundaries: input.data.contentBoundaries,
     recordsConnectionId: input.data.recordsConnectionId ?? null,
     openingPlan: input.data.openingPlan ?? "",
+    storeRawModelOutput: input.data.storeRawModelOutput ?? true,
     narratorConnectionId: input.data.narratorConnectionId,
     seed: input.seed,
     rulesVersion: CAMPAIGN_RULES_VERSION,
@@ -737,6 +780,8 @@ export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChan
     recordsConnectionId:
       changes.recordsConnectionId !== undefined ? changes.recordsConnectionId : current.recordsConnectionId,
     openingPlan: changes.openingPlan ?? current.openingPlan,
+    storeRawModelOutput:
+      changes.storeRawModelOutput !== undefined ? changes.storeRawModelOutput : current.storeRawModelOutput,
     updatedAt: now,
   };
 }

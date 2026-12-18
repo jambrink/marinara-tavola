@@ -2,6 +2,7 @@ import { canonicalJsonLength } from "./canonical.ts";
 import type { ValidationOptions } from "./issues.ts";
 import { clonePendingCheck } from "./check.ts";
 import { RULES, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
+import type { TurnDocument, TurnModelInfo } from "./turn.ts";
 import {
   clonePendingMove,
   validateWorldSnapshot,
@@ -241,6 +242,55 @@ export function checkTurnDocumentBudget(
     return { ok: false, code: "turn_over_budget", length, maxCharacters };
   }
   return { ok: true, length };
+}
+
+function withoutRawOutput(info: TurnModelInfo | null): TurnModelInfo | null {
+  if (info === null || info.rawOutputs.length === 0) return info;
+  return { ...info, rawOutputs: [] };
+}
+
+// Drops GM-only raw model output from a Turn. Story data and all other model
+// fields stay unchanged.
+export function dropTurnRawOutput(turn: TurnDocument): TurnDocument {
+  const model = turn.model === null ? null : withoutRawOutput(turn.model);
+  const records =
+    turn.records === null || turn.records.model === null
+      ? turn.records
+      : { ...turn.records, model: withoutRawOutput(turn.records.model) };
+  const checkDecision =
+    turn.checkDecision === null || turn.checkDecision.model === null
+      ? turn.checkDecision
+      : { ...turn.checkDecision, model: withoutRawOutput(turn.checkDecision.model) };
+  const planCall =
+    turn.planCall === null || turn.planCall.model === null
+      ? turn.planCall
+      : { ...turn.planCall, model: withoutRawOutput(turn.planCall.model) };
+  return { ...turn, model, records, checkDecision, planCall };
+}
+
+export interface TurnBudgetFitSuccess extends TurnBudgetSuccess {
+  ok: true;
+  turn: TurnDocument;
+  droppedRawOutput: boolean;
+}
+
+export type TurnBudgetFitResult = TurnBudgetFitSuccess | TurnBudgetFailure;
+
+// Raw model output is debug data. When a Turn exceeds the Turn budget, Tavola
+// drops all raw model output first and checks the budget again. Story data is
+// never trimmed for raw model output.
+export function fitTurnDocumentToBudget(
+  turn: TurnDocument,
+  rulesVersion: number = RULES_VERSION,
+): TurnBudgetFitResult {
+  const initial = checkTurnDocumentBudget(turn, rulesVersion);
+  if (initial.ok) return { ...initial, turn, droppedRawOutput: false };
+  if (initial.code !== "turn_over_budget") return initial;
+  const dropped = dropTurnRawOutput(turn);
+  if (canonicalJsonLength(dropped) === canonicalJsonLength(turn)) return initial;
+  const recheck = checkTurnDocumentBudget(dropped, rulesVersion);
+  if (!recheck.ok) return recheck;
+  return { ...recheck, turn: dropped, droppedRawOutput: true };
 }
 
 export interface CorrectionCommitBudgetInput {

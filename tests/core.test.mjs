@@ -12,6 +12,8 @@ import {
   validateCampaignPatchInput,
 } from "../src/core/campaign.ts";
 import { validateRecordsResponse } from "../src/core/response.ts";
+import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
+import { boundRawOutputText } from "../src/core/text.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
 import { CHECK_RULES_VERSION, CHECK_TIER_TABLE } from "../src/core/check.ts";
 import { classifyCompletion, extractJsonObject, stripJsonFence } from "../src/core/result.ts";
@@ -70,6 +72,7 @@ function campaign(overrides = {}) {
     contentBoundaries: "No gore.",
     recordsConnectionId: null,
     openingPlan: "Begin at the dock.",
+    storeRawModelOutput: true,
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: SAVE_VERSION,
@@ -190,6 +193,8 @@ test(`campaign schema ${SAVE_VERSION} PATCH accepts recordsConnectionId and open
   const created = createCampaignDocument({ id: campaign().id, data: campaign(), now: NOW, seed: SEED });
   assert.equal(validateCampaignDocument(created).ok, true);
   assert.equal(created.recordsConnectionId, null);
+  assert.equal(created.storeRawModelOutput, true);
+  assert.equal(validateCampaignDocument({ ...created, storeRawModelOutput: "yes" }).ok, false);
   const createInput = {
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -209,19 +214,44 @@ test(`campaign schema ${SAVE_VERSION} PATCH accepts recordsConnectionId and open
   const createdDefaultRecords = validateCampaignCreateInput(createInput);
   assert.equal(createdDefaultRecords.ok, true);
   assert.equal(createdDefaultRecords.value.recordsConnectionId, null);
+  assert.equal(createdDefaultRecords.value.storeRawModelOutput, true);
+  assert.equal(
+    validateCampaignCreateInput({ ...createInput, storeRawModelOutput: false }).value.storeRawModelOutput,
+    false,
+  );
   assert.equal(validateCampaignCreateInput({ ...createInput, recordsConnectionId: "random" }).ok, false);
+  assert.equal(validateCampaignCreateInput({ ...createInput, storeRawModelOutput: "no" }).ok, false);
   const valid = validateCampaignPatchInput({
     expectedRevision: 1,
     recordsConnectionId: "conn-records",
     openingPlan: "Start at the dock.",
+    storeRawModelOutput: false,
   });
   assert.equal(valid.ok, true);
   const patched = applyCampaignPatch(created, valid.value.changes, NOW);
   assert.equal(patched.recordsConnectionId, "conn-records");
   assert.equal(patched.openingPlan, "Start at the dock.");
+  assert.equal(patched.storeRawModelOutput, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, recordsConnectionId: "random" }).ok, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(1201) }).ok, false);
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, storeRawModelOutput: "no" }).ok, false);
   assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 1200);
+});
+
+test("raw model output text bounding keeps the cap, marker, and truncated flag", () => {
+  const short = boundRawOutputText("Short raw text.");
+  assert.deepEqual(short, { text: "Short raw text.", truncated: false });
+  const exact = boundRawOutputText("a".repeat(RAW_OUTPUT_LIMITS.maxCodePoints));
+  assert.equal(exact.truncated, false);
+  assert.equal(exact.text.length, RAW_OUTPUT_LIMITS.maxCodePoints);
+  const long = boundRawOutputText("b".repeat(RAW_OUTPUT_LIMITS.maxCodePoints + 100));
+  assert.equal(long.truncated, true);
+  assert.equal([...long.text].length, RAW_OUTPUT_LIMITS.maxCodePoints);
+  assert.equal(long.text.endsWith(RAW_OUTPUT_LIMITS.marker), true);
+  assert.equal(
+    boundRawOutputText("😀".repeat(RAW_OUTPUT_LIMITS.maxCodePoints + 1)).text.includes("\uFFFD"),
+    false,
+  );
 });
 
 test("Records validation resolves local references and keeps knownToPlayer", () => {

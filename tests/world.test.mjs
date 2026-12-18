@@ -231,6 +231,7 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     contentBoundaries: "",
     recordsConnectionId: null,
     openingPlan: "",
+    storeRawModelOutput: true,
     narratorConnectionId: "conn-1",
     seed: RNG,
     rulesVersion: SAVE_VERSION,

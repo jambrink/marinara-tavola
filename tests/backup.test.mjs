@@ -12,6 +12,8 @@ import { canonicalJson } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
+import { fitTurnDocumentToBudget } from "../src/core/budget.ts";
+import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { copiedOpeningPlanForTarget, copiedOpeningPressureForTarget } from "../src/core/regenerate.ts";
@@ -48,6 +50,7 @@ function modelInfo() {
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 0,
+    rawOutputs: [],
   };
 }
 
@@ -78,6 +81,7 @@ function campaignDoc() {
     contentBoundaries: "",
     recordsConnectionId: null,
     openingPlan: "Begin at the river dock.",
+    storeRawModelOutput: true,
     narratorConnectionId: null,
     seed: SEED,
     rulesVersion: SAVE_VERSION,
@@ -311,6 +315,18 @@ test(`backup format ${SAVE_VERSION} round-trips a valid story tree through valid
   const badConnection = structuredClone(envelope);
   badConnection.campaign.recordsConnectionId = "conn-records";
   assert.equal(validateBackupEnvelope(badConnection, { sha256 }).ok, false);
+  const withRawOutput = backupFor([
+    structuredClone(openingTurn),
+    (() => {
+      const act = structuredClone(actTurn);
+      act.model.rawOutputs = [{ attempt: "first", text: "RAW_BACKUP_OUTPUT", truncated: false }];
+      return act;
+    })(),
+    structuredClone(rollTurn),
+  ]);
+  const rawValidated = validateBackupEnvelope(withRawOutput, { sha256 });
+  assert.equal(rawValidated.ok, true, JSON.stringify(rawValidated));
+  assert.equal(rawValidated.value.turns[1].model.rawOutputs[0].text, "RAW_BACKUP_OUTPUT");
 });
 
 test("backup validation refuses older and newer formats without reading turns", () => {
@@ -499,6 +515,26 @@ test("Turn invariants reject wrong checkDecision, records, model, and response c
       code: "timing.requestedAt",
       mutate: (turn) => {
         turn.timing = { requestedAt: "not-a-date", startedAt: NOW, proseReadyAt: NOW };
+      },
+    },
+    {
+      name: "raw output attempt is invalid",
+      base: actTurn,
+      path: "model.rawOutputs[0].attempt",
+      code: "rawOutput.attempt",
+      mutate: (turn) => {
+        turn.model.rawOutputs = [{ attempt: "other", text: "Raw.", truncated: false }];
+      },
+    },
+    {
+      name: "raw output exceeds the cap",
+      base: actTurn,
+      path: "model.rawOutputs[0].text",
+      code: "rawOutput.too_long",
+      mutate: (turn) => {
+        turn.model.rawOutputs = [
+          { attempt: "first", text: "x".repeat(RAW_OUTPUT_LIMITS.maxCodePoints + 1), truncated: true },
+        ];
       },
     },
   ];
@@ -981,6 +1017,39 @@ test("backup validation checks pitch, operation origins, thread operations, coun
   }
   const clueResult = validateBackupEnvelope(clueEnvelope, { sha256 });
   assert.equal(clueResult.ok, true, JSON.stringify(clueResult));
+});
+
+test("Turn budget drops raw output first and never trims story data", () => {
+  const { actTurn } = buildFixture();
+  const withRaw = structuredClone(actTurn);
+  withRaw.stateAfter.scene.location = "L".repeat(170000);
+  const rawOutputs = [
+    { attempt: "first", text: "r".repeat(7900), truncated: false },
+    { attempt: "repair", text: "r".repeat(7900), truncated: false },
+  ];
+  withRaw.model.rawOutputs = structuredClone(rawOutputs);
+  withRaw.records.model.rawOutputs = structuredClone(rawOutputs);
+  withRaw.checkDecision.model.rawOutputs = structuredClone(rawOutputs);
+  const overWithoutRaw = structuredClone(actTurn);
+  overWithoutRaw.stateAfter.scene.location = "L".repeat(210000);
+  const rows = [
+    { name: "over budget with raw output drops raw output", turn: withRaw, ok: true, dropped: true },
+    { name: "over budget without raw output fails", turn: overWithoutRaw, ok: false, dropped: false },
+  ];
+  for (const row of rows) {
+    const result = fitTurnDocumentToBudget(row.turn);
+    assert.equal(result.ok, row.ok, `${row.name}: ${JSON.stringify(result)}`);
+    if (row.ok) {
+      assert.equal(result.droppedRawOutput, row.dropped, row.name);
+      assert.deepEqual(result.turn.model.rawOutputs, [], row.name);
+      assert.deepEqual(result.turn.records.model.rawOutputs, [], row.name);
+      assert.deepEqual(result.turn.checkDecision.model.rawOutputs, [], row.name);
+      assert.equal(result.turn.stateAfter.scene.location, "L".repeat(170000), row.name);
+      assert.equal(result.turn.response.prose, actTurn.response.prose, row.name);
+    } else {
+      assert.equal(result.code, "turn_over_budget", row.name);
+    }
+  }
 });
 
 test("campaign pitch helpers lock committed pitch and require non-empty pitch for an opening", () => {

@@ -114,6 +114,7 @@ test("setup jobs run Guided Propose and Refine with bounded inputs, salvage, rep
   assert.equal(settled.body.metrics.promptCharacters > 0, true);
   assert.equal(settled.body.metrics.repairAttempted, true);
   assert.equal(settled.body.metrics.repairSucceeded, true);
+  assert.equal("rawOutputs" in settled.body.metrics, false, "setup jobs skip raw model output");
   assert.equal(settled.body.metrics.usage.promptTokens, 11);
   assert.equal(settled.body.metrics.usage.outputTokens, 15);
   assert.ok(settled.body.elapsedMs >= 0);

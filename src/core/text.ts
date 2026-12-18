@@ -1,4 +1,5 @@
-import { codePointLength, truncateCodePoints } from "./canonical.ts";
+import { codePointLength, codePointsAtMost, truncateCodePoints } from "./canonical.ts";
+import { RAW_OUTPUT_LIMITS } from "./limits.ts";
 
 // Bounded model-text helpers. Model prose is measured in Unicode code points
 // for field limits and in UTF-16 units only for prompt budgets.
@@ -43,6 +44,20 @@ export function truncateModelText(value: string, maxCodePoints: number): string 
 
 export function trimAndTruncateModelText(value: string, maxCodePoints: number): string {
   return truncateModelText(value.trim(), maxCodePoints);
+}
+
+// Bounds one raw model response for GM-only debug storage. The marker is part
+// of the stored code-point cap, so the stored text never exceeds the cap.
+export function boundRawOutputText(value: string): { text: string; truncated: boolean } {
+  if (codePointsAtMost(value, RAW_OUTPUT_LIMITS.maxCodePoints)) {
+    return { text: value, truncated: false };
+  }
+  const markerPoints = codePointLength(RAW_OUTPUT_LIMITS.marker);
+  const keep = Math.max(0, RAW_OUTPUT_LIMITS.maxCodePoints - markerPoints);
+  return {
+    text: `${truncateCodePoints(value, keep)}${RAW_OUTPUT_LIMITS.marker}`,
+    truncated: true,
+  };
 }
 
 export function normalizeEnumToken(value: unknown): string | null {

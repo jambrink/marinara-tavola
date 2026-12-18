@@ -164,6 +164,10 @@ export async function runBackupStep(ctx) {
     ),
     "backup keeps prompt character metrics for model turns",
   );
+  assert.ok(
+    envelope.turns.some((turn) => Array.isArray(turn?.model?.rawOutputs) && turn.model.rawOutputs.length > 0),
+    "backup keeps GM raw model output",
+  );
   assert.equal(
     envelope.turns.length,
     envelope.progress.nodes.length,

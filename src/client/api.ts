@@ -109,6 +109,7 @@ export interface Campaign {
   contentBoundaries: string;
   recordsConnectionId?: string | null;
   openingPlan?: string;
+  storeRawModelOutput?: boolean;
   narratorConnectionId: string | null;
   rulesVersion: number;
   lifecycle: "ready" | "importing";
@@ -308,6 +309,12 @@ export interface TurnCorrectionView {
   summary?: string;
 }
 
+export interface TurnRawOutputView {
+  attempt: "first" | "repair" | string;
+  text: string;
+  truncated: boolean;
+}
+
 export interface TurnModelView {
   modelName: string;
   providerImplementation: string;
@@ -321,6 +328,7 @@ export interface TurnModelView {
   repairAttempted: boolean;
   repairSucceeded: boolean;
   promptCharacters: number;
+  rawOutputs: TurnRawOutputView[];
 }
 
 export interface TurnView {
@@ -562,6 +570,7 @@ export interface CampaignCreateInput extends CampaignFieldsShape {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
   openingPlan?: string;
+  storeRawModelOutput?: boolean;
 }
 
 export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
@@ -569,6 +578,7 @@ export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
   narratorConnectionId?: string | null;
   recordsConnectionId?: string | null;
   openingPlan?: string;
+  storeRawModelOutput?: boolean;
 }
 
 export function listCampaigns(signal?: AbortSignal): Promise<CampaignListResponse> {
