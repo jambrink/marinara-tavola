@@ -1,5 +1,6 @@
 import type { CheckBand, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
+import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
 import type {
   ActActionKind,
   FactKind,
@@ -319,6 +320,7 @@ export interface TurnModelView {
   finishReason: string | null;
   repairAttempted: boolean;
   repairSucceeded: boolean;
+  promptCharacters: number;
 }
 
 export interface TurnView {
@@ -356,9 +358,8 @@ export interface TurnPlansPressure {
   name: string;
   goal: string;
   sign: string;
-  nextMove: string;
   consequence: string;
-  actorId?: string;
+  moves: string[];
   status: PressureStatus | string;
   clock: { segments: number; filled: number };
   cadence: number;
@@ -387,6 +388,37 @@ export interface TurnPlansPendingCheck {
 export interface TurnPlansQuest {
   id: string;
   pressureId: string | null;
+  threadId?: string | null;
+}
+
+export interface TurnPlansThread {
+  id: string;
+  title: string;
+  objective: string;
+  lead: string;
+  contact?: string;
+  secret: string;
+  lastProgressStoryPoint: number;
+  lastProgressAct: number;
+  pushes: 0 | 1 | 2;
+  inPlay: boolean;
+}
+
+export interface TurnPlansPlan {
+  hook: string;
+  opening: string;
+  threads: TurnPlansThread[];
+  idleActs: number;
+  actCount: number;
+  lastReplanAttemptStoryPoint: number | null;
+}
+
+export interface TurnPlansFact {
+  id: string;
+  text: string;
+  kind: FactKind;
+  aboutId?: string;
+  status: "active" | "closed";
 }
 
 export interface TurnPlansCarriedEvent {
@@ -413,6 +445,8 @@ export interface TurnPlansView {
   npcs: TurnPlansNpc[];
   pressures: TurnPlansPressure[];
   quests?: TurnPlansQuest[];
+  facts?: TurnPlansFact[];
+  plan?: TurnPlansPlan;
   pendingMove?: {
     id: string;
     pressureId: string;
@@ -450,11 +484,21 @@ export interface TurnGmNotice {
   message: string;
 }
 
+export interface TurnGmPlanCall {
+  status: "created" | "copied" | "replanned" | "failed" | string;
+  trigger: "opening" | "no_thread" | "cold" | string;
+  model: TurnModelView | null;
+  failureCode: string | null;
+}
+
 export interface TurnGmView {
+  model: TurnModelView | null;
   move: TurnPlansMove | null;
   timing: TurnGmTiming;
   checkDecision: TurnGmCheckDecision | null;
   records: TurnGmRecords | null;
+  planCall: TurnGmPlanCall | null;
+  push?: { threadId: string } | null;
   notices: TurnGmNotice[];
 }
 
@@ -516,6 +560,7 @@ export interface OpeningJobView {
 
 export interface CampaignCreateInput extends CampaignFieldsShape {
   narratorConnectionId: string | null;
+  openingPlan?: string;
 }
 
 export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
@@ -837,6 +882,128 @@ export function cancelJob(jobId: string): Promise<OpeningJobView> {
     method: "POST",
     path: `/jobs/${encodeURIComponent(jobId)}/cancel`,
   });
+}
+
+export interface SetupJobMetrics {
+  modelName: string;
+  providerImplementation: string;
+  usage: {
+    promptTokens: number | null;
+    outputTokens: number | null;
+    reasoningTokens: number | null;
+  };
+  latencyMs: number;
+  finishReason: string | null;
+  repairAttempted: boolean;
+  repairSucceeded: boolean;
+  promptCharacters: number;
+}
+
+export type SetupJobResult =
+  | { kind: "guided"; proposal: GuidedProposal; warnings: string[] }
+  | { kind: "pitch"; pitch: PitchParts; rendered: string; warnings: string[] };
+
+export interface SetupJobView {
+  jobId: string;
+  kind: "guided" | "pitch";
+  mode: "propose" | "refine" | "pitch";
+  status: "running" | "completed" | "failed" | "cancelled" | string;
+  startedAt: string;
+  elapsedMs: number;
+  result?: SetupJobResult;
+  metrics?: SetupJobMetrics;
+  error?: { code: string; message: string };
+}
+
+export interface SetupJobStartResponse {
+  jobId: string;
+  kind: "guided" | "pitch";
+  mode: "propose" | "refine" | "pitch";
+}
+
+export interface GuidedSetupRequest {
+  connectionId: string;
+  mode: "propose" | "refine";
+  fields: CampaignFieldsShape;
+  request?: string;
+  previous?: GuidedProposal;
+  selection?: GuidedSelection;
+  answers?: string[];
+  feedback?: string;
+}
+
+export interface PitchSetupRequest {
+  connectionId: string;
+  fields: CampaignFieldsShape;
+  chosenCharacter?: GuidedCharacter;
+  drivesLine?: string;
+  previousPitch?: string;
+  feedback?: string;
+}
+
+function parseSetupJobStart(payload: unknown): SetupJobStartResponse {
+  if (typeof payload !== "object" || payload === null) {
+    throw new TavolaApiError(clientError("The setup job response was not valid."));
+  }
+  const record = payload as Record<string, unknown>;
+  if (
+    typeof record.jobId !== "string" ||
+    record.jobId.length === 0 ||
+    (record.kind !== "guided" && record.kind !== "pitch") ||
+    (record.mode !== "propose" && record.mode !== "refine" && record.mode !== "pitch")
+  ) {
+    throw new TavolaApiError(clientError("The setup job response was not valid."));
+  }
+  return { jobId: record.jobId, kind: record.kind, mode: record.mode };
+}
+
+export async function startGuidedSetup(input: GuidedSetupRequest): Promise<SetupJobStartResponse> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: "/setup-jobs/guided",
+    body: input,
+  });
+  return parseSetupJobStart(payload);
+}
+
+export async function startPitchSetup(input: PitchSetupRequest): Promise<SetupJobStartResponse> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: "/setup-jobs/pitch",
+    body: input,
+  });
+  return parseSetupJobStart(payload);
+}
+
+export async function getSetupJob(jobId: string, signal?: AbortSignal): Promise<SetupJobView> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/setup-jobs/${encodeURIComponent(jobId)}`,
+    signal,
+  });
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    typeof (payload as { status?: unknown }).status !== "string"
+  ) {
+    throw new TavolaApiError(clientError("The setup job response was not valid."));
+  }
+  return payload as SetupJobView;
+}
+
+export async function cancelSetupJob(jobId: string): Promise<SetupJobView> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/setup-jobs/${encodeURIComponent(jobId)}/cancel`,
+  });
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    typeof (payload as { status?: unknown }).status !== "string"
+  ) {
+    throw new TavolaApiError(clientError("The setup job response was not valid."));
+  }
+  return payload as SetupJobView;
 }
 
 export function toMappedError(error: unknown): MappedError {

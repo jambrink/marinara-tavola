@@ -11,6 +11,10 @@ export const SCRIPTED_MODEL_ID = "tavola-scripted";
 export const SCRIPTED_MARKERS = Object.freeze({
   opening: "[tavola-scripted:opening]",
   delay: "[tavola-scripted:delay]",
+  setup: "[tavola-scripted:setup]",
+  guidedPropose: "[tavola-scripted:guided-propose]",
+  guidedRefine: "[tavola-scripted:guided-refine]",
+  pitchAlt: "[tavola-scripted:pitch-alt]",
   act1: "[tavola-scripted:act1]",
   act2: "[tavola-scripted:act2]",
   checkRoll: "[tavola-scripted:check-roll]",
@@ -23,6 +27,10 @@ export const SCRIPTED_MARKERS = Object.freeze({
 const MARKER_SCENARIOS = new Map([
   ["opening", "opening"],
   ["delay", "opening"],
+  ["setup", "setup"],
+  ["guided-propose", "guidedPropose"],
+  ["guided-refine", "guidedRefine"],
+  ["pitch-alt", "pitchAlt"],
   ["act1", "act1"],
   ["act2", "act2"],
   ["check-roll", "checkRoll"],
@@ -32,20 +40,169 @@ const MARKER_SCENARIOS = new Map([
   ["records-fail", "recordsFail"],
 ]);
 
+export const SCRIPTED_PLAN = Object.freeze({
+  hook: "HIDDEN_PLAN_HOOK The warden's brother doused the lantern to hide a landing under the quay.",
+  opening: "The fogbound harbor waits as the tide gauge climbs and the lantern tower stands dark.",
+  threads: [
+    {
+      title: "Light the lantern tower",
+      objective: "Reach the dark tower and learn why its light failed.",
+      lead: "The harbor warden at the quay",
+      contact: "Nerissa Vale",
+      secret: "HIDDEN_PLAN_SECRET Nerissa knows who climbed the tower and keeps the spare key.",
+    },
+    {
+      title: "Steady the lock gate",
+      objective: "Keep the lower streets above the evening surge.",
+      lead: "A rusted gate chain at the lock house",
+      contact: "Bram Ostrin",
+      secret: "HIDDEN_PLAN_SECRET_TWO The lock keeper loosened the chain on purpose.",
+    },
+  ],
+  pressures: [
+    {
+      name: "The Rising Tide",
+      goal: "Flood the lower harbor streets before dusk.",
+      sign: "Water spills over the quay stones.",
+      consequence: "The lower streets close and the harbor is cut off.",
+      moves: [
+        "Water reaches the market steps.",
+        "The quay lanterns sink below the surge.",
+        "The lock house floor floods.",
+        "The lower streets close and the harbor is cut off.",
+      ],
+    },
+  ],
+});
+
+export const SCRIPTED_PITCH = Object.freeze({
+  primary: Object.freeze({
+    start: "A fogbound harbor wakes beneath a dark lantern tower.",
+    hook: "The tower light failed at midnight, and nobody has come back down the stair.",
+    play: "A tense harbor mystery of clues, tides, and watchful neighbors.",
+    directions: [
+      "Follow the warden's lantern to the tower stair.",
+      "Trace the red lamp under the quay to the lock house.",
+      "Keep the lower streets dry while the tide climbs.",
+      "A fourth direction that the pitch parser drops.",
+    ],
+    warnings: ["Dropped 1 extra direction."],
+  }),
+  alt: Object.freeze({
+    start: "Three lanterns go dark along the harbor wall at dusk.",
+    hook: "A red lamp under the quay signals a hidden landing.",
+    play: "A watchful harbor mystery with a rising tide and a narrow window.",
+    directions: [
+      "Question the lock keeper about the gate chain.",
+      "Guard the lower streets from the evening surge.",
+    ],
+  }),
+});
+
+export const SCRIPTED_GUIDED = Object.freeze({
+  propose: Object.freeze({
+    fields: {
+      title: "The Lantern Tide",
+      premise: "A fogbound harbor wakes beneath a dark lantern tower while the tide climbs the quay.",
+      tone: "tense and hopeful",
+      writingDirections: "Keep the pace quick and use the harbor details.",
+    },
+    characters: [
+      {
+        name: "Mara",
+        description: "A ferry pilot with a brass harbor key and a steady hand.",
+        hook: "Owes the harbor warden a debt.",
+        drive: "Protect the lower streets.",
+      },
+      {
+        name: "Tobin",
+        description: "A lock clerk who knows every gate chain.",
+        hook: "Fears the water will close the harbor.",
+        drive: "Keep the lock records honest.",
+      },
+      {
+        name: "Sela",
+        description: "A tower watcher with a bright lantern.",
+        hook: "Saw a hooded figure climb the stair.",
+        drive: "Find out who darkened the tower.",
+      },
+      {
+        name: "Oren",
+        description: "A ferry hand who works the night tide.",
+        hook: "Heard a bell buoy ring with no boat in sight.",
+        drive: "Keep the ferry clear of the surge.",
+      },
+    ],
+    yourHook: "Keep the ferry afloat until dawn.",
+    questions: [
+      {
+        text: "What matters most when the tide turns?",
+        options: ["Protect neighbors.", "Find the truth.", "Keep a promise."],
+      },
+      {
+        text: "What do you hide from the harbor?",
+        options: ["A debt.", "A fear.", "A favor."],
+      },
+      {
+        text: "How do you face a locked gate?",
+        options: ["Ask the keeper.", "Find another way.", "Pick the lock."],
+      },
+    ],
+  }),
+  refine: Object.freeze({
+    fields: {
+      title: "The Lantern Tide",
+      premise: "A fogbound harbor wakes beneath a dark lantern tower while the tide climbs the quay.",
+      tone: "tense and urgent",
+      writingDirections: "Keep the pace quick and use the harbor details.",
+    },
+    characters: [
+      {
+        name: "Mara",
+        description: "A ferry pilot with a brass harbor key and a steady hand.",
+        hook: "Owes the harbor warden a debt.",
+        drive: "Protect the lower streets and answer the warden's call.",
+      },
+      {
+        name: "Tobin",
+        description: "A lock clerk who knows every gate chain.",
+        hook: "Fears the water will close the harbor.",
+        drive: "Keep the lock records honest.",
+      },
+      {
+        name: "Sela",
+        description: "A tower watcher with a bright lantern.",
+        hook: "Saw a hooded figure climb the stair.",
+        drive: "Find out who darkened the tower.",
+      },
+    ],
+    questions: [
+      {
+        text: "What matters most when the tide turns?",
+        options: ["Protect neighbors.", "Find the truth.", "Keep a promise."],
+      },
+      {
+        text: "What do you hide from the harbor?",
+        options: ["A debt.", "A fear.", "A favor."],
+      },
+    ],
+  }),
+});
+
 export const SCRIPTED_DECISIONS = Object.freeze({
   checkRoll: Object.freeze({
     tier: "risky",
     stake: "Cross the flooded stair to the lantern tower before the tide turns.",
     onCost: "Reach the tower door, but drop the brass key into the surge.",
     onMiss: "The surge knocks Mara back to the quay and the tower stair stays out of reach.",
-    pressureId: "pressure:2",
+    pressureId: "pressure:1",
   }),
   checkBackOff: Object.freeze({
     tier: "easy",
     stake: "Slip past the lock keeper along the dark stair.",
     onCost: "Get past the keeper, but leave the lantern behind.",
     onMiss: "The lock keeper bars the stair and calls for the warden.",
-    pressureId: "pressure:3",
+    pressureId: "pressure:1",
   }),
   historyCheck: Object.freeze({
     tier: "hard",
@@ -133,56 +290,27 @@ const OPENING_RECORDS = {
       nextAction: "Keep to the shadows by the quay.",
     },
   ],
-  pressures: [
-    {
-      op: "create",
-      ref: "new:pressure:0",
-      name: "The Rising Tide",
-      goal: "Flood the lower harbor streets before dusk.",
-      nextMove: "The water reaches the market steps.",
-      sign: "Water spills over the quay stones.",
-      consequence: "The lower streets close and the harbor is cut off.",
-      actor: "new:npc:1",
-    },
-    {
-      op: "create",
-      ref: "new:pressure:1",
-      name: "The Dark Tower",
-      goal: "Keep the lantern tower dark until the smugglers finish unloading.",
-      nextMove: "A cloaked figure climbs the tower stair.",
-      sign: "A dim hooded lantern moves behind the tower window.",
-      consequence: "The smugglers clear the tower and vanish into the fog.",
-      actor: "new:npc:0",
-    },
-    {
-      op: "create",
-      ref: "new:pressure:2",
-      name: "The Missing Ferry",
-      goal: "Take the ferry out before the warden impounds it.",
-      nextMove: "Tessa loosens the ferry mooring line.",
-      sign: "The ferry rope slips loose from the bollard.",
-      consequence: "The ferry leaves the harbor and strands the player on the quay.",
-      actor: "new:npc:2",
-    },
-  ],
+  pressures: [],
   quests: [
     {
       op: "create",
       ref: "new:quest:0",
       title: "Light the Lantern Tower",
       kind: "main",
+      status: "active",
       objective: "Reach the lantern tower and restore its signal before dusk.",
       stakes: "The lower harbor streets flood and ships strike the breakwater.",
       giver: "new:npc:0",
       involved: ["new:npc:0", "new:npc:1"],
-      pressureId: "new:pressure:0",
+      pressureId: "pressure:1",
+      threadId: "thread:1",
     },
   ],
   facts: [
     {
       op: "add",
       text: "Nerissa saw a dim hooded lantern in the dark tower window.",
-      kind: "revelation",
+      kind: "clue",
       about: "new:npc:0",
     },
     {
@@ -193,7 +321,7 @@ const OPENING_RECORDS = {
     },
   ],
   suggestions: [
-    { kind: "say", text: "Ask Nerissa what she saw at the tower." },
+    { kind: "say", text: "Nerissa, what did you see at the tower?" },
     { kind: "do", text: "Check the harbor tide gauge and the mooring ropes." },
   ],
 };
@@ -241,6 +369,7 @@ const ACT1_RECORDS = {
       giver: "new:npc:0",
       involved: ["new:npc:0", "npc:99"],
       pressureId: "pressure:1",
+      threadId: "thread:1",
     },
     {
       op: "update",
@@ -257,20 +386,15 @@ const ACT1_RECORDS = {
       kind: "possession",
       about: "npc:1",
     },
-  ],
-  pressures: [
     {
-      op: "create",
-      ref: "new:pressure:0",
-      name: "The Smugglers' Lantern",
-      goal: "Unload the contraband unseen.",
-      nextMove: "Signal the ferry with a red lamp.",
-      sign: "A red lamp flickers under the quay.",
-      consequence: "The contraband reaches the market before dawn.",
+      op: "add",
+      text: "A red lamp flickers under the quay.",
+      kind: "scene",
     },
   ],
+  pressures: [],
   suggestions: [
-    { kind: "say", text: "Ask Sister Halden why the lock chain matters." },
+    { kind: "say", text: "Sister Halden, why does the lock chain matter?" },
     { kind: "do", text: "Walk to the lock house and inspect the chain." },
   ],
 };
@@ -282,6 +406,7 @@ const ACT2_RECORDS = {
   scene: {
     location: "The Lantern Tower stair",
     present: ["npc:1", "npc:5", "player"],
+    newScene: true,
   },
   npcs: [],
   quests: [{ op: "update", id: "quest:2", changes: { status: "active" } }],
@@ -289,7 +414,7 @@ const ACT2_RECORDS = {
   pressures: [],
   suggestions: [
     { kind: "do", text: "Follow the chain back to the ferry rope." },
-    { kind: "say", text: "Ask Nerissa to watch the tower window." },
+    { kind: "say", text: "Nerissa, watch the tower window for me." },
   ],
 };
 
@@ -306,7 +431,7 @@ const CHECK_ROLL_RECORDS = {
   pressures: [],
   suggestions: [
     { kind: "do", text: "Test the first wet step with the brass key." },
-    { kind: "say", text: "Ask Nerissa to hold the lantern steady." },
+    { kind: "say", text: "Nerissa, hold the lantern steady." },
   ],
 };
 
@@ -322,7 +447,7 @@ const CHECK_BACK_OFF_RECORDS = {
   facts: [],
   pressures: [],
   suggestions: [
-    { kind: "say", text: "Ask Bram who holds the lock house keys." },
+    { kind: "say", text: "Bram, who holds the lock house keys?" },
     { kind: "do", text: "Check the chain beside the tower stair." },
   ],
 };
@@ -339,7 +464,7 @@ const ROLL_RECORDS = {
   facts: [],
   pressures: [],
   suggestions: [
-    { kind: "say", text: "Ask Nerissa for another way to the tower." },
+    { kind: "say", text: "Nerissa, is there another way to the tower?" },
     { kind: "do", text: "Check the tide gauge before trying again." },
   ],
 };
@@ -356,7 +481,7 @@ const BACK_OFF_RECORDS = {
   facts: [],
   pressures: [],
   suggestions: [
-    { kind: "say", text: "Ask Bram about the lamp in the tower." },
+    { kind: "say", text: "Bram, what was that lamp in the tower?" },
     { kind: "do", text: "Inspect the lock chain with Bram." },
   ],
 };
@@ -456,6 +581,10 @@ function classifyCall(messages) {
   if (system.includes("You decide one thing only")) return "decision";
   if (system.includes("You read one finished turn")) return "records";
   if (system.includes("You are the narrator and game master")) return "narrator";
+  if (system.includes("You create a hidden story plan")) return "plan";
+  if (system.includes("You revise the hidden live thread set")) return "replan";
+  if (system.includes("You write one player-safe Story pitch")) return "pitch";
+  if (system.includes("You help the player prepare")) return "guided";
   return "unknown";
 }
 
@@ -496,6 +625,12 @@ function scenarioFor({ callKind, marker, resolution, messages }) {
     return "opening";
   }
   if (callKind === "records" && joinedPrompt(messages).includes("Turn type: opening")) return "opening";
+  if (callKind === "plan") return "opening";
+  if (callKind === "pitch") return "pitchDefault";
+  if (callKind === "guided") {
+    return joinedPrompt(messages).includes("Revise the setup proposal") ? "guidedRefine" : "guidedPropose";
+  }
+  if (callKind === "replan") return "replan";
   return "unknown";
 }
 
@@ -592,7 +727,52 @@ function openingContent(callKind) {
   return null;
 }
 
-function responseContentFor({ callKind, scenario, kindIndex, resolution }) {
+function pitchOutputFor(scenario) {
+  const source = scenario === "pitchAlt" ? SCRIPTED_PITCH.alt : SCRIPTED_PITCH.primary;
+  return {
+    start: source.start,
+    hook: source.hook,
+    play: source.play,
+    directions: [...source.directions],
+  };
+}
+
+function replanOutputFor(messages) {
+  const prompt = lastUserText(messages);
+  const ids = [];
+  for (const match of prompt.matchAll(/^- (thread:\d+):/gmu)) {
+    const id = match[1];
+    if (id && !ids.includes(id) && ids.length < 3) ids.push(id);
+  }
+  if (ids.length === 0) {
+    return {
+      threads: [
+        {
+          title: "Keep the harbor open",
+          objective: "Follow the strongest clue in the harbor.",
+          lead: "A watchful neighbor at the quay",
+          secret: "A hidden hand still works against the harbor.",
+        },
+      ],
+    };
+  }
+  return {
+    threads: ids.map((id, index) => ({
+      id,
+      title: index === 0 ? "Main harbor thread" : `Side harbor thread ${index}`,
+      objective: "Follow the open clues in the harbor.",
+      lead: index === 0 ? "The harbor warden at the quay" : "A notice at the lock house",
+    })),
+  };
+}
+
+function responseContentFor({ callKind, scenario, kindIndex, resolution, messages }) {
+  if (callKind === "plan") return JSON.stringify(SCRIPTED_PLAN);
+  if (callKind === "replan") return JSON.stringify(replanOutputFor(messages));
+  if (callKind === "pitch") return JSON.stringify(pitchOutputFor(scenario));
+  if (callKind === "guided") {
+    return JSON.stringify(scenario === "guidedRefine" ? SCRIPTED_GUIDED.refine : SCRIPTED_GUIDED.propose);
+  }
   if (scenario === "rollResolution") {
     if (callKind === "narrator") {
       if (resolution?.band === "success") return SCRIPTED_PROSE.rollSuccess;
@@ -715,6 +895,9 @@ export async function startScriptedProvider(options = {}) {
   }
 
   function delayForCall({ scenario, callKind, marker, messages }) {
+    if (scenario === "opening" && callKind === "plan" && marker === "delay") {
+      return phaseDelayMs;
+    }
     if (
       scenario === "opening" &&
       callKind === "narrator" &&
@@ -767,7 +950,7 @@ export async function startScriptedProvider(options = {}) {
       if (outcome === "aborted") return;
     }
 
-    const content = responseContentFor({ callKind, scenario, kindIndex, resolution });
+    const content = responseContentFor({ callKind, scenario, kindIndex, resolution, messages });
     if (content === null) {
       const status = scenario === "unknown" ? 400 : 500;
       const sent = sendJson(response, status, {

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BACKUP_FORMAT, BACKUP_FORMAT_VERSION } from "../src/core/backup.ts";
 import { campaignStateLabel } from "../src/client/pure.ts";
-import { turnListCalls } from "./fake-host.mjs";
+import { responseOk, turnListCalls } from "./fake-host.mjs";
 import {
   commitAct,
   commitRegenerate,
@@ -95,8 +95,8 @@ function unsupportedVariant(kind, reason) {
           ? {
               kind: "campaign",
               change: (data) => {
-                if (reason === "older") return { ...data, schemaVersion: 3 };
-                if (reason === "newer") return { ...data, schemaVersion: 5 };
+                if (reason === "older") return { ...data, schemaVersion: 4 };
+                if (reason === "newer") return { ...data, schemaVersion: 6 };
                 return { ...data, title: "" };
               },
             }
@@ -104,8 +104,8 @@ function unsupportedVariant(kind, reason) {
             ? {
                 kind: "progress",
                 change: (data) => {
-                  if (reason === "older") return { ...data, schemaVersion: 1 };
-                  if (reason === "newer") return { ...data, schemaVersion: 3 };
+                  if (reason === "older") return { ...data, schemaVersion: 2 };
+                  if (reason === "newer") return { ...data, schemaVersion: 4 };
                   return {
                     ...data,
                     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
@@ -115,8 +115,8 @@ function unsupportedVariant(kind, reason) {
             : {
                 kind: "turn",
                 change: (data) => {
-                  if (reason === "older") return { ...data, schemaVersion: 1 };
-                  if (reason === "newer") return { ...data, schemaVersion: 3 };
+                  if (reason === "older") return { ...data, schemaVersion: 2 };
+                  if (reason === "newer") return { ...data, schemaVersion: 4 };
                   return { ...data, response: { ...data.response, prose: "" } };
                 },
               },
@@ -126,7 +126,7 @@ function unsupportedVariant(kind, reason) {
   };
 }
 
-test("format 3 export and import round-trip and clear connection ids", async (t) => {
+test("format 4 export and import round-trip and clear connection ids", async (t) => {
   const take = (queue) => {
     let index = 0;
     return () => queue[Math.min(index++, queue.length - 1)];
@@ -148,9 +148,9 @@ test("format 3 export and import round-trip and clear connection ids", async (t)
     ]),
     records: take([
       openingRecordsReply(),
-      recordsReply({ recap: "Act one." }),
-      recordsReply({ recap: "Act two." }),
-      recordsReply({ recap: "Act three." }),
+      recordsReply({ recap: "Act one.", advanced: ["thread:1"] }),
+      recordsReply({ recap: "Act two.", advanced: ["thread:1"] }),
+      recordsReply({ recap: "Act three.", advanced: ["thread:1"] }),
       recordsReply({ recap: "Original recap." }),
       recordsReply({ recap: "Regenerated recap." }),
     ]),
@@ -232,10 +232,10 @@ test("format 3 export and import round-trip and clear connection ids", async (t)
   assert.equal(importedTurnIds.includes(regen.turnId), false);
 });
 
-test("format 1 and 2 backups are refused with backup_unsupported and write nothing", async (t) => {
+test("format 1, 2, and 3 backups are refused with backup_unsupported and write nothing", async (t) => {
   const target = await createHost(t, { "conn-1": {} });
   target.documents.resetCalls();
-  for (const version of [1, 2]) {
+  for (const version of [1, 2, 3]) {
     const response = await target.invoke("POST", "/campaigns/import", {
       format: BACKUP_FORMAT,
       formatVersion: version,
@@ -249,7 +249,7 @@ test("format 1 and 2 backups are refused with backup_unsupported and write nothi
   }
   const newer = await target.invoke("POST", "/campaigns/import", {
     format: BACKUP_FORMAT,
-    formatVersion: 4,
+    formatVersion: 5,
   });
   assert.equal(newer.status, 400);
   assert.equal(newer.body.error, "backup_unsupported");
@@ -331,7 +331,7 @@ test("invalid imports are refused before any write with bounded issues", async (
   assert.equal(opened.turnId.startsWith("tavola:turn:"), true);
 });
 
-test("format 3 imports stored mechanics that do not match the seed and plays", async (t) => {
+test("format 4 imports stored mechanics that do not match the seed and plays", async (t) => {
   const counters = { decision: 0, narrator: 0, records: 0 };
   const sourceChat = scriptedChat({
     decision: () => {
@@ -405,7 +405,7 @@ test("format 3 imports stored mechanics that do not match the seed and plays", a
   });
   const nextTurn = target.documents.peek(played.turnId).data;
   assert.equal(nextTurn.parentId, importedRollId);
-  assert.equal(nextTurn.stateAfter.rulesVersion, 2);
+  assert.equal(nextTurn.stateAfter.rulesVersion, 3);
 });
 
 test("unsupported campaigns stay listed and can be removed through Remove", async (t) => {
@@ -560,7 +560,7 @@ test("Remove refuses newer Progress or Turn data even in mixed-version trees", a
     kind: "turn",
     change: (data) => ({
       ...data,
-      schemaVersion: 3,
+      schemaVersion: 4,
       campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
     }),
   });
@@ -589,7 +589,7 @@ test("Remove refuses newer Progress or Turn data even in mixed-version trees", a
     kind: "turn",
     name: newerUnindexedId,
     description: "",
-    data: { schemaVersion: 3, id: newerUnindexedId, campaignId: baseline.campaignId },
+    data: { schemaVersion: 4, id: newerUnindexedId, campaignId: baseline.campaignId },
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
   });
@@ -758,4 +758,153 @@ test("every campaign route short-circuits unsupported documents with 409 and no 
     assert.equal(host.models.calls.chatComplete, callsBefore, `${kind} ${reason} model calls`);
     assert.equal(snapshotDocuments(host), before, `${kind} ${reason} writes`);
   }
+});
+
+test("format 4 round-trips historical thread operations while terminal quest links are cleared", async (t) => {
+  const plan = {
+    hook: "HIDDEN_HOOK",
+    opening: "You stand at the river dock.",
+    threads: [
+      {
+        title: "Main thread",
+        objective: "Find who closed the locks.",
+        lead: "The lock keeper's ledger",
+        secret: "HIDDEN_MAIN_SECRET",
+      },
+      {
+        title: "Side thread",
+        objective: "Watch the tide.",
+        lead: "A marked post",
+        secret: "HIDDEN_SIDE_SECRET",
+      },
+    ],
+    pressures: [],
+  };
+  let recordsCount = 0;
+  const chat = scriptedChat({
+    plan: () => responseOk(plan),
+    decision: () => decisionReply(null),
+    narrator: (messages) =>
+      proseReply(
+        /Write the opening scene/u.test(messages.at(-1)?.content ?? "")
+          ? "Rain falls on the river city."
+          : "The ferryman looks up.",
+      ),
+    records: () => {
+      recordsCount += 1;
+      if (recordsCount === 1) {
+        return openingRecordsReply({
+          quests: [
+            {
+              op: "create",
+              ref: "new:quest:0",
+              title: "Side job",
+              kind: "main",
+              status: "active",
+              objective: "Do the side job.",
+              threadId: "thread:2",
+            },
+          ],
+        });
+      }
+      if (recordsCount === 2) {
+        return responseOk({
+          recap: "Act one.",
+          usedComplication: false,
+          scene: { location: "River dock" },
+          npcs: [],
+          quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+          facts: [],
+          pressures: [],
+          suggestions: [],
+          advanced: ["thread:1"],
+        });
+      }
+      return recordsReply({ recap: "Act two.", closedThreads: ["thread:1"] });
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  assert.equal(host.documents.peek(opening.turnId).data.stateAfter.quests[0].threadId, "thread:2");
+  const act1 = await commitAct(host, campaignId, "req-hist-1", opening.requestId, {
+    kind: "do",
+    text: "Resolve the side job.",
+  });
+  const act2 = await commitAct(host, campaignId, "req-hist-2", act1.requestId, {
+    kind: "do",
+    text: "Close the main thread.",
+  });
+  const act1Turn = host.documents.peek(act1.turnId).data;
+  const act2Turn = host.documents.peek(act2.turnId).data;
+  assert.deepEqual(act1Turn.operations.threads, { advanced: ["thread:1"], closed: ["thread:2"] });
+  assert.equal(act1Turn.stateAfter.plan.threads[0].id, "thread:1");
+  const closedQuest = act1Turn.stateAfter.quests.find((quest) => quest.id === "quest:1");
+  assert.equal(closedQuest.status, "resolved");
+  assert.equal("threadId" in closedQuest, false, "terminal quest link is cleared on closure");
+  assert.equal(
+    act1Turn.operations.quests.some(
+      (op) =>
+        op.op === "update" &&
+        op.id === "quest:1" &&
+        op.origin === "thread_closed" &&
+        op.changes.threadId === null,
+    ),
+    true,
+  );
+  assert.deepEqual(act2Turn.operations.threads, { advanced: [], closed: ["thread:1"] });
+  assert.equal(act2Turn.stateAfter.plan.threads.length, 0);
+  assert.equal(
+    act2Turn.stateAfter.quests.some((quest) => quest.threadId !== undefined),
+    false,
+    "every quest link is cleared when its thread closes",
+  );
+
+  const exported = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  assert.equal(envelope.formatVersion, BACKUP_FORMAT_VERSION);
+  assert.equal(envelope.campaign.openingPlan.length > 0, true);
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedFirst = importedTurns.find((turn) => turn.requestId === "req-hist-1");
+  const importedSecond = importedTurns.find((turn) => turn.requestId === "req-hist-2");
+  assert.deepEqual(importedFirst.operations.threads, { advanced: ["thread:1"], closed: ["thread:2"] });
+  assert.equal(
+    importedFirst.stateAfter.plan.threads.some((thread) => thread.id === "thread:1"),
+    true,
+    "historical advanced validation uses the Turn's own stateAfter, not the current head",
+  );
+  assert.deepEqual(importedSecond.operations.threads, { advanced: [], closed: ["thread:1"] });
+  assert.equal(importedSecond.stateAfter.plan.threads.length, 0);
+
+  const brokenHistorical = structuredClone(envelope);
+  brokenHistorical.turns[2].operations.threads.closed = ["thread:2"];
+  const rejectHost = await createHost(t, { "conn-1": {} });
+  const rejectedHistorical = await rejectHost.invoke("POST", "/campaigns/import", brokenHistorical);
+  assert.equal(rejectedHistorical.status, 400, JSON.stringify(rejectedHistorical.body));
+  assert.equal(rejectedHistorical.body.error, "invalid_backup");
+  assert.equal(
+    rejectedHistorical.body.issues.some((issue) => issue.code === "backup.thread_closed"),
+    true,
+    JSON.stringify(rejectedHistorical.body.issues),
+  );
+  assert.deepEqual(writeCounts(rejectHost.documents), { create: 0, update: 0, remove: 0 });
+
+  const missingPitch = structuredClone(envelope);
+  missingPitch.campaign.openingPlan = "";
+  const pitchHost = await createHost(t, { "conn-1": {} });
+  const rejectedPitch = await pitchHost.invoke("POST", "/campaigns/import", missingPitch);
+  assert.equal(rejectedPitch.status, 400, JSON.stringify(rejectedPitch.body));
+  assert.equal(
+    rejectedPitch.body.issues.some((issue) => issue.code === "backup.pitch_required"),
+    true,
+    JSON.stringify(rejectedPitch.body.issues),
+  );
+  assert.deepEqual(writeCounts(pitchHost.documents), { create: 0, update: 0, remove: 0 });
 });

@@ -13,6 +13,7 @@ import {
   validateCampaignCreateInput,
   validateCampaignDocument,
   validateCampaignPatchInput,
+  validatePitchPatchLock,
   validateSavePointName,
   type Campaign,
   type CampaignSavePoint,
@@ -52,6 +53,7 @@ import {
   validateRegenerateBody,
   validateResolvingBody,
 } from "./turns.ts";
+import { SetupJobService, type SetupJobManagerOptions } from "./setup-jobs.ts";
 import { plansView, turnGmView, turnView, type TurnView } from "./views.ts";
 
 export { PACKAGE_ID };
@@ -83,6 +85,7 @@ export interface TavolaServiceOptions {
   now?: () => string;
   jobManager?: JobManager;
   jobManagerOptions?: JobManagerOptions;
+  setupJobManagerOptions?: SetupJobManagerOptions;
   backupMaxBytes?: number;
 }
 
@@ -281,6 +284,7 @@ export class TavolaService {
   private readonly nowIso: () => string;
   private readonly recovered = new Set<string>();
   readonly jobs: JobManager;
+  readonly setupJobs: SetupJobService;
   private readonly turns: TurnPipeline;
   private readonly backups: BackupManager;
 
@@ -292,6 +296,15 @@ export class TavolaService {
     this.seed = options.randomSeed ?? (() => nodeRandomBytes(16).toString("hex"));
     this.nowIso = options.now ?? (() => new Date().toISOString());
     this.jobs = options.jobManager ?? new JobManager(options.jobManagerOptions ?? {});
+    this.setupJobs = new SetupJobService({
+      languageModels: this.languageModels,
+      logger: this.logger,
+      now: this.nowIso,
+      uuid: this.uuid,
+      ...(options.setupJobManagerOptions !== undefined
+        ? { managerOptions: options.setupJobManagerOptions }
+        : {}),
+    });
     this.turns = new TurnPipeline({
       store: this.store,
       queue: this.queue,
@@ -671,6 +684,32 @@ export class TavolaService {
           status: 409,
           body: { error: "conflict", currentRevision: read.record.revision },
         };
+      }
+      if (validation.value.changes.openingPlan !== undefined) {
+        const progressRead = await this.store.readProgress(id);
+        if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
+        const hasCommittedOpening =
+          progressRead.progress !== null &&
+          (progressRead.progress.headTurnId !== null || progressRead.progress.nodes.length > 0);
+        // An opening reads the saved pitch before it commits. Refuse pitch
+        // changes while that Turn is in flight so the plan and saved pitch
+        // cannot drift apart.
+        const hasOpeningInFlight =
+          this.jobs.activeJobForCampaign(id) !== null || Boolean(progressRead.progress?.inflight);
+        const lock = validatePitchPatchLock({
+          current,
+          openingPlan: validation.value.changes.openingPlan,
+          hasCommittedOpening: hasCommittedOpening || hasOpeningInFlight,
+        });
+        if (!lock.ok) {
+          return {
+            status: 409,
+            body: {
+              error: "pitch_locked",
+              message: "The Story pitch is locked after the opening.",
+            },
+          };
+        }
       }
       const now = this.nowIso();
       const prepared = prepareCampaignFirstMutation(current, this.nextSeed(), now);
@@ -1336,6 +1375,10 @@ export class TavolaService {
             npcs: [],
             pressures: [],
             quests: [],
+            facts: [],
+            plan: null,
+            planCall: null,
+            push: null,
             pendingMove: null,
             move: null,
             causeLog: [],
@@ -1367,6 +1410,10 @@ export class TavolaService {
           npcs: view.npcs,
           pressures: view.pressures,
           quests: view.quests,
+          facts: view.facts,
+          plan: view.plan,
+          planCall: turnRead.turn.planCall,
+          push: turnRead.turn.push,
           pendingMove: view.pendingMove,
           move: view.move,
           causeLog: view.causeLog,
@@ -1455,6 +1502,22 @@ export class TavolaService {
     return { status: 200, body: view };
   }
 
+  handleStartGuidedSetup(body: unknown): Promise<RouteResult> {
+    return this.setupJobs.handleStartGuided(body);
+  }
+
+  handleStartPitchSetup(body: unknown): Promise<RouteResult> {
+    return this.setupJobs.handleStartPitch(body);
+  }
+
+  handleGetSetupJob(jobId: unknown): RouteResult {
+    return this.setupJobs.handleGetJob(jobId);
+  }
+
+  handleCancelSetupJob(jobId: unknown): RouteResult {
+    return this.setupJobs.handleCancelJob(jobId);
+  }
+
   async handleCancelJob(jobId: unknown): Promise<RouteResult> {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const cancelled = this.jobs.cancel(jobId);
@@ -1492,6 +1555,7 @@ export class TavolaService {
   }
 
   dispose() {
+    this.setupJobs.dispose();
     this.jobs.dispose();
     this.queue.dispose();
     this.recovered.clear();

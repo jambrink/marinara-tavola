@@ -24,8 +24,8 @@ import { validateTurnDocument, type TurnDocument } from "./turn.ts";
 import type { WorldSnapshot } from "./world.ts";
 
 export const BACKUP_FORMAT = "tavola-campaign-backup" as const;
-export const BACKUP_FORMAT_VERSION = 3 as const;
-export const BACKUP_FORMAT_VERSIONS = [3] as const;
+export const BACKUP_FORMAT_VERSION = 4 as const;
+export const BACKUP_FORMAT_VERSIONS = [4] as const;
 export type BackupFormatVersion = (typeof BACKUP_FORMAT_VERSIONS)[number];
 export const BACKUP_MAX_BYTES = 128 * 1024 * 1024;
 export const BACKUP_ERROR_LIMIT = 20;
@@ -341,6 +341,15 @@ export function validateBackupEnvelope(
   if (campaign.seed === null && (nodes.length > 0 || turns.length > 0)) {
     add("campaign.seed", "backup.seed", "A campaign with turns must include a seed.");
   }
+  const hasOpening =
+    nodes.some((node) => node.kind === "opening") || turns.some((turn) => turn.kind === "opening");
+  if (hasOpening && campaign.openingPlan.trim().length === 0) {
+    add(
+      "campaign.openingPlan",
+      "backup.pitch_required",
+      "A campaign with an opening needs a non-empty Story pitch.",
+    );
+  }
   if (nodes.length > 0 && progressDoc.headTurnId === null) {
     add("progress.headTurnId", "backup.head_turn", "A backup with indexed nodes needs a head turn.");
   }
@@ -588,6 +597,112 @@ export function validateBackupEnvelope(
         "backup.request_ref",
         "This request requires an expected head request.",
       );
+    }
+
+    // Rule 8b: historical thread operations and Plan state stay local to
+    // each Turn's own parent and stateAfter, never the current head.
+    if (parentSnapshot !== null && turn.stateAfter.counters.thread < parentSnapshot.counters.thread) {
+      add(
+        `turns[${index}].stateAfter.counters.thread`,
+        "backup.thread_counter",
+        "The thread counter must not decrease.",
+      );
+    }
+    if (turn.push !== null) {
+      if (parentSnapshot !== null && !parentSnapshot.plan.threads.some((t) => t.id === turn.push?.threadId)) {
+        // A successful pre-Decision Replan may add a thread this Turn and the
+        // push may select it. Accept a thread created between the two counters.
+        const numeric = Number(turn.push.threadId.slice("thread:".length));
+        const createdThisTurn =
+          Number.isInteger(numeric) &&
+          numeric > parentSnapshot.counters.thread &&
+          numeric <= turn.stateAfter.counters.thread;
+        if (!createdThisTurn) {
+          add(
+            `turns[${index}].push.threadId`,
+            "backup.push_thread",
+            "A pushed thread must be live in the parent plan or created this Turn.",
+          );
+        }
+      }
+    }
+    if (node.kind === "opening" && turn.stateAfter.plan.lastReplanAttemptStoryPoint !== null) {
+      add(
+        `turns[${index}].stateAfter.plan.lastReplanAttemptStoryPoint`,
+        "backup.plan_failure",
+        "An opening plan has no failed Replan timestamp.",
+      );
+    }
+    if (turn.planCall?.status === "replanned" && turn.stateAfter.plan.lastReplanAttemptStoryPoint !== null) {
+      add(
+        `turns[${index}].stateAfter.plan.lastReplanAttemptStoryPoint`,
+        "backup.plan_failure",
+        "A successful Replan clears the failure timestamp.",
+      );
+    }
+    if (
+      turn.planCall?.status === "failed" &&
+      turn.stateAfter.plan.lastReplanAttemptStoryPoint !== turn.storyPoint
+    ) {
+      add(
+        `turns[${index}].stateAfter.plan.lastReplanAttemptStoryPoint`,
+        "backup.plan_failure",
+        "A failed Replan stamps this Turn's story point.",
+      );
+    }
+    const threadOps = turn.operations.threads;
+    const afterPlanThreadIds = new Set(turn.stateAfter.plan.threads.map((thread) => thread.id));
+    if (node.kind === "opening") {
+      if (threadOps.closed.length > 0) {
+        add(
+          `turns[${index}].operations.threads.closed`,
+          "backup.thread_operation",
+          "An opening has no thread closures.",
+        );
+      }
+    } else if (node.kind === "correction") {
+      if (threadOps.advanced.length > 0 || threadOps.closed.length > 0) {
+        add(
+          `turns[${index}].operations.threads`,
+          "backup.thread_operation",
+          "A correction has no thread operations.",
+        );
+      }
+    } else {
+      const parentThreadIds = new Set(parentSnapshot?.plan?.threads?.map((thread) => thread.id) ?? []);
+      const parentThreadCounter = parentSnapshot?.counters?.thread ?? 0;
+      for (const closedId of threadOps.closed) {
+        if (afterPlanThreadIds.has(closedId)) {
+          add(
+            `turns[${index}].operations.threads.closed`,
+            "backup.thread_closed",
+            "A closed thread must be absent from the state after the Turn.",
+          );
+        }
+        if (!parentThreadIds.has(closedId)) {
+          const numeric = Number(closedId.slice("thread:".length));
+          const createdThisTurn =
+            Number.isInteger(numeric) &&
+            numeric > parentThreadCounter &&
+            numeric <= turn.stateAfter.counters.thread;
+          if (!createdThisTurn) {
+            add(
+              `turns[${index}].operations.threads.closed`,
+              "backup.thread_closed",
+              "A closed thread must be live in the parent plan or created this Turn.",
+            );
+          }
+        }
+      }
+    }
+    for (const advancedId of threadOps.advanced) {
+      if (!afterPlanThreadIds.has(advancedId)) {
+        add(
+          `turns[${index}].operations.threads.advanced`,
+          "backup.thread_advanced",
+          "A surviving advanced thread must be present after the Turn.",
+        );
+      }
     }
 
     // Rule 9: corrections copy transparent state unchanged.

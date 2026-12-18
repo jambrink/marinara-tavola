@@ -1,0 +1,970 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildDecisionMessages,
+  buildNarratorMessages,
+  buildRecordsMessages,
+  buildGuidedProposeMessages,
+  buildGuidedRefineMessages,
+  buildPitchMessages,
+  buildPlanMessages,
+  buildReplanMessages,
+  CHILD_SAFETY_RULE,
+  DECISION_SYSTEM_TEXT,
+  fitDecisionMessages,
+  fitGuidedProposeMessages,
+  fitGuidedRefineMessages,
+  fitNarratorMessages,
+  fitPitchMessages,
+  fitPlanMessages,
+  fitRecordsMessages,
+  fitReplanMessages,
+  fitSideMessages,
+  GUIDED_SYSTEM_TEXT,
+  largestPromptCharacters,
+  NARRATOR_SYSTEM_TEMPLATE,
+  PITCH_SYSTEM_TEXT,
+  PLAN_SYSTEM_TEXT,
+  PROMPT_SYSTEM_CAPS,
+  promptCharactersOf,
+  RECORDS_SYSTEM_TEXT,
+  REPAIR_PACKET_LIMITS,
+  REPLAN_SYSTEM_TEXT,
+  repairTurn,
+  truncateUtf16Units,
+  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+} from "../src/core/prompt.ts";
+import { canonicalJson } from "../src/core/canonical.ts";
+import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+
+const SEED = "0123456789abcdef0123456789abcdef";
+
+function campaign(overrides = {}) {
+  return {
+    schemaVersion: 5,
+    id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
+    title: "Flooded City",
+    premise: "A river city floods while the locks stay closed.",
+    tone: "hopeful mystery",
+    writingDirections: "Keep sentences short and concrete.",
+    playerName: "Mira",
+    playerDescription: "A ferry pilot.\nHook: Owes the guild a debt.\nDrives: Protect the lower district.",
+    contentBoundaries: "No graphic harm.",
+    recordsConnectionId: null,
+    openingPlan: "A flooded quay where the lock guild holds the only key.",
+    narratorConnectionId: "conn-1",
+    seed: SEED,
+    rulesVersion: 3,
+    lifecycle: "ready",
+    savePoints: [],
+    createdAt: "2026-12-17T00:00:00.000Z",
+    updatedAt: "2026-12-17T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function planThread(id, overrides = {}) {
+  return {
+    id,
+    title: `Thread ${id} title`,
+    objective: `Thread ${id} objective`,
+    lead: `Thread ${id} lead`,
+    contact: `Thread ${id} contact`,
+    secret: `Thread ${id} secret`,
+    lastProgressStoryPoint: 0,
+    lastProgressAct: 0,
+    pushes: 0,
+    inPlay: false,
+    ...overrides,
+  };
+}
+
+function plan(overrides = {}) {
+  return {
+    hook: "Hidden hook text.",
+    opening: "Opening situation text.",
+    threads: [planThread("thread:1"), planThread("thread:2", { inPlay: true }), planThread("thread:3")],
+    idleActs: 2,
+    actCount: 4,
+    lastReplanAttemptStoryPoint: null,
+    ...overrides,
+  };
+}
+
+function snapshot(overrides = {}) {
+  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 5, rulesVersion: 3 });
+  base.counters = { npc: 1, quest: 2, pressure: 1, fact: 5, thread: 3 };
+  base.plan = plan();
+  base.npcs = [
+    {
+      id: "npc:1",
+      name: "The ferryman",
+      knownToPlayer: true,
+      status: "active",
+      role: "Guide",
+    },
+  ];
+  base.quests = [
+    {
+      id: "quest:1",
+      title: "Find a boat",
+      kind: "main",
+      status: "offered",
+      objective: "Get across the river.",
+      involvedIds: [],
+      threadId: "thread:1",
+    },
+  ];
+  base.pressures = [
+    {
+      id: "pressure:1",
+      name: "Lock Guild",
+      goal: "SECRET_PRESSURE_GOAL",
+      sign: "SECRET_PRESSURE_SIGN",
+      consequence: "SECRET_PRESSURE_CONSEQUENCE",
+      status: "active",
+      clock: { segments: 4, filled: 1 },
+      cadence: 4,
+      lastMoveStoryPoint: 1,
+      nudgedStoryPoint: null,
+      moves: ["SECRET_MOVE_0", "SECRET_MOVE_1", "SECRET_MOVE_2", "SECRET_MOVE_3"],
+    },
+  ];
+  base.facts = [
+    {
+      id: "fact:1",
+      text: "ACTIVE_SCENE_FACT",
+      kind: "scene",
+      status: "active",
+    },
+    {
+      id: "fact:2",
+      text: "CLOSED_SCENE_FACT",
+      kind: "scene",
+      status: "closed",
+    },
+    {
+      id: "fact:3",
+      text: "CLOSED_CLUE_FACT",
+      kind: "clue",
+      aboutId: "npc:1",
+      status: "closed",
+    },
+    {
+      id: "fact:4",
+      text: "Closed fact.",
+      kind: "scene",
+      status: "closed",
+    },
+    {
+      id: "fact:5",
+      text: "CLOSED_UNLINKED_CLUE_FACT",
+      kind: "clue",
+      status: "closed",
+    },
+  ];
+  base.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  return { ...base, ...overrides };
+}
+
+const OFFER = {
+  count: 3,
+  sides: 6,
+  successAt: 9,
+  costAt: 6,
+  stake: "Cross the gate",
+  onCost: "You lose the map",
+  onMiss: "The guard sees you",
+};
+
+function guidedCharacter(index) {
+  return {
+    name: `Character ${index}`,
+    description:
+      index === 2
+        ? `Character ${index} description. ${"Detail ".repeat(60)}`
+        : `Character ${index} description.`,
+    hook: `Character ${index} hook.`,
+    drive: `Character ${index} drive.`,
+  };
+}
+
+function guidedProposal() {
+  return {
+    fields: {
+      title: "Flooded City",
+      premise: "A river city floods.",
+      tone: "hopeful mystery",
+      writingDirections: "Keep sentences short.",
+    },
+    characters: [guidedCharacter(1), guidedCharacter(2), guidedCharacter(3), guidedCharacter(4)],
+    yourHook: "Keep the ferry afloat.",
+    questions: [
+      { text: "Question one?", options: ["A", "B", "C"] },
+      { text: "Question two?", options: ["A", "B", "C"] },
+      { text: "Question three?", options: ["A", "B", "C"] },
+    ],
+  };
+}
+
+function plannerInputs() {
+  const campaignDoc = campaign({
+    premise: "P".repeat(2500),
+    tone: "T".repeat(900),
+    writingDirections: "W".repeat(1500),
+    playerDescription: `${"D".repeat(1800)}\nHook: Owes the guild a debt.\nDrives: Protect the lower district.`,
+    contentBoundaries: "B".repeat(1200),
+  });
+  const parent = snapshot();
+  return {
+    planInput: { campaign: campaignDoc, pitch: "Saved pitch text." },
+    replanInput: {
+      campaign: campaignDoc,
+      plan: plan(),
+      trigger: "cold",
+      protectedThreadIds: ["thread:1"],
+      scene: {
+        location: "River dock",
+        present: [
+          { id: "player", name: "Mira" },
+          { id: "npc:1", name: "The ferryman" },
+        ],
+      },
+      openQuests: [{ id: "quest:1", title: "Find a boat", status: "offered", threadId: "thread:1" }],
+      recaps: [
+        { storyPoint: 1, recap: "Recap one." },
+        { storyPoint: 2, recap: "Recap two." },
+        { storyPoint: 3, recap: "Recap three." },
+        { storyPoint: 4, recap: "Recap four." },
+      ],
+      previousActions: [
+        { kind: "say", text: "Earlier action one." },
+        { kind: "do", text: "Earlier action two." },
+      ],
+      action: { kind: "do", text: "Current action." },
+    },
+    pitchInput: {
+      campaign: campaignDoc,
+      chosenCharacter: guidedCharacter(1),
+      drivesLine: "Drives: Protect the lower district.",
+      previousPitch: "Previous pitch ".repeat(80),
+      feedback: "Feedback ".repeat(200),
+    },
+    proposeInput: {
+      campaign: campaignDoc,
+      request: "Request ".repeat(300),
+    },
+    refineInput: {
+      campaign: campaignDoc,
+      previous: guidedProposal(),
+      selection: { characterIndex: 1 },
+      answers: ["Answer one ".repeat(18), "Answer two ".repeat(18), "Answer three ".repeat(18)],
+      feedback: "Feedback ".repeat(200),
+    },
+    recordsInput: {
+      kind: "records",
+      campaign: campaignDoc,
+      snapshot: parent,
+      opening: false,
+      prose: "Rain falls on the river city.",
+      action: { kind: "say", text: "Ask about the tides." },
+      moveText: "The gate creaks.",
+    },
+    decisionInput: {
+      kind: "decision",
+      campaign: campaignDoc,
+      snapshot: parent,
+      recentTurns: [
+        { storyPoint: 3, prose: "Older prose." },
+        { storyPoint: 4, prose: "Newer prose." },
+      ],
+      action: { kind: "say", text: "Ask about the tides." },
+    },
+    narratorInput: {
+      campaign: campaignDoc,
+      snapshot: parent,
+      opening: false,
+      recentTurns: [
+        {
+          storyPoint: 4,
+          action: { kind: "do", text: "Open the door." },
+          prose: "The door opens.",
+          recap: "Door.",
+        },
+      ],
+      action: { kind: "say", text: "Ask about the tides." },
+      checkOffer: OFFER,
+    },
+  };
+}
+
+function assertMeasured(fit) {
+  assert.equal(fit.ok, true, JSON.stringify(fit));
+  assert.equal(fit.characters, promptCharactersOf(fit.messages));
+  assert.equal(
+    fit.characters,
+    fit.messages.reduce((total, message) => total + message.content.length, 0),
+  );
+  assert.equal(fit.messages[0].role, "system");
+  assert.equal(fit.messages[0].content.endsWith(CHILD_SAFETY_RULE), true);
+}
+
+test("all system and repair messages end with CHILD_SAFETY_RULE and respect their caps", () => {
+  const systems = [
+    ["narrator", NARRATOR_SYSTEM_TEMPLATE, PROMPT_SYSTEM_CAPS.narrator],
+    ["records", RECORDS_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.records],
+    ["decision", DECISION_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.decision],
+    ["plan", PLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.plan],
+    ["replan", REPLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.replan],
+    ["pitch", PITCH_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.pitch],
+    ["guided", GUIDED_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.guided],
+  ];
+  for (const [name, text, cap] of systems) {
+    assert.ok(text.length <= cap, `${name} ${text.length} <= ${cap}`);
+    assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
+  }
+  const errors = Array.from({ length: 40 }, (_, index) => ({
+    path: `field${index}`,
+    code: "bad",
+    message: "Bad.",
+  }));
+  for (const kind of ["decision", "records", "plan", "replan", "pitch", "guided"]) {
+    const message = repairTurn(kind, "z".repeat(9000), errors);
+    assert.equal(message.content.endsWith(CHILD_SAFETY_RULE), true, kind);
+    const limits = REPAIR_PACKET_LIMITS[kind];
+    assert.ok(message.content.length < limits.previousOutputMax + limits.errorTextMax + 500, kind);
+  }
+});
+
+test("shared UTF-16 measurement uses actual JavaScript .length including non-BMP characters", () => {
+  const emoji = "\u{1F600}";
+  const text = `${emoji}${emoji}a`;
+  assert.equal(text.length, 5);
+  assert.equal(promptCharactersOf([{ role: "user", content: text }]), 5);
+  assert.equal(
+    largestPromptCharacters([[{ role: "user", content: "abc" }], [{ role: "user", content: text }], 4]),
+    5,
+  );
+  const inputs = plannerInputs();
+  const planFit = fitPlanMessages(
+    {
+      campaign: campaign({
+        premise: emoji.repeat(2500),
+        tone: emoji.repeat(100),
+        writingDirections: emoji.repeat(100),
+        playerDescription: `${emoji.repeat(900)}\nHook: ${emoji.repeat(100)}\nDrives: x`,
+        contentBoundaries: emoji.repeat(300),
+      }),
+      pitch: emoji.repeat(300),
+    },
+    { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET },
+  );
+  assertMeasured(planFit);
+  assert.ok(planFit.messages.some((message) => message.content.includes(emoji.repeat(100))));
+  const nonBmpCampaign = campaign({
+    title: `${emoji.repeat(30)} City`,
+    premise: emoji.repeat(400),
+    tone: emoji.repeat(60),
+    writingDirections: emoji.repeat(60),
+    playerDescription: `${emoji.repeat(250)}\nHook: ${emoji.repeat(40)}\nDrives: ${emoji.repeat(40)}`,
+    contentBoundaries: emoji.repeat(120),
+  });
+  const builderFits = [
+    () => fitPlanMessages({ campaign: nonBmpCampaign, pitch: emoji.repeat(120) }),
+    () => fitReplanMessages({ ...inputs.replanInput, campaign: nonBmpCampaign }),
+    () => fitPitchMessages({ ...inputs.pitchInput, campaign: nonBmpCampaign }),
+    () => fitGuidedProposeMessages({ ...inputs.proposeInput, campaign: nonBmpCampaign }),
+    () => fitGuidedRefineMessages({ ...inputs.refineInput, campaign: nonBmpCampaign }),
+    () =>
+      fitDecisionMessages({
+        ...inputs.decisionInput,
+        campaign: nonBmpCampaign,
+      }),
+    () =>
+      fitNarratorMessages({
+        ...inputs.narratorInput,
+        campaign: nonBmpCampaign,
+      }),
+    () =>
+      fitRecordsMessages({
+        ...inputs.recordsInput,
+        campaign: nonBmpCampaign,
+      }),
+  ];
+  for (const fit of builderFits) {
+    const result = fit();
+    assertMeasured(result);
+    assert.ok(result.messages.some((message) => message.content.includes(emoji)));
+  }
+  assert.equal(truncateUtf16Units(`a${emoji}`, 2), "a");
+  assert.equal(truncateUtf16Units(`${emoji}${emoji}`, 3), emoji);
+  const emojiRepair = repairTurn("records", `a${emoji.repeat(3000)}`, []);
+  assert.ok(emojiRepair.content.includes(`Previous reply:\na${emoji.repeat(1999)}\n\n${CHILD_SAFETY_RULE}`));
+  assert.equal(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(emojiRepair.content),
+    false,
+  );
+  void canonicalJson;
+});
+
+test("fit table: every builder measures actual length, follows deterministic cut order, and has a capacity fallback", () => {
+  const inputs = plannerInputs();
+  const rows = [
+    {
+      name: "Plan",
+      build: buildPlanMessages,
+      fit: fitPlanMessages,
+      input: inputs.planInput,
+      firstCut: "plan:omit_writing_directions",
+      fullCuts: [
+        "plan:omit_writing_directions",
+        "plan:compact_setup_1000",
+        "plan:compact_setup_300",
+        "plan:omit_description",
+      ],
+      assertFullCut: (text) => {
+        assert.match(text, /Title: Flooded City/);
+        assert.ok(text.includes("T".repeat(900)));
+        assert.ok(text.includes("B".repeat(1200)));
+        assert.ok(text.includes("Player: Mira"));
+        assert.ok(text.includes("Hook: Owes the guild a debt."));
+        assert.ok(text.includes("Drives: Protect the lower district."));
+        assert.ok(text.includes("Saved Story pitch:\nSaved pitch text."));
+        assert.equal(text.includes("W".repeat(20)), false);
+        assert.equal(text.includes("P".repeat(20)), false);
+        assert.equal(text.includes("D".repeat(20)), false);
+      },
+    },
+    {
+      name: "Replan",
+      build: buildReplanMessages,
+      fit: fitReplanMessages,
+      input: inputs.replanInput,
+      firstCut: "replan:drop_oldest_recap",
+      fullCuts: [
+        "replan:drop_oldest_recap",
+        "replan:drop_oldest_recap",
+        "replan:drop_oldest_recap",
+        "replan:drop_oldest_recap",
+        "replan:drop_older_action",
+        "replan:drop_older_action",
+        "replan:omit_linked_quests",
+        "replan:omit_writing_directions",
+        "replan:compact_setup_1000",
+        "replan:compact_setup_300",
+        "replan:omit_description",
+        "replan:present_ids_only",
+        "replan:omit_side_secret_contact",
+        "replan:omit_main_secret",
+        "replan:omit_main_contact",
+      ],
+      assertFullCut: (text) => {
+        assert.match(text, /Eligibility reason: a cold thread\./);
+        assert.match(text, /Protected thread ids to retain: thread:1\./);
+        assert.ok(text.includes("Story hook:\nHidden hook text."));
+        for (const id of ["thread:1", "thread:2", "thread:3"]) {
+          assert.ok(
+            text.includes(
+              `- ${id}: Thread ${id} title | objective: Thread ${id} objective | lead: Thread ${id} lead`,
+            ),
+            id,
+          );
+        }
+        assert.ok(text.includes("B".repeat(1200)));
+        assert.ok(text.includes("Title: Flooded City"));
+        assert.match(text, /CURRENT PLAYER ACTION \(Do\): Current action\./);
+        assert.equal(text.includes("Recap one."), false);
+        assert.equal(text.includes("Recap four."), false);
+        assert.equal(text.includes("Earlier action one."), false);
+        assert.equal(text.includes("Earlier action two."), false);
+        assert.equal(text.includes("Linked open quests:"), false);
+        assert.equal(text.includes("Find a boat"), false);
+        for (const removed of [
+          "Thread thread:1 secret",
+          "Thread thread:1 contact",
+          "Thread thread:2 secret",
+          "W".repeat(20),
+          "P".repeat(20),
+          "D".repeat(20),
+          "The ferryman",
+        ]) {
+          assert.equal(text.includes(removed), false, removed);
+        }
+      },
+    },
+    {
+      name: "Pitch",
+      build: buildPitchMessages,
+      fit: fitPitchMessages,
+      input: inputs.pitchInput,
+      firstCut: "pitch:omit_writing_directions",
+      fullCuts: [
+        "pitch:omit_writing_directions",
+        "pitch:compact_setup_1000",
+        "pitch:compact_setup_300",
+        "pitch:cut_previous_pitch_300",
+        "pitch:omit_previous_pitch",
+        "pitch:cut_feedback_500",
+      ],
+      assertFullCut: (text) => {
+        assert.ok(text.includes("B".repeat(1200)));
+        assert.ok(text.includes("Title: Flooded City"));
+        assert.ok(text.includes("Chosen player character:"));
+        assert.ok(text.includes("Name: Character 1"));
+        assert.ok(text.includes("Hook: Character 1 hook."));
+        assert.ok(text.includes("Drive: Character 1 drive."));
+        assert.ok(text.includes("Chosen Drives:\nDrives: Protect the lower district."));
+        assert.ok(text.includes("Hook: Owes the guild a debt."));
+        assert.ok(text.includes("Drives: Protect the lower district."));
+        assert.equal(text.includes("W".repeat(20)), false);
+        assert.equal(text.includes("P".repeat(1000)), false);
+        assert.equal(text.includes("D".repeat(400)), false);
+        assert.equal(text.includes("Previous pitch:"), false);
+        assert.equal(text.includes("Feedback ".repeat(200)), false);
+        assert.ok(text.includes("Feedback ".repeat(50)));
+      },
+    },
+    {
+      name: "Guided Propose",
+      build: buildGuidedProposeMessages,
+      fit: fitGuidedProposeMessages,
+      input: inputs.proposeInput,
+      firstCut: "guided:omit_writing_directions",
+      fullCuts: [
+        "guided:omit_writing_directions",
+        "guided:compact_setup_1000",
+        "guided:compact_setup_300",
+        "guided:cut_request_500",
+      ],
+      assertFullCut: (text) => {
+        assert.ok(text.includes("Title: Flooded City"));
+        assert.ok(text.includes("Tone: " + "T".repeat(900)));
+        assert.ok(text.includes("Player: Mira"));
+        assert.ok(text.includes("B".repeat(1200)));
+        assert.ok(text.includes("Player request:"));
+        assert.equal(text.includes("W".repeat(20)), false);
+        assert.equal(text.includes("P".repeat(1000)), false);
+        assert.equal(text.includes("Request ".repeat(300)), false);
+        assert.ok(text.includes("Request ".repeat(50)));
+      },
+    },
+    {
+      name: "Guided Refine with all answers",
+      build: buildGuidedRefineMessages,
+      fit: fitGuidedRefineMessages,
+      input: inputs.refineInput,
+      firstCut: "guided:unselected_names_only",
+      fullCuts: [
+        "guided:unselected_names_only",
+        "guided:omit_unselected_characters",
+        "guided:omit_previous_writing_questions",
+        "guided:compact_previous_current_premise_tone",
+        "guided:cut_previous_selected_description_300",
+        "guided:compact_current_fields",
+        "guided:cut_feedback_500",
+      ],
+      assertFullCut: (text) => {
+        assert.ok(text.includes("Selection: character 2 (Character 2)"));
+        for (const answer of inputs.refineInput.answers) {
+          assert.ok(text.includes(answer), answer.slice(0, 20));
+        }
+        assert.ok(text.includes("B".repeat(1200)));
+        assert.ok(text.includes("Hook: Character 2 hook."));
+        assert.ok(text.includes("Drive: Character 2 drive."));
+        assert.equal(text.includes("Keep sentences short."), false);
+        assert.equal(text.includes("Question one?"), false);
+        assert.equal(text.includes("Character 1"), false);
+        assert.equal(text.includes("Character 3"), false);
+        assert.equal(text.includes("Character 4"), false);
+        assert.equal(text.includes(guidedCharacter(2).description), false);
+        assert.ok(text.includes("Detail Detail"));
+        assert.equal(text.includes("W".repeat(20)), false);
+        assert.equal(text.includes("P".repeat(400)), false);
+        assert.equal(text.includes("D".repeat(400)), false);
+        assert.equal(text.includes("Feedback ".repeat(200)), false);
+        assert.ok(text.includes("Feedback ".repeat(50)));
+      },
+    },
+    {
+      name: "Decision",
+      build: buildDecisionMessages,
+      fit: (input, options) => fitSideMessages(input, options),
+      input: inputs.decisionInput,
+      firstCut: "side:decision_drop_older_prose",
+      fullCuts: [
+        "side:decision_drop_older_prose",
+        "side:decision_drop_older_prose",
+        "side:inactive_npc_stub",
+        "side:inactive_npc_omit",
+        "side:omit_closed",
+        "side:drop_active_detail",
+        "side:pressure_minimal",
+        "side:omit_active_fact",
+        "side:compact_present_npcs",
+        "side:omit_writing_directions",
+        "side:cut_setup_1000",
+        "side:cut_objectives_120",
+        "side:drop_quest_links",
+        "side:cut_setup_300",
+        "side:omit_setup_fields",
+        "side:omit_untied_quests",
+      ],
+      assertFirstFit: (fit) => {
+        const text = fit.messages.map((message) => message.content).join("\n");
+        assert.ok(text.includes("Newer prose."));
+        assert.equal(text.includes("Older prose."), false);
+      },
+      assertFullCut: (text) => {
+        assert.match(text, /PLAYER ACTION \(Say\): Ask about the tides\./);
+        assert.equal(text.includes("Older prose."), false);
+        assert.equal(text.includes("Newer prose."), false);
+        assert.equal(text.includes("Recent turns:"), false);
+        assert.ok(text.includes("B".repeat(1200)));
+        assert.equal(text.includes("CLOSED_SCENE_FACT"), false);
+        assert.equal(text.includes("W".repeat(20)), false);
+        assert.equal(text.includes("P".repeat(20)), false);
+        assert.equal(text.includes("D".repeat(20)), false);
+      },
+    },
+    {
+      name: "Narrator including ROLL NEEDED",
+      build: buildNarratorMessages,
+      fit: (input, options) => fitNarratorMessages(input, options.maxCharacters),
+      input: inputs.narratorInput,
+      firstCut: "narrator:turn_to_recap",
+      fullCuts: [
+        "narrator:turn_to_recap",
+        "narrator:drop_recap",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+        "narrator:notes_cut",
+      ],
+      assertFullCut: (text) => {
+        assert.match(text, /PLAYER ACTION \(Say\): Ask about the tides\./);
+        assert.ok(text.includes("ROLL NEEDED: Cross the gate"));
+        assert.ok(text.includes("Hook: Hidden hook text."));
+        for (const id of ["thread:1", "thread:2", "thread:3"]) {
+          assert.ok(text.includes(`${id}: Thread ${id} title | lead: Thread ${id} lead`), id);
+        }
+        assert.ok(text.includes("Scene: River dock"));
+        assert.equal(text.includes("The door opens."), false);
+        assert.equal(text.includes("Door."), false);
+        assert.equal(text.includes("Thread thread:1 secret"), false);
+        assert.equal(text.includes("W".repeat(20)), false);
+        assert.equal(text.includes("P".repeat(2000)), false);
+        assert.equal(text.includes("ACTIVE_SCENE_FACT"), false);
+        assert.equal(text.includes("CLOSED_SCENE_FACT"), false);
+      },
+    },
+    {
+      name: "Records",
+      build: buildRecordsMessages,
+      fit: (input, options) => fitRecordsMessages(input, options),
+      input: inputs.recordsInput,
+      firstCut: "side:inactive_npc_stub",
+      fullCuts: [
+        "side:inactive_npc_stub",
+        "side:inactive_npc_omit",
+        "side:omit_closed",
+        "side:drop_active_detail",
+        "side:pressure_minimal",
+        "side:omit_active_fact",
+        "side:compact_present_npcs",
+        "side:omit_writing_directions",
+        "side:cut_setup_1000",
+        "side:cut_objectives_120",
+        "side:drop_quest_links",
+        "side:cut_setup_300",
+        "side:omit_setup_fields",
+        "side:omit_untied_quests",
+      ],
+      assertFullCut: (text) => {
+        assert.ok(text.includes("Rain falls on the river city."));
+        assert.ok(text.includes("Player action (Say): Ask about the tides."));
+        assert.ok(text.includes("Optional complication: The gate creaks."));
+        assert.ok(text.includes("Live threads (lookup labels only):"));
+        for (const id of ["thread:1", "thread:2", "thread:3"]) {
+          assert.ok(text.includes(`${id}: Thread ${id} title`), id);
+        }
+        assert.ok(text.includes("pressure:1: Lock Guild | active"));
+        assert.equal(text.includes("SECRET_PRESSURE_GOAL"), false);
+        assert.equal(text.includes("CLOSED_SCENE_FACT"), false);
+        assert.equal(text.includes("CLOSED_UNLINKED_CLUE_FACT"), false);
+        assert.equal(text.includes("CLOSED_CLUE_FACT"), false);
+        assert.equal(text.includes("ACTIVE_SCENE_FACT"), false);
+        assert.equal(text.includes("W".repeat(20)), false);
+        assert.equal(text.includes("P".repeat(20)), false);
+        assert.equal(text.includes("D".repeat(20)), false);
+      },
+    },
+  ];
+  for (const row of rows) {
+    const initialMessages = row.build(row.input);
+    const initialCharacters = promptCharactersOf(initialMessages);
+    const defaultFit = row.fit(row.input, { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET });
+    assertMeasured(defaultFit);
+    const firstFit = row.fit(row.input, { maxCharacters: initialCharacters - 1 });
+    assertMeasured(firstFit);
+    assert.ok(firstFit.characters < initialCharacters, row.name);
+    assert.equal(firstFit.cuts[0], row.firstCut, `${row.name} first cut`);
+    if (row.assertFirstFit) row.assertFirstFit(firstFit);
+    const impossible = row.fit(row.input, { maxCharacters: 1 });
+    assert.equal(impossible.ok, false, row.name);
+    assert.equal(impossible.code, "prompt_capacity", row.name);
+    assert.equal(impossible.characters > 1, true, row.name);
+    assert.ok(impossible.cuts.length > 0, row.name);
+    assert.deepEqual(impossible.cuts, row.fullCuts, row.name);
+    const tight = row.fit(row.input, { maxCharacters: impossible.characters });
+    assertMeasured(tight);
+    assert.deepEqual(tight.cuts, row.fullCuts.slice(0, tight.cuts.length), `${row.name} tight cuts`);
+    const rendered = tight.messages.map((message) => message.content).join("\n");
+    row.assertFullCut(rendered);
+  }
+  // Records keeps the saved opening pitch and live labels after cuts.
+  const openingRecordsInput = {
+    kind: "records",
+    campaign: campaign({ openingPlan: "Saved pitch from campaign." }),
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: 3 }),
+    opening: true,
+    prose: "You stand on the quay.",
+    openingPlan: "Saved pitch from campaign.",
+    plan: plan(),
+  };
+  const openingImpossible = fitRecordsMessages(openingRecordsInput, { maxCharacters: 1 });
+  assert.equal(openingImpossible.ok, false);
+  const openingTight = fitRecordsMessages(openingRecordsInput, {
+    maxCharacters: openingImpossible.characters,
+  });
+  assertMeasured(openingTight);
+  const openingRendered = openingTight.messages.map((message) => message.content).join("\n");
+  assert.ok(openingRendered.includes("Story pitch:\nSaved pitch from campaign."));
+  assert.ok(openingRendered.includes("Live threads (lookup labels only):"));
+  assert.ok(openingRendered.includes("thread:1: Thread thread:1 title"));
+  assert.ok(openingRendered.includes("You stand on the quay."));
+  assert.equal(openingRendered.includes("Thread thread:1 secret"), false);
+  // The decision and Records side prompts include the second-person / check contract.
+  const decisionMessages = buildDecisionMessages(inputs.decisionInput);
+  assert.match(decisionMessages[0].content, /address the player character as you or your/);
+  assert.match(decisionMessages[0].content, /what your action tries to get/);
+  const narratorText = buildNarratorMessages(inputs.narratorInput)
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narratorText, /ROLL NEEDED/);
+});
+
+test("prompt redaction table: bounded plan visibility, Records lookup-only labels, Decision no plan, and closed scene facts omitted", () => {
+  const campaignDoc = campaign();
+  const state = snapshot();
+
+  const narrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    pushThreadId: "thread:3",
+  });
+  const narratorText = narrator.map((message) => message.content).join("\n");
+  for (const id of ["thread:1", "thread:2", "thread:3"]) {
+    assert.match(narratorText, new RegExp(`${id}: Thread ${id} title`));
+    assert.match(narratorText, new RegExp(`lead: Thread ${id} lead`));
+  }
+  assert.match(narratorText, /Thread thread:1 contact/);
+  assert.match(narratorText, /Thread thread:1 secret/);
+  assert.match(narratorText, /Thread thread:2 contact/);
+  assert.match(narratorText, /Thread thread:2 secret/);
+  assert.match(narratorText, /Thread thread:3 contact/);
+  assert.match(narratorText, /Thread thread:3 secret/);
+  assert.match(narratorText, /DIRECTION \(thread thread:3\): Lead: Thread thread:3 lead/);
+  assert.match(narratorText, /without deciding the player character's actions/);
+  assert.equal(narratorText.includes("CLOSED_SCENE_FACT"), false);
+  assert.equal(narratorText.includes("CLOSED_UNLINKED_CLUE_FACT"), false);
+  assert.equal(narratorText.includes("Closed fact."), false);
+  const noPush = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: {
+      ...state,
+      plan: plan({ threads: [planThread("thread:1"), planThread("thread:3")] }),
+    },
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+  });
+  const noPushText = noPush.map((message) => message.content).join("\n");
+  assert.match(noPushText, /Thread thread:1 secret/);
+  assert.equal(noPushText.includes("Thread thread:3 secret"), false);
+  assert.equal(noPushText.includes("Thread thread:3 contact"), false);
+  assert.match(noPushText, /Thread thread:3 lead/);
+
+  const opening = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: 3 }),
+    opening: true,
+    recentTurns: [],
+    plan: plan({ threads: [planThread("thread:1"), planThread("thread:2"), planThread("thread:3")] }),
+  });
+  const openingText = opening.map((message) => message.content).join("\n");
+  assert.match(openingText, /the player read the pitch; show it, do not summarize it/);
+  assert.match(openingText, /Opening situation text\./);
+  assert.match(openingText, /Write the opening scene\./);
+  assert.match(openingText, /Thread thread:1 secret/);
+  assert.equal(openingText.includes("Thread thread:2 secret"), false);
+  assert.equal(openingText.includes("Thread thread:2 contact"), false);
+  assert.equal(openingText.includes("Thread thread:3 secret"), false);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /show only the main thread's first sign/);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /one or two polished second-person sentences/);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Touch at most one plan thread/);
+
+  const records = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "The ferryman looks up.",
+    action: { kind: "say", text: "Ask." },
+  });
+  const recordsText = records.map((message) => message.content).join("\n");
+  assert.match(recordsText, /Live threads \(lookup labels only\):/);
+  assert.match(recordsText, /thread:1: Thread thread:1 title/);
+  assert.match(recordsText, /pressure:1: Lock Guild \| active/);
+  for (const secret of [
+    "SECRET_PRESSURE_GOAL",
+    "SECRET_PRESSURE_SIGN",
+    "SECRET_PRESSURE_CONSEQUENCE",
+    "SECRET_MOVE_0",
+    "SECRET_MOVE_1",
+    "Thread thread:1 secret",
+    "Thread thread:1 lead",
+  ]) {
+    assert.equal(recordsText.includes(secret), false, secret);
+  }
+  assert.equal(recordsText.includes("CLOSED_SCENE_FACT"), false);
+  assert.equal(recordsText.includes("CLOSED_UNLINKED_CLUE_FACT"), false);
+  assert.equal(recordsText.includes("Closed fact."), false);
+  assert.match(recordsText, /ACTIVE_SCENE_FACT/);
+  assert.match(recordsText, /CLOSED_CLUE_FACT/);
+  assert.equal(recordsText.includes("Thread thread:2 secret"), false);
+  assert.match(records[0].content, /suggestions holds 2 to 3 Ideas/);
+  assert.match(records[0].content, /known records, Leads, Quests, and the player description/);
+  assert.match(records[0].content, /A Say Idea is exact first-person dialogue of 30 words or less/);
+  assert.match(records[0].content, /lookup labels, not public knowledge/);
+  assert.match(
+    records[0].content,
+    /clue: a name, rule, or secret the player character learned that changes what they can do or believe \(needs a concrete later consequence, not an about link alone\)/,
+  );
+  assert.match(
+    records[0].content,
+    /A new person, object, place, event, or name without later use is scene even if linked/,
+  );
+
+  const recordsOpening = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: 3 }),
+    opening: true,
+    prose: "You stand on the quay.",
+    openingPlan: campaignDoc.openingPlan,
+    plan: plan(),
+  });
+  const recordsOpeningText = recordsOpening.map((message) => message.content).join("\n");
+  assert.match(recordsOpeningText, /thread:1: Thread thread:1 title/);
+  assert.match(recordsOpeningText, /Story pitch:/);
+  assert.equal(recordsOpeningText.includes("Thread thread:1 secret"), false);
+  assert.equal(recordsOpeningText.includes("Thread thread:2 secret"), false);
+  assert.equal(recordsOpeningText.includes("Thread thread:3 secret"), false);
+
+  const decision = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [{ storyPoint: 4, prose: "Rain falls." }],
+    action: { kind: "say", text: "Ask." },
+  });
+  const decisionText = decision.map((message) => message.content).join("\n");
+  assert.equal(decisionText.includes("thread:1"), false);
+  assert.equal(decisionText.includes("Thread thread:1 title"), false);
+  assert.equal(decisionText.includes("Hidden hook text."), false);
+  assert.equal(decisionText.includes("CLOSED_SCENE_FACT"), false);
+  assert.equal(decisionText.includes("CLOSED_UNLINKED_CLUE_FACT"), false);
+  assert.match(decisionText, /CLOSED_CLUE_FACT/);
+  assert.equal(decisionText.includes("Closed fact."), false);
+  assert.match(
+    decision[0].content,
+    /Stake, cost, and miss text must address the player character as you or your/,
+  );
+  assert.match(decision[0].content, /what happens to you if it misses/);
+  assert.equal(decision[0].content.endsWith(CHILD_SAFETY_RULE), true);
+});
+
+test("repair packets are bounded for Plan/Replan and Pitch/Guided families and fit with their builder", () => {
+  const inputs = plannerInputs();
+  const errors = [
+    ...Array.from({ length: 40 }, (_, index) => ({
+      path: `records.field${index}`,
+      code: "schema.invalid",
+      message: "Invalid.",
+    })),
+  ];
+  const planRepair = repairTurn("plan", "x".repeat(9000), errors);
+  assert.equal(planRepair.content.includes("x".repeat(4000)), true);
+  assert.equal(planRepair.content.includes("x".repeat(4001)), false);
+  assert.equal(
+    planRepair.content.split("Format errors:")[1].split("Previous reply:")[0].trim().length <= 1200,
+    true,
+  );
+  assert.equal(planRepair.content.endsWith(CHILD_SAFETY_RULE), true);
+  const replanRepair = repairTurn("replan", "y".repeat(9000), errors);
+  assert.equal(replanRepair.content.includes("y".repeat(4000)), true);
+  assert.equal(replanRepair.content.includes("y".repeat(4001)), false);
+  const pitchRepair = repairTurn("pitch", "z".repeat(5000), errors);
+  assert.equal(pitchRepair.content.includes("z".repeat(2000)), true);
+  assert.equal(pitchRepair.content.includes("z".repeat(2001)), false);
+  const guidedRepair = repairTurn("guided", "z".repeat(5000), errors);
+  assert.equal(guidedRepair.content.includes("z".repeat(2000)), true);
+  assert.equal(guidedRepair.content.includes("z".repeat(2001)), false);
+
+  for (const [name, fit, input] of [
+    ["Plan", fitPlanMessages, inputs.planInput],
+    ["Replan", fitReplanMessages, inputs.replanInput],
+    ["Pitch", fitPitchMessages, inputs.pitchInput],
+    ["Guided Propose", fitGuidedProposeMessages, inputs.proposeInput],
+    ["Guided Refine", fitGuidedRefineMessages, inputs.refineInput],
+  ]) {
+    const fitResult = fit(input, {
+      maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+      repair: { previousOutput: "bad output ".repeat(600), formatErrors: errors },
+    });
+    assertMeasured(fitResult);
+    const last = fitResult.messages.at(-1);
+    assert.match(last.content, /Previous reply:/, name);
+    assert.equal(last.content.endsWith(CHILD_SAFETY_RULE), true, name);
+    assert.ok(
+      last.content.includes("bad output ".repeat(600)) || last.content.length <= 4000 + 1200 + 500,
+      name,
+    );
+    const combined = fitResult.messages.map((message) => message.content).join("\n");
+    if (name === "Pitch") {
+      assert.match(combined, /Previous pitch:/);
+      assert.match(combined, /Chosen player character:/);
+    }
+    if (name === "Guided Refine") {
+      assert.match(combined, /All answers:/);
+      assert.match(combined, /Answer one/);
+      assert.match(combined, /Answer two/);
+      assert.match(combined, /Answer three/);
+      assert.match(combined, /Selection: character 2/);
+    }
+  }
+  assert.equal(
+    largestPromptCharacters([[{ role: "user", content: "short" }], [{ role: "user", content: "longer" }]]),
+    6,
+  );
+});

@@ -2,20 +2,22 @@
 
 Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It provides a Home tab for campaign setup, play, world state, and history.
 
-A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Records Connection. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
+A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Records Connection. A fast, inexpensive model is recommended for the Records Connection, and it does not need to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current release: Tavola 0.3.0-beta. This release uses a three-call turn flow: Check decision, Narrator, and Records. It uses Say and Do actions, plain prose, checks, and the 0.3 save format.
+Current release: Tavola 0.3.0-beta.2. This release adds a hidden story plan, a shared Story pitch setup flow, bounded prompt sizes, and scene facts. It uses Say and Do actions, plain prose, checks, and the 0.3.0-beta.2 save format.
 
 ## What you can do
 
-- Create a campaign with a premise, tone, writing directions, character details, and content ratings or boundaries.
-- Start a durable opening. Reload the page or restart the Engine without losing committed campaign progress.
-- Play with Say and Do actions. Each fresh action runs a Check decision call, a Narrator call, and a Records call.
-- Review a check before you roll. The check panel shows your action, the tier, the stake, and three bands with whole percentages and the cost or miss text. Select Roll or Back off.
+- Create a campaign with help and examples, or use **Guided setup** to propose fields, characters, and questions.
+- Review a **Story pitch** before turn 1. Approve and start, save it without starting, request a new pitch, or edit setup. You can also type your own Story pitch.
+- Start a durable opening from a saved Story pitch. Reload the page or restart the Engine without losing committed campaign progress.
+- Follow a hidden story plan with live threads and one active pressure. Offered quests appear under **Leads**; active quests stay under **Quests**.
+- Play with Say and Do actions. Each fresh action runs a Check decision call, a Narrator call, and a Records call. An opening starts with a Plan call, and a fresh act can run a Replan call under **Planning the story**.
+- Review a check before you roll. The check panel shows your action, the tier, the stake, and three bands with whole percentages and the cost or miss text. Check text addresses you as **you**. Select Roll or Back off.
 - Use optional Ideas to fill the composer. An Idea never sends an action.
-- Track NPCs, quests, facts, scene details, pressure clocks, and world moves. Hidden GM state stays hidden until you select **Show GM notes**.
+- Track NPCs, leads, quests, facts, scene details, pressures with move lists, and world moves. Scene facts close at a scene change or the eight-fact cap. Hidden GM state stays hidden until you select **Show GM notes**.
 - Correct campaign records without a model call.
-- Regenerate a response without changing its stored dice or world move.
+- Regenerate a response without changing its stored dice or world move. Regeneration makes no Plan, Replan, or Check decision call.
 - Open earlier versions, branch from an earlier turn, and create named save points.
 - Export a campaign backup from Setup or Settings and import it from Campaigns.
 - Use Tavola in a narrow browser window, on a phone, or through an HTTP LAN address.
@@ -42,7 +44,7 @@ If Tavola is not listed, use the project catalog or ask the server administrator
 
 ### From the Tavola project catalog
 
-The project catalog serves published version 0.3.0-beta. It is available at:
+The project catalog serves published version 0.3.0-beta.2. It is available at:
 
 ```text
 https://raw.githubusercontent.com/jambrink/marinara-tavola/catalog/catalog.json
@@ -60,28 +62,32 @@ Remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine to use the latest off
 
 Published packages and release notes are available from [GitHub Releases](https://github.com/jambrink/marinara-tavola/releases).
 
-### Upgrade from 0.2.x
+### Upgrade from 0.3.0-beta or 0.2.x
 
-Tavola 0.3.0-beta uses one save version and one rules set. It does not open, render, migrate, or import saves from Tavola 0.2.x.
+Tavola 0.3.0-beta.2 uses one save version and one rules set. It does not open, render, migrate, or import saves from Tavola 0.3.0-beta or 0.2.x.
 
-- Campaigns made with Tavola 0.2.x appear in **Campaigns** as **Made with an older Tavola. Not supported.** Tavola does not change them. Select **Remove** to delete the campaign, its Progress, and its Turns. Remove has a confirmation step.
-- Tavola refuses 0.2.x backups. The import shows an error and writes nothing.
-- To keep a 0.2.x campaign, stay on Tavola 0.2.2 and keep that Engine data. A 0.2.x backup is not usable in 0.3.0-beta.
+- Campaigns made with Tavola 0.3.0-beta or 0.2.x appear in **Campaigns** as **Made with an older Tavola. Not supported.** Tavola does not change them. Select **Remove** to delete the campaign, its Progress, and its Turns. Remove has a confirmation step.
+- Tavola refuses backups in format 1, 2, and 3. The import shows an error and writes nothing.
+- To keep a 0.3.0-beta campaign, stay on Tavola 0.3.0-beta and keep that Engine data. A 0.3.0-beta backup is not usable in 0.3.0-beta.2.
 - Campaigns made with a newer Tavola appear as **Made with a newer Tavola.** They stay read-only in this release.
 
 ## Start a campaign
 
 1. Open **Tavola** and select **New campaign**.
-2. Enter **Campaign title**, **Premise**, **Tone**, and **Character name**. These fields are required.
-3. Add **Writing directions (optional)** and **Character description** as needed.
-4. Change or clear **Content ratings / boundaries** as needed. A new campaign starts with this field already filled with a default value.
-5. Select a **Narrator connection**. Tavola shows the Narrator model name and the Records model name. A new campaign uses **Same as Narrator** for Records.
-6. Select **Start campaign**.
-7. Wait for the Narrator to create the opening scene.
+2. Select a **Narrator connection**. Tavola shows the Narrator model name and the Records model name. A new campaign uses **Same as Narrator** for Records.
+3. Optionally select **Guided setup**. Enter a setup request, select **Propose setup**, choose a character or **Keep mine**, answer the questions, and use **Refine setup** with feedback as needed. Select **Confirm** to fill the form and enter **Edit setup**. Confirm saves nothing and makes no model call.
+4. In **Edit setup**, enter or change **Campaign title**, **Premise**, **Tone**, **Character name**, **Writing directions (optional)**, **Character description**, and **Content ratings / boundaries**. These fields keep their help, examples, labels, and limits. The records model picker stays in Settings.
+5. Enter your own **Story pitch** of up to 1200 code points, or leave it empty. A typed pitch is marked player-authored and starts the opening as written without a Pitch call.
+6. Select **Continue to pitch** for an empty pitch, or **Start campaign** for a typed pitch.
+7. For **Continue to pitch**, Tavola saves valid fields and runs one Pitch call. Wait for the **Story pitch** review.
+8. In the review, select **Approve and start**, **Save without starting**, **New pitch** with optional feedback, or **Edit setup**. Both approvals save the exact reviewed pitch and confirmed fields. Only **Approve and start** opens the campaign. After **Save without starting**, the **Story pitch** field shows the saved text. A pitch from the review shows **Saved Story pitch**. Only text that you type shows **Player-authored pitch**.
+9. If you change any setup field while a pitch proposal is unsaved, Tavola marks it stale and shows **pitch may be out of date: New pitch**. Request a new pitch or approve the proposal again before you start.
 
 Each field has one line of help. Most fields have a collapsed **Example**. **Content ratings / boundaries** starts with an editable default value. If you clear the field, it shows its example as placeholder text. When a field is above 80% of its limit, Tavola shows a character count. When a field is over its limit, Tavola shows an error and blocks Save and Start. Tavola does not truncate the text.
 
-Tavola saves setup drafts in browser session storage. Committed campaign progress stays in Engine document storage.
+The Story pitch process uses a separate setup job. Reload rejoins a live job or offers Retry with your retained input. Setup jobs never block Turn admission.
+
+Tavola saves setup drafts and bounded setup state in browser session storage. Committed campaign progress stays in Engine document storage.
 
 ## Play
 
@@ -89,15 +95,17 @@ Tavola saves setup drafts in browser session storage. Committed campaign progres
 
 Use **Say** for speech and **Do** for other actions. Enter free-form text, then select **Send**. Tavola does not have a Try action.
 
-A fresh Say or Do action runs three model steps in one Turn:
+A fresh opening runs one **Plan** step and then Narrator and Records. Plan writes a hidden hook, opening situation, one to three live threads, and at most one active pressure with four moves. Code owns all plan IDs, the clock, and the cadence. The opening requires a saved, non-empty Story pitch.
 
-1. **Check decision**: the Records model decides whether the action needs a roll.
+A fresh Say or Do action runs up to three model steps in one Turn:
+
+1. **Check decision**: the Records model decides whether the action needs a roll. When the plan has no live threads or a cold thread, **Replan** runs first under **Planning the story**.
 2. **Narrator**: the Narrator writes the prose. When a roll is needed, the prose stops at the uncertain moment.
 3. **Records**: the Records model updates records, the recap, and up to three Ideas.
 
 Tavola publishes one Turn after the final step. If the Records step fails, the story still commits. Tavola shows a notice and keeps the earlier records. Use **Correct** in People, Quests, or Facts, or regenerate the turn in History.
 
-The opening, Roll, and Back off Turns do not run the Check decision step. A regenerated act copies the stored check from its target and does not run a new Check decision call.
+The opening, Roll, and Back off Turns do not run the Check decision step. A regenerated act copies the stored check and parent plan from its target and does not run a new Plan, Replan, or Check decision call. A Replan failure keeps the old plan and the act continues.
 
 ### Ideas
 
@@ -119,9 +127,9 @@ Select **Roll** to reveal the stored result. Select **Back off** to withdraw wit
 
 ### Waiting text and Cancel
 
-While a turn runs, Tavola shows the job phase, the elapsed time, and the Narrator model name. The phases are **Deciding…** for a fresh act, **Writing the story**, **Updating records**, and **Finishing**.
+While a turn runs, Tavola shows the job phase, the elapsed time, and the Narrator model name. The phases are **Planning the story** for an opening or Replan call, **Deciding…** for a fresh act, **Writing the story**, **Updating records**, and **Finishing**.
 
-Cancel works during **Deciding…** and **Writing the story**. From **Updating records** on, Tavola hides Cancel. If a cancel request arrives after records start, the server refuses it and the written story still commits.
+Cancel works during **Planning the story**, **Deciding…**, and **Writing the story**. From **Updating records** on, Tavola hides Cancel. If a cancel request arrives after records start, the server refuses it and the written story still commits.
 
 After 20 seconds, the waiting panel shows **Slow models can take a minute or two.** After 90 seconds, it shows **Still working. You can cancel or keep waiting.** while Cancel is available. Otherwise it shows **Still working. Keep waiting.**
 
@@ -130,16 +138,18 @@ After 20 seconds, the waiting panel shows **Slow models can take a minute or two
 The campaign tabs contain different parts of the current state:
 
 - **People** shows NPCs and their current status. An unnamed NPC shows its description followed by **(name not known)**. Its **Correct** form has a **Player knows the name** Yes/No select.
-- **Quests** shows objectives and progress.
+- **Quests** shows offered quests under **Leads** and other quests under **Quests**.
 - **World** shows the scene.
-- **Facts** shows established facts, including possessions and debts.
+- **Facts** shows established facts, including possessions and debts. Public Facts hides closed scene facts. Scene facts close at a new scene or after eight active scene facts.
 - **History** shows turns, versions, branches, and save points.
 
-Select **Show GM notes** to reveal hidden GM state for the current head. This state includes pressures, plans, world moves, the cause log, and pending check thresholds. GM notes stay on for the browser session for that campaign. When the head changes, Tavola loads the current GM notes again. History shows per-turn GM data while GM notes are on. The normal views do not show this state.
+Select **Show GM notes** to reveal hidden GM state for the current head. This state includes pressures with their move lists, NPC plans, world moves, the cause log, pending check thresholds, and a separate collapsed **Story plan (spoilers)** section. GM notes stay on for the browser session for that campaign. When the head changes, Tavola loads the current GM notes again. History shows per-turn GM data while GM notes are on. The normal views do not show this state.
 
-While GM notes are off, the World tab shows **Turn on GM notes to correct pressures.** Select **Show GM notes** to correct pressure records or a quest pressure link.
+While GM notes are off, the World tab shows **Turn on GM notes to correct pressures.** Select **Show GM notes** to correct pressure records or a quest pressure link. With GM notes on, Facts shows active and closed facts, including **Closed fact.** stubs.
 
-Pressures track longer threats with four-segment clocks. The Records step can create 0 to 3 pressures in the opening. During play, a due world move is an optional complication for the Narrator. If the Narrator does not use it on the first offer, the move stays pending. If the Narrator does not use it on the second offer, the move happens offscreen. Its clock advances, and the event becomes an established fact for the Narrator to reveal when it fits. Tavola does not select a new move on a Roll turn, a Back off turn, or after a shown move.
+The opening Plan can create zero or one active pressure. Pressures track longer threats with four-segment clocks and four plan moves. During play, a due world move is an optional complication for the Narrator. If the Narrator does not use it on the first offer, the move stays pending. If the Narrator does not use it on the second offer, the move happens offscreen. Its clock advances, and the event becomes an established fact for the Narrator to reveal when it fits. Tavola does not select a new move on a Roll turn, a Back off turn, or after a shown move.
+
+A third idle act can deliver a soft push toward a live thread. A thread with two pushes is cold. Code selects the thread, and the Narrator shows one concrete opportunity or sign from its lead.
 
 Use **Correct** on a record to fix its stored fields. A correction does not call a model.
 
@@ -156,7 +166,7 @@ Regeneration warns you before it moves the current head. Tavola prevents regener
 
 A new action after Branch receives a new random key. It does not reuse the replaced branch's dice.
 
-While GM notes are on, History also shows the selected turn's GM data. This includes the move, timing values, check decision status and model metrics, and Records status and model metrics. This block does not include hidden pre-rolled dice or the stored check result.
+While GM notes are on, History also shows the selected turn's GM data. This includes the move, timing values, the Story plan call, Narrator, Check decision, and Records status and model metrics. Each available model shows **N characters (UTF-16 units; about ceil(N/4) tokens)**. Provider prompt tokens show separately or as **not reported**. Tavola never adds the character and token counts. This block does not include hidden pre-rolled dice or the stored check result.
 
 ## Use save points
 
@@ -184,9 +194,9 @@ Open the **Settings** tab to edit the campaign fields, change the Narrator conne
 
 Select **Export backup** in **Setup** for a draft campaign. Select **Export backup** in **Settings** for a started campaign. Tavola downloads a JSON backup file. To import it, open **Campaigns** and select **Import campaign**.
 
-Tavola 0.3.0-beta exports and imports backup format 3. It refuses backup formats 1 and 2 with a message and writes nothing.
+Tavola 0.3.0-beta.2 exports and imports backup format 4. It refuses backup formats 1, 2, and 3 with a message and writes nothing.
 
-A backup file contains hidden GM state, including pressures, plans, pre-rolled checks, stored dice, and world moves. Do not share a backup file if that state must stay private. A backup file contains no credentials. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
+A backup file contains hidden GM state, including the Story plan, pressures, NPC plans, pre-rolled checks, stored dice, and world moves. Do not share a backup file if that state must stay private. A backup file contains no credentials. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
 
 ## Package access and updates
 
@@ -212,8 +222,10 @@ Tavola permits one active turn job per campaign. Wait for the job or cancel it b
 - **The story moved:** review the current head before you send again.
 - **Records were not updated:** the story is saved. Use Correct in People, Quests, or Facts, or regenerate the turn in History.
 - **Cancel is hidden or refused:** the story is written and records are saving. Wait for the turn to finish.
-- **Old campaign not supported:** Tavola 0.3.0-beta does not open campaigns made with 0.2.x. Select Remove to delete one, or install Tavola 0.2.2 if you need the old campaign.
-- **Old backup refused:** Tavola 0.3.0-beta does not import backups made with 0.2.x.
+- **Old campaign not supported:** Tavola 0.3.0-beta.2 does not open campaigns made with 0.3.0-beta or 0.2.x. Select Remove to delete one, or return to Tavola 0.3.0-beta if you need the old campaign.
+- **Old backup refused:** Tavola 0.3.0-beta.2 does not import backups in format 1, 2, or 3. Format 3 backups from 0.3.0-beta are refused.
+- **Story pitch missing:** enter a Story pitch in Edit setup, or select Continue to pitch to generate one. An opening needs a saved, non-empty Story pitch.
+- **Story pitch locked:** the opening already committed. The Story pitch cannot change after the opening.
 - **Stored data is not valid:** Tavola cannot open or change the campaign. Select Remove to delete it. Do not edit Engine documents by hand. Report the problem to the server administrator.
 - **Newer version, read only:** use an Engine and Tavola release that support the stored schema.
 - **Official package updates are missing or late:** remove the custom catalog variable and restart the Engine.

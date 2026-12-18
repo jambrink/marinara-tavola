@@ -13,6 +13,14 @@ import { openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { copiedOpeningPlanForTarget, copiedOpeningPressureForTarget } from "../src/core/regenerate.ts";
+import {
+  committedPitchIssue,
+  isNonEmptyPitch,
+  validateOpeningPlanText,
+  validatePitchForOpening,
+  validatePitchPatchLock,
+} from "../src/core/campaign.ts";
 
 const NOW = "2026-12-15T00:00:00.000Z";
 const SEED = "0123456789abcdef0123456789abcdef";
@@ -38,6 +46,7 @@ function modelInfo() {
     finishReason: "stop",
     repairAttempted: false,
     repairSucceeded: false,
+    promptCharacters: 0,
   };
 }
 
@@ -57,7 +66,7 @@ function records(overrides = {}) {
 
 function campaignDoc() {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: CAMPAIGN_ID,
     title: "Flooded City",
     premise: "A river city floods.",
@@ -67,10 +76,10 @@ function campaignDoc() {
     playerDescription: "A ferry pilot.",
     contentBoundaries: "",
     recordsConnectionId: null,
-    openingPlan: "",
+    openingPlan: "Begin at the river dock.",
     narratorConnectionId: null,
     seed: SEED,
-    rulesVersion: 2,
+    rulesVersion: 3,
     lifecycle: "ready",
     savePoints: [],
     createdAt: NOW,
@@ -83,23 +92,36 @@ function buildFixture() {
     raw: records({
       scene: { location: "River dock", present: ["new:npc:0"] },
       npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", knownToPlayer: true }],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "Lock Guild",
-          goal: "Seal the river",
-          nextMove: "Close the gates",
-          sign: "Chains rattle",
-          consequence: "The river is sealed.",
-        },
-      ],
     }),
     probeId: "req-open",
     rngKey: RNG_OPEN,
-    parent: createEmptyWorldSnapshot({ rngKey: RNG_OPEN, storyPoint: 1, rulesVersion: 2 }),
+    parent: createEmptyWorldSnapshot({ rngKey: RNG_OPEN, storyPoint: 1, rulesVersion: 3 }),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
+    plan: {
+      mode: "opening",
+      draft: {
+        hook: "Main hook",
+        opening: "Opening scene",
+        threads: [
+          {
+            title: "Main thread",
+            objective: "Main objective",
+            lead: "Main lead",
+            secret: "Main secret",
+          },
+        ],
+        pressures: [
+          {
+            name: "Lock Guild",
+            goal: "Seal the river",
+            sign: "Chains rattle",
+            consequence: "The river is sealed.",
+            moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
+          },
+        ],
+      },
+    },
   });
   assert.equal(openingResult.ok, true, JSON.stringify(openingResult));
   const openingRequest = {
@@ -111,7 +133,7 @@ function buildFixture() {
   };
   const model = modelInfo();
   const openingTurn = validateTurnDocument({
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: TURN_IDS[0],
     campaignId: CAMPAIGN_ID,
     parentId: null,
@@ -120,7 +142,7 @@ function buildFixture() {
     requestHash: hashTuple(openingRequest),
     request: openingRequest,
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
     response: {
       prose: "Rain falls on the river city.",
       recap: openingResult.response.recap,
@@ -134,6 +156,8 @@ function buildFixture() {
     model,
     records: { status: "applied", model, failureCode: null },
     checkDecision: null,
+    planCall: { status: "created", trigger: "opening", model, failureCode: null },
+    push: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: openingResult.snapshot,
     createdAt: NOW,
@@ -153,7 +177,7 @@ function buildFixture() {
     rngKey: RNG_ACT,
     parent: openingTurn.value.stateAfter,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -167,7 +191,7 @@ function buildFixture() {
     action: { kind: "do", text: "Force the gate." },
   };
   const actTurn = validateTurnDocument({
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: TURN_IDS[1],
     campaignId: CAMPAIGN_ID,
     parentId: TURN_IDS[0],
@@ -176,7 +200,7 @@ function buildFixture() {
     requestHash: hashTuple(actRequest),
     request: actRequest,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     response: {
       prose: "You reach for the gate.",
       recap: actResult.response.recap,
@@ -191,6 +215,8 @@ function buildFixture() {
     model,
     records: { status: "applied", model, failureCode: null },
     checkDecision: { status: "check", model, failureCode: null },
+    planCall: null,
+    push: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: actResult.snapshot,
     createdAt: NOW,
@@ -204,7 +230,7 @@ function buildFixture() {
     rngKey: RNG_ROLL,
     parent: actTurn.value.stateAfter,
     storyPoint: 3,
-    rulesVersion: 2,
+    rulesVersion: 3,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -218,7 +244,7 @@ function buildFixture() {
     checkId: pending.id,
   };
   const rollTurn = validateTurnDocument({
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: TURN_IDS[2],
     campaignId: CAMPAIGN_ID,
     parentId: TURN_IDS[1],
@@ -227,7 +253,7 @@ function buildFixture() {
     requestHash: hashTuple(rollRequest),
     request: rollRequest,
     storyPoint: 3,
-    rulesVersion: 2,
+    rulesVersion: 3,
     response: {
       prose: "The roll resolves.",
       recap: rollResult.response.recap,
@@ -242,6 +268,8 @@ function buildFixture() {
     model,
     records: { status: "applied", model, failureCode: null },
     checkDecision: null,
+    planCall: null,
+    push: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: rollResult.snapshot,
     createdAt: NOW,
@@ -252,7 +280,7 @@ function buildFixture() {
 
 function progressFor(turns) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     campaignId: CAMPAIGN_ID,
     headTurnId: turns.at(-1).id,
     nodes: turns.map((turn) => progressNodeFromTurn(turn)),
@@ -271,7 +299,7 @@ function backupFor(turns) {
   });
 }
 
-test("backup format 3 round-trips a valid story tree through validation and remap clears connections", () => {
+test("backup format 4 round-trips a valid story tree through validation and remap clears connections", () => {
   const { openingTurn, actTurn, rollTurn } = buildFixture();
   const envelope = backupFor([openingTurn, actTurn, rollTurn]);
   assert.equal(envelope.format, BACKUP_FORMAT);
@@ -287,7 +315,7 @@ test("backup format 3 round-trips a valid story tree through validation and rema
 test("backup validation refuses older and newer formats without reading turns", () => {
   const { openingTurn } = buildFixture();
   const envelope = backupFor([openingTurn]);
-  for (const formatVersion of [1, 2, 4]) {
+  for (const formatVersion of [1, 2, 3, 5]) {
     const result = validateBackupEnvelope({ ...envelope, formatVersion }, { sha256 });
     assert.equal(result.ok, false);
     assert.ok(result.errors.some((entry) => entry.path === "formatVersion"));
@@ -451,6 +479,8 @@ test("Turn invariants reject wrong checkDecision, records, model, and response c
         turn.model = modelInfo();
         turn.records = null;
         turn.checkDecision = null;
+        turn.planCall = null;
+        turn.push = null;
         turn.timing = { requestedAt: NOW, startedAt: null, proseReadyAt: null };
         turn.request = {
           kind: "correction",
@@ -494,4 +524,479 @@ test("Turn invariants reject wrong checkDecision, records, model, and response c
       `${entry.name}: backup ${JSON.stringify(backupResult.errors)}`,
     );
   }
+});
+
+test("format 4 round-trips a closed thread with historical operations while terminal quest links are cleared", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  const act = structuredClone(actTurn);
+  opening.stateAfter.counters.quest = 1;
+  opening.stateAfter.quests = [
+    {
+      id: "quest:1",
+      title: "Old terminal quest",
+      kind: "side",
+      status: "resolved",
+      objective: "Done.",
+      involvedIds: [],
+      threadId: "thread:1",
+    },
+  ];
+  act.stateAfter.counters.quest = 1;
+  act.stateAfter.quests = [
+    {
+      id: "quest:1",
+      title: "Old terminal quest",
+      kind: "side",
+      status: "resolved",
+      objective: "Done.",
+      involvedIds: [],
+    },
+  ];
+  act.stateAfter.plan.threads = [];
+  act.operations.quests.push({
+    op: "update",
+    id: "quest:1",
+    changes: { threadId: null },
+    origin: "thread_closed",
+  });
+  act.operations.threads.closed = ["thread:1"];
+  const envelope = backupFor([opening, act]);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+  assert.equal(validated.value.turns[1].stateAfter.plan.threads.length, 0);
+});
+
+test("backup validates historical thread operations against each Turn's own state, not the head", () => {
+  const { openingTurn, actTurn, rollTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  const act = structuredClone(actTurn);
+  const roll = structuredClone(rollTurn);
+  act.operations.threads.advanced = ["thread:1"];
+  roll.operations.threads.closed = ["thread:1"];
+  roll.stateAfter.plan.threads = [];
+  const envelope = backupFor([opening, act, roll]);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+  assert.equal(validated.value.turns[2].stateAfter.plan.threads.length, 0);
+  assert.deepEqual(validated.value.turns[1].operations.threads.advanced, ["thread:1"]);
+});
+
+test("backup rejects a closed id absent from the parent unless created this Turn", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const rejected = backupFor([structuredClone(openingTurn), structuredClone(actTurn)]);
+  rejected.turns[1].operations.threads.closed = ["thread:2"];
+  const result = validateBackupEnvelope(rejected, { sha256 });
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some(
+      (entry) => entry.path === "turns[1].operations.threads.closed" && entry.code === "backup.thread_closed",
+    ),
+    JSON.stringify(result.errors),
+  );
+
+  const opening = structuredClone(openingTurn);
+  const baseThread = opening.stateAfter.plan.threads[0];
+  opening.stateAfter.counters.thread = 3;
+  opening.stateAfter.plan.threads = [1, 2, 3].map((numeric) => ({
+    ...baseThread,
+    id: `thread:${numeric}`,
+    title: `Thread ${numeric}`,
+  }));
+  const act = structuredClone(actTurn);
+  act.stateAfter.counters.thread = 4;
+  act.stateAfter.plan.threads = [1, 2, 3].map((numeric) => ({
+    ...baseThread,
+    id: `thread:${numeric}`,
+    title: `Thread ${numeric}`,
+  }));
+  act.planCall = { status: "replanned", trigger: "cold", model: modelInfo(), failureCode: null };
+  act.stateAfter.plan.lastReplanAttemptStoryPoint = null;
+  act.operations.threads.closed = ["thread:4"];
+  const accepted = validateBackupEnvelope(backupFor([opening, act]), { sha256 });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+});
+
+test("backup rejects any snapshot quest including terminal quests linked to a removed thread", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  opening.stateAfter.counters.quest = 1;
+  opening.stateAfter.quests = [
+    {
+      id: "quest:1",
+      title: "Old terminal quest",
+      kind: "side",
+      status: "resolved",
+      objective: "Done.",
+      involvedIds: [],
+      threadId: "thread:1",
+    },
+  ];
+  const act = structuredClone(actTurn);
+  act.stateAfter.counters.quest = 1;
+  act.stateAfter.plan.threads = [];
+  act.stateAfter.quests = [
+    {
+      id: "quest:1",
+      title: "Old terminal quest",
+      kind: "side",
+      status: "resolved",
+      objective: "Done.",
+      involvedIds: [],
+    },
+  ];
+  act.operations.threads.closed = ["thread:1"];
+  act.operations.quests.push({
+    op: "update",
+    id: "quest:1",
+    changes: { threadId: null },
+    origin: "thread_closed",
+  });
+  const envelope = backupFor([opening, structuredClone(act)]);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+  const linkedAct = structuredClone(act);
+  linkedAct.stateAfter.quests[0].threadId = "thread:1";
+  const rejected = validateBackupEnvelope(backupFor([opening, linkedAct]), { sha256 });
+  assert.equal(rejected.ok, false);
+  assert.ok(
+    rejected.errors.some((entry) => entry.path === "turns[1]" && entry.code === "quest.threadId.unknown"),
+    JSON.stringify(rejected.errors),
+  );
+});
+
+test("backup checks Replan planCall timestamps and push parent-live or new-Replan rules", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const envelopeWithAct = (mutate) => {
+    const act = structuredClone(actTurn);
+    mutate(act);
+    return backupFor([structuredClone(openingTurn), act]);
+  };
+  const replannedBad = validateBackupEnvelope(
+    envelopeWithAct((act) => {
+      act.planCall = { status: "replanned", trigger: "cold", model: modelInfo(), failureCode: null };
+      act.stateAfter.plan.lastReplanAttemptStoryPoint = 2;
+    }),
+    { sha256 },
+  );
+  assert.equal(replannedBad.ok, false);
+  assert.ok(
+    replannedBad.errors.some(
+      (entry) =>
+        entry.path === "turns[1].stateAfter.plan.lastReplanAttemptStoryPoint" &&
+        entry.code === "backup.plan_failure",
+    ),
+    JSON.stringify(replannedBad.errors),
+  );
+  const replannedGood = validateBackupEnvelope(
+    envelopeWithAct((act) => {
+      act.planCall = { status: "replanned", trigger: "cold", model: modelInfo(), failureCode: null };
+      act.stateAfter.plan.lastReplanAttemptStoryPoint = null;
+    }),
+    { sha256 },
+  );
+  assert.equal(replannedGood.ok, true, JSON.stringify(replannedGood));
+  const failedBad = validateBackupEnvelope(
+    envelopeWithAct((act) => {
+      act.planCall = { status: "failed", trigger: "cold", model: null, failureCode: "format_invalid" };
+      act.stateAfter.plan.lastReplanAttemptStoryPoint = null;
+    }),
+    { sha256 },
+  );
+  assert.equal(failedBad.ok, false);
+  assert.ok(
+    failedBad.errors.some(
+      (entry) =>
+        entry.path === "turns[1].stateAfter.plan.lastReplanAttemptStoryPoint" &&
+        entry.code === "backup.plan_failure",
+    ),
+    JSON.stringify(failedBad.errors),
+  );
+  const failedGood = validateBackupEnvelope(
+    envelopeWithAct((act) => {
+      act.planCall = { status: "failed", trigger: "cold", model: null, failureCode: "format_invalid" };
+      act.stateAfter.plan.lastReplanAttemptStoryPoint = act.storyPoint;
+    }),
+    { sha256 },
+  );
+  assert.equal(failedGood.ok, true, JSON.stringify(failedGood));
+
+  const noCheckAct = (mutate) => {
+    const act = structuredClone(actTurn);
+    delete act.response.check;
+    act.stateAfter.pendingCheck = null;
+    act.checkDecision = { status: "none", model: modelInfo(), failureCode: null };
+    mutate(act);
+    return act;
+  };
+  const parentPush = backupFor([
+    structuredClone(openingTurn),
+    noCheckAct((act) => {
+      act.push = { threadId: "thread:1" };
+    }),
+  ]);
+  const parentPushValidated = validateBackupEnvelope(parentPush, { sha256 });
+  assert.equal(parentPushValidated.ok, true, JSON.stringify(parentPushValidated));
+
+  const replanPush = backupFor([
+    structuredClone(openingTurn),
+    noCheckAct((act) => {
+      const baseThread = act.stateAfter.plan.threads[0];
+      act.stateAfter.counters.thread = 4;
+      act.stateAfter.plan.threads = [baseThread, { ...baseThread, id: "thread:4", title: "Replanned" }];
+      act.planCall = { status: "replanned", trigger: "cold", model: modelInfo(), failureCode: null };
+      act.stateAfter.plan.lastReplanAttemptStoryPoint = null;
+      act.push = { threadId: "thread:4" };
+    }),
+  ]);
+  const replanPushValidated = validateBackupEnvelope(replanPush, { sha256 });
+  assert.equal(replanPushValidated.ok, true, JSON.stringify(replanPushValidated));
+
+  const absentPush = backupFor([
+    structuredClone(openingTurn),
+    noCheckAct((act) => {
+      act.push = { threadId: "thread:2" };
+    }),
+  ]);
+  const absentPushResult = validateBackupEnvelope(absentPush, { sha256 });
+  assert.equal(absentPushResult.ok, false);
+  assert.ok(
+    absentPushResult.errors.some(
+      (entry) => entry.path === "turns[1].push.threadId" && entry.code === "backup.push_thread",
+    ),
+    JSON.stringify(absentPushResult.errors),
+  );
+});
+
+test("opening regeneration copy helpers clone plan and pressure data and reject non-openings", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const copiedPlan = copiedOpeningPlanForTarget(openingTurn);
+  assert.equal(canonicalJson(copiedPlan), canonicalJson(openingTurn.stateAfter.plan));
+  assert.notEqual(copiedPlan, openingTurn.stateAfter.plan);
+  assert.notEqual(copiedPlan.threads[0], openingTurn.stateAfter.plan.threads[0]);
+  copiedPlan.threads[0].title = "Changed";
+  assert.notEqual(openingTurn.stateAfter.plan.threads[0].title, "Changed");
+  assert.equal(copiedOpeningPlanForTarget(actTurn), null);
+
+  const originalPressure = openingTurn.operations.pressures.find((op) => op.op === "create");
+  const copiedPressure = copiedOpeningPressureForTarget(openingTurn);
+  assert.equal(canonicalJson(copiedPressure), canonicalJson(originalPressure));
+  assert.notEqual(copiedPressure, originalPressure);
+  assert.notEqual(copiedPressure.clock, originalPressure.clock);
+  assert.notEqual(copiedPressure.moves, originalPressure.moves);
+  copiedPressure.clock.filled = 3;
+  copiedPressure.moves[0] = "Changed";
+  assert.equal(originalPressure.clock.filled, 0);
+  assert.notEqual(originalPressure.moves[0], "Changed");
+  assert.equal(copiedOpeningPressureForTarget(actTurn), null);
+
+  const noPressure = structuredClone(openingTurn);
+  noPressure.operations.pressures = noPressure.operations.pressures.filter((op) => op.op !== "create");
+  assert.equal(copiedOpeningPressureForTarget(noPressure), null);
+});
+
+test("backup validation checks pitch, operation origins, thread operations, counters, pressure moves, fact kind, and prompt metrics", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const baseEnvelope = () => backupFor([structuredClone(openingTurn), structuredClone(actTurn)]);
+  const checkInvalid = (mutate, expectedPath, expectedCode, onlyOpening = false) => {
+    const envelope = baseEnvelope();
+    if (onlyOpening) {
+      envelope.progress.nodes = [envelope.progress.nodes[0]];
+      envelope.turns = [envelope.turns[0]];
+      envelope.progress.headTurnId = envelope.turns[0].id;
+    }
+    mutate(envelope);
+    const result = validateBackupEnvelope(envelope, { sha256 });
+    assert.equal(result.ok, false, expectedCode);
+    assert.ok(
+      result.errors.some((entry) => entry.path === expectedPath && entry.code === expectedCode),
+      `${expectedCode}: ${JSON.stringify(result.errors)}`,
+    );
+  };
+
+  checkInvalid(
+    (envelope) => {
+      envelope.campaign.openingPlan = "   ";
+    },
+    "campaign.openingPlan",
+    "backup.pitch_required",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[1].operations.threads.closed = ["thread:1"];
+    },
+    "turns[1].operations.threads.closed",
+    "backup.thread_closed",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[1].operations.threads.advanced = ["thread:2"];
+    },
+    "turns[1].operations.threads.advanced",
+    "backup.thread_advanced",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[0].operations.threads.closed = ["thread:1"];
+    },
+    "turns[0].operations.threads.closed",
+    "backup.thread_operation",
+    true,
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[1].stateAfter.plan.threads = [];
+      envelope.turns[1].stateAfter.counters.thread = 0;
+    },
+    "turns[1].stateAfter.counters.thread",
+    "backup.thread_counter",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[0].stateAfter.pressures[0].moves = ["One", "Two", "Three"];
+    },
+    "turns[0]",
+    "pressure.moves",
+    true,
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[0].stateAfter.pressures.push({
+        ...envelope.turns[0].stateAfter.pressures[0],
+        id: "pressure:2",
+      });
+      envelope.turns[0].stateAfter.counters.pressure = 2;
+    },
+    "turns[0]",
+    "pressures.cap",
+    true,
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[0].stateAfter.counters.fact = 1;
+      envelope.turns[0].stateAfter.facts = [{ id: "fact:1", text: "Missing kind.", status: "active" }];
+    },
+    "turns[0]",
+    "fact.kind",
+    true,
+  );
+
+  for (const oldKind of ["revelation", "other"]) {
+    checkInvalid(
+      (envelope) => {
+        envelope.turns[0].stateAfter.counters.fact = 1;
+        envelope.turns[0].stateAfter.facts = [
+          { id: "fact:1", text: "Old kind.", kind: oldKind, status: "active" },
+        ];
+      },
+      "turns[0]",
+      "fact.kind",
+      true,
+    );
+  }
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[0].model.promptCharacters = undefined;
+    },
+    "turns[0]",
+    "model.promptCharacters",
+    true,
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[1].operations.quests.push({
+        op: "update",
+        id: "quest:1",
+        changes: { threadId: null },
+        origin: "bad_origin",
+      });
+    },
+    "turns[1]",
+    "enum",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.campaign.schemaVersion = 4;
+    },
+    "campaign.schemaVersion",
+    "backup.campaign",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.progress.schemaVersion = 2;
+    },
+    "progress",
+    "schemaVersion.invalid",
+  );
+
+  // Closed fact stubs with the required kind remain valid backup records.
+  const stubEnvelope = baseEnvelope();
+  stubEnvelope.turns[0].stateAfter.counters.fact = 1;
+  stubEnvelope.turns[0].stateAfter.facts = [
+    { id: "fact:1", text: "Closed fact.", kind: "scene", status: "closed" },
+  ];
+  stubEnvelope.turns[1].stateAfter.counters.fact = 1;
+  stubEnvelope.turns[1].stateAfter.facts = [
+    { id: "fact:1", text: "Closed fact.", kind: "scene", status: "closed" },
+  ];
+  const stubResult = validateBackupEnvelope(stubEnvelope, { sha256 });
+  assert.equal(stubResult.ok, true, JSON.stringify(stubResult));
+
+  // Linked and unlinked clues are valid stored facts under the current kind set.
+  const clueEnvelope = baseEnvelope();
+  for (const turn of clueEnvelope.turns) {
+    turn.stateAfter.counters.fact = 2;
+    turn.stateAfter.facts = [
+      { id: "fact:1", text: "Unlinked clue.", kind: "clue", status: "active" },
+      { id: "fact:2", text: "Linked clue.", kind: "clue", aboutId: "npc:1", status: "active" },
+    ];
+  }
+  const clueResult = validateBackupEnvelope(clueEnvelope, { sha256 });
+  assert.equal(clueResult.ok, true, JSON.stringify(clueResult));
+});
+
+test("campaign pitch helpers lock committed pitch and require non-empty pitch for an opening", () => {
+  assert.equal(isNonEmptyPitch("Start."), true);
+  assert.equal(isNonEmptyPitch("   "), false);
+  assert.equal(validateOpeningPlanText("x".repeat(1200)).ok, true);
+  assert.equal(validateOpeningPlanText("x".repeat(1201)).ok, false);
+  assert.equal(validatePitchForOpening({ openingPlan: "" }).ok, false);
+  assert.equal(validatePitchForOpening({ openingPlan: "Saved pitch." }).ok, true);
+  assert.equal(
+    validatePitchPatchLock({
+      current: { openingPlan: "Saved pitch." },
+      openingPlan: "Changed.",
+      hasCommittedOpening: true,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePitchPatchLock({
+      current: { openingPlan: "Saved pitch." },
+      openingPlan: "Saved pitch.",
+      hasCommittedOpening: true,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validatePitchPatchLock({
+      current: { openingPlan: "" },
+      openingPlan: "Draft your own.",
+      hasCommittedOpening: false,
+    }).ok,
+    true,
+  );
+  assert.equal(committedPitchIssue({ openingPlan: "" }, true)?.code, "pitch.required");
+  assert.equal(committedPitchIssue({ openingPlan: "" }, false), null);
 });

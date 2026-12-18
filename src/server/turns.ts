@@ -1,7 +1,17 @@
-import { prepareCampaignFirstMutation, validateCampaignDocument, type Campaign } from "../core/campaign.ts";
+import {
+  prepareCampaignFirstMutation,
+  validateCampaignDocument,
+  validatePitchForOpening,
+  type Campaign,
+} from "../core/campaign.ts";
 import { isPlainObject, type ValidationIssue } from "../core/issues.ts";
 import { TURN_ID_PREFIX, isValidTurnId } from "../core/ids.ts";
-import { createEmptyWorldSnapshot, type PendingMove, type WorldSnapshot } from "../core/world.ts";
+import {
+  createEmptyWorldSnapshot,
+  type PendingMove,
+  type WorldPlan,
+  type WorldSnapshot,
+} from "../core/world.ts";
 import { boundNotices, makeNotice, type Notice } from "../core/notices.ts";
 import {
   CHECK_ID_PATTERN,
@@ -13,12 +23,19 @@ import {
 import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } from "../core/correction.ts";
 import { skipAncestor, targetCheckWasRevealed } from "../core/history.ts";
 import { deliveredMoveForTurn, type MoveSkipFrom, type MoveTurnKind, type TurnMove } from "../core/moves.ts";
-import { copiedCheckForTarget, copiedMoveForTarget, type RegenerationPolicy } from "../core/regenerate.ts";
-import { rulesForVersion, RULES_VERSION } from "../core/rules.ts";
+import {
+  copiedCheckForTarget,
+  copiedMoveForTarget,
+  copiedOpeningPlanForTarget,
+  copiedOpeningPressureForTarget,
+  type RegenerationPolicy,
+} from "../core/regenerate.ts";
+import { rulesForVersion, RULES_VERSION, type RulesTable } from "../core/rules.ts";
 import {
   existingFromSnapshot,
   isStateCapacityFailure,
   reduceSnapshotResponse,
+  type ReducePlanInput,
   type ReduceSnapshotOptions,
 } from "../core/reducer.ts";
 import {
@@ -26,6 +43,7 @@ import {
   type ExistingRecords,
   type ProbeResponse,
   type ValidatedChanges,
+  type ValidatedPressureCreate,
 } from "../core/response.ts";
 import {
   CHECK_DECISION_FAILED_FAILURE_CODE,
@@ -44,13 +62,27 @@ import {
   type RecordsPromptInput,
 } from "../core/prompt.ts";
 import {
+  deriveReplanEligibility,
+  isPushTurnEligible,
+  isReplanGapSkip,
+  openingPlanFromDraft,
+  parsePlanResponse,
+  parseReplanResponse,
+  protectedThreadIdsForColdReplan,
+  type PlanDraft,
+  type PlanSalvageResult,
+  type ReplanApplication,
+  type ReplanTrigger,
+} from "../core/plan.ts";
+import { fitPlanMessages, fitReplanMessages, type ReplanPromptInput } from "../core/prompt-m3.ts";
+import {
   checkCorrectionCommitBudget,
   checkTurnDocumentBudget,
   fitSnapshotToBudget,
   recordIdsIn,
   snapshotBudgetCharacters,
 } from "../core/budget.ts";
-import { PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
+import { PLAYER_REF, PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
 import {
   PROGRESS_SCHEMA_VERSION,
   progressNodeFromTurn,
@@ -62,13 +94,9 @@ import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
   STATE_OVER_BUDGET_ERROR_MESSAGE,
-  UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS,
-  computeMaxTokens,
   generateText,
   generateWithRepair,
   type GenerationMetrics,
-  type GeneratorEvaluation,
-  type GeneratorOutcome,
 } from "./generator.ts";
 import type {
   CapabilityDocumentRecord,
@@ -85,8 +113,14 @@ import {
   requestHashForTuple,
   sha256Hex,
 } from "./identity.ts";
-import { JobManager, type JobError, type TurnJobKind, type TurnJobLookup } from "./jobs.ts";
-import { resolveNarratorModel, resolveRecordsModel } from "./model-resolve.ts";
+import {
+  JobManager,
+  type JobError,
+  type TurnJobKind,
+  type TurnJobLookup,
+  type TurnJobPhase,
+} from "./jobs.ts";
+import { promptCharacterBudget, resolveNarratorModel, resolveRecordsModel } from "./model-resolve.ts";
 import { CampaignQueue } from "./queue.ts";
 import { clearInflightForRequest, recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
 import {
@@ -104,6 +138,8 @@ import {
   type TurnDocument,
   type TurnModelInfo,
   type TurnOpeningRequestTuple,
+  type TurnPlanCallInfo,
+  type TurnPush,
   type TurnRecordsInfo,
   type TurnRequestTuple,
   type TurnRoll,
@@ -129,9 +165,9 @@ export const UNVERIFIED_PUBLICATION_MESSAGE =
   "The result is not confirmed yet. Check again with the same request to see whether the turn was saved.";
 
 export const ACT_RECENT_TURN_WINDOW = 4;
-// Conservative character estimate for one prompt token. Real tokenizers may be
-// close to this value; the Engine's fitContext check remains the final gate.
-export const PROMPT_CHARACTERS_PER_TOKEN = 3;
+export const REPLAN_RECENT_RECAPS = 4;
+export const REPLAN_PREVIOUS_ACTIONS = 2;
+export { PROMPT_CHARACTERS_PER_TOKEN } from "./model-resolve.ts";
 
 export interface TurnPipelineDeps {
   store: TavolaDocumentStore;
@@ -142,6 +178,11 @@ export interface TurnPipelineDeps {
   now: () => string;
   uuid: () => string;
   nextSeed: () => string;
+}
+
+interface OpeningCopiedPlan {
+  plan: WorldPlan;
+  pressureCreate: ValidatedPressureCreate | null;
 }
 
 interface ModelJobContext {
@@ -165,11 +206,27 @@ interface ModelJobContext {
   action: { kind: TurnActActionKind; text: string } | null;
   pathNodes: ProgressNode[];
   regeneration?: RegenerationPolicy;
+  openingCopy?: OpeningCopiedPlan;
 }
 
 interface DecisionStepResult {
   info: TurnCheckDecisionInfo;
   offer: CheckOffer | null;
+  notices: Notice[];
+}
+
+interface PlanStepResult {
+  info: TurnPlanCallInfo;
+  draft: PlanDraft | null;
+  salvageSummary: string | null;
+  planOption: ReducePlanInput | null;
+  promptPlan: WorldPlan | null;
+}
+
+interface ReplanStepResult {
+  planCall: TurnPlanCallInfo | null;
+  planOption: ReducePlanInput | null;
+  effectivePlan: WorldPlan;
   notices: Notice[];
 }
 
@@ -205,6 +262,8 @@ interface PromptHistory {
   recentTurns: NarratorHistoryTurn[];
   olderRecaps: { storyPoint: number; recap: string }[];
   decisionTurns: { storyPoint: number; prose: string }[];
+  replanRecaps: { storyPoint: number; recap: string }[];
+  replanPreviousActions: { kind: TurnActActionKind; text: string }[];
   skipFrom: MoveSkipFrom | null;
 }
 
@@ -224,7 +283,18 @@ interface ModelJobResult {
   modelMetrics: GenerationMetrics;
   records: TurnRecordsInfo;
   checkDecision: TurnCheckDecisionInfo | null;
+  planCall: TurnPlanCallInfo | null;
+  push: TurnPush | null;
   timing: TurnTiming;
+}
+
+interface PlanCallValue {
+  draft: PlanDraft;
+  salvageSummary: string | null;
+}
+
+interface ReplanCallValue {
+  application: ReplanApplication;
 }
 
 export type OpeningBodyValidation =
@@ -444,14 +514,6 @@ export function validateRegenerateBody(body: unknown): RegenerateBodyValidation 
   return { ok: true, requestId, targetTurnId, expectedHeadRequestId };
 }
 
-export function promptCharacterBudget(model: CapabilityResolvedLanguageModel): number {
-  const promptTokens =
-    model.maxContext === null
-      ? UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS
-      : Math.max(0, model.maxContext - computeMaxTokens(model.maxOutputTokens));
-  return promptTokens * PROMPT_CHARACTERS_PER_TOKEN;
-}
-
 function usageNumber(value: number | null): number | null {
   if (value === null) return null;
   if (!Number.isFinite(value) || value < 0) return null;
@@ -476,6 +538,12 @@ function modelInfoFromMetrics(metrics: GenerationMetrics): TurnModelInfo {
     finishReason: typeof metrics.finishReason === "string" ? metrics.finishReason.slice(0, 60) : null,
     repairAttempted: metrics.repairAttempted,
     repairSucceeded: metrics.repairSucceeded,
+    promptCharacters:
+      typeof metrics.promptCharacters === "number" &&
+      Number.isFinite(metrics.promptCharacters) &&
+      metrics.promptCharacters >= 0
+        ? Math.floor(metrics.promptCharacters)
+        : 0,
   };
 }
 
@@ -484,6 +552,15 @@ function kindLabel(kind: TurnJobKind): string {
   if (kind === "act") return "act";
   if (kind === "roll") return "roll";
   return "back off";
+}
+
+export const OPENING_RETRY_TEXT = "Retry plans the story again.";
+
+function withOpeningRetry(message: string, kind: TurnJobKind): string {
+  if (kind !== "opening") return message;
+  const bounded = message.slice(0, 260);
+  if (bounded.includes("Retry plans the story again")) return bounded;
+  return `${bounded} ${OPENING_RETRY_TEXT}`.slice(0, 300);
 }
 
 function mapGenerationError(error: unknown, kind: TurnJobKind): JobError {
@@ -495,19 +572,17 @@ function mapGenerationError(error: unknown, kind: TurnJobKind): JobError {
       };
     }
     if (error.code === "semantic_invalid") {
-      return {
-        code: "semantic_invalid",
-        message:
-          error.message.trim().length > 0
-            ? error.message
-            : kind === "opening"
-              ? "The model response could not establish a playable opening after one repair attempt."
-              : "The model response could not be committed after one repair attempt.",
-      };
+      const base =
+        error.message.trim().length > 0
+          ? error.message
+          : kind === "opening"
+            ? "The model response could not establish a playable opening after one repair attempt."
+            : "The model response could not be committed after one repair attempt.";
+      return { code: "semantic_invalid", message: withOpeningRetry(base, kind) };
     }
-    return { code: error.code, message: error.message };
+    return { code: error.code, message: withOpeningRetry(error.message, kind) };
   }
-  return { code: "internal", message: `The ${kindLabel(kind)} failed.` };
+  return { code: "internal", message: withOpeningRetry(`The ${kindLabel(kind)} failed.`, kind) };
 }
 
 function settingsSnapshotOf(campaign: Campaign): Campaign {
@@ -982,6 +1057,13 @@ export class TurnPipeline {
       ...(kind === "act" ? { copiedCheck: copiedCheckForTarget(targetTurn) } : {}),
       storedMove: copiedMoveForTarget(targetTurn),
     };
+    const openingCopy: OpeningCopiedPlan | undefined =
+      kind === "opening"
+        ? {
+            plan: copiedOpeningPlanForTarget(targetTurn) as WorldPlan,
+            pressureCreate: copiedOpeningPressureForTarget(targetTurn),
+          }
+        : undefined;
     const context: ModelJobContext = {
       jobId,
       campaignId,
@@ -1003,6 +1085,7 @@ export class TurnPipeline {
       action,
       pathNodes,
       regeneration,
+      ...(openingCopy !== undefined ? { openingCopy } : {}),
     };
 
     const created = this.jobs.createTurnJob({
@@ -1356,6 +1439,28 @@ export class TurnPipeline {
     return null;
   }
 
+  private initialPhaseFor(
+    kind: TurnJobKind,
+    parentSnapshot: WorldSnapshot,
+    storyPoint: number,
+    rulesVersion: number,
+  ): TurnJobPhase {
+    if (kind === "opening") return "planning";
+    if (kind === "act") {
+      const rules = rulesForVersion(rulesVersion);
+      const eligibility = deriveReplanEligibility(parentSnapshot.plan);
+      if (
+        rules &&
+        eligibility.eligible &&
+        !isReplanGapSkip(parentSnapshot.plan.lastReplanAttemptStoryPoint, storyPoint, rules)
+      ) {
+        return "planning";
+      }
+      return "deciding";
+    }
+    return "writing";
+  }
+
   private async admitOpening(
     campaignId: string,
     requestId: string,
@@ -1372,6 +1477,16 @@ export class TurnPipeline {
         body: {
           error: "not_draft",
           message: "This campaign already has a committed opening. Start a new turn instead.",
+        },
+      };
+    }
+    const pitch = validatePitchForOpening(campaign);
+    if (!pitch.ok) {
+      return {
+        status: 409,
+        body: {
+          error: "pitch_required",
+          message: "An opening needs a saved, non-empty Story pitch.",
         },
       };
     }
@@ -1447,7 +1562,7 @@ export class TurnPipeline {
       requestHash,
       turnId,
       kind: "opening",
-      initialPhase: "writing",
+      initialPhase: "planning",
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -1641,6 +1756,7 @@ export class TurnPipeline {
       action: requestTuple.kind === "act" ? requestTuple.action : null,
       pathNodes: pathNodesFromHead(progress, headNode.turnId),
     };
+    const initialPhase = this.initialPhaseFor(kind, headTurn.stateAfter, storyPoint, rulesVersion);
 
     const created = this.jobs.createTurnJob({
       jobId,
@@ -1649,7 +1765,7 @@ export class TurnPipeline {
       requestHash,
       turnId,
       kind,
-      initialPhase: kind === "act" ? "deciding" : "writing",
+      initialPhase,
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -1729,11 +1845,19 @@ export class TurnPipeline {
       roll: null,
       backOff: null,
       move: null,
-      operations: { npcs: [], quests: [], facts: [], pressures: [] },
+      operations: {
+        npcs: [],
+        quests: [],
+        facts: [],
+        pressures: [],
+        threads: { advanced: [], closed: [] },
+      },
       notices: boundNotices([makeNotice("correction_applied", "", "Player correction applied.")]),
       model: null,
       records: null,
       checkDecision: null,
+      planCall: null,
+      push: null,
       timing: {
         requestedAt: createdAt,
         startedAt: null,
@@ -1927,17 +2051,74 @@ export class TurnPipeline {
     try {
       await this.throwIfAborted(signal);
       const opening = ctx.kind === "opening";
+      const rules = rulesForVersion(ctx.rulesVersion);
+      if (!rules) throw new Error("Unsupported rules version.");
       const history = await this.loadPromptHistory(ctx);
       const pendingCheck = ctx.parentSnapshot.pendingCheck;
+
+      let planCall: TurnPlanCallInfo | null = null;
+      let planOption: ReducePlanInput | null = null;
+      let effectivePlan: WorldPlan = ctx.parentSnapshot.plan;
+      let promptSnapshot: WorldSnapshot = ctx.parentSnapshot;
+      let openingRecordsPressureId: string | null = null;
+
+      if (opening) {
+        if (ctx.regeneration !== undefined) {
+          const copied = ctx.openingCopy;
+          if (!copied) throw new Error("A regenerated opening needs its copied plan.");
+          effectivePlan = copied.plan;
+          planCall = { status: "copied", trigger: "opening", model: null, failureCode: null };
+          planOption = {
+            mode: "opening_copied",
+            plan: copied.plan,
+            pressureCreate: copied.pressureCreate,
+          };
+          openingRecordsPressureId = copied.pressureCreate?.id ?? null;
+        } else {
+          const planStep = await this.runPlanStep(ctx, signal, timing);
+          planCall = planStep.info;
+          planOption = planStep.planOption;
+          if (planStep.draft === null) throw new Error("The opening plan did not return a draft.");
+          const built = openingPlanFromDraft(planStep.draft, ctx.parentSnapshot.counters.thread + 1);
+          effectivePlan = built.plan;
+          if (planStep.draft.pressures[0] !== undefined) {
+            openingRecordsPressureId = `pressure:${ctx.parentSnapshot.counters.pressure + 1}`;
+          }
+        }
+        await this.throwIfAborted(signal);
+      }
 
       let decisionInfo: TurnCheckDecisionInfo | null = null;
       let decisionOffer: CheckOffer | null = null;
       let decisionNotices: Notice[] = [];
+      let replanNotices: Notice[] = [];
       if (ctx.kind === "act") {
         if (ctx.regeneration !== undefined) {
           decisionInfo = { status: "copied", model: null, failureCode: null };
           decisionOffer = ctx.regeneration.copiedCheck?.offer ?? null;
+          await this.throwIfAborted(signal);
         } else {
+          const replan = await this.runReplanStep(ctx, signal, history, rules, timing);
+          planCall = replan.planCall;
+          planOption = replan.planOption;
+          effectivePlan = replan.effectivePlan;
+          replanNotices = replan.notices;
+          if (planOption?.mode === "replan") {
+            const closedIds = new Set(planOption.application.closedIds);
+            promptSnapshot = {
+              ...ctx.parentSnapshot,
+              plan: effectivePlan,
+              quests: ctx.parentSnapshot.quests.map((quest) => {
+                const involvedIds = [...quest.involvedIds];
+                if (quest.threadId !== undefined && closedIds.has(quest.threadId)) {
+                  const { threadId: _closedLink, ...rest } = quest;
+                  return { ...rest, involvedIds };
+                }
+                return { ...quest, involvedIds };
+              }),
+            };
+          }
+          await this.throwIfAborted(signal);
           this.jobs.setPhase(ctx.jobId, "deciding");
           await this.throwIfAborted(signal);
           const decisionInput = this.buildDecisionInput(ctx, history);
@@ -1973,11 +2154,11 @@ export class TurnPipeline {
       }
 
       let moveText: string | null = null;
+      let moveDelivered = false;
       if (ctx.regeneration !== undefined) {
         moveText = ctx.regeneration.storedMove?.text ?? null;
+        moveDelivered = ctx.regeneration.storedMove !== null;
       } else if (!opening) {
-        const rules = rulesForVersion(ctx.rulesVersion);
-        if (!rules) throw new Error("Unsupported rules version.");
         const delivered = deliveredMoveForTurn({
           parent: ctx.parentSnapshot,
           storyPoint: ctx.storyPoint,
@@ -1990,13 +2171,30 @@ export class TurnPipeline {
         });
         if (!delivered.ok) throw new Error("Could not prepare the world move.");
         moveText = delivered.move?.text ?? null;
+        moveDelivered = delivered.move !== null;
       }
 
+      let push: TurnPush | null = null;
+      if (ctx.kind === "act") {
+        const selectedPush = isPushTurnEligible({
+          kind: "act",
+          parentIdleActs: ctx.parentSnapshot.plan.idleActs,
+          plan: effectivePlan,
+          hasCheckOffer: checkOfferForTurn !== null,
+          moveDelivered,
+          ancestorMoveDelivered: history.skipFrom?.moveDelivered === true,
+          pendingMoveOffer: ctx.parentSnapshot.pendingMove !== null,
+          rules,
+        });
+        if (selectedPush !== null) push = { threadId: selectedPush.id };
+      }
+
+      const promptPlan = effectivePlan;
       this.jobs.setPhase(ctx.jobId, "writing");
       await this.throwIfAborted(signal);
       const narratorInput: NarratorPromptInput = {
         campaign: ctx.campaign,
-        snapshot: ctx.parentSnapshot,
+        snapshot: promptSnapshot,
         opening,
         recentTurns: history.recentTurns,
         olderRecaps: history.olderRecaps,
@@ -2006,6 +2204,8 @@ export class TurnPipeline {
         checkOffer: ctx.kind === "act" ? checkOfferForTurn : null,
         roll: rollPrompt,
         backOff: backOffPrompt,
+        plan: promptPlan,
+        pushThreadId: push?.threadId ?? null,
       };
       const narrator = await this.runNarratorStep(ctx, signal, narratorInput, timing);
       await this.throwIfAborted(signal);
@@ -2015,7 +2215,7 @@ export class TurnPipeline {
       const recordsInput: RecordsPromptInput = {
         kind: "records",
         campaign: ctx.campaign,
-        snapshot: ctx.parentSnapshot,
+        snapshot: promptSnapshot,
         opening,
         prose: narrator.prose,
         action: ctx.action,
@@ -2023,13 +2223,24 @@ export class TurnPipeline {
         backOff: backOffPrompt,
         moveText,
         ...(opening ? { openingPlan: ctx.campaign.openingPlan } : {}),
+        plan: promptPlan,
         checkPending: ctx.kind === "act" && checkOfferForTurn !== null,
       };
+      const existing = existingFromSnapshot(ctx.parentSnapshot);
+      if (opening && openingRecordsPressureId !== null) {
+        existing.pressures = {
+          ...(existing.pressures ?? {}),
+          [openingRecordsPressureId]: { status: "active" },
+        };
+      }
       const records = await this.runRecordsStep(ctx, signal, recordsInput, {
         opening,
         prose: narrator.prose,
         checkOffer: checkOfferForTurn,
         skipFrom: history.skipFrom,
+        existing,
+        planOption,
+        deliveredPushThreadId: push?.threadId ?? null,
       });
       await this.throwIfAborted(signal);
 
@@ -2050,11 +2261,13 @@ export class TurnPipeline {
         backOff: backOffFacts,
         move: records.move,
         operations: records.operations,
-        notices: [...decisionNotices, ...records.notices],
+        notices: [...decisionNotices, ...replanNotices, ...records.notices],
         stateAfter: records.snapshot,
         modelMetrics: narrator.metrics,
         records: records.records,
         checkDecision: ctx.kind === "act" ? decisionInfo : null,
+        planCall,
+        push,
         timing: {
           requestedAt: timing.requestedAt,
           startedAt: timing.startedAt,
@@ -2080,6 +2293,188 @@ export class TurnPipeline {
       }
     } catch (error) {
       await this.handleJobError(ctx, error, signal);
+    }
+  }
+
+  private async runPlanStep(
+    ctx: ModelJobContext,
+    signal: AbortSignal,
+    timing: TimingState,
+  ): Promise<PlanStepResult> {
+    const maxCharacters = promptCharacterBudget(ctx.model);
+    const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
+    const fitted = fitPlanMessages(input, { maxCharacters });
+    if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+    if (timing.startedAt === null) timing.startedAt = this.now();
+    const outcome = await generateWithRepair<PlanCallValue>({
+      model: ctx.model,
+      signal,
+      buildFirstMessages: () => this.hostMessages(fitted.messages),
+      buildRepairMessages: ({ previousOutput, formatErrors }) => {
+        const repair = fitPlanMessages(input, {
+          maxCharacters,
+          repair: { previousOutput, formatErrors },
+        });
+        if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+        return this.hostMessages(repair.messages);
+      },
+      evaluate: (
+        raw,
+      ):
+        | { ok: true; value: PlanCallValue; semanticErrors: [] }
+        | {
+            ok: false;
+            failure: "format";
+            formatErrors: ValidationIssue[];
+            semanticErrors: ValidationIssue[];
+            repairIssues: ValidationIssue[];
+          } => {
+        const parsed: PlanSalvageResult = parsePlanResponse(raw, { pitch: ctx.campaign.openingPlan });
+        if (!parsed.ok) {
+          return {
+            ok: false,
+            failure: "format",
+            formatErrors: parsed.errors,
+            semanticErrors: [],
+            repairIssues: parsed.errors,
+          };
+        }
+        return {
+          ok: true,
+          value: { draft: parsed.draft, salvageSummary: parsed.salvageSummary },
+          semanticErrors: [],
+        };
+      },
+    });
+    const modelInfo = modelInfoFromMetrics(outcome.metrics);
+    const draft = outcome.result.draft;
+    return {
+      info: { status: "created", trigger: "opening", model: modelInfo, failureCode: null },
+      draft,
+      salvageSummary: outcome.result.salvageSummary,
+      planOption: {
+        mode: "opening",
+        draft,
+        ...(outcome.result.salvageSummary !== null ? { salvageSummary: outcome.result.salvageSummary } : {}),
+      },
+      promptPlan: null,
+    };
+  }
+
+  private async runReplanStep(
+    ctx: ModelJobContext,
+    signal: AbortSignal,
+    history: PromptHistory,
+    rules: RulesTable,
+    timing: TimingState,
+  ): Promise<ReplanStepResult> {
+    const parentPlan = ctx.parentSnapshot.plan;
+    const eligibility = deriveReplanEligibility(parentPlan);
+    if (!eligibility.eligible) {
+      return { planCall: null, planOption: null, effectivePlan: parentPlan, notices: [] };
+    }
+    if (isReplanGapSkip(parentPlan.lastReplanAttemptStoryPoint, ctx.storyPoint, rules)) {
+      return { planCall: null, planOption: null, effectivePlan: parentPlan, notices: [] };
+    }
+    if (!ctx.action) throw new Error("A Replan needs a current action.");
+    const trigger = eligibility.trigger as ReplanTrigger;
+    const protectedThreadIds =
+      trigger === "cold" ? [...protectedThreadIdsForColdReplan(parentPlan, ctx.parentSnapshot.quests)] : [];
+    const present = ctx.parentSnapshot.scene.presentIds
+      .filter((id) => id !== PLAYER_REF)
+      .map((id) => {
+        const npc = ctx.parentSnapshot.npcs.find((entry) => entry.id === id);
+        return { id, name: npc ? npc.name : null };
+      });
+    const input: ReplanPromptInput = {
+      campaign: ctx.campaign,
+      plan: parentPlan,
+      trigger,
+      protectedThreadIds,
+      scene: { location: ctx.parentSnapshot.scene.location, present },
+      openQuests: ctx.parentSnapshot.quests.map((quest) => ({
+        id: quest.id,
+        title: quest.title,
+        status: quest.status,
+        ...(quest.threadId !== undefined ? { threadId: quest.threadId } : {}),
+        objective: quest.objective,
+      })),
+      recaps: history.replanRecaps,
+      previousActions: history.replanPreviousActions,
+      action: ctx.action,
+    };
+    const failed = (failureCode: string, model: TurnModelInfo | null): ReplanStepResult => ({
+      planCall: { status: "failed", trigger, model, failureCode },
+      planOption: { mode: "replan_failed" },
+      effectivePlan: parentPlan,
+      notices: [
+        makeNotice("plan_failed", "planCall", "The story plan was not revised. The current plan continues."),
+      ],
+    });
+    const maxCharacters = promptCharacterBudget(ctx.model);
+    const fitted = fitReplanMessages(input, { maxCharacters });
+    if (!fitted.ok) return failed("capacity", null);
+    if (timing.startedAt === null) timing.startedAt = this.now();
+    try {
+      const outcome = await generateWithRepair<ReplanCallValue>({
+        model: ctx.model,
+        signal,
+        buildFirstMessages: () => this.hostMessages(fitted.messages),
+        buildRepairMessages: ({ previousOutput, formatErrors }) => {
+          const repair = fitReplanMessages(input, {
+            maxCharacters,
+            repair: { previousOutput, formatErrors },
+          });
+          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          return this.hostMessages(repair.messages);
+        },
+        evaluate: (
+          raw,
+        ):
+          | { ok: true; value: ReplanCallValue; semanticErrors: [] }
+          | {
+              ok: false;
+              failure: "format";
+              formatErrors: ValidationIssue[];
+              semanticErrors: ValidationIssue[];
+              repairIssues: ValidationIssue[];
+            } => {
+          const parsed = parseReplanResponse(raw, {
+            plan: parentPlan,
+            quests: ctx.parentSnapshot.quests,
+            counters: ctx.parentSnapshot.counters,
+            trigger,
+            rules,
+          });
+          if (!parsed.ok) {
+            return {
+              ok: false,
+              failure: "format",
+              formatErrors: parsed.errors,
+              semanticErrors: [],
+              repairIssues: parsed.errors,
+            };
+          }
+          return { ok: true, value: { application: parsed.application }, semanticErrors: [] };
+        },
+      });
+      const modelInfo = modelInfoFromMetrics(outcome.metrics);
+      return {
+        planCall: { status: "replanned", trigger, model: modelInfo, failureCode: null },
+        planOption: { mode: "replan", application: outcome.result.application },
+        effectivePlan: outcome.result.application.plan,
+        notices: [],
+      };
+    } catch (error) {
+      if (error instanceof GenerationError && error.code === "cancelled") throw error;
+      const failureCode = error instanceof GenerationError ? error.code : "internal";
+      const model =
+        error instanceof GenerationError &&
+        (error.code === "format_invalid" || error.code === "semantic_invalid") &&
+        error.metrics
+          ? modelInfoFromMetrics(error.metrics)
+          : null;
+      return failed(failureCode, model);
     }
   }
 
@@ -2115,15 +2510,23 @@ export class TurnPipeline {
     const recentIds = new Set(recentNodes.map((node) => node.turnId));
     const recentTurns: NarratorHistoryTurn[] = [];
     const loadedIds = new Set<string>();
-    for (const node of recentNodes) {
+    const loadedTurns = new Map<string, TurnDocument>();
+    const readTurnForHistory = async (turnId: string): Promise<TurnDocument | null> => {
+      const cached = loadedTurns.get(turnId);
+      if (cached) return cached;
       let read;
       try {
-        read = await this.store.readTurn(node.turnId);
+        read = await this.store.readTurn(turnId);
       } catch {
         read = null;
       }
-      if (!read || !read.ok || read.turn.campaignId !== ctx.campaignId) continue;
-      const turn = read.turn;
+      if (!read || !read.ok || read.turn.campaignId !== ctx.campaignId) return null;
+      loadedTurns.set(turnId, read.turn);
+      return read.turn;
+    };
+    for (const node of recentNodes) {
+      const turn = await readTurnForHistory(node.turnId);
+      if (!turn) continue;
       recentTurns.push({
         storyPoint: turn.storyPoint,
         action: turn.kind === "act" && turn.request.kind === "act" ? turn.request.action : null,
@@ -2143,22 +2546,49 @@ export class TurnPipeline {
       .filter((turn) => turn.prose.trim().length > 0)
       .slice(-2)
       .map((turn) => ({ storyPoint: turn.storyPoint, prose: turn.prose }));
+    const replanRecaps = storyNodes.slice(-REPLAN_RECENT_RECAPS).map((node) => ({
+      storyPoint: node.storyPoint,
+      recap: node.recap,
+    }));
+    const replanPreviousActions: { kind: TurnActActionKind; text: string }[] = [];
+    for (let index = storyNodes.length - 1; index >= 0; index -= 1) {
+      if (replanPreviousActions.length >= REPLAN_PREVIOUS_ACTIONS) break;
+      const node = storyNodes[index];
+      if (!node) continue;
+      const turn = await readTurnForHistory(node.turnId);
+      if (!turn || turn.kind !== "act" || turn.request.kind !== "act") continue;
+      replanPreviousActions.unshift({
+        kind: turn.request.action.kind,
+        text: turn.request.action.text,
+      });
+    }
     let skipFrom: MoveSkipFrom | null = null;
     const ancestor = skipAncestor(ctx.pathNodes, ctx.parentId);
     if (ancestor) {
       let moveShown = false;
-      try {
-        const read = await this.store.readTurn(ancestor.turnId);
-        if (read.ok) moveShown = read.turn.move?.outcome === "shown" || read.turn.move?.ack === "shown";
-      } catch {
-        moveShown = false;
+      let moveDelivered = false;
+      let pushDelivered = false;
+      const turn = await readTurnForHistory(ancestor.turnId);
+      if (turn) {
+        moveShown = turn.move?.outcome === "shown" || turn.move?.ack === "shown";
+        moveDelivered = turn.move !== null;
+        pushDelivered = turn.push !== null;
       }
       skipFrom = {
         kind: ancestor.kind as MoveTurnKind,
         moveShown,
+        moveDelivered,
+        pushDelivered,
       };
     }
-    return { recentTurns, olderRecaps, decisionTurns, skipFrom };
+    return {
+      recentTurns,
+      olderRecaps,
+      decisionTurns,
+      replanRecaps,
+      replanPreviousActions,
+      skipFrom,
+    };
   }
 
   private async runDecisionStep(
@@ -2306,6 +2736,11 @@ export class TurnPipeline {
     ctx: ModelJobContext,
     skipFrom: MoveSkipFrom | null,
     notices: readonly Notice[],
+    extra: {
+      planOption?: ReducePlanInput | null;
+      deliveredPushThreadId?: string | null;
+      recordsFailed?: boolean;
+    } = {},
   ): ReduceSnapshotOptions {
     return {
       kind: ctx.kind,
@@ -2319,6 +2754,11 @@ export class TurnPipeline {
       ...(ctx.kind === "roll" || ctx.kind === "back_off" ? { checkId: this.resolvingCheckId(ctx) } : {}),
       ...(ctx.regeneration !== undefined ? { regeneration: ctx.regeneration } : {}),
       ...(skipFrom !== null ? { skipFrom } : {}),
+      ...(extra.planOption !== null && extra.planOption !== undefined ? { plan: extra.planOption } : {}),
+      ...(typeof extra.deliveredPushThreadId === "string" && extra.deliveredPushThreadId.length > 0
+        ? { deliveredPushThreadId: extra.deliveredPushThreadId }
+        : {}),
+      ...(extra.recordsFailed === true ? { recordsFailed: true } : {}),
     };
   }
 
@@ -2331,6 +2771,9 @@ export class TurnPipeline {
       prose: string;
       checkOffer: CheckOffer | null;
       skipFrom: MoveSkipFrom | null;
+      existing: ExistingRecords;
+      planOption: ReducePlanInput | null;
+      deliveredPushThreadId: string | null;
     },
   ): Promise<RecordsStepResult> {
     const maxCharacters = promptCharacterBudget(ctx.recordsModel);
@@ -2342,6 +2785,7 @@ export class TurnPipeline {
         baseNotices: [],
       });
     }
+    const checkPending = ctx.kind === "act" && context.checkOffer !== null;
     try {
       const outcome = await generateWithRepair<RecordsCallValue>({
         model: ctx.recordsModel,
@@ -2359,8 +2803,10 @@ export class TurnPipeline {
           const validation = validateRecordsResponse(raw, {
             probeId: ctx.requestId,
             opening: context.opening,
-            existing: existingFromSnapshot(ctx.parentSnapshot),
+            existing: context.existing,
             parentSceneLocation: ctx.parentSnapshot.scene?.location ?? "Location not recorded",
+            playerName: ctx.campaign.playerName,
+            checkPending,
           });
           if (!validation.ok) {
             return {
@@ -2384,10 +2830,13 @@ export class TurnPipeline {
         ...responseValue,
         ...(context.checkOffer !== null ? { check: cloneCheckOffer(context.checkOffer) } : {}),
       };
-      if (ctx.kind === "act" && context.checkOffer !== null) responseWithCheck.suggestions = [];
+      if (checkPending) responseWithCheck.suggestions = [];
       const reduced = reduceSnapshotResponse(
         responseWithCheck,
-        this.reduceOptionsFor(ctx, context.skipFrom, outcome.result.notices),
+        this.reduceOptionsFor(ctx, context.skipFrom, outcome.result.notices, {
+          planOption: context.planOption,
+          deliveredPushThreadId: context.deliveredPushThreadId,
+        }),
       );
       if (!reduced.ok) {
         return this.recordsFailure(ctx, context, {
@@ -2437,6 +2886,9 @@ export class TurnPipeline {
       prose: string;
       checkOffer: CheckOffer | null;
       skipFrom: MoveSkipFrom | null;
+      existing: ExistingRecords;
+      planOption: ReducePlanInput | null;
+      deliveredPushThreadId: string | null;
     },
     input: { failureCode: string; model: TurnModelInfo | null; baseNotices: readonly Notice[] },
   ): RecordsStepResult {
@@ -2445,7 +2897,7 @@ export class TurnPipeline {
       quests: [],
       facts: [],
       pressures: [],
-      ...(context.opening ? { scene: { location: "Location not recorded" } } : {}),
+      threads: { advanced: [], closed: [] },
     };
     const emptyResponse: ProbeResponse = {
       recap: "",
@@ -2454,7 +2906,14 @@ export class TurnPipeline {
       changes,
       ...(context.checkOffer !== null ? { check: cloneCheckOffer(context.checkOffer) } : {}),
     };
-    const reduced = reduceSnapshotResponse(emptyResponse, this.reduceOptionsFor(ctx, context.skipFrom, []));
+    const reduced = reduceSnapshotResponse(
+      emptyResponse,
+      this.reduceOptionsFor(ctx, context.skipFrom, [], {
+        planOption: context.planOption,
+        deliveredPushThreadId: context.deliveredPushThreadId,
+        recordsFailed: true,
+      }),
+    );
     if (!reduced.ok) {
       throw new GenerationError("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
     }
@@ -2582,6 +3041,8 @@ export class TurnPipeline {
       model: modelInfoFromMetrics(result.modelMetrics),
       records: result.records,
       checkDecision: result.checkDecision,
+      planCall: result.planCall,
+      push: result.push,
       timing: {
         requestedAt: result.timing.requestedAt,
         startedAt: result.timing.startedAt,

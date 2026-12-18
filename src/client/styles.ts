@@ -134,6 +134,12 @@ export const STYLES = `
   .tavola-card h4 { margin: 0; font-size: 1rem; font-weight: 600; }
   .tavola-card p { overflow-wrap: anywhere; }
   .tavola-card-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  .tavola-pitch {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: inherit;
+  }
   .tavola-details {
     border-radius: 6px;
     border: 1px solid var(--border, rgba(127, 127, 127, 0.35));

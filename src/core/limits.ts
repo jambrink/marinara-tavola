@@ -29,15 +29,7 @@ export type QuestStatus = (typeof QUEST_STATUSES)[number];
 export const PRESSURE_STATUSES = ["active", "resolved", "dormant"] as const;
 export type PressureStatus = (typeof PRESSURE_STATUSES)[number];
 
-export const FACT_KINDS = [
-  "promise",
-  "debt",
-  "injury",
-  "condition",
-  "possession",
-  "revelation",
-  "other",
-] as const;
+export const FACT_KINDS = ["promise", "debt", "injury", "condition", "possession", "clue", "scene"] as const;
 export type FactKind = (typeof FACT_KINDS)[number];
 
 export const PROBE_LIMITS = Object.freeze({
@@ -75,6 +67,15 @@ export const PROBE_LIMITS = Object.freeze({
   involvedMax: 8,
   refMax: 200,
   actionTextMax: 2000,
+  pitchMax: 1200,
+  planHookMax: 400,
+  planOpeningMax: 400,
+  threadTitleMax: 120,
+  threadLeadMax: 300,
+  threadContactMax: 120,
+  threadSecretMax: 400,
+  pressureMoves: 4,
+  pressureMoveMax: 300,
 });
 
 export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
@@ -109,6 +110,25 @@ export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "deliveries",
   "carriedEvents",
   "causeLog",
+  "origin",
+  "reason",
+  "threadId",
+  "threads",
+  "advanced",
+  "closedThreads",
+  "plan",
+  "hook",
+  "moves",
+  "pushes",
+  "inPlay",
+  "lastProgressStoryPoint",
+  "lastProgressAct",
+  "idleActs",
+  "actCount",
+  "lastReplanAttemptStoryPoint",
+  "planCall",
+  "push",
+  "promptCharacters",
 ]);
 
 export const RECORD_ID_PATTERN = /^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u;
@@ -121,3 +141,4 @@ export const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
 export const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 export const RNG_KEY_PATTERN = /^[0-9a-f]{32}$/u;
 export const MOVE_ID_PATTERN = /^move:[1-9]\d{0,9}:pressure:(?:0|[1-9]\d{0,5})$/u;
+export const THREAD_ID_PATTERN = /^thread:(?:[1-9]\d{0,5})$/u;

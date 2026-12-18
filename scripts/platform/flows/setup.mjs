@@ -1,61 +1,392 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
-import { createUiHelpers, ensureBrowserPage } from "./shared.mjs";
+import { renderPitch } from "../../../src/core/setup.ts";
+import { SCRIPTED_MARKERS, SCRIPTED_PITCH } from "../scripted-provider.mjs";
+import {
+  createUiHelpers,
+  ensureBrowserPage,
+  ensureScriptedProviderAndConnection,
+  waitForCondition,
+} from "./shared.mjs";
 
 const DEFAULT_CONTENT_BOUNDARIES =
   "Violence is fine; no excessive gore. Romance and adult content allowed between consenting adults. Never harm animals. Avoid body horror.";
+
+function expectedPitchRendered(source) {
+  return renderPitch({
+    start: source.start,
+    hook: source.hook,
+    play: source.play,
+    directions: source.directions.slice(0, 3),
+  });
+}
 
 export async function runSetupStep(ctx) {
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const { element } = ui;
+  const connection = await ensureScriptedProviderAndConnection(ctx);
+  const provider = ctx.scriptedProvider;
+  assert.ok(provider, "scripted provider is available for Setup");
   const mounted = await (async () => {
     await browserProof.openHomeAndTavola(page, ctx.engineBase);
     return element.evaluate((node) => Boolean(node.shadowRoot && node.shadowRoot.querySelector(".tavola")));
   })();
   assert.equal(mounted, true, "Tavola custom element mounted in Home");
 
-  const fields = {
-    title: "The Flooded City",
-    premise: "A river city wakes under rising water.",
-    tone: "tense and hopeful",
-    playerName: "Mara",
-    playerDescription: "A ferry pilot with a borrowed lantern.",
-  };
-  const created = await browserProof.createCampaignViaUi(page, fields);
-  assert.equal(created.body.revision, 1, "campaign revision after create");
-  assert.match(created.body.campaign.id, /^tavola:campaign:/u, "campaign id prefix");
+  const campaignsBefore = await ctx.api("/api/tavola/campaigns");
+  assert.equal(campaignsBefore.status, 200, "campaign list before setup");
+  const campaignCountBefore = campaignsBefore.json?.campaigns?.length ?? 0;
+
+  await browserProof.newCampaignViaUi(page);
+  await browserProof.waitForSetup(page);
+  await browserProof.selectConnectionViaUi(page, connection.displayName);
+
+  // Guided setup: Propose -> choose/answer -> Refine -> Confirm enters Edit setup without saving.
+  const callsBeforeGuided = provider.totalCalls();
+  await element.locator('[data-testid="setup-open-guided"]').click();
+  await element.locator('[data-testid="guided-setup"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element
+    .locator('[data-testid="guided-request"]')
+    .fill(`A fogbound harbor mystery with clues and tides. ${SCRIPTED_MARKERS.guidedPropose}`);
+  const proposeResponsePromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/setup-jobs/guided" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="guided-propose"]').click();
+  const proposeResponse = await proposeResponsePromise;
+  const proposeBody = await proposeResponse.json();
+  assert.equal(proposeResponse.status(), 202, `Guided propose status: ${JSON.stringify(proposeBody)}`);
+  assert.equal(proposeBody.mode, "propose", "Guided propose job mode");
+  await element.locator('[data-testid="guided-character-0"]').waitFor({ state: "visible", timeout: 30_000 });
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="guided-running"]').count()) === 0,
+    15_000,
+    "Guided propose finished",
+  );
   assert.equal(
-    created.body.campaign.contentBoundaries,
+    await element.locator('[data-testid="guided-character-0"]').count(),
+    1,
+    "first character is shown",
+  );
+  assert.equal(
+    await element.locator('[data-testid="guided-character-3"]').count(),
+    1,
+    "fourth character is shown",
+  );
+  assert.equal(await element.locator('[data-testid="guided-character-4"]').count(), 0, "no fifth character");
+  assert.equal(
+    await element.locator('[data-testid="guided-question-0"]').count(),
+    1,
+    "first question is shown",
+  );
+  assert.equal(
+    await element.locator('[data-testid="guided-question-2"]').count(),
+    1,
+    "third question is shown",
+  );
+  assert.equal(
+    await element.locator('[data-testid="guided-question-0-option-2"]').count(),
+    1,
+    "each question shows three options",
+  );
+  assert.equal(
+    await element.locator('[data-testid="guided-question-0-text"]').count(),
+    1,
+    "each question has a free text answer",
+  );
+  const firstCharacterText = await element
+    .locator('[data-testid="guided-character-0"]')
+    .locator("xpath=ancestor::label[1]")
+    .innerText();
+  for (const sample of [
+    "Mara",
+    "ferry pilot",
+    "Owes the harbor warden a debt.",
+    "Protect the lower streets.",
+  ]) {
+    assert.ok(firstCharacterText.includes(sample), `character card shows ${sample}`);
+  }
+
+  await element.locator('[data-testid="guided-character-0"]').check();
+  await element.locator('[data-testid="guided-question-0-option-1"]').check();
+  await element.locator('[data-testid="guided-question-1-text"]').fill("A debt.");
+  await element.locator('[data-testid="guided-question-2-option-0"]').check();
+  await element
+    .locator('[data-testid="guided-feedback"]')
+    .fill(`Make the tone more urgent. ${SCRIPTED_MARKERS.guidedRefine}`);
+  const refineResponsePromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/setup-jobs/guided" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="guided-refine"]').click();
+  const refineResponse = await refineResponsePromise;
+  const refineBody = await refineResponse.json();
+  assert.equal(refineResponse.status(), 202, `Guided refine status: ${JSON.stringify(refineBody)}`);
+  assert.equal(refineBody.mode, "refine", "Guided refine job mode");
+  await waitForCondition(
+    async () => {
+      const text = await element
+        .locator('[data-testid="guided-suggested-fields"]')
+        .innerText()
+        .catch(() => "");
+      return (
+        text.includes("tense and urgent") &&
+        (await element.locator('[data-testid="guided-running"]').count()) === 0
+      );
+    },
+    30_000,
+    "Guided refine returned the refined proposal",
+  );
+  const callsBeforeConfirm = provider.totalCalls();
+  const campaignsBeforeConfirm = await ctx.api("/api/tavola/campaigns");
+  assert.equal(
+    campaignsBeforeConfirm.json?.campaigns?.length ?? 0,
+    campaignCountBefore,
+    "Guided propose and refine saved no campaign",
+  );
+
+  await element.locator('[data-testid="guided-character-0"]').check();
+  await element.locator('[data-testid="guided-question-0-option-1"]').check();
+  await element.locator('[data-testid="guided-question-1-text"]').fill("A favor.");
+  await waitForCondition(
+    async () => !(await element.locator('[data-testid="guided-confirm"]').isDisabled()),
+    5_000,
+    "Guided Confirm is enabled",
+  );
+  await element.locator('[data-testid="guided-confirm"]').click();
+  await element.locator('[data-testid="setup-edit-heading"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(await element.locator('[data-testid="guided-setup"]').count(), 0, "Confirm enters Edit setup");
+  assert.equal(provider.totalCalls(), callsBeforeConfirm, "Confirm made no model call");
+  const campaignsAfterConfirm = await ctx.api("/api/tavola/campaigns");
+  assert.equal(
+    campaignsAfterConfirm.json?.campaigns?.length ?? 0,
+    campaignCountBefore,
+    "Confirm saved no campaign",
+  );
+  assert.equal(
+    await browserProof.readFieldValue(page, "Campaign title"),
+    "The Lantern Tide",
+    "Confirm filled the campaign title",
+  );
+  assert.equal(
+    await browserProof.readFieldValue(page, "Tone"),
+    "tense and urgent",
+    "Confirm filled the tone",
+  );
+  assert.equal(
+    await browserProof.readFieldValue(page, "Character name"),
+    "Mara",
+    "Confirm filled the character name",
+  );
+  const confirmedDescription = await browserProof.readFieldValue(page, "Character description");
+  assert.ok(
+    confirmedDescription.includes("Hook: Owes the harbor warden a debt."),
+    "Confirm appended the Hook line",
+  );
+  assert.ok(
+    confirmedDescription.includes("Find the truth.; A favor."),
+    "Confirm appended all answers to one Drives line",
+  );
+  assert.equal(
+    await browserProof.readFieldValue(page, "Content ratings / boundaries"),
+    DEFAULT_CONTENT_BOUNDARIES,
+    "Confirm kept content boundaries intact",
+  );
+
+  // Continue to pitch saves the draft, runs Pitch, and shows the exact rendered review.
+  const createPromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/campaigns" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  const pitchJobPromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/setup-jobs/pitch" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="setup-start"]').click();
+  const created = await createPromise;
+  const createdBody = await created.json();
+  const pitchJobResponse = await pitchJobPromise;
+  const pitchJobBody = await pitchJobResponse.json();
+  assert.equal(created.status(), 201, `UI campaign create status: ${JSON.stringify(createdBody)}`);
+  assert.equal(pitchJobResponse.status(), 202, `Pitch job status: ${JSON.stringify(pitchJobBody)}`);
+  assert.equal(createdBody.campaign.openingPlan, "", "Continue to pitch saves an empty draft pitch");
+  assert.equal(createdBody.revision, 1, "campaign revision after create");
+  assert.match(createdBody.campaign.id, /^tavola:campaign:/u, "campaign id prefix");
+  assert.equal(
+    createdBody.campaign.contentBoundaries,
     DEFAULT_CONTENT_BOUNDARIES,
     "new campaign content boundaries default",
   );
   const campaign = {
-    id: created.body.campaign.id,
-    ...fields,
-    revision: created.body.revision,
+    id: createdBody.campaign.id,
+    title: createdBody.campaign.title,
+    premise: createdBody.campaign.premise,
+    tone: createdBody.campaign.tone,
+    revision: createdBody.revision,
   };
+  await browserProof.waitForPitchReview(page);
+  const primaryRendered = expectedPitchRendered(SCRIPTED_PITCH.primary);
+  const renderedNow = await browserProof.readPitchRendered(page);
+  assert.equal(renderedNow, primaryRendered, "Pitch review shows the exact rendered plain text");
+  const warningsText = await element.locator('[data-testid="pitch-warnings"]').innerText();
+  assert.ok(warningsText.includes("Dropped 1 extra direction."), "Pitch review shows the bounded warning");
+  const noOpening = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
+  assert.equal(noOpening.status, 200, "draft detail after Pitch");
+  assert.equal(
+    noOpening.json?.campaign?.openingPlan,
+    "",
+    "Pitch review does not save the pitch before approval",
+  );
+  assert.equal(noOpening.json?.progress?.nodeCount ?? 0, 0, "Pitch job wrote no opening");
+
+  // Edit setup preserves the proposal and marks it stale after a field edit.
+  await element.locator('[data-testid="pitch-edit-setup"]').click();
+  await element.locator('[data-testid="setup-edit-heading"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="setup-tone"]').fill("tense and changed");
+  const staleNotice = element.locator('[data-testid="setup-pitch-stale"]');
+  await staleNotice.waitFor({ state: "visible", timeout: 10_000 });
+  assert.ok(
+    ((await staleNotice.textContent()) ?? "").includes("pitch may be out of date: New pitch"),
+    "field edit shows the stale pitch notice",
+  );
+  const callsBeforeStaleStart = provider.totalCalls();
+  await element.locator('[data-testid="setup-start"]').click();
+  await element.locator('[data-testid="pitch-review"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="pitch-stale"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(provider.totalCalls(), callsBeforeStaleStart, "stale Start started no new pitch job");
+  assert.equal(
+    await browserProof.readPitchRendered(page),
+    primaryRendered,
+    "stale review keeps the proposal",
+  );
+  const stillNoOpening = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
+  assert.equal(stillNoOpening.json?.campaign?.openingPlan, "", "stale Start did not save the pitch");
+  assert.equal(stillNoOpening.json?.progress?.nodeCount ?? 0, 0, "stale Start wrote no opening");
+
+  // New pitch with feedback replaces the stale proposal.
+  await element
+    .locator('[data-testid="pitch-feedback"]')
+    .fill(`More mystery at the lock house. ${SCRIPTED_MARKERS.pitchAlt}`);
+  const newPitchResponsePromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/setup-jobs/pitch" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="pitch-new"]').click();
+  const newPitchResponse = await newPitchResponsePromise;
+  assert.equal(newPitchResponse.status(), 202, "New pitch starts a setup job");
+  const newPitchRequest = newPitchResponse.request().postDataJSON();
+  assert.equal(
+    newPitchRequest?.previousPitch,
+    primaryRendered,
+    "New pitch sends the rendered previous pitch",
+  );
+  assert.ok(
+    String(newPitchRequest?.feedback ?? "").includes("More mystery at the lock house."),
+    "New pitch sends the bounded feedback",
+  );
+  const altRendered = expectedPitchRendered(SCRIPTED_PITCH.alt);
+  await waitForCondition(
+    async () => {
+      const now = await browserProof.readPitchRendered(page).catch(() => "");
+      const running = await element.locator('[data-testid="pitch-running"]').count();
+      return now === altRendered && running === 0;
+    },
+    30_000,
+    "New pitch review shows the replacement pitch",
+  );
+  assert.equal(
+    await element.locator('[data-testid="pitch-warnings"]').count(),
+    0,
+    "replacement pitch has no warnings",
+  );
+
+  // Save without starting saves the exact pitch and confirmed fields through PATCH.
+  const saveOnlyPromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "PATCH" &&
+      new URL(candidate.url()).pathname === `/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`,
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="pitch-save-only"]').click();
+  const saveOnlyResponse = await saveOnlyPromise;
+  const saveOnlyBody = await saveOnlyResponse.json();
+  const saveOnlyRequest = saveOnlyResponse.request().postDataJSON();
+  assert.equal(
+    saveOnlyResponse.status(),
+    200,
+    `Save without starting status: ${JSON.stringify(saveOnlyBody)}`,
+  );
+  assert.equal(saveOnlyRequest?.openingPlan, altRendered, "approval saves the exact reviewed pitch");
+  assert.equal(saveOnlyRequest?.tone, "tense and changed", "approval saves the confirmed edited fields");
+  assert.equal(saveOnlyBody?.campaign?.openingPlan, altRendered, "saved draft pitch matches the review");
+  await element.locator('[data-testid="setup-edit-heading"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element
+    .locator('[data-testid="setup-save-notice"]')
+    .filter({ hasText: "Story pitch saved." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await browserProof.readFieldValue(page, "Story pitch"),
+    altRendered,
+    "saved pitch fills the Story pitch field",
+  );
+  campaign.tone = "tense and changed";
+  campaign.revision = saveOnlyBody.revision;
+  const savedDetail = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
+  assert.equal(savedDetail.status, 200, "campaign detail after Save without starting");
+  assert.equal(savedDetail.json?.state, "draft", "Save without starting leaves a ready draft");
+  assert.equal(savedDetail.json?.campaign?.openingPlan, altRendered, "saved draft keeps the exact pitch");
+  assert.equal(savedDetail.json?.progress?.nodeCount ?? 0, 0, "Save without starting wrote no opening");
+
+  const fields = {
+    title: campaign.title,
+    premise: campaign.premise,
+    tone: campaign.tone,
+    playerName: "Mara",
+    playerDescription: confirmedDescription,
+  };
+
   await browserProof.backToCampaigns(page);
   const titles = await browserProof.listTitlesViaUi(page);
-  assert.ok(titles.includes(fields.title), "created campaign is listed");
+  assert.ok(titles.includes(fields.title), "saved pitch draft is listed");
 
   const opened = await browserProof.openCampaignViaUi(page, fields.title);
   assert.equal(opened.screen, "setup", "draft campaign opens in Setup");
   assert.match(opened.label, /^Resume setup: /u, "draft row action label");
+  assert.equal(
+    await browserProof.waitForFieldValue(page, "Story pitch", altRendered),
+    altRendered,
+    "resumed draft shows the saved Story pitch",
+  );
   const edited = await browserProof.editCampaignViaUi(page, {
     premise: "A river city wakes under rising water and a broken lock.",
     tone: "tense and urgent",
   });
   assert.equal(edited.status, 200, "UI save status");
-  assert.equal(edited.body.revision, 2, "revision after UI edit");
+  assert.equal(edited.body.revision, campaign.revision + 1, "revision after UI edit");
   campaign.premise = "A river city wakes under rising water and a broken lock.";
   campaign.tone = "tense and urgent";
   campaign.revision = edited.body.revision;
-  const savedDetail = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
-  assert.equal(savedDetail.status, 200, "campaign detail after UI save");
-  assert.equal(savedDetail.json?.revision, campaign.revision, "API revision after UI save");
-  assert.equal(savedDetail.json?.campaign?.premise, campaign.premise, "API premise after UI save");
-  assert.equal(savedDetail.json?.campaign?.tone, campaign.tone, "API tone after UI save");
+  const savedEditDetail = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
+  assert.equal(savedEditDetail.status, 200, "campaign detail after UI save");
+  assert.equal(savedEditDetail.json?.revision, campaign.revision, "API revision after UI save");
+  assert.equal(savedEditDetail.json?.campaign?.premise, campaign.premise, "API premise after UI save");
+  assert.equal(savedEditDetail.json?.campaign?.tone, campaign.tone, "API tone after UI save");
+  assert.equal(
+    savedEditDetail.json?.campaign?.openingPlan,
+    altRendered,
+    "field save keeps the saved Story pitch",
+  );
 
   await ui.capture("platform-setup-wide.png", '[data-testid="setup-screen"]', {
     block: "center",
@@ -99,12 +430,18 @@ export async function runSetupStep(ctx) {
     campaign.tone,
     "reload latest restored the newer tone",
   );
+  assert.equal(
+    await browserProof.waitForFieldValue(page, "Story pitch", altRendered),
+    altRendered,
+    "reload latest restored the saved Story pitch",
+  );
   const afterConflict = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
   assert.equal(afterConflict.status, 200, "campaign detail after conflict");
   assert.equal(afterConflict.json?.revision, campaign.revision, "stale save did not change revision");
   assert.equal(afterConflict.json?.campaign?.title, campaign.title, "newer title intact");
   assert.equal(afterConflict.json?.campaign?.tone, campaign.tone, "newer tone intact");
   assert.equal(afterConflict.json?.campaign?.premise, campaign.premise, "newer premise intact");
+  assert.equal(afterConflict.json?.campaign?.openingPlan, altRendered, "newer pitch intact");
 
   // One full page reload must restore the Setup view with the saved values.
   await browserProof.reloadTavola(page);
@@ -112,20 +449,47 @@ export async function runSetupStep(ctx) {
   assert.equal(reloaded.screen, "setup", "page reload restored the Setup view");
   assert.equal(await browserProof.readFieldValue(page, "Campaign title"), campaign.title, "reload title");
   assert.equal(await browserProof.readFieldValue(page, "Tone"), campaign.tone, "reload tone");
+  assert.equal(await browserProof.readFieldValue(page, "Story pitch"), altRendered, "reload Story pitch");
   const afterReload = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
   assert.equal(afterReload.status, 200, "campaign detail after reload");
   assert.equal(afterReload.json?.revision, campaign.revision, "reload revision unchanged");
 
   return {
-    summary: `The browser created one campaign, saved an edit at revision ${edited.body.revision}, and kept a stale save from overwriting newer data. Reload latest and one page reload restored the Setup view and saved fields.`,
+    summary: `Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
     browser: { label: ctx.browserLabel, version: ctx.browserVersion },
     mounted,
+    connection: { displayName: connection.displayName, model: connection.model },
     campaign: {
       id: campaign.id,
       title: campaign.title,
       premise: campaign.premise,
       tone: campaign.tone,
+      pitch: altRendered,
       revision: campaign.revision,
+    },
+    guided: {
+      proposeCalls: provider.callsSince(callsBeforeGuided).filter((call) => call.callKind === "guided")
+        .length,
+      charactersShown: 4,
+      questionsShown: 3,
+      confirmSavedCampaign: false,
+      confirmMadeModelCall: false,
+      confirmedDescription,
+    },
+    pitch: {
+      primaryRendered,
+      altRendered,
+      warningShown: true,
+      editStaleNotice: true,
+      staleStartMadeNoCall: true,
+      newPitchSentPreviousRendered: true,
+      saveWithoutStarting: {
+        status: saveOnlyResponse.status,
+        revision: saveOnlyBody.revision,
+        exactPitch: true,
+        editedFieldsSaved: true,
+        noOpening: true,
+      },
     },
     listTitles: titles,
     savedEdit: { status: edited.status, revision: edited.body.revision },
@@ -141,6 +505,7 @@ export async function runSetupStep(ctx) {
       screen: reloaded.screen,
       title: campaign.title,
       tone: campaign.tone,
+      pitch: altRendered,
       revision: afterReload.json.revision,
     },
     screenshotChecks: ui.screenshotChecks,

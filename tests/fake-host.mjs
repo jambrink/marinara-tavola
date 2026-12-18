@@ -242,26 +242,102 @@ export function defaultOpeningRecords(overrides = {}) {
         giver: "new:npc:0",
       },
     ],
-    facts: [{ op: "add", text: "The ferryman fears the Lock Guild." }],
-    pressures: [
-      {
-        op: "create",
-        ref: "new:pressure:0",
-        name: "Lock Guild",
-        goal: "Control the locks",
-        nextMove: "Close the gates",
-        sign: "Chains rattle",
-        consequence: "The river is sealed.",
-        actor: "new:npc:0",
-      },
-    ],
-    suggestions: [{ kind: "say", text: "Ask the ferryman." }],
+    facts: [{ op: "add", text: "The ferryman fears the Lock Guild.", kind: "scene" }],
+    pressures: [],
+    suggestions: [{ kind: "say", text: "The ferryman looks worried." }],
     ...overrides,
   };
 }
 
 export function defaultOpeningResponse() {
   return JSON.stringify(defaultOpeningRecords());
+}
+
+export function defaultPlanReply(overrides = {}) {
+  return {
+    hook: "The Lock Guild holds the only key.",
+    opening: "You stand at the river dock while the water rises.",
+    threads: [
+      {
+        title: "Open the river",
+        objective: "Find who closed the locks.",
+        lead: "The lock keeper's ledger",
+        contact: "The ferryman",
+        secret: "The guild chair holds the only key.",
+      },
+    ],
+    pressures: [
+      {
+        name: "Lock Guild",
+        goal: "Keep the locks closed",
+        sign: "Chains rattle",
+        consequence: "The lower district floods.",
+        moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function defaultReplanReply(messages) {
+  const lastUser = lastMessageContent(messages, "user");
+  const threads = [];
+  for (const line of lastUser.split("\n")) {
+    const match =
+      /^- (thread:\d+): (.*?) \| objective: (.*?) \| lead: (.*?)(?: \| contact: .*)?(?: \| secret: .*)?$/u.exec(
+        line,
+      );
+    if (!match) continue;
+    threads.push({
+      id: match[1],
+      title: match[2],
+      objective: match[3],
+      lead: match[4],
+    });
+  }
+  if (threads.length > 0) return { threads: threads.slice(0, 3) };
+  return {
+    threads: [
+      {
+        title: "A new lead",
+        objective: "Follow the fresh rumor.",
+        lead: "A torn notice on the dock post",
+        secret: "The notice names the guild chair.",
+      },
+    ],
+  };
+}
+
+function defaultPitchReply() {
+  return {
+    start: "A flooded river dock.",
+    hook: "The locks stay shut while the tide rises.",
+    play: "Find who holds the key before the lower district floods.",
+    directions: ["Follow the lock keeper's ledger.", "Confront the guild chair."],
+  };
+}
+
+function defaultGuidedReply() {
+  const character = (name, drive) => ({
+    name,
+    description: "A careful river pilot.",
+    hook: "Owes the guild a debt.",
+    drive,
+  });
+  const question = (text) => ({ text, options: ["Protect others.", "Seek the truth.", "Keep a secret."] });
+  return {
+    fields: {
+      title: "Flooded City",
+      premise: "A river city floods while the locks stay closed.",
+      tone: "hopeful mystery",
+    },
+    characters: [
+      character("Mira", "Protect the lower district."),
+      character("Tomas", "Find the missing keel."),
+      character("Sela", "Pay off the family debt."),
+    ],
+    questions: [question("What matters most?"), question("What do you hide?")],
+  };
 }
 
 function defaultActRecords(sceneLocation = "River dock") {
@@ -295,6 +371,10 @@ function lastMessageContent(messages, role) {
 function scriptedCallKind(messages) {
   const system = messages.find((message) => message.role === "system")?.content ?? "";
   if (system.startsWith("You decide one thing only")) return "decision";
+  if (system.startsWith("You create a hidden story plan")) return "plan";
+  if (system.startsWith("You revise the hidden live thread set")) return "replan";
+  if (system.startsWith("You write one player-safe Story pitch")) return "pitch";
+  if (system.startsWith("You help the player prepare")) return "guided";
   if (system.startsWith("You are the narrator and game master")) return "narrator";
   if (system.startsWith("You read one finished turn")) return "records";
   return "other";
@@ -304,6 +384,18 @@ function defaultCompletion(messages) {
   const kind = scriptedCallKind(messages);
   if (kind === "decision") {
     return { content: JSON.stringify({ check: null }), finishReason: "stop" };
+  }
+  if (kind === "plan") {
+    return { content: JSON.stringify(defaultPlanReply()), finishReason: "stop" };
+  }
+  if (kind === "replan") {
+    return { content: JSON.stringify(defaultReplanReply(messages)), finishReason: "stop" };
+  }
+  if (kind === "pitch") {
+    return { content: JSON.stringify(defaultPitchReply()), finishReason: "stop" };
+  }
+  if (kind === "guided") {
+    return { content: JSON.stringify(defaultGuidedReply()), finishReason: "stop" };
   }
   if (kind === "narrator") {
     const opening = /Write the opening scene/u.test(lastMessageContent(messages, "user"));
@@ -536,6 +628,7 @@ export function campaignBody(overrides = {}) {
     tone: "hopeful mystery",
     playerName: "Mira",
     playerDescription: "A ferry pilot with a broken compass.",
+    openingPlan: "A flooded river city where the locks stay closed while the tide rises.",
     narratorConnectionId: "conn-1",
     ...overrides,
   };

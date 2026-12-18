@@ -1,4 +1,6 @@
-import type { Campaign } from "../core/campaign.ts";
+import { RESERVED_CONNECTION_IDS, type Campaign } from "../core/campaign.ts";
+import { UNKNOWN_PROMPT_CHARACTER_BUDGET } from "../core/prompt-base.ts";
+import { computeMaxTokens } from "./generator.ts";
 import type {
   CapabilityLanguageModelHost,
   CapabilityResolvedLanguageModel,
@@ -6,12 +8,29 @@ import type {
 } from "./host-types.ts";
 import type { RouteResult } from "./http.ts";
 
-export async function resolveNarratorModel(
+// Conservative characters per prompt token. The host fitContext call remains
+// the final gate; fitting before it keeps host trimming off the normal path.
+export const PROMPT_CHARACTERS_PER_TOKEN = 3;
+
+// Number of UTF-16 units allowed for a prompt before the host fitContext call.
+export function promptCharacterBudget(model: CapabilityResolvedLanguageModel): number {
+  if (model.maxContext === null) return UNKNOWN_PROMPT_CHARACTER_BUDGET;
+  const promptTokens = Math.max(0, model.maxContext - computeMaxTokens(model.maxOutputTokens));
+  return promptTokens * PROMPT_CHARACTERS_PER_TOKEN;
+}
+
+export async function resolveNarratorConnection(
   languageModels: CapabilityLanguageModelHost,
   logger: CapabilityRuntimeLogger,
-  campaign: Pick<Campaign, "id" | "narratorConnectionId">,
+  connectionId: string | null | undefined,
+  logLabel: string,
 ): Promise<{ ok: true; model: CapabilityResolvedLanguageModel } | { ok: false; result: RouteResult }> {
-  if (!campaign.narratorConnectionId) {
+  if (
+    typeof connectionId !== "string" ||
+    connectionId.trim().length === 0 ||
+    connectionId !== connectionId.trim() ||
+    RESERVED_CONNECTION_IDS.includes(connectionId)
+  ) {
     return {
       ok: false,
       result: {
@@ -24,12 +43,10 @@ export async function resolveNarratorModel(
     };
   }
   try {
-    const model = await languageModels.resolveForRequest({
-      connectionId: campaign.narratorConnectionId,
-    });
+    const model = await languageModels.resolveForRequest({ connectionId });
     return { ok: true, model };
   } catch {
-    logger.warn("Tavola could not resolve the Narrator connection for campaign %s", campaign.id);
+    logger.warn("Tavola could not resolve the Narrator connection for %s", logLabel);
     return {
       ok: false,
       result: {
@@ -41,6 +58,19 @@ export async function resolveNarratorModel(
       },
     };
   }
+}
+
+export async function resolveNarratorModel(
+  languageModels: CapabilityLanguageModelHost,
+  logger: CapabilityRuntimeLogger,
+  campaign: Pick<Campaign, "id" | "narratorConnectionId">,
+): Promise<{ ok: true; model: CapabilityResolvedLanguageModel } | { ok: false; result: RouteResult }> {
+  return resolveNarratorConnection(
+    languageModels,
+    logger,
+    campaign.narratorConnectionId,
+    `campaign ${campaign.id}`,
+  );
 }
 
 // The Records Connection is optional. Null means "Same as Narrator". An

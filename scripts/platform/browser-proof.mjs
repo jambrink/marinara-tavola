@@ -103,6 +103,7 @@ const FIELD_TEST_IDS = {
   playerName: "setup-player-name",
   playerDescription: "setup-player-description",
   contentBoundaries: "setup-content-boundaries",
+  storyPitch: "setup-story-pitch",
 };
 
 const LABEL_FIELDS = {
@@ -113,6 +114,7 @@ const LABEL_FIELDS = {
   "Character name": "playerName",
   "Character description": "playerDescription",
   "Content ratings / boundaries": "contentBoundaries",
+  "Story pitch": "storyPitch",
 };
 
 async function waitForTextClear(page, text) {
@@ -369,6 +371,17 @@ async function waitForConnectionModel(page) {
   return null;
 }
 
+export async function waitForPitchReview(page) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="pitch-review"]').waitFor({ state: "visible", timeout: 30_000 });
+  await element.locator('[data-testid="pitch-rendered"]').waitFor({ state: "visible", timeout: 45_000 });
+  await element.locator('[data-testid="pitch-running"]').waitFor({ state: "detached", timeout: 10_000 });
+}
+
+export async function readPitchRendered(page) {
+  return ((await tavolaElement(page).locator('[data-testid="pitch-rendered"]').textContent()) ?? "").trim();
+}
+
 export async function selectConnectionViaUi(page, connectionName) {
   const element = tavolaElement(page);
   await element.locator('[data-testid="setup-connection-picker"]').click();
@@ -504,7 +517,87 @@ export async function clickIdeaButton(page, index) {
   return kind;
 }
 
+// Manual start with an empty Story pitch: save the draft, run Pitch, then
+// approve and start the opening with the exact reviewed pitch.
 export async function startCampaignViaUi(page) {
+  const element = tavolaElement(page);
+  const createPromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/campaigns" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  const pitchJobPromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/setup-jobs/pitch" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="setup-start"]').click();
+  const createResponse = await createPromise;
+  const createBody = await createResponse.json();
+  const pitchJobResponse = await pitchJobPromise;
+  const pitchJobBody = await pitchJobResponse.json();
+  if (createResponse.status() !== 201) {
+    throw new Error(
+      `UI campaign create during start returned HTTP ${createResponse.status()}: ${JSON.stringify(createBody)}`,
+    );
+  }
+  if (pitchJobResponse.status() !== 202) {
+    throw new Error(
+      `UI pitch start returned HTTP ${pitchJobResponse.status()}: ${JSON.stringify(pitchJobBody)}`,
+    );
+  }
+  await waitForPitchReview(page);
+  const rendered = await readPitchRendered(page);
+  const patchPromise = page.waitForResponse(
+    (candidate) => {
+      const pathname = new URL(candidate.url()).pathname;
+      return candidate.request().method() === "PATCH" && /^\/api\/tavola\/campaigns\/[^/]+$/u.test(pathname);
+    },
+    { timeout: 30_000 },
+  );
+  const openingPromise = page.waitForResponse(
+    (candidate) => {
+      const pathname = new URL(candidate.url()).pathname;
+      return (
+        candidate.request().method() === "POST" &&
+        /^\/api\/tavola\/campaigns\/[^/]+\/opening$/u.test(pathname)
+      );
+    },
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="pitch-approve-start"]').click();
+  const patchResponse = await patchPromise;
+  const patchBody = await patchResponse.json();
+  const patchRequest = patchResponse.request().postDataJSON();
+  const openingResponse = await openingPromise;
+  const openingBody = await openingResponse.json();
+  if (patchResponse.status() !== 200) {
+    throw new Error(
+      `UI pitch approval PATCH returned HTTP ${patchResponse.status()}: ${JSON.stringify(patchBody)}`,
+    );
+  }
+  if (openingResponse.status() !== 202) {
+    throw new Error(
+      `UI opening start returned HTTP ${openingResponse.status()}: ${JSON.stringify(openingBody)}`,
+    );
+  }
+  await waitForPlay(page);
+  return {
+    createStatus: createResponse.status(),
+    createBody,
+    pitchJobStatus: pitchJobResponse.status(),
+    pitchJobBody,
+    renderedPitch: rendered,
+    approval: { status: patchResponse.status(), body: patchBody, request: patchRequest },
+    openingStatus: openingResponse.status(),
+    openingBody,
+  };
+}
+
+// Manual start with a typed Story pitch: save the draft and open without Pitch.
+export async function startTypedCampaignViaUi(page) {
   const element = tavolaElement(page);
   const createPromise = page.waitForResponse(
     (candidate) =>
@@ -525,11 +618,12 @@ export async function startCampaignViaUi(page) {
   await element.locator('[data-testid="setup-start"]').click();
   const createResponse = await createPromise;
   const createBody = await createResponse.json();
+  const createRequest = createResponse.request().postDataJSON();
   const openingResponse = await openingPromise;
   const openingBody = await openingResponse.json();
   if (createResponse.status() !== 201) {
     throw new Error(
-      `UI campaign create during start returned HTTP ${createResponse.status()}: ${JSON.stringify(createBody)}`,
+      `UI campaign create during typed start returned HTTP ${createResponse.status()}: ${JSON.stringify(createBody)}`,
     );
   }
   if (openingResponse.status() !== 202) {
@@ -541,6 +635,7 @@ export async function startCampaignViaUi(page) {
   return {
     createStatus: createResponse.status(),
     createBody,
+    createRequest,
     openingStatus: openingResponse.status(),
     openingBody,
   };

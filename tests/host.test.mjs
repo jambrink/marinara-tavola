@@ -57,6 +57,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "GET /campaigns/:id/turns/:turnId",
       "GET /connections/:connectionId",
       "GET /jobs/:jobId",
+      "GET /setup-jobs/:jobId",
       "PATCH /campaigns/:id",
       "PATCH /campaigns/:id/save-points/:savePointId",
       "POST /campaigns",
@@ -72,6 +73,9 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "POST /campaigns/:id/turns",
       "POST /campaigns/import",
       "POST /jobs/:jobId/cancel",
+      "POST /setup-jobs/:jobId/cancel",
+      "POST /setup-jobs/guided",
+      "POST /setup-jobs/pitch",
     ],
   );
 
@@ -81,8 +85,8 @@ test("activate registers routes under /api/tavola and campaign create, list, get
 
   const created = await createCampaign(host.invoke);
   assert.equal(created.revision, 1);
-  assert.equal(created.campaign.schemaVersion, 4);
-  assert.equal(created.campaign.rulesVersion, 2);
+  assert.equal(created.campaign.schemaVersion, 5);
+  assert.equal(created.campaign.rulesVersion, 3);
   assert.equal(Object.hasOwn(created.campaign, "seed"), false);
   assert.match(created.campaign.id, /^tavola:campaign:[0-9a-f-]{36}$/);
   assert.equal(created.campaign.title, "Flooded City");
@@ -186,7 +190,7 @@ test("patch checks expectedRevision and returns a conflict without overwriting",
   );
   const longPlan = await host.invoke("PATCH", `/campaigns/${id}`, {
     expectedRevision: 2,
-    openingPlan: "p".repeat(4001),
+    openingPlan: "p".repeat(1201),
   });
   assert.equal(longPlan.status, 400);
   assert.ok(longPlan.body.issues.some((entry) => entry.code === "openingPlan.too_long"));

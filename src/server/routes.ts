@@ -127,4 +127,20 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     "/jobs/:jobId/cancel",
     wrap((request) => service.handleCancelJob(request.params?.jobId)),
   );
+  app.post(
+    "/setup-jobs/guided",
+    wrap((request) => service.handleStartGuidedSetup(request.body)),
+  );
+  app.post(
+    "/setup-jobs/pitch",
+    wrap((request) => service.handleStartPitchSetup(request.body)),
+  );
+  app.get(
+    "/setup-jobs/:jobId",
+    wrap((request) => service.handleGetSetupJob(request.params?.jobId)),
+  );
+  app.post(
+    "/setup-jobs/:jobId/cancel",
+    wrap((request) => service.handleCancelSetupJob(request.params?.jobId)),
+  );
 }

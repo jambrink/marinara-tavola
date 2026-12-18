@@ -4,9 +4,12 @@ import {
   SCRIPTED_DECISIONS,
   SCRIPTED_MARKERS,
   SCRIPTED_MODEL_ID,
+  SCRIPTED_PITCH,
+  SCRIPTED_PLAN,
   SCRIPTED_PROSE,
   SCRIPTED_RECORDS,
 } from "../scripted-provider.mjs";
+import { renderPitch } from "../../../src/core/setup.ts";
 import { CHECK_BAND_LABELS, checkIdFor, publicCheckView, rollCheck } from "../../../src/core/check.ts";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
@@ -42,6 +45,12 @@ const HIDDEN_TURN_KEYS = [
   "timing",
   "checkDecision",
   "records",
+  "model",
+  "planCall",
+  "push",
+  "plan",
+  "threads",
+  "promptCharacters",
 ];
 const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
 const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];
@@ -128,8 +137,28 @@ export async function runStoryStep(ctx) {
   const openingJobId = started.openingBody.jobId;
   const openingTurnId = started.openingBody.turnId;
   const openingRequestId = started.openingBody.requestId;
+  const expectedOpeningPitch = renderPitch({
+    start: SCRIPTED_PITCH.primary.start,
+    hook: SCRIPTED_PITCH.primary.hook,
+    play: SCRIPTED_PITCH.primary.play,
+    directions: SCRIPTED_PITCH.primary.directions.slice(0, 3),
+  });
   assert.match(campaignId, /^tavola:campaign:/u, "opening campaign id");
   assert.equal(started.createBody.revision, 1, "opening campaign revision after create");
+  assert.equal(started.createBody.campaign.openingPlan, "", "empty Start saved an empty draft pitch");
+  assert.equal(started.pitchJobStatus, 202, "empty Start started a Pitch job");
+  assert.equal(started.renderedPitch, expectedOpeningPitch, "Pitch review showed the exact rendered pitch");
+  assert.equal(
+    started.approval.request?.openingPlan,
+    expectedOpeningPitch,
+    "Approve saved the exact reviewed pitch",
+  );
+  assert.equal(
+    started.approval.body?.campaign?.openingPlan,
+    expectedOpeningPitch,
+    "campaign stores the approved pitch",
+  );
+  assert.ok(started.approval.body?.revision >= 2, "approval bumped the campaign revision");
   assert.ok(typeof openingJobId === "string" && openingJobId.length > 0, "opening job id");
   assert.ok(typeof openingTurnId === "string" && openingTurnId.length > 0, "opening turn id");
   assert.ok(typeof openingRequestId === "string" && openingRequestId.length > 0, "opening request id");
@@ -139,6 +168,33 @@ export async function runStoryStep(ctx) {
   const elapsedLocator = element.locator('[data-testid="play-elapsed"]');
   await elapsedLocator.waitFor({ state: "visible", timeout: 15_000 });
   const openingPhase = element.locator('[data-testid="play-phase"]');
+  await waitForCondition(
+    async () => {
+      if ((await openingPhase.count()) === 0) return false;
+      return (
+        (await openingPhase.first().getAttribute("data-phase")) === "planning" &&
+        ((await openingPhase.first().textContent()) ?? "").trim() === "Planning the story"
+      );
+    },
+    12_000,
+    "opening showed the Planning the story phase",
+  );
+  assert.equal(
+    await element.locator('[data-testid="play-cancel"]').count(),
+    1,
+    "Cancel is shown while planning",
+  );
+  await waitForCondition(
+    async () => {
+      if ((await openingPhase.count()) === 0) return false;
+      return (
+        (await openingPhase.first().getAttribute("data-phase")) === "writing" &&
+        ((await openingPhase.first().textContent()) ?? "").trim() === "Writing the story"
+      );
+    },
+    15_000,
+    "opening showed the Writing the story phase",
+  );
   assert.equal(((await openingPhase.textContent()) ?? "").trim(), "Writing the story", "opening phase label");
   assert.equal(await openingPhase.getAttribute("data-phase"), "writing", "opening phase attribute");
   const elapsedBeforeReload = ((await elapsedLocator.textContent()) ?? "").trim();
@@ -169,6 +225,10 @@ export async function runStoryStep(ctx) {
   const openingRecap = ((await element.locator('[data-testid="play-recap"]').textContent()) ?? "").trim();
   assert.equal(openingRecap, SCRIPTED_RECORDS.opening.recap, "UI shows the Records opening recap");
   assert.equal(await element.locator('[data-testid="turn-action"]').count(), 0, "opening has no action line");
+  const normalPlayText = await element.locator('[data-testid="play-screen"]').innerText();
+  assert.equal(normalPlayText.includes("HIDDEN_PLAN_HOOK"), false, "normal Play hides the plan hook");
+  assert.equal(normalPlayText.includes("HIDDEN_PLAN_SECRET"), false, "normal Play hides plan secrets");
+  assert.equal(normalPlayText.includes("Story plan (spoilers)"), false, "normal Play hides the plan spoiler");
 
   const openingDetail = await waitForCampaignDetail(
     ctx,
@@ -181,7 +241,16 @@ export async function runStoryStep(ctx) {
     40_000,
   );
   assert.equal(openingDetail.state, "active", "campaign active after opening commit");
-  assert.equal(openingDetail.revision, 1, "opening commit did not change the campaign revision");
+  assert.equal(
+    openingDetail.revision,
+    started.approval.body.revision,
+    "opening commit did not change the campaign revision",
+  );
+  assert.equal(
+    openingDetail.campaign?.openingPlan,
+    expectedOpeningPitch,
+    "opening campaign keeps the saved Story pitch",
+  );
   assert.equal(openingDetail.progress.nodeCount, 1, "one Progress node after opening");
   assert.equal(openingDetail.progress.headTurnId, openingTurnId, "Progress head is the opening Turn");
   assert.equal(openingDetail.progress.turnLost, null, "no turn-lost notice");
@@ -203,10 +272,17 @@ export async function runStoryStep(ctx) {
     SCRIPTED_RECORDS.opening.suggestions,
     "opening turn stores Records Ideas",
   );
-  assert.equal(turn?.model?.modelName, SCRIPTED_MODEL_ID, "turn model name");
-  assert.equal(turn?.model?.finishReason, "stop", "turn finish reason");
-  assert.equal(turn?.model?.repairAttempted, false, "normal opening made no repair call");
   assert.deepEqual(turn?.notices, [], "opening has no notices");
+  assert.equal(
+    JSON.stringify(turn).includes("HIDDEN_PLAN_HOOK"),
+    false,
+    "public opening turn view hides the plan hook",
+  );
+  assert.equal(
+    JSON.stringify(turn).includes("HIDDEN_PLAN_SECRET"),
+    false,
+    "public opening turn view hides plan secrets",
+  );
   const snapshot = turn?.stateAfter;
   assert.deepEqual(
     snapshot?.npcs?.map((entry) => entry.id),
@@ -236,19 +312,40 @@ export async function runStoryStep(ctx) {
   assertIso(openingGm.gm.timing?.startedAt, "opening startedAt");
   assertIso(openingGm.gm.timing?.proseReadyAt, "opening proseReadyAt");
   assert.equal(openingGm.gm.checkDecision, null, "opening has no check decision");
+  assert.equal(openingGm.gm.model?.modelName, SCRIPTED_MODEL_ID, "opening Narrator model");
+  assert.equal(openingGm.gm.model?.finishReason, "stop", "opening Narrator finish reason");
+  assert.equal(openingGm.gm.model?.repairAttempted, false, "normal opening made no repair call");
+  assert.ok((openingGm.gm.model?.promptCharacters ?? 0) > 0, "opening Narrator prompt characters recorded");
+  assert.equal(openingGm.gm.planCall?.status, "created", "opening Plan call status");
+  assert.equal(openingGm.gm.planCall?.trigger, "opening", "opening Plan call trigger");
+  assert.equal(openingGm.gm.planCall?.model?.modelName, SCRIPTED_MODEL_ID, "opening Plan model");
+  assert.ok(
+    (openingGm.gm.planCall?.model?.promptCharacters ?? 0) > 0,
+    "opening Plan prompt characters recorded",
+  );
   assert.equal(openingGm.gm.records?.status, "applied", "opening Records status");
   assert.equal(openingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "opening Records model");
+  assert.ok(
+    (openingGm.gm.records?.model?.promptCharacters ?? 0) > 0,
+    "opening Records prompt characters recorded",
+  );
+  assert.equal(openingGm.gm.plan?.hook, SCRIPTED_PLAN.hook, "GM opening turn includes the Story plan");
 
-  const openingCalls = provider.callsSince(callsBeforeStart);
-  assertScriptedCallKinds(openingCalls, ["narrator", "records"], "opening");
+  const startCalls = provider.callsSince(callsBeforeStart);
+  const pitchCalls = startCalls.filter((call) => call.callKind === "pitch");
+  assert.equal(pitchCalls.length, 1, "empty manual Start ran one Pitch call");
+  assert.equal(pitchCalls[0]?.scenario, "opening", "Pitch scenario");
+  assert.equal(pitchCalls[0]?.outcome, "completed", "Pitch call completed");
+  const openingCalls = startCalls.filter((call) => call.callKind !== "pitch");
+  assertScriptedCallKinds(openingCalls, ["plan", "narrator", "records"], "opening");
   assert.deepEqual(
     openingCalls.map((call) => call.scenario),
-    ["opening", "opening"],
+    ["opening", "opening", "opening"],
     "opening provider scenarios",
   );
   assert.deepEqual(
     openingCalls.map((call) => call.marker),
-    ["delay", "delay"],
+    ["delay", "delay", "delay"],
     "opening provider markers",
   );
   assert.equal(
@@ -256,7 +353,8 @@ export async function runStoryStep(ctx) {
     true,
     "opening made no repair call",
   );
-  assert.ok((openingCalls[0].durationMs ?? 0) >= 9_000, "opening Narrator call used the scripted delay");
+  assert.ok((openingCalls[0].durationMs ?? 0) >= 2_000, "opening Plan call used the phase delay");
+  assert.ok((openingCalls[1].durationMs ?? 0) >= 9_000, "opening Narrator call used the scripted delay");
 
   const seed = await readRawCampaignSeed(ctx, campaignId);
 
@@ -299,7 +397,7 @@ export async function runStoryStep(ctx) {
   assert.equal(detailAfterRestart.state, "active", "campaign active after restart");
   assert.equal(detailAfterRestart.progress.nodeCount, 1, "one Progress node after restart");
   assert.equal(detailAfterRestart.progress.headTurnId, openingTurnId, "head after restart");
-  assert.equal(detailAfterRestart.revision, 1, "revision after restart");
+  assert.equal(detailAfterRestart.revision, started.approval.body.revision, "revision after restart");
 
   await browserProof.reloadTavola(page);
   await browserProof.waitForPlay(page);
@@ -370,13 +468,15 @@ export async function runStoryStep(ctx) {
     "Act 1 UI action line",
   );
   const act1Notices = await element.locator('[data-testid="notice"]').allTextContents();
+  assert.equal(act1Notices.length, 0, "Act 1 keeps Records link and target notices GM-only in the UI");
+  const act1Gm = await readGmTurn(ctx, campaignId, act1TurnId, "Act 1");
   for (const expectedNotice of [
     "An unknown optional reference was removed.",
     "An NPC update target was not found.",
   ]) {
     assert.ok(
-      act1Notices.some((text) => text.includes(expectedNotice)),
-      `Act 1 UI notice: ${expectedNotice}`,
+      (act1Gm.gm.notices ?? []).some((notice) => String(notice.message).includes(expectedNotice)),
+      `Act 1 GM notice: ${expectedNotice}`,
     );
   }
   const act1TurnResponse = await ctx.api(
@@ -384,6 +484,7 @@ export async function runStoryStep(ctx) {
   );
   assert.equal(act1TurnResponse.status, 200, "Act 1 GET turn");
   const act1View = act1TurnResponse.json?.turn;
+  assert.deepEqual(act1View?.notices, [], "Act 1 normal view hides Records item notices");
   assert.equal(act1View?.kind, "act", "Act 1 turn view kind");
   assert.equal(act1View?.parentId, openingTurnId, "Act 1 turn view parent");
   assert.equal(act1View?.storyPoint, 2, "Act 1 turn view story point");
@@ -403,6 +504,18 @@ export async function runStoryStep(ctx) {
     ["act1", "act1", "act1"],
     "Act 1 provider scenarios",
   );
+
+  // Quests shows offered quests under Leads and active quests under Quests.
+  await browserProof.openCampaignTab(page, "quests");
+  await element.locator('[data-testid="leads-list"]').waitFor({ state: "visible", timeout: 10_000 });
+  const leadsText = await element.locator('[data-testid="leads-list"]').innerText();
+  const questsText = await element.locator('[data-testid="quests-list"]').innerText();
+  assert.ok(leadsText.includes("Inspect the Lock Chain"), "offered quest appears under Leads");
+  assert.equal(leadsText.includes("Light the Lantern Tower"), false, "active quest stays out of Leads");
+  assert.ok(questsText.includes("Light the Lantern Tower"), "active quest appears under Quests");
+  assert.equal(questsText.includes("Inspect the Lock Chain"), false, "offered quest stays out of Quests");
+  await element.locator('[data-testid="tab-play"]').click();
+  await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   // Act 2: one Do Turn with phase labels and streaming-free wait states.
   const callsBeforeAct2 = provider.totalCalls();
@@ -612,7 +725,11 @@ export async function runStoryStep(ctx) {
   const correctionView = correctionTurnResponse.json?.turn;
   assert.equal(correctionView?.kind, "correction", "correction view kind");
   assert.equal(correctionView?.storyPoint, 3, "correction view story point");
-  assert.equal(correctionView?.model, null, "correction model is null");
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(correctionView ?? {}, "model"),
+    false,
+    "normal correction view hides model metrics",
+  );
   assert.equal(correctionView?.action, null, "correction has no action");
   assert.equal(correctionView?.parentId, act2TurnId, "correction parent");
   assert.equal(correctionView?.prose, "", "correction has no story prose");
@@ -647,18 +764,81 @@ export async function runStoryStep(ctx) {
   assert.equal(await element.locator('[data-testid="pressure-record"]').count(), 0, "World hides pressures");
   await element.locator('[data-testid="gm-notes-toggle"]').click();
   await waitForCondition(
-    async () => (await element.locator('[data-testid="pressure-record"]').count()) === 3,
+    async () => (await element.locator('[data-testid="pressure-record"]').count()) === 1,
     15_000,
-    "World loads three GM pressures",
+    "World loads the single plan pressure",
   );
   assert.equal(
-    await element.locator('[data-testid="pressure-record"][data-record-id="pressure:4"]').count(),
+    await element.locator('[data-testid="pressure-record"][data-record-id="pressure:1"]').count(),
+    1,
+    "World shows the code-owned plan pressure",
+  );
+  assert.equal(
+    await element.locator('[data-testid="pressure-record"][data-record-id="pressure:2"]').count(),
     0,
-    "World has no rejected pressure:4",
+    "World has no extra pressure",
   );
   assert.ok(
     (await element.locator('[data-testid="pressure-clock"]').count()) > 0,
     "World shows pressure clocks with GM notes on",
+  );
+  const pressureText = await element.locator('[data-testid="pressure-record"]').innerText();
+  assert.ok(pressureText.includes("Moves:"), "pressure shows its move list");
+  assert.ok(pressureText.includes("Water reaches the market steps."), "pressure shows its first plan move");
+  assert.equal(pressureText.includes("Next move:"), false, "pressure has no old nextMove field");
+  assert.equal(pressureText.includes("Actor:"), false, "pressure has no old actorId field");
+  const storyPlanDetails = element.locator('[data-testid="story-plan"]');
+  await storyPlanDetails.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await storyPlanDetails.evaluate((node) => node.open),
+    false,
+    "Story plan (spoilers) starts collapsed",
+  );
+  assert.ok(
+    ((await storyPlanDetails.locator("summary").textContent()) ?? "").trim() === "Story plan (spoilers)",
+    "Story plan section has its spoiler label",
+  );
+  await storyPlanDetails.locator("summary").click();
+  await waitForCondition(
+    async () => await storyPlanDetails.evaluate((node) => node.open),
+    5_000,
+    "Story plan opens",
+  );
+  const storyPlanText = await storyPlanDetails.innerText();
+  assert.ok(storyPlanText.includes(SCRIPTED_PLAN.hook), "Story plan shows the hidden hook when opened");
+  assert.ok(storyPlanText.includes("HIDDEN_PLAN_SECRET"), "Story plan shows thread secrets when opened");
+  await ui.capture("platform-story-story-plan.png", '[data-testid="story-plan-card"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="story-plan"]'],
+  });
+
+  await browserProof.openCampaignTab(page, "facts");
+  await waitForCondition(
+    async () => {
+      const text = await element.locator('[data-testid="campaign-facts"]').innerText();
+      return text.includes("A red lamp flickers under the quay.");
+    },
+    15_000,
+    "GM Facts shows the closed scene fact",
+  );
+  await element.locator('[data-testid="gm-notes-toggle"]').click();
+  await waitForCondition(
+    async () => {
+      const text = await element.locator('[data-testid="campaign-facts"]').innerText();
+      return !text.includes("A red lamp flickers under the quay.");
+    },
+    10_000,
+    "Public Facts hides the closed scene fact",
+  );
+  const publicFactsText = await element.locator('[data-testid="campaign-facts"]').innerText();
+  assert.ok(
+    publicFactsText.includes("Sister Halden keeps the spare key to the lantern tower door."),
+    "Public Facts keeps active and lasting facts",
+  );
+  assert.equal(
+    await element.locator('[data-testid="gm-notes-toggle"]').getAttribute("aria-pressed"),
+    "false",
+    "GM notes turned off on Facts",
   );
 
   // Settings Records picker, separate save, clear, and default state.
@@ -918,7 +1098,7 @@ export async function runStoryStep(ctx) {
   const expectedCheck1Public = publicCheckView({
     id: check1CheckId,
     offer: check1Offer,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   await assertPublicCheckResponses(ctx, campaignId, check1JobId, check1TurnId, "check 1");
   const check1TurnResponse = await ctx.api(
@@ -1155,7 +1335,7 @@ export async function runStoryStep(ctx) {
   const expectedCheck2Public = publicCheckView({
     id: check2CheckId,
     offer: check2Offer,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   assert.equal(await ui.textOf("check-action"), `Your action: ${check2Text}`, "second check action line");
   assert.equal(await ui.textOf("check-tier"), "Easy", "second check tier");
@@ -1257,23 +1437,40 @@ export async function runStoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "The saved scripted Connection opened a campaign with a delayed response and the Writing the story phase. The browser reloaded and rejoined the running job, then a real Engine restart and same-request replay returned the same opening Turn with no provider call. Say, Do, Idea fill, no-model correction, phase labels, Records picker state, and a Records failure with working links passed. Decided checks ran Check decision, Narrator, and Records calls. Roll by keyboard revealed the stored dice without a new decision call, and a second decided check resolved by Back off with no dice reveal.",
+      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn with no provider call. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. Roll by keyboard revealed the stored dice without a new decision call, and a second decided check resolved by Back off with no dice reveal.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle: openingTitle,
     opening: {
       campaignId,
-      revision: 1,
+      revision: started.approval.body.revision,
       jobId: openingJobId,
       turnId: openingTurnId,
       requestId: openingRequestId,
+      pitch: {
+        rendered: expectedOpeningPitch,
+        emptyDraftBeforeApproval: true,
+        approveSavedExactPitch: true,
+        phases: ["Planning the story", "Writing the story"],
+        planningCancelShown: true,
+      },
       reloadRejoin: { elapsedBeforeReload, elapsedAfterReload, screen: "play" },
       nodeCount: openingDetail.progress.nodeCount,
       state: openingDetail.state,
       storyPoint: 1,
       phaseLabel: "Writing the story",
       noticeCodes: turn.notices.map((entry) => entry.code),
-      model: { modelName: turn.model.modelName, finishReason: turn.model.finishReason },
+      model: {
+        modelName: openingGm.gm.model.modelName,
+        finishReason: openingGm.gm.model.finishReason,
+        promptCharacters: openingGm.gm.model.promptCharacters,
+      },
+      planCall: {
+        status: openingGm.gm.planCall.status,
+        trigger: openingGm.gm.planCall.trigger,
+        promptCharacters: openingGm.gm.planCall.model.promptCharacters,
+      },
+      recordsPromptCharacters: openingGm.gm.records.model.promptCharacters,
       providerCalls: openingCalls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
@@ -1303,7 +1500,7 @@ export async function runStoryStep(ctx) {
       turnId: act1TurnId,
       requestId: act1RequestId,
       storyPoint: 2,
-      noticesCount: act1Notices.length,
+      noticesCount: (act1Gm.gm.notices ?? []).length,
       providerCalls: act1Calls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
@@ -1358,8 +1555,15 @@ export async function runStoryStep(ctx) {
       plansRevealed: true,
       plansHiddenAgain: true,
       worldHintShownOff: true,
-      worldPressuresShownOn: 3,
+      worldPressuresShownOn: 1,
+      pressureMovesShown: true,
       pressureClocksShown: true,
+      storyPlanCollapsedByDefault: true,
+      storyPlanSpoilerLabel: true,
+      closedSceneFactHiddenInPublicFacts: true,
+      closedSceneFactShownInGmFacts: true,
+      leadsAndQuestsSeparated: true,
+      normalPlayHidesPlan: true,
       unknownNpcMarked: true,
       knownNameControl: true,
     },

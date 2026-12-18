@@ -32,7 +32,7 @@ export type CampaignRecordRead =
       record: CapabilityDocumentRecord;
       campaign: Campaign;
       view: CampaignView;
-      storedVersion: 4;
+      storedVersion: 5;
       needsPersist: boolean;
       removing: boolean;
     }

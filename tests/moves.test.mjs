@@ -37,7 +37,6 @@ function pressure(overrides = {}) {
     id: "pressure:1",
     name: "Lock Guild",
     goal: "Keep the gates closed.",
-    nextMove: "Send a patrol.",
     sign: "Lanterns move.",
     consequence: "The lower district floods.",
     status: "active",
@@ -45,6 +44,7 @@ function pressure(overrides = {}) {
     cadence: 4,
     lastMoveStoryPoint: 1,
     nudgedStoryPoint: null,
+    moves: ["Send a patrol.", "Close a gate.", "Seal the bridge.", "Flood the district."],
     ...overrides,
   };
 }
@@ -53,9 +53,17 @@ function snapshot(overrides = {}) {
   const base = createEmptyWorldSnapshot({
     rngKey: overrides.rngKey ?? RNG,
     storyPoint: overrides.storyPoint ?? 4,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   base.counters.pressure = 1;
+  base.plan = {
+    hook: "The locks stay shut.",
+    opening: "Start at the dock.",
+    threads: [],
+    idleActs: 0,
+    actCount: 0,
+    lastReplanAttemptStoryPoint: null,
+  };
   base.pressures = overrides.pressures ?? [pressure()];
   base.scene = { location: "Dock", presentIds: [] };
   return {
@@ -71,7 +79,7 @@ function evaluateAct(parent, raw = records(), options = {}) {
     rngKey: options.rngKey ?? NEXT_RNG,
     parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
@@ -79,12 +87,12 @@ function evaluateAct(parent, raw = records(), options = {}) {
   });
 }
 
-test("Rules 2 selection skip covers Roll, Back off, a Roll ancestor, and a shown ancestor move", () => {
+test("Rules 3 selection skip covers Roll, Back off, a Roll ancestor, a shown ancestor move, and an ancestor push", () => {
   const parent = snapshot();
   const eligible = deliveredMoveForTurn({
     parent,
     storyPoint: 5,
-    rulesVersion: 2,
+    rulesVersion: 3,
     rules: RULES,
     seed: SEED,
     sha256,
@@ -98,11 +106,12 @@ test("Rules 2 selection skip covers Roll, Back off, a Roll ancestor, and a shown
     { turnKind: "back_off", skipFrom: null },
     { turnKind: "act", skipFrom: { kind: "roll", moveShown: false } },
     { turnKind: "act", skipFrom: { kind: "act", moveShown: true } },
+    { turnKind: "act", skipFrom: { kind: "act", moveShown: false, pushDelivered: true } },
   ]) {
     const skipped = deliveredMoveForTurn({
       parent,
       storyPoint: 5,
-      rulesVersion: 2,
+      rulesVersion: 3,
       rules: RULES,
       seed: SEED,
       sha256,
@@ -121,7 +130,7 @@ test("Rules 2 selection skip covers Roll, Back off, a Roll ancestor, and a shown
   const skippedAcrossCorrection = deliveredMoveForTurn({
     parent,
     storyPoint: 5,
-    rulesVersion: 2,
+    rulesVersion: 3,
     rules: RULES,
     seed: SEED,
     sha256,
@@ -143,7 +152,7 @@ test("a pending move gets its second offer even on a Roll Turn", () => {
   const result = deliveredMoveForTurn({
     parent,
     storyPoint: 5,
-    rulesVersion: 2,
+    rulesVersion: 3,
     rules: RULES,
     seed: SEED,
     sha256,
@@ -167,6 +176,7 @@ test("usedComplication drives shown, deferred, and offscreen outcomes with clock
   assert.equal(first.ok, true, JSON.stringify(first));
   assert.equal(first.move?.outcome, "deferred");
   assert.equal(first.move?.delivery, 1);
+  assert.equal(first.move?.text, "Send a patrol.");
   assert.equal(first.snapshot.pressures[0].clock.filled, 0);
   assert.equal(first.snapshot.pendingMove?.deliveries, 1);
 

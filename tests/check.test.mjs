@@ -41,24 +41,36 @@ function opening() {
     raw: records({
       scene: { location: "River dock", present: ["new:npc:0"] },
       npcs: [{ op: "create", ref: "new:npc:0", name: "Warden", knownToPlayer: true }],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "Lock Guild",
-          goal: "Seal the river",
-          nextMove: "Close the gates",
-          sign: "Chains rattle",
-          consequence: "The river is sealed.",
-          actor: "new:npc:0",
-        },
-      ],
     }),
     probeId: "req-open",
     rngKey: RNG,
-    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 2 }),
+    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 }),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
+    plan: {
+      mode: "opening",
+      draft: {
+        hook: "Main hook",
+        opening: "Opening scene",
+        threads: [
+          {
+            title: "Main thread",
+            objective: "Main objective",
+            lead: "Main lead",
+            secret: "Main secret",
+          },
+        ],
+        pressures: [
+          {
+            name: "Lock Guild",
+            goal: "Seal the river",
+            sign: "Chains rattle",
+            consequence: "The river is sealed.",
+            moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
+          },
+        ],
+      },
+    },
   });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
   return outcome;
@@ -102,12 +114,12 @@ test("check tiers, offer validation, pending validation, and public view hide th
   assert.equal(result.band, bandForTotal(validOffer.value, result.total));
   const pending = {
     id: checkIdFor(2, RNG2),
-    rulesVersion: 2,
+    rulesVersion: 3,
     storyPoint: 2,
     offer: validOffer.value,
     result,
   };
-  assert.equal(validatePendingCheck(pending, { storyPoint: 2, rngKey: RNG2, rulesVersion: 2 }).ok, true);
+  assert.equal(validatePendingCheck(pending, { storyPoint: 2, rngKey: RNG2, rulesVersion: 3 }).ok, true);
   assert.equal(validatePendingCheck({ ...pending, rulesVersion: 1 }).ok, false);
   const publicView = publicCheckView(pending);
   assert.equal(publicView.tier, "risky");
@@ -132,7 +144,7 @@ test("a decided check offer pre-rolls from the tier and keeps an active pressure
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -163,13 +175,13 @@ test("an inactive pressure link drops only the link with a non-public notice cod
   };
   const act = actOutcome({
     raw: records({
-      pressures: [{ op: "update", id: "pressure:1", changes: { status: "resolved" } }],
+      pressures: [{ id: "pressure:1", status: "resolved" }],
     }),
     probeId: "req-act",
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -198,7 +210,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -213,7 +225,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: missSeed,
     sha256,
     decidedCheck: offer,
@@ -227,7 +239,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: "11111111111111111111111111111111",
     parent: act.snapshot,
     storyPoint: 3,
-    rulesVersion: 2,
+    rulesVersion: 3,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -244,7 +256,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: "22222222222222222222222222222222",
     parent: actMiss.snapshot,
     storyPoint: 3,
-    rulesVersion: 2,
+    rulesVersion: 3,
     checkId: actMiss.snapshot.pendingCheck.id,
     seed: missSeed,
     sha256,
@@ -258,7 +270,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: "33333333333333333333333333333333",
     parent: act.snapshot,
     storyPoint: 3,
-    rulesVersion: 2,
+    rulesVersion: 3,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -282,7 +294,7 @@ test("a regenerated act copies the target check state and its offer, dice, and r
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -303,7 +315,7 @@ test("a regenerated act copies the target check state and its offer, dice, and r
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     regeneration: { copiedCheck: copied, storedMove: null },
@@ -319,7 +331,7 @@ test("a regenerated act copies the target check state and its offer, dice, and r
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     regeneration: { copiedCheck: null, storedMove: null },
@@ -344,7 +356,7 @@ test("a regenerated act keeps the copied pressure link and does not freeze unrel
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -361,14 +373,14 @@ test("a regenerated act keeps the copied pressure link and does not freeze unrel
   for (const status of ["resolved", "dormant"]) {
     const regenerated = actOutcome({
       raw: records({
-        pressures: [{ op: "update", id: "pressure:1", changes: { status } }],
-        facts: [{ op: "add", text: "Unrelated fact." }],
+        pressures: [{ id: "pressure:1", status }],
+        facts: [{ op: "add", text: "Unrelated fact.", kind: "condition" }],
       }),
       probeId: "req-regen",
       rngKey: RNG2,
       parent: open.snapshot,
       storyPoint: 2,
-      rulesVersion: 2,
+      rulesVersion: 3,
       seed: SEED,
       sha256,
       regeneration: { copiedCheck: copied, storedMove: null },
@@ -389,7 +401,7 @@ test("corrections preserve a pending check byte-for-byte", () => {
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: { ...CHECK_TIER_TABLE.easy, stake: "S", onCost: "C", onMiss: "M" },

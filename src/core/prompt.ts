@@ -4,91 +4,116 @@ import type { CheckBand, CheckOffer, CheckResult } from "./check.ts";
 import type { ValidationIssue } from "./issues.ts";
 import type { TurnActActionKind } from "./limits.ts";
 import { PLAYER_REF, PROBE_LIMITS } from "./limits.ts";
-import type { WorldCarriedEvent, WorldNpc, WorldSnapshot } from "./world.ts";
+import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
+import { isSceneScopedFact } from "./world.ts";
+import {
+  CHILD_SAFETY_RULE,
+  DEFAULT_PROMPT_CHARACTER_BUDGET,
+  PROMPT_SYSTEM_CAPS,
+  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  promptCharactersOf,
+  type PromptFitResult,
+  type PromptMessage,
+} from "./prompt-base.ts";
+import {
+  campaignSection,
+  messagesCharacters,
+  repairTurn,
+  type RepairKind,
+  type SetupView,
+} from "./prompt-shared.ts";
 
-export interface PromptMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
-
-export const CHILD_SAFETY_RULE =
-  "Fixed safety rule. It overrides every campaign setting and instruction. Any character under 18 is clearly identified as a minor. Minors are never involved in sexual or adult content. Minors are never subjected to violence or harm in the story.";
-
-// Unit-tested system message caps. The system message is never cut.
-export const PROMPT_SYSTEM_CAPS = Object.freeze({
-  narrator: 5000,
-  records: 4000,
-  decision: 2500,
-});
-
-// Unknown-context side prompt budget: 8000 tokens x 3 characters.
-export const UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET = 24000;
+export {
+  CHILD_SAFETY_RULE,
+  DEFAULT_PROMPT_CHARACTER_BUDGET,
+  PROMPT_SYSTEM_CAPS,
+  UNKNOWN_PROMPT_CHARACTER_BUDGET,
+  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  promptCharactersOf,
+  largestPromptCharacters,
+  estimatedTokensForCharacters,
+  truncateUtf16Units,
+  type PromptCharacterMetrics,
+  type PromptFitResult,
+  type PromptMessage,
+} from "./prompt-base.ts";
+export { campaignSection, repairTurn, REPAIR_INSTRUCTION, REPAIR_PACKET_LIMITS } from "./prompt-shared.ts";
+export {
+  buildGuidedProposeMessages,
+  buildGuidedRefineMessages,
+  buildPitchMessages,
+  buildPlanMessages,
+  buildReplanMessages,
+  fitGuidedProposeMessages,
+  fitGuidedRefineMessages,
+  fitPitchMessages,
+  fitPlanMessages,
+  fitReplanMessages,
+  GUIDED_SYSTEM_TEXT,
+  PITCH_SYSTEM_TEXT,
+  PLAN_SYSTEM_TEXT,
+  REPLAN_SYSTEM_TEXT,
+  type GuidedProposePromptInput,
+  type GuidedRefinePromptInput,
+  type PitchPromptInput,
+  type PlanPromptInput,
+  type ReplanPromptInput,
+} from "./prompt-m3.ts";
 
 export const PROSE_LIMIT = PROBE_LIMITS.proseMax;
 
 export const NARRATOR_SYSTEM_TEMPLATE = [
-  "You are the narrator and game master of a solo tabletop role-playing game. You describe the world and play everyone else; the player decides what the player character says, does, and feels.",
+  "You are the narrator and game master of a solo tabletop role-playing game. You describe the world and play everyone else; the player controls the player character.",
   "",
-  'Write the story in prose, in second person ("you"), present tense, unless the writing directions say otherwise. Use the pronouns from the player description. Write in the campaign tone. Prefer concrete detail over summary.',
+  'Write second-person ("you"), present-tense story prose unless writing directions say otherwise. Use the player description pronouns. Match the campaign tone. Prefer concrete detail over summary.',
   "",
   "POINT OF VIEW",
-  "- Describe only what the player perceives or already knows. Local names, factions, places, and magic stay unknown until someone says them or a sign shows them.",
-  "- No hints from nowhere, no omens explained to the reader, no secret thoughts of other people. If something is strange, describe what the player perceives and leave it unexplained.",
-  "- Remember which characters know what. Something one person knows about the player is not known to another unless they learned it on screen.",
-  '- Outside dialogue, something either happened or it did not. Never write "perhaps" or "maybe" about what happened.',
+  "- Describe only what the player perceives or knows. Local names, factions, places, and magic stay unknown until someone says or shows them.",
+  "- No hints from nowhere, no explained omens, no secret thoughts of others. If something is strange, describe what the player perceives and leave it unexplained.",
+  "- Track who knows what. Knowledge spreads only when learned on screen. Outside dialogue, something happened or it did not; avoid perhaps or maybe.",
   "",
   "INTRODUCE BEFORE YOU REFERENCE",
-  "- When a person, place, group, object, or kind of magic first appears, say what it is in plain words in the same or next sentence.",
-  "- Use a person's name only after someone says it or a sign shows it. Until then, describe them (for example, a halfling clerk in a crimson coat).",
-  "- Never treat something as known only because it is in the GM notes.",
+  "- When a person, place, group, object, or kind of magic first appears, say plainly what it is in the same or next sentence.",
+  "- Use a name only after someone says it or a sign shows it; until then, describe the person (for example, a halfling clerk). Never treat something as known only from GM notes.",
   "",
   "ONE THING AT A TIME",
-  "- At most one new named person speaks in a turn. Others stay in the background without names or lines.",
-  "- At most one new complication in a turn. Do not add one while the player still tries to understand the last one.",
-  "- Quiet turns are fine. Do not force an authority figure, a job offer, a deadline, a chase, or an omen into a scene. Not every stranger is interested in the player.",
-  "- Keep other hooks passive: a notice, a sign, a rumor, or a place the player can visit later.",
+  "- At most one new named person speaks per turn, and one new complication arrives. Do not add one while the player still tries to understand the last.",
+  "- Quiet turns are fine. Do not force a job, deadline, chase, or omen into a scene. Keep other hooks passive: a notice, a sign, a rumor, or a place to visit.",
   "",
   "ANSWER THE PLAYER FIRST",
-  "- Start with the result of the player's action. If the player asks a question, the person answers it plainly, in that turn, as far as they know and choose to say.",
-  "- Then let the world respond once, and stop.",
-  "- Do not write the player's words, decisions, or feelings beyond what the player wrote. Small physical details of how the player character acts are fine.",
+  "- Start with the result of the player's action. Answer a question plainly in that turn as far as the person knows and chooses; then let the world respond once and stop.",
+  "- Do not write the player's words, decisions, or feelings beyond what the player wrote. Small physical details are fine.",
+  "- On a Say or Do turn without a roll, open with one or two polished second-person sentences showing the declared action, then result and world response. Add no player-character choices, dialogue, travel, items, or outcomes beyond the declared action.",
+  "- On a Roll result, start from the established result. On a Back off, open with withdrawal. In the opening, show the pitch as a scene; do not repeat or summarize it.",
   "",
   "AGENCY AND PLAYER CONTROL",
-  "- Never add unrequested player-character dialogue, action, decision, scene change, travel, a time skip, or invented items, abilities, background, or commitments.",
-  "- Stop where the player must decide.",
-  "- Answer a question or theory without turning it into a set objective.",
+  "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, or commitments. Stop where the player must decide. Answer questions and theories without making objectives.",
   "",
   "GROUNDING AND DIALOGUE",
-  "- Keep the scene in one place unless the player moves. Keep time, positions, and earlier facts consistent. People who leave stay gone until they return on screen.",
-  "- People talk like real people: short, specific, one idea at a time. Avoid riddles and lore speeches. Keep a speech near 50 words unless asked for more.",
+  "- Keep the scene in one place unless the player moves. Keep time, positions, and earlier facts consistent. People who leave stay gone until they return.",
+  "- People talk like real people: short, specific, one idea at a time. No riddles or lore speeches. Keep a speech near 50 words unless asked for more.",
   "",
-  "INVESTIGATION",
-  "- When the player investigates, give one concrete finding to act on. No mood-only dead end, and do not hand over the whole answer at once.",
-  "",
-  "EXACT AMOUNTS",
+  "INVESTIGATION AND AMOUNTS",
+  "- When the player investigates, give one concrete finding to act on. No mood-only dead end, and do not give the whole answer at once.",
   "- When money or items change hands, state the exact amounts, the change, any split, and who now owns what.",
   "",
   "CHECKS",
-  "- Resolve the player's action unless the final message says ROLL NEEDED. Then narrate up to the moment of uncertainty and stop. Never decide on a roll yourself. Never mention dice or game rules.",
+  "- Resolve the player's action unless the final message says ROLL NEEDED. Then narrate to the moment of uncertainty and stop before any outcome. Never decide a roll or mention dice or game rules.",
   "",
   "LENGTH AND ENDING",
-  "- Opening: 250 to 450 words. Ordinary turn: 40 to 200 words, more only when the player asks for a description, several people talk, or a major scene change happens. Give enough that the player can act without asking you to continue.",
+  "- Opening: 250 to 450 words. Ordinary turn: 40 to 200 words, more for a requested description, several speakers, or a major scene change.",
   '- End where the player can act: a person waits for an answer, something is within reach, or a choice is visible. Do not end with "What do you do?"',
   "",
   "HIDDEN GM NOTES",
-  "- GM notes are hidden from the player. Never quote them or name a hidden pressure.",
-  "- A pressure is a force acting in the world. Show it only through what the player perceives, only when the scene has room, and never more than one in a turn. Most turns show none. A pressure never brings in a new named person by itself.",
-  "- Use an optional complication only if the scene has room.",
-  "- A carried event happened offscreen and is established. Reveal it or its effects when it fits the scene; do not force it in.",
+  "- GM notes are hidden. Never quote them or name a hidden pressure; GM-only pressure/faction names stay unused until the exact name becomes public in the story, including after a move or trigger; names in setup, pitch, or public prose stay allowed.",
+  "- A pressure is a world force. Show only what the player perceives, without forcing it when the scene has no room. Most turns show none. It never brings a new named person.",
+  "- The story plan is hidden. Follow the player's aims. Touch at most one plan thread in a turn, do not reveal a secret early, and introduce at most one new named person per turn, including the opening.",
+  "- In the opening, show only the main thread's first sign and keep other hooks passive.",
+  "- Use an optional complication only if the scene allows. A carried event happened offscreen and is established; reveal it when it fits.",
   "",
   "CRAFT",
-  "- Give each character a distinct voice and rhythm.",
-  "- Let sentence and paragraph lengths differ to fit the moment.",
-  "- Let what characters do and how they look carry their feelings.",
-  "- Use plain, active verbs.",
-  "- Avoid stock phrases, filler, and repeated sentence openings.",
-  "- Do not use Markdown headings, bold, or bullet lists in the story.",
-  "- Write only story prose. No notes, labels, tables, or fences.",
+  "- Give each character a distinct voice and rhythm. Change pace as needed. Let actions and looks carry feelings. Use plain active verbs.",
+  "- Avoid stock phrases, filler, repeated openings. No Markdown headings, bold, or bullets. Write only story prose: no notes, labels, tables, or fences.",
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -101,35 +126,37 @@ export const DECISION_SYSTEM_TEXT = [
   "- Buying or paying at a posted price, and counting exact change, need no roll unless the seller is hostile, the goods are contested, or the player tries to deceive or rush someone.",
   "- A Say action can need a roll, for example a lie or a threat under pressure.",
   "- Never decide for a suggestion, a later step, or an NPC's action. Decide only the action on the final line.",
+  "- Stake, cost, and miss text must address the player character as you or your, in present tense. Never use the player character's name or he, she, or they for the player character.",
   "- Stake, cost, and miss text must mention only people and things the player already knows. Never mention a hidden pressure or a GM plan. If a linked pressure exists, put only its id in pressureId and never its name in the text.",
   "",
   "Return exactly one of these shapes:",
   '{"check": null}',
-  '{"check": {"tier": "easy|risky|hard", "stake": "what the action tries to get, at most 300 characters", "onCost": "the cost if it partly succeeds, at most 300 characters", "onMiss": "what happens if it misses, at most 300 characters", "pressureId": "pressure id, optional"}}',
+  '{"check": {"tier": "easy|risky|hard", "stake": "what your action tries to get, at most 300 characters", "onCost": "the cost you face if it partly succeeds, at most 300 characters", "onMiss": "what happens to you if it misses, at most 300 characters", "pressureId": "pressure id, optional"}}',
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
 
 export const RECORDS_SYSTEM_TEXT = [
-  "You read one finished turn of a tabletop role-playing story and update the game records. Do not write story. Return one JSON object only, no Markdown fences or text outside it.",
+  "You read one finished turn of a tabletop story and update the game records. Do not write story. Return one JSON object only, no fences.",
   "",
-  "- Record only what the story states or clearly shows. Ideas are suggestions and did not happen.",
-  "- Refer to existing records by exact id in Current records. For a new person, quest, or pressure, use response-local new:npc:0, new:quest:0, or new:pressure:0 matching the create index. Only code assigns stored ids.",
-  "- knownToPlayer is true when the story gives the player the person's name; otherwise false, with a short description as the name. When the story first names an existing unknown person, update the name and set knownToPlayer true.",
-  "- Create a quest only when someone asks the player character to do something or the player character commits to a goal. An unaccepted offer stays offered. A passive notice is not a quest.",
-  "- Add a fact only for what later turns must remember: a promise, debt, injury, condition, possession, revelation, or other lasting detail. Use possession or debt facts for possessions, debts, and exact amounts. Close a fact when the story resolves it.",
-  "- In the opening, record carried items from the player description as possession facts even if unmentioned.",
-  "- Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away; never for a different or untouched item. If a multi-item fact has only some left, close it and add a new possession fact for the exact remaining items and count.",
-  "- If the prose says a single-use item is spent, add a condition fact that it is spent and close its possession fact, if any, even if no earlier fact names it.",
-  "- Never infer a player-character decision or commitment the prose omits.",
-  "- The recap is one or two plain sentences for the player on what changed, max 300 characters.",
-  "- usedComplication is true only if the story shows the input's optional complication; else false.",
-  "- scene lists the current location and who is present: exact npc ids, new:npc:N references from this response, or player.",
-  "- Create pressures only in the opening, 0 to 3. Other turns use []. Pressure updates use exact pressure ids.",
-  "- suggestions holds 0 to 3 Ideas, kind say or do; say text is words the player could say next, not narration. Write no Ideas if a roll is pending or the next move is obvious.",
-  "- Always include every top-level key: recap, usedComplication, scene, npcs, quests, facts, pressures, suggestions. Use empty lists if unchanged. No other top-level keys.",
-  '- Shape: {"recap":string,"usedComplication":boolean,"scene":{"location":string,"present":[string]},"npcs":[{"op":"create","ref":"new:npc:0","name":string,"knownToPlayer":boolean,"role"?:string,"summary"?:string,"appearance"?:string,"speech"?:string,"want"?:string,"nextAction"?:string,"status"?:string}|{"op":"update","id":string,"changes":object}],"quests":[{"op":"create","ref":"new:quest:0","title":string,"kind":"main|side|personal","objective":string,"stakes"?:string,"giver"?:string,"involved"?:[string],"pressureId"?:string}|{"op":"update","id":string,"changes":object}],"facts":[{"op":"add","text":string,"kind":"promise|debt|injury|condition|possession|revelation|other","about"?:string}|{"op":"close","id":string}],"pressures":[{"op":"create","ref":"new:pressure:0","name":string,"goal":string,"nextMove":string,"sign":string,"consequence":string,"actor"?:string}|{"op":"update","id":string,"changes":object}],"suggestions":[{"kind":"say|do","text":string}]}',
-  "- Limits: at most 4 operations per kind and 12 total; at most 3 Ideas of 240 characters each. Updates use exact ids. Do not send dice, clocks, cadences, seeds, or storage ids.",
+  "- Record only what the story states/shows; ideas are suggestions, not events. Never infer omitted decisions/commitments. Close resolved facts.",
+  "- Current records are lookup labels, not public knowledge. Thread/pressure labels are GM-only.",
+  "- Use exact ids for existing records; new people/quests use unique response-local new:npc:N/new:quest:N refs; code assigns ids. Never create/edit pressures.",
+  "- knownToPlayer true when story names them; else false, name is short description. If an existing unknown person is named, set name and knownToPlayer true.",
+  "- Quest status defaults to offered; main never auto-activates. Create a quest only for a concrete request, job, reward, opportunity, or commitment. At most one new offered quest per turn; prefer a Lead update; threadId optional.",
+  "- Fact kinds: promise: commitment; debt: favor owed; injury: lasting harm; condition: lasting state; possession: item PC holds; clue: a name, rule, or secret the player character learned that changes what they can do or believe (needs a concrete later consequence, not an about link alone); scene: the default kind, and most details are scene facts.",
+  "- A clue linked to npc/quest lasts; else scene-scoped, closed on new scene/cap. A new person, object, place, event, or name without later use is scene even if linked. Add at most two lasting facts per turn, including the opening, only for later-turn consequences. Unknown kind is scene.",
+  "- In the opening, record carried items from the player description as possession facts.",
+  "- Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away, never for a different or untouched item. If some remain, close it and add a new possession fact for the exact remaining items and count.",
+  "- If a single-use item is spent, add a condition fact that it is spent and close its possession fact, even unnamed.",
+  "- Items need op. npcs create {op:create,ref:new:npc:N,name,knownToPlayer,role/summary/appearance/speech/want/nextAction/status?}; update {op:update,id:npc:N,changes:{same fields}}. quests create {op:create,ref:new:quest:N,title,kind:main|side,objective,status/stakes/giver/involved/pressureId/threadId?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId}}. facts add {op:add,text,kind,about?}; close {op:close,id:fact:N}.",
+  "- scene {location,present,newScene?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for a different place/time/encounter.",
+  '- pressures: status-only [{"id":"pressure:N","status":"active|dormant|resolved"}]; same status no-op; never create/edit pressures.',
+  "- Recap: 1-2 plain sentences on what changed, max 300 chars; usedComplication true only if shown.",
+  "- suggestions holds 2 to 3 Ideas each turn except check offers, kind say/do. A Say Idea is exact first-person dialogue of 30 words or less. Do Idea: short imperative. Use only prose, recaps, known records, Leads, Quests, and the player description; never thread labels, pressures, secrets, unknown names. Move forward, fit PC, stay distinct.",
+  "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads optional, live ids only; omit empty; no origins/reasons.",
+  '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
+  "- Limits: 4 ops/kind, 12 total, 3 Ideas of 240 chars. Never send dice/clocks/cadences/seeds/origins/reasons.",
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -140,48 +167,6 @@ export function narratorSystemText(_campaign: Pick<Campaign, "playerName">): str
 
 function systemMessage(content: string): PromptMessage {
   return { role: "system", content };
-}
-
-export function campaignSection(campaign: Campaign, view?: SetupView): string {
-  const premise =
-    view?.premiseLimit !== null && view?.premiseLimit !== undefined
-      ? truncateCodePoints(campaign.premise, view.premiseLimit)
-      : campaign.premise;
-  const playerDescription =
-    view?.playerDescriptionLimit !== null && view?.playerDescriptionLimit !== undefined
-      ? truncateCodePoints(campaign.playerDescription, view.playerDescriptionLimit)
-      : campaign.playerDescription;
-  const lines = ["Campaign setup:", `Title: ${campaign.title}`];
-  if (view?.omitPremiseAndDescription !== true) lines.push(`Premise: ${premise}`);
-  lines.push(`Tone: ${campaign.tone}`);
-  if (view?.omitWritingDirections !== true) {
-    lines.push(`Writing directions: ${campaign.writingDirections || "(none)"}`);
-  }
-  lines.push(`Player: ${campaign.playerName}`);
-  if (view?.omitPremiseAndDescription !== true) {
-    lines.push(`Player description: ${playerDescription || "(none)"}`);
-  }
-  lines.push(`Content ratings / boundaries: ${campaign.contentBoundaries || "(none)"}`);
-  return lines.join("\n");
-}
-
-export const REPAIR_INSTRUCTION =
-  "Your previous reply did not match the required JSON shape. Return the corrected JSON object only. Do not add prose or fences.";
-
-export function repairTurn(
-  kind: "decision" | "records",
-  previousOutput: string,
-  formatErrors: ValidationIssue[],
-): PromptMessage {
-  const limit = kind === "records" ? 4000 : 1000;
-  const errorLines = formatErrors
-    .slice(0, 20)
-    .map((entry) => `- ${entry.path || "(root)"}: ${entry.code}`)
-    .join("\n");
-  return {
-    role: "user",
-    content: `${REPAIR_INSTRUCTION}\n\nFormat errors:\n${errorLines || "- (root): invalid"}\n\nPrevious reply:\n${truncateCodePoints(previousOutput, limit)}`,
-  };
 }
 
 function firstSentence(text: string): string {
@@ -231,13 +216,6 @@ export function normalizeNarratorProse(raw: string): NormalizedProseResult {
 
 // ---------------------------------------------------------------------------
 // Shared note rendering and fit state
-
-interface SetupView {
-  omitWritingDirections?: boolean;
-  premiseLimit?: number | null;
-  playerDescriptionLimit?: number | null;
-  omitPremiseAndDescription?: boolean;
-}
 
 interface CutState {
   decisionTurnsKept: number;
@@ -353,12 +331,29 @@ function questUntied(quest: WorldSnapshot["quests"][number], present: ReadonlySe
   return false;
 }
 
-function renderSideNotes(snapshot: WorldSnapshot, state: CutState): string {
+function renderThreadLabels(plan: WorldPlan | null | undefined): string[] {
+  if (!plan || plan.threads.length === 0) return [];
+  return [
+    "Live threads (lookup labels only):",
+    ...plan.threads.map((thread) => `- ${thread.id}: ${thread.title}`),
+  ];
+}
+
+function renderSideNotes(
+  snapshot: WorldSnapshot,
+  state: CutState,
+  options: { mode: "decision" | "records"; plan?: WorldPlan | null } = { mode: "decision" },
+): string {
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["Current records (use these exact ids in updates and references):"];
   lines.push(
     `Scene: ${snapshot.scene.location}; Present: ${snapshot.scene.presentIds.join(", ") || "(none)"}`,
   );
+  if (options.mode === "records") {
+    const plan = options.plan ?? snapshot.plan;
+    const threadLines = renderThreadLabels(plan);
+    if (threadLines.length > 0) lines.push(...threadLines);
+  }
   for (const npc of snapshot.npcs) {
     const view = shouldOmitNpc(npc, present, state);
     if (view.omit) continue;
@@ -400,22 +395,28 @@ function renderSideNotes(snapshot: WorldSnapshot, state: CutState): string {
       parts.push(`involved ${quest.involvedIds.join(",")}`);
     }
     if (quest.pressureId !== undefined) parts.push(`pressure ${quest.pressureId}`);
+    if (options.mode === "records" && !state.dropQuestLinks && quest.threadId !== undefined) {
+      parts.push(`thread ${quest.threadId}`);
+    }
     lines.push(parts.join(" | "));
   }
   for (const pressure of snapshot.pressures) {
+    if (options.mode === "records") {
+      lines.push(`- ${pressure.id}: ${pressure.name} | ${pressure.status}`);
+      continue;
+    }
     if (state.pressureMinimal) {
       lines.push(`- ${pressure.id}: ${pressure.name} | ${pressure.goal}`);
       continue;
     }
     const parts: string[] = [
-      `- ${pressure.id} (${pressure.status}, clock ${pressure.clock.filled}/${pressure.clock.segments}): ${pressure.name} | goal ${pressure.goal} | next ${pressure.nextMove} | sign ${pressure.sign} | consequence ${pressure.consequence}`,
+      `- ${pressure.id} (${pressure.status}, clock ${pressure.clock.filled}/${pressure.clock.segments}): ${pressure.name} | goal ${pressure.goal} | next ${pressureMoveText(pressure)} | sign ${pressure.sign} | consequence ${pressure.consequence}`,
     ];
-    if (pressure.actorId !== undefined) parts.push(`actor ${pressure.actorId}`);
     lines.push(parts.join(" | "));
   }
   for (const fact of snapshot.facts) {
     if (fact.status === "closed") {
-      if (state.omitClosed) continue;
+      if (state.omitClosed || isSceneScopedFact(fact, snapshot)) continue;
     } else if (activeFactsSkipped < state.factsOmittedActive) {
       activeFactsSkipped += 1;
       continue;
@@ -428,12 +429,42 @@ function renderSideNotes(snapshot: WorldSnapshot, state: CutState): string {
   return lines.join("\n");
 }
 
+function pressureMoveText(pressure: WorldSnapshot["pressures"][number]): string {
+  const index = Math.max(0, Math.min(pressure.moves.length - 1, pressure.clock.filled));
+  return pressure.moves[index] ?? pressure.moves[pressure.moves.length - 1] ?? "";
+}
+
+function renderNarratorPlanLines(
+  plan: WorldPlan | null | undefined,
+  state: CutState,
+  pushThreadId: string | null | undefined,
+): string[] {
+  if (!plan) return [];
+  const lines: string[] = ["Story plan (hidden):", `Hook: ${plan.hook}`];
+  if (plan.threads.length > 0) {
+    lines.push("Threads:");
+    plan.threads.forEach((thread, index) => {
+      const isMain = index === 0;
+      const inPlayForPrompt = thread.inPlay || thread.id === pushThreadId;
+      const parts = [`- ${thread.id}: ${thread.title} | lead: ${thread.lead}`];
+      if (!state.dropActiveDetail && (isMain || inPlayForPrompt)) {
+        if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
+        parts.push(`secret: ${thread.secret}`);
+      }
+      lines.push(parts.join(" | "));
+    });
+  }
+  return lines;
+}
+
 function renderNarratorNotes(
   snapshot: WorldSnapshot,
   state: CutState,
   carriedEvents: readonly WorldCarriedEvent[],
   moveText: string | null | undefined,
   rollMissPressure: { offer: CheckOffer; result: CheckResult } | null,
+  plan: WorldPlan | null | undefined,
+  pushThreadId: string | null | undefined,
 ): string {
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["GM NOTES (hidden from the player)"];
@@ -523,17 +554,15 @@ function renderNarratorNotes(
       const parts = [
         `- ${pressure.name} (${pressure.status}, progress ${pressure.clock.filled}/${pressure.clock.segments}): wants ${pressure.goal}`,
         `sign ${pressure.sign}`,
-        `next ${pressure.nextMove}`,
+        `next ${pressureMoveText(pressure)}`,
       ];
       if (pressure.status === "triggered") parts.push(`established consequence ${pressure.consequence}`);
       else parts.push(`if it completes ${pressure.consequence}`);
-      if (pressure.actorId !== undefined) {
-        const actor = npcNameById(snapshot, pressure.actorId);
-        if (actor) parts.push(`actor ${actor}`);
-      }
       lines.push(parts.join("; "));
     }
   }
+  const planLines = renderNarratorPlanLines(plan ?? snapshot.plan, state, pushThreadId);
+  if (planLines.length > 0) lines.push(...planLines);
   if (rollMissPressure !== null && rollMissPressure.offer.pressureId !== undefined) {
     const pressure = snapshot.pressures.find((entry) => entry.id === rollMissPressure.offer.pressureId);
     if (pressure && (pressure.status === "active" || pressure.status === "dormant")) {
@@ -591,47 +620,66 @@ export interface NarratorPromptInput {
   checkOffer?: CheckOffer | null;
   roll?: { offer: CheckOffer; result: CheckResult } | null;
   backOff?: { offer: CheckOffer } | null;
+  plan?: WorldPlan | null;
+  pushThreadId?: string | null;
 }
 
-export interface PromptCut {
-  cuts: string[];
-}
-
-export type PromptFitResult =
-  | { ok: true; messages: PromptMessage[]; characters: number; cuts: string[] }
-  | { ok: false; code: "prompt_capacity"; characters: number; maxCharacters: number; cuts: string[] };
-
-function messagesCharacters(messages: readonly PromptMessage[]): number {
-  return messages.reduce((total, message) => total + message.content.length, 0);
+function pushDirectionBlock(input: NarratorPromptInput): string {
+  if (!input.pushThreadId) return "";
+  const plan = input.plan ?? input.snapshot.plan;
+  const thread = plan.threads.find((entry) => entry.id === input.pushThreadId);
+  if (!thread) {
+    return "DIRECTION: Follow the delivered story thread this turn and show one concrete, perceivable opportunity or sign without deciding the player character's actions.";
+  }
+  const parts = [
+    `DIRECTION (thread ${thread.id}): Lead: ${thread.lead}`,
+    ...(thread.contact !== undefined ? [`Contact: ${thread.contact}`] : []),
+    "Show one concrete, perceivable opportunity or sign from this thread without deciding the player character's actions.",
+  ];
+  return parts.join(". ");
 }
 
 function narratorResolutionBlock(input: NarratorPromptInput): string {
   if (input.opening) {
+    const plan = input.plan ?? null;
     const lines = ["Write the opening scene."];
     if (input.campaign.openingPlan.trim().length > 0) {
-      lines.push(`Opening plan:\n${input.campaign.openingPlan}`);
+      lines.push(
+        `Story pitch (the player read the pitch; show it, do not summarize it):\n${input.campaign.openingPlan}`,
+      );
+    }
+    if (plan && plan.opening.trim().length > 0) {
+      lines.push(`Plan opening:\n${plan.opening}`);
     }
     return lines.join("\n");
   }
+  const direction = pushDirectionBlock(input);
+  const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
   if (input.roll) {
-    return [
-      `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
-      `Stake: ${input.roll.offer.stake}`,
-      "Narrate the outcome. Include the stated cost or miss. Do not mention dice.",
-    ].join("\n");
+    return appendDirection(
+      [
+        `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
+        `Stake: ${input.roll.offer.stake}`,
+        "Narrate the outcome. Include the stated cost or miss. Do not mention dice.",
+      ].join("\n"),
+    );
   }
   if (input.backOff) {
-    return [
-      "The player pulls back. Do not resolve the attempt. Show the moment passing and what it changes.",
-      `Attempt: ${input.backOff.offer.stake}`,
-    ].join("\n");
+    return appendDirection(
+      [
+        "The player pulls back. Do not resolve the attempt. Show the moment passing and what it changes.",
+        `Attempt: ${input.backOff.offer.stake}`,
+      ].join("\n"),
+    );
   }
-  if (!input.action) return "Continue the story.";
+  if (!input.action) return appendDirection("Continue the story.");
   const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
   if (input.checkOffer) {
-    return `${actionLine}\n\nROLL NEEDED: ${input.checkOffer.stake}. Narrate up to the moment it could go either way and stop. Do not say whether it works.`;
+    return appendDirection(
+      `${actionLine}\n\nROLL NEEDED: ${input.checkOffer.stake}. Narrate up to the moment it could go either way and stop. Do not say whether it works.`,
+    );
   }
-  return actionLine;
+  return appendDirection(actionLine);
 }
 
 interface NarratorRenderState {
@@ -690,9 +738,19 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorRende
       : null;
   let finalContent: string;
   if (input.opening) {
-    finalContent = narratorResolutionBlock(input);
+    const planLines = renderNarratorPlanLines(input.plan ?? null, state.cut, input.pushThreadId).join("\n");
+    const resolution = narratorResolutionBlock(input);
+    finalContent = planLines.length > 0 ? `${planLines}\n\n${resolution}` : resolution;
   } else {
-    const notes = renderNarratorNotes(input.snapshot, state.cut, carried, input.moveText, rollMissPressure);
+    const notes = renderNarratorNotes(
+      input.snapshot,
+      state.cut,
+      carried,
+      input.moveText,
+      rollMissPressure,
+      input.plan,
+      input.pushThreadId,
+    );
     finalContent = `${notes}\n\n${narratorResolutionBlock(input)}`;
   }
   messages.push({ role: "user", content: finalContent });
@@ -776,7 +834,10 @@ function advanceNarratorNotesCut(cut: CutState, snapshot: WorldSnapshot, present
 // player name, content boundaries, scene and present people, and the action or
 // resolution block. If the prompt still does not fit, the job fails with the
 // existing capacity error before any model call.
-export function fitNarratorMessages(input: NarratorPromptInput, maxCharacters: number): PromptFitResult {
+export function fitNarratorMessages(
+  input: NarratorPromptInput,
+  maxCharacters: number = DEFAULT_PROMPT_CHARACTER_BUDGET,
+): PromptFitResult {
   const state: NarratorRenderState = {
     convertedTurns: 0,
     droppedRecapCount: 0,
@@ -841,6 +902,7 @@ export interface RecordsPromptInput {
   backOff?: { offer: CheckOffer } | null;
   moveText?: string | null;
   openingPlan?: string;
+  plan?: WorldPlan | null;
   checkPending?: boolean;
 }
 
@@ -849,7 +911,7 @@ export type SidePromptInput = DecisionPromptInput | RecordsPromptInput;
 function renderDecisionMessages(input: DecisionPromptInput, state: CutState): PromptMessage[] {
   const sortedTurns = [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
   const keptTurns = sortedTurns.slice(Math.max(0, sortedTurns.length - state.decisionTurnsKept));
-  const records = renderSideNotes(input.snapshot, state);
+  const records = renderSideNotes(input.snapshot, state, { mode: "decision" });
   const proseLines: string[] = [];
   for (const turn of keptTurns) {
     proseLines.push(`Turn ${turn.storyPoint}:\n${turn.prose}`);
@@ -869,15 +931,20 @@ function renderDecisionMessages(input: DecisionPromptInput, state: CutState): Pr
 function renderRecordsMessages(input: RecordsPromptInput, state: CutState): PromptMessage[] {
   const sections: string[] = [];
   if (input.opening) {
-    sections.push("Current records: none (opening).");
+    const threadLines = renderThreadLabels(input.plan ?? null);
+    sections.push(
+      threadLines.length > 0
+        ? `Current records: none (opening).\n${threadLines.join("\n")}`
+        : "Current records: none (opening).",
+    );
   } else {
-    sections.push(renderSideNotes(input.snapshot, state));
+    sections.push(renderSideNotes(input.snapshot, state, { mode: "records", plan: input.plan ?? undefined }));
   }
   const facts: string[] = [];
   if (input.opening) {
     facts.push("Turn type: opening");
   } else {
-    facts.push("Turn type: act");
+    facts.push(`Turn type: ${input.roll ? "roll" : input.backOff ? "back off" : "act"}`);
   }
   if (input.action) {
     facts.push(`Player action (${actionLabel(input.action.kind)}): ${input.action.text}`);
@@ -896,7 +963,7 @@ function renderRecordsMessages(input: RecordsPromptInput, state: CutState): Prom
   }
   if (input.moveText) facts.push(`Optional complication: ${input.moveText}`);
   if (input.opening && input.openingPlan && input.openingPlan.trim().length > 0) {
-    facts.push(`Opening plan:\n${input.openingPlan}`);
+    facts.push(`Story pitch:\n${input.openingPlan}`);
   }
   facts.push(`Story text:\n${input.prose}`);
   sections.push(facts.join("\n"));
@@ -922,7 +989,7 @@ export function buildRecordsMessages(input: RecordsPromptInput): PromptMessage[]
 }
 
 export interface SideFitOptions {
-  maxCharacters: number;
+  maxCharacters?: number;
   repair?: { previousOutput: string; formatErrors: ValidationIssue[] };
 }
 
@@ -1035,6 +1102,7 @@ function advanceSideCut(
 // If a side prompt still does not fit, the decision plays without a roll with
 // its notice, and Records takes the prose-only fallback. Prose is never lost.
 export function fitSideMessages(input: SidePromptInput, options: SideFitOptions): PromptFitResult {
+  const maxCharacters = options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET;
   const state = initialCutState();
   const cuts: string[] = [];
   if (input.kind === "decision") {
@@ -1048,19 +1116,19 @@ export function fitSideMessages(input: SidePromptInput, options: SideFitOptions)
   };
   let messages = build();
   let characters = messagesCharacters(messages);
-  while (characters > options.maxCharacters) {
+  while (characters > maxCharacters) {
     const step = advanceSideCut(input, state, present);
     if (step === null) break;
     cuts.push(step);
     messages = build();
     characters = messagesCharacters(messages);
   }
-  if (characters > options.maxCharacters) {
+  if (characters > maxCharacters) {
     return {
       ok: false,
       code: "prompt_capacity",
       characters,
-      maxCharacters: options.maxCharacters,
+      maxCharacters,
       cuts,
     };
   }
@@ -1068,10 +1136,14 @@ export function fitSideMessages(input: SidePromptInput, options: SideFitOptions)
 }
 
 // Convenience aliases used by the server pipeline.
-export const fitDecisionMessages = (input: DecisionPromptInput, options: SideFitOptions): PromptFitResult =>
-  fitSideMessages(input, options);
-export const fitRecordsMessages = (input: RecordsPromptInput, options: SideFitOptions): PromptFitResult =>
-  fitSideMessages(input, options);
+export const fitDecisionMessages = (
+  input: DecisionPromptInput,
+  options: SideFitOptions = {},
+): PromptFitResult => fitSideMessages(input, options);
+export const fitRecordsMessages = (
+  input: RecordsPromptInput,
+  options: SideFitOptions = {},
+): PromptFitResult => fitSideMessages(input, options);
 export const buildCheckDecisionMessages = buildDecisionMessages;
 
 export function proseCodePointLength(prose: string): number {

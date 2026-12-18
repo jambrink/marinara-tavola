@@ -2,13 +2,21 @@ import { GenerationError } from "./generator.ts";
 
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
 export type TurnJobKind = "opening" | "act" | "roll" | "back_off";
-export type TurnJobPhase = "deciding" | "writing" | "recording" | "finishing";
+export type TurnJobPhase = "planning" | "deciding" | "writing" | "recording" | "finishing";
 export type JobKind = TurnJobKind;
 export type JobStatus = TurnJobStatus;
 
 export interface JobError {
   code: string;
   message: string;
+}
+
+export function phaseLabelFor(phase: TurnJobPhase): string {
+  if (phase === "planning") return "Planning the story";
+  if (phase === "deciding") return "Deciding the roll";
+  if (phase === "writing") return "Writing the story";
+  if (phase === "recording") return "Recording";
+  return "Finishing";
 }
 
 export interface JobView {
@@ -18,6 +26,7 @@ export interface JobView {
   kind: JobKind;
   status: JobStatus;
   phase: TurnJobPhase;
+  phaseLabel: string;
   startedAt: string;
   elapsedMs: number;
   turnId?: string;
@@ -284,6 +293,7 @@ export class JobManager {
       kind: job.kind,
       status: job.status,
       phase: job.phase,
+      phaseLabel: phaseLabelFor(job.phase),
       startedAt: job.startedAt,
       elapsedMs: Math.max(0, end - job.startedMs),
       ...(job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),

@@ -1,18 +1,28 @@
 import type { FormEvent } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  cancelSetupJob,
   createCampaign,
   getCampaign,
+  getSetupJob,
   patchCampaign,
+  startGuidedSetup,
   startOpening,
+  startPitchSetup,
   toMappedError,
   type Campaign,
   type CampaignPatchInput,
   type ProgressSummary,
+  type SetupJobView,
 } from "../api.ts";
+import { codePointLength } from "../../core/canonical.ts";
+import { CAMPAIGN_LIMITS } from "../../core/campaign.ts";
+import { GUIDED_LIMITS, PITCH_LIMITS, confirmGuidedSetup } from "../../core/setup.ts";
 import type { TavolaCapabilityProps } from "../props.ts";
 import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
+  buildGuidedSetupInput,
+  buildPitchSetupInput,
   CAMPAIGN_FIELD_LAYOUT,
   campaignDraftStorageKey,
   campaignFieldsOverLimit,
@@ -23,22 +33,48 @@ import {
   clientError,
   decideOpeningStartError,
   decideOpeningStartPayload,
+  decideSetupJobResume,
   decideTerminalFailure,
   emptyCampaignDraft,
-  jobFailureTitle,
+  formatElapsedTime,
   generateRequestId,
   isUnsupportedCampaignState,
+  jobFailureTitle,
+  markPitchStaleOnFieldEdit,
   newCampaignDraftStorageKey,
   openingStorageKey,
+  parseGuidedJobProposal,
+  parsePitchJobResult,
   parseStoredCampaignDraft,
   parseStoredOpeningState,
+  parseStoredSetupScratch,
+  pitchDraftLabel,
+  pitchErrorPlacement,
+  pollDelayMs,
   serializeCampaignDraft,
   serializeOpeningState,
+  serializeSetupScratch,
+  setupFormValidation,
+  setupJobErrorTitle,
+  setupScratchAfterConfirm,
+  setupScratchGuidedFailure,
+  setupScratchGuidedResult,
+  setupScratchPitchFailure,
+  setupScratchPitchResult,
+  setupScratchPitchSaved,
+  setupScratchSetAnswer,
+  setupScratchSetPitchDraft,
+  setupScratchSetSelection,
+  setupScratchStartGuided,
+  setupScratchStartPitchJob,
+  setupScratchStorageKey,
+  setupStartIntent,
   type CampaignDraftState,
   type CampaignState,
   type CampaignTextField,
   type MappedError,
   type OpeningStartDecision,
+  type SetupScratch,
   type StoredRoute,
 } from "../pure.ts";
 import {
@@ -59,13 +95,23 @@ const SETUP_FIELD_TEST_IDS: Readonly<Record<CampaignTextField, string>> = Object
   contentBoundaries: "setup-content-boundaries",
 });
 
+const SETUP_JOB_POLL_MS = 800;
+
 function readStoredDraft(campaignId: string | null): CampaignDraftState | null {
   const key = campaignId ? campaignDraftStorageKey(campaignId) : newCampaignDraftStorageKey();
   return parseStoredCampaignDraft(readSessionValue(key));
 }
 
+function readStoredSetupScratch(campaignId: string | null): SetupScratch {
+  return parseStoredSetupScratch(readSessionValue(setupScratchStorageKey(campaignId)));
+}
+
 function clearOpening(campaignId: string): void {
   writeSessionValue(openingStorageKey(campaignId), null);
+}
+
+function errorMessageText(error: unknown): string {
+  return clipText(error instanceof Error ? error.message : "The request failed.");
 }
 
 export function SetupView({
@@ -98,6 +144,14 @@ export function SetupView({
   const [draft, setDraft] = useState<CampaignDraftState>(
     () => readStoredDraft(initialCampaignId) ?? emptyCampaignDraft(),
   );
+  const [scratch, setScratch] = useState<SetupScratch>(() => readStoredSetupScratch(initialCampaignId));
+  const [guidedJob, setGuidedJob] = useState<SetupJobView | null>(null);
+  const [pitchJob, setPitchJob] = useState<SetupJobView | null>(null);
+  const [guidedError, setGuidedError] = useState<{ title: string; message: string } | null>(null);
+  const [pitchError, setPitchError] = useState<{ title: string; message: string } | null>(null);
+  const [guidedStarting, setGuidedStarting] = useState(false);
+  const [pitchStarting, setPitchStarting] = useState(false);
+  const [cancellingSetup, setCancellingSetup] = useState(false);
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [errorBox, setErrorBox] = useState<{ title: string; error: MappedError } | null>(null);
@@ -107,6 +161,8 @@ export function SetupView({
   const [connectionError, setConnectionError] = useState<MappedError | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
   const connectionResponse = useConnectionModel(draft.narratorConnectionId);
+  const scratchRef = useRef(scratch);
+  scratchRef.current = scratch;
 
   useEffect(() => {
     if (!loadedCampaignId) return;
@@ -141,6 +197,20 @@ export function SetupView({
               }
             : base,
         );
+        const storedScratchRaw = readSessionValue(setupScratchStorageKey(loadedCampaignId));
+        if (storedScratchRaw === null) {
+          setScratch((previous) => ({
+            ...previous,
+            pitchDraft: current.openingPlan ?? "",
+            pitchOrigin: "unknown",
+          }));
+        } else {
+          setScratch(parseStoredSetupScratch(storedScratchRaw));
+        }
+        setGuidedJob(null);
+        setPitchJob(null);
+        setGuidedError(null);
+        setPitchError(null);
         setErrorBox(null);
         setSaveNotice(null);
         setConflict(null);
@@ -165,11 +235,192 @@ export function SetupView({
     writeSessionValue(key, serializeCampaignDraft(draft));
   }, [activeCampaignId, blockedState, draft, status]);
 
+  useEffect(() => {
+    if (status !== "ready" || blockedState !== null) return;
+    writeSessionValue(setupScratchStorageKey(activeCampaignId), serializeSetupScratch(scratch));
+  }, [activeCampaignId, blockedState, scratch, status]);
+
+  // Rejoin a live Guided job by its stored job id after reload.
+  useEffect(() => {
+    const jobId = scratch.guidedJobId;
+    if (!jobId) {
+      setGuidedJob(null);
+      return;
+    }
+    if (status !== "ready" || blockedState !== null) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    let consecutiveErrors = 0;
+    const poll = async () => {
+      try {
+        const view = await getSetupJob(jobId);
+        if (cancelled) return;
+        consecutiveErrors = 0;
+        setGuidedJob(view);
+        if (view.status === "running") {
+          timer = window.setTimeout(() => void poll(), SETUP_JOB_POLL_MS);
+          return;
+        }
+        if (view.status === "completed") {
+          const result = view.result;
+          const data =
+            result && result.kind === "guided"
+              ? parseGuidedJobProposal(result.proposal, result.warnings)
+              : null;
+          if (!data) {
+            setScratch((previous) => setupScratchGuidedFailure(previous));
+            setGuidedError({
+              title: "The setup suggestion was not valid",
+              message:
+                "The setup suggestion did not match the required shape. Your form and previous proposal are kept.",
+            });
+            setGuidedJob(null);
+            onAnnounce("The setup suggestion was not valid. Your form is kept.");
+            return;
+          }
+          setScratch((previous) => setupScratchGuidedResult(previous, data));
+          setGuidedJob(null);
+          setGuidedError(null);
+          onAnnounce("Setup suggestion ready. Choose a character and answer the questions.");
+          return;
+        }
+        setScratch((previous) => setupScratchGuidedFailure(previous));
+        setGuidedError({
+          title: setupJobErrorTitle(view.error?.code),
+          message: view.error?.message ?? "The setup job did not finish. Your form is kept.",
+        });
+        setGuidedJob(null);
+        onAnnounce("The setup suggestion did not finish. Your form is kept.");
+      } catch (error: unknown) {
+        if (cancelled) return;
+        const mapped = toMappedError(error);
+        if (mapped.kind === "not_found") {
+          setScratch((previous) => setupScratchGuidedFailure(previous));
+          setGuidedError({
+            title: "The setup job expired",
+            message: "Start the guided setup again. Your form text is kept.",
+          });
+          setGuidedJob(null);
+          return;
+        }
+        if (mapped.kind === "network") {
+          consecutiveErrors += 1;
+          timer = window.setTimeout(() => void poll(), pollDelayMs(consecutiveErrors));
+          return;
+        }
+        setScratch((previous) => setupScratchGuidedFailure(previous));
+        setGuidedError({ title: "Could not get the setup job", message: mapped.message });
+        setGuidedJob(null);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [scratch.guidedJobId, status, blockedState, onAnnounce]);
+
+  // Rejoin a live Pitch job by its stored job id after reload.
+  useEffect(() => {
+    const jobId = scratch.pitchJobId;
+    if (!jobId) {
+      setPitchJob(null);
+      return;
+    }
+    if (status !== "ready" || blockedState !== null) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    let consecutiveErrors = 0;
+    const poll = async () => {
+      try {
+        const view = await getSetupJob(jobId);
+        if (cancelled) return;
+        consecutiveErrors = 0;
+        setPitchJob(view);
+        if (view.status === "running") {
+          timer = window.setTimeout(() => void poll(), SETUP_JOB_POLL_MS);
+          return;
+        }
+        if (view.status === "completed") {
+          const result = view.result;
+          const data =
+            result && result.kind === "pitch" ? parsePitchJobResult(result.pitch, result.warnings) : null;
+          if (!data) {
+            setScratch((previous) => setupScratchPitchFailure(previous));
+            setPitchError({
+              title: "The Story pitch was not valid",
+              message: "The Story pitch did not match the required shape. Your previous pitch is kept.",
+            });
+            setPitchJob(null);
+            onAnnounce("The Story pitch was not valid. Your previous pitch is kept.");
+            return;
+          }
+          setScratch((previous) => setupScratchPitchResult(previous, data));
+          setPitchJob(null);
+          setPitchError(null);
+          onAnnounce("Story pitch ready. Review it before you continue.");
+          return;
+        }
+        setScratch((previous) => setupScratchPitchFailure(previous));
+        setPitchError({
+          title: setupJobErrorTitle(view.error?.code),
+          message: view.error?.message ?? "The Story pitch did not finish. Your previous pitch is kept.",
+        });
+        setPitchJob(null);
+        onAnnounce("The Story pitch did not finish. Your previous pitch is kept.");
+      } catch (error: unknown) {
+        if (cancelled) return;
+        const mapped = toMappedError(error);
+        if (mapped.kind === "not_found") {
+          setScratch((previous) => setupScratchPitchFailure(previous));
+          setPitchError({
+            title: "The pitch job expired",
+            message: "Start a new pitch or retry. Your form text and previous pitch are kept.",
+          });
+          setPitchJob(null);
+          return;
+        }
+        if (mapped.kind === "network") {
+          consecutiveErrors += 1;
+          timer = window.setTimeout(() => void poll(), pollDelayMs(consecutiveErrors));
+          return;
+        }
+        setScratch((previous) => setupScratchPitchFailure(previous));
+        setPitchError({ title: "Could not get the pitch status", message: mapped.message });
+        setPitchJob(null);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [scratch.pitchJobId, status, blockedState, onAnnounce]);
+
   const busy = saving || starting;
   const headTurnId = progress?.headTurnId ?? null;
   const canEdit =
     status === "ready" && blockedState === null && campaignState !== "running" && headTurnId === null;
-  const overLimit = campaignFieldsOverLimit(draft.fields).length > 0;
+  const pitchLength = codePointLength(scratch.pitchDraft);
+  const pitchOver = pitchLength > CAMPAIGN_LIMITS.openingPlanMax;
+  const pitchShowCounter = pitchLength > CAMPAIGN_LIMITS.openingPlanMax * 0.8;
+  const overLimit = campaignFieldsOverLimit(draft.fields).length > 0 || pitchOver;
+  const guidedRunning = guidedJob?.status === "running" || scratch.guidedJobId !== null;
+  const pitchRunning = pitchJob?.status === "running" || scratch.pitchJobId !== null;
+  const setupJobBusy = guidedRunning || pitchRunning || guidedStarting || pitchStarting;
+  const fieldsOver = campaignFieldsOverLimit(draft.fields).length > 0;
+  const requestLength = codePointLength(scratch.request);
+  const requestOver = requestLength > GUIDED_LIMITS.requestMax;
+  const guidedFeedbackLength = codePointLength(scratch.guidedFeedback);
+  const guidedFeedbackOver = guidedFeedbackLength > GUIDED_LIMITS.feedbackMax;
+  const pitchFeedbackLength = codePointLength(scratch.pitchFeedback);
+  const pitchFeedbackOver = pitchFeedbackLength > PITCH_LIMITS.feedbackMax;
+  const resume = decideSetupJobResume(scratch);
+  const formValidation = setupFormValidation(draft.fields, scratch.pitchDraft, draft.narratorConnectionId);
+  const startLabel = scratch.pitchDraft.trim().length > 0 ? "Start campaign" : "Continue to pitch";
+  const pitchDraftDisplay =
+    scratch.pitchDraft.trim().length > 0 ? pitchDraftLabel(scratch.pitchOrigin) : null;
+  const pitchErrorSurface = pitchErrorPlacement(scratch.stage, pitchError !== null);
 
   const announce = (message: string) => onAnnounce(message);
 
@@ -181,7 +432,9 @@ export function SetupView({
       announce("This campaign changed elsewhere. Your edits were not saved.");
       return;
     }
-    setErrorBox({ title: "Could not save the campaign", error: mapped });
+    const title =
+      mapped.kind === "pitch_locked" ? "The Story pitch is locked" : "Could not save the campaign";
+    setErrorBox({ title, error: mapped });
     announce(
       mapped.kind === "validation"
         ? "Campaign was not saved. Check the form errors."
@@ -191,14 +444,18 @@ export function SetupView({
 
   const persistDraft = async (
     notifySaved: boolean,
+    options: { openingPlan?: string } = {},
   ): Promise<{ ok: true; campaignId: string; revision: number } | { ok: false }> => {
     setErrorBox(null);
     setSaveNotice(null);
+    const targetPitch =
+      options.openingPlan !== undefined ? options.openingPlan : scratchRef.current.pitchDraft;
     try {
       if (!activeCampaignId) {
         const response = await createCampaign({
           ...draft.fields,
           narratorConnectionId: draft.narratorConnectionId,
+          openingPlan: targetPitch,
         });
         const current = response.campaign;
         const campaignId = current.id;
@@ -210,6 +467,7 @@ export function SetupView({
         setProgress(null);
         setDraft(nextDraft);
         writeSessionValue(newCampaignDraftStorageKey(), null);
+        writeSessionValue(setupScratchStorageKey(null), null);
         writeSessionValue(campaignDraftStorageKey(campaignId), serializeCampaignDraft(nextDraft));
         onRouteChange({ screen: "setup", campaignId });
         if (notifySaved) {
@@ -225,6 +483,10 @@ export function SetupView({
       const patch: CampaignPatchInput = { expectedRevision: revision, ...changes };
       if (draft.narratorConnectionId !== campaign.narratorConnectionId) {
         patch.narratorConnectionId = draft.narratorConnectionId;
+        changeCount += 1;
+      }
+      if (targetPitch !== (campaign.openingPlan ?? "")) {
+        patch.openingPlan = targetPitch;
         changeCount += 1;
       }
       if (changeCount === 0) {
@@ -269,7 +531,6 @@ export function SetupView({
     }
     if (decision.action === "terminal") {
       if (decideTerminalFailure(decision.code).action === "confirm") {
-        // Keep the stored request and hand off to Play, which offers Check again.
         announce("The result is not confirmed yet. Check again in Play.");
         onEnterPlay(campaignId);
         return;
@@ -304,7 +565,6 @@ export function SetupView({
       return;
     }
     if (decision.action === "turn_lost") {
-      // Terminal: drop the stored request. Setup does not replay it.
       clearOpening(campaignId);
       setErrorBox({ title: "The opening was lost", error: clientError(decision.message) });
       announce("The opening was lost. Its turn could not be loaded.");
@@ -321,8 +581,31 @@ export function SetupView({
     announce(`The opening did not start. ${clipText(decision.error.message)}`);
   };
 
+  const beginOpening = async (campaignId: string) => {
+    const stored = parseStoredOpeningState(readSessionValue(openingStorageKey(campaignId)));
+    let requestId = stored.requestId;
+    if (!requestId) {
+      requestId = generateRequestId();
+      writeSessionValue(openingStorageKey(campaignId), serializeOpeningState({ requestId, jobId: null }));
+    }
+    try {
+      const payload = await startOpening(campaignId, requestId);
+      applyStartDecision(decideOpeningStartPayload(payload), campaignId, requestId);
+    } catch (error: unknown) {
+      applyStartDecision(decideOpeningStartError(toMappedError(error)), campaignId, requestId);
+    }
+  };
+
   const save = async () => {
-    if (saving || starting || connectionBusy || conflict !== null || !canEdit || overLimit) return;
+    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit || overLimit)
+      return;
+    if (formValidation.pitchOver) {
+      setErrorBox({
+        title: "Check the setup fields",
+        error: clientError(formValidation.message ?? "", "validation"),
+      });
+      return;
+    }
     setSaving(true);
     try {
       await persistDraft(true);
@@ -331,34 +614,268 @@ export function SetupView({
     }
   };
 
-  const start = async () => {
-    if (saving || starting || connectionBusy || conflict !== null || !canEdit || overLimit) return;
-    if (!draft.narratorConnectionId) {
-      const mapped = clientError("Choose a Narrator connection before you start the campaign.", "validation");
-      setErrorBox({ title: "Could not start the opening", error: mapped });
-      announce(mapped.message);
+  const runPitchJob = async (attempt: { previousPitch: string | null; feedback: string }) => {
+    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit) return;
+    if (!formValidation.ok) {
+      setErrorBox({
+        title: "Check the setup fields",
+        error: clientError(formValidation.message ?? "Check the form fields.", "validation"),
+      });
+      announce(formValidation.message ?? "Check the form fields.");
+      return;
+    }
+    const input = buildPitchSetupInput({
+      connectionId: draft.narratorConnectionId,
+      fields: draft.fields,
+      proposal: scratch.proposal,
+      selection: scratch.selection,
+      answers: scratch.answers,
+      previousPitch: attempt.previousPitch,
+      feedback: attempt.feedback,
+    });
+    if (!input) {
+      setPitchError({
+        title: "Choose a Narrator connection",
+        message: "Choose a Narrator connection before you start the Story pitch.",
+      });
+      return;
+    }
+    setPitchStarting(true);
+    setPitchError(null);
+    setErrorBox(null);
+    setSaveNotice(null);
+    try {
+      const started = await startPitchSetup(input);
+      setScratch((previous) => setupScratchStartPitchJob(previous, started.jobId, attempt));
+      announce("Writing the Story pitch.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      setPitchError({ title: "Could not start the Story pitch", message: mapped.message });
+      announce(`The Story pitch did not start. ${clipText(mapped.message)}`);
+    } finally {
+      setPitchStarting(false);
+    }
+  };
+
+  const startTypedOrPitch = async () => {
+    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit || overLimit) {
+      return;
+    }
+    if (!formValidation.ok) {
+      setErrorBox({
+        title: "Check the setup fields",
+        error: clientError(formValidation.message ?? "Check the form fields.", "validation"),
+      });
+      announce(formValidation.message ?? "Check the form fields.");
+      return;
+    }
+    const intent = setupStartIntent(scratch);
+    if (intent.action === "typed_pitch") {
+      setStarting(true);
+      try {
+        const saved = await persistDraft(false, { openingPlan: intent.pitch });
+        if (!saved.ok) return;
+        await beginOpening(saved.campaignId);
+      } finally {
+        setStarting(false);
+      }
+      return;
+    }
+    if (intent.action === "review_proposal") {
+      setScratch((previous) => ({ ...previous, stage: "review" }));
+      setErrorBox(null);
+      announce(
+        intent.stale
+          ? "The Story pitch may be out of date. Review it or request a new pitch."
+          : "Review the Story pitch before you start.",
+      );
       return;
     }
     setStarting(true);
     try {
       const saved = await persistDraft(false);
       if (!saved.ok) return;
-      const campaignId = saved.campaignId;
-      const stored = parseStoredOpeningState(readSessionValue(openingStorageKey(campaignId)));
-      let requestId = stored.requestId;
-      if (!requestId) {
-        requestId = generateRequestId();
-        writeSessionValue(openingStorageKey(campaignId), serializeOpeningState({ requestId, jobId: null }));
-      }
-      try {
-        const payload = await startOpening(campaignId, requestId);
-        applyStartDecision(decideOpeningStartPayload(payload), campaignId, requestId);
-      } catch (error: unknown) {
-        applyStartDecision(decideOpeningStartError(toMappedError(error)), campaignId, requestId);
-      }
+      await runPitchJob({ previousPitch: null, feedback: "" });
     } finally {
       setStarting(false);
     }
+  };
+
+  const approvePitch = async (start: boolean) => {
+    const proposal = scratch.pitchProposal;
+    if (!proposal) return;
+    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit) return;
+    const validation = setupFormValidation(draft.fields, proposal.rendered, draft.narratorConnectionId);
+    if (!validation.ok) {
+      setErrorBox({
+        title: "Check the setup fields",
+        error: clientError(validation.message ?? "Check the form fields.", "validation"),
+      });
+      announce(validation.message ?? "Check the form fields.");
+      return;
+    }
+    setStarting(true);
+    setErrorBox(null);
+    setSaveNotice(null);
+    setPitchError(null);
+    try {
+      const saved = await persistDraft(false, { openingPlan: proposal.rendered });
+      if (!saved.ok) return;
+      setScratch((previous) => setupScratchPitchSaved(previous, proposal.rendered));
+      if (!start) {
+        setSaveNotice("Story pitch saved.");
+        announce("Story pitch saved.");
+        return;
+      }
+      await beginOpening(saved.campaignId);
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const startGuided = async (mode: "propose" | "refine") => {
+    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit) return;
+    if (fieldsOver) {
+      setGuidedError({
+        title: "Check the setup fields",
+        message: "Shorten the fields that are over their limit.",
+      });
+      return;
+    }
+    if (mode === "propose" && requestOver) {
+      setGuidedError({
+        title: "Check the request",
+        message: "The setup request can have at most 2000 characters.",
+      });
+      return;
+    }
+    if (mode === "refine") {
+      if (guidedFeedbackOver) {
+        setGuidedError({
+          title: "Check the feedback",
+          message: "Feedback can have at most 2000 characters.",
+        });
+        return;
+      }
+      if (!scratch.proposal || !scratch.selection) {
+        setGuidedError({
+          title: "Choose a character first",
+          message: "Choose a character or Keep mine before you refine the suggestion.",
+        });
+        return;
+      }
+    }
+    const input = buildGuidedSetupInput({
+      connectionId: draft.narratorConnectionId ?? "",
+      mode,
+      fields: draft.fields,
+      request: scratch.request,
+      proposal: scratch.proposal,
+      selection: scratch.selection,
+      answers: scratch.answers,
+      feedback: scratch.guidedFeedback,
+    });
+    if (!input) {
+      setGuidedError({
+        title: "Choose a Narrator connection",
+        message: "Choose a Narrator connection before you start guided setup.",
+      });
+      return;
+    }
+    setGuidedStarting(true);
+    setGuidedError(null);
+    try {
+      const started = await startGuidedSetup(input);
+      setScratch((previous) => setupScratchStartGuided(previous, mode, started.jobId));
+      announce(mode === "propose" ? "Proposing setup." : "Refining setup.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      setGuidedError({ title: "Could not start guided setup", message: mapped.message });
+      announce(`Guided setup did not start. ${clipText(mapped.message)}`);
+    } finally {
+      setGuidedStarting(false);
+    }
+  };
+
+  const confirmGuided = () => {
+    if (!scratch.proposal) return;
+    if (!scratch.selection) {
+      setGuidedError({
+        title: "Choose a character or Keep mine",
+        message: "Choose a character or Keep mine before you confirm.",
+      });
+      return;
+    }
+    const answers = scratch.proposal.questions.map((_, index) => scratch.answers[index] ?? "");
+    const result = confirmGuidedSetup({
+      current: draft.fields,
+      proposal: scratch.proposal,
+      selection: scratch.selection,
+      answers,
+    });
+    if (!result.ok) {
+      const messages = result.errors.map((entry) => clipText(entry.message || entry.code, 240));
+      setGuidedError({
+        title: "Check the setup fields",
+        message: messages[0] ?? "The setup fields are not valid.",
+      });
+      return;
+    }
+    setGuidedError(null);
+    setDraft((previous) => ({ ...previous, fields: { ...previous.fields, ...result.fields } }));
+    setScratch((previous) => setupScratchAfterConfirm(previous));
+    setErrorBox(null);
+    setSaveNotice(null);
+    announce("Setup fields filled. Review them before you continue.");
+  };
+
+  const cancelCurrentSetupJob = async () => {
+    const current = scratchRef.current;
+    const jobId = current.pitchJobId ?? current.guidedJobId;
+    if (!jobId || cancellingSetup) return;
+    setCancellingSetup(true);
+    const isPitch = current.pitchJobId !== null;
+    try {
+      const view = await cancelSetupJob(jobId);
+      if (isPitch) {
+        setScratch((previous) => setupScratchPitchFailure(previous));
+        setPitchError({
+          title: setupJobErrorTitle(view.error?.code ?? "cancelled"),
+          message: view.error?.message ?? "The Story pitch was cancelled.",
+        });
+        setPitchJob(null);
+        announce("The Story pitch was cancelled. Your form and previous pitch are kept.");
+      } else {
+        setScratch((previous) => setupScratchGuidedFailure(previous));
+        setGuidedError({
+          title: setupJobErrorTitle(view.error?.code ?? "cancelled"),
+          message: view.error?.message ?? "The setup job was cancelled.",
+        });
+        setGuidedJob(null);
+        announce("The setup job was cancelled. Your form is kept.");
+      }
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (isPitch) {
+        setPitchError({ title: "Could not cancel the Story pitch", message: mapped.message });
+      } else {
+        setGuidedError({ title: "Could not cancel the setup job", message: mapped.message });
+      }
+      announce(`The job was not cancelled. ${clipText(mapped.message)}`);
+    } finally {
+      setCancellingSetup(false);
+    }
+  };
+
+  const retryGuided = async () => {
+    if (!scratch.guidedJobMode) return;
+    await startGuided(scratch.guidedJobMode);
+  };
+
+  const retryPitch = async () => {
+    const attempt = scratch.pitchAttempt;
+    if (!attempt) return;
+    await runPitchJob({ previousPitch: attempt.previousPitch, feedback: attempt.feedback });
   };
 
   const pickConnection = capabilityProps.ui?.pickConnection;
@@ -401,22 +918,47 @@ export function SetupView({
   };
 
   const reloadLatest = () => {
-    if (activeCampaignId) writeSessionValue(campaignDraftStorageKey(activeCampaignId), null);
+    if (activeCampaignId) {
+      writeSessionValue(campaignDraftStorageKey(activeCampaignId), null);
+      writeSessionValue(setupScratchStorageKey(activeCampaignId), null);
+    } else {
+      writeSessionValue(setupScratchStorageKey(null), null);
+    }
+    setScratch((previous) => {
+      const savedPitch = typeof campaign?.openingPlan === "string" ? campaign.openingPlan : null;
+      return {
+        ...parseStoredSetupScratch(null),
+        pitchDraft: savedPitch ?? previous.pitchDraft,
+        pitchOrigin: savedPitch !== null ? "unknown" : previous.pitchOrigin,
+      };
+    });
     setConflict(null);
     setErrorBox(null);
     setSaveNotice(null);
     setConnectionError(null);
     setConnectionNotice(null);
+    setGuidedError(null);
+    setPitchError(null);
+    setGuidedJob(null);
+    setPitchJob(null);
     setReloadKey((value) => value + 1);
   };
 
   const updateField = (field: CampaignTextField, value: string) => {
     if (busy) return;
     setDraft((previous) => ({ ...previous, fields: { ...previous.fields, [field]: value } }));
+    setScratch((previous) => markPitchStaleOnFieldEdit(previous));
     setErrorBox(null);
     setSaveNotice(null);
     setConnectionError(null);
     setConnectionNotice(null);
+  };
+
+  const updatePitchDraft = (value: string) => {
+    if (busy) return;
+    setScratch((previous) => setupScratchSetPitchDraft(previous, value));
+    setErrorBox(null);
+    setSaveNotice(null);
   };
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -426,6 +968,458 @@ export function SetupView({
 
   const issuePaths = new Set(errorBox?.error.issues.map((issue) => issue.path) ?? []);
   const hasIssue = (field: CampaignTextField) => issuePaths.has(field);
+
+  const renderGuidedPanel = () => (
+    <section className="tavola-section" aria-labelledby="tavola-guided-heading" data-testid="guided-setup">
+      <h3 id="tavola-guided-heading">Guided setup</h3>
+      <p className="tavola-muted">
+        Describe the game you want. Propose suggests setup fields, characters, and questions. You can refine
+        the suggestion, then confirm it into the setup form.
+      </p>
+      {guidedError ? (
+        <div data-testid="guided-error">
+          <ErrorBox
+            title={guidedError.title}
+            error={clientError(guidedError.message)}
+            testId="guided-error-box"
+          >
+            {scratch.guidedJobMode && !guidedRunning ? (
+              <div className="tavola-actions">
+                <button
+                  type="button"
+                  data-testid="guided-retry"
+                  onClick={() => void retryGuided()}
+                  disabled={guidedStarting || saving || starting}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : null}
+          </ErrorBox>
+        </div>
+      ) : null}
+      {guidedRunning ? (
+        <div className="tavola-notice" data-testid="guided-running">
+          <p className="tavola-label">
+            {scratch.guidedJobMode === "refine" ? "Refining the setup suggestion" : "Proposing setup"}
+          </p>
+          <p>
+            Elapsed time:{" "}
+            <span data-testid="guided-elapsed">{formatElapsedTime(guidedJob?.elapsedMs ?? 0)}</span>
+          </p>
+          <div className="tavola-actions">
+            <button
+              type="button"
+              data-testid="guided-cancel"
+              onClick={() => void cancelCurrentSetupJob()}
+              disabled={cancellingSetup}
+            >
+              {cancellingSetup ? "Cancelling..." : "Cancel"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div className="tavola-field">
+        <label htmlFor="tavola-guided-request">Setup request</label>
+        <p className="tavola-muted" data-testid="guided-request-help">
+          A setting, a kind of experience, or a character idea. Up to 2000 characters.
+        </p>
+        <textarea
+          id="tavola-guided-request"
+          data-testid="guided-request"
+          rows={3}
+          value={scratch.request}
+          readOnly={busy || guidedStarting}
+          aria-invalid={requestOver || undefined}
+          onChange={(event) => {
+            const value = event.target.value;
+            setScratch((previous) => ({ ...previous, request: value }));
+            setGuidedError(null);
+          }}
+        />
+        {requestLength > GUIDED_LIMITS.requestMax * 0.8 ? (
+          <p className="tavola-muted" data-testid="guided-request-count">
+            {requestLength} / {GUIDED_LIMITS.requestMax}
+          </p>
+        ) : null}
+        {requestOver ? (
+          <p className="tavola-error-text" data-testid="guided-request-error">
+            Setup request can have at most 2000 characters.
+          </p>
+        ) : null}
+      </div>
+      <div className="tavola-actions">
+        <button
+          type="button"
+          data-testid="guided-propose"
+          onClick={() => void startGuided("propose")}
+          disabled={
+            saving ||
+            starting ||
+            setupJobBusy ||
+            connectionBusy ||
+            conflict !== null ||
+            fieldsOver ||
+            requestOver ||
+            !draft.narratorConnectionId
+          }
+        >
+          {guidedStarting && scratch.guidedJobMode !== "refine" ? "Proposing..." : "Propose setup"}
+        </button>
+      </div>
+      {scratch.proposal ? (
+        <div className="tavola-stack" data-testid="guided-proposal">
+          {scratch.proposal.fields ? (
+            <div data-testid="guided-suggested-fields">
+              <h4>Suggested setup fields</h4>
+              <ul className="tavola-list">
+                {Object.entries(scratch.proposal.fields).map(([field, value]) => (
+                  <li key={field}>
+                    <span className="tavola-label">{field}:</span> {value}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <fieldset>
+            <legend>Choose a character</legend>
+            <div className="tavola-card-list">
+              {scratch.proposal.characters.map((character, index) => (
+                <label className="tavola-card" key={`${character.name}:${index}`}>
+                  <span>
+                    <input
+                      type="radio"
+                      name="tavola-guided-character"
+                      data-testid={`guided-character-${index}`}
+                      checked={
+                        scratch.selection !== null &&
+                        "characterIndex" in scratch.selection &&
+                        scratch.selection.characterIndex === index
+                      }
+                      disabled={busy || guidedRunning}
+                      onChange={() =>
+                        setScratch((previous) =>
+                          setupScratchSetSelection(previous, { characterIndex: index }),
+                        )
+                      }
+                    />{" "}
+                    <strong data-testid={`guided-character-name-${index}`}>{character.name}</strong>
+                  </span>
+                  <span data-testid={`guided-character-description-${index}`}>{character.description}</span>
+                  <span>
+                    <span className="tavola-label">Hook:</span>{" "}
+                    <span data-testid={`guided-character-hook-${index}`}>{character.hook}</span>
+                  </span>
+                  <span>
+                    <span className="tavola-label">Drive:</span>{" "}
+                    <span data-testid={`guided-character-drive-${index}`}>{character.drive}</span>
+                  </span>
+                </label>
+              ))}
+              <label className="tavola-card">
+                <span>
+                  <input
+                    type="radio"
+                    name="tavola-guided-character"
+                    data-testid="guided-character-keep"
+                    checked={scratch.selection !== null && "keepMine" in scratch.selection}
+                    disabled={busy || guidedRunning}
+                    onChange={() =>
+                      setScratch((previous) => setupScratchSetSelection(previous, { keepMine: true }))
+                    }
+                  />{" "}
+                  <strong>Keep mine</strong>
+                </span>
+                {scratch.proposal.yourHook ? (
+                  <span data-testid="guided-your-hook">
+                    <span className="tavola-label">Suggested hook for your character:</span>{" "}
+                    {scratch.proposal.yourHook}
+                  </span>
+                ) : null}
+              </label>
+            </div>
+          </fieldset>
+          <div>
+            <h4>Questions</h4>
+            {scratch.proposal.questions.map((question, questionIndex) => {
+              const answer = scratch.answers[questionIndex] ?? "";
+              const inputId = `tavola-guided-answer-${questionIndex}`;
+              return (
+                <fieldset
+                  key={`${question.text}:${questionIndex}`}
+                  data-testid={`guided-question-${questionIndex}`}
+                >
+                  <legend>{question.text}</legend>
+                  <div className="tavola-stack">
+                    {question.options.map((option, optionIndex) => (
+                      <label key={option} className="tavola-radio">
+                        <input
+                          type="radio"
+                          name={`tavola-guided-question-${questionIndex}`}
+                          data-testid={`guided-question-${questionIndex}-option-${optionIndex}`}
+                          checked={answer === option}
+                          disabled={busy || guidedRunning}
+                          onChange={() =>
+                            setScratch((previous) => setupScratchSetAnswer(previous, questionIndex, option))
+                          }
+                        />{" "}
+                        {option}
+                      </label>
+                    ))}
+                  </div>
+                  <label htmlFor={inputId}>{`Free text for question ${questionIndex + 1}`}</label>
+                  <input
+                    id={inputId}
+                    type="text"
+                    data-testid={`guided-question-${questionIndex}-text`}
+                    value={answer}
+                    maxLength={GUIDED_LIMITS.answerMax}
+                    readOnly={busy || guidedRunning}
+                    onChange={(event) =>
+                      setScratch((previous) =>
+                        setupScratchSetAnswer(previous, questionIndex, event.target.value),
+                      )
+                    }
+                  />
+                </fieldset>
+              );
+            })}
+          </div>
+          {scratch.proposalWarnings.length > 0 ? (
+            <ul className="tavola-notice-list" data-testid="guided-warnings">
+              {scratch.proposalWarnings.map((warning, index) => (
+                <li key={`${warning}:${index}`}>{warning}</li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="tavola-field">
+            <label htmlFor="tavola-guided-feedback">Refine feedback (optional)</label>
+            <textarea
+              id="tavola-guided-feedback"
+              data-testid="guided-feedback"
+              rows={2}
+              value={scratch.guidedFeedback}
+              readOnly={busy || guidedStarting}
+              aria-invalid={guidedFeedbackOver || undefined}
+              onChange={(event) => {
+                const value = event.target.value;
+                setScratch((previous) => ({ ...previous, guidedFeedback: value }));
+                setGuidedError(null);
+              }}
+            />
+            {guidedFeedbackOver ? (
+              <p className="tavola-error-text" data-testid="guided-feedback-error">
+                Feedback can have at most 2000 characters.
+              </p>
+            ) : null}
+          </div>
+          <div className="tavola-actions">
+            <button
+              type="button"
+              data-testid="guided-refine"
+              onClick={() => void startGuided("refine")}
+              disabled={
+                saving ||
+                starting ||
+                setupJobBusy ||
+                connectionBusy ||
+                conflict !== null ||
+                fieldsOver ||
+                guidedFeedbackOver ||
+                !scratch.selection ||
+                !draft.narratorConnectionId
+              }
+            >
+              Refine setup
+            </button>
+            <button
+              type="button"
+              className="tavola-primary"
+              data-testid="guided-confirm"
+              onClick={confirmGuided}
+              disabled={saving || starting || setupJobBusy || conflict !== null || !scratch.selection}
+            >
+              Confirm
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+
+  const renderPitchReview = () => (
+    <section
+      className="tavola-section"
+      aria-labelledby="tavola-pitch-review-heading"
+      data-testid="pitch-review"
+    >
+      <h3 id="tavola-pitch-review-heading">Story pitch</h3>
+      <p className="tavola-muted">
+        Review the Story pitch. Tavola saves this exact text before the opening starts.
+      </p>
+      {errorBox ? (
+        <ErrorBox
+          title={errorBox.title}
+          error={errorBox.error}
+          testId="pitch-save-error"
+          reason={errorBox.error.code ?? errorBox.error.kind}
+        />
+      ) : null}
+      {pitchRunning ? (
+        <div className="tavola-notice" data-testid="pitch-running">
+          <p className="tavola-label">Writing the Story pitch</p>
+          <p>
+            Elapsed time:{" "}
+            <span data-testid="pitch-elapsed">{formatElapsedTime(pitchJob?.elapsedMs ?? 0)}</span>
+          </p>
+          <div className="tavola-actions">
+            <button
+              type="button"
+              data-testid="pitch-cancel"
+              onClick={() => void cancelCurrentSetupJob()}
+              disabled={cancellingSetup}
+            >
+              {cancellingSetup ? "Cancelling..." : "Cancel"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {pitchErrorSurface === "review" && pitchError ? (
+        <div data-testid="pitch-error">
+          <ErrorBox title={pitchError.title} error={clientError(pitchError.message)} testId="pitch-error-box">
+            {!pitchRunning ? (
+              <div className="tavola-actions">
+                {scratch.pitchAttempt ? (
+                  <button
+                    type="button"
+                    className="tavola-primary"
+                    data-testid="pitch-retry"
+                    onClick={() => void retryPitch()}
+                    disabled={pitchStarting || saving || starting || setupJobBusy}
+                  >
+                    Retry
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  data-testid="pitch-error-edit-setup"
+                  onClick={() => {
+                    setScratch((previous) => ({ ...previous, stage: "edit" }));
+                    setPitchError(null);
+                  }}
+                  disabled={busy || pitchRunning}
+                >
+                  Edit setup
+                </button>
+              </div>
+            ) : null}
+          </ErrorBox>
+        </div>
+      ) : null}
+      {scratch.pitchStale ? (
+        <p className="tavola-notice" data-testid="pitch-stale">
+          pitch may be out of date: New pitch
+        </p>
+      ) : null}
+      {scratch.pitchProposal ? (
+        <>
+          <pre className="tavola-pitch" data-testid="pitch-rendered">
+            {scratch.pitchProposal.rendered}
+          </pre>
+          {scratch.pitchProposal.warnings.length > 0 ? (
+            <ul className="tavola-notice-list" data-testid="pitch-warnings">
+              {scratch.pitchProposal.warnings.map((warning, index) => (
+                <li key={`${warning}:${index}`}>{warning}</li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="tavola-actions">
+            <button
+              type="button"
+              className="tavola-primary"
+              data-testid="pitch-approve-start"
+              onClick={() => void approvePitch(true)}
+              disabled={saving || starting || pitchRunning || conflict !== null}
+            >
+              {starting ? "Starting..." : "Approve and start"}
+            </button>
+            <button
+              type="button"
+              data-testid="pitch-save-only"
+              onClick={() => void approvePitch(false)}
+              disabled={saving || starting || pitchRunning || conflict !== null}
+            >
+              Save without starting
+            </button>
+            <button
+              type="button"
+              data-testid="pitch-edit-setup"
+              onClick={() => {
+                setScratch((previous) => ({ ...previous, stage: "edit" }));
+                setPitchError(null);
+              }}
+              disabled={pitchRunning}
+            >
+              Edit setup
+            </button>
+          </div>
+        </>
+      ) : !pitchRunning ? (
+        <p className="tavola-muted" data-testid="pitch-empty">
+          No Story pitch is ready. Start a new pitch or type your own in Edit setup.
+        </p>
+      ) : null}
+      {!pitchRunning ? (
+        <div className="tavola-field">
+          <label htmlFor="tavola-pitch-feedback">Pitch feedback (optional)</label>
+          <p className="tavola-muted" data-testid="pitch-feedback-help">
+            Tell Tavola what to keep or change. Up to 2000 characters.
+          </p>
+          <textarea
+            id="tavola-pitch-feedback"
+            data-testid="pitch-feedback"
+            rows={3}
+            value={scratch.pitchFeedback}
+            readOnly={busy || pitchStarting}
+            aria-invalid={pitchFeedbackOver || undefined}
+            onChange={(event) => {
+              const value = event.target.value;
+              setScratch((previous) => ({ ...previous, pitchFeedback: value }));
+              setPitchError(null);
+            }}
+          />
+          {pitchFeedbackOver ? (
+            <p className="tavola-error-text" data-testid="pitch-feedback-error">
+              Pitch feedback can have at most 2000 characters.
+            </p>
+          ) : null}
+          <div className="tavola-actions">
+            <button
+              type="button"
+              data-testid="pitch-new"
+              onClick={() =>
+                void runPitchJob({
+                  previousPitch: scratch.pitchProposal?.rendered ?? null,
+                  feedback: scratch.pitchFeedback,
+                })
+              }
+              disabled={
+                saving ||
+                starting ||
+                setupJobBusy ||
+                connectionBusy ||
+                conflict !== null ||
+                pitchFeedbackOver ||
+                !formValidation.ok
+              }
+            >
+              {pitchStarting ? "Starting..." : "New pitch"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
 
   return (
     <section className="tavola-section" aria-labelledby="tavola-setup-heading" data-testid="setup-screen">
@@ -502,113 +1496,208 @@ export function SetupView({
             </div>
           ) : null}
 
-          <form
-            className="tavola-form"
-            onSubmit={onSubmit}
-            noValidate
-            aria-busy={busy || undefined}
-            aria-describedby={errorBox ? "tavola-setup-errors" : undefined}
-          >
-            {errorBox ? (
-              <div id="tavola-setup-errors">
-                <ErrorBox
-                  title={errorBox.title}
-                  error={errorBox.error}
-                  testId="setup-error"
-                  reason={errorBox.error.code ?? errorBox.error.kind}
-                />
-              </div>
-            ) : null}
+          {resume.action === "rejoin" && scratch.stage !== "review" && scratch.stage !== "guided" ? (
+            <p className="tavola-muted" data-testid="setup-job-rejoin">
+              Rejoining a setup job.
+            </p>
+          ) : null}
 
-            {CAMPAIGN_FIELD_LAYOUT.map(({ field }) => (
-              <CampaignFieldInput
-                key={field}
-                field={field}
-                inputId={`tavola-setup-${field}`}
-                testId={SETUP_FIELD_TEST_IDS[field]}
-                value={draft.fields[field]}
-                onChange={(value) => updateField(field, value)}
-                readOnly={busy}
-                invalid={hasIssue(field) || undefined}
-              />
-            ))}
+          {scratch.stage === "review" ? (
+            renderPitchReview()
+          ) : (
+            <form
+              className="tavola-form"
+              onSubmit={onSubmit}
+              noValidate
+              aria-busy={busy || undefined}
+              aria-describedby={errorBox ? "tavola-setup-errors" : undefined}
+              data-testid="setup-form"
+            >
+              {errorBox ? (
+                <div id="tavola-setup-errors">
+                  <ErrorBox
+                    title={errorBox.title}
+                    error={errorBox.error}
+                    testId="setup-error"
+                    reason={errorBox.error.code ?? errorBox.error.kind}
+                  />
+                </div>
+              ) : null}
 
-            <div className="tavola-section" aria-labelledby="tavola-setup-narrator-heading">
-              <h3 id="tavola-setup-narrator-heading">Narrator connection</h3>
-              <ConnectionModelLines
-                connectionId={draft.narratorConnectionId}
-                response={connectionResponse}
-                testIdPrefix="setup"
-                connectionLabel="Connection"
-              />
-              {typeof pickConnection !== "function" ? (
-                <p className="tavola-notice">
-                  Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara
-                  Engine to choose a Narrator connection.
-                </p>
+              {pitchErrorSurface === "edit" && pitchError ? (
+                <div data-testid="setup-pitch-error">
+                  <ErrorBox
+                    title={pitchError.title}
+                    error={clientError(pitchError.message)}
+                    testId="setup-pitch-error-box"
+                  />
+                </div>
+              ) : null}
+
+              {scratch.stage === "guided" ? (
+                renderGuidedPanel()
               ) : (
                 <div className="tavola-actions">
                   <button
                     type="button"
-                    data-testid="setup-connection-picker"
-                    onClick={() => void chooseConnection()}
-                    disabled={connectionBusy || busy || conflict !== null}
+                    data-testid="setup-open-guided"
+                    onClick={() => {
+                      setScratch((previous) => ({ ...previous, stage: "guided" }));
+                      setGuidedError(null);
+                    }}
+                    disabled={busy || setupJobBusy}
                   >
-                    {connectionBusy ? "Choosing..." : "Choose connection"}
+                    Guided setup
                   </button>
                 </div>
               )}
-              {!draft.narratorConnectionId ? (
-                <p className="tavola-notice" data-testid="setup-connection-required">
-                  Choose a Narrator connection before you start the campaign.
-                </p>
+
+              <h3 data-testid="setup-edit-heading">Edit setup</h3>
+
+              {scratch.pitchProposal !== null && scratch.pitchStale ? (
+                <div className="tavola-notice" data-testid="setup-pitch-stale">
+                  <p>pitch may be out of date: New pitch</p>
+                  <div className="tavola-actions">
+                    <button
+                      type="button"
+                      data-testid="setup-pitch-stale-new"
+                      onClick={() => {
+                        setScratch((previous) => ({ ...previous, stage: "review" }));
+                        setPitchError(null);
+                      }}
+                      disabled={busy || setupJobBusy}
+                    >
+                      New pitch
+                    </button>
+                  </div>
+                </div>
               ) : null}
-              {connectionError ? (
-                <ErrorBox
-                  title="Could not choose the Narrator connection"
-                  error={connectionError}
-                  testId="setup-connection-error"
+
+              {CAMPAIGN_FIELD_LAYOUT.map(({ field }) => (
+                <CampaignFieldInput
+                  key={field}
+                  field={field}
+                  inputId={`tavola-setup-${field}`}
+                  testId={SETUP_FIELD_TEST_IDS[field]}
+                  value={draft.fields[field]}
+                  onChange={(value) => updateField(field, value)}
+                  readOnly={busy}
+                  invalid={hasIssue(field) || undefined}
                 />
-              ) : null}
-              {connectionNotice ? (
-                <p className="tavola-muted" data-testid="setup-connection-notice">
-                  {connectionNotice}
+              ))}
+
+              <div className="tavola-field">
+                <label htmlFor="tavola-setup-story-pitch">Story pitch</label>
+                <p className="tavola-muted" data-testid="field-help-openingPlan">
+                  The story start, visible hook, intended experience, and two or three possible directions.
+                  Leave it empty to generate a pitch.
+                </p>
+                <textarea
+                  id="tavola-setup-story-pitch"
+                  data-testid="setup-story-pitch"
+                  rows={5}
+                  value={scratch.pitchDraft}
+                  readOnly={busy}
+                  aria-invalid={pitchOver || undefined}
+                  onChange={(event) => updatePitchDraft(event.target.value)}
+                />
+                {pitchDraftDisplay ? (
+                  <p className="tavola-muted" data-testid={pitchDraftDisplay.testId}>
+                    {pitchDraftDisplay.text}
+                  </p>
+                ) : null}
+                {pitchShowCounter ? (
+                  <p className="tavola-muted" data-testid="field-count-openingPlan">
+                    {pitchLength} / {CAMPAIGN_LIMITS.openingPlanMax}
+                  </p>
+                ) : null}
+                {pitchOver ? (
+                  <p className="tavola-error-text" data-testid="field-over-limit-openingPlan">
+                    Story pitch can have at most 1200 characters.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="tavola-section" aria-labelledby="tavola-setup-narrator-heading">
+                <h3 id="tavola-setup-narrator-heading">Narrator connection</h3>
+                <ConnectionModelLines
+                  connectionId={draft.narratorConnectionId}
+                  response={connectionResponse}
+                  testIdPrefix="setup"
+                  connectionLabel="Connection"
+                />
+                {typeof pickConnection !== "function" ? (
+                  <p className="tavola-notice">
+                    Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara
+                    Engine to choose a Narrator connection.
+                  </p>
+                ) : (
+                  <div className="tavola-actions">
+                    <button
+                      type="button"
+                      data-testid="setup-connection-picker"
+                      onClick={() => void chooseConnection()}
+                      disabled={connectionBusy || busy || conflict !== null}
+                    >
+                      {connectionBusy ? "Choosing..." : "Choose connection"}
+                    </button>
+                  </div>
+                )}
+                {!draft.narratorConnectionId ? (
+                  <p className="tavola-notice" data-testid="setup-connection-required">
+                    Choose a Narrator connection before you start the campaign.
+                  </p>
+                ) : null}
+                {connectionError ? (
+                  <ErrorBox
+                    title="Could not choose the Narrator connection"
+                    error={connectionError}
+                    testId="setup-connection-error"
+                  />
+                ) : null}
+                {connectionNotice ? (
+                  <p className="tavola-muted" data-testid="setup-connection-notice">
+                    {connectionNotice}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="tavola-actions">
+                <button
+                  type="submit"
+                  data-testid="setup-save"
+                  disabled={
+                    saving || starting || setupJobBusy || connectionBusy || conflict !== null || overLimit
+                  }
+                >
+                  {saving ? "Saving..." : "Save"}
+                </button>
+                <button
+                  type="button"
+                  className="tavola-primary"
+                  data-testid="setup-start"
+                  onClick={() => void startTypedOrPitch()}
+                  disabled={
+                    saving ||
+                    starting ||
+                    setupJobBusy ||
+                    connectionBusy ||
+                    conflict !== null ||
+                    overLimit ||
+                    !draft.narratorConnectionId
+                  }
+                >
+                  {starting && scratch.pitchDraft.trim().length > 0 ? "Starting..." : startLabel}
+                </button>
+              </div>
+
+              {saveNotice ? (
+                <p className="tavola-muted" data-testid="setup-save-notice">
+                  {saveNotice}
                 </p>
               ) : null}
-            </div>
-
-            <div className="tavola-actions">
-              <button
-                type="submit"
-                data-testid="setup-save"
-                disabled={saving || starting || connectionBusy || conflict !== null || overLimit}
-              >
-                {saving ? "Saving..." : "Save"}
-              </button>
-              <button
-                type="button"
-                className="tavola-primary"
-                data-testid="setup-start"
-                onClick={() => void start()}
-                disabled={
-                  saving ||
-                  starting ||
-                  connectionBusy ||
-                  conflict !== null ||
-                  overLimit ||
-                  !draft.narratorConnectionId
-                }
-              >
-                {starting ? "Starting..." : "Start campaign"}
-              </button>
-            </div>
-
-            {saveNotice ? (
-              <p className="tavola-muted" data-testid="setup-save-notice">
-                {saveNotice}
-              </p>
-            ) : null}
-          </form>
+            </form>
+          )}
         </>
       ) : null}
 

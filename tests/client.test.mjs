@@ -192,6 +192,41 @@ import {
   staleDraftRows,
   withoutPlanFields,
 } from "../src/client/pure.ts";
+import {
+  buildGuidedSetupInput,
+  buildPitchSetupInput,
+  decideSetupJobResume,
+  formatPromptCharacters,
+  groupQuestsByStatus,
+  initialSetupScratch,
+  isSetupJobActive,
+  isSetupJobTerminal,
+  markPitchStaleOnFieldEdit,
+  parseGuidedJobProposal,
+  parsePitchJobResult,
+  parseStoredSetupScratch,
+  pitchDraftLabel,
+  pitchErrorPlacement,
+  planCallStatusLabel,
+  planCallTriggerLabel,
+  serializeSetupScratch,
+  setupFormValidation,
+  setupJobErrorTitle,
+  setupScratchAfterConfirm,
+  setupScratchGuidedFailure,
+  setupScratchGuidedResult,
+  setupScratchPitchFailure,
+  setupScratchPitchResult,
+  setupScratchPitchSaved,
+  setupScratchSetAnswer,
+  setupScratchSetPitchDraft,
+  setupScratchSetSelection,
+  setupScratchStartGuided,
+  setupScratchStartPitchJob,
+  setupScratchStorageKey,
+  setupStartIntent,
+} from "../src/client/pure.ts";
+import { renderPitch } from "../src/core/setup.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../src/core/transitions.ts";
 import { BACKUP_MAX_BYTES as CORE_BACKUP_MAX_BYTES } from "../src/core/backup.ts";
 import {
@@ -1579,7 +1614,19 @@ test("correction field descriptors and status options match core transitions", (
   assert.deepEqual(correctionStatusOptions("fact", "closed"), ["closed"]);
   const factKinds = correctionFactKindOptions();
   assert.deepEqual(factKinds[0], { value: "", label: "None" });
-  assert.ok(factKinds.some((entry) => entry.value === "promise"));
+  assert.deepEqual(
+    factKinds.map((entry) => entry.value),
+    ["", "promise", "debt", "injury", "condition", "possession", "clue", "scene"],
+  );
+  assert.deepEqual(factKinds.at(-1), { value: "scene", label: "scene" });
+  assert.equal(
+    factKinds.some((entry) => entry.value === "promise"),
+    true,
+  );
+  assert.equal(
+    factKinds.some((entry) => entry.value === "revelation" || entry.value === "other"),
+    false,
+  );
 
   const defaultPressureFields = correctionFields("pressure");
   assert.equal(
@@ -1601,13 +1648,16 @@ test("correction field descriptors and status options match core transitions", (
     worldHint: "Turn on GM notes to correct pressures.",
   });
   assert.deepEqual(correctionGating(true), { worldHint: null });
+  assert.equal(
+    defaultPressureFields.some((descriptor) => descriptor.field === "nextMove"),
+    false,
+  );
   assert.deepEqual(
     pressureCorrectionBaseValues({
       name: "Rising Tide",
       sign: "Water spills",
       status: "active",
       goal: "Flood the quay",
-      nextMove: "Break the lock",
       consequence: "The docks close",
     }),
     {
@@ -1615,7 +1665,6 @@ test("correction field descriptors and status options match core transitions", (
       sign: "Water spills",
       status: "active",
       goal: "Flood the quay",
-      nextMove: "Break the lock",
       consequence: "The docks close",
     },
   );
@@ -3113,4 +3162,421 @@ test("backup error mapping is bounded and shows counts, limits, and issue codes"
   assert.equal(conflict.kind, "conflict");
   const importConflict = mapImportBackupError(conflict);
   assert.match(importConflict.message, /already exists/);
+});
+
+function guidedProposalFixture(overrides = {}) {
+  const character = (name) => ({
+    name,
+    description: `${name} keeps a careful watch on the harbor.`,
+    hook: `${name} owes a debt to the lock guild.`,
+    drive: `${name} protects the lower streets.`,
+  });
+  return {
+    fields: { title: "Flooded City", premise: "A river city floods.", tone: "hopeful mystery" },
+    characters: [character("Mira"), character("Tomas"), character("Sela"), character("Nico")],
+    yourHook: "Keep the ferry afloat.",
+    questions: [
+      { text: "What matters most?", options: ["Protect others.", "Seek the truth.", "Keep a secret."] },
+      { text: "What do you hide?", options: ["A debt.", "A fear.", "A promise."] },
+    ],
+    ...overrides,
+  };
+}
+
+function pitchPartsFixture(overrides = {}) {
+  return {
+    start: "The fogbound harbor wakes under a dark lantern tower.",
+    hook: "The tower light failed at midnight.",
+    play: "A tense harbor mystery of clues and tides.",
+    directions: ["Follow the warden's lantern to the stair.", "Trace the red lamp under the quay."],
+    ...overrides,
+  };
+}
+
+test("shared setup state moves through Guided, Edit setup, review, and saved pitch", () => {
+  let scratch = initialSetupScratch();
+  assert.equal(scratch.stage, "edit");
+  assert.equal(setupScratchStorageKey(null), "tavola:v1:setup:new");
+  assert.equal(setupScratchStorageKey(CAMPAIGN_ID), `tavola:v1:setup:${CAMPAIGN_ID}`);
+  assert.deepEqual(setupStartIntent(scratch), { action: "pitch_job" });
+
+  scratch = { ...scratch, request: "A hopeful harbor mystery." };
+  scratch = setupScratchStartGuided(scratch, "propose", "job-guided-1");
+  assert.equal(scratch.stage, "guided");
+  assert.equal(scratch.guidedJobId, "job-guided-1");
+  assert.equal(scratch.guidedJobMode, "propose");
+
+  const parsed = parseGuidedJobProposal(guidedProposalFixture(), ["Ignored optional field."]);
+  assert.ok(parsed);
+  scratch = setupScratchGuidedResult(scratch, parsed);
+  assert.equal(scratch.guidedJobId, null);
+  assert.equal(scratch.proposal.characters.length, 4);
+  assert.equal(scratch.proposal.questions.length, 2);
+  assert.equal(scratch.selection, null);
+  assert.deepEqual(scratch.answers, []);
+
+  scratch = setupScratchSetSelection(scratch, { characterIndex: 1 });
+  assert.deepEqual(scratch.selection, { characterIndex: 1 });
+  scratch = setupScratchSetAnswer(scratch, 0, "Protect others.");
+  scratch = setupScratchSetAnswer(scratch, 1, "A promise.");
+  assert.deepEqual(scratch.answers, ["Protect others.", "A promise."]);
+  const refine = buildGuidedSetupInput({
+    connectionId: "conn-1",
+    mode: "refine",
+    fields: fullFields(),
+    request: scratch.request,
+    proposal: scratch.proposal,
+    selection: scratch.selection,
+    answers: scratch.answers,
+    feedback: "Make it stranger.",
+  });
+  assert.ok(refine);
+  assert.deepEqual(refine.answers, ["Protect others.", "A promise."]);
+  assert.equal(refine.feedback, "Make it stranger.");
+
+  const pitch = buildPitchSetupInput({
+    connectionId: "conn-1",
+    fields: fullFields(),
+    proposal: scratch.proposal,
+    selection: scratch.selection,
+    answers: scratch.answers,
+    previousPitch: null,
+    feedback: "",
+  });
+  assert.ok(pitch);
+  assert.equal(pitch.chosenCharacter?.name, "Tomas");
+  assert.equal(pitch.drivesLine, "Drives: Tomas protects the lower streets.; Protect others.; A promise.");
+  assert.equal(pitch.previousPitch, undefined);
+
+  scratch = setupScratchGuidedFailure({ ...scratch, guidedJobId: "job-guided-2", guidedJobMode: "refine" });
+  assert.equal(scratch.guidedJobId, null);
+  assert.equal(scratch.guidedJobMode, "refine");
+  assert.ok(scratch.proposal);
+
+  scratch = setupScratchAfterConfirm(scratch);
+  assert.equal(scratch.stage, "edit");
+  assert.ok(scratch.proposal, "Confirm keeps the proposal for later review");
+});
+
+test("unsaved pitch proposals go stale on field edits and never start silently", () => {
+  const proposal = parsePitchJobResult(pitchPartsFixture());
+  assert.ok(proposal);
+  assert.equal(proposal.rendered, renderPitch(pitchPartsFixture()));
+  let scratch = initialSetupScratch();
+  scratch = setupScratchStartPitchJob(scratch, "job-pitch-1", { previousPitch: null, feedback: "" });
+  assert.equal(scratch.stage, "review");
+  scratch = setupScratchPitchResult(scratch, proposal);
+  assert.equal(scratch.pitchStale, false);
+  assert.equal(scratch.pitchJobId, null);
+  assert.equal(scratch.pitchAttempt, null);
+
+  assert.deepEqual(setupStartIntent(scratch), { action: "review_proposal", stale: false });
+  scratch = markPitchStaleOnFieldEdit(scratch);
+  assert.equal(scratch.pitchStale, true);
+  assert.deepEqual(setupStartIntent(scratch), { action: "review_proposal", stale: true });
+  assert.equal(
+    setupStartIntent({ ...scratch, pitchDraft: "My own pitch." }).action,
+    "typed_pitch",
+    "a typed pitch starts as written",
+  );
+  const typed = setupStartIntent({ ...scratch, pitchDraft: "My own pitch." });
+  assert.equal(typed.pitch, "My own pitch.");
+
+  const fresh = initialSetupScratch();
+  assert.equal(markPitchStaleOnFieldEdit(fresh), fresh, "no proposal means no stale marker");
+
+  // A failed New pitch keeps the previous valid proposal and Retry input.
+  scratch = setupScratchStartPitchJob(scratch, "job-pitch-2", {
+    previousPitch: proposal.rendered,
+    feedback: "More mystery.",
+  });
+  scratch = setupScratchPitchFailure(scratch);
+  assert.equal(scratch.pitchJobId, null);
+  assert.equal(scratch.pitchProposal.rendered, proposal.rendered);
+  assert.deepEqual(scratch.pitchAttempt, { previousPitch: proposal.rendered, feedback: "More mystery." });
+
+  // Save without starting stores the exact reviewed pitch and clears the proposal.
+  const saved = setupScratchPitchSaved(scratch, proposal.rendered);
+  assert.equal(saved.stage, "edit");
+  assert.equal(saved.pitchDraft, proposal.rendered);
+  assert.equal(saved.pitchOrigin, "saved");
+  assert.equal(saved.pitchProposal, null);
+  assert.equal(saved.pitchStale, false);
+  assert.equal(saved.pitchAttempt, null);
+  assert.deepEqual(setupStartIntent(saved), { action: "typed_pitch", pitch: proposal.rendered });
+
+  // A fresh proposal clears the stale flag and keeps the exact rendered plain text.
+  const alt = parsePitchJobResult(pitchPartsFixture({ start: "A brighter harbor wakes." }));
+  assert.ok(alt);
+  const next = setupScratchPitchResult({ ...scratch, pitchStale: true }, alt);
+  assert.equal(next.pitchStale, false);
+  assert.equal(
+    next.pitchProposal.rendered,
+    renderPitch(pitchPartsFixture({ start: "A brighter harbor wakes." })),
+  );
+
+  const restored = parseStoredSetupScratch(serializeSetupScratch({ ...next, pitchStale: true }));
+  assert.equal(restored.pitchProposal?.rendered, next.pitchProposal.rendered);
+  assert.equal(restored.pitchStale, true);
+  assert.equal(
+    restored.pitchProposal.rendered,
+    renderPitch(pitchPartsFixture({ start: "A brighter harbor wakes." })),
+  );
+});
+
+test("pitch start error shows in Edit setup and only once in Review", () => {
+  assert.equal(pitchErrorPlacement("edit", false), "none");
+  assert.equal(pitchErrorPlacement("review", false), "none");
+  assert.equal(pitchErrorPlacement("edit", true), "edit");
+  assert.equal(pitchErrorPlacement("guided", true), "edit");
+  assert.equal(pitchErrorPlacement("review", true), "review");
+});
+
+test("pitch origin labels keep typed pitches player-authored and use neutral wording after save or unknown load", () => {
+  const player = pitchDraftLabel("player");
+  assert.equal(player.testId, "setup-pitch-authored");
+  assert.match(player.text, /^Player-authored pitch\./u);
+  for (const origin of ["saved", "unknown"]) {
+    const label = pitchDraftLabel(origin);
+    assert.equal(label.testId, "setup-pitch-saved");
+    assert.match(label.text, /^Saved Story pitch\./u);
+    assert.equal(label.text.includes("Player-authored"), false);
+  }
+
+  let scratch = initialSetupScratch();
+  assert.equal(scratch.pitchOrigin, "unknown");
+  assert.equal(pitchDraftLabel(scratch.pitchOrigin).testId, "setup-pitch-saved");
+  scratch = setupScratchSetPitchDraft(scratch, "A typed pitch.");
+  assert.equal(scratch.pitchOrigin, "player");
+  assert.equal(pitchDraftLabel(scratch.pitchOrigin).testId, "setup-pitch-authored");
+
+  const reviewed = parsePitchJobResult(pitchPartsFixture());
+  assert.ok(reviewed);
+  const saved = setupScratchPitchSaved(scratch, reviewed.rendered);
+  assert.equal(saved.pitchOrigin, "saved");
+  assert.equal(saved.pitchDraft, reviewed.rendered);
+  assert.equal(saved.pitchProposal, null);
+  assert.equal(pitchDraftLabel(saved.pitchOrigin).testId, "setup-pitch-saved");
+
+  const restored = parseStoredSetupScratch(serializeSetupScratch(saved));
+  assert.equal(restored.pitchOrigin, "saved");
+  assert.equal(restored.pitchDraft, reviewed.rendered);
+  assert.match(pitchDraftLabel(restored.pitchOrigin).text, /^Saved Story pitch\./u);
+
+  const legacy = parseStoredSetupScratch(JSON.stringify({ stage: "edit", pitchDraft: "Loaded pitch." }));
+  assert.equal(legacy.pitchOrigin, "unknown");
+  assert.match(pitchDraftLabel(legacy.pitchOrigin).text, /^Saved Story pitch\./u);
+  const invalid = parseStoredSetupScratch(
+    JSON.stringify({ stage: "edit", pitchDraft: "Loaded pitch.", pitchOrigin: "generated" }),
+  );
+  assert.equal(invalid.pitchOrigin, "unknown");
+
+  const typedAfterSave = setupScratchSetPitchDraft(saved, "A changed pitch.");
+  assert.equal(typedAfterSave.pitchOrigin, "player");
+  assert.equal(pitchDraftLabel(typedAfterSave.pitchOrigin).testId, "setup-pitch-authored");
+});
+
+test("Guided proposal salvage keeps three to four characters and two to three questions", () => {
+  const extraCharacter = {
+    name: "Extra",
+    description: "Too many characters.",
+    hook: "Hook.",
+    drive: "Drive.",
+  };
+  const brokenCharacter = { name: "", description: "Broken.", hook: "Hook.", drive: "Drive." };
+  const extraQuestion = { text: "Extra question?", options: ["A", "B", "C"] };
+  const brokenQuestion = { text: "Broken question?", options: ["A", "B"] };
+  const raw = guidedProposalFixture({
+    characters: [...guidedProposalFixture().characters, extraCharacter, brokenCharacter],
+    questions: [...guidedProposalFixture().questions, extraQuestion, brokenQuestion],
+  });
+  const parsed = parseGuidedJobProposal(raw);
+  assert.ok(parsed);
+  assert.equal(parsed.proposal.characters.length, 4, "at most four characters stay");
+  assert.equal(parsed.proposal.questions.length, 3, "at most three questions stay");
+  assert.ok(
+    parsed.warnings.some((entry) => /character/u.test(entry)),
+    "extra and invalid characters warn",
+  );
+  assert.ok(
+    parsed.warnings.some((entry) => /question/u.test(entry)),
+    "extra and invalid questions warn",
+  );
+  assert.ok(parsed.warnings.length <= 10, "warnings stay bounded");
+
+  const twoCharacters = guidedProposalFixture({
+    characters: guidedProposalFixture().characters.slice(0, 2),
+  });
+  assert.equal(parseGuidedJobProposal(twoCharacters), null, "fewer than three characters is a failure");
+
+  const oneQuestion = guidedProposalFixture({ questions: guidedProposalFixture().questions.slice(0, 1) });
+  assert.equal(parseGuidedJobProposal(oneQuestion), null, "fewer than two questions is a failure");
+
+  const stripped = parseGuidedJobProposal({
+    ...guidedProposalFixture(),
+    contentBoundaries: "NOT_ALLOWED",
+    pitch: "NOT_ALLOWED",
+  });
+  assert.ok(stripped);
+  assert.equal(stripped.proposal.contentBoundaries, undefined);
+  assert.equal(stripped.proposal.pitch, undefined);
+});
+
+test("setup scratch storage and job resume stay bounded and keep the latest job ids", () => {
+  let scratch = initialSetupScratch();
+  scratch = { ...scratch, stage: "guided", request: "r".repeat(2600), guidedFeedback: "f".repeat(2600) };
+  scratch = { ...scratch, pitchFeedback: "p".repeat(2600), pitchDraft: "s".repeat(1500) };
+  const proposal = parseGuidedJobProposal(guidedProposalFixture());
+  assert.ok(proposal);
+  scratch = {
+    ...scratch,
+    stage: "guided",
+    proposal: proposal.proposal,
+    selection: { keepMine: true },
+    guidedJobId: null,
+    guidedJobMode: null,
+  };
+  scratch = setupScratchSetAnswer(scratch, 0, "a".repeat(300));
+  scratch = setupScratchSetAnswer(scratch, 1, "b".repeat(300));
+  scratch = setupScratchSetAnswer(scratch, 2, "c".repeat(300));
+  const pitch = parsePitchJobResult(pitchPartsFixture());
+  assert.ok(pitch);
+  scratch = setupScratchStartPitchJob(scratch, "job-pitch-9", {
+    previousPitch: "x".repeat(1500),
+    feedback: "y".repeat(2600),
+  });
+  scratch = setupScratchPitchResult(scratch, pitch);
+
+  const stored = serializeSetupScratch(scratch);
+  const parsed = parseStoredSetupScratch(stored);
+  assert.equal(parsed.stage, "review");
+  assert.ok(parsed.request.length <= 2000, "request is bounded");
+  assert.ok(parsed.guidedFeedback.length <= 2000, "guided feedback is bounded");
+  assert.ok(parsed.pitchFeedback.length <= 2000, "pitch feedback is bounded");
+  assert.ok(parsed.pitchDraft.length <= 1200, "typed pitch draft is bounded");
+  assert.equal(parsed.answers.length, 2);
+  assert.ok(
+    parsed.answers.every((answer) => answer.length <= 200),
+    "answers are bounded",
+  );
+  assert.equal(parsed.proposal.characters.length, 4);
+  assert.equal(parsed.pitchProposal.rendered, pitch.rendered);
+  assert.equal(parsed.guidedJobId, null, "the completed Guided job id is cleared");
+  assert.equal(parsed.pitchJobId, null, "the completed Pitch job id is cleared");
+
+  let jobs = initialSetupScratch();
+  assert.deepEqual(decideSetupJobResume(jobs), { action: "none" });
+  jobs = setupScratchStartGuided(jobs, "propose", "job-guided-7");
+  assert.deepEqual(decideSetupJobResume(jobs), { action: "rejoin", kind: "guided", jobId: "job-guided-7" });
+  jobs = setupScratchStartPitchJob(jobs, "job-pitch-7", { previousPitch: null, feedback: "" });
+  assert.deepEqual(decideSetupJobResume(jobs), { action: "rejoin", kind: "pitch", jobId: "job-pitch-7" });
+  const storedJobs = parseStoredSetupScratch(serializeSetupScratch(jobs));
+  assert.equal(storedJobs.guidedJobId, "job-guided-7");
+  assert.equal(storedJobs.pitchJobId, "job-pitch-7");
+  assert.deepEqual(decideSetupJobResume(storedJobs), {
+    action: "rejoin",
+    kind: "pitch",
+    jobId: "job-pitch-7",
+  });
+  const invalidJob = parseStoredSetupScratch(
+    JSON.stringify({ guidedJobId: "bad job id!", pitchJobId: "also bad!", stage: "unknown" }),
+  );
+  assert.equal(invalidJob.guidedJobId, null);
+  assert.equal(invalidJob.pitchJobId, null);
+  assert.equal(invalidJob.stage, "edit");
+  assert.equal(parseStoredSetupScratch("{").stage, "edit");
+  assert.equal(parseStoredSetupScratch(null).stage, "edit");
+
+  assert.equal(isSetupJobActive("running"), true);
+  assert.equal(isSetupJobActive("completed"), false);
+  assert.equal(isSetupJobTerminal("completed"), true);
+  assert.equal(isSetupJobTerminal("failed"), true);
+  assert.equal(isSetupJobTerminal("cancelled"), true);
+  assert.equal(isSetupJobTerminal("running"), false);
+  assert.equal(setupJobErrorTitle("cancelled"), "The setup job was cancelled");
+  assert.equal(setupJobErrorTitle("capacity"), "The setup job did not fit the model context");
+  assert.equal(setupJobErrorTitle("expired"), "The setup job expired");
+});
+
+test("setup form validation blocks Continue to pitch on missing, over-limit, and connection errors", () => {
+  assert.equal(setupFormValidation(fullFields(), "", "conn-1").ok, true);
+  const missing = setupFormValidation(fullFields({ title: " ", playerName: "" }), "", "conn-1");
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.missingFields, ["title", "playerName"]);
+  const over = setupFormValidation(
+    fullFields({ premise: "p".repeat(CAMPAIGN_FIELD_LIMITS.premise + 5) }),
+    "",
+    "conn-1",
+  );
+  assert.equal(over.ok, false);
+  assert.deepEqual(over.overFields, ["premise"]);
+  const pitch = setupFormValidation(fullFields(), "p".repeat(1300), "conn-1");
+  assert.equal(pitch.ok, false);
+  assert.equal(pitch.pitchOver, true);
+  assert.equal(pitch.pitchLength, 1300);
+  const connection = setupFormValidation(fullFields(), "", null);
+  assert.equal(connection.ok, false);
+  assert.equal(connection.connectionMissing, true);
+});
+
+test("offered quests group under Leads and active quests stay under Quests", () => {
+  const quests = [
+    { id: "quest:1", title: "Light the tower", status: "active" },
+    { id: "quest:2", title: "Inspect the chain", status: "offered" },
+    { id: "quest:3", title: "Old debt", status: "resolved" },
+    { id: "quest:4", title: "Clear the stair", status: "offered" },
+  ];
+  const groups = groupQuestsByStatus(quests);
+  assert.deepEqual(
+    groups.leads.map((quest) => quest.id),
+    ["quest:2", "quest:4"],
+  );
+  assert.deepEqual(
+    groups.quests.map((quest) => quest.id),
+    ["quest:1", "quest:3"],
+  );
+  assert.deepEqual(groupQuestsByStatus(null), { leads: [], quests: [] });
+});
+
+test("GM prompt size text keeps character and provider token counts separate", () => {
+  assert.equal(formatPromptCharacters(0), "0 characters (UTF-16 units; about 0 tokens)");
+  assert.equal(formatPromptCharacters(1), "1 characters (UTF-16 units; about 1 tokens)");
+  assert.equal(formatPromptCharacters(5), "5 characters (UTF-16 units; about 2 tokens)");
+  assert.equal(formatPromptCharacters(123), "123 characters (UTF-16 units; about 31 tokens)");
+  assert.equal(formatPromptCharacters(null), "not reported");
+  assert.equal(formatPromptCharacters(Number.NaN), "not reported");
+  assert.equal(formatPromptCharacters(-1), "not reported");
+
+  const model = gmModelDisplay({
+    modelName: "Kestrel 3",
+    usage: { promptTokens: 128, outputTokens: 40, reasoningTokens: null },
+    latencyMs: 1200,
+    promptCharacters: 1001,
+    finishReason: "stop",
+    repairAttempted: false,
+  });
+  assert.equal(model?.charactersText, "1001 characters (UTF-16 units; about 251 tokens)");
+  assert.equal(model?.providerPromptTokensText, "128");
+  assert.equal(model?.outputTokensText, "Output 40, reasoning not reported");
+  const noTokens = gmModelDisplay({ modelName: "Model", promptCharacters: 10 });
+  assert.equal(noTokens?.charactersText, "10 characters (UTF-16 units; about 3 tokens)");
+  assert.equal(noTokens?.providerPromptTokensText, "not reported");
+  assert.equal(noTokens?.outputTokensText, "Output not reported, reasoning not reported");
+  const missingSize = gmModelDisplay({ modelName: "Model" });
+  assert.equal(missingSize?.charactersText, "not reported");
+  assert.equal(missingSize?.providerPromptTokensText, "not reported");
+
+  assert.equal(planCallStatusLabel("created"), "Plan created");
+  assert.equal(planCallStatusLabel("copied"), "Plan copied");
+  assert.equal(planCallStatusLabel("replanned"), "Plan revised");
+  assert.equal(planCallStatusLabel("failed"), "Plan failed");
+  assert.equal(planCallTriggerLabel("opening"), "Opening");
+  assert.equal(planCallTriggerLabel("no_thread"), "No live threads");
+  assert.equal(planCallTriggerLabel("cold"), "Cold thread");
+  assert.equal(jobPhaseLabel("planning"), "Planning the story");
+  assert.equal(jobCancelAvailable({ status: "running", phase: "planning" }), true);
+  assert.equal(
+    waitingDisplay(0, null, true, { phase: "planning", status: "running" }).phaseLabel,
+    "Planning the story",
+  );
 });

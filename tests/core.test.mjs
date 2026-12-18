@@ -34,7 +34,7 @@ const SEED = "0123456789abcdef0123456789abcdef";
 
 function campaign(overrides = {}) {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -47,7 +47,7 @@ function campaign(overrides = {}) {
     openingPlan: "Begin at the dock.",
     narratorConnectionId: "conn-1",
     seed: SEED,
-    rulesVersion: 2,
+    rulesVersion: 3,
     lifecycle: "ready",
     savePoints: [],
     createdAt: NOW,
@@ -72,19 +72,8 @@ function recordsResponse(overrides = {}) {
         giver: "new:npc:0",
       },
     ],
-    facts: [{ op: "add", text: "The ferryman fears the guild." }],
-    pressures: [
-      {
-        op: "create",
-        ref: "new:pressure:0",
-        name: "Lock Guild",
-        goal: "Control the locks",
-        nextMove: "Close the gates",
-        sign: "Chains rattle",
-        consequence: "The river is sealed.",
-        actor: "new:npc:0",
-      },
-    ],
+    facts: [{ op: "add", text: "The ferryman fears the guild.", kind: "condition" }],
+    pressures: [],
     suggestions: [{ kind: "say", text: "Ask the ferryman." }],
     ...overrides,
   };
@@ -94,9 +83,31 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
   const base = createEmptyWorldSnapshot({
     rngKey: "0123456789abcdef0123456789abcdef",
     storyPoint: 12,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
-  base.counters = { npc: npcs, quest: quests, pressure: pressures, fact: facts };
+  base.counters = { npc: npcs, quest: quests, pressure: pressures, fact: facts, thread: 0 };
+  base.plan = {
+    hook: "The locks stay shut while the river rises.",
+    opening: "Begin at the dock.",
+    threads: [
+      {
+        id: "thread:1",
+        title: "Open the river",
+        objective: "Find who closed the locks.",
+        lead: "The lock keeper's ledger.",
+        contact: "The ferryman",
+        secret: "The guild chair holds the only key.",
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        pushes: 0,
+        inPlay: false,
+      },
+    ],
+    idleActs: 0,
+    actCount: 0,
+    lastReplanAttemptStoryPoint: null,
+  };
+  base.counters.thread = 1;
   base.npcs = Array.from({ length: npcs }, (_, index) => ({
     id: `npc:${index + 1}`,
     name: `Person ${index + 1}`,
@@ -123,24 +134,26 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
   base.facts = Array.from({ length: facts }, (_, index) => ({
     id: `fact:${index + 1}`,
     text: "f".repeat(300),
-    kind: "other",
+    kind: "condition",
     aboutId: "player",
     status: "active",
   }));
-  base.pressures = Array.from({ length: pressures }, (_, index) => ({
-    id: `pressure:${index + 1}`,
-    name: "p".repeat(80),
-    goal: "g".repeat(300),
-    nextMove: "m".repeat(300),
-    sign: "i".repeat(300),
-    consequence: "c".repeat(400),
-    actorId: "npc:1",
-    status: "active",
-    clock: { segments: 4, filled: 1 },
-    cadence: 4,
-    lastMoveStoryPoint: 10,
-    nudgedStoryPoint: null,
-  }));
+  base.pressures =
+    pressures > 1
+      ? []
+      : Array.from({ length: pressures }, (_, index) => ({
+          id: `pressure:${index + 1}`,
+          name: "p".repeat(80),
+          goal: "g".repeat(300),
+          sign: "i".repeat(300),
+          consequence: "c".repeat(400),
+          status: "active",
+          clock: { segments: 4, filled: 1 },
+          cadence: 4,
+          lastMoveStoryPoint: 10,
+          nudgedStoryPoint: null,
+          moves: ["m".repeat(300), "m".repeat(300), "m".repeat(300), "m".repeat(300)],
+        }));
   base.scene = {
     location: "L".repeat(200),
     presentIds: ["player", ...Array.from({ length: present }, (_, i) => `npc:${i + 1}`)],
@@ -148,7 +161,7 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
   return base;
 }
 
-test("campaign schema 4 PATCH accepts recordsConnectionId and openingPlan and rejects bad values", () => {
+test("campaign schema 5 PATCH accepts recordsConnectionId and openingPlan and rejects bad values", () => {
   const created = createCampaignDocument({ id: campaign().id, data: campaign(), now: NOW, seed: SEED });
   assert.equal(validateCampaignDocument(created).ok, true);
   const valid = validateCampaignPatchInput({
@@ -161,8 +174,8 @@ test("campaign schema 4 PATCH accepts recordsConnectionId and openingPlan and re
   assert.equal(patched.recordsConnectionId, "conn-records");
   assert.equal(patched.openingPlan, "Start at the dock.");
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, recordsConnectionId: "random" }).ok, false);
-  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(4001) }).ok, false);
-  assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 4000);
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(1201) }).ok, false);
+  assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 1200);
 });
 
 test("Records validation resolves local references and keeps knownToPlayer", () => {
@@ -172,12 +185,13 @@ test("Records validation resolves local references and keeps knownToPlayer", () 
     existing: {},
   });
   assert.equal(result.ok, true);
-  assert.equal(result.notices.length, 0);
+  assert.equal(result.notices.length, 1);
+  assert.equal(result.notices[0].code, "records_item_normalized");
   assert.equal(result.value.usedComplication, false);
   assert.equal(result.value.changes.npcs[0].knownToPlayer, true);
   assert.equal(result.value.changes.quests[0].giver, "tavola:npc:req-1:0");
   assert.deepEqual(result.value.changes.scene?.present, ["tavola:npc:req-1:0"]);
-  assert.deepEqual(result.value.suggestions, [{ kind: "say", text: "Ask the ferryman." }]);
+  assert.deepEqual(result.value.suggestions, [{ kind: "do", text: "Ask the ferryman." }]);
 });
 
 test("Records validation drops malformed items with notices while the rest commits", () => {
@@ -228,24 +242,31 @@ test("Records validation drops malformed items with notices while the rest commi
       check: (value) => value.suggestions.length === 1 && value.suggestions[0].text === "Wait.",
     },
     {
-      name: "fourth opening pressure",
+      name: "pressure entry over the kind limit",
       raw: recordsResponse({
-        pressures: ["a", "b", "c", "d"].map((suffix, index) => ({
-          op: "create",
-          ref: `new:pressure:${index}`,
-          name: `P${suffix}`,
-          goal: "Goal",
-          nextMove: "Move",
-          sign: "Sign",
-          consequence: "Consequence",
+        pressures: ["pressure:1", "pressure:2", "pressure:3", "pressure:4"].map((id) => ({
+          id,
+          status: "active",
         })),
       }),
       path: "records.pressures[3]",
-      check: (value) => value.changes.pressures.length === 3,
+      check: (value) => value.changes.pressures.length === 0,
     },
     {
       name: "non-opening pressure create",
-      raw: recordsResponse(),
+      raw: recordsResponse({
+        pressures: [
+          {
+            op: "create",
+            ref: "new:pressure:0",
+            name: "Lock Guild",
+            goal: "Control the locks",
+            nextMove: "Close the gates",
+            sign: "Chains rattle",
+            consequence: "The river is sealed.",
+          },
+        ],
+      }),
       opening: false,
       existing: { npcs: { "tavola:npc:req-1:0": { status: "active" } } },
       path: "records.pressures[0]",
@@ -381,8 +402,87 @@ test("every system message ends with CHILD_SAFETY_RULE and stays under its cap",
     /single-use item is spent, add a condition fact that it is spent and close its possession fact/,
   );
   assert.equal(RECORDS_SYSTEM_TEXT.includes("Close a possession fact when its item"), false);
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /clue: a name, rule, or secret the player character learned that changes what they can do or believe/,
+  );
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /clue: a name, rule, or secret the player character learned that changes what they can do or believe \(needs a concrete later consequence, not an about link alone\)/,
+  );
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /A new person, object, place, event, or name without later use is scene even if linked/,
+  );
+  assert.equal(/\bat most \w+ clues?\b/iu.test(RECORDS_SYSTEM_TEXT), false);
+  assert.match(RECORDS_SYSTEM_TEXT, /scene: the default kind, and most details are scene facts/);
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /Add at most two lasting facts per turn, including the opening, only for later-turn consequences/,
+  );
+  assert.equal(/\b(?:revelation|other)\b/u.test(RECORDS_SYSTEM_TEXT), false);
   assert.match(DECISION_SYSTEM_TEXT, /Buying or paying at a posted price/);
   assert.match(DECISION_SYSTEM_TEXT, /counting exact change, need no roll/);
+});
+
+test("Records prompt and example match validator operation keys, op values, and local present refs", () => {
+  for (const term of [
+    "op:create",
+    "op:update",
+    "op:add",
+    "op:close",
+    "ref:new:npc:N",
+    "ref:new:quest:N",
+    "id:npc:N",
+    "changes:{same fields}",
+    "id:quest:N",
+    "changes:{title/objective/stakes/status/pressureId/threadId}",
+    "id:fact:N",
+    "present: player, exact npc:N, or new:npc:N from a create here",
+  ]) {
+    assert.ok(RECORDS_SYSTEM_TEXT.includes(term), term);
+  }
+  const match = /Example: (\{[^\n]+\})\./u.exec(RECORDS_SYSTEM_TEXT);
+  assert.ok(match, "Records example present");
+  const example = JSON.parse(match[1]);
+  for (const key of [
+    "recap",
+    "usedComplication",
+    "scene",
+    "npcs",
+    "quests",
+    "facts",
+    "pressures",
+    "suggestions",
+  ]) {
+    assert.ok(key in example, key);
+  }
+  assert.equal(example.npcs[0].op, "create");
+  assert.equal(example.npcs[0].ref, "new:npc:1");
+  assert.equal(example.facts[0].op, "add");
+  assert.equal(example.scene.present[1], "new:npc:1");
+  const validation = validateRecordsResponse(example, {
+    probeId: "req-example",
+    opening: false,
+    existing: { npcs: {}, quests: {}, pressures: {}, facts: {} },
+    parentSceneLocation: "Dock",
+    playerName: "Mira",
+    checkPending: false,
+  });
+  assert.equal(validation.ok, true, JSON.stringify(validation));
+  assert.equal(validation.value.changes.npcs[0].op, "create");
+  assert.equal(validation.value.changes.facts[0].op, "add");
+});
+
+test("Narrator hidden GM notes keep GM-only pressure and faction names unused until public", () => {
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /GM-only pressure\/faction names stay unused until the exact name becomes public in the story, including after a move or trigger/u,
+  );
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /names in setup, pitch, or public prose stay allowed/u);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Show only what the player perceives/u);
+  assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
 });
 
 test("prompt builders keep setup and safety placement, prompts, and repairs", () => {
@@ -393,7 +493,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
     snapshot: createEmptyWorldSnapshot({
       rngKey: "0123456789abcdef0123456789abcdef",
       storyPoint: 1,
-      rulesVersion: 2,
+      rulesVersion: 3,
     }),
     opening: true,
     recentTurns: [],
@@ -448,7 +548,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
       ...state,
       pendingCheck: {
         id: "check:2:abcdef123456:0",
-        rulesVersion: 2,
+        rulesVersion: 3,
         storyPoint: 2,
         offer: checkOffer,
         result: { dice: [1, 2, 3], total: 6, band: "miss" },
@@ -528,7 +628,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
 });
 
 test("Narrator notes label fact links without raw record ids", () => {
-  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 2, rulesVersion: 2 });
+  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 2, rulesVersion: 3 });
   const state = {
     ...base,
     counters: { npc: 1, quest: 1, pressure: 1, fact: 3 },
@@ -549,29 +649,28 @@ test("Narrator notes label fact links without raw record ids", () => {
         id: "pressure:1",
         name: "Lock Guild",
         goal: "Seal the river",
-        nextMove: "Close the gates",
         sign: "Chains rattle",
         consequence: "The river is sealed.",
-        actorId: "npc:1",
         status: "active",
         clock: { segments: 4, filled: 1 },
         cadence: 4,
         lastMoveStoryPoint: 1,
         nudgedStoryPoint: null,
+        moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
       },
     ],
     facts: [
       {
         id: "fact:1",
         text: "The key is under the third stair.",
-        kind: "revelation",
+        kind: "clue",
         aboutId: "quest:1",
         status: "active",
       },
       {
         id: "fact:2",
         text: "The guild meets at dawn.",
-        kind: "other",
+        kind: "condition",
         aboutId: "pressure:1",
         status: "active",
       },
@@ -633,14 +732,13 @@ function capsSnapshot() {
     ...pressure,
     name: "p".repeat(80),
     goal: "g".repeat(300),
-    nextMove: "m",
     sign: "i",
     consequence: "c",
   }));
   return cap;
 }
 
-test("caps fixture renders within the documented totals and budget", () => {
+test("caps fixture renders within the shared prompt budget", () => {
   const state = capsSnapshot();
   const action = { kind: "do", text: "a".repeat(2000) };
   const decisionInput = {
@@ -652,13 +750,12 @@ test("caps fixture renders within the documented totals and budget", () => {
   };
   const decision = buildDecisionMessages(decisionInput);
   const decisionChars = decision.reduce((total, message) => total + message.content.length, 0);
-  assert.ok(decisionChars <= 17570, `decision ${decisionChars}`);
   assert.ok(decisionChars <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
   const decisionFit = fitSideMessages(decisionInput, {
     maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
   });
   assert.equal(decisionFit.ok, true);
-  assert.ok(decisionFit.characters <= 17570, `fit decision ${decisionFit.characters}`);
+  assert.ok(decisionFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
   const decisionRepairFit = fitSideMessages(decisionInput, {
     maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
     repair: {
@@ -671,7 +768,7 @@ test("caps fixture renders within the documented totals and budget", () => {
     },
   });
   assert.equal(decisionRepairFit.ok, true);
-  assert.ok(decisionRepairFit.characters <= 19800, `decision repair ${decisionRepairFit.characters}`);
+  assert.ok(decisionRepairFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
 
   const recordsInput = {
     kind: "records",
@@ -684,13 +781,12 @@ test("caps fixture renders within the documented totals and budget", () => {
   };
   const records = buildRecordsMessages(recordsInput);
   const recordsChars = records.reduce((total, message) => total + message.content.length, 0);
-  assert.ok(recordsChars <= 22100, `records ${recordsChars}`);
   assert.ok(recordsChars <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
   const recordsFit = fitSideMessages(recordsInput, {
     maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
   });
   assert.equal(recordsFit.ok, true);
-  assert.ok(recordsFit.characters <= 22100, `fit records ${recordsFit.characters}`);
+  assert.ok(recordsFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
   const cappedRepair = fitSideMessages(recordsInput, {
     maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
     repair: {
@@ -757,12 +853,7 @@ test("caps fixture renders within the documented totals and budget", () => {
     });
     assert.equal(boundaryFit.ok, true, `${boundaryInput.kind} objective boundary`);
     assert.ok(boundaryFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
-    assert.ok(boundaryFit.characters <= 22100, `${boundaryInput.kind} objective boundary total`);
-    assert.equal(
-      boundaryFit.cuts.includes("side:cut_objectives_120"),
-      boundaryInput.kind === "records",
-      `${boundaryInput.kind} objective boundary cut`,
-    );
+    assert.equal(boundaryFit.messages[0].content.endsWith(CHILD_SAFETY_RULE), true);
   }
 });
 
@@ -916,7 +1007,9 @@ test("prose normalization strips a stray table or fence, trims, and enforces bou
   assert.equal(normalizeNarratorProse("x".repeat(12000)).ok, true);
   assert.equal(recapFromProse("One sentence. Two sentence."), "One sentence.");
   assert.equal(recapFromProse("x".repeat(400)).length, 300);
-  assert.equal(repairTurn("records", "short", []).content.endsWith("short"), true);
+  const shortRepair = repairTurn("records", "short", []);
+  assert.equal(shortRepair.content.includes("Previous reply:\nshort"), true);
+  assert.equal(shortRepair.content.endsWith(CHILD_SAFETY_RULE), true);
 });
 
 test("JSON extraction and fence stripping stay strict", () => {

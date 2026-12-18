@@ -45,20 +45,26 @@ const FLOW_STEPS = [
     title: "Install, uninstall, and reinstall Tavola through the Engine API",
     run: runInstallStep,
   },
-  { id: "setup", title: "Browser Setup: create, edit, conflict, and reload", run: runSetupStep },
+  {
+    id: "setup",
+    title: "Browser Setup: Guided setup, Edit setup, Pitch review, stale New pitch, and draft save",
+    run: runSetupStep,
+  },
   {
     id: "story",
-    title: "Scripted provider: opening, phases, Ideas, Records failure, check, Roll, Back off, and GM notes",
+    title:
+      "Scripted provider: Pitch, Plan, opening phases, Ideas, Leads, Records failure, checks, and GM notes",
     run: runStoryStep,
   },
   {
     id: "history",
-    title: "Scripted provider: regenerate with a copied check, History GM data, and save points",
+    title:
+      "Scripted provider: typed pitch, regenerate with a copied check, History GM prompt sizes, and save points",
     run: runHistoryStep,
   },
   {
     id: "backup",
-    title: "Scripted provider: format 3 backup export, hidden import, remap, and play",
+    title: "Scripted provider: format 4 backup export, format 3 refusal, hidden import, remap, and play",
     run: runBackupStep,
   },
   {

@@ -31,7 +31,7 @@ test("copied regeneration facts reuse the target check and stored move outcome",
   const offer = { ...CHECK_TIER_TABLE.easy, stake: "S", onCost: "C", onMiss: "M" };
   const pending = {
     id: checkIdFor(2, RNG),
-    rulesVersion: 2,
+    rulesVersion: 3,
     storyPoint: 2,
     offer,
     result: rollCheck({ seed: SEED, checkId: checkIdFor(2, RNG), offer, sha256 }),

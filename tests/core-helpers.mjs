@@ -7,12 +7,31 @@ import { reduceAct } from "../src/core/act.ts";
 import { reduceRollResponse, reduceBackOffResponse } from "../src/core/check-turns.ts";
 import { validateRecordsResponse } from "../src/core/response.ts";
 
+const DEFAULT_OPENING_PLAN = {
+  mode: "opening",
+  draft: {
+    hook: "Main hook",
+    opening: "Opening scene",
+    threads: [
+      {
+        title: "Main thread",
+        objective: "Main objective",
+        lead: "Main lead",
+        secret: "Main secret",
+      },
+    ],
+    pressures: [],
+  },
+};
+
 function validate(raw, options, opening) {
   return validateRecordsResponse(raw, {
     probeId: options.probeId,
     opening,
     existing: options.existing ?? existingFromSnapshot(options.parent),
     parentSceneLocation: options.parent.scene?.location ?? "Location not recorded",
+    ...(options.playerName !== undefined ? { playerName: options.playerName } : {}),
+    ...(options.checkPending !== undefined ? { checkPending: options.checkPending } : {}),
   });
 }
 
@@ -46,6 +65,8 @@ export function openingOutcome(options) {
     parent: options.parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
     ...(options.rulesVersion !== undefined ? { rulesVersion: options.rulesVersion } : {}),
+    plan: options.plan ?? DEFAULT_OPENING_PLAN,
+    ...(options.recordsFailed !== undefined ? { recordsFailed: options.recordsFailed } : {}),
     notices: validation.notices,
   });
   if (!reduced.ok) return reduceFailure(reduced);
@@ -60,11 +81,18 @@ export function openingOutcome(options) {
   };
 }
 
+export { DEFAULT_OPENING_PLAN };
+
 export function actOutcome(options) {
-  const validation = validate(options.raw, options, false);
-  if (!validation.ok) return formatFailure(validation);
   const regeneration = options.regeneration;
   const copiedCheck = regeneration ? (regeneration.copiedCheck ?? null) : null;
+  const checkPending = Boolean(options.decidedCheck || copiedCheck);
+  const validation = validate(
+    options.raw,
+    { ...options, checkPending: options.checkPending ?? checkPending },
+    false,
+  );
+  if (!validation.ok) return formatFailure(validation);
   let responseValue = validation.value;
   if (regeneration !== undefined) {
     if (copiedCheck !== null) {
@@ -82,11 +110,16 @@ export function actOutcome(options) {
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
     ...(regeneration !== undefined ? { regeneration } : {}),
+    ...(options.plan !== undefined ? { plan: options.plan } : {}),
+    ...(options.deliveredPushThreadId !== undefined
+      ? { deliveredPushThreadId: options.deliveredPushThreadId }
+      : {}),
+    ...(options.recordsFailed !== undefined ? { recordsFailed: options.recordsFailed } : {}),
     notices: validation.notices,
   });
   if (!reduced.ok) return reduceFailure(reduced);
   const response = reduced.snapshot.pendingCheck
-    ? { ...responseValue, check: reduced.snapshot.pendingCheck.offer }
+    ? { ...responseValue, check: reduced.snapshot.pendingCheck.offer, suggestions: [] }
     : responseValue;
   return {
     ok: true,

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
+import { DEFAULT_OPENING_PLAN, openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
 import { applyCorrection, canonicalizeCorrectionEdits } from "../src/core/correction.ts";
 import { reduceSnapshotResponse } from "../src/core/reducer.ts";
 import { reduceBackOffResponse } from "../src/core/check-turns.ts";
@@ -34,24 +34,36 @@ function opening() {
     raw: records({
       scene: { location: "River dock", present: ["new:npc:0"] },
       npcs: [{ op: "create", ref: "new:npc:0", name: "Ferryman", knownToPlayer: true }],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "Lock Guild",
-          goal: "Seal the river",
-          nextMove: "Close the gates",
-          sign: "Chains rattle",
-          consequence: "The river is sealed.",
-          actor: "new:npc:0",
-        },
-      ],
     }),
     probeId: "req-open",
     rngKey: RNG,
-    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 2 }),
+    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 }),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
+    plan: {
+      mode: "opening",
+      draft: {
+        hook: "Main hook",
+        opening: "Opening scene",
+        threads: [
+          {
+            title: "Main thread",
+            objective: "Main objective",
+            lead: "Main lead",
+            secret: "Main secret",
+          },
+        ],
+        pressures: [
+          {
+            name: "Lock Guild",
+            goal: "Seal the river",
+            sign: "Chains rattle",
+            consequence: "The river is sealed.",
+            moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
+          },
+        ],
+      },
+    },
   });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
   return outcome;
@@ -75,13 +87,13 @@ test("records operations apply in order with local refs and inherited parent sta
         },
       ],
       facts: [{ op: "add", text: "The Warden has the key.", kind: "possession", about: "new:npc:0" }],
-      pressures: [{ op: "update", id: "pressure:1", changes: { sign: "A horn sounds." } }],
+      pressures: [{ id: "pressure:1", status: "dormant" }],
     }),
     probeId: "req-act",
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
   });
@@ -89,7 +101,7 @@ test("records operations apply in order with local refs and inherited parent sta
   assert.equal(act.snapshot.npcs.length, 2);
   assert.equal(act.snapshot.quests[0].giverId, "npc:2");
   assert.equal(act.snapshot.facts[0].aboutId, "npc:2");
-  assert.equal(act.snapshot.pressures[0].sign, "A horn sounds.");
+  assert.equal(act.snapshot.pressures[0].status, "dormant");
   assert.equal(act.snapshot.scene.location, "Gate");
   assert.equal(act.snapshot.storyPoint, 2);
   assert.equal(act.snapshot.rngKey, RNG2);
@@ -116,7 +128,7 @@ test("pressure creation on an act is dropped with a notice while the rest commit
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
   });
@@ -154,7 +166,7 @@ test("optional refs drop while required refs and protected fields reject the ite
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
   });
@@ -173,7 +185,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
   const offer = { ...CHECK_TIER_TABLE.easy, stake: "Try", onCost: "Cost", onMiss: "Miss" };
   const pendingCheck = {
     id: checkIdFor(2, RNG2),
-    rulesVersion: 2,
+    rulesVersion: 3,
     storyPoint: 2,
     offer,
     result: rollCheck({ seed: SEED, checkId: checkIdFor(2, RNG2), offer, sha256 }),
@@ -182,16 +194,23 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
     recap: "",
     suggestions: [],
     usedComplication: false,
-    changes: { npcs: [], quests: [], facts: [], pressures: [] },
+    changes: {
+      npcs: [],
+      quests: [],
+      facts: [],
+      pressures: [],
+      threads: { advanced: [], closed: [] },
+    },
   };
   const openingEmpty = reduceSnapshotResponse(
     { ...empty, changes: { ...empty.changes, scene: { location: "Location not recorded" } } },
     {
       kind: "opening",
       rngKey: RNG,
-      parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 2 }),
+      parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 }),
       storyPoint: 1,
-      rulesVersion: 2,
+      rulesVersion: 3,
+      plan: DEFAULT_OPENING_PLAN,
     },
   );
   assert.equal(openingEmpty.ok, true);
@@ -199,7 +218,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
 
   const actEmpty = reduceSnapshotResponse(
     { ...empty, check: offer },
-    { kind: "act", rngKey: RNG2, parent: open.snapshot, storyPoint: 2, rulesVersion: 2, seed: SEED, sha256 },
+    { kind: "act", rngKey: RNG2, parent: open.snapshot, storyPoint: 2, rulesVersion: 3, seed: SEED, sha256 },
   );
   assert.equal(actEmpty.ok, true);
   assert.equal(actEmpty.snapshot.storyPoint, 2);
@@ -216,7 +235,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
       rngKey: "11111111111111111111111111111111",
       parent: rollParent,
       storyPoint: 3,
-      rulesVersion: 2,
+      rulesVersion: 3,
       seed: SEED,
       sha256,
       checkId: rollParent.pendingCheck.id,
@@ -229,7 +248,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
     rngKey: "22222222222222222222222222222222",
     parent: rollParent,
     storyPoint: 3,
-    rulesVersion: 2,
+    rulesVersion: 3,
     checkId: rollParent.pendingCheck.id,
   });
   assert.equal(backOff.ok, true);
@@ -246,7 +265,7 @@ test("roll and backoff response checks are code-owned and copied", () => {
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -259,7 +278,7 @@ test("roll and backoff response checks are code-owned and copied", () => {
     rngKey: "33333333333333333333333333333333",
     parent: act.snapshot,
     storyPoint: 3,
-    rulesVersion: 2,
+    rulesVersion: 3,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -302,7 +321,7 @@ test("a correction Turn validates with schema 2 timing and a null model", () => 
     edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
   };
   const turn = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: "tavola:turn:00000000-0000-4000-8000-000000000002",
     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
@@ -311,21 +330,24 @@ test("a correction Turn validates with schema 2 timing and a null model", () => 
     requestHash: "a".repeat(64),
     request,
     storyPoint: snapshot.storyPoint,
-    rulesVersion: 2,
+    rulesVersion: 3,
     response: { prose: "", recap: "Recap.", suggestions: [] },
     roll: null,
     backOff: null,
     move: null,
-    operations: { npcs: [], quests: [], facts: [], pressures: [] },
+    operations: { npcs: [], quests: [], facts: [], pressures: [], threads: { advanced: [], closed: [] } },
     notices: [],
     model: null,
     records: null,
     checkDecision: null,
+    planCall: null,
+    push: null,
     timing: { requestedAt: NOW, startedAt: null, proseReadyAt: null },
     stateAfter: snapshot,
     createdAt: NOW,
   };
-  assert.equal(validateTurnDocument(turn).ok, true);
+  const validated = validateTurnDocument(turn);
+  assert.equal(validated.ok, true, JSON.stringify(validated));
   assert.equal(
     validateTurnDocument({
       ...turn,

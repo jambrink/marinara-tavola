@@ -24,7 +24,39 @@ import {
 
 const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
 const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];
-const HIDDEN_TURN_KEYS = ["timing", "checkDecision", "records", "seed", "rngKey"];
+const HIDDEN_TURN_KEYS = [
+  "timing",
+  "checkDecision",
+  "records",
+  "seed",
+  "rngKey",
+  "model",
+  "planCall",
+  "push",
+  "plan",
+  "threads",
+  "promptCharacters",
+];
+
+function promptCharactersText(characters) {
+  return `${characters} characters (UTF-16 units; about ${Math.ceil(characters / 4)} tokens)`;
+}
+
+async function assertGmModelSize(ui, testId, expectedCharacters, label) {
+  assert.equal(
+    await ui.textOf(`${testId}-characters`),
+    promptCharactersText(expectedCharacters),
+    `${label} prompt character text`,
+  );
+  assert.equal(
+    await ui.textOf(`${testId}-provider-tokens`),
+    "128",
+    `${label} provider prompt tokens shown separately`,
+  );
+  const card = await ui.element.locator(`[data-testid="${testId}"]`).innerText();
+  assert.ok(card.includes("Prompt characters"), `${label} has a characters row`);
+  assert.ok(card.includes("Provider prompt tokens"), `${label} has a provider tokens row`);
+}
 
 function assertIso(value, label, allowNull = false) {
   if (allowNull && value === null) return;
@@ -94,6 +126,8 @@ export async function runHistoryStep(ctx) {
 
   const campaignTitle = "The Lantern Tower History";
   const campaignPremise = `A fogbound harbor waits beneath a dark lantern tower while the tide climbs the quay. ${SCRIPTED_MARKERS.opening}`;
+  const typedPitch =
+    "A fogbound harbor waits beneath a dark lantern tower while the tide climbs the quay. Follow the harbor warden, the lock keeper, or the red lamp under the quay.";
   await browserProof.fillSetupFields(page, {
     title: campaignTitle,
     premise: campaignPremise,
@@ -102,17 +136,26 @@ export async function runHistoryStep(ctx) {
     playerName: "Mara",
     playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
     contentBoundaries: "Stormbound harbor mystery.\n\nNo graphic injury.",
+    storyPitch: typedPitch,
   });
   const picked = await browserProof.selectConnectionViaUi(page, connection.displayName);
   assert.equal(picked.connectionText, SCRIPTED_MODEL_ID, "history Connection model selected");
+  assert.equal(
+    ((await element.locator('[data-testid="setup-pitch-authored"]').textContent()) ?? "").trim().length > 0,
+    true,
+    "typed Story pitch is marked player-authored",
+  );
   const callsBeforeOpening = provider.totalCalls();
-  const started = await browserProof.startCampaignViaUi(page);
+  const started = await browserProof.startTypedCampaignViaUi(page);
   const campaignId = started.createBody.campaign.id;
   const openingTurnId = started.openingBody.turnId;
   const openingRequestId = started.openingBody.requestId;
   const openingJobId = started.openingBody.jobId;
   assert.match(campaignId, /^tavola:campaign:/u, "history campaign id");
   assert.ok(typeof openingTurnId === "string" && openingTurnId.length > 0, "history opening turn id");
+  assert.equal(started.createRequest?.openingPlan, typedPitch, "typed Start saved the exact Story pitch");
+  assert.equal(started.createBody.campaign.openingPlan, typedPitch, "campaign stores the typed Story pitch");
+  assert.equal(started.createBody.revision, 1, "typed Start created the draft at revision 1");
   await browserProof.waitForPlay(page);
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
   await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
@@ -128,10 +171,15 @@ export async function runHistoryStep(ctx) {
   assert.equal(openingDetail.state, "active", "history campaign active after opening");
   assert.equal(openingDetail.headTurn?.storyPoint, 1, "history opening story point");
   const openingCalls = provider.callsSince(callsBeforeOpening);
-  assertScriptedCallKinds(openingCalls, ["narrator", "records"], "history opening");
+  assert.equal(
+    openingCalls.some((call) => call.callKind === "pitch"),
+    false,
+    "typed Story pitch made no Pitch call",
+  );
+  assertScriptedCallKinds(openingCalls, ["plan", "narrator", "records"], "history opening");
   assert.deepEqual(
     openingCalls.map((call) => call.scenario),
-    ["opening", "opening"],
+    ["opening", "opening", "opening"],
     "history opening provider scenarios",
   );
   const seed = await readRawCampaignSeed(ctx, campaignId);
@@ -219,7 +267,7 @@ export async function runHistoryStep(ctx) {
   const expectedPublicCheck = publicCheckView({
     id: targetCheckId,
     offer: targetOffer,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   const targetTurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}`,
@@ -295,7 +343,11 @@ export async function runHistoryStep(ctx) {
   );
   assert.equal(correctionTurnResponse.status, 200, "correction turn view status");
   const correctionView = correctionTurnResponse.json?.turn;
-  assert.equal(correctionView?.model, null, "correction model is null");
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(correctionView ?? {}, "model"),
+    false,
+    "normal correction view hides model metrics",
+  );
   assert.equal(correctionView?.action, null, "correction has no action");
   assert.equal(correctionView?.parentId, targetTurnId, "correction parent is the target");
   assert.deepEqual(
@@ -331,6 +383,13 @@ export async function runHistoryStep(ctx) {
     .callsForScenario("historyCheck")
     .filter((call) => call.callKind === "decision").length;
   assert.equal(decisionsBeforeRegenerate, 1, "target made one Check decision call");
+  const planCallsBeforeRegenerate = provider
+    .callsSince(providerStart)
+    .filter((call) => call.callKind === "plan").length;
+  const replanCallsBeforeRegenerate = provider
+    .callsSince(providerStart)
+    .filter((call) => call.callKind === "replan").length;
+  assert.equal(planCallsBeforeRegenerate, 1, "opening made one Plan call");
   const regenerateResponsePromise = page.waitForResponse(
     (candidate) =>
       candidate.request().method() === "POST" &&
@@ -383,6 +442,16 @@ export async function runHistoryStep(ctx) {
     .callsForScenario("historyCheck")
     .filter((call) => call.callKind === "decision").length;
   assert.equal(decisionsAfterRegenerate, 1, "regeneration made no new Check decision call");
+  assert.equal(
+    provider.callsSince(providerStart).filter((call) => call.callKind === "plan").length,
+    planCallsBeforeRegenerate,
+    "regeneration made no new Plan call",
+  );
+  assert.equal(
+    provider.callsSince(providerStart).filter((call) => call.callKind === "replan").length,
+    replanCallsBeforeRegenerate,
+    "regeneration made no Replan call",
+  );
   const siblingTurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(siblingTurnId)}`,
   );
@@ -418,6 +487,7 @@ export async function runHistoryStep(ctx) {
     .waitFor({ state: "visible", timeout: 15_000 });
   await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
   await assertHistoryGmTiming(element, ui, "sibling");
+  const siblingGm = await readGmTurn(ctx, campaignId, siblingTurnId, "sibling");
   assert.equal(
     await ui.textOf("history-gm-check-decision-status"),
     "Check copied",
@@ -430,18 +500,35 @@ export async function runHistoryStep(ctx) {
     "No model response recorded.",
     "sibling copied check has no model response",
   );
+  assert.equal(
+    await ui.textOf("history-gm-plan-call-none"),
+    "No story plan call for this turn.",
+    "sibling plan call absent",
+  );
   assert.equal(await ui.textOf("history-gm-records-status"), "Records updated", "sibling records status");
   const siblingRecordsModel = await element.locator('[data-testid="history-gm-records-model"]').innerText();
   assert.ok(siblingRecordsModel.includes(SCRIPTED_MODEL_ID), "sibling Records model name");
   assert.ok(siblingRecordsModel.includes("Latency"), "sibling Records latency field");
-  assert.ok(siblingRecordsModel.includes("Tokens"), "sibling Records tokens field");
-  await assertGmBlockHasNoDice(element, "sibling");
-  const siblingGm = await readGmTurn(ctx, campaignId, siblingTurnId, "sibling");
+  assert.ok(siblingRecordsModel.includes("Prompt characters"), "sibling Records prompt characters row");
+  assert.ok(siblingRecordsModel.includes("Provider prompt tokens"), "sibling Records provider tokens row");
+  await assertGmModelSize(
+    ui,
+    "history-gm-records-model",
+    siblingGm.gm.records.model.promptCharacters,
+    "sibling Records",
+  );
+  await assertGmModelSize(
+    ui,
+    "history-gm-narrator-model",
+    siblingGm.gm.model.promptCharacters,
+    "sibling Narrator",
+  );
   assertIso(siblingGm.gm.timing?.requestedAt, "sibling requestedAt");
   assertIso(siblingGm.gm.timing?.startedAt, "sibling startedAt");
   assertIso(siblingGm.gm.timing?.proseReadyAt, "sibling proseReadyAt");
   assert.equal(siblingGm.gm.checkDecision?.status, "copied", "sibling GM decision status");
   assert.equal(siblingGm.gm.checkDecision?.model, null, "sibling GM decision model is null");
+  assert.equal(siblingGm.gm.planCall, null, "regenerated act has no plan call");
   assert.equal(siblingGm.gm.records?.status, "applied", "sibling GM records status");
   assert.equal(siblingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "sibling GM Records model");
   assertNoHiddenKeys(siblingGm.turn.stateAfter?.pendingCheck, HIDDEN_CHECK_KEYS, "sibling GM pending check");
@@ -453,6 +540,7 @@ export async function runHistoryStep(ctx) {
     .filter({ hasText: "Fog rolls over the harbor" })
     .waitFor({ state: "visible", timeout: 15_000 });
   await assertHistoryGmTiming(element, ui, "opening history");
+  const openingGm = await readGmTurn(ctx, campaignId, openingTurnId, "opening history");
   assert.equal(
     await element.locator('[data-testid="history-gm-check-decision"]').count(),
     0,
@@ -460,6 +548,26 @@ export async function runHistoryStep(ctx) {
   );
   const openingTurnText = await element.locator('[data-testid="history-selected-turn"]').innerText();
   assert.ok(openingTurnText.includes("No check decision for this turn."), "opening GM decision text");
+  assert.equal(await ui.textOf("history-gm-plan-status"), "Plan created", "opening plan call status");
+  assert.equal(await ui.textOf("history-gm-plan-trigger"), "Opening", "opening plan call trigger");
+  await assertGmModelSize(
+    ui,
+    "history-gm-plan-model",
+    openingGm.gm.planCall.model.promptCharacters,
+    "opening Plan",
+  );
+  await assertGmModelSize(
+    ui,
+    "history-gm-narrator-model",
+    openingGm.gm.model.promptCharacters,
+    "opening Narrator",
+  );
+  await assertGmModelSize(
+    ui,
+    "history-gm-records-model",
+    openingGm.gm.records.model.promptCharacters,
+    "opening Records",
+  );
   assert.equal(
     await ui.textOf("history-gm-records-status"),
     "Records updated",
@@ -468,11 +576,16 @@ export async function runHistoryStep(ctx) {
   const openingRecordsModel = await element.locator('[data-testid="history-gm-records-model"]').innerText();
   assert.ok(openingRecordsModel.includes(SCRIPTED_MODEL_ID), "opening history Records model");
   await assertGmBlockHasNoDice(element, "opening history");
-  const openingGm = await readGmTurn(ctx, campaignId, openingTurnId, "opening history");
   assertIso(openingGm.gm.timing?.requestedAt, "opening history requestedAt");
   assert.equal(openingGm.gm.checkDecision, null, "opening GM check decision is null");
+  assert.equal(openingGm.gm.planCall?.status, "created", "opening GM plan call created");
+  assert.equal(openingGm.gm.planCall?.trigger, "opening", "opening GM plan call trigger");
+  assert.equal(openingGm.gm.model?.modelName, SCRIPTED_MODEL_ID, "opening GM Narrator model");
   assert.equal(openingGm.gm.records?.status, "applied", "opening GM records applied");
   assert.equal(openingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "opening GM Records model");
+  assert.ok(openingGm.gm.model.promptCharacters > 0, "opening GM Narrator prompt characters");
+  assert.ok(openingGm.gm.planCall.model.promptCharacters > 0, "opening GM Plan prompt characters");
+  assert.ok(openingGm.gm.records.model.promptCharacters > 0, "opening GM Records prompt characters");
 
   const correctionEntry = element.locator(`[data-testid="history-entry-${correctionTurnId}"]`).first();
   await correctionEntry.click();
@@ -502,6 +615,16 @@ export async function runHistoryStep(ctx) {
     await element.locator('[data-testid="history-gm-records"]').count(),
     0,
     "correction has no Records step",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-gm-narrator-no-model"]').count(),
+    1,
+    "correction has no Narrator model",
+  );
+  assert.equal(
+    await ui.textOf("history-gm-plan-call-none"),
+    "No story plan call for this turn.",
+    "correction has no plan call",
   );
   const correctionTurnText = await element.locator('[data-testid="history-selected-turn"]').innerText();
   assert.ok(correctionTurnText.includes("No check decision for this turn."), "correction GM decision text");
@@ -546,24 +669,48 @@ export async function runHistoryStep(ctx) {
     .waitFor({ state: "visible", timeout: 15_000 });
   await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
   await assertHistoryGmTiming(element, ui, "target");
+  const targetGm = await readGmTurn(ctx, campaignId, targetTurnId, "target");
   assert.equal(await ui.textOf("history-gm-check-decision-status"), "Check called", "target decision status");
   const targetDecisionModel = await element
     .locator('[data-testid="history-gm-check-decision-model"]')
     .innerText();
   assert.ok(targetDecisionModel.includes(SCRIPTED_MODEL_ID), "target decision model name");
   assert.ok(targetDecisionModel.includes("Latency"), "target decision latency");
-  assert.ok(targetDecisionModel.includes("Tokens"), "target decision tokens");
+  assert.ok(targetDecisionModel.includes("Prompt characters"), "target decision prompt characters row");
+  assert.ok(targetDecisionModel.includes("Provider prompt tokens"), "target decision provider tokens row");
   assert.ok(targetDecisionModel.includes("No repair"), "target decision repair flag");
+  await assertGmModelSize(
+    ui,
+    "history-gm-check-decision-model",
+    targetGm.gm.checkDecision.model.promptCharacters,
+    "target Check decision",
+  );
+  await assertGmModelSize(
+    ui,
+    "history-gm-narrator-model",
+    targetGm.gm.model.promptCharacters,
+    "target Narrator",
+  );
+  assert.equal(
+    await ui.textOf("history-gm-plan-call-none"),
+    "No story plan call for this turn.",
+    "target has no plan call",
+  );
   assert.equal(await ui.textOf("history-gm-records-status"), "Records updated", "target Records status");
   const targetRecordsModel = await element.locator('[data-testid="history-gm-records-model"]').innerText();
   assert.ok(targetRecordsModel.includes(SCRIPTED_MODEL_ID), "target Records model name");
+  await assertGmModelSize(
+    ui,
+    "history-gm-records-model",
+    targetGm.gm.records.model.promptCharacters,
+    "target Records",
+  );
   await assertGmBlockHasNoDice(element, "target");
   assert.equal(
     await element.locator('[data-testid="history-turn-check"]').isVisible(),
     true,
     "target shows the public check offer",
   );
-  const targetGm = await readGmTurn(ctx, campaignId, targetTurnId, "target");
   assertIso(targetGm.gm.timing?.requestedAt, "target requestedAt");
   assertIso(targetGm.gm.timing?.startedAt, "target startedAt");
   assertIso(targetGm.gm.timing?.proseReadyAt, "target proseReadyAt");
@@ -606,15 +753,28 @@ export async function runHistoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "A fresh scripted campaign opened with Narrator and Records calls. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no new decision call. The History GM block showed timing, check decision status and model metrics, and Records status and model metrics without pre-rolled dice. Previous version and save-point load moved the head without provider calls.",
+      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes and provider prompt tokens separately without pre-rolled dice. Previous version and save-point load moved the head without provider calls.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle,
+    pitch: {
+      typed: typedPitch,
+      authoredMarked: true,
+      noPitchCall: true,
+      savedOnCreate: true,
+    },
     opening: {
       turnId: openingTurnId,
       requestId: openingRequestId,
       jobId: openingJobId,
       storyPoint: 1,
+      planCall: {
+        status: openingGm.gm.planCall.status,
+        trigger: openingGm.gm.planCall.trigger,
+        promptCharacters: openingGm.gm.planCall.model.promptCharacters,
+      },
+      narratorPromptCharacters: openingGm.gm.model.promptCharacters,
+      recordsPromptCharacters: openingGm.gm.records.model.promptCharacters,
       providerCalls: openingCalls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
@@ -656,6 +816,8 @@ export async function runHistoryStep(ctx) {
       pendingCheckEqual: true,
       newProse: true,
       decisionCallsUnchanged: true,
+      planCallsUnchanged: true,
+      replanCallsUnchanged: true,
       oldTargetReadable: true,
       providerCalls: regenerateCalls.map((call) => ({
         callKind: call.callKind,
@@ -666,8 +828,12 @@ export async function runHistoryStep(ctx) {
     },
     gmData: {
       timingShown: true,
+      planCallShown: true,
+      narratorModelMetricsShown: true,
       checkDecisionModelMetricsShown: true,
       recordsModelMetricsShown: true,
+      promptCharactersShownPerModel: true,
+      providerPromptTokensSeparate: true,
       copiedDecisionShown: true,
       openingHasNoDecision: true,
       correctionHasNoModelOrRecords: true,

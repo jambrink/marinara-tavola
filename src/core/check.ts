@@ -14,7 +14,7 @@ import { LOCAL_REF_PATTERN, PRESSURE_ID_PATTERN, PROBE_LIMITS, RNG_KEY_PATTERN }
 
 // Narrative checks are pure game rules. This module has no I/O and no Node
 // imports. Hashing is injected so tests and the server can share the same code.
-export const CHECK_RULES_VERSION = 2 as const;
+export const CHECK_RULES_VERSION = 3 as const;
 export const CHECK_ID_PATTERN = /^check:[1-9]\d{0,9}:[0-9a-f]{12}:0$/u;
 
 export const CHECK_BANDS = ["success", "cost", "miss"] as const;

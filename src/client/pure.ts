@@ -1,10 +1,20 @@
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
-import { codePointLength } from "../core/canonical.ts";
+import { codePointLength, codePointsAtMost, truncateCodePoints } from "../core/canonical.ts";
 import { CHECK_BAND_LABELS, CHECK_ID_PATTERN, type CheckBand, type CheckTier } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { FACT_KINDS, PROBE_LIMITS, type ActActionKind } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
+import {
+  GUIDED_LIMITS,
+  PITCH_LIMITS,
+  parseGuidedProposal,
+  parsePitchResponse,
+  type GuidedCharacter,
+  type GuidedProposal,
+  type GuidedSelection,
+  type PitchParts,
+} from "../core/setup.ts";
 
 export const POLL_INTERVAL_MS = 1000;
 export const POLL_BACKOFF_MS = Object.freeze([1000, 2000, 5000]);
@@ -1303,7 +1313,9 @@ export type MappedErrorKind =
   | "backup_too_large"
   | "backup_unsupported"
   | "invalid_backup"
-  | "import_failed";
+  | "import_failed"
+  | "pitch_locked"
+  | "pitch_required";
 
 export interface ServerIssue {
   path: string;
@@ -1585,6 +1597,20 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       ...base,
       kind: "not_draft",
       message: serverMessage ?? "This campaign already has a committed opening. Continue in Play.",
+    };
+  }
+  if (status === 409 && code === "pitch_locked") {
+    return {
+      ...base,
+      kind: "pitch_locked",
+      message: serverMessage ?? "The Story pitch is locked after the opening.",
+    };
+  }
+  if (status === 409 && code === "pitch_required") {
+    return {
+      ...base,
+      kind: "pitch_required",
+      message: serverMessage ?? "An opening needs a saved, non-empty Story pitch.",
     };
   }
   if (status === 409 && code === "not_ready") {
@@ -2207,10 +2233,11 @@ export const WAITING_SLOW_HINT = "Slow models can take a minute or two.";
 export const WAITING_STILL_HINT = "Still working. You can cancel or keep waiting.";
 export const WAITING_STILL_NO_CANCEL_HINT = "Still working. Keep waiting.";
 
-export const TURN_JOB_PHASES = ["deciding", "writing", "recording", "finishing"] as const;
+export const TURN_JOB_PHASES = ["planning", "deciding", "writing", "recording", "finishing"] as const;
 export type TurnJobPhase = (typeof TURN_JOB_PHASES)[number];
 
 export const TURN_JOB_PHASE_LABELS: Readonly<Record<TurnJobPhase, string>> = Object.freeze({
+  planning: "Planning the story",
   deciding: "Deciding…",
   writing: "Writing the story",
   recording: "Updating records",
@@ -2221,7 +2248,13 @@ export function jobPhaseLabel(
   phase: string | null | undefined,
   status: string | null | undefined = null,
 ): string {
-  if (phase === "deciding" || phase === "writing" || phase === "recording" || phase === "finishing") {
+  if (
+    phase === "planning" ||
+    phase === "deciding" ||
+    phase === "writing" ||
+    phase === "recording" ||
+    phase === "finishing"
+  ) {
     return TURN_JOB_PHASE_LABELS[phase];
   }
   if (status === "committing") return TURN_JOB_PHASE_LABELS.finishing;
@@ -2348,7 +2381,6 @@ export function pressureCorrectionBaseValues(plan: {
   sign?: string;
   status?: string;
   goal?: string;
-  nextMove?: string;
   consequence?: string;
 }): Record<string, string> {
   return {
@@ -2356,7 +2388,6 @@ export function pressureCorrectionBaseValues(plan: {
     sign: plan.sign ?? "",
     status: plan.status ?? "",
     goal: plan.goal ?? "",
-    nextMove: plan.nextMove ?? "",
     consequence: plan.consequence ?? "",
   };
 }
@@ -2645,14 +2676,6 @@ const PRESSURE_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     plan: true,
     rows: 2,
     maxLength: PROBE_LIMITS.goalMax,
-  },
-  {
-    field: "nextMove",
-    label: "Next move",
-    control: "textarea",
-    plan: true,
-    rows: 2,
-    maxLength: PROBE_LIMITS.nextMoveMax,
   },
   {
     field: "consequence",
@@ -3144,12 +3167,16 @@ export interface GmModelSource {
   finishReason?: unknown;
   repairAttempted?: unknown;
   repairSucceeded?: unknown;
+  promptCharacters?: unknown;
 }
 
 export interface GmModelDisplay {
   modelName: string;
   providerImplementation: string | null;
   latencyText: string;
+  charactersText: string;
+  providerPromptTokensText: string;
+  outputTokensText: string;
   tokensText: string;
   finishReason: string | null;
   repairText: string | null;
@@ -3157,6 +3184,13 @@ export interface GmModelDisplay {
 
 function gmNonNegativeInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+
+// Prompt size text. The character and token values stay separate and are never added together.
+export function formatPromptCharacters(value: unknown): string {
+  const characters = gmNonNegativeInteger(value);
+  if (characters === null) return "not reported";
+  return `${characters} characters (UTF-16 units; about ${Math.ceil(characters / 4)} tokens)`;
 }
 
 // Explicit allow-list for the GM model metrics. Unknown fields are ignored.
@@ -3192,6 +3226,9 @@ export function gmModelDisplay(model: GmModelSource | null | undefined): GmModel
     modelName,
     providerImplementation: provider,
     latencyText: latency === null ? "Not reported" : `${latency} ms`,
+    charactersText: formatPromptCharacters(model.promptCharacters),
+    providerPromptTokensText: tokenText(usage?.promptTokens),
+    outputTokensText: `Output ${tokenText(usage?.outputTokens)}, reasoning ${tokenText(usage?.reasoningTokens)}`,
     tokensText: `Prompt ${tokenText(usage?.promptTokens)}, output ${tokenText(usage?.outputTokens)}, reasoning ${tokenText(usage?.reasoningTokens)}`,
     finishReason,
     repairText,
@@ -3210,6 +3247,21 @@ export function recordsStatusLabel(status: unknown): string {
   if (status === "applied") return "Records updated";
   if (status === "failed") return "Records failed";
   return typeof status === "string" && status.length > 0 ? status : GM_NOT_RECORDED;
+}
+
+export function planCallStatusLabel(status: unknown): string {
+  if (status === "created") return "Plan created";
+  if (status === "copied") return "Plan copied";
+  if (status === "replanned") return "Plan revised";
+  if (status === "failed") return "Plan failed";
+  return typeof status === "string" && status.length > 0 ? status : GM_NOT_RECORDED;
+}
+
+export function planCallTriggerLabel(trigger: unknown): string {
+  if (trigger === "opening") return "Opening";
+  if (trigger === "no_thread") return "No live threads";
+  if (trigger === "cold") return "Cold thread";
+  return typeof trigger === "string" && trigger.length > 0 ? trigger : GM_NOT_RECORDED;
 }
 
 export interface VersionEntryInput {
@@ -3542,4 +3594,600 @@ export function historyErrorMessage(error: MappedError): string {
     not_found: "The requested item was not found.",
   };
   return clipText(byKind[error.kind] ?? error.message);
+}
+
+export interface QuestGroups<T> {
+  leads: T[];
+  quests: T[];
+}
+
+// Offered quests are Leads. Every other quest stays in Quests.
+export function groupQuestsByStatus<T extends { status: string }>(
+  quests: readonly T[] | null | undefined,
+): QuestGroups<T> {
+  const leads: T[] = [];
+  const rest: T[] = [];
+  for (const quest of Array.isArray(quests) ? quests : []) {
+    if (quest?.status === "offered") leads.push(quest);
+    else rest.push(quest);
+  }
+  return { leads, quests: rest };
+}
+
+export const SETUP_STAGES = ["guided", "edit", "review"] as const;
+export type SetupStage = (typeof SETUP_STAGES)[number];
+
+export interface PitchProposalData {
+  pitch: PitchParts;
+  rendered: string;
+  warnings: string[];
+}
+
+export interface PitchAttemptInput {
+  previousPitch: string | null;
+  feedback: string;
+}
+
+export interface GuidedProposalData {
+  proposal: GuidedProposal;
+  warnings: string[];
+}
+
+export type PitchDraftOrigin = "player" | "saved" | "unknown";
+
+export interface PitchDraftLabel {
+  kind: "player" | "saved";
+  testId: string;
+  text: string;
+}
+
+function parsePitchDraftOrigin(value: unknown): PitchDraftOrigin {
+  if (value === "player" || value === "saved") return value;
+  return "unknown";
+}
+
+// A generated pitch saved without starting and a server-loaded pitch with no
+// session marker use neutral wording. Only text entered by the player is
+// marked player-authored.
+export function pitchDraftLabel(origin: PitchDraftOrigin): PitchDraftLabel {
+  if (origin === "player") {
+    return {
+      kind: "player",
+      testId: "setup-pitch-authored",
+      text: "Player-authored pitch. Tavola uses this text as written and starts the opening without a Pitch call.",
+    };
+  }
+  return {
+    kind: "saved",
+    testId: "setup-pitch-saved",
+    text: "Saved Story pitch. Tavola uses this text as written and starts the opening without a Pitch call.",
+  };
+}
+
+export type PitchErrorPlacement = "none" | "edit" | "review";
+
+// One pitch error surface only. Review shows Review, and Edit setup and Guided
+// setup show the same error in the setup form.
+export function pitchErrorPlacement(stage: SetupStage, hasPitchError: boolean): PitchErrorPlacement {
+  if (!hasPitchError) return "none";
+  return stage === "review" ? "review" : "edit";
+}
+
+export interface SetupScratch {
+  stage: SetupStage;
+  request: string;
+  guidedFeedback: string;
+  proposal: GuidedProposal | null;
+  proposalWarnings: string[];
+  selection: GuidedSelection | null;
+  answers: string[];
+  pitchDraft: string;
+  pitchOrigin: PitchDraftOrigin;
+  pitchFeedback: string;
+  pitchProposal: PitchProposalData | null;
+  pitchStale: boolean;
+  guidedJobId: string | null;
+  guidedJobMode: "propose" | "refine" | null;
+  pitchJobId: string | null;
+  pitchAttempt: PitchAttemptInput | null;
+}
+
+export function initialSetupScratch(): SetupScratch {
+  return {
+    stage: "edit",
+    request: "",
+    guidedFeedback: "",
+    proposal: null,
+    proposalWarnings: [],
+    selection: null,
+    answers: [],
+    pitchDraft: "",
+    pitchOrigin: "unknown",
+    pitchFeedback: "",
+    pitchProposal: null,
+    pitchStale: false,
+    guidedJobId: null,
+    guidedJobMode: null,
+    pitchJobId: null,
+    pitchAttempt: null,
+  };
+}
+
+export function setupScratchStorageKey(campaignId: string | null): string {
+  return `${SESSION_KEY_PREFIX}setup:${campaignId ?? "new"}`;
+}
+
+function boundWarnings(warnings: readonly string[]): string[] {
+  const result: string[] = [];
+  for (const warning of warnings) {
+    if (typeof warning !== "string") continue;
+    const text = clipText(warning, 200);
+    if (!text || result.includes(text)) continue;
+    result.push(text);
+    if (result.length >= GUIDED_LIMITS.warningsMax) break;
+  }
+  return result;
+}
+
+function boundedSetupText(value: unknown, max: number): string {
+  return typeof value === "string" ? truncateCodePoints(value, max) : "";
+}
+
+function storedSelection(value: unknown, proposal: GuidedProposal | null): GuidedSelection | null {
+  if (!proposal || !isRecord(value)) return null;
+  if (value.keepMine === true && Object.keys(value).length === 1) return { keepMine: true };
+  const index = value.characterIndex;
+  if (
+    Object.keys(value).length === 1 &&
+    typeof index === "number" &&
+    Number.isInteger(index) &&
+    index >= 0 &&
+    index < proposal.characters.length
+  ) {
+    return { characterIndex: index };
+  }
+  return null;
+}
+
+// Setup job results use the shared core salvage. Fewer than three valid
+// characters or two valid questions is a bounded failure that keeps the old
+// proposal in the caller.
+export function parseGuidedJobProposal(
+  rawProposal: unknown,
+  rawWarnings?: unknown,
+): GuidedProposalData | null {
+  const parsed = parseGuidedProposal(rawProposal);
+  if (!parsed.ok) return null;
+  const warnings = Array.isArray(rawWarnings) ? rawWarnings.filter((entry) => typeof entry === "string") : [];
+  return { proposal: parsed.proposal, warnings: boundWarnings([...warnings, ...parsed.warnings]) };
+}
+
+export function parsePitchJobResult(input: unknown, rawWarnings?: unknown): PitchProposalData | null {
+  const parsed = parsePitchResponse(input);
+  if (!parsed.ok) return null;
+  const warnings = Array.isArray(rawWarnings) ? rawWarnings.filter((entry) => typeof entry === "string") : [];
+  return {
+    pitch: parsed.pitch,
+    rendered: parsed.rendered,
+    warnings: boundWarnings([...warnings, ...parsed.warnings]),
+  };
+}
+
+export function serializeSetupScratch(scratch: SetupScratch): string {
+  const proposalParsed = scratch.proposal === null ? null : parseGuidedProposal(scratch.proposal);
+  const proposal = proposalParsed?.ok ? proposalParsed.proposal : null;
+  const proposalWarnings =
+    proposalParsed?.ok && proposal !== null
+      ? boundWarnings([...scratch.proposalWarnings, ...proposalParsed.warnings])
+      : [];
+  const selection = storedSelection(scratch.selection, proposal);
+  const answers: string[] = [];
+  if (Array.isArray(scratch.answers)) {
+    for (const entry of scratch.answers.slice(0, GUIDED_LIMITS.questionsMax)) {
+      answers.push(boundedSetupText(entry, GUIDED_LIMITS.answerMax));
+    }
+  }
+  let pitchProposal: PitchProposalData | null = null;
+  if (scratch.pitchProposal !== null) {
+    const parsedPitch = parsePitchResponse(scratch.pitchProposal.pitch);
+    if (parsedPitch.ok) {
+      pitchProposal = {
+        pitch: parsedPitch.pitch,
+        rendered: parsedPitch.rendered,
+        warnings: boundWarnings([...scratch.pitchProposal.warnings, ...parsedPitch.warnings]),
+      };
+    }
+  }
+  const pitchDraft = truncateCodePoints(scratch.pitchDraft ?? "", CAMPAIGN_LIMITS.openingPlanMax);
+  const pitchAttempt =
+    scratch.pitchAttempt === null
+      ? null
+      : {
+          previousPitch:
+            scratch.pitchAttempt.previousPitch === null
+              ? null
+              : truncateCodePoints(scratch.pitchAttempt.previousPitch, PITCH_LIMITS.previousRenderedMax),
+          feedback: truncateCodePoints(scratch.pitchAttempt.feedback, PITCH_LIMITS.feedbackMax),
+        };
+  return JSON.stringify({
+    stage: SETUP_STAGES.includes(scratch.stage) ? scratch.stage : "edit",
+    request: boundedSetupText(scratch.request, GUIDED_LIMITS.requestMax),
+    guidedFeedback: boundedSetupText(scratch.guidedFeedback, GUIDED_LIMITS.feedbackMax),
+    proposal,
+    proposalWarnings,
+    selection,
+    answers,
+    pitchDraft,
+    pitchOrigin: parsePitchDraftOrigin(scratch.pitchOrigin),
+    pitchFeedback: boundedSetupText(scratch.pitchFeedback, PITCH_LIMITS.feedbackMax),
+    pitchProposal,
+    pitchStale: pitchProposal !== null && scratch.pitchStale === true,
+    guidedJobId: parseStoredJobId(scratch.guidedJobId),
+    guidedJobMode:
+      scratch.guidedJobMode === "propose" || scratch.guidedJobMode === "refine"
+        ? scratch.guidedJobMode
+        : null,
+    pitchJobId: parseStoredJobId(scratch.pitchJobId),
+    pitchAttempt,
+  });
+}
+
+export function parseStoredSetupScratch(raw: string | null): SetupScratch {
+  const base = initialSetupScratch();
+  if (!raw) return base;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return base;
+  }
+  if (!isRecord(parsed)) return base;
+  const proposalParsed =
+    parsed.proposal === null || parsed.proposal === undefined ? null : parseGuidedProposal(parsed.proposal);
+  const proposal = proposalParsed?.ok ? proposalParsed.proposal : null;
+  const storedWarnings = Array.isArray(parsed.proposalWarnings)
+    ? parsed.proposalWarnings.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  const proposalWarnings =
+    proposalParsed?.ok && proposal !== null
+      ? boundWarnings([...storedWarnings, ...proposalParsed.warnings])
+      : [];
+  const selection = storedSelection(parsed.selection, proposal);
+  const answers: string[] = [];
+  if (Array.isArray(parsed.answers)) {
+    for (const entry of parsed.answers.slice(0, GUIDED_LIMITS.questionsMax)) {
+      if (typeof entry === "string") answers.push(truncateCodePoints(entry, GUIDED_LIMITS.answerMax));
+    }
+  }
+  let pitchProposal: PitchProposalData | null = null;
+  if (isRecord(parsed.pitchProposal)) {
+    const storedPitchWarnings = Array.isArray(parsed.pitchProposal.warnings)
+      ? parsed.pitchProposal.warnings.filter((entry): entry is string => typeof entry === "string")
+      : [];
+    const parsedPitch = parsePitchResponse(parsed.pitchProposal.pitch);
+    if (parsedPitch.ok) {
+      pitchProposal = {
+        pitch: parsedPitch.pitch,
+        rendered: parsedPitch.rendered,
+        warnings: boundWarnings([...storedPitchWarnings, ...parsedPitch.warnings]),
+      };
+    }
+  }
+  let pitchAttempt: PitchAttemptInput | null = null;
+  if (isRecord(parsed.pitchAttempt)) {
+    pitchAttempt = {
+      previousPitch:
+        typeof parsed.pitchAttempt.previousPitch === "string"
+          ? truncateCodePoints(parsed.pitchAttempt.previousPitch, PITCH_LIMITS.previousRenderedMax)
+          : null,
+      feedback: boundedSetupText(parsed.pitchAttempt.feedback, PITCH_LIMITS.feedbackMax),
+    };
+  }
+  return {
+    stage: SETUP_STAGES.includes(parsed.stage as SetupStage) ? (parsed.stage as SetupStage) : "edit",
+    request: boundedSetupText(parsed.request, GUIDED_LIMITS.requestMax),
+    guidedFeedback: boundedSetupText(parsed.guidedFeedback, GUIDED_LIMITS.feedbackMax),
+    proposal,
+    proposalWarnings,
+    selection,
+    answers,
+    pitchDraft: truncateCodePoints(
+      typeof parsed.pitchDraft === "string" ? parsed.pitchDraft : "",
+      CAMPAIGN_LIMITS.openingPlanMax,
+    ),
+    pitchOrigin: parsePitchDraftOrigin(parsed.pitchOrigin),
+    pitchFeedback: boundedSetupText(parsed.pitchFeedback, PITCH_LIMITS.feedbackMax),
+    pitchProposal,
+    pitchStale: pitchProposal !== null && parsed.pitchStale === true,
+    guidedJobId: parseStoredJobId(typeof parsed.guidedJobId === "string" ? parsed.guidedJobId : null),
+    guidedJobMode:
+      parsed.guidedJobMode === "propose" || parsed.guidedJobMode === "refine" ? parsed.guidedJobMode : null,
+    pitchJobId: parseStoredJobId(typeof parsed.pitchJobId === "string" ? parsed.pitchJobId : null),
+    pitchAttempt,
+  };
+}
+
+export interface SetupFormValidation {
+  ok: boolean;
+  overFields: CampaignTextField[];
+  missingFields: CampaignTextField[];
+  pitchOver: boolean;
+  pitchLength: number;
+  connectionMissing: boolean;
+  message: string | null;
+}
+
+const REQUIRED_SETUP_FIELDS: readonly CampaignTextField[] = ["title", "premise", "tone", "playerName"];
+
+export function setupFormValidation(
+  fields: CampaignFieldsShape,
+  pitchDraft: string,
+  connectionId: string | null,
+): SetupFormValidation {
+  const overFields = campaignFieldsOverLimit(fields);
+  const missingFields = REQUIRED_SETUP_FIELDS.filter((field) => (fields[field] ?? "").trim().length === 0);
+  const pitchLength = codePointLength(pitchDraft ?? "");
+  const pitchOver = pitchLength > CAMPAIGN_LIMITS.openingPlanMax;
+  const connectionMissing = normalizeCampaignConnectionId(connectionId) === null;
+  let message: string | null = null;
+  if (missingFields.length > 0) message = "Fill the required fields before you continue.";
+  else if (overFields.length > 0) message = "Shorten the fields that are over their limit.";
+  else if (pitchOver) message = "Shorten the Story pitch to 1200 characters or fewer.";
+  else if (connectionMissing) message = "Choose a Narrator connection before you continue.";
+  return {
+    ok: message === null,
+    overFields,
+    missingFields,
+    pitchOver,
+    pitchLength,
+    connectionMissing,
+    message,
+  };
+}
+
+export function markPitchStaleOnFieldEdit(scratch: SetupScratch): SetupScratch {
+  if (scratch.pitchProposal === null) return scratch;
+  return { ...scratch, pitchStale: true };
+}
+
+export type SetupStartIntent =
+  | { action: "typed_pitch"; pitch: string }
+  | { action: "review_proposal"; stale: boolean }
+  | { action: "pitch_job" };
+
+// A typed Story pitch starts the opening as written. An unsaved proposal always
+// goes to explicit review. Otherwise a new Pitch job starts.
+export function setupStartIntent(scratch: SetupScratch): SetupStartIntent {
+  if (scratch.pitchDraft.trim().length > 0) {
+    return { action: "typed_pitch", pitch: scratch.pitchDraft };
+  }
+  if (scratch.pitchProposal !== null) {
+    return { action: "review_proposal", stale: scratch.pitchStale };
+  }
+  return { action: "pitch_job" };
+}
+
+export interface GuidedSetupInput {
+  connectionId: string;
+  mode: "propose" | "refine";
+  fields: CampaignFieldsShape;
+  request?: string;
+  previous?: GuidedProposal;
+  selection?: GuidedSelection;
+  answers?: string[];
+  feedback?: string;
+}
+
+export function buildGuidedSetupInput(input: {
+  connectionId: string;
+  mode: "propose" | "refine";
+  fields: CampaignFieldsShape;
+  request: string;
+  proposal: GuidedProposal | null;
+  selection: GuidedSelection | null;
+  answers: readonly string[];
+  feedback: string;
+}): GuidedSetupInput | null {
+  const connectionId = normalizeCampaignConnectionId(input.connectionId);
+  if (!connectionId) return null;
+  const base = { connectionId, mode: input.mode, fields: { ...input.fields } };
+  if (input.mode === "propose") {
+    return {
+      ...base,
+      request: truncateCodePoints(input.request ?? "", GUIDED_LIMITS.requestMax),
+    };
+  }
+  if (!input.proposal || !input.selection) return null;
+  const questions = input.proposal.questions.length;
+  const answers: string[] = [];
+  for (let index = 0; index < questions; index += 1) {
+    answers.push(truncateCodePoints(input.answers[index] ?? "", GUIDED_LIMITS.answerMax));
+  }
+  return {
+    ...base,
+    previous: input.proposal,
+    selection: input.selection,
+    answers,
+    feedback: truncateCodePoints(input.feedback ?? "", GUIDED_LIMITS.feedbackMax),
+  };
+}
+
+export interface PitchSetupInput {
+  connectionId: string;
+  fields: CampaignFieldsShape;
+  chosenCharacter?: GuidedCharacter;
+  drivesLine?: string;
+  previousPitch?: string;
+  feedback?: string;
+}
+
+export function buildPitchSetupInput(input: {
+  connectionId: string | null;
+  fields: CampaignFieldsShape;
+  proposal: GuidedProposal | null;
+  selection: GuidedSelection | null;
+  answers: readonly string[];
+  previousPitch: string | null;
+  feedback: string;
+}): PitchSetupInput | null {
+  const connectionId = normalizeCampaignConnectionId(input.connectionId);
+  if (!connectionId) return null;
+  const body: PitchSetupInput = { connectionId, fields: { ...input.fields } };
+  let drives: string | null = null;
+  if (input.proposal && input.selection && "characterIndex" in input.selection) {
+    const character = input.proposal.characters[input.selection.characterIndex];
+    if (character) {
+      body.chosenCharacter = { ...character };
+      const parts = [character.drive, ...input.answers.map((entry) => entry.trim())].filter(
+        (entry) => entry.length > 0,
+      );
+      drives = `Drives: ${parts.join("; ")}`;
+    }
+  } else {
+    const parts = input.answers.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+    if (parts.length > 0) drives = `Drives: ${parts.join("; ")}`;
+  }
+  if (drives) body.drivesLine = truncateCodePoints(drives, CAMPAIGN_LIMITS.playerDescriptionMax);
+  if (input.previousPitch !== null && input.previousPitch.trim().length > 0) {
+    body.previousPitch = truncateCodePoints(input.previousPitch, PITCH_LIMITS.previousRenderedMax);
+  }
+  const feedback = truncateCodePoints(input.feedback ?? "", PITCH_LIMITS.feedbackMax);
+  if (feedback.trim().length > 0) body.feedback = feedback;
+  return body;
+}
+
+export function setupScratchStartGuided(
+  scratch: SetupScratch,
+  mode: "propose" | "refine",
+  jobId: string,
+): SetupScratch {
+  return { ...scratch, stage: "guided", guidedJobId: parseStoredJobId(jobId), guidedJobMode: mode };
+}
+
+export function setupScratchGuidedResult(scratch: SetupScratch, data: GuidedProposalData): SetupScratch {
+  return {
+    ...scratch,
+    stage: "guided",
+    proposal: data.proposal,
+    proposalWarnings: boundWarnings(data.warnings),
+    selection: null,
+    answers: [],
+    guidedJobId: null,
+    guidedJobMode: null,
+  };
+}
+
+// A failed or cancelled Guided job keeps the current form, proposal, selection,
+// and answers. The old mode stays available for Retry.
+export function setupScratchGuidedFailure(scratch: SetupScratch): SetupScratch {
+  return { ...scratch, guidedJobId: null };
+}
+
+export function setupScratchAfterConfirm(scratch: SetupScratch): SetupScratch {
+  const next = { ...scratch, stage: "edit" as const };
+  return markPitchStaleOnFieldEdit(next);
+}
+
+export function setupScratchStartPitchJob(
+  scratch: SetupScratch,
+  jobId: string,
+  attempt: PitchAttemptInput,
+): SetupScratch {
+  return {
+    ...scratch,
+    stage: "review",
+    pitchJobId: parseStoredJobId(jobId),
+    pitchAttempt: { ...attempt },
+  };
+}
+
+// A failed or cancelled Pitch keeps the previous valid proposal and attempt.
+export function setupScratchPitchFailure(scratch: SetupScratch): SetupScratch {
+  return { ...scratch, pitchJobId: null };
+}
+
+export function setupScratchPitchResult(scratch: SetupScratch, data: PitchProposalData): SetupScratch {
+  return {
+    ...scratch,
+    stage: "review",
+    pitchProposal: data,
+    pitchStale: false,
+    pitchJobId: null,
+    pitchAttempt: null,
+    pitchFeedback: "",
+  };
+}
+
+// Save without starting stores the exact reviewed pitch as the form pitch and
+// leaves the draft ready for a later Start. The pitch keeps its saved origin.
+export function setupScratchPitchSaved(scratch: SetupScratch, rendered: string): SetupScratch {
+  return {
+    ...scratch,
+    stage: "edit",
+    pitchDraft: truncateCodePoints(rendered, CAMPAIGN_LIMITS.openingPlanMax),
+    pitchOrigin: "saved",
+    pitchProposal: null,
+    pitchStale: false,
+    pitchJobId: null,
+    pitchAttempt: null,
+    pitchFeedback: "",
+  };
+}
+
+// Text entered in the Story pitch field is player-authored.
+export function setupScratchSetPitchDraft(scratch: SetupScratch, value: string): SetupScratch {
+  return { ...scratch, pitchDraft: value, pitchOrigin: "player" };
+}
+
+export function setupScratchSetSelection(
+  scratch: SetupScratch,
+  selection: GuidedSelection | null,
+): SetupScratch {
+  const next = storedSelection(selection, scratch.proposal);
+  return { ...scratch, selection: next };
+}
+
+export function setupScratchSetAnswer(scratch: SetupScratch, index: number, value: string): SetupScratch {
+  const count = scratch.proposal ? scratch.proposal.questions.length : scratch.answers.length;
+  if (!Number.isInteger(index) || index < 0 || index >= Math.max(0, count)) return scratch;
+  const answers = Array.from({ length: Math.max(scratch.answers.length, index + 1) }, (_, position) =>
+    truncateCodePoints(scratch.answers[position] ?? "", GUIDED_LIMITS.answerMax),
+  );
+  answers[index] = truncateCodePoints(value, GUIDED_LIMITS.answerMax);
+  return { ...scratch, answers };
+}
+
+export type SetupJobResumeDecision =
+  { action: "none" } | { action: "rejoin"; kind: "guided" | "pitch"; jobId: string };
+
+export function decideSetupJobResume(scratch: SetupScratch): SetupJobResumeDecision {
+  if (scratch.pitchJobId) return { action: "rejoin", kind: "pitch", jobId: scratch.pitchJobId };
+  if (scratch.guidedJobId) return { action: "rejoin", kind: "guided", jobId: scratch.guidedJobId };
+  return { action: "none" };
+}
+
+export function isSetupJobActive(status: string | null | undefined): boolean {
+  return status === "running";
+}
+
+export function isSetupJobTerminal(status: string | null | undefined): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+export function setupJobErrorTitle(code: string | null | undefined): string {
+  if (code === "cancelled") return "The setup job was cancelled";
+  if (code === "capacity") return "The setup job did not fit the model context";
+  if (code === "expired") return "The setup job expired";
+  if (code === "busy") return "Tavola is busy";
+  return "The setup job failed";
+}
+
+export function guidedAnswerLabel(index: number): string {
+  return `Answer ${index + 1}`;
+}
+
+export function setupStageLabel(stage: SetupStage): string {
+  if (stage === "guided") return "Guided setup";
+  if (stage === "review") return "Pitch review";
+  return "Edit setup";
 }

@@ -49,6 +49,8 @@ export interface GenerationMetrics {
   providerImplementation: string;
   repairAttempted: boolean;
   repairSucceeded: boolean;
+  // Largest request measured in JavaScript UTF-16 units across all attempts.
+  promptCharacters: number;
 }
 
 export class GenerationError extends Error {
@@ -61,6 +63,14 @@ export class GenerationError extends Error {
     this.code = code;
     this.metrics = metrics;
   }
+}
+
+function promptCharactersOf(messages: readonly CapabilityLanguageModelMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    if (typeof message.content === "string") total += message.content.length;
+  }
+  return total;
 }
 
 export function computeMaxTokens(maxOutputTokens: number | null): number {
@@ -82,6 +92,7 @@ function createInitialMetrics(model: CapabilityResolvedLanguageModel): Generatio
     providerImplementation: model.name,
     repairAttempted: false,
     repairSucceeded: false,
+    promptCharacters: 0,
   };
 }
 
@@ -181,9 +192,15 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     }
   };
 
+  const recordPromptCharacters = (messages: readonly CapabilityLanguageModelMessage[]) => {
+    const characters = promptCharactersOf(messages);
+    if (characters > metrics.promptCharacters) metrics.promptCharacters = characters;
+  };
+
   const prepare = (
     messages: CapabilityLanguageModelMessage[],
   ): { messages: CapabilityLanguageModelMessage[]; maxTokens: number } => {
+    recordPromptCharacters(messages);
     const fit = model.fitContext(messages, { maxTokens: requestedMaxTokens });
     const changed = !sameMessages(fit.messages, messages);
     const reducedOutput =
@@ -337,6 +354,7 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
   };
 
   const messages = request.buildMessages();
+  metrics.promptCharacters = promptCharactersOf(messages);
   const fit = model.fitContext(messages, { maxTokens: requestedMaxTokens });
   const changed = !sameMessages(fit.messages, messages);
   const reducedOutput =

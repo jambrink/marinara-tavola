@@ -69,9 +69,17 @@ function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
     storyPoint: snapshot.storyPoint,
     rngKey: snapshot.rngKey,
     counters: { ...snapshot.counters },
+    plan: {
+      ...snapshot.plan,
+      threads: snapshot.plan.threads.map((entry) => ({ ...entry })),
+    },
     npcs: snapshot.npcs.map((entry) => ({ ...entry })),
     quests: snapshot.quests.map((entry) => ({ ...entry, involvedIds: [...entry.involvedIds] })),
-    pressures: snapshot.pressures.map((entry) => ({ ...entry, clock: { ...entry.clock } })),
+    pressures: snapshot.pressures.map((entry) => ({
+      ...entry,
+      clock: { ...entry.clock },
+      moves: [...entry.moves] as WorldSnapshot["pressures"][number]["moves"],
+    })),
     facts: snapshot.facts.map((entry) => ({ ...entry })),
     scene: { location: snapshot.scene.location, presentIds: [...snapshot.scene.presentIds] },
     pendingCheck: snapshot.pendingCheck === null ? null : clonePendingCheck(snapshot.pendingCheck),
@@ -82,7 +90,13 @@ function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
 }
 
 function closedFactStub(fact: WorldFact): WorldFact {
-  return { id: fact.id, text: CLOSED_FACT_STUB_TEXT, status: "closed" };
+  return {
+    id: fact.id,
+    text: CLOSED_FACT_STUB_TEXT,
+    kind: fact.kind,
+    ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
+    status: "closed",
+  };
 }
 
 function closedQuestStub(quest: WorldQuest): WorldQuest {
@@ -124,9 +138,6 @@ export function referencedRecordIds(snapshot: WorldSnapshot): Set<string> {
     if (quest.giverId !== undefined) ids.add(quest.giverId);
     for (const entry of quest.involvedIds) ids.add(entry);
     if (quest.pressureId !== undefined) ids.add(quest.pressureId);
-  }
-  for (const pressure of snapshot.pressures) {
-    if (pressure.actorId !== undefined) ids.add(pressure.actorId);
   }
   for (const fact of snapshot.facts) {
     if (fact.aboutId !== undefined) ids.add(fact.aboutId);

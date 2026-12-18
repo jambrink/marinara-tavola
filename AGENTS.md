@@ -9,7 +9,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.3.0-beta
+npm run release:prepare -- --tag v0.3.0-beta.2
 ```
 
 - `npm run check` runs the Prettier check, the TypeScript check, and the source boundary check.
@@ -21,7 +21,7 @@ npm run release:prepare -- --tag v0.3.0-beta
 
 ## Platform proof
 
-The platform proof has eight steps: `catalog`, `install`, `setup`, `story`, `history`, `backup`, `responsive`, and `secrets_scan`. The flow modules are below `scripts/platform/flows/`. The runner writes `platform-results.json`, `platform-summary.md`, and screenshots to the evidence directory. `scripts/platform/post-publish-check.mjs` checks the published GitHub catalog and release URL with an isolated Engine. The `story` flow uses the scripted provider for Check decision, Narrator, and Records calls. It covers Say and Do, phase labels, Ideas, the Records Connection picker, a Records failure, a decided check with Roll, a second check with Back off, a correction, and GM notes. The `history` flow covers regeneration of an act with a check, versions, save points, and the History GM data block. The regenerated act makes no new decision call.
+The platform proof has eight steps: `catalog`, `install`, `setup`, `story`, `history`, `backup`, `responsive`, and `secrets_scan`. The flow modules are below `scripts/platform/flows/`. The runner writes `platform-results.json`, `platform-summary.md`, and screenshots to the evidence directory. `scripts/platform/post-publish-check.mjs` checks the published GitHub catalog and release URL with an isolated Engine. The `setup` flow covers Guided Propose and Refine, Confirm into Edit setup, Pitch review, stale proposal and New pitch, and Save without starting. The `story` flow uses the scripted provider for Pitch, Plan, Guided, Decision, Narrator, and Records calls. It covers the approved Story pitch, Planning the story and Writing the story phases, Say and Do, Ideas, Leads and Quests, public and GM Facts, the Story plan spoiler, the Records Connection picker, a Records failure, a decided check with Roll, a second check with Back off, a correction, and GM notes. The `history` flow covers a typed Story pitch, regeneration of an act with a check, versions, save points, and the History GM data block with prompt character and provider token metrics. The regenerated act makes no Plan, Replan, or decision call. The `backup` flow covers format 4 export and import and format 3 refusal. The release is 0.3.0-beta.2 with save schema versions 5, 3, and 3 and backup format 4 only.
 
 Keep the platform proof free of private paths, private addresses, credentials, and personal Engine data.
 
@@ -37,8 +37,10 @@ Keep the platform proof free of private paths, private addresses, credentials, a
 ## Architecture invariants
 
 - The client calls routes below `/api/tavola` with `credentials: "same-origin"` and the Engine CSRF header. It reads host props from `capabilityProps` and the `marinara-capability-props` event.
-- Campaign, Progress, and immutable Turn are the durable document types. Code owns IDs, random keys, dice results, clocks, and world-move selection. The model proposes checks and narration. Code validates them.
-- Backup import checks structure, schemas, IDs, parent links, node correspondence, save points, and bounds. It trusts stored mechanics. Export runs a structural self-check.
+- Campaign, Progress, and immutable Turn are the durable document types. Code owns IDs, random keys, dice results, clocks, world-move selection, and plan thread/pressure IDs. The model proposes checks, plans, the Story pitch, and narration. Code validates them.
+- Campaign schema is 5, Progress schema is 3, Turn schema is 3, world snapshot schema is 3, and rules version is 3. Backup format is 4 only. Older campaigns show as unsupported and older backups are refused with no migration.
+- Setup jobs are separate bounded in-memory jobs. They write no durable documents and never lock Turn admission.
+- Backup import checks structure, schemas, IDs, parent links, node correspondence, save points, historical thread operations, non-empty committed pitch, and bounds. It trusts stored mechanics. Export runs a structural self-check.
 - Normal routes hide GM state. The plans route and `?gm=1` return hidden data to the GM notes view. Error text is bounded and never echoes stored content.
 - Every model call uses one system message. The fixed child-safety rule is the last line of that message.
 - Keep same-request replay, request mismatch, one job per campaign, and head-conflict checks. Keep crash and partial-write recovery.

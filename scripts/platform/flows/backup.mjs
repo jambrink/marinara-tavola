@@ -58,25 +58,48 @@ export async function runBackupStep(ctx) {
   const backupSha256 = sha256Hex(Buffer.from(backupText, "utf8"));
   const envelope = JSON.parse(backupText);
   assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
-  assert.equal(envelope.formatVersion, 3, "backup format version");
+  assert.equal(envelope.formatVersion, 4, "backup format version");
   assert.ok(
     typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
     "backup exportedAt is an ISO date string",
   );
-  assert.equal(envelope.campaign?.schemaVersion, 4, "backup campaign schema version");
+  assert.equal(envelope.campaign?.schemaVersion, 5, "backup campaign schema version");
   assert.match(envelope.campaign?.seed ?? "", /^[0-9a-f]{32}$/u, "backup includes a 32-hex seed");
+  assert.equal(
+    envelope.campaign?.openingPlan,
+    source.pitch?.typed,
+    "backup keeps the saved non-empty Story pitch",
+  );
+  assert.ok(
+    typeof envelope.campaign?.openingPlan === "string" && envelope.campaign.openingPlan.trim().length > 0,
+    "backup campaign pitch is non-empty",
+  );
   assert.equal(envelope.campaign?.narratorConnectionId, null, "backup narrator connection id is null");
   assert.equal(envelope.campaign?.recordsConnectionId, null, "backup records connection id is null");
   assert.equal(envelope.campaign?.lifecycle, "ready", "backup campaign lifecycle is ready");
-  assert.equal(envelope.progress?.schemaVersion, 2, "backup progress schema version");
+  assert.equal(envelope.progress?.schemaVersion, 3, "backup progress schema version");
   for (const field of ["inflight", "interrupted", "turnLost"]) {
     assert.deepEqual(findKeysDeep(envelope, [field]), [], `backup envelope has no ${field} key anywhere`);
   }
   assert.ok(Array.isArray(envelope.progress?.nodes), "backup progress nodes are present");
   assert.ok(Array.isArray(envelope.turns), "backup turns are present");
   assert.ok(
-    envelope.turns.every((turn) => turn?.schemaVersion === 2),
-    "backup turns use Turn schema 2",
+    envelope.turns.every((turn) => turn?.schemaVersion === 3),
+    "backup turns use Turn schema 3",
+  );
+  assert.ok(
+    envelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === 3),
+    "backup world snapshots use schema 3",
+  );
+  assert.ok(
+    envelope.turns.some((turn) => turn?.planCall?.status === "created"),
+    "backup keeps the opening plan call",
+  );
+  assert.ok(
+    envelope.turns.every(
+      (turn) => typeof turn?.model?.promptCharacters !== "number" || turn.model.promptCharacters > 0,
+    ),
+    "backup keeps prompt character metrics for model turns",
   );
   assert.equal(
     envelope.turns.length,
@@ -91,6 +114,9 @@ export async function runBackupStep(ctx) {
   for (const promptSample of [
     "You are the narrator and game master of a solo tabletop role-playing game.",
     "You decide one thing only:",
+    "You create a hidden story plan",
+    "You write one player-safe Story pitch",
+    "You help the player prepare",
     "You read one finished turn of a tabletop role-playing story",
     "Return one JSON object only.",
     "PLAYER ACTION (Say):",
@@ -117,13 +143,9 @@ export async function runBackupStep(ctx) {
     noApiKey: true,
   };
 
-  // A malformed format 3 backup must show a bounded error and keep the selected file.
-  const invalidPath = path.join(ctx.workDir, "invalid-backup.json");
-  await writeFile(
-    invalidPath,
-    JSON.stringify({ format: "tavola-campaign-backup", formatVersion: 3 }),
-    "utf8",
-  );
+  // A format 3 backup from the previous beta must be refused and keep the selected file.
+  const invalidPath = path.join(ctx.workDir, "older-format-3-backup.json");
+  await writeFile(invalidPath, JSON.stringify({ ...envelope, formatVersion: 3 }), "utf8");
   await browserProof.backToCampaigns(page);
   await browserProof.waitForList(page);
   const listBeforeInvalid = await ctx.api("/api/tavola/campaigns");
@@ -135,7 +157,7 @@ export async function runBackupStep(ctx) {
   await element.locator('[data-testid="import-file"]').setInputFiles(invalidPath);
   await element
     .locator('[data-testid="import-file-name"]')
-    .filter({ hasText: "invalid-backup.json" })
+    .filter({ hasText: "older-format-3-backup.json" })
     .waitFor({ state: "visible", timeout: 10_000 });
   const invalidResponsePromise = page.waitForResponse(
     (candidate) =>
@@ -145,18 +167,25 @@ export async function runBackupStep(ctx) {
   );
   await element.locator('[data-testid="import-submit"]').click();
   const invalidResponse = await invalidResponsePromise;
-  assert.equal(invalidResponse.status(), 400, "invalid backup import returns HTTP 400");
+  assert.equal(invalidResponse.status(), 400, "format 3 backup import returns HTTP 400");
+  const invalidResponseBody = await invalidResponse.json();
+  assert.equal(invalidResponseBody?.error, "backup_unsupported", "format 3 backup error code");
+  assert.equal(
+    invalidResponseBody?.message,
+    "This backup was made with an older Tavola and can't be imported into this version.",
+    "format 3 backup refusal message",
+  );
   const importError = element.locator('[data-testid="import-error"]');
   await importError.waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(await importError.getAttribute("data-reason"), "invalid_backup", "import error reason");
+  assert.equal(await importError.getAttribute("data-reason"), "backup_unsupported", "import error reason");
   const importErrorText = (
     (await element.locator('[data-testid="import-error-message"]').textContent()) ?? ""
   ).trim();
-  assert.ok(importErrorText.length > 0 && importErrorText.length <= 500, "bounded import error");
+  assert.equal(importErrorText, invalidResponseBody.message, "bounded import error names the refusal");
   assert.equal(
     await element.locator('[data-testid="import-form"]').isVisible(),
     true,
-    "invalid import keeps the import form open",
+    "refused import keeps the import form open",
   );
   const invalidFileState = await element.locator('[data-testid="import-file"]').evaluate((input) => ({
     count: input.files?.length ?? 0,
@@ -164,8 +193,8 @@ export async function runBackupStep(ctx) {
   }));
   assert.deepEqual(
     invalidFileState,
-    { count: 1, name: "invalid-backup.json" },
-    "invalid import keeps the selected file",
+    { count: 1, name: "older-format-3-backup.json" },
+    "refused import keeps the selected file",
   );
   assert.equal(
     await element.locator('[data-testid="import-success"]').count(),
@@ -419,12 +448,21 @@ export async function runBackupStep(ctx) {
 
   return {
     summary:
-      "Settings exported a format 3 backup with no prompt text, Connection id, or API key. A malformed format 3 backup showed a bounded error and kept the selected file. Campaigns imported the valid backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.",
+      "Settings exported a format 4 backup with schema 5, 3, and 3 documents, the saved Story pitch, and no prompt text, Connection id, or API key. Import refused a format 3 backup with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format 4 backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     export: backupSummary,
+    formatRefusal: {
+      status: invalidResponse.status(),
+      error: invalidResponseBody.error,
+      message: invalidResponseBody.message,
+      refusedFormat3: true,
+      formKept: true,
+      fileKept: true,
+      campaignCountUnchanged: true,
+    },
     invalidImport: {
       status: invalidResponse.status(),
-      reason: "invalid_backup",
+      reason: "backup_unsupported",
       boundedError: true,
       formKept: true,
       fileKept: true,

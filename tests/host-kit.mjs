@@ -45,14 +45,13 @@ export async function createHost(t, connectionDefinitions = { "conn-1": {} }, op
 }
 
 export async function createCampaign(host, overrides = {}) {
-  const { recordsConnectionId, openingPlan, ...createFields } = overrides;
+  const { recordsConnectionId, ...createFields } = overrides;
   const response = await host.invoke("POST", "/campaigns", campaignBody(createFields));
   assert.equal(response.status, 201, JSON.stringify(response.body));
-  if (recordsConnectionId === undefined && openingPlan === undefined) return response.body;
+  if (recordsConnectionId === undefined) return response.body;
   const patch = await host.invoke("PATCH", `/campaigns/${response.body.campaign.id}`, {
     expectedRevision: response.body.revision,
     ...(recordsConnectionId !== undefined ? { recordsConnectionId } : {}),
-    ...(openingPlan !== undefined ? { openingPlan } : {}),
   });
   assert.equal(patch.status, 200, JSON.stringify(patch.body));
   return { ...response.body, campaign: patch.body.campaign, revision: patch.body.revision };

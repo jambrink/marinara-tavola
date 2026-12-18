@@ -1,6 +1,8 @@
 import { clonePendingCheck, type PendingCheck } from "./check.ts";
 import { cloneTurnMove, type TurnMove } from "./moves.ts";
+import type { ValidatedPressureCreate } from "./response.ts";
 import type { TurnDocument } from "./turn.ts";
+import type { WorldPlan } from "./world.ts";
 
 // Pure regeneration copy policy helpers. This module has no I/O and no Node
 // imports. The copied facts are taken from the stored target Turn so other
@@ -25,4 +27,28 @@ export function copiedCheckForTarget(target: TurnDocument): PendingCheck | null 
 export function copiedMoveForTarget(target: TurnDocument): TurnMove | null {
   if (target.kind === "opening" || target.kind === "correction") return null;
   return target.move === null ? null : cloneTurnMove(target.move);
+}
+
+// A regenerated opening copies the target's unchanged Plan and complete
+// code-owned pressure-create operation exactly.
+export function copiedOpeningPlanForTarget(target: TurnDocument): WorldPlan | null {
+  if (target.kind !== "opening") return null;
+  return {
+    ...target.stateAfter.plan,
+    threads: target.stateAfter.plan.threads.map((thread) => ({ ...thread })),
+  };
+}
+
+export function copiedOpeningPressureForTarget(target: TurnDocument): ValidatedPressureCreate | null {
+  if (target.kind !== "opening") return null;
+  const op = target.operations.pressures.find(
+    (entry): entry is ValidatedPressureCreate => entry.op === "create",
+  );
+  if (!op) return null;
+  return {
+    ...op,
+    clock: { ...op.clock },
+    moves: [...op.moves] as [string, string, string, string],
+    ...(op.status !== undefined ? { status: op.status } : {}),
+  };
 }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { openingOutcome, actOutcome } from "./core-helpers.mjs";
-import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
+import { createEmptyWorldSnapshot, isSceneScopedFact, validateWorldSnapshot } from "../src/core/world.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { validateProgressDocument } from "../src/core/progress.ts";
 import { readCampaign } from "../src/core/campaign.ts";
@@ -25,7 +25,7 @@ function records(overrides = {}) {
 }
 
 function emptySnapshot() {
-  const snapshot = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 2 });
+  const snapshot = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
   snapshot.scene = { location: "River dock", presentIds: [] };
   return snapshot;
 }
@@ -37,7 +37,7 @@ test("opening needs only a non-empty scene location and accepts zero pressures, 
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
   assert.equal(outcome.snapshot.pressures.length, 0);
@@ -51,7 +51,7 @@ test("opening needs only a non-empty scene location and accepts zero pressures, 
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   assert.equal(missing.ok, true, "a bad location falls back to Location not recorded");
   assert.equal(missing.snapshot.scene.location, "Location not recorded");
@@ -62,40 +62,77 @@ test("opening needs only a non-empty scene location and accepts zero pressures, 
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   assert.equal(noScene.ok, true);
   assert.equal(noScene.snapshot.scene.location, "Location not recorded");
 });
 
-test("opening pressure creation accepts 0 to 3 pressures with cadence 4, 6, 8 and drops a fourth", () => {
-  const pressures = Array.from({ length: 4 }, (_, index) => ({
-    op: "create",
-    ref: `new:pressure:${index}`,
-    name: `Pressure ${index + 1}`,
-    goal: "Goal",
-    nextMove: "Move",
-    sign: "Sign",
-    consequence: "Consequence",
-  }));
+test("opening Plan creates 0 to 1 pressure with cadence 4 and code-owned clocks and moves", () => {
+  const plan = {
+    mode: "opening",
+    salvageSummary: "Plan salvage: 1 extra pressure dropped.",
+    draft: {
+      hook: "Main hook",
+      opening: "Opening scene",
+      threads: [
+        {
+          title: "Main thread",
+          objective: "Main objective",
+          lead: "Main lead",
+          secret: "Main secret",
+        },
+      ],
+      pressures: [
+        {
+          name: "Lock Guild",
+          goal: "Seal the river",
+          sign: "Chains rattle",
+          consequence: "The river is sealed.",
+          moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
+        },
+      ],
+    },
+  };
   const outcome = openingOutcome({
-    raw: records({ pressures }),
+    raw: records(),
     probeId: "req-open",
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
+    plan,
   });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
   assert.deepEqual(
-    outcome.snapshot.pressures.map((pressure) => pressure.cadence),
-    [4, 6, 8],
+    outcome.snapshot.pressures.map((pressure) => ({
+      id: pressure.id,
+      cadence: pressure.cadence,
+      status: pressure.status,
+      clock: pressure.clock,
+      lastMoveStoryPoint: pressure.lastMoveStoryPoint,
+      nudgedStoryPoint: pressure.nudgedStoryPoint,
+      moves: pressure.moves,
+    })),
+    [
+      {
+        id: "pressure:1",
+        cadence: 4,
+        status: "active",
+        clock: { segments: 4, filled: 0 },
+        lastMoveStoryPoint: 1,
+        nudgedStoryPoint: null,
+        moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
+      },
+    ],
   );
-  assert.ok(
-    outcome.notices.some(
-      (notice) => notice.code === "records_item_dropped" && notice.path === "records.pressures[3]",
-    ),
-  );
+  assert.equal(outcome.snapshot.counters.thread, 1);
+  assert.equal(outcome.snapshot.plan.threads[0].id, "thread:1");
+  assert.equal(outcome.snapshot.plan.threads[0].pushes, 0);
+  assert.equal(outcome.snapshot.plan.threads[0].inPlay, false);
+  assert.ok(outcome.notices.some((notice) => notice.code === "plan_salvaged" && notice.path === "plan"));
+  assert.equal(outcome.operations.pressures[0].op, "create");
+  assert.equal(outcome.operations.pressures[0].status, "active");
 });
 
 test("unknown NPCs store a description, rename when revealed, and keep knownToPlayer", () => {
@@ -116,7 +153,7 @@ test("unknown NPCs store a description, rename when revealed, and keep knownToPl
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
   assert.equal(opening.ok, true, JSON.stringify(opening));
   assert.equal(opening.snapshot.npcs[0].knownToPlayer, false);
@@ -138,13 +175,30 @@ test("unknown NPCs store a description, rename when revealed, and keep knownToPl
     rngKey: "fedcba9876543210fedcba9876543210",
     parent: opening.snapshot,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     seed: "0123456789abcdef0123456789abcdef",
     sha256: (value) => createHash("sha256").update(value).digest("hex"),
   });
   assert.equal(act.ok, true, JSON.stringify(act));
   assert.equal(act.snapshot.npcs[0].name, "Odile");
   assert.equal(act.snapshot.npcs[0].knownToPlayer, true);
+});
+
+test("scene-scoped fact classification accepts only valid NPC or quest links for clues", () => {
+  const context = {
+    npcs: [{ id: "npc:1" }],
+    quests: [{ id: "quest:1" }],
+  };
+  assert.equal(isSceneScopedFact({ kind: "scene" }, context), true);
+  assert.equal(isSceneScopedFact({ kind: "clue" }, context), true);
+  assert.equal(isSceneScopedFact({ kind: "clue", aboutId: "player" }, context), true);
+  assert.equal(isSceneScopedFact({ kind: "clue", aboutId: "npc:99" }, context), true);
+  assert.equal(isSceneScopedFact({ kind: "clue", aboutId: "quest:99" }, context), true);
+  assert.equal(isSceneScopedFact({ kind: "clue", aboutId: "pressure:1" }, context), true);
+  assert.equal(isSceneScopedFact({ kind: "clue", aboutId: "fact:1" }, context), true);
+  assert.equal(isSceneScopedFact({ kind: "clue", aboutId: "npc:1" }, context), false);
+  assert.equal(isSceneScopedFact({ kind: "clue", aboutId: "quest:1" }, context), false);
+  assert.equal(isSceneScopedFact({ kind: "debt", aboutId: "npc:99" }, context), false);
 });
 
 test("world snapshot schema requires knownToPlayer and records schema 2", () => {
@@ -161,7 +215,7 @@ test("world snapshot schema requires knownToPlayer and records schema 2", () => 
 
 test("raw campaign reads classify current, older, newer, and invalid without migration", () => {
   const current = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods.",
@@ -174,21 +228,29 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: RNG,
-    rulesVersion: 2,
+    rulesVersion: 3,
     lifecycle: "ready",
     savePoints: [],
     createdAt: NOW,
     updatedAt: NOW,
   };
   assert.equal(readCampaign(current).ok, true);
-  assert.equal(readCampaign({ ...current, schemaVersion: 3 }).kind, "older");
-  assert.equal(readCampaign({ ...current, schemaVersion: 5 }).kind, "newer");
+  assert.equal(readCampaign({ ...current, schemaVersion: 4 }).kind, "older");
+  assert.equal(readCampaign({ ...current, schemaVersion: 6 }).kind, "newer");
   assert.equal(readCampaign({ ...current, title: "" }).kind, "invalid");
 });
 
-test("Turn and Progress schema 2 validate a correction and its node", () => {
+test("Turn and Progress schema 3 validate a correction and its node", () => {
   const snapshot = emptySnapshot();
   snapshot.storyPoint = 2;
+  snapshot.plan = {
+    hook: "Main hook",
+    opening: "Opening scene",
+    threads: [],
+    idleActs: 1,
+    actCount: 1,
+    lastReplanAttemptStoryPoint: null,
+  };
   const request = {
     kind: "correction",
     parentRequestId: "req-open",
@@ -197,7 +259,7 @@ test("Turn and Progress schema 2 validate a correction and its node", () => {
     edits: [{ kind: "npc", id: "npc:1", changes: { name: "Odile" } }],
   };
   const turn = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: "tavola:turn:00000000-0000-4000-8000-000000000002",
     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
@@ -206,23 +268,25 @@ test("Turn and Progress schema 2 validate a correction and its node", () => {
     requestHash: "a".repeat(64),
     request,
     storyPoint: 2,
-    rulesVersion: 2,
+    rulesVersion: 3,
     response: { prose: "", recap: "Recap.", suggestions: [] },
     roll: null,
     backOff: null,
     move: null,
-    operations: { npcs: [], quests: [], facts: [], pressures: [] },
+    operations: { npcs: [], quests: [], facts: [], pressures: [], threads: { advanced: [], closed: [] } },
     notices: [],
     model: null,
     records: null,
     checkDecision: null,
+    planCall: null,
+    push: null,
     timing: { requestedAt: NOW, startedAt: null, proseReadyAt: null },
     stateAfter: snapshot,
     createdAt: NOW,
   };
   assert.equal(validateTurnDocument(turn).ok, true);
   const progress = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     campaignId: turn.campaignId,
     headTurnId: turn.id,
     nodes: [
@@ -236,8 +300,8 @@ test("Turn and Progress schema 2 validate a correction and its node", () => {
         storyPoint: 1,
         recap: "Opening.",
         createdAt: NOW,
-        schemaVersion: 2,
-        rulesVersion: 2,
+        schemaVersion: 3,
+        rulesVersion: 3,
         offeredCheckId: null,
         revealedCheckId: null,
       },
@@ -251,8 +315,8 @@ test("Turn and Progress schema 2 validate a correction and its node", () => {
         storyPoint: 2,
         recap: "Recap.",
         createdAt: NOW,
-        schemaVersion: 2,
-        rulesVersion: 2,
+        schemaVersion: 3,
+        rulesVersion: 3,
         offeredCheckId: null,
         revealedCheckId: null,
       },

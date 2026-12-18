@@ -84,14 +84,13 @@ export interface PressureCorrectionChanges {
   name?: string;
   sign?: string;
   goal?: string;
-  nextMove?: string;
   consequence?: string;
   status?: PressureStatus;
 }
 
 export interface FactCorrectionChanges {
   text?: string;
-  kind?: FactKind | null;
+  kind?: FactKind;
   status?: "closed";
 }
 
@@ -156,7 +155,7 @@ const NPC_FIELDS = [
   "want",
 ] as const;
 const QUEST_FIELDS = ["giver", "involved", "objective", "pressureId", "stakes", "status", "title"] as const;
-const PRESSURE_FIELDS = ["consequence", "goal", "name", "nextMove", "sign", "status"] as const;
+const PRESSURE_FIELDS = ["consequence", "goal", "name", "sign", "status"] as const;
 const FACT_FIELDS = ["kind", "status", "text"] as const;
 const SCENE_FIELDS = ["location", "presentIds"] as const;
 
@@ -392,7 +391,6 @@ function validateFields(
       ["name", PROBE_LIMITS.nameMax],
       ["sign", PROBE_LIMITS.signMax],
       ["goal", PROBE_LIMITS.goalMax],
-      ["nextMove", PROBE_LIMITS.nextMoveMax],
       ["consequence", PROBE_LIMITS.consequenceMax],
     ] as const) {
       if (!(key in rawChanges)) continue;
@@ -435,7 +433,7 @@ function validateFields(
     if ("kind" in rawChanges) {
       fieldCount += 1;
       if (rawChanges.kind === null) {
-        built.kind = null;
+        errors.push(issue(`${recordPath}.kind`, "enum", "A fact kind is required."));
       } else {
         const value = checkEnum(rawChanges.kind, `${recordPath}.kind`, FACT_KINDS, errors);
         if (value !== undefined) built.kind = value;
@@ -663,7 +661,11 @@ export function applyValidatedCorrection(
 ): WorldSnapshot {
   const npcs = parent.npcs.map((entry) => ({ ...entry }));
   const quests = parent.quests.map((entry) => ({ ...entry, involvedIds: [...entry.involvedIds] }));
-  const pressures = parent.pressures.map((entry) => ({ ...entry, clock: { ...entry.clock } }));
+  const pressures = parent.pressures.map((entry) => ({
+    ...entry,
+    clock: { ...entry.clock },
+    moves: [...entry.moves] as [string, string, string, string],
+  }));
   const facts = parent.facts.map((entry) => ({ ...entry }));
   const scene = { location: parent.scene.location, presentIds: [...parent.scene.presentIds] };
   for (const edit of edits) {
@@ -705,7 +707,6 @@ export function applyValidatedCorrection(
       if (changes.name !== undefined) record.name = changes.name;
       if (changes.sign !== undefined) record.sign = changes.sign;
       if (changes.goal !== undefined) record.goal = changes.goal;
-      if (changes.nextMove !== undefined) record.nextMove = changes.nextMove;
       if (changes.consequence !== undefined) record.consequence = changes.consequence;
       if (changes.status !== undefined) record.status = changes.status;
     } else if (edit.kind === "fact") {
@@ -713,9 +714,8 @@ export function applyValidatedCorrection(
       if (!record) continue;
       const changes = edit.changes;
       if (changes.text !== undefined) record.text = changes.text;
-      if ("kind" in changes) {
-        if (changes.kind === null || changes.kind === undefined) delete record.kind;
-        else record.kind = changes.kind;
+      if ("kind" in changes && changes.kind !== undefined) {
+        record.kind = changes.kind;
       }
       if (changes.status !== undefined) record.status = "closed";
     } else if (edit.kind === "scene") {
@@ -729,6 +729,7 @@ export function applyValidatedCorrection(
     storyPoint: parent.storyPoint,
     rngKey: parent.rngKey,
     counters: { ...parent.counters },
+    plan: { ...parent.plan, threads: parent.plan.threads.map((entry) => ({ ...entry })) },
     npcs,
     quests,
     pressures,

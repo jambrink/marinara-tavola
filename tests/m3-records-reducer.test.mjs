@@ -1,0 +1,1791 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { validateRecordsResponse } from "../src/core/response.ts";
+import { existingFromSnapshot, reduceSnapshotResponse } from "../src/core/reducer.ts";
+import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
+import { deriveReplanEligibility, parseReplanResponse } from "../src/core/plan.ts";
+import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
+import { fitSnapshotToBudget } from "../src/core/budget.ts";
+import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
+import { validateTurnDocument } from "../src/core/turn.ts";
+import { openingOutcome } from "./core-helpers.mjs";
+
+const SEED = "0123456789abcdef0123456789abcdef";
+const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
+const RNG2 = "cccccccccccc3333dddddddddddd4444";
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+
+function records(overrides = {}) {
+  return {
+    recap: "Rain falls.",
+    usedComplication: false,
+    scene: { location: "Dock", present: [] },
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    suggestions: [],
+    ...overrides,
+  };
+}
+
+function planThread(id, overrides = {}) {
+  return {
+    id,
+    title: `Thread ${id}`,
+    objective: `Objective ${id}`,
+    lead: `Lead ${id}`,
+    contact: `Contact ${id}`,
+    secret: `Secret ${id}`,
+    lastProgressStoryPoint: 0,
+    lastProgressAct: 0,
+    pushes: 0,
+    inPlay: false,
+    ...overrides,
+  };
+}
+
+function baseParent(overrides = {}) {
+  const snapshot = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 5, rulesVersion: 3 });
+  snapshot.counters = { npc: 0, quest: 10, pressure: 0, fact: 20, thread: 3 };
+  snapshot.plan = {
+    hook: "The locks stay shut.",
+    opening: "Start at the dock.",
+    threads: [planThread("thread:1"), planThread("thread:2"), planThread("thread:3")],
+    idleActs: 1,
+    actCount: 2,
+    lastReplanAttemptStoryPoint: null,
+  };
+  snapshot.scene = { location: "Dock", presentIds: ["player"] };
+  return { ...snapshot, ...overrides };
+}
+
+function validateFor(parent, raw, options = {}) {
+  const validation = validateRecordsResponse(raw, {
+    probeId: options.probeId ?? "req-act",
+    opening: options.opening ?? false,
+    existing: existingFromSnapshot(parent),
+    parentSceneLocation: parent.scene.location,
+    playerName: options.playerName ?? "Mira",
+    ...(options.checkPending !== undefined ? { checkPending: options.checkPending } : {}),
+  });
+  assert.equal(validation.ok, true, JSON.stringify(validation));
+  return validation;
+}
+
+function reduceActRaw(parent, raw, options = {}) {
+  const validation = validateFor(parent, raw, options);
+  const reduced = reduceSnapshotResponse(validation.value, {
+    kind: options.kind ?? "act",
+    rngKey: options.rngKey ?? RNG2,
+    parent,
+    storyPoint: options.storyPoint ?? parent.storyPoint + 1,
+    rulesVersion: 3,
+    seed: SEED,
+    sha256,
+    notices: validation.notices,
+    ...(options.plan !== undefined ? { plan: options.plan } : {}),
+    ...(options.deliveredPushThreadId !== undefined
+      ? { deliveredPushThreadId: options.deliveredPushThreadId }
+      : {}),
+    ...(options.recordsFailed !== undefined ? { recordsFailed: options.recordsFailed } : {}),
+  });
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  return { reduced, validation };
+}
+
+// ---------------------------------------------------------------------------
+// Records normalization (one parameterized suite)
+
+test("Records normalization applies bounded deterministic changes with GM-only notices", () => {
+  const cases = [
+    {
+      name: "quest status synonym",
+      raw: records({
+        quests: [
+          {
+            op: "update",
+            id: "quest:1",
+            changes: { status: "In Progress" },
+          },
+        ],
+      }),
+      existing: { quests: { "quest:1": { status: "offered" } } },
+      assert: (value, notices) => {
+        assert.equal(value.changes.quests[0].changes.status, "active");
+        assert.ok(notices.some((n) => n.code === "records_item_normalized" && n.path.includes("status")));
+      },
+    },
+    {
+      name: "pressure status synonym and same status no-op",
+      raw: records({ pressures: [{ id: "pressure:1", status: "Paused" }] }),
+      existing: { pressures: { "pressure:1": { status: "active" } } },
+      assert: (value) => {
+        assert.equal(value.changes.pressures[0].changes.status, "dormant");
+      },
+    },
+    {
+      name: "fact op alias and missing kind become scene",
+      raw: records({
+        facts: [
+          { op: "new", text: "Rain on the quay.", kind: "weather" },
+          { op: "delete", id: "fact:1" },
+        ],
+      }),
+      existing: { facts: { "fact:1": { status: "active" } } },
+      assert: (value, notices) => {
+        assert.equal(value.changes.facts[0].op, "add");
+        assert.equal(value.changes.facts[0].kind, "scene");
+        assert.ok(notices.some((n) => n.code === "records_item_normalized" && n.path.endsWith(".kind")));
+        assert.equal(value.changes.facts[1].op, "close");
+      },
+    },
+    {
+      name: "observed missing op creates validate npc, quest, and fact operations and bind present refs",
+      raw: records({
+        npcs: [
+          {
+            ref: "new:npc:1",
+            name: "Blue-scarfed courier",
+            knownToPlayer: false,
+            description: "A courier in a blue scarf.",
+          },
+        ],
+        quests: [
+          {
+            ref: "new:quest:1",
+            title: "Read the notice",
+            kind: "side",
+            objective: "Read the fresh notice on the mast.",
+            giver: "new:npc:1",
+          },
+        ],
+        facts: [
+          { text: "A fresh notice hangs on the mast.", kind: "scene" },
+          { text: "Lily holds the warm packet.", kind: "possession" },
+        ],
+        scene: { location: "Dock", present: ["player", "new:npc:1"] },
+      }),
+      existing: { npcs: {}, quests: {} },
+      assert: (value, notices) => {
+        assert.deepEqual(
+          value.changes.npcs.map((entry) => entry.op),
+          ["create"],
+        );
+        assert.equal(value.changes.npcs[0].id, "tavola:npc:req-act:0");
+        assert.deepEqual(
+          value.changes.quests.map((entry) => entry.op),
+          ["create"],
+        );
+        assert.equal(value.changes.quests[0].giver, "tavola:npc:req-act:0");
+        assert.deepEqual(
+          value.changes.facts.map((entry) => entry.op),
+          ["add", "add"],
+        );
+        assert.deepEqual(
+          value.changes.facts.map((entry) => entry.kind),
+          ["scene", "possession"],
+        );
+        assert.deepEqual(value.changes.scene.present, ["player", "tavola:npc:req-act:0"]);
+        for (const path of [
+          "records.npcs[0].op",
+          "records.quests[0].op",
+          "records.facts[0].op",
+          "records.facts[1].op",
+        ]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_normalized" && n.path === path),
+            path,
+          );
+        }
+      },
+    },
+    {
+      name: "observed missing op shapes with invalid required fields or protected ids still drop safely",
+      raw: records({
+        npcs: [
+          { ref: "new:npc:2", name: "   ", knownToPlayer: false },
+          { id: "new:npc:3", name: "No create ref", knownToPlayer: false },
+          { ref: "new:npc:4", name: "Protected id", knownToPlayer: false, id: "npc:1" },
+        ],
+        quests: [{ ref: "new:quest:2", name: "Wrong key", kind: "side", objective: "Missing title." }],
+        facts: [
+          { text: "   ", kind: "scene" },
+          { op: "add", text: "Protected id.", kind: "scene", id: "new:fact:1" },
+        ],
+      }),
+      existing: { npcs: {}, quests: {} },
+      assert: (value, notices) => {
+        assert.equal(value.changes.npcs.length, 0);
+        assert.equal(value.changes.quests.length, 0);
+        assert.equal(value.changes.facts.length, 0);
+        for (const path of [
+          "records.npcs[0]",
+          "records.npcs[1]",
+          "records.npcs[2]",
+          "records.quests[0]",
+          "records.facts[0]",
+          "records.facts[1]",
+        ]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_dropped" && n.path === path),
+            path,
+          );
+        }
+        assert.ok(
+          notices.some((n) => n.code === "records_item_normalized" && n.path === "records.npcs[0].op"),
+        );
+        assert.ok(
+          notices.some((n) => n.code === "records_item_normalized" && n.path === "records.quests[0].op"),
+        );
+      },
+    },
+    {
+      name: "retired fact kinds other and revelation become scene with a notice",
+      raw: records({
+        facts: [
+          { op: "add", text: "One.", kind: "other" },
+          { op: "add", text: "Two.", kind: "revelation" },
+          { op: "add", text: "Three.", kind: "OTHER" },
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(
+          value.changes.facts.map((fact) => fact.kind),
+          ["scene", "scene", "scene"],
+        );
+        for (let index = 0; index < 3; index += 1) {
+          assert.ok(
+            notices.some(
+              (n) => n.code === "records_item_normalized" && n.path === `records.facts[${index}].kind`,
+            ),
+            `fact ${index} notice`,
+          );
+        }
+      },
+    },
+    {
+      name: "long text word-boundary truncation",
+      raw: records({
+        npcs: [
+          {
+            op: "create",
+            ref: "new:npc:0",
+            name: "Ferryman",
+            knownToPlayer: true,
+            summary: `${"word ".repeat(150)}tail`,
+          },
+        ],
+      }),
+      existing: { npcs: {} },
+      assert: (value, notices) => {
+        assert.ok(value.changes.npcs[0].summary.length <= 600);
+        assert.ok(notices.some((n) => n.code === "records_item_normalized"));
+      },
+    },
+    {
+      name: "optional null omitted while required empty fails",
+      raw: records({
+        npcs: [
+          {
+            op: "create",
+            ref: "new:npc:0",
+            name: "Ferryman",
+            knownToPlayer: true,
+            role: null,
+          },
+          { op: "create", ref: "new:npc:1", name: "   ", knownToPlayer: true },
+        ],
+      }),
+      existing: { npcs: {} },
+      assert: (value, notices) => {
+        assert.equal(value.changes.npcs.length, 1);
+        assert.equal(value.changes.npcs[0].role, undefined);
+        assert.ok(notices.some((n) => n.code === "records_item_dropped" && n.path === "records.npcs[1]"));
+      },
+    },
+    {
+      name: "player refs normalize aliases and PC name",
+      raw: records({
+        facts: [
+          { op: "add", text: "You hold the key.", kind: "possession", about: "pc" },
+          { op: "add", text: "Mira waits.", kind: "condition", about: "mira" },
+          { op: "add", text: "You listen.", kind: "clue", about: "you" },
+        ],
+        scene: { location: "Dock", present: ["Mira", "player"] },
+      }),
+      existing: { npcs: {} },
+      assert: (value, notices) => {
+        assert.deepEqual(
+          value.changes.facts.map((fact) => fact.about),
+          ["player", "player", "player"],
+        );
+        assert.deepEqual(value.changes.scene.present, ["player", "player"]);
+        assert.ok(notices.some((n) => n.path === "records.scene.present[0]"));
+      },
+    },
+    {
+      name: "local refs bind creates first independent of position",
+      raw: records({
+        quests: [
+          {
+            op: "update",
+            id: "new:quest:5",
+            changes: { status: "active", threadId: "thread:1" },
+          },
+          {
+            op: "create",
+            ref: "new:quest:5",
+            title: "Find a boat",
+            kind: "side",
+            objective: "Cross the river.",
+            giver: "new:npc:7",
+          },
+        ],
+        npcs: [{ op: "create", ref: "new:npc:7", name: "Ferryman", knownToPlayer: true }],
+      }),
+      existing: { npcs: {}, quests: {} },
+      assert: (value) => {
+        assert.equal(value.changes.quests[0].op, "create");
+        assert.equal(value.changes.quests[1].op, "update");
+        assert.equal(value.changes.quests[0].giver, "tavola:npc:req-act:0");
+        assert.equal(value.changes.quests[1].id, value.changes.quests[0].id);
+      },
+    },
+    {
+      name: "duplicate local refs fail the creates",
+      raw: records({
+        npcs: [
+          { op: "create", ref: "new:npc:0", name: "One", knownToPlayer: true },
+          { op: "create", ref: "new:npc:0", name: "Two", knownToPlayer: true },
+        ],
+      }),
+      existing: { npcs: {} },
+      assert: (value, notices) => {
+        assert.equal(value.changes.npcs.length, 0);
+        assert.ok(notices.some((n) => n.code === "records_item_dropped"));
+      },
+    },
+    {
+      name: "protected change keys are stripped and empty updates drop",
+      raw: records({
+        quests: [
+          {
+            op: "update",
+            id: "quest:1",
+            changes: { clock: 4, title: "New title" },
+          },
+          { op: "update", id: "quest:1", changes: { seed: "bad" } },
+        ],
+      }),
+      existing: { quests: { "quest:1": { status: "active" } } },
+      assert: (value, notices) => {
+        assert.equal(value.changes.quests.length, 1);
+        assert.equal(value.changes.quests[0].changes.title, "New title");
+        assert.ok(notices.some((n) => n.code === "records_item_normalized" && n.path.endsWith(".clock")));
+        assert.ok(notices.some((n) => n.code === "records_item_dropped"));
+      },
+    },
+    {
+      name: "unknown top-level key is dropped with notice",
+      raw: { ...records(), extra: true },
+      existing: {},
+      assert: (_value, notices) => {
+        assert.ok(notices.some((n) => n.path === "records.extra"));
+      },
+    },
+    {
+      name: "Say quotes stripped and command becomes Do",
+      raw: records({
+        suggestions: [
+          { kind: "Say", text: '"The locks close at dusk."' },
+          { kind: "say", text: "tell the ferryman the truth" },
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, [
+          { kind: "say", text: "The locks close at dusk." },
+          { kind: "do", text: "tell the ferryman the truth" },
+        ]);
+        assert.ok(notices.some((n) => n.code === "records_item_normalized"));
+      },
+    },
+    {
+      name: "check-offer Ideas drop in code",
+      raw: records({ suggestions: [{ kind: "do", text: "Wait." }] }),
+      existing: {},
+      options: { checkPending: true },
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, []);
+        assert.ok(notices.some((n) => n.code === "records_item_normalized"));
+      },
+    },
+    {
+      name: "quoted-empty Say Ideas drop with the normal drop notice",
+      raw: records({
+        suggestions: [
+          { kind: "say", text: '""' },
+          { kind: "say", text: "\u201c\u201d" },
+          { kind: "say", text: '"Valid line."' },
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, [{ kind: "say", text: "Valid line." }]);
+        assert.ok(
+          notices.some((n) => n.code === "records_item_dropped" && n.path === "records.suggestions[0]"),
+        );
+        assert.ok(
+          notices.some((n) => n.code === "records_item_dropped" && n.path === "records.suggestions[1]"),
+        );
+        assert.equal(
+          notices.some((n) => n.code === "records_item_dropped" && n.path === "records.suggestions[2]"),
+          false,
+        );
+      },
+    },
+  ];
+  for (const entry of cases) {
+    const validation = validateRecordsResponse(entry.raw, {
+      probeId: "req-act",
+      opening: false,
+      existing: entry.existing,
+      playerName: "Mira",
+      ...(entry.options ?? {}),
+    });
+    assert.equal(validation.ok, true, entry.name);
+    entry.assert(validation.value, validation.notices);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Reducer transition table
+
+test("reducer transition table covers progress, closures, counters, Leads, pushes, facts, and failures", () => {
+  const rows = [
+    {
+      name: "main advanced progress resets idle, sets progress and inPlay, and creates one fallback Lead",
+      build: () => baseParent(),
+      raw: records({ advanced: ["thread:1"] }),
+      reduce: {},
+      check: (result, parent) => {
+        const snapshot = result.snapshot;
+        const thread = snapshot.plan.threads[0];
+        assert.equal(thread.lastProgressStoryPoint, parent.storyPoint + 1);
+        assert.equal(thread.lastProgressAct, 3);
+        assert.equal(thread.pushes, 0);
+        assert.equal(thread.inPlay, true);
+        assert.equal(snapshot.plan.idleActs, 0);
+        assert.equal(snapshot.plan.actCount, 3);
+        assert.deepEqual(result.operations.threads.advanced, ["thread:1"]);
+        const leads = snapshot.quests.filter(
+          (quest) => quest.threadId === "thread:1" && quest.status === "offered",
+        );
+        assert.equal(leads.length, 1);
+        assert.equal(leads[0].title, "Thread thread:1");
+        assert.equal(leads[0].objective, "Objective thread:1");
+        const op = result.operations.quests.find(
+          (entry) => entry.op === "create" && entry.origin === "thread_progress",
+        );
+        assert.ok(op);
+        assert.equal(op.threadId, "thread:1");
+      },
+    },
+    {
+      name: "side advanced progresses the side thread and skips threads with open linked quests for the Lead",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Existing lead",
+            kind: "side",
+            status: "offered",
+            objective: "Follow it.",
+            involvedIds: [],
+            threadId: "thread:1",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ advanced: ["thread:2"] }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.plan.threads[1].inPlay, true);
+        assert.equal(snapshot.plan.threads[1].lastProgressAct, 3);
+        assert.equal(snapshot.plan.threads[0].lastProgressAct, 0);
+        const newLead = snapshot.quests.find((quest) => quest.id === "quest:11");
+        assert.equal(newLead.threadId, "thread:2");
+        assert.equal(
+          snapshot.quests.some((quest) => quest.id === "quest:1"),
+          true,
+        );
+      },
+    },
+    {
+      name: "unknown and duplicate ids drop, and a cold id is valid and resets",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.threads[1].pushes = 2;
+        return parent;
+      },
+      raw: records({ advanced: ["thread:99", "thread:2", "thread:2"], closedThreads: ["thread:98"] }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.plan.threads[1].pushes, 0);
+        assert.equal(snapshot.plan.threads[1].inPlay, true);
+        assert.deepEqual(result.operations.threads.advanced, ["thread:2"]);
+        assert.ok(result.notices.some((n) => n.code === "records_item_dropped"));
+      },
+    },
+    {
+      name: "same id in advanced, closedThreads, terminal quest, and push: closed wins",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Resolve me",
+            kind: "side",
+            status: "active",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:1",
+          },
+        ];
+        return parent;
+      },
+      raw: records({
+        advanced: ["thread:1"],
+        closedThreads: ["thread:1"],
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      }),
+      reduce: { deliveredPushThreadId: "thread:1" },
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(
+          snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+          false,
+        );
+        assert.equal(
+          snapshot.plan.threads.some((thread) => thread.id === "thread:2"),
+          true,
+        );
+        assert.deepEqual(result.operations.threads.closed, ["thread:1"]);
+        assert.deepEqual(result.operations.threads.advanced, []);
+        assert.equal(snapshot.quests.find((quest) => quest.id === "quest:1").threadId, undefined);
+        const unlink = result.operations.quests.find(
+          (entry) => entry.op === "update" && entry.origin === "thread_closed",
+        );
+        assert.deepEqual(unlink.changes, { threadId: null });
+        assert.equal(
+          snapshot.quests.some((quest) => quest.id === "quest:11"),
+          false,
+        );
+      },
+    },
+    {
+      name: "explicit closure clears every quest link including terminal quests",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Terminal",
+            kind: "side",
+            status: "resolved",
+            objective: "Done.",
+            involvedIds: [],
+            threadId: "thread:1",
+          },
+          {
+            id: "quest:2",
+            title: "Open",
+            kind: "side",
+            status: "active",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:1",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ closedThreads: ["thread:1"] }),
+      reduce: {},
+      check: (result) => {
+        assert.equal(
+          result.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+          false,
+        );
+        assert.equal(
+          result.snapshot.quests.every((quest) => quest.threadId === undefined),
+          true,
+        );
+        const unlinks = result.operations.quests.filter(
+          (entry) => entry.op === "update" && entry.origin === "thread_closed",
+        );
+        assert.equal(unlinks.length, 2);
+        assert.ok(result.notices.some((notice) => notice.code === "thread_closed"));
+      },
+    },
+    {
+      name: "terminal linked quest closes a thread only when no open linked quest remains",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "One",
+            kind: "side",
+            status: "active",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:1",
+          },
+          {
+            id: "quest:2",
+            title: "Two",
+            kind: "side",
+            status: "offered",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:1",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }] }),
+      reduce: {},
+      check: (result) => {
+        assert.equal(
+          result.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+          true,
+        );
+        assert.equal(result.snapshot.quests.find((quest) => quest.id === "quest:1").threadId, "thread:1");
+      },
+    },
+    {
+      name: "terminal linked quest closes a thread when it was the last open link",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Only",
+            kind: "side",
+            status: "active",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:1",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ quests: [{ op: "update", id: "quest:1", changes: { status: "failed" } }] }),
+      reduce: {},
+      check: (result) => {
+        assert.equal(
+          result.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+          false,
+        );
+        assert.equal(result.snapshot.quests.find((quest) => quest.id === "quest:1").threadId, undefined);
+        assert.deepEqual(result.operations.threads.closed, ["thread:1"]);
+        const derived = deriveReplanEligibility(result.snapshot.plan);
+        assert.deepEqual(derived, { eligible: false, trigger: null });
+      },
+    },
+    {
+      name: "quest create backstop resets idle and gives thread progress only with valid threadId",
+      build: () => baseParent(),
+      raw: records({
+        quests: [
+          {
+            op: "create",
+            ref: "new:quest:0",
+            title: "Main goal",
+            kind: "main",
+            objective: "Restore the locks.",
+            threadId: "thread:2",
+          },
+        ],
+      }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        const quest = snapshot.quests.find((entry) => entry.id === "quest:11");
+        assert.equal(quest.status, "offered");
+        assert.equal(quest.threadId, "thread:2");
+        assert.equal(snapshot.plan.idleActs, 0);
+        assert.equal(snapshot.plan.threads[1].lastProgressAct, 3);
+        assert.equal(snapshot.plan.threads[1].inPlay, true);
+        assert.equal(
+          snapshot.quests.some((entry) => entry.title.startsWith("Thread thread:")),
+          false,
+        );
+      },
+    },
+    {
+      name: "offered to active quest backstop progresses its linked thread",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Lead",
+            kind: "side",
+            status: "offered",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:3",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ quests: [{ op: "update", id: "quest:1", changes: { status: "active" } }] }),
+      reduce: {},
+      check: (result) => {
+        assert.equal(result.snapshot.plan.threads[2].lastProgressAct, 3);
+        assert.equal(result.snapshot.plan.threads[2].inPlay, true);
+        assert.equal(result.snapshot.plan.idleActs, 0);
+      },
+    },
+    {
+      name: "no progress increments idle to the cap; delivered push resets pacing and marks inPlay",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.idleActs = 3;
+        parent.plan.threads[0].pushes = 1;
+        return parent;
+      },
+      raw: records(),
+      reduce: { deliveredPushThreadId: "thread:1" },
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.plan.idleActs, 0);
+        assert.equal(snapshot.plan.actCount, 3);
+        assert.equal(snapshot.plan.threads[0].pushes, 2);
+        assert.equal(snapshot.plan.threads[0].inPlay, true);
+        assert.equal(snapshot.plan.threads[1].pushes, 0);
+      },
+    },
+    {
+      name: "push absent progress caps idle at three",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.idleActs = 2;
+        return parent;
+      },
+      raw: records(),
+      reduce: {},
+      check: (result) => {
+        assert.equal(result.snapshot.plan.idleActs, 3);
+        assert.equal(
+          result.snapshot.plan.threads.every((thread) => thread.pushes === 0),
+          true,
+        );
+      },
+    },
+    {
+      name: "push does not update a closed thread",
+      build: () => baseParent(),
+      raw: records({ closedThreads: ["thread:2"] }),
+      reduce: { deliveredPushThreadId: "thread:2" },
+      check: (result) => {
+        assert.equal(
+          result.snapshot.plan.threads.some((thread) => thread.id === "thread:2"),
+          false,
+        );
+        assert.equal(result.operations.threads.closed.includes("thread:2"), true);
+      },
+    },
+    {
+      name: "fallback Lead is at most one and never evicts at the open quest cap",
+      build: () => {
+        const parent = baseParent();
+        parent.counters.quest = 20;
+        parent.quests = Array.from({ length: 20 }, (_, index) => ({
+          id: `quest:${index + 1}`,
+          title: `Quest ${index + 1}`,
+          kind: "side",
+          status: "offered",
+          objective: "Try.",
+          involvedIds: [],
+        }));
+        return parent;
+      },
+      raw: records({ advanced: ["thread:1", "thread:2"] }),
+      reduce: {},
+      check: (result) => {
+        assert.equal(result.snapshot.quests.length, 20);
+        assert.ok(result.notices.some((notice) => notice.code === "lead_cap_skipped"));
+        assert.equal(result.snapshot.plan.threads[0].lastProgressAct, 3);
+        assert.equal(result.snapshot.plan.threads[1].lastProgressAct, 3);
+      },
+    },
+    {
+      name: "Replan success applies closed ids, resets pushes, initializes new threads, and unlinks quests",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.threads[0].pushes = 1;
+        parent.plan.lastReplanAttemptStoryPoint = 3;
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Linked",
+            kind: "side",
+            status: "resolved",
+            objective: "Done.",
+            involvedIds: [],
+            threadId: "thread:2",
+          },
+        ];
+        return parent;
+      },
+      makePlan: (parent) =>
+        parseReplanResponse(
+          {
+            threads: [
+              {
+                id: "thread:1",
+                title: "Thread thread:1",
+                objective: "Objective thread:1",
+                lead: "Lead thread:1",
+              },
+              { title: "Brand new", objective: "New objective", lead: "New lead", secret: "New secret" },
+            ],
+          },
+          {
+            plan: parent.plan,
+            quests: parent.quests,
+            counters: parent.counters,
+            trigger: "no_thread",
+          },
+        ),
+      raw: records(),
+      reduce: {},
+      check: (result, parent) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.plan.threads.length, 2);
+        assert.equal(snapshot.plan.threads[0].pushes, 0);
+        assert.equal(snapshot.plan.threads[1].id, "thread:4");
+        assert.equal(snapshot.plan.threads[1].pushes, 0);
+        assert.equal(snapshot.plan.threads[1].lastProgressAct, 0);
+        assert.equal(
+          snapshot.plan.threads.some((thread) => thread.id === "thread:2"),
+          false,
+        );
+        assert.equal(snapshot.counters.thread, 4);
+        assert.deepEqual(result.operations.threads.closed, ["thread:2", "thread:3"]);
+        const unlink = result.operations.quests.find(
+          (entry) => entry.op === "update" && entry.origin === "thread_closed",
+        );
+        assert.equal(unlink.id, "quest:1");
+        assert.equal(snapshot.plan.actCount, parent.plan.actCount + 1);
+        assert.equal(snapshot.plan.lastReplanAttemptStoryPoint, null);
+      },
+    },
+    {
+      name: "Replan failure keeps the old plan and stamps the failure story point while the act continues",
+      build: () => baseParent(),
+      raw: records(),
+      reduce: { plan: { mode: "replan_failed" } },
+      check: (result, parent) => {
+        assert.equal(result.snapshot.plan.threads.length, parent.plan.threads.length);
+        assert.equal(result.snapshot.plan.lastReplanAttemptStoryPoint, parent.storyPoint + 1);
+        assert.equal(result.snapshot.plan.actCount, parent.plan.actCount + 1);
+      },
+    },
+    {
+      name: "newScene closes parent scene facts, new-Turn facts survive, and cap closes oldest by numeric fact id",
+      build: () => {
+        const parent = baseParent();
+        parent.counters.fact = 12;
+        parent.facts = [
+          { id: "fact:10", text: "Ten.", kind: "scene", status: "active" },
+          { id: "fact:2", text: "Two.", kind: "scene", status: "active" },
+          { id: "fact:1", text: "One.", kind: "scene", status: "active" },
+          { id: "fact:3", text: "Three.", kind: "scene", status: "active" },
+          { id: "fact:4", text: "Four.", kind: "scene", status: "active" },
+          { id: "fact:5", text: "Five.", kind: "scene", status: "active" },
+          { id: "fact:6", text: "Six.", kind: "scene", status: "active" },
+          { id: "fact:7", text: "Seven.", kind: "scene", status: "active" },
+          { id: "fact:8", text: "Eight.", kind: "scene", status: "active" },
+          { id: "fact:9", text: "Nine.", kind: "scene", status: "active" },
+        ];
+        return parent;
+      },
+      raw: records({
+        scene: { location: "New dock", present: [], newScene: true },
+        facts: [{ op: "add", text: "New scene detail.", kind: "scene" }],
+      }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        const newFact = snapshot.facts.find((fact) => fact.id === "fact:13");
+        assert.equal(newFact.status, "active");
+        const autoClosed = result.operations.facts.filter((op) => op.op === "close" && op.reason);
+        assert.ok(autoClosed.every((op) => op.reason === "scene_change" || op.reason === "scene_cap"));
+        assert.equal(
+          snapshot.facts.filter((fact) => fact.kind === "scene" && fact.status === "active").length <= 8,
+          true,
+        );
+        assert.ok(result.notices.some((notice) => notice.code === "scene_facts_closed"));
+      },
+    },
+    {
+      name: "scene cap closes oldest active scene facts by numeric fact id",
+      build: () => {
+        const parent = baseParent();
+        parent.counters.fact = 10;
+        parent.facts = [3, 1, 10, 2, 4, 5, 6, 7, 8].map((num) => ({
+          id: `fact:${num}`,
+          text: `Fact ${num}.`,
+          kind: "scene",
+          status: "active",
+        }));
+        return parent;
+      },
+      raw: records(),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        const closedIds = snapshot.facts.filter((fact) => fact.status === "closed").map((fact) => fact.id);
+        assert.deepEqual(closedIds.sort(), ["fact:1"]);
+        assert.equal(
+          result.operations.facts.some(
+            (op) => op.op === "close" && op.id === "fact:1" && op.reason === "scene_cap",
+          ),
+          true,
+        );
+      },
+    },
+    {
+      name: "linked clues to NPC or quest stay lasting on newScene and outside the scene cap",
+      build: () => {
+        const parent = baseParent();
+        parent.counters = { ...parent.counters, npc: 1, fact: 10 };
+        parent.npcs = [{ id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" }];
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Find a boat",
+            kind: "side",
+            status: "active",
+            objective: "Get a boat.",
+            involvedIds: [],
+          },
+        ];
+        parent.facts = [
+          { id: "fact:1", text: "Clue about NPC.", kind: "clue", aboutId: "npc:1", status: "active" },
+          {
+            id: "fact:2",
+            text: "Clue about quest.",
+            kind: "clue",
+            aboutId: "quest:1",
+            status: "active",
+          },
+          ...Array.from({ length: 8 }, (_, index) => ({
+            id: `fact:${index + 3}`,
+            text: `Scene ${index + 3}.`,
+            kind: "scene",
+            status: "active",
+          })),
+        ];
+        return parent;
+      },
+      raw: records({ scene: { location: "New dock", present: [], newScene: true } }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:1").status, "active");
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:2").status, "active");
+        const closes = result.operations.facts.filter((op) => op.op === "close");
+        assert.equal(closes.length, 8);
+        assert.equal(
+          closes.every((op) => op.reason === "scene_change" && !["fact:1", "fact:2"].includes(op.id)),
+          true,
+        );
+        assert.equal(
+          closes.some((op) => op.reason === "scene_cap"),
+          false,
+        );
+        assert.ok(result.notices.some((notice) => notice.code === "scene_facts_closed"));
+      },
+    },
+    {
+      name: "unlinked, player, and non-NPC linked clues close on newScene while new-Turn and lasting facts survive",
+      build: () => {
+        const parent = baseParent();
+        parent.counters = { ...parent.counters, fact: 5 };
+        parent.facts = [
+          { id: "fact:1", text: "Unlinked clue.", kind: "clue", status: "active" },
+          { id: "fact:2", text: "Player clue.", kind: "clue", aboutId: "player", status: "active" },
+          {
+            id: "fact:3",
+            text: "Fact-linked clue.",
+            kind: "clue",
+            aboutId: "fact:5",
+            status: "active",
+          },
+          { id: "fact:5", text: "A lasting debt.", kind: "debt", status: "active" },
+        ];
+        return parent;
+      },
+      raw: records({
+        scene: { location: "New dock", present: [], newScene: true },
+        facts: [{ op: "add", text: "New clue.", kind: "clue", about: "npc:99" }],
+      }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        for (let id = 1; id <= 3; id += 1) {
+          const fact = snapshot.facts.find((entry) => entry.id === `fact:${id}`);
+          assert.equal(fact.status, "closed", `fact:${id}`);
+          assert.equal(
+            result.operations.facts.some(
+              (op) => op.op === "close" && op.id === `fact:${id}` && op.reason === "scene_change",
+            ),
+            true,
+            `fact:${id} reason`,
+          );
+        }
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:5").status, "active");
+        const created = snapshot.facts.find((fact) => fact.id === "fact:6");
+        assert.equal(created.status, "active");
+        assert.equal(created.kind, "clue");
+        assert.equal(created.aboutId, undefined);
+        assert.ok(
+          result.notices.some(
+            (notice) => notice.code === "records_item_dropped" && notice.path === "records.facts[0].about",
+          ),
+        );
+        assert.equal(
+          result.operations.facts.some((op) => op.op === "close" && op.reason === "scene_cap"),
+          false,
+        );
+      },
+    },
+    {
+      name: "scene cap counts mixed clues, skips lasting clues, and closes oldest by numeric fact id",
+      build: () => {
+        const parent = baseParent();
+        parent.counters = { ...parent.counters, npc: 1, fact: 10 };
+        parent.npcs = [{ id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" }];
+        const facts = [
+          { id: "fact:10", text: "Ten.", kind: "scene", status: "active" },
+          { id: "fact:5", text: "Five.", kind: "scene", status: "active" },
+          { id: "fact:4", text: "Unlinked clue.", kind: "clue", status: "active" },
+          { id: "fact:2", text: "Player clue.", kind: "clue", aboutId: "player", status: "active" },
+          { id: "fact:8", text: "Eight.", kind: "scene", status: "active" },
+          { id: "fact:1", text: "Linked clue.", kind: "clue", aboutId: "npc:1", status: "active" },
+          { id: "fact:7", text: "Seven.", kind: "scene", status: "active" },
+          { id: "fact:3", text: "Fact-linked clue.", kind: "clue", aboutId: "fact:10", status: "active" },
+          { id: "fact:6", text: "Six.", kind: "scene", status: "active" },
+          { id: "fact:9", text: "Nine.", kind: "scene", status: "active" },
+        ];
+        parent.facts = facts;
+        return parent;
+      },
+      raw: records(),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:1").status, "active");
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:2").status, "closed");
+        for (const id of [3, 4, 5, 6, 7, 8, 9, 10]) {
+          assert.equal(
+            snapshot.facts.find((fact) => fact.id === `fact:${id}`).status,
+            "active",
+            `fact:${id}`,
+          );
+        }
+        assert.equal(
+          result.operations.facts.some(
+            (op) => op.op === "close" && op.id === "fact:2" && op.reason === "scene_cap",
+          ),
+          true,
+        );
+        assert.equal(result.operations.facts.filter((op) => op.op === "close").length, 1);
+      },
+    },
+    {
+      name: "Records failure skips model ops and newScene but commits push pacing and scene cap",
+      build: () => {
+        const parent = baseParent();
+        parent.counters.fact = 9;
+        parent.facts = Array.from({ length: 9 }, (_, index) => ({
+          id: `fact:${index + 1}`,
+          text: `Fact ${index + 1}.`,
+          kind: "scene",
+          status: "active",
+        }));
+        parent.plan.idleActs = 1;
+        return parent;
+      },
+      raw: records({
+        scene: { location: "Elsewhere", present: [], newScene: true },
+        advanced: ["thread:1"],
+        quests: [{ op: "create", ref: "new:quest:0", title: "Nope", kind: "main", objective: "Nope." }],
+      }),
+      reduce: { recordsFailed: true, deliveredPushThreadId: "thread:2" },
+      check: (result, parent) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.scene.location, parent.scene.location);
+        assert.equal(snapshot.quests.length, 0);
+        assert.equal(snapshot.plan.threads[0].lastProgressAct, 0);
+        assert.equal(snapshot.plan.threads[1].pushes, 1);
+        assert.equal(snapshot.plan.threads[1].inPlay, true);
+        assert.equal(snapshot.plan.idleActs, 0);
+        assert.equal(snapshot.plan.actCount, 3);
+        assert.equal(snapshot.facts.filter((fact) => fact.status === "active").length, 8);
+        assert.equal(
+          result.operations.facts.some((op) => op.op === "close" && op.reason === "scene_cap"),
+          true,
+        );
+        assert.equal(
+          result.operations.facts.some((op) => op.op === "close" && op.reason === "scene_change"),
+          false,
+        );
+      },
+    },
+    {
+      name: "Records failure without a push increments idle; Roll progress and hold rules apply",
+      build: () => baseParent(),
+      raw: records(),
+      reduce: { recordsFailed: true },
+      check: (result) => {
+        assert.equal(result.snapshot.plan.idleActs, 2);
+        assert.equal(result.snapshot.plan.actCount, 3);
+      },
+    },
+    {
+      name: "delivered push plus accepted progress on the same id resets pushes and progress wins",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.threads[1].pushes = 1;
+        return parent;
+      },
+      raw: records({ advanced: ["thread:2"] }),
+      reduce: { deliveredPushThreadId: "thread:2" },
+      check: (result, parent) => {
+        const thread = result.snapshot.plan.threads.find((entry) => entry.id === "thread:2");
+        assert.equal(thread.pushes, 0);
+        assert.equal(thread.lastProgressStoryPoint, parent.storyPoint + 1);
+        assert.equal(thread.lastProgressAct, 3);
+        assert.equal(thread.inPlay, true);
+        assert.equal(result.snapshot.plan.idleActs, 0);
+        assert.deepEqual(result.operations.threads.advanced, ["thread:2"]);
+      },
+    },
+    {
+      name: "delivered push reaches cold at two pushes",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.threads[0].pushes = 1;
+        return parent;
+      },
+      raw: records(),
+      reduce: { deliveredPushThreadId: "thread:1" },
+      check: (result) => {
+        assert.equal(result.snapshot.plan.threads[0].pushes, 2);
+        assert.equal(result.snapshot.plan.threads[0].inPlay, true);
+      },
+    },
+    {
+      name: "delivered push on a cold thread caps pushes at two",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.threads[0].pushes = 2;
+        return parent;
+      },
+      raw: records(),
+      reduce: { deliveredPushThreadId: "thread:1" },
+      check: (result) => {
+        assert.equal(result.snapshot.plan.threads[0].pushes, 2);
+        assert.equal(result.snapshot.plan.threads[0].inPlay, true);
+      },
+    },
+    {
+      name: "Records failure push still reaches cold and resets idle",
+      build: () => {
+        const parent = baseParent();
+        parent.plan.idleActs = 2;
+        parent.plan.threads[1].pushes = 1;
+        return parent;
+      },
+      raw: records(),
+      reduce: { recordsFailed: true, deliveredPushThreadId: "thread:2" },
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(snapshot.plan.threads[1].pushes, 2);
+        assert.equal(snapshot.plan.threads[1].inPlay, true);
+        assert.equal(snapshot.plan.threads[1].lastProgressAct, 0);
+        assert.equal(snapshot.plan.idleActs, 0);
+        assert.equal(snapshot.plan.actCount, 3);
+        assert.deepEqual(result.operations.threads.advanced, []);
+      },
+    },
+    {
+      name: "explicit side closure leaves non-cold threads and derives no Replan or fallback",
+      build: () => baseParent(),
+      raw: records({ closedThreads: ["thread:2"] }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.deepEqual(
+          snapshot.plan.threads.map((thread) => thread.id),
+          ["thread:1", "thread:3"],
+        );
+        assert.deepEqual(deriveReplanEligibility(snapshot.plan), { eligible: false, trigger: null });
+        assert.equal(snapshot.quests.length, 0);
+        assert.deepEqual(result.operations.threads, { advanced: [], closed: ["thread:2"] });
+      },
+    },
+    {
+      name: "model scene close applies before the scene cap closes the next oldest numeric id",
+      build: () => {
+        const parent = baseParent();
+        parent.counters.fact = 10;
+        parent.facts = Array.from({ length: 10 }, (_, index) => ({
+          id: `fact:${index + 1}`,
+          text: `Fact ${index + 1}.`,
+          kind: "scene",
+          status: "active",
+        }));
+        return parent;
+      },
+      raw: records({ facts: [{ op: "close", id: "fact:1" }] }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.equal(
+          snapshot.facts.filter((fact) => fact.kind === "scene" && fact.status === "active").length,
+          8,
+        );
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:1").status, "closed");
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:2").status, "closed");
+        assert.equal(snapshot.facts.find((fact) => fact.id === "fact:3").status, "active");
+        assert.deepEqual(result.operations.facts[0], { op: "close", id: "fact:1" });
+        const capClose = result.operations.facts.findIndex(
+          (op) => op.op === "close" && op.id === "fact:2" && op.reason === "scene_cap",
+        );
+        assert.equal(capClose > 0, true);
+        assert.equal(result.operations.facts.filter((op) => op.reason === "scene_cap").length, 1);
+      },
+    },
+    {
+      name: "model scene close then parent newScene closure keeps new-turn facts and skips the cap",
+      build: () => {
+        const parent = baseParent();
+        parent.counters.fact = 11;
+        parent.facts = Array.from({ length: 10 }, (_, index) => ({
+          id: `fact:${index + 1}`,
+          text: `Parent fact ${index + 1}.`,
+          kind: "scene",
+          status: "active",
+        }));
+        return parent;
+      },
+      raw: records({
+        scene: { location: "New dock", present: [], newScene: true },
+        facts: [
+          { op: "close", id: "fact:1" },
+          { op: "add", text: "New scene detail.", kind: "scene" },
+        ],
+      }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        const created = snapshot.facts.find((fact) => fact.id === "fact:12");
+        assert.equal(created.status, "active");
+        assert.equal(created.text, "New scene detail.");
+        assert.deepEqual(result.operations.facts[0], { op: "close", id: "fact:1" });
+        for (let id = 2; id <= 10; id += 1) {
+          const fact = snapshot.facts.find((entry) => entry.id === `fact:${id}`);
+          assert.equal(fact.status, "closed", `fact:${id}`);
+          assert.equal(
+            result.operations.facts.some(
+              (op) => op.op === "close" && op.id === `fact:${id}` && op.reason === "scene_change",
+            ),
+            true,
+            `fact:${id} reason`,
+          );
+        }
+        assert.equal(
+          result.operations.facts.some((op) => op.reason === "scene_cap"),
+          false,
+        );
+        assert.equal(
+          result.operations.facts.findIndex((op) => op.op === "close" && op.id === "fact:2") >
+            result.operations.facts.findIndex((op) => op.op === "close" && op.id === "fact:1"),
+          true,
+        );
+        assert.equal(
+          snapshot.facts.filter((fact) => fact.kind === "scene" && fact.status === "active").length,
+          1,
+        );
+      },
+    },
+  ];
+  for (const row of rows) {
+    const parent = row.build();
+    const plan = row.makePlan ? row.makePlan(parent) : null;
+    if (plan !== null) {
+      assert.equal(plan.ok, true, `${row.name}: replan setup ${JSON.stringify(plan)}`);
+      row.reduce.plan = { mode: "replan", application: plan.application };
+    }
+    const result = reduceActRaw(parent, row.raw, row.reduce);
+    row.check(result.reduced, parent);
+  }
+});
+
+test("Roll and Back off keep actCount while accepted progress resets idle and uses parent act count", () => {
+  const parent = baseParent();
+  parent.plan.idleActs = 2;
+  parent.pendingCheck = {
+    id: checkIdFor(parent.storyPoint, parent.rngKey),
+    rulesVersion: 3,
+    storyPoint: parent.storyPoint,
+    offer: { ...CHECK_TIER_TABLE.easy, stake: "Cross", onCost: "Cost", onMiss: "Miss" },
+    result: rollCheck({
+      seed: SEED,
+      checkId: checkIdFor(parent.storyPoint, parent.rngKey),
+      offer: { ...CHECK_TIER_TABLE.easy, stake: "Cross", onCost: "Cost", onMiss: "Miss" },
+      sha256,
+    }),
+  };
+  const rolled = reduceActRaw(parent, records({ advanced: ["thread:2"] }), {
+    kind: "roll",
+    checkId: parent.pendingCheck.id,
+  });
+  assert.equal(rolled.reduced.snapshot.plan.actCount, parent.plan.actCount);
+  assert.equal(rolled.reduced.snapshot.plan.idleActs, 0);
+  assert.equal(rolled.reduced.snapshot.plan.threads[1].lastProgressAct, parent.plan.actCount);
+  const held = reduceActRaw(parent, records(), { kind: "roll", checkId: parent.pendingCheck.id });
+  assert.equal(held.reduced.snapshot.plan.actCount, parent.plan.actCount);
+  assert.equal(held.reduced.snapshot.plan.idleActs, 2);
+  const rollFailed = reduceActRaw(parent, records(), {
+    kind: "roll",
+    checkId: parent.pendingCheck.id,
+    recordsFailed: true,
+  });
+  assert.equal(rollFailed.reduced.snapshot.plan.actCount, parent.plan.actCount);
+  assert.equal(rollFailed.reduced.snapshot.plan.idleActs, parent.plan.idleActs);
+  assert.equal(
+    rollFailed.reduced.snapshot.plan.threads.every((thread) => thread.lastProgressAct === 0),
+    true,
+  );
+  const backOffProgress = reduceActRaw(parent, records({ advanced: ["thread:2"] }), {
+    kind: "back_off",
+    checkId: parent.pendingCheck.id,
+  });
+  assert.equal(backOffProgress.reduced.snapshot.plan.actCount, parent.plan.actCount);
+  assert.equal(backOffProgress.reduced.snapshot.plan.idleActs, 0);
+  const backOffFailed = reduceActRaw(parent, records(), {
+    kind: "back_off",
+    checkId: parent.pendingCheck.id,
+    recordsFailed: true,
+  });
+  assert.equal(backOffFailed.reduced.snapshot.plan.actCount, parent.plan.actCount);
+  assert.equal(backOffFailed.reduced.snapshot.plan.idleActs, parent.plan.idleActs);
+  assert.equal(
+    backOffFailed.reduced.snapshot.plan.threads.every((thread) => thread.lastProgressAct === 0),
+    true,
+  );
+});
+
+test("Opening carve-out applies the Plan, creates 0-1 pressure, drops closedThreads, and only creates the main fallback Lead", () => {
+  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const planInput = {
+    mode: "opening",
+    salvageSummary: "Plan salvage: 1 extra pressure dropped.",
+    draft: {
+      hook: "Hidden hook.",
+      opening: "Opening situation.",
+      threads: [
+        { title: "Main", objective: "Main objective", lead: "Main lead", secret: "Main secret" },
+        { title: "Side", objective: "Side objective", lead: "Side lead", secret: "Side secret" },
+      ],
+      pressures: [
+        {
+          name: "Lock Guild",
+          goal: "Seal the river",
+          sign: "Chains rattle",
+          consequence: "The river is sealed.",
+          moves: ["One.", "Two.", "Three.", "Four."],
+        },
+      ],
+    },
+  };
+  const raw = records({
+    scene: { location: "Dock", present: [] },
+    advanced: ["thread:1", "thread:2"],
+    closedThreads: ["thread:1"],
+  });
+  const validation = validateRecordsResponse(raw, {
+    probeId: "req-open",
+    opening: true,
+    existing: {},
+  });
+  assert.equal(validation.ok, true, JSON.stringify(validation));
+  const reduced = reduceSnapshotResponse(validation.value, {
+    kind: "opening",
+    rngKey: RNG,
+    parent,
+    storyPoint: 1,
+    rulesVersion: 3,
+    plan: planInput,
+    notices: validation.notices,
+  });
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  const snapshot = reduced.snapshot;
+  assert.equal(snapshot.plan.threads.length, 2);
+  assert.equal(snapshot.plan.threads[0].id, "thread:1");
+  assert.equal(snapshot.plan.threads[0].lastProgressStoryPoint, 0);
+  assert.equal(snapshot.plan.threads[0].lastProgressAct, 0);
+  assert.equal(snapshot.plan.threads[0].inPlay, false);
+  assert.equal(snapshot.plan.idleActs, 0);
+  assert.equal(snapshot.plan.actCount, 0);
+  assert.equal(snapshot.pressures.length, 1);
+  assert.equal(snapshot.pressures[0].id, "pressure:1");
+  assert.equal(snapshot.pressures[0].cadence, 4);
+  assert.deepEqual(snapshot.pressures[0].clock, { segments: 4, filled: 0 });
+  assert.equal(snapshot.pressures[0].lastMoveStoryPoint, 1);
+  assert.equal(snapshot.pressures[0].nudgedStoryPoint, null);
+  const leads = snapshot.quests.filter((quest) => quest.threadId === "thread:1");
+  assert.equal(leads.length, 1);
+  assert.equal(leads[0].status, "offered");
+  const pressureOp = reduced.operations.pressures.find((op) => op.op === "create");
+  assert.equal(pressureOp.status, "active");
+  assert.deepEqual(pressureOp.clock, { segments: 4, filled: 0 });
+  assert.deepEqual(pressureOp.moves, ["One.", "Two.", "Three.", "Four."]);
+  assert.ok(reduced.notices.some((notice) => notice.code === "plan_salvaged"));
+  assert.equal(
+    snapshot.plan.threads.some((thread) => thread.id === "thread:2" && thread.inPlay),
+    false,
+  );
+  assert.deepEqual(reduced.operations.threads.advanced, ["thread:1"]);
+  assert.ok(
+    reduced.notices.some(
+      (notice) => notice.code === "records_item_dropped" && notice.path === "records.advanced",
+    ),
+  );
+  assert.deepEqual(snapshot.plan.threads[1], {
+    id: "thread:2",
+    title: "Side",
+    objective: "Side objective",
+    lead: "Side lead",
+    secret: "Side secret",
+    lastProgressStoryPoint: 0,
+    lastProgressAct: 0,
+    pushes: 0,
+    inPlay: false,
+  });
+});
+
+test("Opening Records failure commits the plan and pressure without model ops or fallback Lead", () => {
+  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const validation = validateRecordsResponse(records(), {
+    probeId: "req-open",
+    opening: true,
+    existing: {},
+  });
+  assert.equal(validation.ok, true);
+  const reduced = reduceSnapshotResponse(validation.value, {
+    kind: "opening",
+    rngKey: RNG,
+    parent,
+    storyPoint: 1,
+    rulesVersion: 3,
+    plan: {
+      mode: "opening",
+      draft: {
+        hook: "Hook",
+        opening: "Opening",
+        threads: [{ title: "Main", objective: "Obj", lead: "Lead", secret: "Secret" }],
+        pressures: [
+          {
+            name: "Pressure",
+            goal: "Goal",
+            sign: "Sign",
+            consequence: "Consequence",
+            moves: ["One", "Two", "Three", "Four"],
+          },
+        ],
+      },
+    },
+    recordsFailed: true,
+  });
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  assert.equal(reduced.snapshot.plan.threads.length, 1);
+  assert.equal(reduced.snapshot.pressures.length, 1);
+  assert.equal(reduced.snapshot.quests.length, 0);
+  assert.equal(reduced.snapshot.scene.location, "Location not recorded");
+});
+
+test("opening quest backstop create and terminal linked quest leave plan counters and threads unchanged", () => {
+  const empty = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const planInput = {
+    mode: "opening",
+    draft: {
+      hook: "Hook",
+      opening: "Opening",
+      threads: [
+        { title: "Main", objective: "Main objective", lead: "Main lead", secret: "Main secret" },
+        { title: "Side", objective: "Side objective", lead: "Side lead", secret: "Side secret" },
+      ],
+      pressures: [],
+    },
+  };
+  const validation = validateRecordsResponse(
+    records({
+      scene: { location: "Dock", present: [] },
+      quests: [
+        {
+          op: "create",
+          ref: "new:quest:0",
+          title: "Main goal",
+          kind: "main",
+          status: "active",
+          objective: "Restore the locks.",
+          threadId: "thread:1",
+        },
+      ],
+    }),
+    { probeId: "req-open-quest", opening: true, existing: {} },
+  );
+  assert.equal(validation.ok, true, JSON.stringify(validation));
+  const reduced = reduceSnapshotResponse(validation.value, {
+    kind: "opening",
+    rngKey: RNG,
+    parent: empty,
+    storyPoint: 1,
+    rulesVersion: 3,
+    plan: planInput,
+    notices: validation.notices,
+  });
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  const snapshot = reduced.snapshot;
+  assert.equal(snapshot.plan.threads.length, 2);
+  assert.equal(snapshot.plan.idleActs, 0);
+  assert.equal(snapshot.plan.actCount, 0);
+  assert.equal(snapshot.plan.threads[0].lastProgressStoryPoint, 0);
+  assert.equal(snapshot.plan.threads[0].lastProgressAct, 0);
+  assert.equal(snapshot.plan.threads[0].inPlay, false);
+  assert.equal(snapshot.plan.threads[0].pushes, 0);
+  assert.equal(snapshot.quests.length, 1);
+  assert.equal(snapshot.quests[0].threadId, "thread:1");
+
+  const parentWithTerminal = createEmptyWorldSnapshot({
+    rngKey: RNG,
+    storyPoint: 1,
+    rulesVersion: 3,
+  });
+  parentWithTerminal.counters.quest = 1;
+  parentWithTerminal.quests = [
+    {
+      id: "quest:1",
+      title: "Done",
+      kind: "side",
+      status: "resolved",
+      objective: "Done.",
+      involvedIds: [],
+      threadId: "thread:1",
+    },
+  ];
+  const terminalValidation = validateRecordsResponse(records({ scene: { location: "Dock", present: [] } }), {
+    probeId: "req-open-terminal",
+    opening: true,
+    existing: existingFromSnapshot(parentWithTerminal),
+  });
+  assert.equal(terminalValidation.ok, true, JSON.stringify(terminalValidation));
+  const terminalReduced = reduceSnapshotResponse(terminalValidation.value, {
+    kind: "opening",
+    rngKey: RNG,
+    parent: parentWithTerminal,
+    storyPoint: 1,
+    rulesVersion: 3,
+    plan: {
+      mode: "opening",
+      draft: {
+        hook: "Hook",
+        opening: "Opening",
+        threads: [{ title: "Main", objective: "Main objective", lead: "Main lead", secret: "Main secret" }],
+        pressures: [],
+      },
+    },
+  });
+  assert.equal(terminalReduced.ok, true, JSON.stringify(terminalReduced));
+  assert.equal(
+    terminalReduced.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+    true,
+  );
+  assert.equal(terminalReduced.snapshot.plan.threads[0].lastProgressAct, 0);
+  assert.equal(terminalReduced.snapshot.plan.threads[0].inPlay, false);
+  assert.equal(terminalReduced.snapshot.plan.idleActs, 0);
+  assert.equal(terminalReduced.snapshot.quests[0].threadId, "thread:1");
+  assert.deepEqual(terminalReduced.operations.threads.closed, []);
+});
+
+test("opening regeneration copies the unchanged plan and complete pressure-create operation", () => {
+  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const draftPlan = {
+    mode: "opening",
+    draft: {
+      hook: "Hook",
+      opening: "Opening",
+      threads: [
+        { title: "Main", objective: "Obj", lead: "Lead", secret: "Secret" },
+        { title: "Side", objective: "Obj2", lead: "Lead2", secret: "Secret2" },
+      ],
+      pressures: [
+        {
+          name: "Pressure",
+          goal: "Goal",
+          sign: "Sign",
+          consequence: "Consequence",
+          moves: ["One", "Two", "Three", "Four"],
+        },
+      ],
+    },
+  };
+  const firstValidation = validateRecordsResponse(records({ scene: { location: "Dock", present: [] } }), {
+    probeId: "req-open",
+    opening: true,
+    existing: {},
+  });
+  const first = reduceSnapshotResponse(firstValidation.value, {
+    kind: "opening",
+    rngKey: RNG,
+    parent,
+    storyPoint: 1,
+    rulesVersion: 3,
+    plan: draftPlan,
+  });
+  assert.equal(first.ok, true);
+  const pressureOp = first.operations.pressures.find((op) => op.op === "create");
+  assert.ok(pressureOp);
+  const secondValidation = validateRecordsResponse(
+    records({
+      scene: { location: "Dock", present: [] },
+      advanced: ["thread:1"],
+      closedThreads: ["thread:1"],
+    }),
+    { probeId: "req-regen-open", opening: true, existing: {} },
+  );
+  const copied = reduceSnapshotResponse(secondValidation.value, {
+    kind: "opening",
+    rngKey: RNG2,
+    parent,
+    storyPoint: 1,
+    rulesVersion: 3,
+    plan: {
+      mode: "opening_copied",
+      plan: first.snapshot.plan,
+      pressureCreate: pressureOp,
+    },
+  });
+  assert.equal(copied.ok, true, JSON.stringify(copied));
+  assert.equal(canonicalJson(copied.snapshot.plan), canonicalJson(first.snapshot.plan));
+  assert.equal(canonicalJson(copied.snapshot.pressures), canonicalJson(first.snapshot.pressures));
+  assert.equal(
+    canonicalJson(copied.operations.pressures.find((op) => op.op === "create")),
+    canonicalJson(pressureOp),
+  );
+  assert.equal(copied.snapshot.plan.threads[0].lastProgressAct, 0);
+  assert.equal(copied.snapshot.plan.threads[0].inPlay, false);
+  assert.equal(copied.snapshot.quests.filter((quest) => quest.threadId === "thread:1").length, 1);
+});
+
+test("closed fact stubs keep clue scope so unlinked clues stay hidden and linked clues stay lasting", () => {
+  const snapshot = baseParent();
+  snapshot.npcs = [{ id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" }];
+  snapshot.counters = { ...snapshot.counters, npc: 1, fact: 2 };
+  snapshot.facts = [
+    {
+      id: "fact:1",
+      text: "A".repeat(300),
+      kind: "clue",
+      status: "closed",
+    },
+    {
+      id: "fact:2",
+      text: "B".repeat(300),
+      kind: "clue",
+      aboutId: "npc:1",
+      status: "closed",
+    },
+  ];
+  assert.equal(validateWorldSnapshot(snapshot).ok, true);
+  const initialLength = canonicalJsonLength(snapshot);
+  const fitted = fitSnapshotToBudget(snapshot, initialLength - 550);
+  assert.equal(fitted.ok, true, JSON.stringify(fitted));
+  assert.equal(fitted.snapshot.facts[0].text, "Closed fact.");
+  assert.equal(fitted.snapshot.facts[0].kind, "clue");
+  assert.equal(fitted.snapshot.facts[0].aboutId, undefined);
+  assert.equal(fitted.snapshot.facts[1].text, "Closed fact.");
+  assert.equal(fitted.snapshot.facts[1].kind, "clue");
+  assert.equal(fitted.snapshot.facts[1].aboutId, "npc:1");
+  assert.equal(validateWorldSnapshot(fitted.snapshot, { enforceBudget: false }).ok, true);
+});
+
+test("closed fact stubs stay valid through the reducer and a Turn document", () => {
+  const parent = baseParent();
+  parent.facts = [
+    {
+      id: "fact:1",
+      text: "A".repeat(300),
+      kind: "scene",
+      aboutId: "player",
+      status: "closed",
+    },
+  ];
+  parent.counters.fact = 1;
+  const fittedParent = fitSnapshotToBudget(parent, canonicalJsonLength(parent) - 100);
+  assert.equal(fittedParent.ok, true, JSON.stringify(fittedParent));
+  assert.equal(fittedParent.snapshot.facts[0].text, "Closed fact.");
+  const reduced = reduceActRaw(fittedParent.snapshot, records(), {});
+  assert.equal(reduced.reduced.snapshot.facts[0].text, "Closed fact.");
+  assert.equal(reduced.reduced.snapshot.facts[0].kind, "scene");
+  assert.equal(validateWorldSnapshot(reduced.reduced.snapshot).ok, true);
+  const snapshot = reduced.reduced.snapshot;
+  const turn = {
+    schemaVersion: 3,
+    id: "tavola:turn:00000000-0000-4000-8000-000000000002",
+    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
+    parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
+    kind: "correction",
+    requestId: "req-corr",
+    requestHash: "a".repeat(64),
+    request: {
+      kind: "correction",
+      parentRequestId: "req-act",
+      expectedHeadRequestId: "req-act",
+      regenerateTargetRequestId: null,
+      edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
+    },
+    storyPoint: snapshot.storyPoint,
+    rulesVersion: 3,
+    response: { prose: "", recap: "Recap.", suggestions: [] },
+    roll: null,
+    backOff: null,
+    move: null,
+    operations: { npcs: [], quests: [], facts: [], pressures: [], threads: { advanced: [], closed: [] } },
+    notices: [],
+    model: null,
+    records: null,
+    checkDecision: null,
+    planCall: null,
+    push: null,
+    timing: { requestedAt: "2026-12-17T00:00:00.000Z", startedAt: null, proseReadyAt: null },
+    stateAfter: snapshot,
+    createdAt: "2026-12-17T00:00:00.000Z",
+  };
+  const validated = validateTurnDocument(turn);
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+});

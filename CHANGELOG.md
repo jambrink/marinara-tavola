@@ -1,8 +1,56 @@
 # Changelog
 
+## 0.3.0-beta.2
+
+This beta release adds campaign direction, a shared guided and manual setup flow with a Story pitch, bounded prompt sizes, scene facts, and stronger Records handling.
+
+**Save compatibility:** Tavola 0.3.0-beta.2 uses new document versions and backup format 4. It does not support 0.3.0-beta campaigns, Progress, or Turns. They appear as **Made with an older Tavola. Not supported.** and you can remove them. Tavola refuses format 3 backups with an older-version message and writes nothing. There is no migration. Keep 0.3.0-beta if you need those campaigns or backups.
+
+### Story direction
+
+- The opening runs one **Plan** call on the Narrator Connection before the Narrator. It makes one hidden hook, one opening situation, one to three live threads, and zero or one active world pressure with four escalating moves. Code owns thread and pressure IDs, the pressure clock, and cadence.
+- A **Story pitch** previews the start, visible hook, intended experience, and two or three directions before turn 1. The Campaign field `openingPlan` is labelled **Story pitch**, holds at most 1200 code points, and is saved with the campaign. It locks after the opening commits.
+- A saved non-empty Story pitch is required to start an opening. Normal routes and notices never include the hidden plan, thread operations, push, plan call, or model metrics.
+- When the live plan has no threads or a cold thread, a fresh act runs **Replan** before the Check decision under the **Planning the story** phase. Replan failure keeps the old plan, records a gap, and the act continues. Regeneration makes no Plan, Replan, or Check decision call.
+- Quests can start as **offered** and become active after explicit commitment. Offered quests appear under **Leads** and active quests under **Quests**.
+- An accepted thread advance can add one fallback offered Lead. A closed thread removes its live plan entry and clears quest links.
+- GM notes add a collapsed **Story plan (spoilers)** section. It includes the hook, opening, threads, secrets, counters, and failure timestamp.
+
+### Shared setup and Pitch
+
+- **Guided setup** proposes setup fields, three or four characters with name, description, hook, and drive, and two or three questions with three options and free text. You can refine with feedback, choose a character or **Keep mine**, and confirm into **Edit setup**.
+- **Confirm** fills the form through the shared setup helper. It saves nothing and makes no model call. Field help, examples, labels, and limits stay the same.
+- **Edit setup** validates fields before **Continue to pitch**. A manual start with an empty Story pitch saves valid fields and runs the same Pitch flow. A typed Story pitch is marked player-authored and starts the opening as written without a Pitch call.
+- **Pitch review** shows the exact rendered plain-text pitch and warnings. It offers **Approve and start**, **Save without starting**, **New pitch** with optional feedback, and **Edit setup**. Both approvals save the exact reviewed pitch and confirmed fields.
+- Changing a setup field marks an unsaved pitch proposal stale. Start cannot silently use a stale proposal; request a new pitch or approve it again.
+- Setup jobs use separate start, poll, and cancel routes. They never lock Turn admission. Reload rejoins a live job by its session-stored id or offers Retry with retained input. Session storage holds only bounded setup state and job ids, with no setup chat.
+- The Records model picker stays in Settings only.
+
+### Play, world, and history
+
+- Wait text adds **Planning the story** for an opening or Replan call. Cancel works during planning, deciding, and writing.
+- Facts use the kinds `promise`, `debt`, `injury`, `condition`, `possession`, `clue`, and `scene`. Scene is the default kind for most details. The Records prompt keeps a clue only when it has a later-use consequence. An about link alone does not make a scene detail a clue. A clue that the player character learned is lasting only when it links to an NPC or quest. A clue without an NPC or quest link is scene-scoped, closes on a new scene, and counts toward the scene cap. A scene boundary or the eight-fact scene cap closes active scene-scoped facts automatically. Public Facts hides closed scene-scoped facts. GM notes show active and closed facts, including **Closed fact.** stubs.
+- Pressure cards show the plan **Moves** list. The old `nextMove` and `actorId` fields are gone.
+- History GM data adds the Narrator model, the Story plan call, and a separate **Prompt characters** row for each model: `N characters (UTF-16 units; about ceil(N/4) tokens)`. Provider prompt tokens stay separate or show **not reported**. Tavola never adds character and token counts.
+- Check decision text addresses the player as **you**.
+
+### Records and prompts
+
+- The Records response accepts optional `advanced`, `closedThreads`, and `scene.newScene`. Pressure input is status-only. The Records prompt lists the exact item operation shapes and keys. Bounded normalization maps common enum synonyms, strips protected fields, trims local references, and drops invalid items with GM-only notices. One bounded rule treats an NPC or quest item with a local `new:<kind>:N` ref and no operation as create. It treats a fact item with non-empty text and no operation as add.
+- Records requests two or three Ideas on each model Turn except a check offer. Say Ideas are exact first-person dialogue. Ideas use known records and prose, not hidden plan data.
+- New model Turns open by showing the declared action in second person before the result.
+- The Narrator keeps GM-only pressure and faction names hidden after moves and triggers until a name becomes public in the story.
+- Every model Turn stores `promptCharacters`, the largest request in UTF-16 units across attempts.
+
+### Versions and backups
+
+- Campaign schema is 5, Progress schema is 3, Turn schema is 3, world snapshot schema is 3, and rules version is 3 only.
+- Backup format is 4. Format 1, 2, and 3 backups are refused with a message and no write. Format 4 round-trips complete hidden plan state.
+- Backup import validates historical thread operations against each Turn's own parent and state, checks non-empty committed pitch, one pressure, required fact kind, prompt metrics, and closed fact stubs.
+
 ## 0.3.0-beta
 
-This beta release uses the 0.3 save version and the story-first turn flow. It does not open Tavola 0.2.x campaigns and does not import 0.2.x backups.
+This beta release uses the 0.3 save version and the story-first turn flow. It does not open Tavola 0.2.x campaigns and does not import 0.2.x backups. Use 0.3.0-beta.2 or later for current saves and backups.
 
 ### Turn flow
 

@@ -1,12 +1,11 @@
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
-import { PLAYER_REF, RNG_KEY_PATTERN } from "./limits.ts";
+import { PLAYER_REF, RNG_KEY_PATTERN, THREAD_ID_PATTERN } from "./limits.ts";
 import { boundNotices, makeNotice, type Notice } from "./notices.ts";
 import type {
   ExistingRecords,
   ProbeResponse,
   ValidatedChanges,
   ValidatedFactAdd,
-  ValidatedFactClose,
   ValidatedNpcCreate,
   ValidatedNpcUpdate,
   ValidatedPressureCreate,
@@ -15,7 +14,7 @@ import type {
   ValidatedQuestUpdate,
   ValidatedSceneChange,
 } from "./response.ts";
-import { pressureCadenceForVersion, rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
+import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 import { fitSnapshotToBudget, recordIdsIn } from "./budget.ts";
 import {
@@ -40,17 +39,39 @@ import type { RegenerationPolicy } from "./regenerate.ts";
 import {
   WORLD_SCHEMA_VERSION,
   clonePendingMove,
+  isSceneScopedFact,
+  pressureMoveFor,
   validateWorldSnapshot,
   type PendingMove,
+  type PlanThread,
+  type PressureMoves,
   type WorldCounters,
   type WorldFact,
   type WorldNpc,
+  type WorldPlan,
   type WorldPressure,
   type WorldQuest,
   type WorldSnapshot,
 } from "./world.ts";
+import {
+  openingPlanFromDraft,
+  pressureFromDraft,
+  isTerminalQuestStatus,
+  type PlanDraft,
+  type ReplanApplication,
+} from "./plan.ts";
 
 export type ReduceSnapshotKind = "opening" | "act" | "roll" | "back_off";
+
+export type ReducePlanInput =
+  | { mode: "opening"; draft: PlanDraft; salvageSummary?: string | null }
+  | {
+      mode: "opening_copied";
+      plan: WorldPlan;
+      pressureCreate?: ValidatedPressureCreate | null;
+    }
+  | { mode: "replan"; application: ReplanApplication }
+  | { mode: "replan_failed" };
 
 export interface ReduceSnapshotOptions {
   kind: ReduceSnapshotKind;
@@ -67,8 +88,14 @@ export interface ReduceSnapshotOptions {
   checkId?: string;
   // Regeneration reuses the target's copied check and world-move outcome.
   regeneration?: RegenerationPolicy;
-  // Rules 2 selection skip. The nearest non-correction ancestor decides it.
+  // Rules 3 selection skip. The nearest non-correction ancestor decides it.
   skipFrom?: MoveSkipFrom | null;
+  // Code-owned Plan or Replan application for this Turn.
+  plan?: ReducePlanInput;
+  // The thread selected for a delivered push on an eligible act, if any.
+  deliveredPushThreadId?: string | null;
+  // Records failed: exact prose and code-owned effects commit; model ops do not.
+  recordsFailed?: boolean;
 }
 
 export interface ReduceSnapshotSuccess {
@@ -120,9 +147,6 @@ export function storedMoveDelivery(
     deliveries: storedMove.delivery === 1 ? 0 : 1,
   };
 }
-
-// An opening needs only a non-empty scene location. Prose is checked before
-// the reducer, and pressures, NPCs, and quests have no minimum quota.
 
 // A linked Miss is an established world effect resolved before model record
 // operations apply. The reducer and backup validation call this same helper.
@@ -227,6 +251,23 @@ function remap(idMap: Map<string, string>, value: string | undefined): string | 
   return idMap.get(value) ?? value;
 }
 
+function clonePlan(plan: WorldPlan): WorldPlan {
+  return { ...plan, threads: plan.threads.map((thread) => ({ ...thread })) };
+}
+
+function clonePressure(pressure: WorldPressure): WorldPressure {
+  return {
+    ...pressure,
+    clock: { ...pressure.clock },
+    moves: [...pressure.moves] as PressureMoves,
+  };
+}
+
+function numericFactId(id: string): number {
+  const numeric = Number(id.slice(5));
+  return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
+}
+
 export function reduceSnapshotResponse(
   response: ProbeResponse,
   options: ReduceSnapshotOptions,
@@ -256,10 +297,24 @@ export function reduceSnapshotResponse(
     );
   }
   if (!rules || rulesVersion !== RULES_VERSION) {
-    inputIssues.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 2."));
+    inputIssues.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 3."));
   }
   if (!isPlainObject(parent) || parent.schemaVersion !== WORLD_SCHEMA_VERSION) {
-    inputIssues.push(issue("parent", "parent.invalid", "Parent snapshot must be schema version 2."));
+    inputIssues.push(issue("parent", "parent.invalid", "Parent snapshot must be schema version 3."));
+  }
+  if (options.kind === "opening") {
+    if (!options.plan || (options.plan.mode !== "opening" && options.plan.mode !== "opening_copied")) {
+      inputIssues.push(issue("plan", "plan.required", "An opening needs a validated Plan."));
+    }
+  } else if (options.plan?.mode === "opening" || options.plan?.mode === "opening_copied") {
+    inputIssues.push(issue("plan", "plan.unexpected", "Only an opening applies a Plan."));
+  } else if (options.plan && options.kind !== "act") {
+    inputIssues.push(issue("plan", "plan.unexpected", "Only an act applies a Replan."));
+  }
+  if (options.kind === "act" && options.regeneration && options.plan) {
+    inputIssues.push(
+      issue("plan", "plan.unexpected", "A regenerated act uses the parent plan without Replan."),
+    );
   }
   if (options.kind === "roll" || options.kind === "back_off") {
     if (!parent.pendingCheck) {
@@ -325,37 +380,34 @@ export function reduceSnapshotResponse(
     };
   }
 
+  const recordsFailed = options.recordsFailed === true;
   const counters: WorldCounters = { ...parent.counters };
+  let plan: WorldPlan = clonePlan(parent.plan);
   const npcs: WorldNpc[] = parent.npcs.map((entry) => ({ ...entry }));
   const quests: WorldQuest[] = parent.quests.map((entry) => ({
     ...entry,
     involvedIds: [...entry.involvedIds],
   }));
-  const pressures: WorldPressure[] = parent.pressures.map((entry) => ({
-    ...entry,
-    clock: { ...entry.clock },
-  }));
+  const pressures: WorldPressure[] = parent.pressures.map(clonePressure);
   const facts: WorldFact[] = parent.facts.map((entry) => ({ ...entry }));
+  const parentFactIds = new Set(parent.facts.map((entry) => entry.id));
   let scene = { location: parent.scene.location, presentIds: [...parent.scene.presentIds] };
 
   const idMap = new Map<string, string>();
-  const operations: ValidatedChanges = { npcs: [], quests: [], facts: [], pressures: [] };
+  const operations: ValidatedChanges = {
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    threads: { advanced: [], closed: [] },
+  };
   const reducerIssues: ValidationIssue[] = [];
-  // Model operations always keep the pending-move guard. Roll and Back off
-  // resolve the pending check, so the check link does not protect its pressure
-  // from their model status operations. Ordinary model Turns and corrections
-  // keep the existing check-link guard. The pressure named by the move
-  // delivered in this Turn (parent pending or freshly selected) is always
-  // protected, which takes precedence over the check-link allowance.
   const deliveredMovePressureId = deliveredMove === null ? null : deliveredMove.pressureId;
   const pendingPressures =
     options.kind === "roll" || options.kind === "back_off"
       ? pendingMovePressureIds(parent)
       : pendingPressureIds(parent);
   if (deliveredMovePressureId !== null) pendingPressures.add(deliveredMovePressureId);
-  // A regenerated act copies the target's pending check. Its pressure link is
-  // code-owned mechanics too, so prose-derived Records transitions cannot
-  // resolve or make dormant the linked pressure.
   const copiedCheckPressureId =
     options.kind === "act" ? options.regeneration?.copiedCheck?.offer.pressureId : undefined;
   if (copiedCheckPressureId !== undefined) pendingPressures.add(copiedCheckPressureId);
@@ -367,14 +419,127 @@ export function reduceSnapshotResponse(
     notices.push(makeNotice("optional_ref_dropped", path, "An unknown optional reference was removed."));
     reducerIssues.push(issue(path, "optional_ref_unknown", "An unknown optional reference was removed."));
   };
+  const dropModelItem = (path: string, message: string) => {
+    notices.push(makeNotice("records_item_dropped", path, message));
+  };
   const openQuestCount = () =>
     quests.filter((entry) => entry.status === "offered" || entry.status === "active").length;
-  const unresolvedPressureCount = () =>
-    pressures.filter((entry) => entry.status === "active" || entry.status === "dormant").length;
   const activeFactCount = () => facts.filter((entry) => entry.status === "active").length;
+  const sceneScoped = (fact: WorldFact): boolean => isSceneScopedFact(fact, { npcs, quests });
+  const activeSceneFactCount = () =>
+    facts.filter((entry) => entry.status === "active" && sceneScoped(entry)).length;
+  const liveThreadIds = () => new Set(plan.threads.map((thread) => thread.id));
+  const unlinkQuestsFromThread = (threadId: string, message: string) => {
+    for (const quest of quests) {
+      if (quest.threadId !== threadId) continue;
+      delete quest.threadId;
+      operations.quests.push({
+        op: "update",
+        id: quest.id,
+        changes: { threadId: null },
+        origin: "thread_closed",
+      });
+      notices.push(makeNotice("thread_closed", `quests.${quest.id}`, message));
+    }
+  };
 
-  // Carried events were delivered in this model turn's prompt, so this turn
-  // clears them and starts from an empty list. Corrections copy them untouched.
+  // Plan/Replan code-owned effects apply before Records effects.
+  if (options.kind === "opening" && options.plan?.mode === "opening") {
+    const opening = options.plan;
+    const built = openingPlanFromDraft(opening.draft, counters.thread + 1);
+    plan = built.plan;
+    counters.thread = built.nextThreadCounter;
+    if (opening.salvageSummary) {
+      notices.push(makeNotice("plan_salvaged", "plan", opening.salvageSummary));
+    }
+    const pressureDraft = opening.draft.pressures[0];
+    if (pressureDraft !== undefined) {
+      if (pressures.length >= rules.caps.pressures) {
+        notices.push(
+          makeNotice(
+            "lead_cap_skipped",
+            "pressures",
+            "The pressure cap prevented opening pressure creation.",
+          ),
+        );
+      } else {
+        counters.pressure += 1;
+        const id = `pressure:${counters.pressure}`;
+        const pressure = pressureFromDraft(pressureDraft, { id, storyPoint, rules });
+        pressures.push(pressure);
+        operations.pressures.push({
+          op: "create",
+          id,
+          name: pressure.name,
+          goal: pressure.goal,
+          sign: pressure.sign,
+          consequence: pressure.consequence,
+          moves: [...pressure.moves] as PressureMoves,
+          status: "active",
+          clock: { ...pressure.clock },
+          cadence: pressure.cadence,
+          lastMoveStoryPoint: pressure.lastMoveStoryPoint,
+          nudgedStoryPoint: pressure.nudgedStoryPoint,
+        });
+      }
+    }
+  } else if (options.kind === "opening" && options.plan?.mode === "opening_copied") {
+    const copied = options.plan;
+    plan = clonePlan(copied.plan);
+    const liveNumbers = plan.threads
+      .map((thread) => Number(thread.id.slice("thread:".length)))
+      .filter((value) => Number.isInteger(value) && value > 0);
+    counters.thread = Math.max(counters.thread, ...liveNumbers);
+    const pressureCreate = copied.pressureCreate ?? null;
+    if (pressureCreate !== null) {
+      if (pressures.length >= rules.caps.pressures) {
+        notices.push(
+          makeNotice(
+            "lead_cap_skipped",
+            "pressures",
+            "The pressure cap prevented opening pressure creation.",
+          ),
+        );
+      } else {
+        const pressureIdNumber = Number(pressureCreate.id.slice("pressure:".length));
+        if (Number.isInteger(pressureIdNumber) && pressureIdNumber > 0) {
+          counters.pressure = Math.max(counters.pressure, pressureIdNumber);
+        }
+        pressures.push({
+          id: pressureCreate.id,
+          name: pressureCreate.name,
+          goal: pressureCreate.goal,
+          sign: pressureCreate.sign,
+          consequence: pressureCreate.consequence,
+          status: pressureCreate.status,
+          clock: { ...pressureCreate.clock },
+          cadence: pressureCreate.cadence,
+          lastMoveStoryPoint: pressureCreate.lastMoveStoryPoint,
+          nudgedStoryPoint: pressureCreate.nudgedStoryPoint,
+          moves: [...pressureCreate.moves] as PressureMoves,
+        });
+        operations.pressures.push({
+          ...pressureCreate,
+          clock: { ...pressureCreate.clock },
+          moves: [...pressureCreate.moves] as PressureMoves,
+        });
+      }
+    }
+  } else if (options.kind === "act" && options.plan?.mode === "replan") {
+    const application = options.plan.application;
+    plan = clonePlan(application.plan);
+    counters.thread = Math.max(counters.thread, application.nextThreadCounter);
+    for (const closedId of application.closedIds) {
+      if (!operations.threads.closed.includes(closedId)) operations.threads.closed.push(closedId);
+      unlinkQuestsFromThread(closedId, "A quest link to a closed thread was removed.");
+    }
+  } else if (options.kind === "act" && options.plan?.mode === "replan_failed") {
+    plan.lastReplanAttemptStoryPoint = storyPoint;
+  }
+
+  const currentActCount = options.kind === "act" ? plan.actCount + 1 : plan.actCount;
+  if (options.kind === "act") plan.actCount = currentActCount;
+
   const effectState: PressureEffectState = {
     pressures,
     carriedEvents: [],
@@ -388,127 +553,81 @@ export function reduceSnapshotResponse(
   };
 
   // A linked Miss is an established fact resolved before model record
-  // operations apply. A Miss that fills the clock triggers the pressure and
-  // carries its consequence before the model can change that pressure.
-  // Resolved and triggered pressures never advance or return.
+  // operations apply.
   if (options.kind === "roll") {
     applyLinkedMissEffect(effectState, { pendingCheck: parent.pendingCheck, storyPoint, rules });
   }
 
-  // NPCs first.
-  for (const [index, op] of response.changes.npcs.entries()) {
-    const path = `changes.npcs[${index}]`;
-    if (op.op === "create") {
-      if (npcs.length >= rules.caps.npcs) {
-        reject(path, "operation_rejected", "The NPC record cap was reached.");
-        continue;
-      }
-      counters.npc += 1;
-      const id = `npc:${counters.npc}`;
-      idMap.set(op.id, id);
-      const created: ValidatedNpcCreate = {
-        op: "create",
-        id,
-        name: op.name,
-        knownToPlayer: op.knownToPlayer ?? true,
-        ...(op.role !== undefined ? { role: op.role } : {}),
-        ...(op.summary !== undefined ? { summary: op.summary } : {}),
-        ...(op.appearance !== undefined ? { appearance: op.appearance } : {}),
-        ...(op.speech !== undefined ? { speech: op.speech } : {}),
-        ...(op.want !== undefined ? { want: op.want } : {}),
-        ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
-        ...(op.status !== undefined ? { status: op.status } : {}),
-      };
-      operations.npcs.push(created);
-      npcs.push({
-        id,
-        name: op.name,
-        knownToPlayer: op.knownToPlayer ?? true,
-        ...(op.role !== undefined ? { role: op.role } : {}),
-        ...(op.summary !== undefined ? { summary: op.summary } : {}),
-        ...(op.appearance !== undefined ? { appearance: op.appearance } : {}),
-        ...(op.speech !== undefined ? { speech: op.speech } : {}),
-        ...(op.want !== undefined ? { want: op.want } : {}),
-        ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
-        status: op.status ?? "active",
-      });
-    } else {
-      const target = remap(idMap, op.id) as string;
-      const record = npcs.find((entry) => entry.id === target);
-      if (!record) {
-        reject(path, "operation_rejected", "An NPC update target was not found.");
-        continue;
-      }
-      const updated: ValidatedNpcUpdate = { op: "update", id: target, changes: { ...op.changes } };
-      for (const [key, value] of Object.entries(op.changes)) {
-        if (value === undefined) continue;
-        (record as unknown as Record<string, unknown>)[key] = value;
-      }
-      operations.npcs.push(updated);
-    }
-  }
+  const newFactIds = new Set<string>();
+  let questBackstop = false;
+  const questProgressThreadIds = new Set<string>();
+  const pushDelivered =
+    options.kind === "act" &&
+    typeof options.deliveredPushThreadId === "string" &&
+    options.deliveredPushThreadId.length > 0;
 
-  // Pressures second.
-  let acceptedPressureCount = 0;
-  for (const [index, op] of response.changes.pressures.entries()) {
-    const path = `changes.pressures[${index}]`;
-    if (op.op === "create") {
-      if (options.kind !== "opening") {
-        reject(path, "pressure.opening_only", "Pressure creation is allowed only in the opening response.");
-        continue;
-      }
-      if (unresolvedPressureCount() >= rules.caps.pressures) {
-        reject(path, "operation_rejected", "The unresolved pressure cap was reached.");
-        continue;
-      }
-      const cadence = pressureCadenceForVersion(rules.version, acceptedPressureCount);
-      if (cadence === null) {
-        return {
-          ok: false,
-          code: "snapshot_over_cap",
-          failureCodes: ["pressure_cadence_exhausted"],
-          notices: boundNotices(notices),
-          issues: [
-            issue("changes.pressures", "pressure.cadence", "No cadence is available for this pressure."),
-          ],
-          reducerIssues,
+  if (!recordsFailed) {
+    // NPCs first.
+    for (const [index, op] of response.changes.npcs.entries()) {
+      const path = `changes.npcs[${index}]`;
+      if (op.op === "create") {
+        if (npcs.length >= rules.caps.npcs) {
+          reject(path, "operation_rejected", "The NPC record cap was reached.");
+          continue;
+        }
+        counters.npc += 1;
+        const id = `npc:${counters.npc}`;
+        idMap.set(op.id, id);
+        const created: ValidatedNpcCreate = {
+          op: "create",
+          id,
+          name: op.name,
+          knownToPlayer: op.knownToPlayer ?? true,
+          ...(op.role !== undefined ? { role: op.role } : {}),
+          ...(op.summary !== undefined ? { summary: op.summary } : {}),
+          ...(op.appearance !== undefined ? { appearance: op.appearance } : {}),
+          ...(op.speech !== undefined ? { speech: op.speech } : {}),
+          ...(op.want !== undefined ? { want: op.want } : {}),
+          ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
+          ...(op.status !== undefined ? { status: op.status } : {}),
         };
+        operations.npcs.push(created);
+        npcs.push({
+          id,
+          name: op.name,
+          knownToPlayer: op.knownToPlayer ?? true,
+          ...(op.role !== undefined ? { role: op.role } : {}),
+          ...(op.summary !== undefined ? { summary: op.summary } : {}),
+          ...(op.appearance !== undefined ? { appearance: op.appearance } : {}),
+          ...(op.speech !== undefined ? { speech: op.speech } : {}),
+          ...(op.want !== undefined ? { want: op.want } : {}),
+          ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
+          status: op.status ?? "active",
+        });
+      } else {
+        const target = remap(idMap, op.id) as string;
+        const record = npcs.find((entry) => entry.id === target);
+        if (!record) {
+          reject(path, "operation_rejected", "An NPC update target was not found.");
+          continue;
+        }
+        const updated: ValidatedNpcUpdate = { op: "update", id: target, changes: { ...op.changes } };
+        for (const [key, value] of Object.entries(op.changes)) {
+          if (value === undefined) continue;
+          (record as unknown as Record<string, unknown>)[key] = value;
+        }
+        operations.npcs.push(updated);
       }
-      acceptedPressureCount += 1;
-      counters.pressure += 1;
-      const id = `pressure:${counters.pressure}`;
-      idMap.set(op.id, id);
-      const actor = remap(idMap, op.actor);
-      const actorExists = actor !== undefined && npcs.some((entry) => entry.id === actor) ? actor : undefined;
-      if (op.actor !== undefined && actorExists === undefined) {
-        dropOptionalLink(`${path}.actor`);
+    }
+
+    // Pressures second: status-only updates. Creation is code-owned in the
+    // opening Plan.
+    for (const [index, op] of response.changes.pressures.entries()) {
+      const path = `changes.pressures[${index}]`;
+      if (op.op === "create") {
+        reject(path, "pressure.code_owned", "Pressure creation is code-owned by the opening Plan.");
+        continue;
       }
-      const created: ValidatedPressureCreate = {
-        op: "create",
-        id,
-        name: op.name,
-        goal: op.goal,
-        nextMove: op.nextMove,
-        sign: op.sign,
-        consequence: op.consequence,
-        ...(actorExists !== undefined ? { actor: actorExists } : {}),
-      };
-      operations.pressures.push(created);
-      pressures.push({
-        id,
-        name: op.name,
-        goal: op.goal,
-        nextMove: op.nextMove,
-        sign: op.sign,
-        consequence: op.consequence,
-        ...(actorExists !== undefined ? { actorId: actorExists } : {}),
-        status: "active",
-        clock: { segments: rules.clockSegments, filled: 0 },
-        cadence,
-        lastMoveStoryPoint: storyPoint,
-        nudgedStoryPoint: null,
-      });
-    } else {
       const target = remap(idMap, op.id) as string;
       const record = pressures.find((entry) => entry.id === target);
       if (!record) {
@@ -516,261 +635,480 @@ export function reduceSnapshotResponse(
         continue;
       }
       const nextStatus = op.changes.status;
-      if (nextStatus !== undefined) {
-        if (!isAllowedPressureTransition(record.status, nextStatus)) {
-          reject(`${path}.changes.status`, "invalid_transition", "This pressure status change is not valid.");
-          continue;
-        }
-        const wasUnresolved = record.status === "active" || record.status === "dormant";
-        const willBeUnresolved = nextStatus === "active" || nextStatus === "dormant";
-        if (!wasUnresolved && willBeUnresolved && unresolvedPressureCount() >= rules.caps.pressures) {
-          reject(`${path}.changes.status`, "operation_rejected", "The unresolved pressure cap was reached.");
-          continue;
-        }
-        if (
-          nextStatus !== record.status &&
-          (nextStatus === "resolved" || nextStatus === "dormant") &&
-          pendingPressures.has(target)
-        ) {
-          reject(
-            `${path}.changes.status`,
-            "invalid_transition",
-            "A pressure with a pending move or check cannot be resolved or made dormant.",
-          );
-          continue;
-        }
+      if (nextStatus === undefined) {
+        reject(path, "operation.empty", "A pressure update needs a status.");
+        continue;
       }
-      const updated: ValidatedPressureUpdate = { op: "update", id: target, changes: { ...op.changes } };
-      for (const [key, value] of Object.entries(op.changes)) {
-        if (value === undefined) continue;
-        if (key === "status") record.status = value as WorldPressure["status"];
-        else (record as unknown as Record<string, unknown>)[key] = value;
+      if (nextStatus === record.status) continue;
+      if (!isAllowedPressureTransition(record.status, nextStatus)) {
+        reject(`${path}.changes.status`, "invalid_transition", "This pressure status change is not valid.");
+        continue;
       }
-      // An accepted pressure update nudges the pressure for the next model
-      // Turn selection. Rejected operations never reach this point. The
-      // opening assigns its own clocks and never nudges. A Turn never nudges
-      // the pressure named by the move it delivered.
+      if ((nextStatus === "resolved" || nextStatus === "dormant") && pendingPressures.has(target)) {
+        reject(
+          `${path}.changes.status`,
+          "invalid_transition",
+          "A pressure with a pending move or check cannot be resolved or made dormant.",
+        );
+        continue;
+      }
+      record.status = nextStatus;
       if (options.kind !== "opening" && record.id !== deliveredMovePressureId) {
         record.nudgedStoryPoint = storyPoint;
       }
+      const updated: ValidatedPressureUpdate = {
+        op: "update",
+        id: target,
+        changes: { status: nextStatus },
+      };
       operations.pressures.push(updated);
     }
-  }
 
-  // Quests third.
-  for (const [index, op] of response.changes.quests.entries()) {
-    const path = `changes.quests[${index}]`;
-    if (op.op === "create") {
-      if (openQuestCount() >= rules.caps.openQuests) {
-        reject(path, "operation_rejected", "The open quest cap was reached.");
+    // Quests third.
+    for (const [index, op] of response.changes.quests.entries()) {
+      const path = `changes.quests[${index}]`;
+      if (op.op === "create") {
+        if (openQuestCount() >= rules.caps.openQuests) {
+          reject(path, "operation_rejected", "The open quest cap was reached.");
+          continue;
+        }
+        counters.quest += 1;
+        const id = `quest:${counters.quest}`;
+        idMap.set(op.id, id);
+        let giver = remap(idMap, op.giver);
+        if (op.giver !== undefined) {
+          if (giver === undefined || !npcs.some((entry) => entry.id === giver)) {
+            dropOptionalLink(`${path}.giver`);
+            giver = undefined;
+          }
+        }
+        let involved: string[] | undefined;
+        if (op.involved !== undefined) {
+          involved = [];
+          op.involved.forEach((entry, entryIndex) => {
+            const target = remap(idMap, entry) ?? entry;
+            if (npcs.some((npc) => npc.id === target)) {
+              involved?.push(target);
+            } else {
+              dropOptionalLink(`${path}.involved[${entryIndex}]`);
+            }
+          });
+          if (involved.length > 8) involved = involved.slice(0, 8);
+        }
+        let pressureId = remap(idMap, op.pressureId);
+        if (op.pressureId !== undefined) {
+          if (pressureId === undefined || !pressures.some((entry) => entry.id === pressureId)) {
+            dropOptionalLink(`${path}.pressureId`);
+            pressureId = undefined;
+          }
+        }
+        let threadId: string | undefined;
+        if (op.threadId !== undefined) {
+          if (THREAD_ID_PATTERN.test(op.threadId) && liveThreadIds().has(op.threadId)) {
+            threadId = op.threadId;
+          } else {
+            dropOptionalLink(`${path}.threadId`);
+          }
+        }
+        const status = op.status ?? "offered";
+        const created: ValidatedQuestCreate = {
+          op: "create",
+          id,
+          title: op.title,
+          kind: op.kind,
+          status,
+          objective: op.objective,
+          ...(op.stakes !== undefined ? { stakes: op.stakes } : {}),
+          ...(giver !== undefined ? { giver } : {}),
+          ...(involved !== undefined ? { involved } : {}),
+          ...(pressureId !== undefined ? { pressureId } : {}),
+          ...(threadId !== undefined ? { threadId } : {}),
+        };
+        operations.quests.push(created);
+        quests.push({
+          id,
+          title: op.title,
+          kind: op.kind,
+          status,
+          objective: op.objective,
+          ...(op.stakes !== undefined ? { stakes: op.stakes } : {}),
+          ...(giver !== undefined ? { giverId: giver } : {}),
+          involvedIds: involved ?? [],
+          ...(pressureId !== undefined ? { pressureId } : {}),
+          ...(threadId !== undefined ? { threadId } : {}),
+        });
+        if (op.kind === "main" || status === "active") {
+          questBackstop = true;
+          if (threadId !== undefined) questProgressThreadIds.add(threadId);
+        }
+      } else {
+        const target = remap(idMap, op.id) as string;
+        const record = quests.find((entry) => entry.id === target);
+        if (!record) {
+          reject(path, "operation_rejected", "A quest update target was not found.");
+          continue;
+        }
+        const previousStatus = record.status;
+        const nextStatus = op.changes.status;
+        if (nextStatus !== undefined) {
+          if (!isAllowedQuestTransition(record.status, nextStatus)) {
+            reject(`${path}.changes.status`, "invalid_transition", "This quest status change is not valid.");
+            continue;
+          }
+          const wasOpen = record.status === "offered" || record.status === "active";
+          const willBeOpen = nextStatus === "offered" || nextStatus === "active";
+          if (!wasOpen && willBeOpen && openQuestCount() >= rules.caps.openQuests) {
+            reject(`${path}.changes.status`, "operation_rejected", "The open quest cap was reached.");
+            continue;
+          }
+        }
+        const changes: ValidatedQuestUpdate["changes"] = { ...op.changes };
+        if (changes.pressureId !== undefined) {
+          const mapped = idMap.get(changes.pressureId) ?? changes.pressureId;
+          if (pressures.some((entry) => entry.id === mapped)) {
+            changes.pressureId = mapped;
+          } else {
+            delete changes.pressureId;
+            dropOptionalLink(`${path}.changes.pressureId`);
+          }
+        }
+        if (changes.threadId !== undefined) {
+          if (
+            typeof changes.threadId !== "string" ||
+            !THREAD_ID_PATTERN.test(changes.threadId) ||
+            !liveThreadIds().has(changes.threadId)
+          ) {
+            delete changes.threadId;
+            dropOptionalLink(`${path}.changes.threadId`);
+          }
+        }
+        if (Object.keys(changes).length === 0) {
+          reject(path, "operation.empty", "An update needs at least one supported field.");
+          continue;
+        }
+        const updated: ValidatedQuestUpdate = { op: "update", id: target, changes };
+        for (const [key, value] of Object.entries(changes)) {
+          if (value === undefined) continue;
+          if (key === "threadId" && value === null) delete record.threadId;
+          else (record as unknown as Record<string, unknown>)[key] = value;
+        }
+        if (nextStatus === "active" && previousStatus === "offered") {
+          questBackstop = true;
+          if (record.threadId !== undefined && liveThreadIds().has(record.threadId)) {
+            questProgressThreadIds.add(record.threadId);
+          }
+        }
+        if (
+          options.kind !== "opening" &&
+          changes.status !== undefined &&
+          changes.status !== previousStatus &&
+          record.pressureId !== undefined
+        ) {
+          const linked = pressures.find((entry) => entry.id === record.pressureId);
+          if (linked && linked.id !== deliveredMovePressureId) linked.nudgedStoryPoint = storyPoint;
+        }
+        operations.quests.push(updated);
+      }
+    }
+
+    // Facts fourth.
+    for (const [index, op] of response.changes.facts.entries()) {
+      const path = `changes.facts[${index}]`;
+      if (op.op === "close") {
+        const target = remap(idMap, op.id) ?? op.id;
+        const record = facts.find((entry) => entry.id === target);
+        if (!record) {
+          reject(path, "operation_rejected", "A fact close target was not found.");
+          continue;
+        }
+        if (record.status !== "active") {
+          reject(`${path}.id`, "invalid_transition", "Only an active fact can be closed.");
+          continue;
+        }
+        record.status = "closed";
+        operations.facts.push({ op: "close", id: target });
         continue;
       }
-      counters.quest += 1;
-      const id = `quest:${counters.quest}`;
+      if (activeFactCount() >= rules.caps.activeFacts) {
+        reject(path, "operation_rejected", "The active fact cap was reached.");
+        continue;
+      }
+      counters.fact += 1;
+      const id = `fact:${counters.fact}`;
       idMap.set(op.id, id);
-      let giver = remap(idMap, op.giver);
-      if (op.giver !== undefined) {
-        if (giver === undefined || !npcs.some((entry) => entry.id === giver)) {
-          dropOptionalLink(`${path}.giver`);
-          giver = undefined;
+      let about = remap(idMap, op.about);
+      if (op.about !== undefined && about !== PLAYER_REF) {
+        const exists =
+          about !== undefined &&
+          (npcs.some((entry) => entry.id === about) ||
+            quests.some((entry) => entry.id === about) ||
+            pressures.some((entry) => entry.id === about) ||
+            facts.some((entry) => entry.id === about));
+        if (!exists) {
+          dropOptionalLink(`${path}.about`);
+          about = undefined;
         }
       }
-      let involved: string[] | undefined;
-      if (op.involved !== undefined) {
-        involved = [];
-        op.involved.forEach((entry, entryIndex) => {
+      const kind = op.kind;
+      const created: ValidatedFactAdd = {
+        op: "add",
+        id,
+        text: op.text,
+        kind,
+        ...(about !== undefined ? { about } : {}),
+      };
+      operations.facts.push(created);
+      facts.push({
+        id,
+        text: op.text,
+        kind,
+        ...(about !== undefined ? { aboutId: about } : {}),
+        status: "active",
+      });
+      newFactIds.add(id);
+    }
+
+    // Scene last.
+    if (response.changes.scene) {
+      let present: string[] | undefined;
+      if (response.changes.scene.present !== undefined) {
+        present = [];
+        response.changes.scene.present.forEach((entry, entryIndex) => {
           const target = remap(idMap, entry) ?? entry;
-          if (npcs.some((npc) => npc.id === target)) {
-            involved?.push(target);
+          if (target === PLAYER_REF || npcs.some((npc) => npc.id === target)) {
+            present?.push(target);
           } else {
-            dropOptionalLink(`${path}.involved[${entryIndex}]`);
+            dropOptionalLink(`changes.scene.present[${entryIndex}]`);
           }
         });
-        if (involved.length > 8) involved = involved.slice(0, 8);
+        if (present.length > 12) present = present.slice(0, 12);
       }
-      let pressureId = remap(idMap, op.pressureId);
-      if (op.pressureId !== undefined) {
-        if (pressureId === undefined || !pressures.some((entry) => entry.id === pressureId)) {
-          dropOptionalLink(`${path}.pressureId`);
-          pressureId = undefined;
-        }
-      }
-      const status = op.kind === "main" ? "active" : "offered";
-      const created: ValidatedQuestCreate = {
-        op: "create",
-        id,
-        title: op.title,
-        kind: op.kind,
-        objective: op.objective,
-        ...(op.stakes !== undefined ? { stakes: op.stakes } : {}),
-        ...(giver !== undefined ? { giver } : {}),
-        ...(involved !== undefined ? { involved } : {}),
-        ...(pressureId !== undefined ? { pressureId } : {}),
+      const sceneOp: ValidatedSceneChange = {
+        location: response.changes.scene.location,
+        ...(present !== undefined ? { present } : {}),
+        ...(response.changes.scene.newScene === true ? { newScene: true } : {}),
       };
-      operations.quests.push(created);
-      quests.push({
-        id,
-        title: op.title,
-        kind: op.kind,
-        status,
-        objective: op.objective,
-        ...(op.stakes !== undefined ? { stakes: op.stakes } : {}),
-        ...(giver !== undefined ? { giverId: giver } : {}),
-        involvedIds: involved ?? [],
-        ...(pressureId !== undefined ? { pressureId } : {}),
-      });
-    } else {
-      const target = remap(idMap, op.id) as string;
-      const record = quests.find((entry) => entry.id === target);
-      if (!record) {
-        reject(path, "operation_rejected", "A quest update target was not found.");
-        continue;
-      }
-      const previousStatus = record.status;
-      const nextStatus = op.changes.status;
-      if (nextStatus !== undefined) {
-        if (!isAllowedQuestTransition(record.status, nextStatus)) {
-          reject(`${path}.changes.status`, "invalid_transition", "This quest status change is not valid.");
-          continue;
-        }
-        const wasOpen = record.status === "offered" || record.status === "active";
-        const willBeOpen = nextStatus === "offered" || nextStatus === "active";
-        if (!wasOpen && willBeOpen && openQuestCount() >= rules.caps.openQuests) {
-          reject(`${path}.changes.status`, "operation_rejected", "The open quest cap was reached.");
-          continue;
-        }
-      }
-      const changes: ValidatedQuestUpdate["changes"] = { ...op.changes };
-      if (changes.pressureId !== undefined) {
-        const mapped = idMap.get(changes.pressureId) ?? changes.pressureId;
-        if (pressures.some((entry) => entry.id === mapped)) {
-          changes.pressureId = mapped;
-        } else {
-          delete changes.pressureId;
-          dropOptionalLink(`${path}.changes.pressureId`);
-        }
-      }
-      if (Object.keys(changes).length === 0) {
-        reject(path, "operation.empty", "An update needs at least one supported field.");
-        continue;
-      }
-      const updated: ValidatedQuestUpdate = { op: "update", id: target, changes };
-      for (const [key, value] of Object.entries(changes)) {
-        if (value === undefined) continue;
-        (record as unknown as Record<string, unknown>)[key] = value;
-      }
-      if (
-        options.kind !== "opening" &&
-        changes.status !== undefined &&
-        changes.status !== previousStatus &&
-        record.pressureId !== undefined
-      ) {
-        const linked = pressures.find((entry) => entry.id === record.pressureId);
-        if (linked && linked.id !== deliveredMovePressureId) linked.nudgedStoryPoint = storyPoint;
-      }
-      operations.quests.push(updated);
+      operations.scene = sceneOp;
+      scene = {
+        location: response.changes.scene.location,
+        presentIds: present ?? [...parent.scene.presentIds],
+      };
     }
   }
 
-  // Facts fourth.
-  for (const [index, op] of response.changes.facts.entries()) {
-    const path = `changes.facts[${index}]`;
-    if (op.op === "close") {
-      const target = remap(idMap, op.id) ?? op.id;
-      const record = facts.find((entry) => entry.id === target);
-      if (!record) {
-        reject(path, "operation_rejected", "A fact close target was not found.");
-        continue;
+  // Thread effects: opening carve-out first, then one algorithm for other
+  // model Turns with closed-wins precedence.
+  const cleanThreadList = (raw: readonly string[] | undefined, label: string): string[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    raw.forEach((entry, index) => {
+      if (index >= 3) {
+        dropModelItem(`${label}[${index}]`, "A thread list entry over the limit was removed.");
+        return;
       }
-      if (record.status !== "active") {
-        reject(`${path}.id`, "invalid_transition", "Only an active fact can be closed.");
-        continue;
+      if (typeof entry !== "string") return;
+      const id = entry.trim();
+      if (!THREAD_ID_PATTERN.test(id)) {
+        dropModelItem(`${label}`, "An invalid thread id was removed.");
+        return;
       }
-      record.status = "closed";
-      operations.facts.push({ op: "close", id: target });
-      continue;
-    }
-    if (activeFactCount() >= rules.caps.activeFacts) {
-      reject(path, "operation_rejected", "The active fact cap was reached.");
-      continue;
-    }
-    counters.fact += 1;
-    const id = `fact:${counters.fact}`;
-    idMap.set(op.id, id);
-    let about = remap(idMap, op.about);
-    if (op.about !== undefined && about !== PLAYER_REF) {
-      const exists =
-        about !== undefined &&
-        (npcs.some((entry) => entry.id === about) ||
-          quests.some((entry) => entry.id === about) ||
-          pressures.some((entry) => entry.id === about) ||
-          facts.some((entry) => entry.id === about));
-      if (!exists) {
-        dropOptionalLink(`${path}.about`);
-        about = undefined;
+      if (seen.has(id)) return;
+      if (!plan.threads.some((thread) => thread.id === id)) {
+        dropModelItem(`${label}`, "An unknown thread id was removed.");
+        return;
       }
-    }
-    const created: ValidatedFactAdd = {
-      op: "add",
-      id,
-      text: op.text,
-      ...(op.kind !== undefined ? { kind: op.kind } : {}),
-      ...(about !== undefined ? { about } : {}),
-    };
-    operations.facts.push(created);
-    facts.push({
-      id,
-      text: op.text,
-      ...(op.kind !== undefined ? { kind: op.kind } : {}),
-      ...(about !== undefined ? { aboutId: about } : {}),
-      status: "active",
+      seen.add(id);
+      out.push(id);
     });
-    if (options.kind !== "opening" && about !== undefined && about !== PLAYER_REF) {
-      for (const pressure of pressures) {
-        if (pressure.actorId === about && pressure.id !== deliveredMovePressureId) {
-          pressure.nudgedStoryPoint = storyPoint;
+    return out;
+  };
+
+  const hasOpenLinkedQuest = (threadId: string): boolean =>
+    quests.some(
+      (quest) => quest.threadId === threadId && (quest.status === "offered" || quest.status === "active"),
+    );
+
+  const createFallbackLead = (candidates: readonly PlanThread[]): void => {
+    if (openQuestCount() >= rules.caps.openQuests) {
+      notices.push(
+        makeNotice(
+          "lead_cap_skipped",
+          "quests",
+          "The open quest cap prevented a fallback Lead; no record was evicted.",
+        ),
+      );
+      return;
+    }
+    const target = candidates.find((thread) => !hasOpenLinkedQuest(thread.id));
+    if (target === undefined) return;
+    counters.quest += 1;
+    const id = `quest:${counters.quest}`;
+    quests.push({
+      id,
+      title: target.title,
+      kind: "side",
+      status: "offered",
+      objective: target.objective,
+      involvedIds: [],
+      threadId: target.id,
+    });
+    operations.quests.push({
+      op: "create",
+      id,
+      title: target.title,
+      kind: "side",
+      status: "offered",
+      objective: target.objective,
+      threadId: target.id,
+      origin: "thread_progress",
+    });
+  };
+
+  const applyPushEffect = (pushThreadId: string | null, progressedIds: ReadonlySet<string>): void => {
+    if (pushThreadId === null) return;
+    const thread = plan.threads.find((entry) => entry.id === pushThreadId);
+    if (!thread) return;
+    if (progressedIds.has(thread.id)) return;
+    thread.inPlay = true;
+    thread.pushes = Math.min(2, thread.pushes + 1) as 0 | 1 | 2;
+  };
+
+  let progressedIds: Set<string> = new Set<string>();
+  if (options.kind === "opening") {
+    if (!recordsFailed) {
+      const advanced = cleanThreadList(response.changes.threads.advanced, "records.advanced");
+      const main = plan.threads[0];
+      for (const id of advanced) {
+        if (main !== undefined && id === main.id) {
+          operations.threads.advanced = [main.id];
+          createFallbackLead([main]);
+        } else {
+          dropModelItem("records.advanced", "Opening progress affects only the main thread.");
         }
       }
     }
+    plan.idleActs = 0;
+    plan.lastReplanAttemptStoryPoint = null;
+  } else if (!recordsFailed) {
+    const advancedRaw = cleanThreadList(response.changes.threads.advanced, "records.advanced");
+    const closedRaw = cleanThreadList(response.changes.threads.closed, "records.closedThreads");
+    const terminalClosed = plan.threads
+      .filter((thread) => {
+        const linked = quests.filter((quest) => quest.threadId === thread.id);
+        return linked.length > 0 && linked.every((quest) => isTerminalQuestStatus(quest.status));
+      })
+      .map((thread) => thread.id);
+    const closedOrder: string[] = [];
+    for (const id of [...closedRaw, ...terminalClosed]) {
+      if (!closedOrder.includes(id)) closedOrder.push(id);
+    }
+    const closedSet = new Set(closedOrder);
+    for (const id of closedOrder) {
+      if (!operations.threads.closed.includes(id)) operations.threads.closed.push(id);
+      plan.threads = plan.threads.filter((thread) => thread.id !== id);
+      unlinkQuestsFromThread(id, "A quest link to a closed thread was removed.");
+    }
+    const survivingAdvanced = advancedRaw.filter(
+      (id) => !closedSet.has(id) && plan.threads.some((thread) => thread.id === id),
+    );
+    operations.threads.advanced = survivingAdvanced;
+    progressedIds = new Set(survivingAdvanced);
+    if (questBackstop) {
+      for (const id of questProgressThreadIds) {
+        if (plan.threads.some((thread) => thread.id === id)) progressedIds.add(id);
+      }
+    }
+    for (const thread of plan.threads) {
+      if (!progressedIds.has(thread.id)) continue;
+      thread.lastProgressStoryPoint = storyPoint;
+      thread.lastProgressAct = currentActCount;
+      thread.pushes = 0;
+      thread.inPlay = true;
+    }
+    const acceptedProgress = survivingAdvanced.length > 0 || questBackstop;
+    if (options.kind === "act") {
+      if (acceptedProgress) plan.idleActs = 0;
+      else if (pushDelivered) plan.idleActs = 0;
+      else plan.idleActs = Math.min(3, parent.plan.idleActs + 1) as 0 | 1 | 2 | 3;
+    } else if (acceptedProgress) {
+      plan.idleActs = 0;
+    } else {
+      plan.idleActs = parent.plan.idleActs;
+    }
+    if (survivingAdvanced.length > 0) createFallbackLead(plan.threads);
+    applyPushEffect(
+      typeof options.deliveredPushThreadId === "string" ? options.deliveredPushThreadId : null,
+      progressedIds,
+    );
+  } else {
+    // Records failure: push pacing still applies; no model thread effects.
+    progressedIds = new Set<string>();
+    if (options.kind === "act") {
+      if (pushDelivered) plan.idleActs = 0;
+      else plan.idleActs = Math.min(3, parent.plan.idleActs + 1) as 0 | 1 | 2 | 3;
+    } else {
+      plan.idleActs = parent.plan.idleActs;
+    }
+    applyPushEffect(
+      typeof options.deliveredPushThreadId === "string" ? options.deliveredPushThreadId : null,
+      progressedIds,
+    );
   }
 
-  // Scene last.
-  if (response.changes.scene) {
-    let present: string[] | undefined;
-    if (response.changes.scene.present !== undefined) {
-      present = [];
-      response.changes.scene.present.forEach((entry, entryIndex) => {
-        const target = remap(idMap, entry) ?? entry;
-        if (target === PLAYER_REF || npcs.some((npc) => npc.id === target)) {
-          present?.push(target);
-        } else {
-          dropOptionalLink(`changes.scene.present[${entryIndex}]`);
-        }
-      });
-      if (present.length > 12) present = present.slice(0, 12);
+  // Scene fact lifetime: model closes already applied; newScene closes active
+  // parent scene-scoped facts (scene kind and clues without a valid NPC or
+  // quest link); numeric-ID cap closes oldest active scene-scoped facts to 8.
+  // Records failure skips newScene but still enforces the cap.
+  const closedSceneFactIds: string[] = [];
+  const closeSceneFact = (fact: WorldFact, reason: "scene_change" | "scene_cap"): void => {
+    if (fact.status !== "active") return;
+    fact.status = "closed";
+    operations.facts.push({ op: "close", id: fact.id, reason });
+    closedSceneFactIds.push(fact.id);
+  };
+  if (!recordsFailed && response.changes.scene?.newScene === true) {
+    for (const fact of facts) {
+      if (parentFactIds.has(fact.id) && fact.status === "active" && sceneScoped(fact)) {
+        closeSceneFact(fact, "scene_change");
+      }
     }
-    const sceneOp: ValidatedSceneChange = {
-      location: response.changes.scene.location,
-      ...(present !== undefined ? { present } : {}),
-    };
-    operations.scene = sceneOp;
-    // An omitted present list keeps the parent's presence. Only an explicitly
-    // supplied list (including an empty one) replaces it.
+  }
+  if (activeSceneFactCount() > rules.caps.sceneFacts) {
+    const activeScene = facts
+      .filter((fact) => fact.status === "active" && sceneScoped(fact))
+      .sort((left, right) => numericFactId(left.id) - numericFactId(right.id));
+    const excess = activeScene.length - rules.caps.sceneFacts;
+    for (let index = 0; index < excess; index += 1) {
+      const fact = activeScene[index];
+      if (fact) closeSceneFact(fact, "scene_cap");
+    }
+  }
+  if (closedSceneFactIds.length > 0) {
+    notices.push(
+      makeNotice(
+        "scene_facts_closed",
+        "facts",
+        `Closed ${closedSceneFactIds.length} scene fact${closedSceneFactIds.length === 1 ? "" : "s"} automatically.`,
+      ),
+    );
+  }
+  if (options.kind === "opening" && recordsFailed && scene.location.trim().length === 0) {
     scene = {
-      location: response.changes.scene.location,
-      presentIds: present ?? [...parent.scene.presentIds],
+      location: parent.scene.location.trim().length > 0 ? parent.scene.location : "Location not recorded",
+      presentIds: [...parent.scene.presentIds],
     };
   }
+  void newFactIds;
+  void pressureMoveFor;
 
   // The delivered move is resolved after record and check effects apply.
-  // usedComplication true is a shown acknowledgement; false or a Records
-  // failure is deferred.
   let moveResolution: TurnMove | null = null;
   if (options.kind !== "opening") {
     moveResolution = resolveDeliveredMoveEffect({
       state: effectState,
       delivered: deliveredMove,
-      usedComplication: response.usedComplication,
+      usedComplication: recordsFailed ? false : response.usedComplication,
       ...(options.regeneration ? { regeneration: options.regeneration } : {}),
       storyPoint,
       rules,
@@ -778,9 +1116,6 @@ export function reduceSnapshotResponse(
   }
 
   // An offering act checks its optional pressure link after record operations.
-  // A fresh offer keeps the link only on an active or dormant pressure. A
-  // regenerated act copies the target check exactly: id, offer, link, and
-  // result. Its linked pressure is protected above from Records transitions.
   let pendingCheck: PendingCheck | null = null;
   if (options.kind === "act" && options.regeneration) {
     const copied = options.regeneration.copiedCheck ?? null;
@@ -843,6 +1178,7 @@ export function reduceSnapshotResponse(
     storyPoint,
     rngKey: options.rngKey,
     counters,
+    plan,
     npcs,
     quests,
     pressures,
@@ -866,8 +1202,6 @@ export function reduceSnapshotResponse(
       reducerIssues,
     };
   }
-  // Records this Turn wrote must survive trimming, or the Turn's operations
-  // would point at ids that the stored snapshot no longer has.
   const fitted = fitSnapshotToBudget(
     validation.value,
     rules.budgets.snapshotCharacters,

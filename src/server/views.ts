@@ -1,5 +1,5 @@
 import type { Notice } from "../core/notices.ts";
-import type { ActActionKind } from "../core/limits.ts";
+import type { ActActionKind, FactKind } from "../core/limits.ts";
 import { PRESSURE_ID_PATTERN } from "../core/limits.ts";
 import type { CorrectionRecordKind } from "../core/correction.ts";
 import {
@@ -11,12 +11,16 @@ import {
 } from "../core/check.ts";
 import type { MoveAckOutcome, TurnSuggestion } from "../core/limits.ts";
 import type { TurnMove, TurnMoveOutcome } from "../core/moves.ts";
+import type { ValidatedChanges } from "../core/response.ts";
 import type {
   TurnBackOff,
   TurnCheckDecisionInfo,
   TurnDocument,
   TurnKind,
+  TurnModelInfo,
   TurnModelUsage,
+  TurnPlanCallInfo,
+  TurnPush,
   TurnRecordsInfo,
   TurnRoll,
   TurnTiming,
@@ -26,11 +30,13 @@ import type {
   WorldCauseLogEntry,
   WorldFact,
   WorldNpc,
+  WorldPlan,
   WorldPressure,
   WorldQuest,
   WorldScene,
   WorldSnapshot,
 } from "../core/world.ts";
+import { isSceneScopedFact } from "../core/world.ts";
 
 export interface TurnModelView {
   modelName: string;
@@ -40,6 +46,7 @@ export interface TurnModelView {
   finishReason: string | null;
   repairAttempted: boolean;
   repairSucceeded: boolean;
+  promptCharacters: number;
 }
 
 // Public snapshot DTO. Plans, keys, counters, pressures, world moves, and the
@@ -70,7 +77,7 @@ export interface PublicQuestView {
 export interface PublicFactView {
   id: string;
   text: string;
-  kind?: WorldFact["kind"];
+  kind: FactKind;
   aboutId?: string;
   status: WorldFact["status"];
 }
@@ -112,6 +119,8 @@ export interface TurnCorrectionView {
   summary?: string;
 }
 
+// Normal Turn view. Hidden plan, thread operations, plan call, push, notices,
+// and model metrics are absent. GM routes add those blocks separately.
 export interface TurnView {
   id: string;
   campaignId: string;
@@ -133,7 +142,6 @@ export interface TurnView {
   suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
   stateAfter: PublicWorldSnapshot;
-  model: TurnModelView | null;
 }
 
 export interface TurnPlansNpc {
@@ -147,9 +155,8 @@ export interface TurnPlansPressure {
   name: string;
   goal: string;
   sign: string;
-  nextMove: string;
   consequence: string;
-  actorId?: string;
+  moves: string[];
   status: WorldPressure["status"];
   clock: { segments: number; filled: number };
   cadence: number;
@@ -178,12 +185,33 @@ export interface TurnPlansMove {
 export interface TurnPlansQuest {
   id: string;
   pressureId: string | null;
+  threadId: string | null;
+}
+
+export interface TurnPlansFact {
+  id: string;
+  text: string;
+  kind: FactKind;
+  aboutId?: string;
+  status: WorldFact["status"];
+}
+
+// Separate Story plan payload for the default-collapsed spoiler section.
+export interface TurnPlansPlan {
+  hook: string;
+  opening: string;
+  threads: WorldPlan["threads"];
+  idleActs: WorldPlan["idleActs"];
+  actCount: number;
+  lastReplanAttemptStoryPoint: number | null;
 }
 
 export interface TurnPlansView {
   npcs: TurnPlansNpc[];
   pressures: TurnPlansPressure[];
   quests: TurnPlansQuest[];
+  facts: TurnPlansFact[];
+  plan: TurnPlansPlan;
   pendingMove: {
     id: string;
     pressureId: string;
@@ -203,12 +231,91 @@ export interface TurnGmNoticeView {
   message: string;
 }
 
+export interface TurnGmPlanCallView {
+  status: TurnPlanCallInfo["status"];
+  trigger: TurnPlanCallInfo["trigger"];
+  model: TurnModelInfo | null;
+  failureCode: string | null;
+}
+
 export interface TurnGmView {
+  model: TurnModelView | null;
   move: TurnPlansMove | null;
   timing: TurnTiming;
   checkDecision: TurnCheckDecisionInfo | null;
   records: TurnRecordsInfo | null;
+  planCall: TurnGmPlanCallView | null;
+  push: TurnPush | null;
+  operations: ValidatedChanges;
+  plan: TurnPlansPlan;
   notices: TurnGmNoticeView[];
+}
+
+function modelView(info: TurnModelInfo): TurnModelView {
+  return {
+    modelName: info.modelName,
+    providerImplementation: info.providerImplementation,
+    usage: { ...info.usage },
+    latencyMs: info.latencyMs,
+    finishReason: info.finishReason,
+    repairAttempted: info.repairAttempted,
+    repairSucceeded: info.repairSucceeded,
+    promptCharacters: info.promptCharacters,
+  };
+}
+
+function modelInfoCopy(info: TurnModelInfo): TurnModelInfo {
+  return {
+    ...info,
+    usage: { ...info.usage },
+  };
+}
+
+function planCopy(plan: WorldPlan): TurnPlansPlan {
+  return {
+    hook: plan.hook,
+    opening: plan.opening,
+    threads: plan.threads.map((thread) => ({ ...thread })),
+    idleActs: plan.idleActs,
+    actCount: plan.actCount,
+    lastReplanAttemptStoryPoint: plan.lastReplanAttemptStoryPoint,
+  };
+}
+
+function operationsCopy(operations: ValidatedChanges): ValidatedChanges {
+  return {
+    npcs: operations.npcs.map((entry) => ({
+      ...entry,
+      ...(entry.op === "update" ? { changes: { ...entry.changes } } : {}),
+    })),
+    quests: operations.quests.map((entry) => ({
+      ...entry,
+      ...(entry.op === "create" && entry.involved !== undefined ? { involved: [...entry.involved] } : {}),
+      ...(entry.op === "update" ? { changes: { ...entry.changes } } : {}),
+    })),
+    facts: operations.facts.map((entry) => ({ ...entry })),
+    pressures: operations.pressures.map((entry) => ({
+      ...entry,
+      ...(entry.op === "create"
+        ? {
+            clock: { ...entry.clock },
+            moves: [...entry.moves] as [string, string, string, string],
+          }
+        : { changes: { ...entry.changes } }),
+    })),
+    threads: {
+      advanced: [...operations.threads.advanced],
+      closed: [...operations.threads.closed],
+    },
+    ...(operations.scene !== undefined
+      ? {
+          scene: {
+            ...operations.scene,
+            ...(operations.scene.present !== undefined ? { present: [...operations.scene.present] } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 function plansMoveView(move: TurnMove): TurnPlansMove {
@@ -239,9 +346,8 @@ export function plansView(turn: TurnDocument): TurnPlansView {
       name: pressure.name,
       goal: pressure.goal,
       sign: pressure.sign,
-      nextMove: pressure.nextMove,
       consequence: pressure.consequence,
-      ...(pressure.actorId !== undefined ? { actorId: pressure.actorId } : {}),
+      moves: [...pressure.moves],
       status: pressure.status,
       clock: { segments: pressure.clock.segments, filled: pressure.clock.filled },
       cadence: pressure.cadence,
@@ -251,7 +357,16 @@ export function plansView(turn: TurnDocument): TurnPlansView {
     quests: snapshot.quests.map((quest) => ({
       id: quest.id,
       pressureId: quest.pressureId ?? null,
+      threadId: quest.threadId ?? null,
     })),
+    facts: snapshot.facts.map((fact) => ({
+      id: fact.id,
+      text: fact.text,
+      kind: fact.kind,
+      ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
+      status: fact.status,
+    })),
+    plan: planCopy(snapshot.plan),
     pendingMove:
       pending === null
         ? null
@@ -284,6 +399,7 @@ export function plansView(turn: TurnDocument): TurnPlansView {
 
 export function turnGmView(turn: TurnDocument): TurnGmView {
   return {
+    model: turn.model ? modelView(turn.model) : null,
     move: turn.move ? plansMoveView(turn.move) : null,
     timing: {
       requestedAt: turn.timing.requestedAt,
@@ -293,21 +409,28 @@ export function turnGmView(turn: TurnDocument): TurnGmView {
     checkDecision: turn.checkDecision
       ? {
           status: turn.checkDecision.status,
-          model: turn.checkDecision.model
-            ? { ...turn.checkDecision.model, usage: { ...turn.checkDecision.model.usage } }
-            : null,
+          model: turn.checkDecision.model ? modelInfoCopy(turn.checkDecision.model) : null,
           failureCode: turn.checkDecision.failureCode,
         }
       : null,
     records: turn.records
       ? {
           status: turn.records.status,
-          model: turn.records.model
-            ? { ...turn.records.model, usage: { ...turn.records.model.usage } }
-            : null,
+          model: turn.records.model ? modelInfoCopy(turn.records.model) : null,
           failureCode: turn.records.failureCode,
         }
       : null,
+    planCall: turn.planCall
+      ? {
+          status: turn.planCall.status,
+          trigger: turn.planCall.trigger,
+          model: turn.planCall.model ? modelInfoCopy(turn.planCall.model) : null,
+          failureCode: turn.planCall.failureCode,
+        }
+      : null,
+    push: turn.push ? { ...turn.push } : null,
+    operations: operationsCopy(turn.operations),
+    plan: planCopy(turn.stateAfter.plan),
     notices: turn.notices.map((notice) => ({
       code: notice.code,
       path: notice.path,
@@ -346,7 +469,7 @@ function publicFactView(fact: WorldFact): PublicFactView {
   return {
     id: fact.id,
     text: fact.text,
-    ...(fact.kind !== undefined ? { kind: fact.kind } : {}),
+    kind: fact.kind,
     ...(fact.aboutId !== undefined && !PRESSURE_ID_PATTERN.test(fact.aboutId)
       ? { aboutId: fact.aboutId }
       : {}),
@@ -379,26 +502,23 @@ function publicCorrectionView(turn: TurnDocument): TurnCorrectionView | null {
   return edits.length === 0 ? { edits: [], summary: "GM records corrected" } : { edits };
 }
 
-const HIDDEN_NOTICE_PATH_PREFIXES = ["changes.pressures", "check.pressureId", "move"] as const;
-const HIDDEN_NOTICE_CODES = new Set(["check_link_dropped"]);
-const HIDDEN_NPC_FIELD_NOTICE = /^records\.npcs\[\d+\](?:\.changes)?\.(want|nextAction)(?:\.|$)/u;
-
-function isHiddenNotice(notice: Notice): boolean {
-  if (HIDDEN_NOTICE_CODES.has(notice.code)) return true;
-  if (HIDDEN_NOTICE_PATH_PREFIXES.some((prefix) => notice.path.startsWith(prefix))) return true;
-  if (notice.path.startsWith("records.pressures")) return true;
-  if (notice.path.startsWith("records.usedComplication")) return true;
-  if (HIDDEN_NPC_FIELD_NOTICE.test(notice.path)) return true;
-  return false;
-}
+// Only these notices stay public. Every Records outcome except records_failed
+// is GM-only, and code-origin notices never appear in normal routes.
+const PUBLIC_NOTICE_CODES = new Set(["records_failed", "check_decision_failed", "correction_applied"]);
 
 function publicNotices(notices: readonly Notice[]): PublicNoticeView[] {
   const result: PublicNoticeView[] = [];
   for (const notice of notices) {
-    if (isHiddenNotice(notice)) continue;
+    if (!PUBLIC_NOTICE_CODES.has(notice.code)) continue;
     result.push({ code: notice.code, message: notice.message });
   }
   return result;
+}
+
+// Public Facts hide closed scene-scoped facts. Active facts and closed lasting facts remain.
+function isPublicFact(fact: WorldFact, snapshot: Pick<WorldSnapshot, "npcs" | "quests">): boolean {
+  if (isSceneScopedFact(fact, snapshot) && fact.status === "closed") return false;
+  return true;
 }
 
 function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
@@ -408,7 +528,7 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
     storyPoint: snapshot.storyPoint,
     npcs: snapshot.npcs.map(publicNpcView),
     quests: snapshot.quests.map(publicQuestView),
-    facts: snapshot.facts.map(publicFactView),
+    facts: snapshot.facts.filter((fact) => isPublicFact(fact, snapshot)).map(publicFactView),
     scene: publicSceneView(snapshot.scene),
     pendingCheck: snapshot.pendingCheck === null ? null : publicCheckView(snapshot.pendingCheck),
   };
@@ -471,16 +591,5 @@ export function turnView(turn: TurnDocument, offeringAction: string | null = nul
     })),
     notices: publicNotices(turn.notices),
     stateAfter: publicSnapshotView(turn.stateAfter),
-    model: turn.model
-      ? {
-          modelName: turn.model.modelName,
-          providerImplementation: turn.model.providerImplementation,
-          usage: { ...turn.model.usage },
-          latencyMs: turn.model.latencyMs,
-          finishReason: turn.model.finishReason,
-          repairAttempted: turn.model.repairAttempted,
-          repairSucceeded: turn.model.repairSucceeded,
-        }
-      : null,
   };
 }

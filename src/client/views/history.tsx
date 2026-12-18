@@ -33,6 +33,8 @@ import {
   isUnsupportedCampaignState,
   nextHistorySelection,
   normalizeSavePointName,
+  planCallStatusLabel,
+  planCallTriggerLabel,
   publicCheckRows,
   RECORDS_FAILURE_NOTICE_CODE,
   recordsFailureNotice,
@@ -530,8 +532,16 @@ export function HistoryView({
           <dd>{model.latencyText}</dd>
         </div>
         <div>
-          <dt>Tokens</dt>
-          <dd>{model.tokensText}</dd>
+          <dt>Prompt characters</dt>
+          <dd data-testid={`${testId}-characters`}>{model.charactersText}</dd>
+        </div>
+        <div>
+          <dt>Provider prompt tokens</dt>
+          <dd data-testid={`${testId}-provider-tokens`}>{model.providerPromptTokensText}</dd>
+        </div>
+        <div>
+          <dt>Output tokens</dt>
+          <dd data-testid={`${testId}-output-tokens`}>{model.outputTokensText}</dd>
         </div>
         {model.finishReason ? (
           <div>
@@ -557,6 +567,8 @@ export function HistoryView({
     });
     const recordsFailure = recordsFailureNotice(selectedTurn.notices);
     const gmTiming = gmNotesOn && gmTurn ? gmTimingDisplay(gmTurn.timing, selectedTurn.createdAt) : null;
+    const narratorModel = gmNotesOn && gmTurn ? gmModelDisplay(gmTurn.model) : null;
+    const planModel = gmNotesOn && gmTurn?.planCall ? gmModelDisplay(gmTurn.planCall.model) : null;
     const checkDecisionModel =
       gmNotesOn && gmTurn?.checkDecision ? gmModelDisplay(gmTurn.checkDecision.model) : null;
     const recordsModel = gmNotesOn && gmTurn?.records ? gmModelDisplay(gmTurn.records.model) : null;
@@ -685,6 +697,11 @@ export function HistoryView({
             ) : (
               <p className="tavola-muted">No world move in this turn.</p>
             )}
+            {gmTurn.push ? (
+              <p data-testid="history-gm-push">
+                <span className="tavola-label">Push:</span> {gmTurn.push.threadId}
+              </p>
+            ) : null}
             {gmTiming ? (
               <section aria-labelledby="tavola-history-gm-timing-heading">
                 <h5 id="tavola-history-gm-timing-heading">Timing</h5>
@@ -726,6 +743,50 @@ export function HistoryView({
                 </dl>
               </section>
             ) : null}
+            <section aria-labelledby="tavola-history-gm-narrator-heading">
+              <h5 id="tavola-history-gm-narrator-heading">Narrator</h5>
+              {gmTurn.model ? (
+                <div data-testid="history-gm-narrator">
+                  {renderGmModelMetrics("history-gm-narrator-model", narratorModel)}
+                </div>
+              ) : (
+                <p className="tavola-muted" data-testid="history-gm-narrator-no-model">
+                  No model response recorded.
+                </p>
+              )}
+            </section>
+            <section aria-labelledby="tavola-history-gm-plan-call-heading">
+              <h5 id="tavola-history-gm-plan-call-heading">Story plan call</h5>
+              {gmTurn.planCall ? (
+                <div data-testid="history-gm-plan-call">
+                  <dl className="tavola-dl">
+                    <div>
+                      <dt>Status</dt>
+                      <dd data-testid="history-gm-plan-status">
+                        {planCallStatusLabel(gmTurn.planCall.status)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Trigger</dt>
+                      <dd data-testid="history-gm-plan-trigger">
+                        {planCallTriggerLabel(gmTurn.planCall.trigger)}
+                      </dd>
+                    </div>
+                    {gmTurn.planCall.failureCode ? (
+                      <div>
+                        <dt>Failure code</dt>
+                        <dd>{gmTurn.planCall.failureCode}</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                  {renderGmModelMetrics("history-gm-plan-model", planModel)}
+                </div>
+              ) : (
+                <p className="tavola-muted" data-testid="history-gm-plan-call-none">
+                  No story plan call for this turn.
+                </p>
+              )}
+            </section>
             <section aria-labelledby="tavola-history-gm-check-decision-heading">
               <h5 id="tavola-history-gm-check-decision-heading">Check decision</h5>
               {gmTurn.checkDecision ? (

@@ -1,4 +1,10 @@
-export const RULES_VERSION = 2 as const;
+export const RULES_VERSION = 3 as const;
+
+export interface RulesDirection {
+  readonly idleActsBeforePush: number;
+  readonly pushesBeforeCold: number;
+  readonly replanMinGap: number;
+}
 
 export interface RulesCaps {
   readonly npcs: number;
@@ -7,6 +13,8 @@ export interface RulesCaps {
   readonly activeFacts: number;
   readonly causeLog: number;
   readonly carriedEvents: number;
+  readonly sceneFacts: number;
+  readonly planThreads: number;
 }
 
 export interface RulesBudgets {
@@ -19,25 +27,34 @@ export interface RulesTable {
   readonly clockSegments: number;
   readonly pressureCadence: readonly number[];
   readonly moveDeliveriesBeforeOffscreen: number;
+  readonly direction: RulesDirection;
   readonly caps: RulesCaps;
   readonly budgets: RulesBudgets;
 }
 
-// The only rules set in 0.3.0. There is one save version and one rules version.
+// The only rules set in 0.3.0-beta.2. There is one save version and one rules
+// version.
 export const RULES: RulesTable = Object.freeze({
   version: RULES_VERSION,
   clockSegments: 4,
-  pressureCadence: Object.freeze([4, 6, 8]),
+  pressureCadence: Object.freeze([4]),
   // A move survives one committed model delivery without shown
   // acknowledgment. The second committed delivery records it offscreen.
   moveDeliveriesBeforeOffscreen: 2,
+  direction: Object.freeze({
+    idleActsBeforePush: 3,
+    pushesBeforeCold: 2,
+    replanMinGap: 3,
+  }),
   caps: Object.freeze({
     npcs: 60,
     openQuests: 20,
-    pressures: 4,
+    pressures: 1,
     activeFacts: 120,
     causeLog: 200,
     carriedEvents: 8,
+    sceneFacts: 8,
+    planThreads: 3,
   }),
   budgets: Object.freeze({
     snapshotCharacters: 160000,

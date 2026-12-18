@@ -79,7 +79,10 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
     ],
     records: [
       openingRecordsReply(),
-      recordsReply({ recap: "You ask about the tide.", suggestions: [{ kind: "say", text: "Ask more." }] }),
+      recordsReply({
+        recap: "You ask about the tide.",
+        suggestions: [{ kind: "say", text: "The tide is turning." }],
+      }),
       recordsReply({
         recap: "You reach for the gate.",
         suggestions: [{ kind: "say", text: "DROP THIS IDEA" }],
@@ -104,7 +107,7 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
   assert.notEqual(say.checkDecision.model, null);
   assert.equal(say.response.check, undefined);
   assert.equal(say.stateAfter.pendingCheck, null);
-  assert.deepEqual(say.response.suggestions, [{ kind: "say", text: "Ask more." }]);
+  assert.deepEqual(say.response.suggestions, [{ kind: "say", text: "The tide is turning." }]);
   assert.equal(say.records.status, "applied");
   assert.equal(
     say.timing.requestedAt && say.timing.startedAt && say.timing.proseReadyAt ? true : false,
@@ -566,9 +569,9 @@ test("Records failure during regeneration keeps copied move, Roll or Back off fa
       ],
       records: [
         openingRecordsReply(),
-        recordsReply({ recap: "Act one." }),
-        recordsReply({ recap: "Act two." }),
-        recordsReply({ recap: "Act three." }),
+        recordsReply({ recap: "Act one.", advanced: ["thread:1"] }),
+        recordsReply({ recap: "Act two.", advanced: ["thread:1"] }),
+        recordsReply({ recap: "Act three.", advanced: ["thread:1"] }),
         recordsReply({ recap: "Act four." }),
         { content: "not json", finishReason: "stop" },
       ],
@@ -718,8 +721,29 @@ test("a Records reducer failure takes the prose fallback with the parent records
   const snapshot = createEmptyWorldSnapshot({
     rngKey: SEED,
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
   });
+  snapshot.plan = {
+    hook: "A hidden truth.",
+    opening: "The dock at dawn.",
+    threads: [
+      {
+        id: "thread:1",
+        title: "Open the river",
+        objective: "Find the key.",
+        lead: "The ledger",
+        secret: "The guild holds it.",
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        pushes: 0,
+        inPlay: false,
+      },
+    ],
+    idleActs: 0,
+    actCount: 0,
+    lastReplanAttemptStoryPoint: null,
+  };
+  snapshot.counters.thread = 1;
   snapshot.scene = { location: "The dock", presentIds: [] };
   snapshot.npcs = Array.from({ length: 60 }, (_, index) => ({
     id: `npc:${index + 1}`,
@@ -738,7 +762,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
   snapshot.counters.fact = 0;
   while (snapshot.facts.length < 119) {
     const index = snapshot.facts.length + 1;
-    snapshot.facts.push({ id: `fact:${index}`, text: "f".repeat(300), status: "active" });
+    snapshot.facts.push({ id: `fact:${index}`, text: "f".repeat(300), kind: "condition", status: "active" });
     snapshot.counters.fact = index;
     const length = canonicalJsonLength(snapshot);
     if (length >= 159850) {
@@ -770,9 +794,10 @@ test("a Records reducer failure takes the prose fallback with the parent records
     finishReason: "stop",
     repairAttempted: false,
     repairSucceeded: false,
+    promptCharacters: 100,
   };
   const openingTurn = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: "tavola:turn:00000000-0000-4000-8000-000000000002",
     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     parentId: null,
@@ -781,16 +806,24 @@ test("a Records reducer failure takes the prose fallback with the parent records
     requestHash: createHash("sha256").update(canonicalJson(openingRequest)).digest("hex"),
     request: openingRequest,
     storyPoint: 1,
-    rulesVersion: 2,
+    rulesVersion: 3,
     response: { prose: "Opening.", recap: "Opening.", suggestions: [] },
     roll: null,
     backOff: null,
     move: null,
-    operations: { npcs: [], quests: [], facts: [], pressures: [] },
+    operations: {
+      npcs: [],
+      quests: [],
+      facts: [],
+      pressures: [],
+      threads: { advanced: [], closed: [] },
+    },
     notices: [],
     model,
     records: { status: "applied", model, failureCode: null },
     checkDecision: null,
+    planCall: { status: "created", trigger: "opening", model, failureCode: null },
+    push: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: validatedSnapshot.value,
     createdAt: NOW,
@@ -805,7 +838,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
       recordsReply({
         recap: "The record overflows.",
         scene: { location: "The dock" },
-        facts: [{ op: "add", text: "x".repeat(300), kind: "other" }],
+        facts: [{ op: "add", text: "x".repeat(300), kind: "condition" }],
       }),
     ],
   });
@@ -833,7 +866,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
     name: progressId,
     description: "",
     data: {
-      schemaVersion: 2,
+      schemaVersion: 3,
       campaignId,
       headTurnId: openingTurn.id,
       nodes: [progressNodeFromTurn(validatedOpening.value)],

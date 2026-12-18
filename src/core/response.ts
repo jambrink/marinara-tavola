@@ -1,5 +1,5 @@
-import { codePointsAtMost, truncateCodePoints } from "./canonical.ts";
-import { isIntegerInRange, isPlainObject, issue, type ValidationIssue } from "./issues.ts";
+import { codePointLength, codePointsAtMost } from "./canonical.ts";
+import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
 import {
   FACT_ID_PATTERN,
   FACT_KINDS,
@@ -7,14 +7,13 @@ import {
   NPC_ID_PATTERN,
   PLAYER_REF,
   PRESSURE_ID_PATTERN,
-  PRESSURE_STATUSES,
   PROBE_LIMITS,
   PROTECTED_FIELDS,
   QUEST_ID_PATTERN,
   QUEST_KINDS,
-  QUEST_STATUSES,
   RECORD_ID_PATTERN,
   SUGGESTION_KINDS,
+  THREAD_ID_PATTERN,
   type FactKind,
   type PressureStatus,
   type QuestKind,
@@ -24,6 +23,16 @@ import {
 import { boundNotices, makeNotice, type Notice } from "./notices.ts";
 import type { CheckOffer } from "./check.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
+import {
+  isPlayerReference,
+  isSayCommand,
+  normalizeEnumToken,
+  normalizeFactOp,
+  normalizePressureStatus,
+  normalizeQuestStatus,
+  stripOneWrappingQuotePair,
+  truncateModelText,
+} from "./text.ts";
 
 export interface ValidatedNpcCreate {
   op: "create";
@@ -60,11 +69,14 @@ export interface ValidatedQuestCreate {
   id: string;
   title: string;
   kind: QuestKind;
+  status?: "offered" | "active";
   objective: string;
   stakes?: string;
   giver?: string;
   involved?: string[];
   pressureId?: string;
+  threadId?: string;
+  origin?: "thread_progress";
 }
 
 export interface ValidatedQuestUpdate {
@@ -76,41 +88,46 @@ export interface ValidatedQuestUpdate {
     stakes?: string;
     status?: QuestStatus;
     pressureId?: string;
+    threadId?: string | null;
   };
+  origin?: "thread_closed";
 }
 
 export interface ValidatedFactAdd {
   op: "add";
   id: string;
   text: string;
-  kind?: FactKind;
+  kind: FactKind;
   about?: string;
 }
 
 export interface ValidatedFactClose {
   op: "close";
   id: string;
+  reason?: "scene_change" | "scene_cap";
 }
+
+export type PressureMovesTuple = [string, string, string, string];
 
 export interface ValidatedPressureCreate {
   op: "create";
   id: string;
   name: string;
   goal: string;
-  nextMove: string;
   sign: string;
   consequence: string;
-  actor?: string;
+  moves: PressureMovesTuple;
+  status: "active";
+  clock: { segments: number; filled: number };
+  cadence: number;
+  lastMoveStoryPoint: number;
+  nudgedStoryPoint: number | null;
 }
 
 export interface ValidatedPressureUpdate {
   op: "update";
   id: string;
   changes: {
-    goal?: string;
-    nextMove?: string;
-    sign?: string;
-    consequence?: string;
     status?: PressureStatus;
   };
 }
@@ -118,6 +135,12 @@ export interface ValidatedPressureUpdate {
 export interface ValidatedSceneChange {
   location: string;
   present?: string[];
+  newScene?: boolean;
+}
+
+export interface ValidatedThreadChanges {
+  advanced: string[];
+  closed: string[];
 }
 
 export interface ValidatedChanges {
@@ -125,6 +148,7 @@ export interface ValidatedChanges {
   quests: Array<ValidatedQuestCreate | ValidatedQuestUpdate>;
   facts: Array<ValidatedFactAdd | ValidatedFactClose>;
   pressures: Array<ValidatedPressureCreate | ValidatedPressureUpdate>;
+  threads: ValidatedThreadChanges;
   scene?: ValidatedSceneChange;
 }
 
@@ -152,6 +176,8 @@ export interface RecordsValidationContext {
   opening: boolean;
   existing?: ExistingRecords;
   parentSceneLocation?: string;
+  playerName?: string;
+  checkPending?: boolean;
 }
 
 export type RecordsValidationResult =
@@ -197,6 +223,7 @@ export const RECORDS_TOP_LEVEL_KEYS = [
   "pressures",
   "suggestions",
 ] as const;
+export const RECORDS_OPTIONAL_TOP_LEVEL_KEYS = ["advanced", "closedThreads"] as const;
 
 const NPC_CREATE_KEYS = [
   "op",
@@ -228,29 +255,20 @@ const QUEST_CREATE_KEYS = [
   "ref",
   "title",
   "kind",
+  "status",
   "objective",
   "stakes",
   "giver",
   "involved",
   "pressureId",
+  "threadId",
 ] as const;
-const QUEST_CHANGE_KEYS = ["title", "objective", "stakes", "status", "pressureId"] as const;
+const QUEST_CHANGE_KEYS = ["title", "objective", "stakes", "status", "pressureId", "threadId"] as const;
 const QUEST_UPDATE_KEYS = ["op", "id", "changes"] as const;
 const FACT_ADD_KEYS = ["op", "text", "kind", "about"] as const;
 const FACT_CLOSE_KEYS = ["op", "id"] as const;
-const PRESSURE_CREATE_KEYS = [
-  "op",
-  "ref",
-  "name",
-  "goal",
-  "nextMove",
-  "sign",
-  "consequence",
-  "actor",
-] as const;
-const PRESSURE_CHANGE_KEYS = ["goal", "nextMove", "sign", "consequence", "status"] as const;
-const PRESSURE_UPDATE_KEYS = ["op", "id", "changes"] as const;
-const SCENE_KEYS = ["location", "present"] as const;
+const PRESSURE_CHANGE_KEYS = ["status"] as const;
+const SCENE_KEYS = ["location", "present", "newScene"] as const;
 
 interface KindStore {
   localRefs: Map<string, string>;
@@ -280,94 +298,198 @@ function hasProtectedKey(value: Record<string, unknown>, allowed: readonly strin
   return false;
 }
 
-function validText(value: unknown, max: number, allowEmpty = false): value is string {
-  if (typeof value !== "string") return false;
-  if (!allowEmpty && value.trim().length === 0) return false;
-  return codePointsAtMost(value, max);
+interface Normalizer {
+  notices: Notice[];
+  normalized: (path: string, message: string) => void;
+  dropped: (path: string, message: string) => void;
+  droppedLink: (path: string, message: string) => void;
 }
 
-function optionalText(
-  value: Record<string, unknown>,
+function makeNormalizer(notices: Notice[]): Normalizer {
+  return {
+    notices,
+    normalized: (path, message) => notices.push(makeNotice("records_item_normalized", path, message)),
+    dropped: (path, message) => notices.push(makeNotice("records_item_dropped", path, message)),
+    droppedLink: (path, message) => notices.push(makeNotice("records_item_dropped", path, message)),
+  };
+}
+
+// Required model text: non-empty after trim and truncated at a code-point
+// limit at a word boundary. Returns null when the value is missing or empty.
+function normalizedRequiredText(value: unknown, path: string, max: number, norm: Normalizer): string | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  if (codePointLength(value) <= max) return value;
+  const cut = truncateModelText(value, max);
+  norm.normalized(path, "Text was shortened to its code point limit.");
+  return cut.trim().length > 0 ? cut : null;
+}
+
+function normalizedOptionalText(
+  raw: Record<string, unknown>,
   key: string,
+  path: string,
   max: number,
+  norm: Normalizer,
 ): { ok: boolean; value?: string } {
-  if (!Object.prototype.hasOwnProperty.call(value, key) || value[key] === undefined) return { ok: true };
-  if (!validText(value[key], max)) return { ok: false };
-  return { ok: true, value: value[key] as string };
+  if (!Object.prototype.hasOwnProperty.call(raw, key) || raw[key] === undefined) return { ok: true };
+  if (raw[key] === null) {
+    norm.normalized(path, "An optional null field was omitted.");
+    return { ok: true };
+  }
+  if (typeof raw[key] !== "string") return { ok: false };
+  const text = normalizedRequiredText(raw[key], path, max, norm);
+  if (text === null) return { ok: false };
+  return { ok: true, value: text };
+}
+
+function normalizeEnumWithNotice(
+  raw: unknown,
+  path: string,
+  normalize: (value: unknown) => string | null,
+  norm: Normalizer,
+): string | null {
+  const normalized = normalize(raw);
+  if (normalized === null) return null;
+  if (typeof raw === "string" && raw !== normalized) {
+    norm.normalized(path, "The enum value was normalized.");
+  }
+  return normalized;
 }
 
 function resolveRequiredRef(
   kind: RecordKind,
   rawRef: unknown,
   stores: Record<RecordKind, KindStore>,
+  norm: Normalizer,
+  path: string,
 ): string | null {
-  if (typeof rawRef !== "string" || rawRef.trim().length === 0) return null;
-  if (rawRef.startsWith("new:")) {
+  if (typeof rawRef !== "string") return null;
+  const ref = rawRef.trim();
+  if (ref.length === 0) return null;
+  if (ref.startsWith("new:")) {
     const pattern = kind === "fact" ? undefined : LOCAL_REF_PATTERNS[kind];
-    if (!pattern || !pattern.test(rawRef)) return null;
-    return stores[kind].localRefs.get(rawRef) ?? null;
+    if (!pattern || !pattern.test(ref)) return null;
+    const resolved = stores[kind].localRefs.get(ref);
+    if (resolved === undefined) return null;
+    if (rawRef !== ref) norm.normalized(path, "The local reference was trimmed.");
+    return resolved;
   }
-  return stores[kind].records.has(rawRef) ? rawRef : null;
+  if (stores[kind].records.has(ref)) {
+    if (rawRef !== ref) norm.normalized(path, "The reference was trimmed.");
+    return ref;
+  }
+  return null;
 }
 
 function resolveOptionalRef(
   kind: "npc" | "quest" | "pressure",
   rawRef: unknown,
   stores: Record<RecordKind, KindStore>,
-): { present: boolean; value?: string; dropped: boolean } {
-  if (rawRef === undefined) return { present: false, dropped: false };
-  if (typeof rawRef !== "string" || rawRef.trim().length === 0) {
-    return { present: true, dropped: true };
+  norm: Normalizer,
+  path: string,
+): { present: boolean; value?: string; dropped: boolean; omitted: boolean } {
+  if (rawRef === undefined) return { present: false, dropped: false, omitted: true };
+  if (rawRef === null) {
+    norm.normalized(path, "An optional null reference was omitted.");
+    return { present: false, dropped: false, omitted: true };
   }
-  if (rawRef.startsWith("new:")) {
-    if (LOCAL_REF_PATTERNS[kind].test(rawRef)) {
-      const resolved = stores[kind].localRefs.get(rawRef);
-      if (resolved) return { present: true, value: resolved, dropped: false };
+  if (typeof rawRef !== "string") return { present: true, dropped: true, omitted: false };
+  const ref = rawRef.trim();
+  if (ref.length === 0) return { present: true, dropped: true, omitted: false };
+  if (ref.startsWith("new:")) {
+    if (LOCAL_REF_PATTERNS[kind].test(ref)) {
+      const resolved = stores[kind].localRefs.get(ref);
+      if (resolved !== undefined) {
+        if (rawRef !== ref) norm.normalized(path, "The local reference was trimmed.");
+        return { present: true, value: resolved, dropped: false, omitted: false };
+      }
     }
-    return { present: true, dropped: true };
+    return { present: true, dropped: true, omitted: false };
   }
-  if (stores[kind].records.has(rawRef)) return { present: true, value: rawRef, dropped: false };
-  return { present: true, dropped: true };
+  if (stores[kind].records.has(ref)) {
+    if (rawRef !== ref) norm.normalized(path, "The reference was trimmed.");
+    return { present: true, value: ref, dropped: false, omitted: false };
+  }
+  return { present: true, dropped: true, omitted: false };
 }
 
 function resolveOptionalAnyRef(
   rawRef: unknown,
   stores: Record<RecordKind, KindStore>,
-): { present: boolean; value?: string; dropped: boolean } {
-  if (rawRef === undefined) return { present: false, dropped: false };
-  if (typeof rawRef !== "string" || rawRef.trim().length === 0) {
-    return { present: true, dropped: true };
+  context: RecordsValidationContext,
+  norm: Normalizer,
+  path: string,
+): { value?: string; dropped: boolean; omitted: boolean } {
+  if (rawRef === undefined) return { dropped: false, omitted: true };
+  if (rawRef === null) {
+    norm.normalized(path, "An optional null reference was omitted.");
+    return { dropped: false, omitted: true };
   }
-  if (rawRef === PLAYER_REF) return { present: true, value: PLAYER_REF, dropped: false };
-  if (rawRef.startsWith("new:")) {
+  if (typeof rawRef !== "string") return { dropped: true, omitted: false };
+  if (isPlayerReference(rawRef, context.playerName)) {
+    if (rawRef !== PLAYER_REF) norm.normalized(path, "The player reference was normalized.");
+    return { value: PLAYER_REF, dropped: false, omitted: false };
+  }
+  const ref = rawRef.trim();
+  if (ref.length === 0) return { dropped: true, omitted: false };
+  if (ref === PLAYER_REF) return { value: PLAYER_REF, dropped: false, omitted: false };
+  if (ref.startsWith("new:")) {
     for (const kind of ["npc", "quest", "pressure"] as const) {
-      if (LOCAL_REF_PATTERNS[kind].test(rawRef)) {
-        const resolved = stores[kind].localRefs.get(rawRef);
-        if (resolved) return { present: true, value: resolved, dropped: false };
+      if (LOCAL_REF_PATTERNS[kind].test(ref)) {
+        const resolved = stores[kind].localRefs.get(ref);
+        if (resolved !== undefined) {
+          if (rawRef !== ref) norm.normalized(path, "The local reference was trimmed.");
+          return { value: resolved, dropped: false, omitted: false };
+        }
       }
     }
-    return { present: true, dropped: true };
+    return { dropped: true, omitted: false };
   }
   for (const kind of ["npc", "quest", "pressure", "fact"] as const) {
-    if (stores[kind].records.has(rawRef)) return { present: true, value: rawRef, dropped: false };
+    if (stores[kind].records.has(ref)) {
+      if (rawRef !== ref) norm.normalized(path, "The reference was trimmed.");
+      return { value: ref, dropped: false, omitted: false };
+    }
   }
-  return { present: true, dropped: true };
+  return { dropped: true, omitted: false };
 }
 
-interface ValidationState {
-  context: RecordsValidationContext;
-  stores: Record<RecordKind, KindStore>;
-  notices: Notice[];
-  changes: ValidatedChanges;
-  nextIndex: () => number;
-  drop: (path: string, message: string) => void;
-  dropLink: (path: string, message: string) => void;
-  acceptedPressureCreates: number;
-  budget: number;
+function resolvePlayerTarget(
+  rawRef: unknown,
+  stores: Record<RecordKind, KindStore>,
+  context: RecordsValidationContext,
+  norm: Normalizer,
+  path: string,
+): { value?: string; dropped: boolean } {
+  if (typeof rawRef === "string" && isPlayerReference(rawRef, context.playerName)) {
+    if (rawRef !== PLAYER_REF) norm.normalized(path, "The player reference was normalized.");
+    return { value: PLAYER_REF, dropped: false };
+  }
+  const resolved = resolveOptionalRef("npc", rawRef, stores, norm, path);
+  if (resolved.value !== undefined) return { value: resolved.value, dropped: false };
+  return { dropped: true };
 }
 
-function malformed(path: string, message: string, state: ValidationState): void {
-  state.drop(path, message);
+interface IndexedRaw {
+  raw: unknown;
+  index: number;
+  currentIndex: number;
+  path: string;
+}
+
+function normalizeOp(raw: unknown): string | null {
+  return normalizeEnumToken(raw);
+}
+
+// Bounded normalization for the observed Records shape where create/add items
+// omit op: requires a local create ref or non-empty fact text.
+function implicitOpFor(kind: "npc" | "quest" | "fact", raw: unknown): "create" | "add" | null {
+  if (!isPlainObject(raw) || raw.op !== undefined) return null;
+  if (kind === "fact") {
+    return typeof raw.text === "string" && raw.text.trim().length > 0 ? "add" : null;
+  }
+  const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+  return LOCAL_REF_PATTERNS[kind].test(ref) ? "create" : null;
 }
 
 function parseNpcOp(
@@ -375,37 +497,57 @@ function parseNpcOp(
   index: number,
   currentIndex: number,
   path: string,
-  state: ValidationState,
+  stores: Record<RecordKind, KindStore>,
+  context: RecordsValidationContext,
+  norm: Normalizer,
+  duplicateRefs: ReadonlySet<string> = new Set<string>(),
 ): ValidatedChanges["npcs"][number] | null {
+  void index;
   if (!isPlainObject(raw)) {
-    malformed(path, "The NPC operation was not an object.", state);
+    norm.dropped(path, "The NPC operation was not an object.");
     return null;
   }
-  if (raw.op === "create") {
+  const op = normalizeEnumWithNotice(raw.op, `${path}.op`, normalizeOp, norm);
+  if (op === "create") {
     if (hasProtectedKey(raw, NPC_CREATE_KEYS)) {
-      malformed(path, "An NPC operation with a protected field was removed.", state);
+      norm.dropped(path, "An NPC operation with a protected field was removed.");
       return null;
     }
-    if (raw.ref !== `new:npc:${index}`) {
-      malformed(path, "An NPC create reference must match its response index.", state);
+    const rawRef = typeof raw.ref === "string" ? raw.ref.trim() : "";
+    if (!LOCAL_REF_PATTERNS.npc.test(rawRef) || duplicateRefs.has(rawRef)) {
+      norm.dropped(path, "An NPC create reference is not valid.");
       return null;
     }
-    if (!validText(raw.name, PROBE_LIMITS.nameMax)) {
-      malformed(path, "The NPC create name is not valid.", state);
+    if (rawRef !== raw.ref) norm.normalized(`${path}.ref`, "The local reference was trimmed.");
+    const name = normalizedRequiredText(raw.name, `${path}.name`, PROBE_LIMITS.nameMax, norm);
+    if (name === null) {
+      norm.dropped(path, "The NPC create name is not valid.");
       return null;
     }
     if (typeof raw.knownToPlayer !== "boolean") {
-      malformed(path, "Known to player must be a boolean.", state);
+      norm.dropped(path, "Known to player must be a boolean.");
       return null;
     }
     const knownToPlayer = raw.knownToPlayer;
-    const role = optionalText(raw, "role", PROBE_LIMITS.roleMax);
-    const summary = optionalText(raw, "summary", PROBE_LIMITS.summaryMax);
-    const appearance = optionalText(raw, "appearance", PROBE_LIMITS.appearanceMax);
-    const speech = optionalText(raw, "speech", PROBE_LIMITS.speechMax);
-    const want = optionalText(raw, "want", PROBE_LIMITS.wantMax);
-    const nextAction = optionalText(raw, "nextAction", PROBE_LIMITS.nextActionMax);
-    const status = optionalText(raw, "status", PROBE_LIMITS.statusMax);
+    const role = normalizedOptionalText(raw, "role", `${path}.role`, PROBE_LIMITS.roleMax, norm);
+    const summary = normalizedOptionalText(raw, "summary", `${path}.summary`, PROBE_LIMITS.summaryMax, norm);
+    const appearance = normalizedOptionalText(
+      raw,
+      "appearance",
+      `${path}.appearance`,
+      PROBE_LIMITS.appearanceMax,
+      norm,
+    );
+    const speech = normalizedOptionalText(raw, "speech", `${path}.speech`, PROBE_LIMITS.speechMax, norm);
+    const want = normalizedOptionalText(raw, "want", `${path}.want`, PROBE_LIMITS.wantMax, norm);
+    const nextAction = normalizedOptionalText(
+      raw,
+      "nextAction",
+      `${path}.nextAction`,
+      PROBE_LIMITS.nextActionMax,
+      norm,
+    );
+    const status = normalizedOptionalText(raw, "status", `${path}.status`, PROBE_LIMITS.statusMax, norm);
     const fieldResults: Array<[string, { ok: boolean }]> = [
       ["role", role],
       ["summary", summary],
@@ -417,17 +559,16 @@ function parseNpcOp(
     ];
     const badField = fieldResults.find(([, result]) => !result.ok)?.[0];
     if (badField !== undefined) {
-      const fieldPath = badField === "want" || badField === "nextAction" ? `${path}.${badField}` : path;
-      malformed(fieldPath, "The NPC operation has an invalid text field.", state);
+      norm.dropped(path, "The NPC operation has an invalid text field.");
       return null;
     }
-    const id = assignRecordId("npc", state.context.probeId, currentIndex);
-    state.stores.npc.localRefs.set(raw.ref, id);
-    state.stores.npc.records.set(id, {});
+    const id = assignRecordId("npc", context.probeId, currentIndex);
+    stores.npc.localRefs.set(rawRef, id);
+    stores.npc.records.set(id, {});
     return {
       op: "create",
       id,
-      name: raw.name,
+      name,
       knownToPlayer,
       ...(role.value !== undefined ? { role: role.value } : {}),
       ...(summary.value !== undefined ? { summary: summary.value } : {}),
@@ -438,23 +579,28 @@ function parseNpcOp(
       ...(status.value !== undefined ? { status: status.value } : {}),
     };
   }
-  if (raw.op === "update") {
+  if (op === "update") {
     if (hasProtectedKey(raw, NPC_UPDATE_KEYS)) {
-      malformed(path, "An NPC operation with a protected field was removed.", state);
+      norm.dropped(path, "An NPC operation with a protected field was removed.");
       return null;
     }
-    const resolved = resolveRequiredRef("npc", raw.id, state.stores);
+    const resolved = resolveRequiredRef("npc", raw.id, stores, norm, `${path}.id`);
     if (!resolved) {
-      malformed(path, "An NPC update target was not found.", state);
+      norm.dropped(path, "An NPC update target was not found.");
       return null;
     }
     const changes = raw.changes;
-    if (!isPlainObject(changes) || hasProtectedKey(changes, NPC_CHANGE_KEYS)) {
-      malformed(path, "The NPC update changes are not valid.", state);
+    if (!isPlainObject(changes)) {
+      norm.dropped(path, "The NPC update changes are not valid.");
       return null;
     }
     const built: ValidatedNpcUpdate["changes"] = {};
     let fieldCount = 0;
+    for (const key of Object.keys(changes)) {
+      if (!NPC_CHANGE_KEYS.includes(key as (typeof NPC_CHANGE_KEYS)[number]) && PROTECTED_FIELDS.has(key)) {
+        norm.normalized(`${path}.changes.${key}`, "A protected change field was stripped.");
+      }
+    }
     const checks: Array<[keyof ValidatedNpcUpdate["changes"], number]> = [
       ["name", PROBE_LIMITS.nameMax],
       ["role", PROBE_LIMITS.roleMax],
@@ -467,214 +613,187 @@ function parseNpcOp(
     ];
     for (const [key, max] of checks) {
       if (key === "knownToPlayer") continue;
-      const value = changes[key];
-      if (value === undefined) continue;
-      if (!validText(value, max)) {
-        const fieldPath = key === "want" || key === "nextAction" ? `${path}.changes.${key}` : path;
-        malformed(fieldPath, "The NPC update has an invalid text field.", state);
+      if (!Object.prototype.hasOwnProperty.call(changes, key) || changes[key] === undefined) continue;
+      if (changes[key] === null) {
+        if (key === "name") {
+          norm.dropped(path, "A required text field cannot be null.");
+          return null;
+        }
+        norm.normalized(`${path}.changes.${key}`, "An optional null field was omitted.");
+        continue;
+      }
+      if (typeof changes[key] !== "string") {
+        norm.dropped(path, "The NPC update has an invalid text field.");
         return null;
       }
-      (built as Record<string, unknown>)[key] = value;
+      const text = normalizedRequiredText(changes[key], `${path}.changes.${key}`, max, norm);
+      if (text === null) {
+        norm.dropped(path, "The NPC update has an invalid text field.");
+        return null;
+      }
+      (built as Record<string, unknown>)[key] = text;
       fieldCount += 1;
     }
     if (
       Object.prototype.hasOwnProperty.call(changes, "knownToPlayer") &&
       changes.knownToPlayer !== undefined
     ) {
-      if (typeof changes.knownToPlayer !== "boolean") {
-        malformed(path, "Known to player must be a boolean.", state);
+      if (changes.knownToPlayer === null) {
+        norm.normalized(`${path}.changes.knownToPlayer`, "An optional null field was omitted.");
+      } else if (typeof changes.knownToPlayer !== "boolean") {
+        norm.dropped(path, "Known to player must be a boolean.");
         return null;
+      } else {
+        built.knownToPlayer = changes.knownToPlayer;
+        fieldCount += 1;
       }
-      built.knownToPlayer = changes.knownToPlayer;
-      fieldCount += 1;
     }
     if (fieldCount === 0) {
-      malformed(path, "An NPC update needs at least one field.", state);
+      norm.dropped(path, "An NPC update has no retained fields.");
       return null;
     }
     return { op: "update", id: resolved, changes: built };
   }
-  malformed(path, "The NPC operation is not valid.", state);
+  norm.dropped(path, "The NPC operation is not valid.");
   return null;
 }
 
-function parsePressureOp(
+function parsePressureInput(
   raw: unknown,
-  index: number,
-  currentIndex: number,
   path: string,
-  state: ValidationState,
-): ValidatedChanges["pressures"][number] | null {
+  stores: Record<RecordKind, KindStore>,
+  norm: Normalizer,
+): ValidatedPressureUpdate | null {
   if (!isPlainObject(raw)) {
-    malformed(path, "The pressure operation was not an object.", state);
+    norm.dropped(path, "The pressure status entry was not an object.");
     return null;
   }
-  if (raw.op === "create") {
-    if (hasProtectedKey(raw, PRESSURE_CREATE_KEYS)) {
-      malformed(path, "A pressure operation with a protected field was removed.", state);
-      return null;
-    }
-    if (!state.context.opening) {
-      malformed(path, "Pressure creation is allowed only in the opening response.", state);
-      return null;
-    }
-    if (state.acceptedPressureCreates >= 3) {
-      malformed(path, "Only three pressures can be created in the opening.", state);
-      return null;
-    }
-    if (raw.ref !== `new:pressure:${index}`) {
-      malformed(path, "A pressure create reference must match its response index.", state);
-      return null;
-    }
-    if (
-      !validText(raw.name, PROBE_LIMITS.nameMax) ||
-      !validText(raw.goal, PROBE_LIMITS.goalMax) ||
-      !validText(raw.nextMove, PROBE_LIMITS.nextMoveMax) ||
-      !validText(raw.sign, PROBE_LIMITS.signMax) ||
-      !validText(raw.consequence, PROBE_LIMITS.consequenceMax)
-    ) {
-      malformed(path, "The pressure operation has an invalid text field.", state);
-      return null;
-    }
-    let actor: string | undefined;
-    if (raw.actor !== undefined) {
-      const resolvedActor = resolveOptionalRef("npc", raw.actor, state.stores);
-      if (resolvedActor.value !== undefined) actor = resolvedActor.value;
-      if (resolvedActor.dropped) {
-        state.dropLink(`${path}.actor`, "An unknown optional reference was removed.");
+  for (const key of Object.keys(raw)) {
+    if (!PRESSURE_CHANGE_KEYS.includes(key as (typeof PRESSURE_CHANGE_KEYS)[number])) {
+      if (PROTECTED_FIELDS.has(key)) {
+        norm.normalized(`${path}.${key}`, "A protected pressure field was stripped.");
       }
     }
-    state.acceptedPressureCreates += 1;
-    const id = assignRecordId("pressure", state.context.probeId, currentIndex);
-    state.stores.pressure.localRefs.set(raw.ref, id);
-    state.stores.pressure.records.set(id, { status: "active" });
-    return {
-      op: "create",
-      id,
-      name: raw.name,
-      goal: raw.goal,
-      nextMove: raw.nextMove,
-      sign: raw.sign,
-      consequence: raw.consequence,
-      ...(actor !== undefined ? { actor } : {}),
-    };
   }
-  if (raw.op === "update") {
-    if (hasProtectedKey(raw, PRESSURE_UPDATE_KEYS)) {
-      malformed(path, "A pressure operation with a protected field was removed.", state);
-      return null;
-    }
-    const resolved = resolveRequiredRef("pressure", raw.id, state.stores);
-    if (!resolved) {
-      malformed(path, "A pressure update target was not found.", state);
-      return null;
-    }
-    const changes = raw.changes;
-    if (!isPlainObject(changes) || hasProtectedKey(changes, PRESSURE_CHANGE_KEYS)) {
-      malformed(path, "The pressure update changes are not valid.", state);
-      return null;
-    }
-    const built: ValidatedPressureUpdate["changes"] = {};
-    let fieldCount = 0;
-    const checks: Array<["goal" | "nextMove" | "sign" | "consequence", number]> = [
-      ["goal", PROBE_LIMITS.goalMax],
-      ["nextMove", PROBE_LIMITS.nextMoveMax],
-      ["sign", PROBE_LIMITS.signMax],
-      ["consequence", PROBE_LIMITS.consequenceMax],
-    ];
-    for (const [key, max] of checks) {
-      const value = changes[key];
-      if (value === undefined) continue;
-      if (!validText(value, max)) {
-        malformed(path, "The pressure update has an invalid text field.", state);
-        return null;
-      }
-      built[key] = value;
-      fieldCount += 1;
-    }
-    if (changes.status !== undefined) {
-      if (
-        typeof changes.status !== "string" ||
-        !PRESSURE_STATUSES.includes(changes.status as PressureStatus)
-      ) {
-        malformed(path, "The pressure update status is not valid.", state);
-        return null;
-      }
-      const record = state.stores.pressure.records.get(resolved);
-      const current = record?.status ?? "active";
-      if (!isAllowedPressureTransition(current, changes.status as PressureStatus)) {
-        malformed(path, "This pressure status change is not valid.", state);
-        return null;
-      }
-      record!.status = changes.status;
-      built.status = changes.status as PressureStatus;
-      fieldCount += 1;
-    }
-    if (fieldCount === 0) {
-      malformed(path, "A pressure update needs at least one field.", state);
-      return null;
-    }
-    return { op: "update", id: resolved, changes: built };
+  if (typeof raw.id !== "string" || !PRESSURE_ID_PATTERN.test(raw.id)) {
+    norm.dropped(path, "The pressure status id is not valid.");
+    return null;
   }
-  malformed(path, "The pressure operation is not valid.", state);
-  return null;
+  if (!stores.pressure.records.has(raw.id)) {
+    norm.dropped(path, "The pressure status target was not found.");
+    return null;
+  }
+  const status = normalizeEnumWithNotice(
+    raw.status,
+    `${path}.status`,
+    normalizePressureStatus,
+    norm,
+  ) as PressureStatus | null;
+  if (status === null) {
+    norm.dropped(path, "The pressure status is not valid.");
+    return null;
+  }
+  const record = stores.pressure.records.get(raw.id);
+  const current = record?.status ?? "active";
+  if (status === current) return null;
+  if (!isAllowedPressureTransition(current, status)) {
+    norm.dropped(path, "This pressure status change is not valid.");
+    return null;
+  }
+  record!.status = status;
+  return { op: "update", id: raw.id, changes: { status } };
 }
 
 function parseQuestOp(
   raw: unknown,
-  index: number,
   currentIndex: number,
   path: string,
-  state: ValidationState,
+  stores: Record<RecordKind, KindStore>,
+  context: RecordsValidationContext,
+  norm: Normalizer,
+  duplicateRefs: ReadonlySet<string>,
 ): ValidatedChanges["quests"][number] | null {
   if (!isPlainObject(raw)) {
-    malformed(path, "The quest operation was not an object.", state);
+    norm.dropped(path, "The quest operation was not an object.");
     return null;
   }
-  if (raw.op === "create") {
+  const op = normalizeEnumWithNotice(raw.op, `${path}.op`, normalizeOp, norm);
+  if (op === "create") {
     if (hasProtectedKey(raw, QUEST_CREATE_KEYS)) {
-      malformed(path, "A quest operation with a protected field was removed.", state);
+      norm.dropped(path, "A quest operation with a protected field was removed.");
       return null;
     }
-    if (raw.ref !== `new:quest:${index}`) {
-      malformed(path, "A quest create reference must match its response index.", state);
+    const rawRef = typeof raw.ref === "string" ? raw.ref.trim() : "";
+    if (!LOCAL_REF_PATTERNS.quest.test(rawRef) || duplicateRefs.has(rawRef)) {
+      norm.dropped(path, "A quest create reference is not valid.");
       return null;
     }
-    if (
-      !validText(raw.title, PROBE_LIMITS.questTitleMax) ||
-      !validText(raw.objective, PROBE_LIMITS.objectiveMax) ||
-      typeof raw.kind !== "string" ||
-      !QUEST_KINDS.includes(raw.kind as QuestKind)
-    ) {
-      malformed(path, "The quest create fields are not valid.", state);
+    if (rawRef !== raw.ref) norm.normalized(`${path}.ref`, "The local reference was trimmed.");
+    const title = normalizedRequiredText(raw.title, `${path}.title`, PROBE_LIMITS.questTitleMax, norm);
+    if (title === null) {
+      norm.dropped(path, "The quest title is not valid.");
       return null;
     }
-    const stakes = optionalText(raw, "stakes", PROBE_LIMITS.stakesMax);
+    const kindToken = normalizeEnumWithNotice(raw.kind, `${path}.kind`, normalizeEnumToken, norm);
+    if (kindToken === null || !QUEST_KINDS.includes(kindToken as QuestKind)) {
+      norm.dropped(path, "The quest kind is not valid.");
+      return null;
+    }
+    const objective = normalizedRequiredText(
+      raw.objective,
+      `${path}.objective`,
+      PROBE_LIMITS.objectiveMax,
+      norm,
+    );
+    if (objective === null) {
+      norm.dropped(path, "The quest objective is not valid.");
+      return null;
+    }
+    let status: "offered" | "active" = "offered";
+    if (raw.status !== undefined && raw.status !== null) {
+      const normalizedStatus = normalizeEnumWithNotice(
+        raw.status,
+        `${path}.status`,
+        normalizeQuestStatus,
+        norm,
+      );
+      if (normalizedStatus === "offered" || normalizedStatus === "active") {
+        status = normalizedStatus;
+      } else {
+        norm.dropped(path, "The quest create status is not valid.");
+        return null;
+      }
+    } else if (raw.status === null) {
+      norm.normalized(`${path}.status`, "An optional null field was omitted.");
+    }
+    const stakes = normalizedOptionalText(raw, "stakes", `${path}.stakes`, PROBE_LIMITS.stakesMax, norm);
     if (!stakes.ok) {
-      malformed(path, "The quest stakes are not valid.", state);
+      norm.dropped(path, "The quest stakes are not valid.");
       return null;
     }
     let giver: string | undefined;
     if (raw.giver !== undefined) {
-      const resolved = resolveOptionalRef("npc", raw.giver, state.stores);
+      const resolved = resolveOptionalRef("npc", raw.giver, stores, norm, `${path}.giver`);
       if (resolved.value !== undefined) giver = resolved.value;
-      if (resolved.dropped) state.dropLink(`${path}.giver`, "An unknown optional reference was removed.");
+      if (resolved.dropped) norm.droppedLink(`${path}.giver`, "An unknown optional reference was removed.");
     }
     let involved: string[] | undefined;
     if (raw.involved !== undefined) {
-      if (!Array.isArray(raw.involved)) {
-        state.dropLink(`${path}.involved`, "An invalid optional list was removed.");
+      if (raw.involved === null) {
+        norm.normalized(`${path}.involved`, "An optional null list was omitted.");
+      } else if (!Array.isArray(raw.involved)) {
+        norm.droppedLink(`${path}.involved`, "An invalid optional list was removed.");
       } else {
         const resolvedList: string[] = [];
         raw.involved.forEach((entry, entryIndex) => {
-          if (!isPlainObject(raw) || entryIndex >= PROBE_LIMITS.involvedMax) {
-            state.dropLink(`${path}.involved[${entryIndex}]`, "A list entry over the limit was removed.");
+          if (entryIndex >= PROBE_LIMITS.involvedMax) {
+            norm.droppedLink(`${path}.involved[${entryIndex}]`, "A list entry over the limit was removed.");
             return;
           }
-          const resolved = resolveOptionalRef("npc", entry, state.stores);
+          const resolved = resolveOptionalRef("npc", entry, stores, norm, `${path}.involved[${entryIndex}]`);
           if (resolved.value !== undefined) resolvedList.push(resolved.value);
           else if (resolved.dropped) {
-            state.dropLink(`${path}.involved[${entryIndex}]`, "An unknown optional reference was removed.");
+            norm.droppedLink(`${path}.involved[${entryIndex}]`, "An unknown optional reference was removed.");
           }
         });
         involved = resolvedList;
@@ -682,99 +801,207 @@ function parseQuestOp(
     }
     let pressureId: string | undefined;
     if (raw.pressureId !== undefined) {
-      const resolved = resolveOptionalRef("pressure", raw.pressureId, state.stores);
+      const resolved = resolveOptionalRef("pressure", raw.pressureId, stores, norm, `${path}.pressureId`);
       if (resolved.value !== undefined) pressureId = resolved.value;
       if (resolved.dropped) {
-        state.dropLink(`${path}.pressureId`, "An unknown optional reference was removed.");
+        norm.droppedLink(`${path}.pressureId`, "An unknown optional reference was removed.");
       }
     }
-    const id = assignRecordId("quest", state.context.probeId, currentIndex);
-    state.stores.quest.localRefs.set(raw.ref, id);
-    state.stores.quest.records.set(id, { status: raw.kind === "main" ? "active" : "offered" });
+    let threadId: string | undefined;
+    if (raw.threadId !== undefined) {
+      if (raw.threadId === null) {
+        norm.normalized(`${path}.threadId`, "An optional null reference was omitted.");
+      } else if (typeof raw.threadId === "string") {
+        const ref = raw.threadId.trim();
+        if (THREAD_ID_PATTERN.test(ref)) {
+          if (ref !== raw.threadId) norm.normalized(`${path}.threadId`, "The thread reference was trimmed.");
+          threadId = ref;
+        } else {
+          norm.droppedLink(`${path}.threadId`, "An unknown optional reference was removed.");
+        }
+      } else {
+        norm.droppedLink(`${path}.threadId`, "An unknown optional reference was removed.");
+      }
+    }
+    const id = assignRecordId("quest", context.probeId, currentIndex);
+    stores.quest.localRefs.set(rawRef, id);
+    stores.quest.records.set(id, { status });
     return {
       op: "create",
       id,
-      title: raw.title,
-      kind: raw.kind as QuestKind,
-      objective: raw.objective,
+      title,
+      kind: kindToken as QuestKind,
+      status,
+      objective,
       ...(stakes.value !== undefined ? { stakes: stakes.value } : {}),
       ...(giver !== undefined ? { giver } : {}),
       ...(involved !== undefined ? { involved } : {}),
       ...(pressureId !== undefined ? { pressureId } : {}),
+      ...(threadId !== undefined ? { threadId } : {}),
     };
   }
-  if (raw.op === "update") {
+  if (op === "update") {
     if (hasProtectedKey(raw, QUEST_UPDATE_KEYS)) {
-      malformed(path, "A quest operation with a protected field was removed.", state);
+      norm.dropped(path, "A quest operation with a protected field was removed.");
       return null;
     }
-    const resolved = resolveRequiredRef("quest", raw.id, state.stores);
+    const resolved = resolveRequiredRef("quest", raw.id, stores, norm, `${path}.id`);
     if (!resolved) {
-      malformed(path, "A quest update target was not found.", state);
+      norm.dropped(path, "A quest update target was not found.");
       return null;
     }
     const changes = raw.changes;
-    if (!isPlainObject(changes) || hasProtectedKey(changes, QUEST_CHANGE_KEYS)) {
-      malformed(path, "The quest update changes are not valid.", state);
+    if (!isPlainObject(changes)) {
+      norm.dropped(path, "The quest update changes are not valid.");
       return null;
+    }
+    for (const key of Object.keys(changes)) {
+      if (
+        !QUEST_CHANGE_KEYS.includes(key as (typeof QUEST_CHANGE_KEYS)[number]) &&
+        PROTECTED_FIELDS.has(key)
+      ) {
+        norm.normalized(`${path}.changes.${key}`, "A protected change field was stripped.");
+      }
     }
     const built: ValidatedQuestUpdate["changes"] = {};
     let fieldCount = 0;
     if (changes.title !== undefined) {
-      if (!validText(changes.title, PROBE_LIMITS.questTitleMax)) {
-        malformed(path, "The quest title is not valid.", state);
+      if (changes.title === null) {
+        norm.dropped(path, "A required text field cannot be null.");
         return null;
+      } else if (typeof changes.title !== "string") {
+        norm.dropped(path, "The quest title is not valid.");
+        return null;
+      } else {
+        const text = normalizedRequiredText(
+          changes.title,
+          `${path}.changes.title`,
+          PROBE_LIMITS.questTitleMax,
+          norm,
+        );
+        if (text === null) {
+          norm.dropped(path, "The quest title is not valid.");
+          return null;
+        }
+        built.title = text;
+        fieldCount += 1;
       }
-      built.title = changes.title;
-      fieldCount += 1;
     }
     if (changes.objective !== undefined) {
-      if (!validText(changes.objective, PROBE_LIMITS.objectiveMax)) {
-        malformed(path, "The quest objective is not valid.", state);
+      if (changes.objective === null) {
+        norm.dropped(path, "A required text field cannot be null.");
         return null;
+      } else if (typeof changes.objective !== "string") {
+        norm.dropped(path, "The quest objective is not valid.");
+        return null;
+      } else {
+        const text = normalizedRequiredText(
+          changes.objective,
+          `${path}.changes.objective`,
+          PROBE_LIMITS.objectiveMax,
+          norm,
+        );
+        if (text === null) {
+          norm.dropped(path, "The quest objective is not valid.");
+          return null;
+        }
+        built.objective = text;
+        fieldCount += 1;
       }
-      built.objective = changes.objective;
-      fieldCount += 1;
     }
     if (changes.stakes !== undefined) {
-      if (!validText(changes.stakes, PROBE_LIMITS.stakesMax)) {
-        malformed(path, "The quest stakes are not valid.", state);
+      if (changes.stakes === null) {
+        norm.normalized(`${path}.changes.stakes`, "An optional null field was omitted.");
+      } else if (typeof changes.stakes !== "string") {
+        norm.dropped(path, "The quest stakes are not valid.");
         return null;
+      } else {
+        const text = normalizedRequiredText(
+          changes.stakes,
+          `${path}.changes.stakes`,
+          PROBE_LIMITS.stakesMax,
+          norm,
+        );
+        if (text === null) {
+          norm.dropped(path, "The quest stakes are not valid.");
+          return null;
+        }
+        built.stakes = text;
+        fieldCount += 1;
       }
-      built.stakes = changes.stakes;
-      fieldCount += 1;
     }
     if (changes.status !== undefined) {
-      if (typeof changes.status !== "string" || !QUEST_STATUSES.includes(changes.status as QuestStatus)) {
-        malformed(path, "The quest update status is not valid.", state);
-        return null;
+      if (changes.status === null) {
+        norm.normalized(`${path}.changes.status`, "An optional null field was omitted.");
+      } else {
+        const status = normalizeEnumWithNotice(
+          changes.status,
+          `${path}.changes.status`,
+          normalizeQuestStatus,
+          norm,
+        ) as QuestStatus | null;
+        if (status === null) {
+          norm.dropped(path, "The quest update status is not valid.");
+          return null;
+        }
+        const record = stores.quest.records.get(resolved);
+        const current = record?.status ?? "offered";
+        if (status === current) {
+          // Same status is a no-op and drops with no operation.
+        } else if (!isAllowedQuestTransition(current, status)) {
+          norm.dropped(path, "This quest status change is not valid.");
+          return null;
+        } else {
+          record!.status = status;
+          built.status = status;
+          fieldCount += 1;
+        }
       }
-      const record = state.stores.quest.records.get(resolved);
-      const current = record?.status ?? "offered";
-      if (!isAllowedQuestTransition(current, changes.status as QuestStatus)) {
-        malformed(path, "This quest status change is not valid.", state);
-        return null;
-      }
-      record!.status = changes.status;
-      built.status = changes.status as QuestStatus;
-      fieldCount += 1;
     }
     if (changes.pressureId !== undefined) {
-      const link = resolveOptionalRef("pressure", changes.pressureId, state.stores);
-      if (link.value !== undefined) {
-        built.pressureId = link.value;
-        fieldCount += 1;
-      } else if (link.dropped) {
-        state.dropLink(`${path}.changes.pressureId`, "An unknown optional reference was removed.");
+      if (changes.pressureId === null) {
+        norm.normalized(`${path}.changes.pressureId`, "An optional null reference was omitted.");
+      } else {
+        const link = resolveOptionalRef(
+          "pressure",
+          changes.pressureId,
+          stores,
+          norm,
+          `${path}.changes.pressureId`,
+        );
+        if (link.value !== undefined) {
+          built.pressureId = link.value;
+          fieldCount += 1;
+        } else if (link.dropped) {
+          norm.droppedLink(`${path}.changes.pressureId`, "An unknown optional reference was removed.");
+        }
+      }
+    }
+    if (changes.threadId !== undefined) {
+      if (changes.threadId === null) {
+        norm.normalized(`${path}.changes.threadId`, "An optional null reference was omitted.");
+      } else if (typeof changes.threadId === "string") {
+        const ref = changes.threadId.trim();
+        if (THREAD_ID_PATTERN.test(ref)) {
+          if (ref !== changes.threadId) {
+            norm.normalized(`${path}.changes.threadId`, "The thread reference was trimmed.");
+          }
+          built.threadId = ref;
+          fieldCount += 1;
+        } else {
+          norm.droppedLink(`${path}.changes.threadId`, "An unknown optional reference was removed.");
+        }
+      } else {
+        norm.droppedLink(`${path}.changes.threadId`, "An unknown optional reference was removed.");
       }
     }
     if (fieldCount === 0) {
-      malformed(path, "A quest update needs at least one field.", state);
+      norm.dropped(path, "A quest update has no retained fields.");
       return null;
     }
     return { op: "update", id: resolved, changes: built };
   }
-  malformed(path, "The quest operation is not valid.", state);
+  norm.dropped(path, "The quest operation is not valid.");
   return null;
 }
 
@@ -782,118 +1009,300 @@ function parseFactOp(
   raw: unknown,
   currentIndex: number,
   path: string,
-  state: ValidationState,
+  stores: Record<RecordKind, KindStore>,
+  context: RecordsValidationContext,
+  norm: Normalizer,
 ): ValidatedChanges["facts"][number] | null {
   if (!isPlainObject(raw)) {
-    malformed(path, "The fact operation was not an object.", state);
+    norm.dropped(path, "The fact operation was not an object.");
     return null;
   }
-  if (raw.op === "close") {
+  const op = normalizeFactOp(raw.op);
+  if (op !== null && typeof raw.op === "string" && raw.op !== op) {
+    norm.normalized(`${path}.op`, "The fact operation was normalized.");
+  }
+  if (op === "close") {
     if (hasProtectedKey(raw, FACT_CLOSE_KEYS)) {
-      malformed(path, "A fact operation with a protected field was removed.", state);
+      norm.dropped(path, "A fact operation with a protected field was removed.");
       return null;
     }
-    const resolved = resolveRequiredRef("fact", raw.id, state.stores);
+    const resolved = resolveRequiredRef("fact", raw.id, stores, norm, `${path}.id`);
     if (!resolved) {
-      malformed(path, "A fact close target was not found.", state);
+      norm.dropped(path, "A fact close target was not found.");
       return null;
     }
-    const record = state.stores.fact.records.get(resolved);
+    const record = stores.fact.records.get(resolved);
     if ((record?.status ?? "active") !== "active") {
-      malformed(path, "A fact that is not active cannot be closed.", state);
+      norm.dropped(path, "A fact that is not active cannot be closed.");
       return null;
     }
     record!.status = "closed";
     return { op: "close", id: resolved };
   }
-  if (raw.op === "add") {
+  if (op === "add") {
     if (hasProtectedKey(raw, FACT_ADD_KEYS)) {
-      malformed(path, "A fact operation with a protected field was removed.", state);
+      norm.dropped(path, "A fact operation with a protected field was removed.");
       return null;
     }
-    if (!validText(raw.text, PROBE_LIMITS.factTextMax)) {
-      malformed(path, "The fact text is not valid.", state);
+    if (typeof raw.op === "string" && normalizeEnumToken(raw.op) !== raw.op) {
+      // Accepted alias or enum normalization.
+    }
+    const text = normalizedRequiredText(raw.text, `${path}.text`, PROBE_LIMITS.factTextMax, norm);
+    if (text === null) {
+      norm.dropped(path, "The fact text is not valid.");
       return null;
     }
-    if (raw.kind !== undefined) {
-      if (typeof raw.kind !== "string" || !FACT_KINDS.includes(raw.kind as FactKind)) {
-        malformed(path, "The fact kind is not valid.", state);
-        return null;
-      }
+    const kindToken = normalizeEnumToken(raw.kind);
+    let kind: FactKind;
+    if (kindToken === null || !FACT_KINDS.includes(kindToken as FactKind)) {
+      kind = "scene";
+      const retired = kindToken === "revelation" || kindToken === "other";
+      norm.normalized(
+        `${path}.kind`,
+        retired ? "A retired fact kind became scene." : "A missing or unknown fact kind became scene.",
+      );
+    } else if (raw.kind !== kindToken) {
+      kind = kindToken as FactKind;
+      norm.normalized(`${path}.kind`, "The fact kind was normalized.");
+    } else {
+      kind = kindToken as FactKind;
     }
     let about: string | undefined;
     if (raw.about !== undefined) {
-      const resolved = resolveOptionalAnyRef(raw.about, state.stores);
+      const resolved = resolveOptionalAnyRef(raw.about, stores, context, norm, `${path}.about`);
       if (resolved.value !== undefined) about = resolved.value;
-      if (resolved.dropped) state.dropLink(`${path}.about`, "An unknown optional reference was removed.");
+      else if (resolved.dropped) {
+        norm.droppedLink(`${path}.about`, "An unknown optional reference was removed.");
+      }
     }
-    const id = assignRecordId("fact", state.context.probeId, currentIndex);
-    state.stores.fact.records.set(id, { status: "active" });
+    const id = assignRecordId("fact", context.probeId, currentIndex);
+    stores.fact.records.set(id, { status: "active" });
     return {
       op: "add",
       id,
-      text: raw.text,
-      ...(raw.kind !== undefined ? { kind: raw.kind as FactKind } : {}),
+      text,
+      kind,
       ...(about !== undefined ? { about } : {}),
     };
   }
-  malformed(path, "The fact operation is not valid.", state);
+  norm.dropped(path, "The fact operation is not valid.");
   return null;
 }
 
-function parseScene(raw: unknown, state: ValidationState): ValidatedSceneChange {
+function parseScene(
+  raw: unknown,
+  stores: Record<RecordKind, KindStore>,
+  context: RecordsValidationContext,
+  norm: Normalizer,
+): ValidatedSceneChange {
   const fallbackLocation =
-    state.context.opening || !state.context.parentSceneLocation
-      ? "Location not recorded"
-      : state.context.parentSceneLocation;
+    context.opening || !context.parentSceneLocation ? "Location not recorded" : context.parentSceneLocation;
   let location = fallbackLocation;
   let present: string[] | undefined;
+  let newScene: boolean | undefined;
   if (isPlainObject(raw)) {
     if (hasProtectedKey(raw, SCENE_KEYS)) {
-      state.drop("records.scene", "A scene with a protected field was removed.");
+      norm.dropped("records.scene", "A scene with a protected field was removed.");
     } else {
-      if (validText(raw.location, PROBE_LIMITS.sceneLocationMax)) {
-        location = raw.location;
+      if (raw.location === undefined || raw.location === null) {
+        norm.dropped("records.scene.location", "The scene location was replaced by the previous location.");
+      } else if (typeof raw.location === "string") {
+        const text = normalizedRequiredText(
+          raw.location,
+          "records.scene.location",
+          PROBE_LIMITS.sceneLocationMax,
+          norm,
+        );
+        if (text !== null) location = text;
+        else
+          norm.dropped("records.scene.location", "The scene location was replaced by the previous location.");
       } else {
-        state.drop("records.scene.location", "The scene location was replaced by the previous location.");
+        norm.dropped("records.scene.location", "The scene location was replaced by the previous location.");
       }
       if (Object.prototype.hasOwnProperty.call(raw, "present") && raw.present !== undefined) {
-        if (!Array.isArray(raw.present)) {
-          state.dropLink("records.scene.present", "An invalid present list was removed.");
+        if (raw.present === null) {
+          norm.normalized("records.scene.present", "An optional null list was omitted.");
+        } else if (!Array.isArray(raw.present)) {
+          norm.droppedLink("records.scene.present", "An invalid present list was removed.");
         } else {
           const resolvedList: string[] = [];
           raw.present.forEach((entry, entryIndex) => {
             if (entryIndex >= PROBE_LIMITS.scenePresentMax) {
-              state.dropLink(
+              norm.droppedLink(
                 `records.scene.present[${entryIndex}]`,
                 "A present entry over the limit was removed.",
               );
               return;
             }
-            if (entry === PLAYER_REF) {
-              resolvedList.push(PLAYER_REF);
-              return;
-            }
-            if (typeof entry === "string") {
-              const resolved = resolveOptionalRef("npc", entry, state.stores);
-              if (resolved.value !== undefined) {
-                resolvedList.push(resolved.value);
-                return;
-              }
-            }
-            state.dropLink(
+            const resolved = resolvePlayerTarget(
+              entry,
+              stores,
+              context,
+              norm,
               `records.scene.present[${entryIndex}]`,
-              "An unknown present reference was removed.",
             );
+            if (resolved.value !== undefined) resolvedList.push(resolved.value);
+            else if (resolved.dropped) {
+              norm.droppedLink(
+                `records.scene.present[${entryIndex}]`,
+                "An unknown present reference was removed.",
+              );
+            }
           });
           present = resolvedList;
         }
       }
+      if (raw.newScene !== undefined && raw.newScene !== null) {
+        if (typeof raw.newScene === "boolean") newScene = raw.newScene;
+        else norm.dropped("records.scene.newScene", "newScene must be a boolean and was treated as false.");
+      } else if (raw.newScene === null) {
+        norm.normalized("records.scene.newScene", "An optional null field was omitted.");
+      }
     }
   } else {
-    state.drop("records.scene.location", "The scene was not valid, so the previous location was kept.");
+    norm.dropped("records.scene.location", "The scene was not valid, so the previous location was kept.");
   }
-  return { location, ...(present !== undefined ? { present } : {}) };
+  return {
+    location,
+    ...(present !== undefined ? { present } : {}),
+    ...(newScene === true ? { newScene: true } : {}),
+  };
+}
+
+function normalizeIdeaText(
+  kind: "say" | "do",
+  rawText: string,
+  path: string,
+  norm: Normalizer,
+): TurnSuggestion | null {
+  let text = rawText;
+  if (codePointLength(text) > PROBE_LIMITS.suggestionTextMax) {
+    text = truncateModelText(text, PROBE_LIMITS.suggestionTextMax);
+    norm.normalized(`${path}.text`, "Text was shortened to its code point limit.");
+  }
+  if (text.trim().length === 0) return null;
+  if (kind === "say") {
+    const stripped = stripOneWrappingQuotePair(text);
+    if (stripped !== text.trim()) {
+      norm.normalized(`${path}.text`, "One wrapping quote pair was removed from the Say Idea.");
+    }
+    text = stripped;
+    if (text.trim().length === 0) return null;
+    if (isSayCommand(text)) {
+      norm.normalized(`${path}.kind`, "A Say Idea that starts with a command became a Do Idea.");
+      return { kind: "do", text: text.trim() };
+    }
+    return { kind: "say", text: text.trim() };
+  }
+  return { kind: "do", text: text.trim() };
+}
+
+function parseThreadList(raw: unknown, path: string, norm: Normalizer, dropOnOpening: boolean): string[] {
+  if (dropOnOpening) {
+    if (raw !== undefined && (Array.isArray(raw) ? raw.length > 0 : raw !== null)) {
+      norm.dropped(path, "Thread closure is dropped on the opening.");
+    }
+    return [];
+  }
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    norm.dropped(path, "The thread list was not an array and was cleared.");
+    return [];
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  raw.forEach((entry, index) => {
+    const entryPath = `${path}[${index}]`;
+    if (index >= 3) {
+      norm.dropped(entryPath, "A thread list entry over the limit was removed.");
+      return;
+    }
+    if (typeof entry !== "string") {
+      norm.dropped(entryPath, "The thread id was not a string.");
+      return;
+    }
+    const trimmed = entry.trim();
+    if (!THREAD_ID_PATTERN.test(trimmed)) {
+      norm.dropped(entryPath, "The thread id is not valid.");
+      return;
+    }
+    if (trimmed !== entry) norm.normalized(entryPath, "The thread id was trimmed.");
+    if (seen.has(trimmed)) {
+      norm.normalized(entryPath, "A duplicate thread id was removed.");
+      return;
+    }
+    seen.add(trimmed);
+    result.push(trimmed);
+  });
+  return result;
+}
+
+export function suggestionsForCheckOffer(
+  suggestions: readonly TurnSuggestion[],
+  hasCheckOffer: boolean,
+): TurnSuggestion[] {
+  return hasCheckOffer ? [] : [...suggestions];
+}
+
+interface ValidationSlot {
+  raw: unknown;
+  index: number;
+  currentIndex: number;
+  path: string;
+}
+
+function npcCreateCandidate(raw: unknown): boolean {
+  if (!isPlainObject(raw)) return false;
+  if (normalizeOp(raw.op) !== "create") return false;
+  if (hasProtectedKey(raw, NPC_CREATE_KEYS)) return false;
+  const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+  if (!LOCAL_REF_PATTERNS.npc.test(ref)) return false;
+  if (typeof raw.name !== "string" || raw.name.trim().length === 0) return false;
+  if (typeof raw.knownToPlayer !== "boolean") return false;
+  for (const key of ["role", "summary", "appearance", "speech", "want", "nextAction", "status"]) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    const value = raw[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string" || value.trim().length === 0) return false;
+  }
+  return true;
+}
+
+function questCreateCandidate(raw: unknown): boolean {
+  if (!isPlainObject(raw)) return false;
+  if (normalizeOp(raw.op) !== "create") return false;
+  if (hasProtectedKey(raw, QUEST_CREATE_KEYS)) return false;
+  const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+  if (!LOCAL_REF_PATTERNS.quest.test(ref)) return false;
+  if (typeof raw.title !== "string" || raw.title.trim().length === 0) return false;
+  const kind = normalizeEnumToken(raw.kind);
+  if (kind === null || !QUEST_KINDS.includes(kind as QuestKind)) return false;
+  if (typeof raw.objective !== "string" || raw.objective.trim().length === 0) return false;
+  if (raw.status !== undefined && raw.status !== null) {
+    const status = normalizeQuestStatus(raw.status);
+    if (status !== "offered" && status !== "active") return false;
+  }
+  if (raw.stakes !== undefined && raw.stakes !== null) {
+    if (typeof raw.stakes !== "string" || raw.stakes.trim().length === 0) return false;
+  }
+  return true;
+}
+
+function collectDuplicateRefs(rawList: readonly ValidationSlot[], kind: "npc" | "quest"): Set<string> {
+  const counts = new Map<string, number>();
+  for (const slot of rawList) {
+    if (!isPlainObject(slot.raw)) continue;
+    if (normalizeOp(slot.raw.op) !== "create") continue;
+    if (typeof slot.raw.ref !== "string") continue;
+    const ref = slot.raw.ref.trim();
+    if (!LOCAL_REF_PATTERNS[kind].test(ref)) continue;
+    counts.set(ref, (counts.get(ref) ?? 0) + 1);
+  }
+  const duplicates = new Set<string>();
+  for (const [ref, count] of counts) {
+    if (count > 1) duplicates.add(ref);
+  }
+  return duplicates;
 }
 
 export function validateRecordsResponse(
@@ -919,119 +1328,243 @@ export function validateRecordsResponse(
     return { ok: false, value: null, formatErrors, semanticErrors: [], notices: [] };
   }
   const notices: Notice[] = [];
-  const drop = (path: string, message: string) => {
-    notices.push(makeNotice("records_item_dropped", path, message));
-  };
-  const dropLink = (path: string, message: string) => {
-    notices.push(makeNotice("records_item_dropped", path, message));
-  };
+  const norm = makeNormalizer(notices);
+  const allowedTop = new Set<string>([...RECORDS_TOP_LEVEL_KEYS, ...RECORDS_OPTIONAL_TOP_LEVEL_KEYS]);
   for (const key of Object.keys(input)) {
-    if ((RECORDS_TOP_LEVEL_KEYS as readonly string[]).includes(key)) continue;
-    drop(`records.${key}`, "An unknown top-level field was removed.");
+    if (allowedTop.has(key)) continue;
+    norm.dropped(`records.${key}`, "An unknown top-level field was removed.");
   }
   let recap = "";
   if (typeof input.recap === "string") {
-    recap = codePointsAtMost(input.recap, PROBE_LIMITS.recapMax)
-      ? input.recap
-      : truncateCodePoints(input.recap, PROBE_LIMITS.recapMax);
+    if (codePointLength(input.recap) > PROBE_LIMITS.recapMax) {
+      recap = truncateModelText(input.recap, PROBE_LIMITS.recapMax);
+      norm.normalized("records.recap", "The recap was shortened to its code point limit.");
+    } else {
+      recap = input.recap;
+    }
   } else {
-    drop("records.recap", "The recap was not a string and was cleared.");
+    norm.dropped("records.recap", "The recap was not a string and was cleared.");
   }
   let usedComplication = false;
   if (typeof input.usedComplication === "boolean") {
     usedComplication = input.usedComplication;
   } else {
-    drop("records.usedComplication", "Used complication must be true or false.");
+    norm.dropped("records.usedComplication", "Used complication must be true or false.");
   }
   const suggestions: TurnSuggestion[] = [];
   if (!Array.isArray(input.suggestions)) {
-    drop("records.suggestions", "Suggestions must be a list.");
+    norm.dropped("records.suggestions", "Suggestions must be a list.");
   } else {
     input.suggestions.forEach((raw, index) => {
       const path = `records.suggestions[${index}]`;
       if (index >= PROBE_LIMITS.suggestionsMax) {
-        drop(path, "An Idea over the limit was removed.");
+        norm.dropped(path, "An Idea over the limit was removed.");
         return;
       }
       if (!isPlainObject(raw)) {
-        drop(path, "The Idea was not an object.");
+        norm.dropped(path, "The Idea was not an object.");
         return;
       }
-      if (
-        typeof raw.kind !== "string" ||
-        !SUGGESTION_KINDS.includes(raw.kind as TurnSuggestion["kind"]) ||
-        !validText(raw.text, PROBE_LIMITS.suggestionTextMax)
-      ) {
-        drop(path, "The Idea fields are not valid.");
+      const kind = normalizeEnumWithNotice(raw.kind, `${path}.kind`, normalizeEnumToken, norm);
+      if (kind === null || !SUGGESTION_KINDS.includes(kind as TurnSuggestion["kind"])) {
+        norm.dropped(path, "The Idea kind is not valid.");
         return;
       }
-      suggestions.push({ kind: raw.kind as TurnSuggestion["kind"], text: raw.text });
+      if (typeof raw.text !== "string") {
+        norm.dropped(path, "The Idea text is not valid.");
+        return;
+      }
+      if (codePointLength(raw.text) > PROBE_LIMITS.suggestionTextMax) {
+        norm.normalized(`${path}.text`, "Text was shortened to its code point limit.");
+      }
+      const bounded = truncateModelText(raw.text, PROBE_LIMITS.suggestionTextMax);
+      const idea = normalizeIdeaText(kind as "say" | "do", bounded, path, norm);
+      if (idea === null) {
+        norm.dropped(path, "The Idea fields are not valid.");
+        return;
+      }
+      suggestions.push(idea);
     });
   }
+  if (context.checkPending === true && suggestions.length > 0) {
+    suggestions.length = 0;
+    norm.normalized("records.suggestions", "Ideas were removed because a roll is pending.");
+  }
+
   let opIndex = 0;
-  const nextIndex = () => {
-    const value = opIndex;
-    opIndex += 1;
-    return value;
-  };
-  const state: ValidationState = {
-    context,
-    stores: makeKindStores(context),
-    notices,
-    changes: { npcs: [], quests: [], facts: [], pressures: [] },
-    nextIndex,
-    drop,
-    dropLink,
-    acceptedPressureCreates: 0,
-    budget: PROBE_LIMITS.opsTotalMax,
-  };
-  const parseSection = <T>(
-    section: "npcs" | "quests" | "facts" | "pressures",
-    parse: (raw: unknown, index: number, currentIndex: number, path: string) => T | null,
-  ): T[] => {
+  let budget = PROBE_LIMITS.opsTotalMax;
+  const prepareSlots = (section: "npcs" | "pressures" | "quests" | "facts"): ValidationSlot[] => {
     const rawList = input[section];
     if (!Array.isArray(rawList)) {
-      drop(`records.${section}`, "The records section was not a list.");
+      norm.dropped(`records.${section}`, "The records section was not a list.");
       return [];
     }
-    const accepted: T[] = [];
+    const slots: ValidationSlot[] = [];
     rawList.forEach((raw, index) => {
       const path = `records.${section}[${index}]`;
       if (index >= PROBE_LIMITS.opsPerKindMax) {
-        drop(path, "An operation over the kind limit was removed.");
+        norm.dropped(path, "An operation over the kind limit was removed.");
         return;
       }
-      const currentIndex = nextIndex();
-      if (state.budget <= 0) {
-        drop(path, "An operation over the total limit was removed.");
+      const currentIndex = opIndex;
+      opIndex += 1;
+      if (budget <= 0) {
+        norm.dropped(path, "An operation over the total limit was removed.");
         return;
       }
-      state.budget -= 1;
-      const parsed = parse(raw, index, currentIndex, path);
-      if (parsed !== null) accepted.push(parsed);
+      budget -= 1;
+      slots.push({ raw, index, currentIndex, path });
     });
-    return accepted;
+    return slots;
   };
-  state.changes.npcs = parseSection("npcs", (raw, index, currentIndex, path) =>
-    parseNpcOp(raw, index, currentIndex, path, state),
-  );
-  state.changes.pressures = parseSection("pressures", (raw, index, currentIndex, path) =>
-    parsePressureOp(raw, index, currentIndex, path, state),
-  );
-  state.changes.quests = parseSection("quests", (raw, index, currentIndex, path) =>
-    parseQuestOp(raw, index, currentIndex, path, state),
-  );
-  state.changes.facts = parseSection("facts", (raw, _index, currentIndex, path) =>
-    parseFactOp(raw, currentIndex, path, state),
-  );
-  state.changes.scene = parseScene(input.scene, state);
+
+  // Slots consume operation indexes and total budget in the original section
+  // order: npcs, pressures, quests, facts.
+  const npcSlots = prepareSlots("npcs");
+  const pressureSlots = prepareSlots("pressures");
+  const questSlots = prepareSlots("quests");
+  const factSlots = prepareSlots("facts");
+
+  const normalizeImplicitOp = (slots: ValidationSlot[], kind: "npc" | "quest" | "fact"): void => {
+    for (const slot of slots) {
+      const inferred = implicitOpFor(kind, slot.raw);
+      if (inferred === null) continue;
+      slot.raw = { ...(slot.raw as Record<string, unknown>), op: inferred };
+      norm.normalized(
+        `${slot.path}.op`,
+        inferred === "add"
+          ? "A missing operation was treated as add."
+          : "A missing operation was treated as create.",
+      );
+    }
+  };
+  normalizeImplicitOp(npcSlots, "npc");
+  normalizeImplicitOp(questSlots, "quest");
+  normalizeImplicitOp(factSlots, "fact");
+
+  const stores = makeKindStores(context);
+  const duplicateRefs = {
+    npc: collectDuplicateRefs(npcSlots, "npc"),
+    quest: collectDuplicateRefs(questSlots, "quest"),
+  };
+
+  // Bind scalar-valid local creates first, regardless of where references
+  // appear in the response.
+  const prebound = new Map<ValidationSlot, { kind: "npc" | "quest"; ref: string; id: string }>();
+  for (const slot of npcSlots) {
+    if (!npcCreateCandidate(slot.raw)) continue;
+    const raw = slot.raw as Record<string, unknown>;
+    const ref = (raw.ref as string).trim();
+    if (duplicateRefs.npc.has(ref)) continue;
+    const id = assignRecordId("npc", context.probeId, slot.currentIndex);
+    stores.npc.localRefs.set(ref, id);
+    stores.npc.records.set(id, {});
+    prebound.set(slot, { kind: "npc", ref, id });
+  }
+  for (const slot of questSlots) {
+    if (!questCreateCandidate(slot.raw)) continue;
+    const raw = slot.raw as Record<string, unknown>;
+    const ref = (raw.ref as string).trim();
+    if (duplicateRefs.quest.has(ref)) continue;
+    const id = assignRecordId("quest", context.probeId, slot.currentIndex);
+    const status =
+      raw.status !== undefined && raw.status !== null
+        ? (normalizeQuestStatus(raw.status) as "offered" | "active")
+        : "offered";
+    stores.quest.localRefs.set(ref, id);
+    stores.quest.records.set(id, { status });
+    prebound.set(slot, { kind: "quest", ref, id });
+  }
+
+  const changes: ValidatedChanges = {
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    threads: { advanced: [], closed: [] },
+  };
+
+  const isOpCreate = (slot: ValidationSlot): boolean =>
+    isPlainObject(slot.raw) && normalizeOp(slot.raw.op) === "create";
+
+  const npcCreateSlots = npcSlots.filter((slot) => isOpCreate(slot));
+  const npcOtherSlots = npcSlots.filter((slot) => !isOpCreate(slot));
+  for (const slot of npcCreateSlots) {
+    const parsed = parseNpcOp(
+      slot.raw,
+      slot.index,
+      slot.currentIndex,
+      slot.path,
+      stores,
+      context,
+      norm,
+      duplicateRefs.npc,
+    );
+    if (parsed !== null) changes.npcs.push(parsed);
+  }
+  for (const slot of npcOtherSlots) {
+    const parsed = parseNpcOp(
+      slot.raw,
+      slot.index,
+      slot.currentIndex,
+      slot.path,
+      stores,
+      context,
+      norm,
+      duplicateRefs.npc,
+    );
+    if (parsed !== null) changes.npcs.push(parsed);
+  }
+
+  for (const slot of pressureSlots) {
+    const parsed = parsePressureInput(slot.raw, slot.path, stores, norm);
+    if (parsed !== null) changes.pressures.push(parsed);
+  }
+
+  const questCreateSlots = questSlots.filter((slot) => isOpCreate(slot));
+  const questOtherSlots = questSlots.filter((slot) => !isOpCreate(slot));
+  for (const slot of questCreateSlots) {
+    const parsed = parseQuestOp(
+      slot.raw,
+      slot.currentIndex,
+      slot.path,
+      stores,
+      context,
+      norm,
+      duplicateRefs.quest,
+    );
+    if (parsed !== null) changes.quests.push(parsed);
+  }
+  for (const slot of questOtherSlots) {
+    const parsed = parseQuestOp(
+      slot.raw,
+      slot.currentIndex,
+      slot.path,
+      stores,
+      context,
+      norm,
+      duplicateRefs.quest,
+    );
+    if (parsed !== null) changes.quests.push(parsed);
+  }
+
+  for (const slot of factSlots) {
+    const parsed = parseFactOp(slot.raw, slot.currentIndex, slot.path, stores, context, norm);
+    if (parsed !== null) changes.facts.push(parsed);
+  }
+
+  changes.threads = {
+    advanced: parseThreadList(input.advanced, "records.advanced", norm, false),
+    closed: parseThreadList(input.closedThreads, "records.closedThreads", norm, context.opening),
+  };
+  changes.scene = parseScene(input.scene, stores, context, norm);
   return {
     ok: true,
     value: {
       recap,
       suggestions,
       usedComplication,
-      changes: state.changes,
+      changes,
     },
     formatErrors: [],
     semanticErrors: [],
@@ -1043,8 +1576,6 @@ export function responseRequiresRepair(result: RecordsValidationResult): boolean
   return !result.ok;
 }
 
-// Keep the helper import used for linting of the id pattern when tests build
-// fixture references.
 export const RECORD_REF_PATTERNS = {
   npc: NPC_ID_PATTERN,
   quest: QUEST_ID_PATTERN,

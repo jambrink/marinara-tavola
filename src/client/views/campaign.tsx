@@ -28,6 +28,7 @@ import {
   formatPressureClock,
   generateRequestId,
   getCorrectionDraft,
+  groupQuestsByStatus,
   keepsPendingCorrectionRequest,
   nextCorrectionRequestId,
   npcPeopleName,
@@ -709,14 +710,10 @@ export function CampaignView({
         )
       ) : null}
 
-      {tab === "quests" ? (
-        snapshot.quests.length === 0 ? (
-          <p className="tavola-muted" data-testid="quests-empty">
-            No quests are recorded.
-          </p>
-        ) : (
-          <ul className="tavola-card-list" data-testid="quests-list">
-            {snapshot.quests.map((quest) => {
+      {tab === "quests"
+        ? (() => {
+            const groups = groupQuestsByStatus(snapshot.quests);
+            const renderQuest = (quest: TurnView["stateAfter"]["quests"][number]) => {
               const linkedPressureId =
                 currentPlans?.quests?.find((entry) => entry.id === quest.id)?.pressureId ?? "";
               const baseValues: Record<string, string> = {
@@ -762,10 +759,44 @@ export function CampaignView({
                   {renderCorrection("quest", quest.id, baseValues)}
                 </li>
               );
-            })}
-          </ul>
-        )
-      ) : null}
+            };
+            if (groups.leads.length === 0 && groups.quests.length === 0) {
+              return (
+                <p className="tavola-muted" data-testid="quests-empty">
+                  No leads or quests are recorded.
+                </p>
+              );
+            }
+            return (
+              <>
+                <section aria-labelledby="tavola-leads-heading" data-testid="leads-section">
+                  <h4 id="tavola-leads-heading">Leads</h4>
+                  {groups.leads.length === 0 ? (
+                    <p className="tavola-muted" data-testid="leads-empty">
+                      No leads are recorded.
+                    </p>
+                  ) : (
+                    <ul className="tavola-card-list" data-testid="leads-list">
+                      {groups.leads.map((quest) => renderQuest(quest))}
+                    </ul>
+                  )}
+                </section>
+                <section aria-labelledby="tavola-quests-heading" data-testid="quests-section">
+                  <h4 id="tavola-quests-heading">Quests</h4>
+                  {groups.quests.length === 0 ? (
+                    <p className="tavola-muted" data-testid="quests-empty">
+                      No quests are recorded.
+                    </p>
+                  ) : (
+                    <ul className="tavola-card-list" data-testid="quests-list">
+                      {groups.quests.map((quest) => renderQuest(quest))}
+                    </ul>
+                  )}
+                </section>
+              </>
+            );
+          })()
+        : null}
 
       {tab === "world" ? (
         <>
@@ -888,6 +919,49 @@ export function CampaignView({
                     </ul>
                   </li>
                 ) : null}
+                {currentPlans.plan ? (
+                  <li className="tavola-card" data-testid="story-plan-card">
+                    <details className="tavola-details" data-testid="story-plan">
+                      <summary>Story plan (spoilers)</summary>
+                      <div className="tavola-stack">
+                        <p>
+                          <span className="tavola-label">Hook:</span> {display(currentPlans.plan.hook)}
+                        </p>
+                        <p>
+                          <span className="tavola-label">Opening:</span> {display(currentPlans.plan.opening)}
+                        </p>
+                        <p>
+                          <span className="tavola-label">Acts:</span> {currentPlans.plan.actCount} ·{" "}
+                          <span className="tavola-label">Idle acts:</span> {currentPlans.plan.idleActs}
+                        </p>
+                        {currentPlans.plan.lastReplanAttemptStoryPoint === null ? null : (
+                          <p>
+                            <span className="tavola-label">Last failed replan:</span> story point{" "}
+                            {currentPlans.plan.lastReplanAttemptStoryPoint}
+                          </p>
+                        )}
+                        <ul className="tavola-notice-list" data-testid="story-plan-threads">
+                          {currentPlans.plan.threads.map((thread) => (
+                            <li key={thread.id} data-testid={`story-plan-thread-${thread.id}`}>
+                              <span className="tavola-label">
+                                {thread.id}: {thread.title}
+                              </span>
+                              <p>Objective: {thread.objective}</p>
+                              <p>Lead: {thread.lead}</p>
+                              {thread.contact ? <p>Contact: {thread.contact}</p> : null}
+                              <p>Secret: {thread.secret}</p>
+                              <p className="tavola-muted">
+                                Progress: story point {thread.lastProgressStoryPoint} · act{" "}
+                                {thread.lastProgressAct} · pushes {thread.pushes} ·{" "}
+                                {thread.inPlay ? "in play" : "not in play"}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </details>
+                  </li>
+                ) : null}
                 {currentPlans.pressures.length === 0 ? (
                   <li className="tavola-muted" data-testid="pressures-empty">
                     No pressures are recorded.
@@ -917,16 +991,16 @@ export function CampaignView({
                             <span className="tavola-label">Goal:</span> {pressure.goal}
                           </p>
                           <p>
-                            <span className="tavola-label">Next move:</span> {pressure.nextMove}
-                          </p>
-                          <p>
                             <span className="tavola-label">Consequence:</span> {pressure.consequence}
                           </p>
-                          {pressure.actorId ? (
-                            <p>
-                              <span className="tavola-label">Actor:</span> {npcLabel(pressure.actorId)}
-                            </p>
-                          ) : null}
+                          <div data-testid="pressure-moves">
+                            <span className="tavola-label">Moves:</span>
+                            <ol className="tavola-list">
+                              {(pressure.moves ?? []).map((move, index) => (
+                                <li key={`${pressure.id}:move:${index}`}>{move}</li>
+                              ))}
+                            </ol>
+                          </div>
                           <p>
                             <span className="tavola-label">Cadence:</span> {pressure.cadence}
                           </p>
@@ -954,8 +1028,10 @@ export function CampaignView({
 
       {tab === "facts"
         ? (() => {
-            const activeFacts = snapshot.facts.filter((fact) => fact.status === "active");
-            const closedFacts = snapshot.facts.filter((fact) => fact.status !== "active");
+            const factSource =
+              showPlans && Array.isArray(currentPlans?.facts) ? currentPlans.facts : snapshot.facts;
+            const activeFacts = factSource.filter((fact) => fact.status === "active");
+            const closedFacts = factSource.filter((fact) => fact.status !== "active");
             if (activeFacts.length === 0 && closedFacts.length === 0) {
               return (
                 <p className="tavola-muted" data-testid="facts-empty">
@@ -1002,7 +1078,11 @@ export function CampaignView({
                   </ul>
                 )}
                 {closedFacts.length > 0 ? (
-                  <details className="tavola-details" data-testid="closed-facts">
+                  <details
+                    className="tavola-details"
+                    data-testid="closed-facts"
+                    open={showPlans ? true : undefined}
+                  >
                     <summary>Closed facts ({closedFacts.length})</summary>
                     <ul className="tavola-card-list">
                       {closedFacts.map((fact) => (

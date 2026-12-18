@@ -1,0 +1,822 @@
+import { codePointLength, truncateCodePoints } from "./canonical.ts";
+import type { Campaign } from "./campaign.ts";
+import type { ValidationIssue } from "./issues.ts";
+import type { QuestStatus, TurnActActionKind } from "./limits.ts";
+import {
+  CHILD_SAFETY_RULE,
+  DEFAULT_PROMPT_CHARACTER_BUDGET,
+  fitPromptBySteps,
+  type PromptFitResult,
+  type PromptFitStep,
+  type PromptMessage,
+} from "./prompt-base.ts";
+import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
+import type { ReplanTrigger } from "./plan.ts";
+import type { GuidedCharacter, GuidedProposal, GuidedSelection } from "./setup.ts";
+import type { PlanThread, WorldPlan } from "./world.ts";
+
+// M3 prompt builders: Plan, Replan, Pitch, Guided Propose, and Guided Refine.
+// Every builder measures actual JavaScript UTF-16 .length and shares the
+// deterministic cut engine from prompt-base.
+
+export const PLAN_SYSTEM_TEXT = [
+  "You create a hidden story plan for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences. Honor the saved Story pitch and campaign setup.",
+  "",
+  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
+  "",
+  "- hook and opening are at most 400 characters. hook is hidden GM truth; opening states the starting place and first situation.",
+  "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400.",
+  "- Titles and objectives are player-safe plain descriptions or names already in setup or pitch. Put new names only in the hidden lead and contact fields.",
+  "- Each lead is a concrete person, place, notice, or object. Each secret is the hidden truth of that thread.",
+  "- pressures has zero or one entry. Its name is at most 80 characters, goal and sign are at most 300, consequence is at most 400, and moves has four escalating strings of at most 300 characters each.",
+  "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
+  "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
+  "",
+  CHILD_SAFETY_RULE,
+].join("\n");
+
+export const REPLAN_SYSTEM_TEXT = [
+  "You revise the hidden live thread set for a solo tabletop role-playing campaign at the start of a fresh act. Return one JSON object only. Do not write story or Markdown fences. Do not edit the hook, opening, or pressure.",
+  "",
+  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret"?:string}]}',
+  "",
+  "- Return 1 to 3 ordered live threads. Existing ids keep or revise those threads. An omitted contact or secret preserves the old value.",
+  "- A new thread has no id and needs title, objective, lead, and secret. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400.",
+  "- Use recent recaps and actions to follow the player's interest. Preserve established secrets and events.",
+  "- When the eligibility reason is cold, retain by id every protected thread listed in the input.",
+  "- Keep titles and objectives player-safe. Hidden truth stays in secret.",
+  "",
+  CHILD_SAFETY_RULE,
+].join("\n");
+
+export const PITCH_SYSTEM_TEXT = [
+  "You write one player-safe Story pitch for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences.",
+  "",
+  'Shape: {"start":string,"hook":string,"play":string,"directions":[string,string]}',
+  "",
+  "- Each part is at most 400 characters. directions holds two or three short strings. The rendered plain text must be non-empty and at most 1200 characters.",
+  "- A pitch covers the start, the visible hook, the intended experience, and two or three possible directions.",
+  "- Include no campaign secrets, hidden plans, or story prose.",
+  "- When a previous pitch and feedback are present, keep what works and change what the feedback asks.",
+  "",
+  CHILD_SAFETY_RULE,
+].join("\n");
+
+export const GUIDED_SYSTEM_TEXT = [
+  "You help the player prepare a solo tabletop role-playing campaign. Return one JSON object only. Never propose a Story pitch, a hidden plan, or content boundaries.",
+  "",
+  'Shape: {"fields"?:{"title"?:string,"premise"?:string,"tone"?:string,"writingDirections"?:string,"playerName"?:string,"playerDescription"?:string},"characters":[{"name":string,"description":string,"hook":string,"drive":string}],"yourHook"?:string,"questions":[{"text":string,"options":[string,string,string]}]}',
+  "",
+  "- Suggest permitted setup fields from the setting and desired experience. Give 3 to 4 characters. Each name is at most 80 characters, description 600, hook 300, and drive 200. yourHook is optional and at most 300 characters.",
+  "- Give 2 to 3 questions about the player character's personality and morals. Each question is at most 240 characters and has three options of at most 200 characters each; free text is always available.",
+  "- Preserve user fields and chosen values unless the request asks to change them. Never propose content boundaries, a pitch, a plan, or story prose.",
+  "- In Refine, use the selected character, all answers, and feedback to revise the proposal.",
+  "",
+  CHILD_SAFETY_RULE,
+].join("\n");
+
+export interface SetupCutState {
+  omitWritingDirections: boolean;
+  premiseLimit: number | null;
+  toneLimit: number | null;
+  playerDescriptionLimit: number | null;
+  omitPremiseAndDescription: boolean;
+}
+
+function initialSetupCut(): SetupCutState {
+  return {
+    omitWritingDirections: false,
+    premiseLimit: null,
+    toneLimit: null,
+    playerDescriptionLimit: null,
+    omitPremiseAndDescription: false,
+  };
+}
+
+function setupViewFromCut(cut: SetupCutState): SetupView {
+  return {
+    omitWritingDirections: cut.omitWritingDirections,
+    premiseLimit: cut.omitPremiseAndDescription ? 0 : cut.premiseLimit,
+    toneLimit: cut.toneLimit,
+    playerDescriptionLimit: cut.omitPremiseAndDescription ? 0 : cut.playerDescriptionLimit,
+    omitPremiseAndDescription: cut.omitPremiseAndDescription,
+  };
+}
+
+function setupCutSteps<T extends { cut: SetupCutState }>(
+  prefix: string,
+  includeOmit: boolean,
+  includeTone: boolean,
+  includeWritingDirections: boolean,
+): PromptFitStep<T>[] {
+  const steps: PromptFitStep<T>[] = [];
+  if (includeWritingDirections) {
+    steps.push({
+      code: `${prefix}:omit_writing_directions`,
+      apply: (state) => {
+        if (state.cut.omitWritingDirections) return false;
+        state.cut.omitWritingDirections = true;
+        return true;
+      },
+    });
+  }
+  steps.push({
+    code: `${prefix}:compact_setup_1000`,
+    apply: (state) => {
+      if (state.cut.omitPremiseAndDescription) return false;
+      if (state.cut.premiseLimit === 300 || state.cut.premiseLimit === 1000) return false;
+      state.cut.premiseLimit = 1000;
+      state.cut.playerDescriptionLimit = 1000;
+      if (includeTone) state.cut.toneLimit = 300;
+      return true;
+    },
+  });
+  steps.push({
+    code: `${prefix}:compact_setup_300`,
+    apply: (state) => {
+      if (state.cut.omitPremiseAndDescription) return false;
+      if (state.cut.premiseLimit === 300) return false;
+      state.cut.premiseLimit = 300;
+      state.cut.playerDescriptionLimit = 300;
+      if (includeTone) state.cut.toneLimit = 300;
+      return true;
+    },
+  });
+  if (includeOmit) {
+    steps.push({
+      code: `${prefix}:omit_description`,
+      apply: (state) => {
+        if (state.cut.omitPremiseAndDescription) return false;
+        state.cut.omitPremiseAndDescription = true;
+        return true;
+      },
+    });
+  }
+  return steps;
+}
+
+export interface PromptBuildOptions {
+  maxCharacters?: number;
+  repair?: { previousOutput: string; formatErrors: ValidationIssue[] };
+}
+
+function appendRepair(
+  messages: PromptMessage[],
+  kind: RepairKind,
+  repair: PromptBuildOptions["repair"],
+): PromptMessage[] {
+  if (!repair) return messages;
+  return [...messages, repairTurn(kind, repair.previousOutput, repair.formatErrors)];
+}
+
+export interface PlanPromptInput {
+  campaign: Campaign;
+  pitch: string;
+}
+
+interface PlanState {
+  cut: SetupCutState;
+  repair?: PromptBuildOptions["repair"];
+}
+
+function renderPlanMessages(input: PlanPromptInput, state: PlanState): PromptMessage[] {
+  const messages: PromptMessage[] = [
+    { role: "system", content: PLAN_SYSTEM_TEXT },
+    { role: "user", content: campaignSection(input.campaign, setupViewFromCut(state.cut)) },
+    { role: "user", content: `Saved Story pitch:\n${input.pitch}` },
+  ];
+  return appendRepair(messages, "plan", state.repair);
+}
+
+export function buildPlanMessages(input: PlanPromptInput): PromptMessage[] {
+  return renderPlanMessages(input, { cut: initialSetupCut() });
+}
+
+export function fitPlanMessages(input: PlanPromptInput, options: PromptBuildOptions = {}): PromptFitResult {
+  const state: PlanState = { cut: initialSetupCut(), ...(options.repair ? { repair: options.repair } : {}) };
+  const steps = setupCutSteps<PlanState>("plan", true, false, true);
+  const result = fitPromptBySteps({
+    state,
+    render: (current) => renderPlanMessages(input, current),
+    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    steps,
+  });
+  return result;
+}
+
+export interface ReplanPromptPresent {
+  id: string;
+  name?: string | null;
+}
+
+export interface ReplanPromptQuest {
+  id: string;
+  title: string;
+  status: QuestStatus;
+  threadId?: string;
+  objective?: string;
+}
+
+export interface ReplanPromptInput {
+  campaign: Campaign;
+  plan: WorldPlan;
+  trigger: ReplanTrigger;
+  protectedThreadIds?: readonly string[];
+  scene: { location: string; present: readonly ReplanPromptPresent[] };
+  openQuests: readonly ReplanPromptQuest[];
+  recaps: readonly { storyPoint: number; recap: string }[];
+  previousActions?: readonly { kind: TurnActActionKind; text: string }[];
+  action: { kind: TurnActActionKind; text: string };
+}
+
+interface ReplanState {
+  cut: SetupCutState;
+  recaps: { storyPoint: number; recap: string }[];
+  previousActions: { kind: TurnActActionKind; text: string }[];
+  presentIdsOnly: boolean;
+  omitLinkedQuests: boolean;
+  sideSecretsRemoved: boolean;
+  mainSecretRemoved: boolean;
+  mainContactRemoved: boolean;
+  repair?: PromptBuildOptions["repair"];
+}
+
+function renderReplanThread(thread: PlanThread, index: number, state: ReplanState): string {
+  const isMain = index === 0;
+  const parts = [`- ${thread.id}: ${thread.title} | objective: ${thread.objective} | lead: ${thread.lead}`];
+  if (!state.sideSecretsRemoved || isMain) {
+    if (thread.contact !== undefined && (!isMain || !state.mainContactRemoved)) {
+      parts.push(`contact: ${thread.contact}`);
+    }
+  }
+  if (!state.sideSecretsRemoved || isMain) {
+    if (thread.secret.length > 0 && (!isMain || !state.mainSecretRemoved)) {
+      parts.push(`secret: ${thread.secret}`);
+    }
+  }
+  return parts.join(" | ");
+}
+
+function actionLine(kind: TurnActActionKind, text: string): string {
+  return `${kind === "say" ? "Say" : "Do"}: ${text}`;
+}
+
+function renderReplanMessages(input: ReplanPromptInput, state: ReplanState): PromptMessage[] {
+  const messages: PromptMessage[] = [
+    { role: "system", content: REPLAN_SYSTEM_TEXT },
+    { role: "user", content: campaignSection(input.campaign, setupViewFromCut(state.cut)) },
+  ];
+  const sections: string[] = [];
+  const protectedIds = input.protectedThreadIds ?? [];
+  const reasonParts = [
+    `Eligibility reason: ${input.trigger === "no_thread" ? "no live threads" : "a cold thread"}.`,
+  ];
+  if (protectedIds.length > 0) {
+    reasonParts.push(`Protected thread ids to retain: ${protectedIds.join(", ")}.`);
+  }
+  sections.push(reasonParts.join("\n"));
+  sections.push(`Story hook:\n${input.plan.hook}`);
+  sections.push(
+    [
+      "Live threads:",
+      ...input.plan.threads.map((thread, index) => renderReplanThread(thread, index, state)),
+    ].join("\n"),
+  );
+  const present = input.scene.present.map((entry) =>
+    state.presentIdsOnly ? entry.id : entry.name ? `${entry.id}: ${entry.name}` : entry.id,
+  );
+  sections.push(`Scene: ${input.scene.location}\nPresent: ${present.join(", ") || "(none)"}`);
+  const openQuests = input.openQuests
+    .filter(
+      (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
+    )
+    .slice(0, 3);
+  if (!state.omitLinkedQuests && openQuests.length > 0) {
+    sections.push(
+      [
+        "Linked open quests:",
+        ...openQuests.map(
+          (quest) =>
+            `- ${quest.id}: ${quest.title} (${quest.status}${quest.threadId ? `, ${quest.threadId}` : ""})${quest.objective ? ` | ${quest.objective}` : ""}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  if (state.recaps.length > 0) {
+    sections.push(
+      ["Recent recaps:", ...state.recaps.map((entry) => `- ${entry.storyPoint}: ${entry.recap}`)].join("\n"),
+    );
+  }
+  if (state.previousActions.length > 0) {
+    sections.push(
+      [
+        "Earlier actions:",
+        ...state.previousActions.map((entry) => `- ${actionLine(entry.kind, entry.text)}`),
+      ].join("\n"),
+    );
+  }
+  sections.push(
+    `CURRENT PLAYER ACTION (${input.action.kind === "say" ? "Say" : "Do"}): ${input.action.text}`,
+  );
+  messages.push({ role: "user", content: sections.join("\n\n") });
+  return appendRepair(messages, "replan", state.repair);
+}
+
+function initialReplanState(input: ReplanPromptInput, repair?: PromptBuildOptions["repair"]): ReplanState {
+  return {
+    cut: initialSetupCut(),
+    recaps: input.recaps.slice(-4).map((entry) => ({ ...entry })),
+    previousActions: (input.previousActions ?? []).slice(-2).map((entry) => ({ ...entry })),
+    presentIdsOnly: false,
+    omitLinkedQuests: false,
+    sideSecretsRemoved: false,
+    mainSecretRemoved: false,
+    mainContactRemoved: false,
+    ...(repair ? { repair } : {}),
+  };
+}
+
+export function buildReplanMessages(input: ReplanPromptInput): PromptMessage[] {
+  return renderReplanMessages(input, initialReplanState(input));
+}
+
+export function fitReplanMessages(
+  input: ReplanPromptInput,
+  options: PromptBuildOptions = {},
+): PromptFitResult {
+  const state = initialReplanState(input, options.repair);
+  const steps: PromptFitStep<ReplanState>[] = [
+    {
+      code: "replan:drop_oldest_recap",
+      apply: (current) => {
+        if (current.recaps.length === 0) return false;
+        current.recaps.shift();
+        return true;
+      },
+    },
+    {
+      code: "replan:drop_older_action",
+      apply: (current) => {
+        if (current.previousActions.length === 0) return false;
+        current.previousActions.shift();
+        return true;
+      },
+    },
+    {
+      code: "replan:omit_linked_quests",
+      apply: (current) => {
+        if (current.omitLinkedQuests) return false;
+        current.omitLinkedQuests = true;
+        return true;
+      },
+    },
+    ...setupCutSteps<ReplanState>("replan", true, false, true),
+    {
+      code: "replan:present_ids_only",
+      apply: (current) => {
+        if (current.presentIdsOnly) return false;
+        current.presentIdsOnly = true;
+        return true;
+      },
+    },
+    {
+      code: "replan:omit_side_secret_contact",
+      apply: (current) => {
+        if (current.sideSecretsRemoved) return false;
+        current.sideSecretsRemoved = true;
+        return true;
+      },
+    },
+    {
+      code: "replan:omit_main_secret",
+      apply: (current) => {
+        if (current.mainSecretRemoved) return false;
+        current.mainSecretRemoved = true;
+        return true;
+      },
+    },
+    {
+      code: "replan:omit_main_contact",
+      apply: (current) => {
+        if (current.mainContactRemoved) return false;
+        current.mainContactRemoved = true;
+        return true;
+      },
+    },
+  ];
+  return fitPromptBySteps({
+    state,
+    render: (current) => renderReplanMessages(input, current),
+    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    steps,
+  });
+}
+
+export interface PitchPromptInput {
+  campaign: Campaign;
+  chosenCharacter?: GuidedCharacter | null;
+  drivesLine?: string | null;
+  previousPitch?: string | null;
+  feedback?: string | null;
+}
+
+interface PitchState {
+  cut: SetupCutState;
+  previousPitch: string | null;
+  feedback: string | null;
+  repair?: PromptBuildOptions["repair"];
+}
+
+function renderPitchMessages(input: PitchPromptInput, state: PitchState): PromptMessage[] {
+  const messages: PromptMessage[] = [
+    { role: "system", content: PITCH_SYSTEM_TEXT },
+    { role: "user", content: campaignSection(input.campaign, setupViewFromCut(state.cut)) },
+  ];
+  if (input.chosenCharacter) {
+    const chosen = input.chosenCharacter;
+    messages.push({
+      role: "user",
+      content: [
+        "Chosen player character:",
+        `Name: ${chosen.name}`,
+        `Description: ${chosen.description}`,
+        `Hook: ${chosen.hook}`,
+        `Drive: ${chosen.drive}`,
+      ].join("\n"),
+    });
+  }
+  if (input.drivesLine && input.drivesLine.trim().length > 0) {
+    messages.push({ role: "user", content: `Chosen Drives:\n${input.drivesLine}` });
+  }
+  if (state.previousPitch !== null && state.previousPitch.trim().length > 0) {
+    messages.push({ role: "user", content: `Previous pitch:\n${state.previousPitch}` });
+  }
+  if (state.feedback !== null && state.feedback.trim().length > 0) {
+    messages.push({ role: "user", content: `Player feedback:\n${state.feedback}` });
+  }
+  messages.push({
+    role: "user",
+    content: "Write a new player-safe Story pitch for this campaign setup.",
+  });
+  return appendRepair(messages, "pitch", state.repair);
+}
+
+function initialPitchState(input: PitchPromptInput, repair?: PromptBuildOptions["repair"]): PitchState {
+  return {
+    cut: initialSetupCut(),
+    previousPitch: input.previousPitch ?? null,
+    feedback: input.feedback ?? null,
+    ...(repair ? { repair } : {}),
+  };
+}
+
+export function buildPitchMessages(input: PitchPromptInput): PromptMessage[] {
+  return renderPitchMessages(input, initialPitchState(input));
+}
+
+export function fitPitchMessages(input: PitchPromptInput, options: PromptBuildOptions = {}): PromptFitResult {
+  const state = initialPitchState(input, options.repair);
+  const steps: PromptFitStep<PitchState>[] = [
+    ...setupCutSteps<PitchState>("pitch", false, false, true),
+    {
+      code: "pitch:cut_previous_pitch_300",
+      apply: (current) => {
+        if (current.previousPitch === null) return false;
+        if (codePointLength(current.previousPitch) <= 300) return false;
+        const cut = truncateCodePoints(current.previousPitch, 300);
+        if (cut === current.previousPitch) return false;
+        current.previousPitch = cut;
+        return true;
+      },
+    },
+    {
+      code: "pitch:omit_previous_pitch",
+      apply: (current) => {
+        if (current.previousPitch === null) return false;
+        current.previousPitch = null;
+        return true;
+      },
+    },
+    {
+      code: "pitch:cut_feedback_500",
+      apply: (current) => {
+        if (current.feedback === null) return false;
+        if (codePointLength(current.feedback) <= 500) return false;
+        const cut = truncateCodePoints(current.feedback, 500);
+        if (cut === current.feedback) return false;
+        current.feedback = cut;
+        return true;
+      },
+    },
+  ];
+  return fitPromptBySteps({
+    state,
+    render: (current) => renderPitchMessages(input, current),
+    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    steps,
+  });
+}
+
+export interface GuidedProposePromptInput {
+  campaign: Campaign;
+  request?: string | null;
+}
+
+interface GuidedProposeState {
+  cut: SetupCutState;
+  request: string | null;
+  repair?: PromptBuildOptions["repair"];
+}
+
+function renderGuidedProposeMessages(
+  input: GuidedProposePromptInput,
+  state: GuidedProposeState,
+): PromptMessage[] {
+  const messages: PromptMessage[] = [
+    { role: "system", content: GUIDED_SYSTEM_TEXT },
+    { role: "user", content: campaignSection(input.campaign, setupViewFromCut(state.cut)) },
+  ];
+  if (state.request !== null && state.request.trim().length > 0) {
+    messages.push({ role: "user", content: `Player request:\n${state.request}` });
+  }
+  messages.push({
+    role: "user",
+    content: "Propose setup field suggestions, 3 to 4 characters, and 2 to 3 questions.",
+  });
+  return appendRepair(messages, "guided", state.repair);
+}
+
+function initialGuidedProposeState(
+  input: GuidedProposePromptInput,
+  repair?: PromptBuildOptions["repair"],
+): GuidedProposeState {
+  return {
+    cut: initialSetupCut(),
+    request: input.request ?? null,
+    ...(repair ? { repair } : {}),
+  };
+}
+
+export function buildGuidedProposeMessages(input: GuidedProposePromptInput): PromptMessage[] {
+  return renderGuidedProposeMessages(input, initialGuidedProposeState(input));
+}
+
+export function fitGuidedProposeMessages(
+  input: GuidedProposePromptInput,
+  options: PromptBuildOptions = {},
+): PromptFitResult {
+  const state = initialGuidedProposeState(input, options.repair);
+  const steps: PromptFitStep<GuidedProposeState>[] = [
+    ...setupCutSteps<GuidedProposeState>("guided", false, false, true),
+    {
+      code: "guided:cut_request_500",
+      apply: (current) => {
+        if (current.request === null) return false;
+        if (codePointLength(current.request) <= 500) return false;
+        const cut = truncateCodePoints(current.request, 500);
+        if (cut === current.request) return false;
+        current.request = cut;
+        return true;
+      },
+    },
+  ];
+  return fitPromptBySteps({
+    state,
+    render: (current) => renderGuidedProposeMessages(input, current),
+    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    steps,
+  });
+}
+
+export interface GuidedRefinePromptInput {
+  campaign: Campaign;
+  previous: GuidedProposal;
+  selection: GuidedSelection;
+  answers: readonly string[];
+  feedback?: string | null;
+}
+
+interface GuidedRefineState {
+  cut: SetupCutState;
+  unselectedNamesOnly: boolean;
+  omitUnselectedCharacters: boolean;
+  omitPreviousWritingQuestions: boolean;
+  compactPremiseTone: boolean;
+  selectedDescriptionLimit: number | null;
+  currentFieldsCompacted: boolean;
+  feedback: string | null;
+  repair?: PromptBuildOptions["repair"];
+}
+
+function renderPreviousFields(fields: GuidedProposal["fields"], state: GuidedRefineState): string[] {
+  if (!fields) return [];
+  const lines: string[] = [];
+  if (fields.title !== undefined) lines.push(`Title: ${fields.title}`);
+  if (fields.premise !== undefined) {
+    lines.push(
+      `Premise: ${state.compactPremiseTone ? truncateCodePoints(fields.premise, 300) : fields.premise}`,
+    );
+  }
+  if (fields.tone !== undefined) {
+    lines.push(`Tone: ${state.compactPremiseTone ? truncateCodePoints(fields.tone, 300) : fields.tone}`);
+  }
+  if (!state.omitPreviousWritingQuestions && fields.writingDirections !== undefined) {
+    lines.push(`Writing directions: ${fields.writingDirections}`);
+  }
+  if (fields.playerName !== undefined) lines.push(`Player: ${fields.playerName}`);
+  if (fields.playerDescription !== undefined) {
+    lines.push(`Player description: ${fields.playerDescription}`);
+  }
+  return lines;
+}
+
+function renderPreviousCharacter(
+  character: GuidedCharacter,
+  selected: boolean,
+  state: GuidedRefineState,
+): string | null {
+  if (!selected) {
+    if (state.omitUnselectedCharacters) return null;
+    if (state.unselectedNamesOnly) return `- ${truncateCodePoints(character.name, 80)} (not selected)`;
+    return `- ${character.name} (not selected)`;
+  }
+  const description =
+    state.selectedDescriptionLimit !== null
+      ? truncateCodePoints(character.description, state.selectedDescriptionLimit)
+      : character.description;
+  return [
+    `- ${character.name} (selected)`,
+    `  Description: ${description}`,
+    `  Hook: ${character.hook}`,
+    `  Drive: ${character.drive}`,
+  ].join("\n");
+}
+
+function guidedRefineCurrentView(state: GuidedRefineState): SetupView {
+  const view = setupViewFromCut(state.cut);
+  if (state.compactPremiseTone && !state.currentFieldsCompacted) {
+    view.premiseLimit = 1000;
+    view.toneLimit = 300;
+  }
+  return view;
+}
+
+function renderGuidedRefineMessages(
+  input: GuidedRefinePromptInput,
+  state: GuidedRefineState,
+): PromptMessage[] {
+  const messages: PromptMessage[] = [
+    { role: "system", content: GUIDED_SYSTEM_TEXT },
+    { role: "user", content: campaignSection(input.campaign, guidedRefineCurrentView(state)) },
+  ];
+  const selected =
+    "characterIndex" in input.selection
+      ? (input.previous.characters[input.selection.characterIndex] ?? null)
+      : null;
+  const sections: string[] = [];
+  sections.push(
+    `Selection: ${
+      "keepMine" in input.selection
+        ? "keep my character"
+        : `character ${input.selection.characterIndex + 1}${selected ? ` (${selected.name})` : ""}`
+    }`,
+  );
+  sections.push(
+    [
+      "All answers:",
+      ...input.answers.map((answer, index) => `- Q${index + 1}: ${answer || "(no answer)"}`),
+    ].join("\n"),
+  );
+  const prevFields = renderPreviousFields(input.previous.fields, state);
+  if (prevFields.length > 0 || input.previous.yourHook !== undefined) {
+    sections.push(
+      [
+        "Previous fields:",
+        ...prevFields,
+        ...(input.previous.yourHook !== undefined ? [`Hook for keep mine: ${input.previous.yourHook}`] : []),
+      ].join("\n"),
+    );
+  }
+  const prevChars: string[] = [];
+  input.previous.characters.forEach((character, index) => {
+    const isSelected = "characterIndex" in input.selection && input.selection.characterIndex === index;
+    const rendered = renderPreviousCharacter(character, isSelected, state);
+    if (rendered !== null) prevChars.push(rendered);
+  });
+  if (prevChars.length > 0) {
+    sections.push(["Previous characters:", ...prevChars].join("\n"));
+  }
+  if (!state.omitPreviousWritingQuestions && input.previous.questions.length > 0) {
+    sections.push(
+      [
+        "Previous questions:",
+        ...input.previous.questions.map((question) => `- ${question.text}: ${question.options.join(" | ")}`),
+      ].join("\n"),
+    );
+  }
+  if (state.feedback !== null && state.feedback.trim().length > 0) {
+    sections.push(`Player feedback:\n${state.feedback}`);
+  }
+  sections.push("Revise the setup proposal using the selection, all answers, and feedback.");
+  messages.push({ role: "user", content: sections.join("\n\n") });
+  return appendRepair(messages, "guided", state.repair);
+}
+
+function initialGuidedRefineState(
+  input: GuidedRefinePromptInput,
+  repair?: PromptBuildOptions["repair"],
+): GuidedRefineState {
+  return {
+    cut: initialSetupCut(),
+    unselectedNamesOnly: false,
+    omitUnselectedCharacters: false,
+    omitPreviousWritingQuestions: false,
+    compactPremiseTone: false,
+    selectedDescriptionLimit: null,
+    currentFieldsCompacted: false,
+    feedback: input.feedback ?? null,
+    ...(repair ? { repair } : {}),
+  };
+}
+
+export function buildGuidedRefineMessages(input: GuidedRefinePromptInput): PromptMessage[] {
+  return renderGuidedRefineMessages(input, initialGuidedRefineState(input));
+}
+
+export function fitGuidedRefineMessages(
+  input: GuidedRefinePromptInput,
+  options: PromptBuildOptions = {},
+): PromptFitResult {
+  const state = initialGuidedRefineState(input, options.repair);
+  const steps: PromptFitStep<GuidedRefineState>[] = [
+    {
+      code: "guided:unselected_names_only",
+      apply: (current) => {
+        if (current.unselectedNamesOnly || current.omitUnselectedCharacters) return false;
+        current.unselectedNamesOnly = true;
+        return true;
+      },
+    },
+    {
+      code: "guided:omit_unselected_characters",
+      apply: (current) => {
+        if (current.omitUnselectedCharacters) return false;
+        current.omitUnselectedCharacters = true;
+        return true;
+      },
+    },
+    {
+      code: "guided:omit_previous_writing_questions",
+      apply: (current) => {
+        if (current.omitPreviousWritingQuestions) return false;
+        current.omitPreviousWritingQuestions = true;
+        return true;
+      },
+    },
+    {
+      code: "guided:compact_previous_current_premise_tone",
+      apply: (current) => {
+        if (current.compactPremiseTone) return false;
+        current.compactPremiseTone = true;
+        return true;
+      },
+    },
+    {
+      code: "guided:cut_previous_selected_description_300",
+      apply: (current) => {
+        if (current.selectedDescriptionLimit === 300) return false;
+        current.selectedDescriptionLimit = 300;
+        return true;
+      },
+    },
+    {
+      code: "guided:compact_current_fields",
+      apply: (current) => {
+        if (current.currentFieldsCompacted) return false;
+        current.currentFieldsCompacted = true;
+        current.cut.omitWritingDirections = true;
+        current.cut.premiseLimit = 300;
+        current.cut.toneLimit = 300;
+        current.cut.playerDescriptionLimit = 300;
+        return true;
+      },
+    },
+    {
+      code: "guided:cut_feedback_500",
+      apply: (current) => {
+        if (current.feedback === null) return false;
+        if (codePointLength(current.feedback) <= 500) return false;
+        const cut = truncateCodePoints(current.feedback, 500);
+        if (cut === current.feedback) return false;
+        current.feedback = cut;
+        return true;
+      },
+    },
+  ];
+  return fitPromptBySteps({
+    state,
+    render: (current) => renderGuidedRefineMessages(input, current),
+    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    steps,
+  });
+}

@@ -1,27 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { turnGmView, turnView } from "../src/server/views.ts";
-import { actOutcome, openingOutcome } from "./core-helpers.mjs";
-import { CHECK_TIER_TABLE } from "../src/core/check.ts";
-import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { plansView, turnGmView, turnView } from "../src/server/views.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import {
   commitAct,
   createCampaign,
   createHost,
-  decisionReply,
   openCampaign,
+  openingRecordsReply,
   proseReply,
   recordsReply,
   scriptedChat,
 } from "./host-kit.mjs";
+import { responseOk } from "./fake-host.mjs";
 
-const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
-const RNG2 = "cccccccccccc3333dddddddddddd4444";
-const SEED = "0123456789abcdef0123456789abcdef";
+const HIDDEN_KEYS = [
+  "plan",
+  "threads",
+  "operations",
+  "planCall",
+  "push",
+  "model",
+  "timing",
+  "checkDecision",
+  "records",
+  "hook",
+  "secret",
+];
 
-function hiddenKeyPaths(value, path = "", keys = []) {
+function hiddenKeyPaths(value, path = "", keys = HIDDEN_KEYS) {
   const found = [];
   if (Array.isArray(value)) {
     value.forEach((entry, index) => found.push(...hiddenKeyPaths(entry, `${path}[${index}]`, keys)));
@@ -37,206 +44,63 @@ function hiddenKeyPaths(value, path = "", keys = []) {
   return found;
 }
 
-test("Turn views redact hidden state and new notice fields, and the GM view adds new fields", () => {
-  const opening = openingOutcome({
-    raw: {
-      recap: "Rain falls.",
-      usedComplication: false,
-      scene: { location: "River dock", present: ["new:npc:0"] },
-      npcs: [
-        {
-          op: "create",
-          ref: "new:npc:0",
-          name: "Ferryman",
-          knownToPlayer: true,
-          role: "Guide",
-          want: "HIDDEN_WANT",
-          nextAction: "HIDDEN_NEXT",
-        },
-      ],
-      quests: [],
-      facts: [],
-      pressures: [
-        {
-          op: "create",
-          ref: "new:pressure:0",
-          name: "HIDDEN_PRESSURE",
-          goal: "HIDDEN_GOAL",
-          nextMove: "HIDDEN_MOVE",
-          sign: "HIDDEN_SIGN",
-          consequence: "HIDDEN_CONSEQUENCE",
-        },
-      ],
-      suggestions: [],
-    },
-    probeId: "req-open",
-    rngKey: RNG,
-    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 2 }),
-    storyPoint: 1,
-    rulesVersion: 2,
+function planReply(threads) {
+  return responseOk({
+    hook: "HIDDEN_HOOK",
+    opening: "You stand at the river dock.",
+    threads,
+    pressures: [
+      {
+        name: "Lock Guild",
+        goal: "HIDDEN_PRESSURE_GOAL",
+        sign: "HIDDEN_PRESSURE_SIGN",
+        consequence: "HIDDEN_PRESSURE_CONSEQUENCE",
+        moves: ["HIDDEN_MOVE_ONE", "HIDDEN_MOVE_TWO", "HIDDEN_MOVE_THREE", "HIDDEN_MOVE_FOUR"],
+      },
+    ],
   });
-  assert.equal(opening.ok, true);
-  const offer = { ...CHECK_TIER_TABLE.easy, stake: "Force", onCost: "Cost", onMiss: "Miss" };
-  const act = actOutcome({
-    raw: {
-      recap: "You reach.",
-      usedComplication: false,
-      scene: { location: "River dock", present: ["npc:1"] },
-      npcs: [],
-      quests: [],
-      facts: [],
-      pressures: [],
-      suggestions: [{ kind: "say", text: "Ask." }],
-    },
-    probeId: "req-act",
-    rngKey: RNG2,
-    parent: opening.snapshot,
-    storyPoint: 2,
-    rulesVersion: 2,
-    seed: SEED,
-    sha256: (value) => createHash("sha256").update(value).digest("hex"),
-    decidedCheck: offer,
-  });
-  assert.equal(act.ok, true);
-  const model = {
-    modelName: "fixture",
-    providerImplementation: "fixture",
-    usage: { promptTokens: 1, outputTokens: 2, reasoningTokens: null },
-    latencyMs: 5,
-    finishReason: "stop",
-    repairAttempted: false,
-    repairSucceeded: false,
-  };
-  const notices = [
-    { code: "check_decision_failed", path: "checkDecision", message: "Played without a roll." },
-    { code: "check_link_dropped", path: "checkDecision.pressureId", message: "Hidden link." },
-    { code: "records_failed", path: "records", message: "Story saved." },
-    { code: "records_item_dropped", path: "records.suggestions[0]", message: "Public item." },
-    { code: "records_item_dropped", path: "records.pressures[0]", message: "Hidden pressure." },
-    { code: "records_item_dropped", path: "records.usedComplication", message: "Hidden flag." },
-    { code: "records_item_dropped", path: "records.npcs[0].want", message: "Hidden want." },
-    { code: "records_item_dropped", path: "records.npcs[0].nextAction", message: "Hidden next." },
-  ];
-  const turnInput = {
-    schemaVersion: 2,
-    id: "tavola:turn:00000000-0000-4000-8000-000000000002",
-    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
-    parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
-    kind: "act",
-    requestId: "req-act",
-    requestHash: "a".repeat(64),
-    request: {
-      kind: "act",
-      parentRequestId: "req-open",
-      expectedHeadRequestId: "req-open",
-      regenerateTargetRequestId: null,
-      action: { kind: "do", text: "Force the gate." },
-    },
-    storyPoint: 2,
-    rulesVersion: 2,
-    response: {
-      prose: "You reach.",
-      recap: "You reach.",
-      suggestions: [],
-      check: act.response.check,
-    },
-    roll: null,
-    backOff: null,
-    move: null,
-    operations: act.operations,
-    notices,
-    model,
-    records: { status: "applied", model, failureCode: null },
-    checkDecision: { status: "check", model, failureCode: null },
-    timing: {
-      requestedAt: "2026-12-17T00:00:00.000Z",
-      startedAt: "2026-12-17T00:00:01.000Z",
-      proseReadyAt: "2026-12-17T00:00:02.000Z",
-    },
-    stateAfter: act.snapshot,
-    createdAt: "2026-12-17T00:00:03.000Z",
-  };
-  const validated = validateTurnDocument(turnInput);
-  assert.equal(validated.ok, true, JSON.stringify(validated));
-  const view = turnView(validated.value);
-  const normalBody = JSON.stringify(view);
-  assert.equal(Object.hasOwn(view, "timing"), false);
-  assert.equal(Object.hasOwn(view, "checkDecision"), false);
-  assert.equal(Object.hasOwn(view, "records"), false);
-  for (const forbidden of [
-    "HIDDEN_PRESSURE",
-    "HIDDEN_GOAL",
-    "HIDDEN_MOVE",
-    "HIDDEN_SIGN",
-    "HIDDEN_CONSEQUENCE",
-    "HIDDEN_WANT",
-    "HIDDEN_NEXT",
-    "result",
-    "seed",
-    "rngKey",
-    "pressureId",
-  ]) {
-    assert.equal(normalBody.includes(forbidden), false, forbidden);
-  }
-  assert.deepEqual(
-    view.notices.map((notice) => notice.code),
-    ["check_decision_failed", "records_failed", "records_item_dropped"],
-  );
-  assert.equal(
-    view.notices.some((notice) => notice.message === "Hidden pressure."),
-    false,
-  );
-  assert.deepEqual(view.suggestions, []);
-  assert.equal(view.check.tier, "easy");
-  assert.equal("successAt" in view.check, false);
-  assert.equal(JSON.stringify(view.check).includes("pressureId"), false);
-  assert.deepEqual(
-    hiddenKeyPaths(view, "", ["pressures", "pendingMove", "causeLog", "want", "nextAction", "goal"]),
-    [],
-  );
+}
 
-  const gm = turnGmView(validated.value);
-  assert.ok(gm.timing.requestedAt);
-  assert.equal(gm.checkDecision.status, "check");
-  assert.equal(gm.records.status, "applied");
-  assert.equal(gm.notices.length, notices.length);
-  assert.equal(
-    gm.notices.some(
-      (notice) => notice.code === "check_link_dropped" && notice.path === "checkDecision.pressureId",
-    ),
-    true,
-  );
-  assert.equal(
-    gm.notices.some(
-      (notice) => notice.path === "records.pressures[0]" && notice.message === "Hidden pressure.",
-    ),
-    true,
-  );
-  assert.equal(JSON.stringify(gm).includes("rngKey"), false);
-  assert.equal(JSON.stringify(gm).includes("nextMove"), false);
-  assert.equal(JSON.stringify(turnGmView(validated.value)).includes("HIDDEN"), false);
-});
+function baseThread(overrides = {}) {
+  return {
+    title: "Open the river",
+    objective: "Find who closed the locks.",
+    lead: "The lock keeper's ledger",
+    contact: "HIDDEN_CONTACT",
+    secret: "HIDDEN_MAIN_SECRET",
+    ...overrides,
+  };
+}
 
-test("normal campaign and turn routes omit timing, checkDecision, records, and hidden state; gm=1 includes the new blocks", async (t) => {
+test("Turn views redact hidden state and the GM view adds plan, planCall, push, operations, and metrics", async (t) => {
+  const plan = planReply([
+    baseThread(),
+    baseThread({
+      title: "Side thread",
+      objective: "Watch the tide.",
+      lead: "A marked post",
+      contact: "HIDDEN_SIDE_CONTACT",
+      secret: "HIDDEN_SIDE_SECRET",
+    }),
+  ]);
   const chat = scriptedChat({
-    decision: () => decisionReply(null),
+    plan: () => plan,
     narrator: () => proseReply("The ferryman looks up."),
-    records: () =>
-      recordsReply({
-        recap: "The ferryman looks up.",
-        suggestions: [{ kind: "say", text: "Ask about the lock." }],
-        pressures: [
-          {
-            op: "create",
-            ref: "new:pressure:0",
-            name: "Hidden pressure",
-            goal: "Stay hidden",
-            nextMove: "Wait",
-            sign: "A chill",
-            consequence: "Trouble",
-          },
-        ],
-      }),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+      return responseOk({
+        recap: "The ferryman answers.",
+        usedComplication: false,
+        scene: { location: "River dock" },
+        npcs: [],
+        quests: [],
+        facts: [],
+        pressures: [],
+        suggestions: [{ kind: "say", text: "The lock is cursed." }],
+        advanced: ["thread:1"],
+      });
+    },
   });
   const host = await createHost(t, { "conn-1": { chat } });
   const created = await createCampaign(host);
@@ -246,46 +110,272 @@ test("normal campaign and turn routes omit timing, checkDecision, records, and h
     kind: "say",
     text: "Ask about the lock.",
   });
+  const stored = host.documents.peek(act.turnId).data;
+
+  const hiddenNotices = [
+    { code: "check_decision_failed", path: "checkDecision", message: "Played without a roll." },
+    { code: "check_link_dropped", path: "checkDecision.pressureId", message: "Hidden link." },
+    { code: "records_failed", path: "records", message: "Story saved." },
+    { code: "records_item_dropped", path: "records.suggestions[0]", message: "Hidden item notice." },
+    { code: "records_item_normalized", path: "records.scene", message: "Hidden normalization." },
+    { code: "plan_salvaged", path: "plan", message: "Plan salvage: 1 optional item dropped." },
+    { code: "plan_failed", path: "planCall", message: "The story plan was not revised." },
+    { code: "thread_closed", path: "quests.quest:1", message: "A quest link was removed." },
+    { code: "lead_cap_skipped", path: "quests", message: "Lead skipped." },
+    { code: "scene_facts_closed", path: "facts", message: "Closed scene facts." },
+    { code: "operation_rejected", path: "changes.facts[0]", message: "Rejected." },
+    { code: "optional_ref_dropped", path: "changes.quests[0].giver", message: "Dropped link." },
+  ];
+  const crafted = structuredClone(stored);
+  crafted.notices = hiddenNotices;
+  crafted.planCall = { status: "replanned", trigger: "no_thread", model: crafted.model, failureCode: null };
+  crafted.push = { threadId: "thread:1" };
+  crafted.stateAfter.facts.push({
+    id: "fact:99",
+    text: "Closed scene fact.",
+    kind: "scene",
+    status: "closed",
+  });
+  crafted.stateAfter.facts.push({
+    id: "fact:100",
+    text: "A lasting fact.",
+    kind: "debt",
+    status: "active",
+  });
+  crafted.stateAfter.facts.push({
+    id: "fact:101",
+    text: "Closed unlinked clue.",
+    kind: "clue",
+    status: "closed",
+  });
+  crafted.stateAfter.facts.push({
+    id: "fact:102",
+    text: "Closed linked clue.",
+    kind: "clue",
+    aboutId: "npc:1",
+    status: "closed",
+  });
+  crafted.stateAfter.counters.fact = 102;
+  const validated = validateTurnDocument(crafted);
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  const turn = validated.value;
+
+  const view = turnView(turn);
+  const normalBody = JSON.stringify(view);
+  assert.equal(Object.hasOwn(view, "timing"), false);
+  assert.equal(Object.hasOwn(view, "checkDecision"), false);
+  assert.equal(Object.hasOwn(view, "records"), false);
+  assert.equal(Object.hasOwn(view, "model"), false);
+  assert.equal(Object.hasOwn(view, "planCall"), false);
+  assert.equal(Object.hasOwn(view, "push"), false);
+  for (const forbidden of [
+    "HIDDEN_HOOK",
+    "HIDDEN_MAIN_SECRET",
+    "HIDDEN_SIDE_SECRET",
+    "HIDDEN_CONTACT",
+    "HIDDEN_SIDE_CONTACT",
+    "HIDDEN_PRESSURE_GOAL",
+    "HIDDEN_PRESSURE_SIGN",
+    "HIDDEN_PRESSURE_CONSEQUENCE",
+    "HIDDEN_MOVE_ONE",
+    "threadId",
+    "thread_progress",
+    "thread_closed",
+    "Closed scene fact.",
+    "Closed unlinked clue.",
+    "seed",
+    "rngKey",
+    "pressureId",
+  ]) {
+    assert.equal(normalBody.includes(forbidden), false, forbidden);
+  }
+  assert.deepEqual(
+    view.notices.map((notice) => notice.code),
+    ["check_decision_failed", "records_failed"],
+  );
+  assert.deepEqual(
+    hiddenKeyPaths(view).filter((path) => path !== "threads" && path !== "operations"),
+    [],
+  );
+  assert.equal(
+    view.stateAfter.facts.some((fact) => fact.id === "fact:99"),
+    false,
+  );
+  assert.equal(
+    view.stateAfter.facts.some((fact) => fact.id === "fact:100"),
+    true,
+  );
+  assert.equal(view.stateAfter.facts.find((fact) => fact.id === "fact:100").kind, "debt");
+  assert.equal(
+    view.stateAfter.facts.some((fact) => fact.id === "fact:101"),
+    false,
+  );
+  const publicLinkedClue = view.stateAfter.facts.find((fact) => fact.id === "fact:102");
+  assert.equal(publicLinkedClue.kind, "clue");
+  assert.equal(publicLinkedClue.status, "closed");
+  assert.equal("threadId" in view.stateAfter.quests[0], false);
+
+  const gmPlanFacts = plansView(turn).facts;
+  assert.equal(
+    gmPlanFacts.some((fact) => fact.id === "fact:101" && fact.status === "closed"),
+    true,
+  );
+  assert.equal(
+    gmPlanFacts.some((fact) => fact.id === "fact:102" && fact.status === "closed"),
+    true,
+  );
+
+  const gm = turnGmView(turn);
+  assert.ok(gm.timing.requestedAt);
+  assert.equal(gm.checkDecision.status, "none");
+  assert.equal(gm.records.status, "applied");
+  assert.equal(gm.notices.length, hiddenNotices.length);
+  assert.equal(gm.model.promptCharacters > 0, true);
+  assert.equal(gm.checkDecision.model.promptCharacters > 0, true);
+  assert.equal(gm.records.model.promptCharacters > 0, true);
+  assert.equal(gm.planCall.status, "replanned");
+  assert.equal(gm.planCall.model.promptCharacters > 0, true);
+  assert.deepEqual(gm.push, { threadId: "thread:1" });
+  assert.deepEqual(gm.operations.threads.advanced, ["thread:1"]);
+  assert.ok(
+    gm.operations.quests.some((entry) => entry.op === "create" && entry.origin === "thread_progress"),
+  );
+  assert.equal(gm.plan.hook, "HIDDEN_HOOK");
+  assert.equal(gm.plan.threads[1].secret, "HIDDEN_SIDE_SECRET");
+  assert.equal(JSON.stringify(gm).includes("rngKey"), false);
+  assert.equal(JSON.stringify(gm).includes("seed"), false);
+});
+
+test("normal and GM routes follow the redaction table and prompt views stay minimal", async (t) => {
+  const plan = planReply([
+    baseThread(),
+    baseThread({
+      title: "Side thread",
+      objective: "Watch the tide.",
+      lead: "A marked post",
+      contact: "HIDDEN_SIDE_CONTACT",
+      secret: "HIDDEN_SIDE_SECRET",
+    }),
+  ]);
+  const chat = scriptedChat({
+    plan: () => plan,
+    narrator: (messages) =>
+      proseReply(
+        /Write the opening scene/u.test(messages.at(-1)?.content ?? "")
+          ? "Rain falls."
+          : "The ferryman looks up.",
+      ),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply({
+          facts: [
+            { op: "add", text: "The dock is slick.", kind: "scene" },
+            { op: "add", text: "The tide is rising.", kind: "clue" },
+            { op: "add", text: "A lasting clue.", kind: "clue", about: "new:npc:0" },
+          ],
+        });
+      }
+      return recordsReply({
+        recap: "New scene.",
+        scene: { location: "Upper stairs", newScene: true },
+        facts: [],
+        quests: [],
+      });
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-act", opened.requestId, {
+    kind: "say",
+    text: "Climb the stairs.",
+  });
+
   const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
   assert.equal(detail.status, 200, JSON.stringify(detail.body));
-  assert.equal(Object.hasOwn(detail.body.headTurn, "timing"), false);
-  assert.equal(Object.hasOwn(detail.body.headTurn, "checkDecision"), false);
-  assert.equal(Object.hasOwn(detail.body.headTurn, "records"), false);
-  assert.equal(JSON.stringify(detail.body).includes("pressure:1"), false);
+  for (const key of ["timing", "checkDecision", "records", "model", "planCall", "push"]) {
+    assert.equal(Object.hasOwn(detail.body.headTurn, key), false, key);
+  }
+  assert.equal(JSON.stringify(detail.body).includes("plane:"), false);
+  assert.equal(JSON.stringify(detail.body).includes("HIDDEN_"), false);
+  assert.equal(JSON.stringify(detail.body).includes("threadId"), false);
+  assert.equal(JSON.stringify(detail.body).includes("The dock is slick."), false);
+  assert.equal(JSON.stringify(detail.body).includes("The tide is rising."), false);
+  assert.equal(JSON.stringify(detail.body).includes("A lasting clue."), true);
+
   const normalTurn = await host.invoke("GET", `/campaigns/${campaignId}/turns/${act.turnId}`);
   assert.equal(normalTurn.status, 200);
-  assert.equal(Object.hasOwn(normalTurn.body.turn, "timing"), false);
-  assert.equal(Object.hasOwn(normalTurn.body.turn, "checkDecision"), false);
-  assert.equal(Object.hasOwn(normalTurn.body.turn, "records"), false);
   assert.equal(Object.hasOwn(normalTurn.body, "gm"), false);
-  assert.equal(JSON.stringify(normalTurn.body).includes("pressureId"), false);
-  assert.equal(JSON.stringify(normalTurn.body).includes('"result"'), false);
-  assert.deepEqual(normalTurn.body.turn.suggestions, [{ kind: "say", text: "Ask about the lock." }]);
-  assert.equal(
-    normalTurn.body.turn.notices.some(
-      (notice) =>
-        notice.code === "records_item_dropped" &&
-        notice.message === "Pressure creation is allowed only in the opening response.",
-    ),
-    false,
-    "the hidden pressure notice stays out of the normal view",
-  );
+  assert.equal(Object.hasOwn(normalTurn.body.turn, "model"), false);
+  assert.equal(JSON.stringify(normalTurn.body).includes("HIDDEN_"), false);
 
   const gmTurn = await host.invoke("GET", `/campaigns/${campaignId}/turns/${act.turnId}?gm=1`);
   assert.equal(gmTurn.status, 200);
-  assert.equal(gmTurn.body.gm.checkDecision.status, "none");
-  assert.equal(gmTurn.body.gm.records.status, "applied");
-  assert.ok(gmTurn.body.gm.timing.startedAt);
-  assert.equal(gmTurn.body.gm.timing.proseReadyAt !== null, true);
-  const hiddenPressureNotice = gmTurn.body.gm.notices.find(
-    (notice) => notice.path === "records.pressures[0]",
+  assert.ok(gmTurn.body.gm.model.promptCharacters > 0);
+  assert.equal(Object.hasOwn(gmTurn.body.gm, "planCall"), true);
+  assert.equal(gmTurn.body.gm.planCall, null);
+  assert.equal(Object.hasOwn(gmTurn.body.gm, "push"), true);
+  assert.equal(gmTurn.body.gm.plan.hook, "HIDDEN_HOOK");
+  assert.ok(gmTurn.body.gm.operations.threads);
+  assert.equal(Array.isArray(gmTurn.body.gm.operations.facts), true);
+  assert.equal(JSON.stringify(gmTurn.body.gm).includes("HIDDEN_SIDE_SECRET"), true);
+
+  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plans.status, 200, JSON.stringify(plans.body));
+  assert.equal(plans.body.plan.hook, "HIDDEN_HOOK");
+  assert.equal(plans.body.pressures[0].moves.length, 4);
+  assert.equal("nextMove" in plans.body.pressures[0], false);
+  assert.equal("actorId" in plans.body.pressures[0], false);
+  const closedScene = plans.body.facts.find((fact) => fact.text === "The dock is slick.");
+  assert.ok(closedScene, "GM facts include closed scene facts");
+  assert.equal(closedScene.status, "closed");
+  const closedUnlinkedClue = plans.body.facts.find((fact) => fact.text === "The tide is rising.");
+  assert.ok(closedUnlinkedClue, "GM facts include closed unlinked clues");
+  assert.equal(closedUnlinkedClue.status, "closed");
+  const lastingClue = plans.body.facts.find((fact) => fact.text === "A lasting clue.");
+  assert.ok(lastingClue, "GM facts include linked clues");
+  assert.equal(lastingClue.status, "active");
+  assert.equal(
+    plans.body.quests.every((quest) => "threadId" in quest),
+    true,
   );
-  assert.deepEqual(hiddenPressureNotice, {
-    code: "records_item_dropped",
-    path: "records.pressures[0]",
-    message: "Pressure creation is allowed only in the opening response.",
-  });
-  assert.equal(JSON.stringify(gmTurn.body.gm).includes("rngKey"), false);
-  assert.equal(JSON.stringify(gmTurn.body.gm).includes("result"), false);
-  assert.equal(JSON.stringify(gmTurn.body.gm).includes("seed"), false);
+
+  const recordsPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You read one finished turn"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(recordsPrompt, /- pressure:1: Lock Guild \| active/u);
+  for (const hidden of [
+    "HIDDEN_PRESSURE_GOAL",
+    "HIDDEN_PRESSURE_SIGN",
+    "HIDDEN_PRESSURE_CONSEQUENCE",
+    "HIDDEN_MOVE_ONE",
+    "HIDDEN_MAIN_SECRET",
+    "HIDDEN_SIDE_SECRET",
+    "HIDDEN_HOOK",
+  ]) {
+    assert.equal(recordsPrompt.includes(hidden), false, `Records prompt hides ${hidden}`);
+  }
+  assert.match(recordsPrompt, /- thread:1: Open the river/u);
+
+  const openingNarrator = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(0)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(openingNarrator, /HIDDEN_MAIN_SECRET/u);
+  assert.equal(openingNarrator.includes("HIDDEN_SIDE_SECRET"), false);
+  assert.match(openingNarrator, /the player read the pitch; show it, do not summarize it/u);
+
+  const decisionPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  for (const hidden of ["HIDDEN_HOOK", "HIDDEN_MAIN_SECRET", "Story plan", "Live threads"]) {
+    assert.equal(decisionPrompt.includes(hidden), false, `Decision prompt hides ${hidden}`);
+  }
 });

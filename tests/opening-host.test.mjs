@@ -30,7 +30,7 @@ test("opening commits one Turn with phase prompts, model info, timing, and the e
   const created = await createCampaign(host, { openingPlan: "Begin at the dock." });
   const campaignId = created.campaign.id;
   const opened = await openCampaign(host, campaignId);
-  assert.equal(host.models.calls.chatComplete, 2, "opening runs Narrator then Records only");
+  assert.equal(host.models.calls.chatComplete, 3, "opening runs Plan, Narrator, then Records");
   const systems = host.models.calls.chatInputs.map(
     (call) => call.messages.find((message) => message.role === "system").content,
   );
@@ -53,18 +53,28 @@ test("opening commits one Turn with phase prompts, model info, timing, and the e
   const turn = host.documents.peek(opened.turnId).data;
   assert.equal(turn.response.prose, "Rain falls on the river city.");
   assert.equal(turn.response.recap, "Rain falls on the river city.");
-  assert.deepEqual(turn.response.suggestions, [{ kind: "say", text: "Ask the ferryman." }]);
+  assert.deepEqual(turn.response.suggestions, [{ kind: "say", text: "The ferryman looks worried." }]);
   assert.equal(turn.records.status, "applied");
   assert.equal(turn.records.model.modelName, "fake-model");
   assert.equal(turn.checkDecision, null);
+  assert.equal(turn.planCall.status, "created");
+  assert.equal(turn.planCall.trigger, "opening");
+  assert.equal(turn.planCall.failureCode, null);
+  assert.equal(turn.planCall.model.modelName, "fake-model");
+  assert.ok(turn.planCall.model.promptCharacters > 0);
+  assert.equal(turn.push, null);
   assert.equal(turn.model.modelName, "fake-model");
   assert.equal(turn.model.repairAttempted, false);
+  assert.ok(turn.model.promptCharacters > 0);
   assert.ok(turn.timing.requestedAt && turn.timing.startedAt && turn.timing.proseReadyAt);
   for (const key of ["requestedAt", "startedAt", "proseReadyAt", "createdAt"]) {
     assert.equal(Number.isNaN(Date.parse(turn[key] ?? turn.timing[key])), false, key);
   }
   assert.equal(turn.stateAfter.npcs[0].knownToPlayer, true);
   assert.equal(turn.stateAfter.pressures.length, 1);
+  assert.equal(turn.stateAfter.pressures[0].id, "pressure:1");
+  assert.equal(turn.stateAfter.pressures[0].cadence, 4);
+  assert.equal(turn.stateAfter.plan.threads[0].id, "thread:1");
 });
 
 test("Records failure commits the exact prose through an empty reduction and replays without a call", async (t) => {
@@ -75,7 +85,7 @@ test("Records failure commits the exact prose through an empty reduction and rep
       records: () => ({ content: "not json", finishReason: "stop" }),
       expectedCode: "format_invalid",
       expectedModel: true,
-      expectedCalls: 3,
+      expectedCalls: 4,
     },
     {
       name: "provider error",
@@ -85,7 +95,7 @@ test("Records failure commits the exact prose through an empty reduction and rep
       },
       expectedCode: "provider_error",
       expectedModel: false,
-      expectedCalls: 2,
+      expectedCalls: 3,
     },
     {
       name: "prompt does not fit",
@@ -96,7 +106,7 @@ test("Records failure commits the exact prose through an empty reduction and rep
       },
       expectedCode: "capacity",
       expectedModel: false,
-      expectedCalls: 1,
+      expectedCalls: 2,
     },
   ];
   for (const scenario of cases) {
@@ -193,7 +203,7 @@ test("cancel works during writing and is refused from recording with a 409", asy
     expectedHeadRequestId: null,
   });
   assert.equal(started.status, 202);
-  await waitForCondition(() => host.models.calls.chatComplete >= 1, "narrator call");
+  await waitForCondition(() => host.models.calls.chatComplete >= 2, "narrator call");
   const running = await host.invoke("GET", `/jobs/${started.body.jobId}`);
   assert.equal(running.body.phase, "writing");
   const cancel = await host.invoke("POST", `/jobs/${started.body.jobId}/cancel`);
@@ -223,7 +233,7 @@ test("cancel works during writing and is refused from recording with a 409", asy
     requestId: "req-cancel-recording",
     expectedHeadRequestId: null,
   });
-  await waitForCondition(() => host2.models.calls.chatComplete >= 2, "records call");
+  await waitForCondition(() => host2.models.calls.chatComplete >= 3, "records call");
   const recording = await host2.invoke("GET", `/jobs/${started2.body.jobId}`);
   assert.equal(recording.body.phase, "recording");
   const blocked = await host2.invoke("POST", `/jobs/${started2.body.jobId}/cancel`);
@@ -268,7 +278,7 @@ test("an abort after the Records response leaves the marker for recovery and rep
   assert.equal(started.status, 202);
   await waitForCondition(() => jobs.getJob(started.body.jobId)?.status === "failed", "interrupted job");
   assert.equal(disposed, true);
-  assert.equal(host.models.calls.chatComplete, 2, "Narrator and Records responses returned");
+  assert.equal(host.models.calls.chatComplete, 3, "Plan, Narrator, and Records responses returned");
   const job = jobs.getJob(started.body.jobId);
   assert.equal(job.error.code, "interrupted");
   assert.equal(turnDocuments(host).length, 0);
@@ -341,6 +351,7 @@ test("Narrator prompt capacity fails the job before any model call and clears th
   );
   const job = host.service.jobs.getJob(started.body.jobId);
   assert.equal(job.error.code, "capacity");
+  assert.match(job.error.message, /Retry plans the story again\./);
   assert.equal(host.models.calls.chatComplete, 0);
   assert.equal(host.documents.peek(progressIdFor(campaignId)).data.inflight, null);
   assert.equal(turnDocuments(host).length, 0);

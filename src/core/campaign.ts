@@ -13,10 +13,10 @@ import { codePointsAtMost } from "./canonical.ts";
 import { RNG_KEY_PATTERN } from "./limits.ts";
 import { isValidTurnId } from "./ids.ts";
 
-export const CAMPAIGN_SCHEMA_VERSION = 4 as const;
+export const CAMPAIGN_SCHEMA_VERSION = 5 as const;
 export const CAMPAIGN_DOCUMENT_KIND = "campaign";
 export const CAMPAIGN_ID_PREFIX = "tavola:campaign:";
-export const CAMPAIGN_RULES_VERSION = 2 as const;
+export const CAMPAIGN_RULES_VERSION = 3 as const;
 export type CampaignRulesVersion = typeof CAMPAIGN_RULES_VERSION;
 
 export const CAMPAIGN_LIMITS = Object.freeze({
@@ -27,7 +27,7 @@ export const CAMPAIGN_LIMITS = Object.freeze({
   playerNameMax: 80,
   playerDescriptionMax: 2000,
   contentBoundariesMax: 2400,
-  openingPlanMax: 4000,
+  openingPlanMax: 1200,
   connectionIdMax: 200,
   savePointsMax: 100,
   savePointNameMax: 80,
@@ -81,6 +81,7 @@ export interface CampaignCreateInput {
   playerName: string;
   playerDescription: string;
   contentBoundaries: string;
+  openingPlan?: string;
   narratorConnectionId: string | null;
 }
 
@@ -145,6 +146,7 @@ const CREATE_KEYS = [
   "playerName",
   "playerDescription",
   "contentBoundaries",
+  "openingPlan",
   "narratorConnectionId",
 ] as const;
 
@@ -399,7 +401,7 @@ export function validateCampaignDocument(
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   if (input.schemaVersion !== CAMPAIGN_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 4."));
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 5."));
   }
   if (!isValidCampaignId(input.id)) {
     errors.push(issue("id", "id.invalid", "Campaign id must start with tavola:campaign: and hold a UUID."));
@@ -436,7 +438,7 @@ export function validateCampaignDocument(
     errors.push(issue("seed", "seed.invalid", "Seed must be 32 lowercase hex characters."));
   }
   if (input.rulesVersion !== CAMPAIGN_RULES_VERSION) {
-    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 2."));
+    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 3."));
   }
   if (
     typeof input.lifecycle !== "string" ||
@@ -479,7 +481,7 @@ export function validateCampaignDocument(
   };
 }
 
-// Raw classification: only schema 4 is read as a campaign. Older and newer
+// Raw classification: only schema 5 is read as a campaign. Older and newer
 // documents are reported by their schema version and never migrated.
 export function readCampaign(data: unknown, options: CampaignValidationOptions = {}): CampaignReadResult {
   if (!isPlainObject(data)) {
@@ -508,7 +510,7 @@ export function readCampaign(data: unknown, options: CampaignValidationOptions =
   return {
     ok: false,
     kind: "invalid",
-    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 4.")],
+    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 5.")],
   };
 }
 
@@ -561,6 +563,10 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
       errors,
     );
   }
+  const openingPlan = input.openingPlan === undefined ? "" : input.openingPlan;
+  if (input.openingPlan !== undefined) {
+    validateOptionalText(openingPlan, "openingPlan", "openingPlan", CAMPAIGN_LIMITS.openingPlanMax, errors);
+  }
   const connectionPresent = Object.prototype.hasOwnProperty.call(input, "narratorConnectionId");
   const connectionId = connectionPresent ? input.narratorConnectionId : null;
   if (connectionPresent) validateConnectionId(connectionId, "narratorConnectionId", errors);
@@ -575,6 +581,7 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
       playerName: input.playerName as string,
       playerDescription: input.playerDescription as string,
       contentBoundaries: contentBoundaries as string,
+      openingPlan: openingPlan as string,
       narratorConnectionId: connectionId as string | null,
     },
   };
@@ -693,7 +700,7 @@ export function createCampaignDocument(input: {
     playerDescription: input.data.playerDescription,
     contentBoundaries: input.data.contentBoundaries,
     recordsConnectionId: null,
-    openingPlan: "",
+    openingPlan: input.data.openingPlan ?? "",
     narratorConnectionId: input.data.narratorConnectionId,
     seed: input.seed,
     rulesVersion: CAMPAIGN_RULES_VERSION,
@@ -723,4 +730,74 @@ export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChan
     openingPlan: changes.openingPlan ?? current.openingPlan,
     updatedAt: now,
   };
+}
+
+export type PitchTextResult = { ok: true; value: string } | { ok: false; errors: ValidationIssue[] };
+
+// A draft Story pitch may be empty. Every saved or committed pitch is a string
+// of at most CAMPAIGN_LIMITS.openingPlanMax code points.
+export function validateOpeningPlanText(value: unknown, path = "openingPlan"): PitchTextResult {
+  if (typeof value !== "string") {
+    return { ok: false, errors: [issue(path, "openingPlan.type", "Story pitch must be a string.")] };
+  }
+  if (!codePointsAtMost(value, CAMPAIGN_LIMITS.openingPlanMax)) {
+    return {
+      ok: false,
+      errors: [issue(path, "openingPlan.too_long", "Story pitch is too long.")],
+    };
+  }
+  return { ok: true, value };
+}
+
+export function isNonEmptyPitch(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+// A fresh opening starts from a non-empty saved Story pitch.
+export function validatePitchForOpening(
+  campaign: Pick<Campaign, "openingPlan">,
+): { ok: true; pitch: string } | { ok: false; errors: ValidationIssue[] } {
+  if (!isNonEmptyPitch(campaign.openingPlan)) {
+    return {
+      ok: false,
+      errors: [issue("openingPlan", "pitch.required", "An opening needs a saved, non-empty Story pitch.")],
+    };
+  }
+  const checked = validateOpeningPlanText(campaign.openingPlan);
+  if (!checked.ok) return checked;
+  return { ok: true, pitch: campaign.openingPlan };
+}
+
+export function pitchLockedIssue(path = "openingPlan"): ValidationIssue {
+  return issue(path, "pitch_locked", "The Story pitch is locked after the opening.");
+}
+
+// After an opening commits, a patch may not change the Story pitch.
+export function validatePitchPatchLock(input: {
+  current: Pick<Campaign, "openingPlan">;
+  openingPlan: string | undefined;
+  hasCommittedOpening: boolean;
+}): { ok: true } | { ok: false; errors: ValidationIssue[] } {
+  if (!input.hasCommittedOpening || input.openingPlan === undefined) return { ok: true };
+  if (input.openingPlan === input.current.openingPlan) return { ok: true };
+  return { ok: false, errors: [pitchLockedIssue()] };
+}
+
+// Import requires a non-empty Story pitch whenever an opening exists.
+export function committedPitchIssue(
+  campaign: Pick<Campaign, "openingPlan">,
+  hasOpening: boolean,
+): ValidationIssue | null {
+  if (!hasOpening) return null;
+  if (!isNonEmptyPitch(campaign.openingPlan)) {
+    return issue(
+      "openingPlan",
+      "pitch.required",
+      "A campaign with an opening needs a non-empty Story pitch.",
+    );
+  }
+  if (!codePointsAtMost(campaign.openingPlan, CAMPAIGN_LIMITS.openingPlanMax)) {
+    return issue("openingPlan", "openingPlan.too_long", "Story pitch is too long.");
+  }
+  return null;
 }

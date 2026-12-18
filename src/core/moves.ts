@@ -3,6 +3,7 @@ import { RNG_KEY_PATTERN, type MoveAckOutcome } from "./limits.ts";
 import type { RulesTable } from "./rules.ts";
 import {
   clonePendingMove,
+  pressureMoveFor,
   type PendingMove,
   type WorldCarriedEvent,
   type WorldCauseLogCause,
@@ -73,10 +74,12 @@ export function eligiblePressuresForMove(
 
 export type MoveTurnKind = "opening" | "act" | "roll" | "back_off";
 
-// The nearest non-correction ancestor used by the Rules 2 selection skip.
+// The nearest non-correction ancestor used by selection spacing rules.
 export interface MoveSkipFrom {
   kind: MoveTurnKind;
   moveShown: boolean;
+  moveDelivered?: boolean;
+  pushDelivered?: boolean;
 }
 
 export interface DeliveredMoveInput {
@@ -97,7 +100,7 @@ export function shouldSkipMoveSelection(input: {
   if (input.turnKind === "roll" || input.turnKind === "back_off") return true;
   const skipFrom = input.skipFrom ?? null;
   if (skipFrom === null) return false;
-  return skipFrom.kind === "roll" || skipFrom.moveShown;
+  return skipFrom.kind === "roll" || skipFrom.moveShown || skipFrom.pushDelivered === true;
 }
 
 export type DeliveredMoveResult =
@@ -130,7 +133,7 @@ export function deliveredMoveForTurn(input: DeliveredMoveInput): DeliveredMoveRe
     move: {
       id: moveIdFor(input.storyPoint, pressure.id),
       pressureId: pressure.id,
-      text: pressure.nextMove,
+      text: pressureMoveFor(pressure),
       selectedStoryPoint: input.storyPoint,
       deliveries: 0,
     },

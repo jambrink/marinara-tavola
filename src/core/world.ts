@@ -21,11 +21,12 @@ import {
   QUEST_KINDS,
   QUEST_STATUSES,
   RNG_KEY_PATTERN,
+  THREAD_ID_PATTERN,
   type FactKind,
   type QuestKind,
   type QuestStatus,
 } from "./limits.ts";
-import { tryCanonicalJson } from "./canonical.ts";
+import { codePointLength, codePointsAtMost, tryCanonicalJson } from "./canonical.ts";
 import {
   CHECK_ID_PATTERN,
   validatePendingCheck,
@@ -34,7 +35,7 @@ import {
 } from "./check.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 
-export const WORLD_SCHEMA_VERSION = 2 as const;
+export const WORLD_SCHEMA_VERSION = 3 as const;
 
 export const WORLD_PRESSURE_STATUSES = ["active", "dormant", "resolved", "triggered"] as const;
 export type WorldPressureStatus = (typeof WORLD_PRESSURE_STATUSES)[number];
@@ -47,6 +48,44 @@ export interface WorldCounters {
   quest: number;
   pressure: number;
   fact: number;
+  thread: number;
+}
+
+export interface PlanThread {
+  id: string;
+  title: string;
+  objective: string;
+  lead: string;
+  contact?: string;
+  secret: string;
+  lastProgressStoryPoint: number;
+  lastProgressAct: number;
+  pushes: 0 | 1 | 2;
+  inPlay: boolean;
+}
+
+export interface WorldPlan {
+  hook: string;
+  opening: string;
+  threads: PlanThread[];
+  idleActs: 0 | 1 | 2 | 3;
+  actCount: number;
+  lastReplanAttemptStoryPoint: number | null;
+}
+
+export function emptyWorldPlan(): WorldPlan {
+  return {
+    hook: "",
+    opening: "",
+    threads: [],
+    idleActs: 0,
+    actCount: 0,
+    lastReplanAttemptStoryPoint: null,
+  };
+}
+
+export function isUnstartedPlan(plan: Pick<WorldPlan, "hook" | "opening" | "actCount">): boolean {
+  return plan.hook.length === 0 && plan.opening.length === 0 && plan.actCount === 0;
 }
 
 export interface WorldNpc {
@@ -72,29 +111,37 @@ export interface WorldQuest {
   giverId?: string;
   involvedIds: string[];
   pressureId?: string;
+  threadId?: string;
 }
+
+export type PressureMoves = [string, string, string, string];
 
 export interface WorldPressure {
   id: string;
   name: string;
   goal: string;
-  nextMove: string;
   sign: string;
   consequence: string;
-  actorId?: string;
   status: WorldPressureStatus;
   clock: { segments: number; filled: number };
   cadence: number;
   lastMoveStoryPoint: number;
   nudgedStoryPoint: number | null;
+  moves: PressureMoves;
 }
 
 export interface WorldFact {
   id: string;
   text: string;
-  kind?: FactKind;
+  kind: FactKind;
   aboutId?: string;
   status: WorldFactStatus;
+}
+
+// The move text a pressure delivers at its next filled clock segment.
+export function pressureMoveFor(pressure: Pick<WorldPressure, "moves" | "clock">): string {
+  const index = Math.max(0, Math.min(pressure.moves.length - 1, pressure.clock.filled));
+  return pressure.moves[index] ?? pressure.moves[pressure.moves.length - 1] ?? "";
 }
 
 export interface WorldScene {
@@ -161,6 +208,7 @@ export interface WorldSnapshot {
   storyPoint: number;
   rngKey: string;
   counters: WorldCounters;
+  plan: WorldPlan;
   npcs: WorldNpc[];
   quests: WorldQuest[];
   pressures: WorldPressure[];
@@ -175,6 +223,21 @@ export interface WorldSnapshot {
 export type WorldValidationResult =
   { ok: true; value: WorldSnapshot } | { ok: false; errors: ValidationIssue[] };
 
+// Scene facts and clues without a valid NPC or quest link are scene-scoped.
+// They close on a new scene and count toward the scene cap.
+export function isSceneScopedFact(
+  fact: Pick<WorldFact, "kind" | "aboutId">,
+  snapshot: Pick<WorldSnapshot, "npcs" | "quests">,
+): boolean {
+  if (fact.kind === "scene") return true;
+  if (fact.kind !== "clue") return false;
+  const aboutId = fact.aboutId;
+  if (aboutId === undefined) return true;
+  return !(
+    snapshot.npcs.some((npc) => npc.id === aboutId) || snapshot.quests.some((quest) => quest.id === aboutId)
+  );
+}
+
 export interface WorldValidationOptions extends ValidationOptions {
   // Trimming needs to inspect a structurally valid snapshot before the final
   // character budget check runs.
@@ -187,6 +250,7 @@ const SNAPSHOT_KEYS = [
   "storyPoint",
   "rngKey",
   "counters",
+  "plan",
   "npcs",
   "quests",
   "pressures",
@@ -198,7 +262,27 @@ const SNAPSHOT_KEYS = [
   "causeLog",
 ] as const;
 
-const COUNTER_KEYS = ["npc", "quest", "pressure", "fact"] as const;
+const COUNTER_KEYS = ["npc", "quest", "pressure", "fact", "thread"] as const;
+const PLAN_KEYS = [
+  "hook",
+  "opening",
+  "threads",
+  "idleActs",
+  "actCount",
+  "lastReplanAttemptStoryPoint",
+] as const;
+const PLAN_THREAD_KEYS = [
+  "id",
+  "title",
+  "objective",
+  "lead",
+  "contact",
+  "secret",
+  "lastProgressStoryPoint",
+  "lastProgressAct",
+  "pushes",
+  "inPlay",
+] as const;
 const NPC_KEYS = [
   "id",
   "name",
@@ -221,20 +305,20 @@ const QUEST_KEYS = [
   "giverId",
   "involvedIds",
   "pressureId",
+  "threadId",
 ] as const;
 const PRESSURE_KEYS = [
   "id",
   "name",
   "goal",
-  "nextMove",
   "sign",
   "consequence",
-  "actorId",
   "status",
   "clock",
   "cadence",
   "lastMoveStoryPoint",
   "nudgedStoryPoint",
+  "moves",
 ] as const;
 const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
 const SCENE_KEYS = ["location", "presentIds"] as const;
@@ -264,11 +348,11 @@ function checkString(
     errors.push(issue(path, `${code}.required`, "The value must not be empty."));
     return false;
   }
-  if (value.length < min) {
+  if (codePointLength(value) < min) {
     errors.push(issue(path, `${code}.too_short`, "The value is too short."));
     return false;
   }
-  if (value.length > max) {
+  if (!codePointsAtMost(value, max)) {
     errors.push(issue(path, `${code}.too_long`, "The value is too long."));
     return false;
   }
@@ -306,11 +390,11 @@ export function validateWorldSnapshot(
   const recordBudget = (recordErrors: ValidationIssue[]) =>
     Math.max(0, errorLimit - errors.length - recordErrors.length);
   if (input.schemaVersion !== WORLD_SCHEMA_VERSION) {
-    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 2."));
+    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 3."));
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
   if (!rules || input.rulesVersion !== RULES_VERSION) {
-    pushError(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 2."));
+    pushError(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 3."));
     if (bounded) return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   if (!isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {
@@ -319,7 +403,7 @@ export function validateWorldSnapshot(
   if (typeof input.rngKey !== "string" || !RNG_KEY_PATTERN.test(input.rngKey)) {
     pushError(issue("rngKey", "rngKey.invalid", "Rng key must be 32 lowercase hex characters."));
   }
-  const counters: WorldCounters = { npc: 0, quest: 0, pressure: 0, fact: 0 };
+  const counters: WorldCounters = { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 0 };
   if (!isPlainObject(input.counters)) {
     pushError(issue("counters", "counters.type", "Counters must be an object."));
   } else {
@@ -334,6 +418,225 @@ export function validateWorldSnapshot(
       } else {
         counters[kind] = value;
       }
+    }
+  }
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+
+  let plan: WorldPlan = emptyWorldPlan();
+  const planThreadIds = new Set<string>();
+  if (!isPlainObject(input.plan)) {
+    pushError(issue("plan", "plan.type", "Plan must be an object."));
+  } else {
+    const rawPlan = input.plan;
+    const planRemaining = () => Math.max(0, errorLimit - errors.length);
+    if (planRemaining() > 0) {
+      pushIssues(unknownKeys(rawPlan, PLAN_KEYS, "plan", planRemaining()));
+    }
+    const hook = typeof rawPlan.hook === "string" ? rawPlan.hook : "";
+    const opening = typeof rawPlan.opening === "string" ? rawPlan.opening : "";
+    if (typeof rawPlan.hook !== "string") {
+      pushError(issue("plan.hook", "plan.hook.type", "Plan hook must be a string."));
+    } else if (!codePointsAtMost(hook, PROBE_LIMITS.planHookMax)) {
+      pushError(issue("plan.hook", "plan.hook.too_long", "Plan hook is too long."));
+    }
+    if (typeof rawPlan.opening !== "string") {
+      pushError(issue("plan.opening", "plan.opening.type", "Plan opening must be a string."));
+    } else if (!codePointsAtMost(opening, PROBE_LIMITS.planOpeningMax)) {
+      pushError(issue("plan.opening", "plan.opening.too_long", "Plan opening is too long."));
+    }
+    const unstarted =
+      typeof rawPlan.hook === "string" &&
+      typeof rawPlan.opening === "string" &&
+      rawPlan.hook.length === 0 &&
+      rawPlan.opening.length === 0 &&
+      Array.isArray(rawPlan.threads) &&
+      rawPlan.threads.length === 0 &&
+      rawPlan.actCount === 0 &&
+      rawPlan.idleActs === 0 &&
+      rawPlan.lastReplanAttemptStoryPoint === null;
+    if (!unstarted) {
+      if (typeof rawPlan.hook === "string" && rawPlan.hook.trim().length === 0) {
+        pushError(issue("plan.hook", "plan.hook.required", "Plan hook must not be empty."));
+      }
+      if (typeof rawPlan.opening === "string" && rawPlan.opening.trim().length === 0) {
+        pushError(issue("plan.opening", "plan.opening.required", "Plan opening must not be empty."));
+      }
+    }
+    if (
+      rawPlan.idleActs !== 0 &&
+      rawPlan.idleActs !== 1 &&
+      rawPlan.idleActs !== 2 &&
+      rawPlan.idleActs !== 3
+    ) {
+      pushError(issue("plan.idleActs", "plan.idleActs", "Idle acts must be 0, 1, 2, or 3."));
+    }
+    if (!isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000)) {
+      pushError(issue("plan.actCount", "plan.actCount", "Act count must be a non-negative integer."));
+    }
+    if (
+      rawPlan.lastReplanAttemptStoryPoint !== null &&
+      !isIntegerInRange(rawPlan.lastReplanAttemptStoryPoint, 1, 1_000_000_000)
+    ) {
+      pushError(
+        issue(
+          "plan.lastReplanAttemptStoryPoint",
+          "plan.lastReplanAttemptStoryPoint",
+          "Last Replan story point must be null or a positive integer.",
+        ),
+      );
+    } else if (
+      isIntegerInRange(rawPlan.lastReplanAttemptStoryPoint, 1, 1_000_000_000) &&
+      isIntegerInRange(input.storyPoint, 1, 1_000_000_000) &&
+      rawPlan.lastReplanAttemptStoryPoint > input.storyPoint
+    ) {
+      pushError(
+        issue(
+          "plan.lastReplanAttemptStoryPoint",
+          "plan.lastReplanAttemptStoryPoint",
+          "Last Replan story point is in the future.",
+        ),
+      );
+    }
+    const threads: PlanThread[] = [];
+    if (!Array.isArray(rawPlan.threads)) {
+      pushError(issue("plan.threads", "plan.threads.type", "Plan threads must be an array."));
+    } else {
+      if (rules && rawPlan.threads.length > rules.caps.planThreads) {
+        pushError(issue("plan.threads", "plan.threads.cap", "The plan has too many live threads."));
+      }
+      const scanLength =
+        bounded && rules && rawPlan.threads.length > rules.caps.planThreads ? 0 : rawPlan.threads.length;
+      for (let index = 0; index < scanLength && errors.length < errorLimit; index += 1) {
+        const raw = rawPlan.threads[index];
+        const path = `plan.threads[${index}]`;
+        if (!isPlainObject(raw)) {
+          pushError(issue(path, "plan.thread.type", "A plan thread must be an object."));
+          continue;
+        }
+        const recordErrors: ValidationIssue[] = unknownKeys(
+          raw,
+          PLAN_THREAD_KEYS,
+          path,
+          Math.max(0, errorLimit - errors.length),
+        );
+        if (typeof raw.id !== "string" || !THREAD_ID_PATTERN.test(raw.id)) {
+          recordErrors.push(issue(`${path}.id`, "thread.id.invalid", "Thread id must look like thread:1."));
+        } else {
+          if (planThreadIds.has(raw.id)) {
+            recordErrors.push(issue(`${path}.id`, "record.duplicate", "Duplicate thread id."));
+          }
+          planThreadIds.add(raw.id);
+          const numeric = Number(raw.id.slice(7));
+          if (numeric < 1 || numeric > counters.thread) {
+            recordErrors.push(
+              issue(`${path}.id`, "thread.id.range", "Thread id is outside the counter range."),
+            );
+          }
+        }
+        checkString(raw.title, `${path}.title`, "thread.title", PROBE_LIMITS.threadTitleMax, recordErrors);
+        checkString(
+          raw.objective,
+          `${path}.objective`,
+          "thread.objective",
+          PROBE_LIMITS.objectiveMax,
+          recordErrors,
+        );
+        checkString(raw.lead, `${path}.lead`, "thread.lead", PROBE_LIMITS.threadLeadMax, recordErrors);
+        checkOptionalString(
+          raw.contact,
+          `${path}.contact`,
+          "thread.contact",
+          PROBE_LIMITS.threadContactMax,
+          recordErrors,
+        );
+        checkString(
+          raw.secret,
+          `${path}.secret`,
+          "thread.secret",
+          PROBE_LIMITS.threadSecretMax,
+          recordErrors,
+        );
+        if (!isIntegerInRange(raw.lastProgressStoryPoint, 0, 1_000_000_000)) {
+          recordErrors.push(
+            issue(
+              `${path}.lastProgressStoryPoint`,
+              "thread.lastProgressStoryPoint",
+              "Last progress story point must be a non-negative integer.",
+            ),
+          );
+        } else if (
+          isIntegerInRange(input.storyPoint, 1, 1_000_000_000) &&
+          raw.lastProgressStoryPoint > input.storyPoint
+        ) {
+          recordErrors.push(
+            issue(
+              `${path}.lastProgressStoryPoint`,
+              "thread.lastProgressStoryPoint",
+              "Last progress story point is in the future.",
+            ),
+          );
+        }
+        if (!isIntegerInRange(raw.lastProgressAct, 0, 1_000_000_000)) {
+          recordErrors.push(
+            issue(
+              `${path}.lastProgressAct`,
+              "thread.lastProgressAct",
+              "Last progress act must be a non-negative integer.",
+            ),
+          );
+        } else if (
+          isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
+          raw.lastProgressAct > rawPlan.actCount
+        ) {
+          recordErrors.push(
+            issue(`${path}.lastProgressAct`, "thread.lastProgressAct", "Last progress act is in the future."),
+          );
+        }
+        if (raw.pushes !== 0 && raw.pushes !== 1 && raw.pushes !== 2) {
+          recordErrors.push(issue(`${path}.pushes`, "thread.pushes", "Thread pushes must be 0, 1, or 2."));
+        }
+        if (typeof raw.inPlay !== "boolean") {
+          recordErrors.push(issue(`${path}.inPlay`, "thread.inPlay", "Thread inPlay must be a boolean."));
+        }
+        if (recordErrors.length === 0) {
+          threads.push({
+            id: raw.id as string,
+            title: raw.title as string,
+            objective: raw.objective as string,
+            lead: raw.lead as string,
+            ...(raw.contact !== undefined ? { contact: raw.contact as string } : {}),
+            secret: raw.secret as string,
+            lastProgressStoryPoint: raw.lastProgressStoryPoint as number,
+            lastProgressAct: raw.lastProgressAct as number,
+            pushes: raw.pushes as 0 | 1 | 2,
+            inPlay: raw.inPlay as boolean,
+          });
+        }
+        pushIssues(recordErrors);
+      }
+    }
+    if (
+      typeof rawPlan.hook === "string" &&
+      typeof rawPlan.opening === "string" &&
+      Array.isArray(rawPlan.threads) &&
+      (rawPlan.idleActs === 0 ||
+        rawPlan.idleActs === 1 ||
+        rawPlan.idleActs === 2 ||
+        rawPlan.idleActs === 3) &&
+      isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
+      (rawPlan.lastReplanAttemptStoryPoint === null ||
+        isIntegerInRange(rawPlan.lastReplanAttemptStoryPoint, 1, 1_000_000_000))
+    ) {
+      plan = {
+        hook: rawPlan.hook,
+        opening: rawPlan.opening,
+        threads,
+        idleActs: rawPlan.idleActs,
+        actCount: rawPlan.actCount,
+        lastReplanAttemptStoryPoint: rawPlan.lastReplanAttemptStoryPoint as number | null,
+      };
+    } else if (threads.length > 0) {
+      plan = { ...emptyWorldPlan(), threads };
     }
   }
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
@@ -608,6 +911,13 @@ export function validateWorldSnapshot(
           );
         }
       }
+      if (raw.threadId !== undefined) {
+        if (typeof raw.threadId !== "string" || !THREAD_ID_PATTERN.test(raw.threadId)) {
+          recordErrors.push(
+            issue(`${path}.threadId`, "quest.threadId.invalid", "Thread id must look like thread:1."),
+          );
+        }
+      }
       if (recordErrors.length === 0) {
         quests.push({
           id: raw.id as string,
@@ -619,6 +929,7 @@ export function validateWorldSnapshot(
           ...(raw.giverId !== undefined ? { giverId: raw.giverId as string } : {}),
           involvedIds: Array.isArray(raw.involvedIds) ? (raw.involvedIds as string[]) : [],
           ...(raw.pressureId !== undefined ? { pressureId: raw.pressureId as string } : {}),
+          ...(raw.threadId !== undefined ? { threadId: raw.threadId as string } : {}),
         });
       }
       pushIssues(recordErrors);
@@ -629,10 +940,12 @@ export function validateWorldSnapshot(
   }
 
   const pressures: WorldPressure[] = [];
-  let unresolvedPressureCount = 0;
   if (!Array.isArray(input.pressures)) {
     pushError(issue("pressures", "pressures.type", "Pressures must be an array."));
   } else {
+    if (rules && input.pressures.length > rules.caps.pressures) {
+      pushError(issue("pressures", "pressures.cap", "The snapshot has too many pressures."));
+    }
     const seen = new Set<string>();
     for (let index = 0; index < input.pressures.length && errors.length < errorLimit; index += 1) {
       const raw = input.pressures[index];
@@ -664,13 +977,6 @@ export function validateWorldSnapshot(
       }
       checkString(raw.name, `${path}.name`, "pressure.name", PROBE_LIMITS.nameMax, recordErrors);
       checkString(raw.goal, `${path}.goal`, "pressure.goal", PROBE_LIMITS.goalMax, recordErrors);
-      checkString(
-        raw.nextMove,
-        `${path}.nextMove`,
-        "pressure.nextMove",
-        PROBE_LIMITS.nextMoveMax,
-        recordErrors,
-      );
       checkString(raw.sign, `${path}.sign`, "pressure.sign", PROBE_LIMITS.signMax, recordErrors);
       checkString(
         raw.consequence,
@@ -679,9 +985,29 @@ export function validateWorldSnapshot(
         PROBE_LIMITS.consequenceMax,
         recordErrors,
       );
-      if (raw.actorId !== undefined) {
-        if (typeof raw.actorId !== "string" || !NPC_ID_PATTERN.test(raw.actorId)) {
-          recordErrors.push(issue(`${path}.actorId`, "pressure.actorId.invalid", "Actor must be an NPC id."));
+      let moves: PressureMoves | null = null;
+      const expectedMoves = PROBE_LIMITS.pressureMoves;
+      if (!Array.isArray(raw.moves) || raw.moves.length !== expectedMoves) {
+        recordErrors.push(issue(`${path}.moves`, "pressure.moves", "A pressure needs exactly four moves."));
+      } else {
+        const builtMoves: string[] = [];
+        for (const [moveIndex, move] of raw.moves.entries()) {
+          if (
+            !checkString(
+              move,
+              `${path}.moves[${moveIndex}]`,
+              "pressure.moves",
+              PROBE_LIMITS.pressureMoveMax,
+              recordErrors,
+            )
+          ) {
+            builtMoves.length = 0;
+            break;
+          }
+          builtMoves.push(move);
+        }
+        if (builtMoves.length === expectedMoves) {
+          moves = builtMoves as PressureMoves;
         }
       }
       if (
@@ -689,8 +1015,6 @@ export function validateWorldSnapshot(
         !WORLD_PRESSURE_STATUSES.includes(raw.status as WorldPressureStatus)
       ) {
         recordErrors.push(issue(`${path}.status`, "pressure.status", "Pressure status is not valid."));
-      } else if (raw.status === "active" || raw.status === "dormant") {
-        unresolvedPressureCount += 1;
       }
       if (!isPlainObject(raw.clock)) {
         recordErrors.push(issue(`${path}.clock`, "pressure.clock.type", "Clock must be an object."));
@@ -727,9 +1051,12 @@ export function validateWorldSnapshot(
           );
         }
       }
-      if (!isIntegerInRange(raw.cadence, 1, 100)) {
+      if (
+        !isIntegerInRange(raw.cadence, 1, 100) ||
+        (rules !== null && !rules.pressureCadence.includes(raw.cadence))
+      ) {
         recordErrors.push(
-          issue(`${path}.cadence`, "pressure.cadence", "Cadence must be a positive integer."),
+          issue(`${path}.cadence`, "pressure.cadence", "Cadence must match the rules table."),
         );
       }
       const snapStoryPoint = isIntegerInRange(input.storyPoint, 1, 1_000_000_000) ? input.storyPoint : null;
@@ -797,27 +1124,23 @@ export function validateWorldSnapshot(
           );
         }
       }
-      if (recordErrors.length === 0) {
+      if (recordErrors.length === 0 && moves !== null) {
         const clock = raw.clock as { segments: number; filled: number };
         pressures.push({
           id: raw.id as string,
           name: raw.name as string,
           goal: raw.goal as string,
-          nextMove: raw.nextMove as string,
           sign: raw.sign as string,
           consequence: raw.consequence as string,
-          ...(raw.actorId !== undefined ? { actorId: raw.actorId as string } : {}),
           status: raw.status as WorldPressureStatus,
           clock: { segments: clock.segments, filled: clock.filled },
           cadence: raw.cadence as number,
           lastMoveStoryPoint: raw.lastMoveStoryPoint as number,
           nudgedStoryPoint: raw.nudgedStoryPoint as number | null,
+          moves,
         });
       }
       pushIssues(recordErrors);
-    }
-    if (rules && unresolvedPressureCount > rules.caps.pressures) {
-      pushError(issue("pressures", "pressures.cap", "The snapshot has too many unresolved pressures."));
     }
     if (pressures.length > 0 && pressures.length !== input.pressures.length) {
       // Errors were already recorded per record.
@@ -855,10 +1178,8 @@ export function validateWorldSnapshot(
         }
       }
       checkString(raw.text, `${path}.text`, "fact.text", PROBE_LIMITS.factTextMax, recordErrors);
-      if (raw.kind !== undefined) {
-        if (typeof raw.kind !== "string" || !FACT_KINDS.includes(raw.kind as FactKind)) {
-          recordErrors.push(issue(`${path}.kind`, "fact.kind", "Fact kind is not valid."));
-        }
+      if (typeof raw.kind !== "string" || !FACT_KINDS.includes(raw.kind as FactKind)) {
+        recordErrors.push(issue(`${path}.kind`, "fact.kind", "Fact kind is required and must be valid."));
       }
       if (raw.aboutId !== undefined) {
         if (
@@ -880,7 +1201,7 @@ export function validateWorldSnapshot(
         facts.push({
           id: raw.id as string,
           text: raw.text as string,
-          ...(raw.kind !== undefined ? { kind: raw.kind as FactKind } : {}),
+          kind: raw.kind as FactKind,
           ...(raw.aboutId !== undefined ? { aboutId: raw.aboutId as string } : {}),
           status: raw.status as WorldFactStatus,
         });
@@ -1138,6 +1459,7 @@ export function validateWorldSnapshot(
     storyPoint: input.storyPoint as number,
     rngKey: input.rngKey as string,
     counters,
+    plan,
     npcs,
     quests,
     pressures,
@@ -1176,13 +1498,20 @@ export function validateWorldSnapshot(
         issue(`quests.${quest.id}.pressureId`, "quest.pressureId.unknown", "Pressure does not exist."),
       );
     }
+    if (quest.threadId !== undefined && !planThreadIds.has(quest.threadId)) {
+      errors.push(
+        issue(
+          `quests.${quest.id}.threadId`,
+          "quest.threadId.unknown",
+          "Thread link must point to a live plan thread.",
+        ),
+      );
+    }
   }
   for (const pressure of pressures) {
     if (errors.length >= errorLimit) break;
-    if (pressure.actorId !== undefined && !npcIds.has(pressure.actorId)) {
-      errors.push(
-        issue(`pressures.${pressure.id}.actorId`, "pressure.actorId.unknown", "Actor does not exist."),
-      );
+    if (!rules?.pressureCadence.includes(pressure.cadence)) {
+      errors.push(issue(`pressures.${pressure.id}.cadence`, "pressure.cadence", "Cadence is not valid."));
     }
   }
   for (const fact of facts) {
@@ -1271,13 +1600,15 @@ export function createEmptyWorldSnapshot(input: {
   storyPoint: number;
   rulesVersion?: number;
   location?: string;
+  plan?: WorldPlan;
 }): WorldSnapshot {
   return {
     schemaVersion: WORLD_SCHEMA_VERSION,
     rulesVersion: input.rulesVersion ?? RULES_VERSION,
     storyPoint: input.storyPoint,
     rngKey: input.rngKey,
-    counters: { npc: 0, quest: 0, pressure: 0, fact: 0 },
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 0 },
+    plan: input.plan ?? emptyWorldPlan(),
     npcs: [],
     quests: [],
     pressures: [],
