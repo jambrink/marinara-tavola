@@ -51,10 +51,11 @@ import {
   type CheckOffer,
 } from "./check.ts";
 import { RULES, rulesForVersion, RULES_VERSION } from "./rules.ts";
+import { SAVE_VERSION } from "./save-version.ts";
 import { TURN_MOVE_OUTCOMES, type TurnMove, type TurnMoveOutcome } from "./moves.ts";
 import { canonicalizeCorrectionEdits, type CorrectionEdit } from "./correction.ts";
 
-export const TURN_SCHEMA_VERSION = 3 as const;
+export const TURN_SCHEMA_VERSION = SAVE_VERSION;
 export const TURN_DOCUMENT_KIND = "turn";
 export const TURN_KINDS = ["opening", "act", "correction", "roll", "back_off"] as const;
 export type TurnKind = (typeof TURN_KINDS)[number];
@@ -1953,7 +1954,7 @@ export function validateTurnDocument(
   }
   const errors: ValidationIssue[] = unknownKeys(input, TURN_KEYS, "", errorLimit);
   if (input.schemaVersion !== TURN_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 3."));
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", `Schema version must be ${SAVE_VERSION}.`));
   }
   if (!isValidTurnId(input.id)) {
     errors.push(issue("id", "id.invalid", "Turn id must start with tavola:turn: and hold a UUID."));
@@ -2000,7 +2001,7 @@ export function validateTurnDocument(
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
   if (!rules || input.rulesVersion !== RULES_VERSION) {
-    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 3."));
+    errors.push(issue("rulesVersion", "rulesVersion.invalid", `Rules version must be ${SAVE_VERSION}.`));
   }
   if (!isTimestamp(input.createdAt)) {
     errors.push(issue("createdAt", "timestamp.invalid", "Timestamp must be an ISO date string."));
@@ -2473,8 +2474,8 @@ export function validateTurnDocument(
   return { ok: true, value: turn };
 }
 
-// Raw classification: only schema 3 is read as a Turn. Older and newer
-// documents are reported by their schema version and never migrated.
+// Raw classification: only the current schema is read as a Turn. Older and
+// newer documents are reported by their schema version and never migrated.
 export function readTurn(data: unknown, options: TurnValidationOptions = {}): TurnReadResult {
   if (!isPlainObject(data)) {
     return {
@@ -2497,6 +2498,6 @@ export function readTurn(data: unknown, options: TurnValidationOptions = {}): Tu
   return {
     ok: false,
     kind: "invalid",
-    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 3.")],
+    errors: [issue("schemaVersion", "schemaVersion.invalid", `Schema version must be ${SAVE_VERSION}.`)],
   };
 }

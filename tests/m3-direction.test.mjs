@@ -10,6 +10,7 @@ import {
   pressureFromDraft,
   protectedThreadIdsForColdReplan,
   selectPushThread,
+  narratorVisiblePlanThreads,
 } from "../src/core/plan.ts";
 import {
   confirmGuidedSetup,
@@ -61,7 +62,7 @@ test("Plan salvage keeps the first raw thread as main and never promotes a later
   const salvaged = parsePlanResponse(
     {
       hook: "  ",
-      opening: "",
+      opening: "You stand at the river dock.",
       threads: [
         thread({ title: "Main".repeat(40) }),
         { title: "Broken side", objective: 3, lead: "Lead", secret: "Secret" },
@@ -87,9 +88,21 @@ test("Plan salvage keeps the first raw thread as main and never promotes a later
   assert.equal(salvaged.draft.pressures.length, 1);
   assert.equal(salvaged.draft.pressures[0].name, "First valid");
   assert.equal(salvaged.draft.hook, salvaged.draft.threads[0].objective);
-  assert.equal(salvaged.draft.opening, PITCH);
+  assert.equal(salvaged.draft.opening, "You stand at the river dock.");
   assert.match(salvaged.salvageSummary, /Plan salvage:/);
   assert.ok(salvaged.salvageSummary.length <= 300);
+
+  for (const opening of ["", "   ", undefined, 3]) {
+    const emptyOpening = parsePlanResponse(
+      { hook: "Hook", opening, threads: [thread()], pressures: [] },
+      { pitch: PITCH },
+    );
+    assert.equal(emptyOpening.ok, false, JSON.stringify(opening));
+    assert.ok(
+      emptyOpening.errors.some((entry) => entry.path === "opening" && entry.code === "plan.opening_required"),
+      JSON.stringify(opening),
+    );
+  }
 });
 
 test("Plan salvage trims long model text at a word boundary and hard-cuts one token", () => {
@@ -524,6 +537,90 @@ test("push selection honors idle threshold, cold exclusion, progress ties, and s
       }),
       null,
       JSON.stringify(suppressed),
+    );
+  }
+});
+
+test("Narrator STORY PLAN thread visibility follows the drip-feed transition table", () => {
+  const makePlan = ({ actCount = 0, main = {}, side1 = {}, side2 = {} } = {}) => ({
+    hook: "Hook",
+    opening: "Opening",
+    threads: [
+      {
+        id: "thread:1",
+        title: "Main",
+        objective: "O",
+        lead: "L",
+        contact: "C",
+        secret: "S",
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        pushes: 0,
+        inPlay: false,
+        ...main,
+      },
+      {
+        id: "thread:2",
+        title: "Side one",
+        objective: "O",
+        lead: "L",
+        contact: "C",
+        secret: "S",
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        pushes: 0,
+        inPlay: false,
+        ...side1,
+      },
+      {
+        id: "thread:3",
+        title: "Side two",
+        objective: "O",
+        lead: "L",
+        contact: "C",
+        secret: "S",
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        pushes: 0,
+        inPlay: false,
+        ...side2,
+      },
+    ],
+    idleActs: 0,
+    actCount,
+    lastReplanAttemptStoryPoint: null,
+  });
+  const rows = [
+    { name: "opening", plan: makePlan(), expected: ["thread:1"] },
+    { name: "early acts", plan: makePlan({ actCount: 4, main: { inPlay: true } }), expected: ["thread:1"] },
+    { name: "main not in play", plan: makePlan({ actCount: 5 }), expected: ["thread:1"] },
+    {
+      name: "unlock at act 5",
+      plan: makePlan({ actCount: 5, main: { inPlay: true } }),
+      expected: ["thread:1", "thread:2", "thread:3"],
+    },
+    {
+      name: "main cold",
+      plan: makePlan({ main: { pushes: 2 } }),
+      expected: ["thread:1", "thread:2", "thread:3"],
+    },
+    {
+      name: "in-play side thread",
+      plan: makePlan({ side2: { inPlay: true } }),
+      expected: ["thread:1", "thread:3"],
+    },
+    {
+      name: "pushed side thread",
+      plan: makePlan(),
+      pushThreadId: "thread:2",
+      expected: ["thread:1", "thread:2"],
+    },
+  ];
+  for (const row of rows) {
+    assert.deepEqual(
+      narratorVisiblePlanThreads(row.plan, row.pushThreadId).map((entry) => entry.id),
+      row.expected,
+      row.name,
     );
   }
 });

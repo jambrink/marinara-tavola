@@ -9,6 +9,7 @@ import {
   SCRIPTED_RECORDS,
 } from "../scripted-provider.mjs";
 import { randomCredential, sha256Hex } from "../support.mjs";
+import { SAVE_VERSION } from "../../../src/core/save-version.ts";
 import {
   assertScriptedCallKinds,
   createUiHelpers,
@@ -20,6 +21,51 @@ import {
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
+
+function previousSaveVersionBackup(envelope) {
+  const older = structuredClone(envelope);
+  const version = SAVE_VERSION - 1;
+  older.formatVersion = version;
+  older.campaign.schemaVersion = version;
+  older.campaign.rulesVersion = version;
+  older.progress.schemaVersion = version;
+  for (const node of older.progress.nodes ?? []) {
+    node.schemaVersion = version;
+    node.rulesVersion = version;
+  }
+  for (const turn of older.turns ?? []) {
+    turn.schemaVersion = version;
+    turn.rulesVersion = version;
+    if (turn.stateAfter) {
+      turn.stateAfter.schemaVersion = version;
+      turn.stateAfter.rulesVersion = version;
+      if (turn.stateAfter.pendingCheck) turn.stateAfter.pendingCheck.rulesVersion = version;
+    }
+  }
+  return older;
+}
+
+function betaTwoFormat4Backup(envelope) {
+  const older = structuredClone(envelope);
+  older.formatVersion = 4;
+  older.campaign.schemaVersion = 5;
+  older.campaign.rulesVersion = 3;
+  older.progress.schemaVersion = 3;
+  for (const node of older.progress.nodes ?? []) {
+    node.schemaVersion = 3;
+    node.rulesVersion = 3;
+  }
+  for (const turn of older.turns ?? []) {
+    turn.schemaVersion = 3;
+    turn.rulesVersion = 3;
+    if (turn.stateAfter) {
+      turn.stateAfter.schemaVersion = 3;
+      turn.stateAfter.rulesVersion = 3;
+      if (turn.stateAfter.pendingCheck) turn.stateAfter.pendingCheck.rulesVersion = 3;
+    }
+  }
+  return older;
+}
 
 export async function runBackupStep(ctx) {
   const source = ctx.flowResults.history;
@@ -58,12 +104,13 @@ export async function runBackupStep(ctx) {
   const backupSha256 = sha256Hex(Buffer.from(backupText, "utf8"));
   const envelope = JSON.parse(backupText);
   assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
-  assert.equal(envelope.formatVersion, 4, "backup format version");
+  assert.equal(envelope.formatVersion, SAVE_VERSION, "backup format version");
   assert.ok(
     typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
     "backup exportedAt is an ISO date string",
   );
-  assert.equal(envelope.campaign?.schemaVersion, 5, "backup campaign schema version");
+  assert.equal(envelope.campaign?.schemaVersion, SAVE_VERSION, "backup campaign schema version");
+  assert.equal(envelope.campaign?.rulesVersion, SAVE_VERSION, "backup campaign rules version");
   assert.match(envelope.campaign?.seed ?? "", /^[0-9a-f]{32}$/u, "backup includes a 32-hex seed");
   assert.equal(
     envelope.campaign?.openingPlan,
@@ -77,19 +124,35 @@ export async function runBackupStep(ctx) {
   assert.equal(envelope.campaign?.narratorConnectionId, null, "backup narrator connection id is null");
   assert.equal(envelope.campaign?.recordsConnectionId, null, "backup records connection id is null");
   assert.equal(envelope.campaign?.lifecycle, "ready", "backup campaign lifecycle is ready");
-  assert.equal(envelope.progress?.schemaVersion, 3, "backup progress schema version");
+  assert.equal(envelope.progress?.schemaVersion, SAVE_VERSION, "backup progress schema version");
   for (const field of ["inflight", "interrupted", "turnLost"]) {
     assert.deepEqual(findKeysDeep(envelope, [field]), [], `backup envelope has no ${field} key anywhere`);
   }
   assert.ok(Array.isArray(envelope.progress?.nodes), "backup progress nodes are present");
-  assert.ok(Array.isArray(envelope.turns), "backup turns are present");
   assert.ok(
-    envelope.turns.every((turn) => turn?.schemaVersion === 3),
-    "backup turns use Turn schema 3",
+    envelope.progress.nodes.every((node) => node?.schemaVersion === SAVE_VERSION),
+    "backup progress nodes use the save schema",
   );
   assert.ok(
-    envelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === 3),
-    "backup world snapshots use schema 3",
+    envelope.progress.nodes.every((node) => node?.rulesVersion === SAVE_VERSION),
+    "backup progress nodes use the save version as the rules version",
+  );
+  assert.ok(Array.isArray(envelope.turns), "backup turns are present");
+  assert.ok(
+    envelope.turns.every((turn) => turn?.schemaVersion === SAVE_VERSION),
+    "backup turns use the save schema",
+  );
+  assert.ok(
+    envelope.turns.every((turn) => turn?.rulesVersion === SAVE_VERSION),
+    "backup turns use the save version as the rules version",
+  );
+  assert.ok(
+    envelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === SAVE_VERSION),
+    "backup world snapshots use the save schema",
+  );
+  assert.ok(
+    envelope.turns.every((turn) => turn?.stateAfter?.rulesVersion === SAVE_VERSION),
+    "backup world snapshots use the save version as the rules version",
   );
   assert.ok(
     envelope.turns.some((turn) => turn?.planCall?.status === "created"),
@@ -131,8 +194,14 @@ export async function runBackupStep(ctx) {
   assert.equal(backupText.includes(ctx.scriptedApiKey), false, "backup file contains no API key");
   const backupSummary = {
     suggestedFileName,
+    saveVersion: SAVE_VERSION,
     format: envelope.format,
     formatVersion: envelope.formatVersion,
+    campaignSchemaVersion: envelope.campaign.schemaVersion,
+    progressSchemaVersion: envelope.progress.schemaVersion,
+    turnSchemaVersion: envelope.turns[0]?.schemaVersion ?? null,
+    snapshotSchemaVersion: envelope.turns[0]?.stateAfter?.schemaVersion ?? null,
+    rulesVersion: envelope.campaign.rulesVersion,
     bytes: backupBytes,
     sha256: backupSha256,
     nodeCount: envelope.progress.nodes.length,
@@ -143,9 +212,44 @@ export async function runBackupStep(ctx) {
     noApiKey: true,
   };
 
-  // A format 3 backup from the previous beta must be refused and keep the selected file.
-  const invalidPath = path.join(ctx.workDir, "older-format-3-backup.json");
-  await writeFile(invalidPath, JSON.stringify({ ...envelope, formatVersion: 3 }), "utf8");
+  const previousEnvelope = previousSaveVersionBackup(envelope);
+  assert.equal(previousEnvelope.formatVersion, SAVE_VERSION - 1, "previous save version backup format");
+  assert.equal(previousEnvelope.campaign.schemaVersion, SAVE_VERSION - 1, "previous backup campaign schema");
+  assert.equal(previousEnvelope.progress.schemaVersion, SAVE_VERSION - 1, "previous backup progress schema");
+  assert.ok(
+    previousEnvelope.turns.every((turn) => turn?.schemaVersion === SAVE_VERSION - 1),
+    "previous backup turns use the previous save schema",
+  );
+  assert.ok(
+    previousEnvelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === SAVE_VERSION - 1),
+    "previous backup snapshots use the previous save schema",
+  );
+  const betaTwoEnvelope = betaTwoFormat4Backup(envelope);
+  assert.equal(betaTwoEnvelope.formatVersion, 4, "0.3.0-beta.2 backup format version");
+  assert.equal(betaTwoEnvelope.campaign.schemaVersion, 5, "0.3.0-beta.2 backup campaign schema");
+  assert.equal(betaTwoEnvelope.progress.schemaVersion, 3, "0.3.0-beta.2 backup progress schema");
+  assert.ok(
+    betaTwoEnvelope.turns.every((turn) => turn?.schemaVersion === 3),
+    "0.3.0-beta.2 backup turns use schema 3",
+  );
+  assert.ok(
+    betaTwoEnvelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === 3),
+    "0.3.0-beta.2 backup snapshots use schema 3",
+  );
+  const refusalCases = [
+    {
+      key: "previousSaveVersion",
+      label: `format ${SAVE_VERSION - 1}`,
+      fileName: `older-format-${SAVE_VERSION - 1}-backup.json`,
+      envelope: previousEnvelope,
+    },
+    {
+      key: "betaTwoFormat4",
+      label: "0.3.0-beta.2 format 4",
+      fileName: "older-format-4-backup.json",
+      envelope: betaTwoEnvelope,
+    },
+  ];
   await browserProof.backToCampaigns(page);
   await browserProof.waitForList(page);
   const listBeforeInvalid = await ctx.api("/api/tavola/campaigns");
@@ -154,62 +258,75 @@ export async function runBackupStep(ctx) {
   const invalidCallsBefore = provider.totalCalls();
   await element.locator('[data-testid="import-campaign"]').click();
   await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 10_000 });
-  await element.locator('[data-testid="import-file"]').setInputFiles(invalidPath);
-  await element
-    .locator('[data-testid="import-file-name"]')
-    .filter({ hasText: "older-format-3-backup.json" })
-    .waitFor({ state: "visible", timeout: 10_000 });
-  const invalidResponsePromise = page.waitForResponse(
-    (candidate) =>
-      candidate.request().method() === "POST" &&
-      new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
-    { timeout: 30_000 },
-  );
-  await element.locator('[data-testid="import-submit"]').click();
-  const invalidResponse = await invalidResponsePromise;
-  assert.equal(invalidResponse.status(), 400, "format 3 backup import returns HTTP 400");
-  const invalidResponseBody = await invalidResponse.json();
-  assert.equal(invalidResponseBody?.error, "backup_unsupported", "format 3 backup error code");
-  assert.equal(
-    invalidResponseBody?.message,
-    "This backup was made with an older Tavola and can't be imported into this version.",
-    "format 3 backup refusal message",
-  );
-  const importError = element.locator('[data-testid="import-error"]');
-  await importError.waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(await importError.getAttribute("data-reason"), "backup_unsupported", "import error reason");
-  const importErrorText = (
-    (await element.locator('[data-testid="import-error-message"]').textContent()) ?? ""
-  ).trim();
-  assert.equal(importErrorText, invalidResponseBody.message, "bounded import error names the refusal");
-  assert.equal(
-    await element.locator('[data-testid="import-form"]').isVisible(),
-    true,
-    "refused import keeps the import form open",
-  );
-  const invalidFileState = await element.locator('[data-testid="import-file"]').evaluate((input) => ({
-    count: input.files?.length ?? 0,
-    name: input.files?.[0]?.name ?? null,
-  }));
-  assert.deepEqual(
-    invalidFileState,
-    { count: 1, name: "older-format-3-backup.json" },
-    "refused import keeps the selected file",
-  );
-  assert.equal(
-    await element.locator('[data-testid="import-success"]').count(),
-    0,
-    "invalid import shows no success message",
-  );
-  const listAfterInvalid = await ctx.api("/api/tavola/campaigns");
-  assert.equal(listAfterInvalid.status, 200, "campaign list after invalid import");
-  assert.equal(
-    listAfterInvalid.json?.campaigns?.length,
-    invalidCountBefore,
-    "invalid import writes no campaign",
-  );
-  assert.equal(provider.totalCalls(), invalidCallsBefore, "invalid import makes no provider call");
-
+  const refusalResults = {};
+  for (const refusalCase of refusalCases) {
+    const invalidPath = path.join(ctx.workDir, refusalCase.fileName);
+    await writeFile(invalidPath, JSON.stringify(refusalCase.envelope), "utf8");
+    await element.locator('[data-testid="import-file"]').setInputFiles(invalidPath);
+    await element
+      .locator('[data-testid="import-file-name"]')
+      .filter({ hasText: refusalCase.fileName })
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const invalidResponsePromise = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "POST" &&
+        new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
+      { timeout: 30_000 },
+    );
+    await element.locator('[data-testid="import-submit"]').click();
+    const invalidResponse = await invalidResponsePromise;
+    assert.equal(invalidResponse.status(), 400, `${refusalCase.label} backup import returns HTTP 400`);
+    const invalidResponseBody = await invalidResponse.json();
+    assert.equal(invalidResponseBody?.error, "backup_unsupported", `${refusalCase.label} backup error code`);
+    assert.equal(
+      invalidResponseBody?.message,
+      "This backup was made with an older Tavola and can't be imported into this version.",
+      `${refusalCase.label} backup refusal message`,
+    );
+    const importError = element.locator('[data-testid="import-error"]');
+    await importError.waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(await importError.getAttribute("data-reason"), "backup_unsupported", "import error reason");
+    const importErrorText = (
+      (await element.locator('[data-testid="import-error-message"]').textContent()) ?? ""
+    ).trim();
+    assert.equal(importErrorText, invalidResponseBody.message, "bounded import error names the refusal");
+    assert.equal(
+      await element.locator('[data-testid="import-form"]').isVisible(),
+      true,
+      "refused import keeps the import form open",
+    );
+    const invalidFileState = await element.locator('[data-testid="import-file"]').evaluate((input) => ({
+      count: input.files?.length ?? 0,
+      name: input.files?.[0]?.name ?? null,
+    }));
+    assert.deepEqual(
+      invalidFileState,
+      { count: 1, name: refusalCase.fileName },
+      "refused import keeps the selected file",
+    );
+    assert.equal(
+      await element.locator('[data-testid="import-success"]').count(),
+      0,
+      "invalid import shows no success message",
+    );
+    const listAfterInvalid = await ctx.api("/api/tavola/campaigns");
+    assert.equal(listAfterInvalid.status, 200, "campaign list after invalid import");
+    assert.equal(
+      listAfterInvalid.json?.campaigns?.length,
+      invalidCountBefore,
+      "invalid import writes no campaign",
+    );
+    assert.equal(provider.totalCalls(), invalidCallsBefore, "invalid import makes no provider call");
+    refusalResults[refusalCase.key] = {
+      formatVersion: refusalCase.envelope.formatVersion,
+      status: invalidResponse.status(),
+      error: invalidResponseBody.error,
+      message: invalidResponseBody.message,
+      formKept: true,
+      fileKept: true,
+      campaignCountUnchanged: true,
+    };
+  }
   // Import the downloaded backup through the real Campaigns form.
   await element.locator('[data-testid="import-file"]').setInputFiles(backupPath);
   await element
@@ -447,21 +564,20 @@ export async function runBackupStep(ctx) {
   );
 
   return {
-    summary:
-      "Settings exported a format 4 backup with schema 5, 3, and 3 documents, the saved Story pitch, and no prompt text, Connection id, or API key. Import refused a format 3 backup with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format 4 backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.",
+    summary: `Settings exported a format ${SAVE_VERSION} backup with shared save version ${SAVE_VERSION} across Campaign, Progress, Turn, world snapshot, rules, and check rules, with the saved Story pitch and no prompt text, Connection id, or API key. Import refused format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 backups with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format ${SAVE_VERSION} backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.`,
+    saveVersion: SAVE_VERSION,
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     export: backupSummary,
     formatRefusal: {
-      status: invalidResponse.status(),
-      error: invalidResponseBody.error,
-      message: invalidResponseBody.message,
-      refusedFormat3: true,
-      formKept: true,
-      fileKept: true,
-      campaignCountUnchanged: true,
+      ...refusalResults.previousSaveVersion,
+      refusedFormat: SAVE_VERSION - 1,
+    },
+    betaTwoFormatRefusal: {
+      ...refusalResults.betaTwoFormat4,
+      refusedFormat4: true,
     },
     invalidImport: {
-      status: invalidResponse.status(),
+      status: refusalResults.previousSaveVersion.status,
       reason: "backup_unsupported",
       boundedError: true,
       formKept: true,

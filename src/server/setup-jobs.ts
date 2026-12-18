@@ -1,4 +1,9 @@
-import { CAMPAIGN_LIMITS, type Campaign } from "../core/campaign.ts";
+import {
+  CAMPAIGN_LIMITS,
+  CAMPAIGN_RULES_VERSION,
+  CAMPAIGN_SCHEMA_VERSION,
+  type Campaign,
+} from "../core/campaign.ts";
 import { codePointsAtMost } from "../core/canonical.ts";
 import { isPlainObject, issue as coreIssue, type ValidationIssue } from "../core/issues.ts";
 
@@ -410,7 +415,7 @@ function resolveConnectionError(result: RouteResult): RouteResult {
 
 function setupCampaign(fields: SetupFields, connectionId: string, now: string): Campaign {
   return {
-    schemaVersion: 5,
+    schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000000",
     title: fields.title,
     premise: fields.premise,
@@ -423,7 +428,7 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     openingPlan: "",
     narratorConnectionId: connectionId,
     seed: "0".repeat(32),
-    rulesVersion: 3,
+    rulesVersion: CAMPAIGN_RULES_VERSION,
     lifecycle: "ready",
     savePoints: [],
     createdAt: now,

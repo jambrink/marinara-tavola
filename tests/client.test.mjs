@@ -500,6 +500,7 @@ test("new campaign drafts start with default content boundaries without overwrit
   const draft = emptyCampaignDraft();
   assert.equal(draft.fields.contentBoundaries, DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES);
   assert.equal(draft.fields.title, "");
+  assert.equal(draft.recordsConnectionId, null);
   assert.equal(emptyCampaignFields().contentBoundaries, "");
 
   const saved = parseStoredCampaignDraft(
@@ -532,7 +533,16 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
   assert.deepEqual(campaignToDraft({ ...fields, narratorConnectionId: null }), {
     fields,
     narratorConnectionId: null,
+    recordsConnectionId: null,
   });
+  const withRecords = campaignToDraft({
+    ...fields,
+    narratorConnectionId: "conn-1",
+    recordsConnectionId: "conn-records",
+  });
+  assert.equal(withRecords.recordsConnectionId, "conn-records");
+  const restoredRecords = parseStoredCampaignDraft(serializeCampaignDraft(withRecords));
+  assert.equal(restoredRecords?.recordsConnectionId, "conn-records");
 
   const draft = {
     fields: fullFields({
@@ -540,6 +550,7 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
       contentBoundaries: "l".repeat(CAMPAIGN_FIELD_LIMITS.contentBoundaries + 10),
     }),
     narratorConnectionId: "conn-1",
+    recordsConnectionId: "conn-records",
   };
   const parsed = parseStoredCampaignDraft(serializeCampaignDraft(draft));
   assert.ok(parsed);
@@ -549,6 +560,7 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
   assert.equal(parsed.fields.contentBoundaries.length, CAMPAIGN_FIELD_LIMITS.contentBoundaries + 10);
   assert.equal(parsed.fields.writingDirections, draft.fields.writingDirections);
   assert.equal(parsed.narratorConnectionId, "conn-1");
+  assert.equal(parsed.recordsConnectionId, "conn-records");
 
   assert.deepEqual(campaignFieldsOverLimit(draft.fields), ["premise", "contentBoundaries"]);
   const over = campaignFieldLimitState("contentBoundaries", draft.fields.contentBoundaries);
@@ -608,6 +620,7 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
   const source = campaignToDraft({ ...fullFields(), narratorConnectionId: "conn-2" });
   assert.deepEqual(source.fields, fullFields());
   assert.equal(source.narratorConnectionId, "conn-2");
+  assert.equal(source.recordsConnectionId, null);
 });
 
 test("campaign field comparison and change detection cover all text fields", () => {

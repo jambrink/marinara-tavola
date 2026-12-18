@@ -34,8 +34,9 @@ import {
   type ValidatePendingCheckOptions,
 } from "./check.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
+import { SAVE_VERSION } from "./save-version.ts";
 
-export const WORLD_SCHEMA_VERSION = 3 as const;
+export const WORLD_SCHEMA_VERSION = SAVE_VERSION;
 
 export const WORLD_PRESSURE_STATUSES = ["active", "dormant", "resolved", "triggered"] as const;
 export type WorldPressureStatus = (typeof WORLD_PRESSURE_STATUSES)[number];
@@ -390,11 +391,11 @@ export function validateWorldSnapshot(
   const recordBudget = (recordErrors: ValidationIssue[]) =>
     Math.max(0, errorLimit - errors.length - recordErrors.length);
   if (input.schemaVersion !== WORLD_SCHEMA_VERSION) {
-    pushError(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 3."));
+    pushError(issue("schemaVersion", "schemaVersion.invalid", `Schema version must be ${SAVE_VERSION}.`));
   }
   const rules = typeof input.rulesVersion === "number" ? rulesForVersion(input.rulesVersion) : null;
   if (!rules || input.rulesVersion !== RULES_VERSION) {
-    pushError(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 3."));
+    pushError(issue("rulesVersion", "rulesVersion.invalid", `Rules version must be ${SAVE_VERSION}.`));
     if (bounded) return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   if (!isIntegerInRange(input.storyPoint, 1, 1_000_000_000)) {

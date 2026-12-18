@@ -24,7 +24,7 @@ export const PLAN_SYSTEM_TEXT = [
   "",
   'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
   "",
-  "- hook and opening are at most 400 characters. hook is hidden GM truth; opening states the starting place and first situation.",
+  "- hook and opening are at most 400 characters. hook is hidden GM truth; opening is exactly one situation: the place, the moment, why the player character is there, and the first perceivable sign of the main thread only. Do not add other hooks.",
   "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400.",
   "- Titles and objectives are player-safe plain descriptions or names already in setup or pitch. Put new names only in the hidden lead and contact fields.",
   "- Each lead is a concrete person, place, notice, or object. Each secret is the hidden truth of that thread.",

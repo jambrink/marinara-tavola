@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Records Connection. A fast, inexpensive model is recommended for the Records Connection, and it does not need to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current release: Tavola 0.3.0-beta.2. This release adds a hidden story plan, a shared Story pitch setup flow, bounded prompt sizes, and scene facts. It uses Say and Do actions, plain prose, checks, and the 0.3.0-beta.2 save format.
+Current release: Tavola 0.3.0-beta.3. This release adds a code-controlled story drip feed, a first-scene opening, stricter new-person limits, and a pre-opening Records model picker. It uses save version 6 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.2 saves or backups.
 
 ## What you can do
 
@@ -44,7 +44,7 @@ If Tavola is not listed, use the project catalog or ask the server administrator
 
 ### From the Tavola project catalog
 
-The project catalog serves published version 0.3.0-beta.2. It is available at:
+The project catalog serves published version 0.3.0-beta.3. It is available at:
 
 ```text
 https://raw.githubusercontent.com/jambrink/marinara-tavola/catalog/catalog.json
@@ -62,26 +62,27 @@ Remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine to use the latest off
 
 Published packages and release notes are available from [GitHub Releases](https://github.com/jambrink/marinara-tavola/releases).
 
-### Upgrade from 0.3.0-beta or 0.2.x
+### Upgrade from 0.3.0-beta.2, 0.3.0-beta, or 0.2.x
 
-Tavola 0.3.0-beta.2 uses one save version and one rules set. It does not open, render, migrate, or import saves from Tavola 0.3.0-beta or 0.2.x.
+Tavola 0.3.0-beta.3 uses save version 6 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open, render, migrate, or import saves from Tavola 0.3.0-beta.2, 0.3.0-beta, or 0.2.x.
 
-- Campaigns made with Tavola 0.3.0-beta or 0.2.x appear in **Campaigns** as **Made with an older Tavola. Not supported.** Tavola does not change them. Select **Remove** to delete the campaign, its Progress, and its Turns. Remove has a confirmation step.
-- Tavola refuses backups in format 1, 2, and 3. The import shows an error and writes nothing.
-- To keep a 0.3.0-beta campaign, stay on Tavola 0.3.0-beta and keep that Engine data. A 0.3.0-beta backup is not usable in 0.3.0-beta.2.
+- Campaigns made with Tavola 0.3.0-beta.2, 0.3.0-beta, or 0.2.x appear in **Campaigns** as **Made with an older Tavola. Not supported.** Tavola does not change them. Select **Remove** to delete the campaign, its Progress, and its Turns. Remove has a confirmation step.
+- Tavola refuses backups in formats 1 through 5. The import shows an error and writes nothing.
+- To keep a 0.3.0-beta.2 campaign, stay on Tavola 0.3.0-beta.2 and keep that Engine data. A 0.3.0-beta.2 backup is not usable in 0.3.0-beta.3.
 - Campaigns made with a newer Tavola appear as **Made with a newer Tavola.** They stay read-only in this release.
 
 ## Start a campaign
 
 1. Open **Tavola** and select **New campaign**.
-2. Select a **Narrator connection**. Tavola shows the Narrator model name and the Records model name. A new campaign uses **Same as Narrator** for Records.
-3. Optionally select **Guided setup**. Enter a setup request, select **Propose setup**, choose a character or **Keep mine**, answer the questions, and use **Refine setup** with feedback as needed. Select **Confirm** to fill the form and enter **Edit setup**. Confirm saves nothing and makes no model call.
-4. In **Edit setup**, enter or change **Campaign title**, **Premise**, **Tone**, **Character name**, **Writing directions (optional)**, **Character description**, and **Content ratings / boundaries**. These fields keep their help, examples, labels, and limits. The records model picker stays in Settings.
-5. Enter your own **Story pitch** of up to 1200 code points, or leave it empty. A typed pitch is marked player-authored and starts the opening as written without a Pitch call.
-6. Select **Continue to pitch** for an empty pitch, or **Start campaign** for a typed pitch.
-7. For **Continue to pitch**, Tavola saves valid fields and runs one Pitch call. Wait for the **Story pitch** review.
-8. In the review, select **Approve and start**, **Save without starting**, **New pitch** with optional feedback, or **Edit setup**. Both approvals save the exact reviewed pitch and confirmed fields. Only **Approve and start** opens the campaign. After **Save without starting**, the **Story pitch** field shows the saved text. A pitch from the review shows **Saved Story pitch**. Only text that you type shows **Player-authored pitch**.
-9. If you change any setup field while a pitch proposal is unsaved, Tavola marks it stale and shows **pitch may be out of date: New pitch**. Request a new pitch or approve the proposal again before you start.
+2. Select a **Narrator connection**. Tavola shows the Narrator model name and the Records model name.
+3. Optionally select a **Records model (optional)**. The default is **Same as Narrator**. The help text is **Decides when a roll is needed and updates records and ideas. A fast model is fine.** The selection saves with the campaign. Pitch and Plan calls stay on the Narrator connection. The Check decision and Records calls use the Records connection.
+4. Optionally select **Guided setup**. Enter a setup request, select **Propose setup**, choose a character or **Keep mine**, answer the questions, and use **Refine setup** with feedback as needed. Select **Confirm** to fill the form and enter **Edit setup**. Confirm saves nothing and makes no model call.
+5. In **Edit setup**, enter or change **Campaign title**, **Premise**, **Tone**, **Character name**, **Writing directions (optional)**, **Character description**, and **Content ratings / boundaries**. These fields keep their help, examples, labels, and limits.
+6. Enter your own **Story pitch** of up to 1200 code points, or leave it empty. A typed pitch is marked player-authored and starts the opening as written without a Pitch call.
+7. Select **Continue to pitch** for an empty pitch, or **Start campaign** for a typed pitch.
+8. For **Continue to pitch**, Tavola saves valid fields and runs one Pitch call. Wait for the **Story pitch** review.
+9. In the review, select **Approve and start**, **Save without starting**, **New pitch** with optional feedback, or **Edit setup**. Both approvals save the exact reviewed pitch and confirmed fields. Only **Approve and start** opens the campaign. After **Save without starting**, the **Story pitch** field shows the saved text. A pitch from the review shows **Saved Story pitch**. Only text that you type shows **Player-authored pitch**.
+10. If you change any setup field while a pitch proposal is unsaved, Tavola marks it stale and shows **pitch may be out of date: New pitch**. Request a new pitch or approve the proposal again before you start.
 
 Each field has one line of help. Most fields have a collapsed **Example**. **Content ratings / boundaries** starts with an editable default value. If you clear the field, it shows its example as placeholder text. When a field is above 80% of its limit, Tavola shows a character count. When a field is over its limit, Tavola shows an error and blocks Save and Start. Tavola does not truncate the text.
 
@@ -95,7 +96,9 @@ Tavola saves setup drafts and bounded setup state in browser session storage. Co
 
 Use **Say** for speech and **Do** for other actions. Enter free-form text, then select **Send**. Tavola does not have a Try action.
 
-A fresh opening runs one **Plan** step and then Narrator and Records. Plan writes a hidden hook, opening situation, one to three live threads, and at most one active pressure with four moves. Code owns all plan IDs, the clock, and the cadence. The opening requires a saved, non-empty Story pitch.
+A fresh opening runs one **Plan** step and then Narrator and Records. Plan writes a hidden hook, one opening situation with the place, the moment, why the player character is there, and the first perceivable sign of the main thread, one to three live threads, and at most one active pressure with four moves. Code owns all plan IDs, the clock, and the cadence. The opening requires a saved, non-empty Story pitch. Plan uses the Story pitch. Records receives it only on the opening. Replan keeps the plan created from the pitch and uses the existing plan and recent context, not the raw pitch. The Narrator never receives the Story pitch.
+
+The Narrator sees only the main story thread, threads already in play, and the thread pushed on the current Turn. A side thread unlocks to the Narrator after five acts with the main thread in play, or when the main thread is cold. Records keeps all live thread labels for lookup.
 
 A fresh Say or Do action runs up to three model steps in one Turn:
 
@@ -194,7 +197,7 @@ Open the **Settings** tab to edit the campaign fields, change the Narrator conne
 
 Select **Export backup** in **Setup** for a draft campaign. Select **Export backup** in **Settings** for a started campaign. Tavola downloads a JSON backup file. To import it, open **Campaigns** and select **Import campaign**.
 
-Tavola 0.3.0-beta.2 exports and imports backup format 4. It refuses backup formats 1, 2, and 3 with a message and writes nothing.
+Tavola 0.3.0-beta.3 exports and imports backup format 6. It refuses backup formats 1 through 5 with a message and writes nothing.
 
 A backup file contains hidden GM state, including the Story plan, pressures, NPC plans, pre-rolled checks, stored dice, and world moves. Do not share a backup file if that state must stay private. A backup file contains no credentials. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
 
@@ -208,7 +211,7 @@ Uninstalling Tavola removes its active interface and routes. It keeps campaign d
 
 ## Model access and content
 
-Tavola sends campaign setup, current story state, and action text to the selected Narrator Connection. It sends setup, current records, recent story context, and the action or story prose to the Records Connection. If no Records Connection is selected, Tavola uses the Narrator Connection for those calls. Your provider supplies the models and may charge for their use.
+Tavola sends campaign setup, current story state, and action text to the selected Narrator Connection. The Narrator never receives the Story pitch. It sends setup, current records, recent story context, and the action or story prose to the Records Connection. Plan and Replan use the Narrator Connection. If no Records Connection is selected, Tavola uses the Narrator Connection for Records and Check decision calls. Your provider supplies the models and may charge for their use.
 
 Do not put credentials or other secrets in campaign text. Keep provider credentials in Marinara Connections, not in campaign fields.
 
@@ -222,8 +225,8 @@ Tavola permits one active turn job per campaign. Wait for the job or cancel it b
 - **The story moved:** review the current head before you send again.
 - **Records were not updated:** the story is saved. Use Correct in People, Quests, or Facts, or regenerate the turn in History.
 - **Cancel is hidden or refused:** the story is written and records are saving. Wait for the turn to finish.
-- **Old campaign not supported:** Tavola 0.3.0-beta.2 does not open campaigns made with 0.3.0-beta or 0.2.x. Select Remove to delete one, or return to Tavola 0.3.0-beta if you need the old campaign.
-- **Old backup refused:** Tavola 0.3.0-beta.2 does not import backups in format 1, 2, or 3. Format 3 backups from 0.3.0-beta are refused.
+- **Old campaign not supported:** Tavola 0.3.0-beta.3 does not open campaigns made with 0.3.0-beta.2, 0.3.0-beta, or 0.2.x. Select Remove to delete one, or return to Tavola 0.3.0-beta.2 if you need the old campaign.
+- **Old backup refused:** Tavola 0.3.0-beta.3 does not import backups in formats 1 through 5. Format 4 backups from 0.3.0-beta.2 are refused.
 - **Story pitch missing:** enter a Story pitch in Edit setup, or select Continue to pitch to generate one. An opening needs a saved, non-empty Story pitch.
 - **Story pitch locked:** the opening already committed. The Story pitch cannot change after the opening.
 - **Stored data is not valid:** Tavola cannot open or change the campaign. Select Remove to delete it. Do not edit Engine documents by hand. Report the problem to the server administrator.

@@ -2,7 +2,7 @@ import type { ValidationIssue } from "./issues.ts";
 import { issue, isPlainObject } from "./issues.ts";
 import { FACT_KINDS, PROBE_LIMITS, THREAD_ID_PATTERN, type FactKind, type QuestStatus } from "./limits.ts";
 import { RULES, type RulesTable } from "./rules.ts";
-import { codePointLength, truncateCodePoints } from "./canonical.ts";
+import { codePointLength } from "./canonical.ts";
 import { trimAndTruncateModelText } from "./text.ts";
 import {
   emptyWorldPlan,
@@ -154,8 +154,9 @@ const PRESSURE_TEXT_LIMITS = Object.freeze({
 
 // Plan output shape and deterministic salvage order. The first raw thread is
 // the main thread and must be valid. Later invalid items are dropped and the
-// first valid pressure wins. The saved pitch supplies the opening fallback.
-export function parsePlanResponse(input: unknown, options: { pitch: string }): PlanSalvageResult {
+// first valid pressure wins. The model must supply a non-empty opening; the
+// saved pitch stays a Plan prompt input and never fills an empty opening.
+export function parsePlanResponse(input: unknown, _options: { pitch: string }): PlanSalvageResult {
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "plan.type", "The plan must be a JSON object.")] };
   }
@@ -226,16 +227,9 @@ export function parsePlanResponse(input: unknown, options: { pitch: string }): P
   }
 
   const hook = rawHook.length > 0 ? rawHook : main.objective;
-  const pitchFallback = trimAndTruncateModelText(options.pitch, PROBE_LIMITS.planOpeningMax);
-  const opening = rawOpening.length > 0 ? rawOpening : pitchFallback;
+  const opening = rawOpening;
   if (opening.trim().length === 0) {
-    errors.push(
-      issue(
-        "opening",
-        "plan.opening_required",
-        "The plan opening needs a saved pitch or a non-empty opening.",
-      ),
-    );
+    errors.push(issue("opening", "plan.opening_required", "The plan must include a non-empty opening."));
     return { ok: false, errors };
   }
   if (codePointLength(hook) > PROBE_LIMITS.planHookMax) {
@@ -587,10 +581,29 @@ export function isPushTurnEligible(input: {
   return selectPushThread(input.plan, rules);
 }
 
-// Deterministic text helper shared by plan prompts: keep a saved pitch intact
-// and provide only a 400-code-point fallback cut for the plan opening.
-export function planOpeningFallback(pitch: string): string {
-  return truncateCodePoints(pitch.trim(), PROBE_LIMITS.planOpeningMax);
+// Acts after the opening before side threads unlock to the Narrator.
+export const NARRATOR_SIDE_THREAD_UNLOCK_ACTS = 5;
+
+// The Narrator STORY PLAN shows the main thread, threads already inPlay, and
+// the pushed thread. A side thread is unlocked after five acts with the main
+// thread in play, or when the main thread is cold. Pure and deterministic.
+export function narratorVisiblePlanThreads(
+  plan: WorldPlan | null | undefined,
+  pushThreadId: string | null | undefined,
+  rules: RulesTable = RULES,
+): PlanThread[] {
+  if (!plan || plan.threads.length === 0) return [];
+  const main = plan.threads[0] as PlanThread;
+  const sideUnlocked =
+    (main.inPlay && plan.actCount >= NARRATOR_SIDE_THREAD_UNLOCK_ACTS) ||
+    main.pushes >= rules.direction.pushesBeforeCold;
+  const visible: PlanThread[] = [];
+  plan.threads.forEach((thread, index) => {
+    if (index === 0 || thread.inPlay || thread.id === pushThreadId || sideUnlocked) {
+      visible.push(thread);
+    }
+  });
+  return visible;
 }
 
 // Facts use a required kind; Records defaults missing kinds to scene.

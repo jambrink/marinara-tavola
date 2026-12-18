@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { validateRecordsResponse } from "../src/core/response.ts";
 import { existingFromSnapshot, reduceSnapshotResponse } from "../src/core/reducer.ts";
@@ -47,7 +48,7 @@ function planThread(id, overrides = {}) {
 }
 
 function baseParent(overrides = {}) {
-  const snapshot = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 5, rulesVersion: 3 });
+  const snapshot = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 5, rulesVersion: SAVE_VERSION });
   snapshot.counters = { npc: 0, quest: 10, pressure: 0, fact: 20, thread: 3 };
   snapshot.plan = {
     hook: "The locks stay shut.",
@@ -81,7 +82,7 @@ function reduceActRaw(parent, raw, options = {}) {
     rngKey: options.rngKey ?? RNG2,
     parent,
     storyPoint: options.storyPoint ?? parent.storyPoint + 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     notices: validation.notices,
@@ -1349,7 +1350,7 @@ test("Roll and Back off keep actCount while accepted progress resets idle and us
   parent.plan.idleActs = 2;
   parent.pendingCheck = {
     id: checkIdFor(parent.storyPoint, parent.rngKey),
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     storyPoint: parent.storyPoint,
     offer: { ...CHECK_TIER_TABLE.easy, stake: "Cross", onCost: "Cost", onMiss: "Miss" },
     result: rollCheck({
@@ -1400,7 +1401,7 @@ test("Roll and Back off keep actCount while accepted progress resets idle and us
 });
 
 test("Opening carve-out applies the Plan, creates 0-1 pressure, drops closedThreads, and only creates the main fallback Lead", () => {
-  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION });
   const planInput = {
     mode: "opening",
     salvageSummary: "Plan salvage: 1 extra pressure dropped.",
@@ -1438,7 +1439,7 @@ test("Opening carve-out applies the Plan, creates 0-1 pressure, drops closedThre
     rngKey: RNG,
     parent,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: planInput,
     notices: validation.notices,
   });
@@ -1489,7 +1490,7 @@ test("Opening carve-out applies the Plan, creates 0-1 pressure, drops closedThre
 });
 
 test("Opening Records failure commits the plan and pressure without model ops or fallback Lead", () => {
-  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION });
   const validation = validateRecordsResponse(records(), {
     probeId: "req-open",
     opening: true,
@@ -1501,7 +1502,7 @@ test("Opening Records failure commits the plan and pressure without model ops or
     rngKey: RNG,
     parent,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: {
       mode: "opening",
       draft: {
@@ -1529,7 +1530,7 @@ test("Opening Records failure commits the plan and pressure without model ops or
 });
 
 test("opening quest backstop create and terminal linked quest leave plan counters and threads unchanged", () => {
-  const empty = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const empty = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION });
   const planInput = {
     mode: "opening",
     draft: {
@@ -1565,7 +1566,7 @@ test("opening quest backstop create and terminal linked quest leave plan counter
     rngKey: RNG,
     parent: empty,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: planInput,
     notices: validation.notices,
   });
@@ -1584,7 +1585,7 @@ test("opening quest backstop create and terminal linked quest leave plan counter
   const parentWithTerminal = createEmptyWorldSnapshot({
     rngKey: RNG,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   parentWithTerminal.counters.quest = 1;
   parentWithTerminal.quests = [
@@ -1609,7 +1610,7 @@ test("opening quest backstop create and terminal linked quest leave plan counter
     rngKey: RNG,
     parent: parentWithTerminal,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: {
       mode: "opening",
       draft: {
@@ -1633,7 +1634,7 @@ test("opening quest backstop create and terminal linked quest leave plan counter
 });
 
 test("opening regeneration copies the unchanged plan and complete pressure-create operation", () => {
-  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const parent = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION });
   const draftPlan = {
     mode: "opening",
     draft: {
@@ -1664,7 +1665,7 @@ test("opening regeneration copies the unchanged plan and complete pressure-creat
     rngKey: RNG,
     parent,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: draftPlan,
   });
   assert.equal(first.ok, true);
@@ -1683,7 +1684,7 @@ test("opening regeneration copies the unchanged plan and complete pressure-creat
     rngKey: RNG2,
     parent,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: {
       mode: "opening_copied",
       plan: first.snapshot.plan,
@@ -1755,7 +1756,7 @@ test("closed fact stubs stay valid through the reducer and a Turn document", () 
   assert.equal(validateWorldSnapshot(reduced.reduced.snapshot).ok, true);
   const snapshot = reduced.reduced.snapshot;
   const turn = {
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     id: "tavola:turn:00000000-0000-4000-8000-000000000002",
     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
@@ -1770,7 +1771,7 @@ test("closed fact stubs stay valid through the reducer and a Turn document", () 
       edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
     },
     storyPoint: snapshot.storyPoint,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     response: { prose: "", recap: "Recap.", suggestions: [] },
     roll: null,
     backOff: null,

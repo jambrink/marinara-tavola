@@ -20,12 +20,13 @@ import {
   type ProgressNode,
 } from "./progress.ts";
 import { RULES } from "./rules.ts";
+import { SAVE_VERSION } from "./save-version.ts";
 import { validateTurnDocument, type TurnDocument } from "./turn.ts";
 import type { WorldSnapshot } from "./world.ts";
 
 export const BACKUP_FORMAT = "tavola-campaign-backup" as const;
-export const BACKUP_FORMAT_VERSION = 4 as const;
-export const BACKUP_FORMAT_VERSIONS = [4] as const;
+export const BACKUP_FORMAT_VERSION = SAVE_VERSION;
+export const BACKUP_FORMAT_VERSIONS = [SAVE_VERSION] as const;
 export type BackupFormatVersion = (typeof BACKUP_FORMAT_VERSIONS)[number];
 export const BACKUP_MAX_BYTES = 128 * 1024 * 1024;
 export const BACKUP_ERROR_LIMIT = 20;

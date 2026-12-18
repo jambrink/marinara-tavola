@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { buildNarratorMessages } from "../src/core/prompt.ts";
 import { skipAncestor } from "../src/core/history.ts";
@@ -53,7 +54,7 @@ function snapshot(overrides = {}) {
   const base = createEmptyWorldSnapshot({
     rngKey: overrides.rngKey ?? RNG,
     storyPoint: overrides.storyPoint ?? 4,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   base.counters.pressure = 1;
   base.plan = {
@@ -79,7 +80,7 @@ function evaluateAct(parent, raw = records(), options = {}) {
     rngKey: options.rngKey ?? NEXT_RNG,
     parent,
     ...(options.storyPoint !== undefined ? { storyPoint: options.storyPoint } : {}),
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
@@ -87,12 +88,12 @@ function evaluateAct(parent, raw = records(), options = {}) {
   });
 }
 
-test("Rules 3 selection skip covers Roll, Back off, a Roll ancestor, a shown ancestor move, and an ancestor push", () => {
+test("Rules selection skip covers Roll, Back off, a Roll ancestor, a shown ancestor move, and an ancestor push", () => {
   const parent = snapshot();
   const eligible = deliveredMoveForTurn({
     parent,
     storyPoint: 5,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     rules: RULES,
     seed: SEED,
     sha256,
@@ -111,7 +112,7 @@ test("Rules 3 selection skip covers Roll, Back off, a Roll ancestor, a shown anc
     const skipped = deliveredMoveForTurn({
       parent,
       storyPoint: 5,
-      rulesVersion: 3,
+      rulesVersion: SAVE_VERSION,
       rules: RULES,
       seed: SEED,
       sha256,
@@ -130,7 +131,7 @@ test("Rules 3 selection skip covers Roll, Back off, a Roll ancestor, a shown anc
   const skippedAcrossCorrection = deliveredMoveForTurn({
     parent,
     storyPoint: 5,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     rules: RULES,
     seed: SEED,
     sha256,
@@ -152,7 +153,7 @@ test("a pending move gets its second offer even on a Roll Turn", () => {
   const result = deliveredMoveForTurn({
     parent,
     storyPoint: 5,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     rules: RULES,
     seed: SEED,
     sha256,

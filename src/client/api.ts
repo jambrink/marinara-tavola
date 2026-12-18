@@ -560,6 +560,7 @@ export interface OpeningJobView {
 
 export interface CampaignCreateInput extends CampaignFieldsShape {
   narratorConnectionId: string | null;
+  recordsConnectionId?: string | null;
   openingPlan?: string;
 }
 

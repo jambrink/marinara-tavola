@@ -49,6 +49,7 @@ export interface CampaignFieldsShape {
 export interface CampaignDraftState {
   fields: CampaignFieldsShape;
   narratorConnectionId: string | null;
+  recordsConnectionId: string | null;
 }
 
 export interface CampaignDraftSource extends CampaignFieldsShape {
@@ -136,6 +137,7 @@ export function emptyCampaignDraft(): CampaignDraftState {
   return {
     fields: { ...emptyCampaignFields(), contentBoundaries: DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES },
     narratorConnectionId: null,
+    recordsConnectionId: null,
   };
 }
 
@@ -199,7 +201,11 @@ export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState
   for (const field of CAMPAIGN_TEXT_FIELDS) {
     fields[field] = typeof source[field] === "string" ? source[field] : "";
   }
-  return { fields, narratorConnectionId: normalizeCampaignConnectionId(source.narratorConnectionId) };
+  return {
+    fields,
+    narratorConnectionId: normalizeCampaignConnectionId(source.narratorConnectionId),
+    recordsConnectionId: normalizeCampaignConnectionId(source.recordsConnectionId ?? null),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -210,7 +216,12 @@ export function serializeCampaignDraft(draft: CampaignDraftState): string {
   const fields = emptyCampaignFields();
   for (const field of CAMPAIGN_TEXT_FIELDS) fields[field] = draft.fields[field] ?? "";
   const connection = normalizeCampaignConnectionId(draft.narratorConnectionId);
-  return JSON.stringify({ fields, narratorConnectionId: connection });
+  const recordsConnection = normalizeCampaignConnectionId(draft.recordsConnectionId);
+  return JSON.stringify({
+    fields,
+    narratorConnectionId: connection,
+    recordsConnectionId: recordsConnection,
+  });
 }
 
 export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState | null {
@@ -229,7 +240,11 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     if (typeof value !== "string") return null;
     fields[field] = value;
   }
-  return { fields, narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId) };
+  return {
+    fields,
+    narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId),
+    recordsConnectionId: normalizeCampaignConnectionId(parsed.recordsConnectionId),
+  };
 }
 
 // Pending Settings edits for one campaign. Field edits are sparse so untouched

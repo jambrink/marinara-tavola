@@ -56,6 +56,13 @@ function specifiersIn(source) {
   return found;
 }
 
+const SAVE_VERSION_PATH = "core/save-version.ts";
+const VERSION_LITERAL_PATTERNS = [
+  /\b(?:CAMPAIGN_SCHEMA_VERSION|CAMPAIGN_RULES_VERSION|PROGRESS_SCHEMA_VERSION|TURN_SCHEMA_VERSION|WORLD_SCHEMA_VERSION|RULES_VERSION|CHECK_RULES_VERSION|BACKUP_FORMAT_VERSION)\s*=\s*[1-9]\d*/u,
+  /\bBACKUP_FORMAT_VERSIONS\s*=\s*\[\s*[1-9]\d*/u,
+  /\b(?:schemaVersion|rulesVersion|formatVersion)\s*(?::|===|!==|==|!=)\s*[1-9]\d*/u,
+];
+
 const failures = [];
 const files = await walk(SRC);
 for (const file of files) {
@@ -105,6 +112,14 @@ for (const file of files) {
   }
   if (area === "core" && /\b(?:fetch|XMLHttpRequest)\s*\(/u.test(source)) {
     failures.push(`${relative}: core must not perform I/O`);
+  }
+  if (sourceRelative !== SAVE_VERSION_PATH) {
+    for (const pattern of VERSION_LITERAL_PATTERNS) {
+      if (pattern.test(source)) {
+        failures.push(`${relative}: stored version literal must come from SAVE_VERSION`);
+        break;
+      }
+    }
   }
 }
 

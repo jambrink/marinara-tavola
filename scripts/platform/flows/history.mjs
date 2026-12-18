@@ -7,7 +7,7 @@ import {
   SCRIPTED_PROSE,
   SCRIPTED_RECORDS,
 } from "../scripted-provider.mjs";
-import { checkIdFor, publicCheckView } from "../../../src/core/check.ts";
+import { CHECK_RULES_VERSION, checkIdFor, publicCheckView } from "../../../src/core/check.ts";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { sha256Hex } from "../support.mjs";
@@ -267,7 +267,7 @@ export async function runHistoryStep(ctx) {
   const expectedPublicCheck = publicCheckView({
     id: targetCheckId,
     offer: targetOffer,
-    rulesVersion: 3,
+    rulesVersion: CHECK_RULES_VERSION,
   });
   const targetTurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}`,

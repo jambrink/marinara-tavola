@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import {
   CHECK_TIER_TABLE,
@@ -44,9 +45,9 @@ function opening() {
     }),
     probeId: "req-open",
     rngKey: RNG,
-    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 }),
+    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION }),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: {
       mode: "opening",
       draft: {
@@ -114,13 +115,16 @@ test("check tiers, offer validation, pending validation, and public view hide th
   assert.equal(result.band, bandForTotal(validOffer.value, result.total));
   const pending = {
     id: checkIdFor(2, RNG2),
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     storyPoint: 2,
     offer: validOffer.value,
     result,
   };
-  assert.equal(validatePendingCheck(pending, { storyPoint: 2, rngKey: RNG2, rulesVersion: 3 }).ok, true);
-  assert.equal(validatePendingCheck({ ...pending, rulesVersion: 1 }).ok, false);
+  assert.equal(
+    validatePendingCheck(pending, { storyPoint: 2, rngKey: RNG2, rulesVersion: SAVE_VERSION }).ok,
+    true,
+  );
+  assert.equal(validatePendingCheck({ ...pending, rulesVersion: SAVE_VERSION - 1 }).ok, false);
   const publicView = publicCheckView(pending);
   assert.equal(publicView.tier, "risky");
   assert.equal(publicView.stake, "Cross the gate");
@@ -144,7 +148,7 @@ test("a decided check offer pre-rolls from the tier and keeps an active pressure
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -181,7 +185,7 @@ test("an inactive pressure link drops only the link with a non-public notice cod
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -210,7 +214,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -225,7 +229,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: missSeed,
     sha256,
     decidedCheck: offer,
@@ -239,7 +243,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: "11111111111111111111111111111111",
     parent: act.snapshot,
     storyPoint: 3,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -256,7 +260,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: "22222222222222222222222222222222",
     parent: actMiss.snapshot,
     storyPoint: 3,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     checkId: actMiss.snapshot.pendingCheck.id,
     seed: missSeed,
     sha256,
@@ -270,7 +274,7 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     rngKey: "33333333333333333333333333333333",
     parent: act.snapshot,
     storyPoint: 3,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -294,7 +298,7 @@ test("a regenerated act copies the target check state and its offer, dice, and r
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -315,7 +319,7 @@ test("a regenerated act copies the target check state and its offer, dice, and r
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     regeneration: { copiedCheck: copied, storedMove: null },
@@ -331,7 +335,7 @@ test("a regenerated act copies the target check state and its offer, dice, and r
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     regeneration: { copiedCheck: null, storedMove: null },
@@ -356,7 +360,7 @@ test("a regenerated act keeps the copied pressure link and does not freeze unrel
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -380,7 +384,7 @@ test("a regenerated act keeps the copied pressure link and does not freeze unrel
       rngKey: RNG2,
       parent: open.snapshot,
       storyPoint: 2,
-      rulesVersion: 3,
+      rulesVersion: SAVE_VERSION,
       seed: SEED,
       sha256,
       regeneration: { copiedCheck: copied, storedMove: null },
@@ -401,7 +405,7 @@ test("corrections preserve a pending check byte-for-byte", () => {
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: { ...CHECK_TIER_TABLE.easy, stake: "S", onCost: "C", onMiss: "M" },

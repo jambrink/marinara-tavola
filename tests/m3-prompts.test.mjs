@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import {
   buildDecisionMessages,
   buildNarratorMessages,
@@ -41,7 +42,7 @@ const SEED = "0123456789abcdef0123456789abcdef";
 
 function campaign(overrides = {}) {
   return {
-    schemaVersion: 5,
+    schemaVersion: SAVE_VERSION,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -54,7 +55,7 @@ function campaign(overrides = {}) {
     openingPlan: "A flooded quay where the lock guild holds the only key.",
     narratorConnectionId: "conn-1",
     seed: SEED,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
     createdAt: "2026-12-17T00:00:00.000Z",
@@ -92,7 +93,7 @@ function plan(overrides = {}) {
 }
 
 function snapshot(overrides = {}) {
-  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 5, rulesVersion: 3 });
+  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 5, rulesVersion: SAVE_VERSION });
   base.counters = { npc: 1, quest: 2, pressure: 1, fact: 5, thread: 3 };
   base.plan = plan();
   base.npcs = [
@@ -651,9 +652,10 @@ test("fit table: every builder measures actual length, follows deterministic cut
         assert.match(text, /PLAYER ACTION \(Say\): Ask about the tides\./);
         assert.ok(text.includes("ROLL NEEDED: Cross the gate"));
         assert.ok(text.includes("Hook: Hidden hook text."));
-        for (const id of ["thread:1", "thread:2", "thread:3"]) {
+        for (const id of ["thread:1", "thread:2"]) {
           assert.ok(text.includes(`${id}: Thread ${id} title | lead: Thread ${id} lead`), id);
         }
+        assert.equal(text.includes("Thread thread:3"), false);
         assert.ok(text.includes("Scene: River dock"));
         assert.equal(text.includes("The door opens."), false);
         assert.equal(text.includes("Door."), false);
@@ -732,7 +734,7 @@ test("fit table: every builder measures actual length, follows deterministic cut
   const openingRecordsInput = {
     kind: "records",
     campaign: campaign({ openingPlan: "Saved pitch from campaign." }),
-    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: 3 }),
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
     opening: true,
     prose: "You stand on the quay.",
     openingPlan: "Saved pitch from campaign.",
@@ -773,6 +775,7 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
     pushThreadId: "thread:3",
   });
   const narratorText = narrator.map((message) => message.content).join("\n");
+  assert.equal(narratorText.includes(campaignDoc.openingPlan), false);
   for (const id of ["thread:1", "thread:2", "thread:3"]) {
     assert.match(narratorText, new RegExp(`${id}: Thread ${id} title`));
     assert.match(narratorText, new RegExp(`lead: Thread ${id} lead`));
@@ -800,26 +803,46 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   });
   const noPushText = noPush.map((message) => message.content).join("\n");
   assert.match(noPushText, /Thread thread:1 secret/);
-  assert.equal(noPushText.includes("Thread thread:3 secret"), false);
-  assert.equal(noPushText.includes("Thread thread:3 contact"), false);
-  assert.match(noPushText, /Thread thread:3 lead/);
+  assert.equal(noPushText.includes("Thread thread:3"), false);
 
   const opening = buildNarratorMessages({
     campaign: campaignDoc,
-    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: 3 }),
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
     opening: true,
     recentTurns: [],
     plan: plan({ threads: [planThread("thread:1"), planThread("thread:2"), planThread("thread:3")] }),
   });
   const openingText = opening.map((message) => message.content).join("\n");
-  assert.match(openingText, /the player read the pitch; show it, do not summarize it/);
-  assert.match(openingText, /Opening situation text\./);
+  assert.equal(openingText.includes(campaignDoc.openingPlan), false);
+  assert.equal(openingText.includes("the player read the pitch"), false);
+  assert.match(openingText, /Plan opening:\nOpening situation text\./);
   assert.match(openingText, /Write the opening scene\./);
   assert.match(openingText, /Thread thread:1 secret/);
-  assert.equal(openingText.includes("Thread thread:2 secret"), false);
-  assert.equal(openingText.includes("Thread thread:2 contact"), false);
-  assert.equal(openingText.includes("Thread thread:3 secret"), false);
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /show only the main thread's first sign/);
+  for (const hidden of ["thread:2", "thread:3"]) {
+    assert.equal(openingText.includes(`Thread ${hidden}`), false, hidden);
+    assert.equal(openingText.includes(`lead: Thread ${hidden}`), false, hidden);
+  }
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Write a real first scene for a reader who knows nothing/);
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /Establish the place, the player character, and why the player character is there before any hook/,
+  );
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Give one sign of the main hook/);
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /at most one new foreground person who speaks or acts, named or unnamed/,
+  );
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Background crowds stay unnamed and brief/);
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /Write no player-character dialogue or decision not declared by the player/,
+  );
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Opening: 150 to 300 words/);
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /Ordinary turn: 40 to 200 words, more for a requested description, several speakers, or a major scene change\./,
+  );
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("show the pitch as a scene"), false);
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /one or two polished second-person sentences/);
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /Touch at most one plan thread/);
 
@@ -868,7 +891,7 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   const recordsOpening = buildRecordsMessages({
     kind: "records",
     campaign: campaignDoc,
-    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: 3 }),
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
     opening: true,
     prose: "You stand on the quay.",
     openingPlan: campaignDoc.openingPlan,

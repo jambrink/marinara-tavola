@@ -51,6 +51,9 @@ import {
   pitchDraftLabel,
   pitchErrorPlacement,
   pollDelayMs,
+  RECORDS_MODEL_HELP,
+  RECORDS_MODEL_LABEL,
+  recordsModelDisplayLabel,
   serializeCampaignDraft,
   serializeOpeningState,
   serializeSetupScratch,
@@ -160,7 +163,11 @@ export function SetupView({
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [connectionError, setConnectionError] = useState<MappedError | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const [recordsBusy, setRecordsBusy] = useState(false);
+  const [recordsError, setRecordsError] = useState<MappedError | null>(null);
+  const [recordsNotice, setRecordsNotice] = useState<string | null>(null);
   const connectionResponse = useConnectionModel(draft.narratorConnectionId);
+  const recordsConnectionResponse = useConnectionModel(draft.recordsConnectionId);
   const scratchRef = useRef(scratch);
   scratchRef.current = scratch;
 
@@ -194,6 +201,7 @@ export function SetupView({
             ? {
                 fields: stored.fields,
                 narratorConnectionId: stored.narratorConnectionId ?? base.narratorConnectionId,
+                recordsConnectionId: stored.recordsConnectionId,
               }
             : base,
         );
@@ -216,6 +224,8 @@ export function SetupView({
         setConflict(null);
         setConnectionError(null);
         setConnectionNotice(null);
+        setRecordsError(null);
+        setRecordsNotice(null);
         setStatus("ready");
       })
       .catch((error: unknown) => {
@@ -455,6 +465,7 @@ export function SetupView({
         const response = await createCampaign({
           ...draft.fields,
           narratorConnectionId: draft.narratorConnectionId,
+          recordsConnectionId: draft.recordsConnectionId,
           openingPlan: targetPitch,
         });
         const current = response.campaign;
@@ -483,6 +494,10 @@ export function SetupView({
       const patch: CampaignPatchInput = { expectedRevision: revision, ...changes };
       if (draft.narratorConnectionId !== campaign.narratorConnectionId) {
         patch.narratorConnectionId = draft.narratorConnectionId;
+        changeCount += 1;
+      }
+      if ((draft.recordsConnectionId ?? null) !== (campaign.recordsConnectionId ?? null)) {
+        patch.recordsConnectionId = draft.recordsConnectionId;
         changeCount += 1;
       }
       if (targetPitch !== (campaign.openingPlan ?? "")) {
@@ -597,7 +612,16 @@ export function SetupView({
   };
 
   const save = async () => {
-    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit || overLimit)
+    if (
+      saving ||
+      starting ||
+      setupJobBusy ||
+      connectionBusy ||
+      recordsBusy ||
+      conflict !== null ||
+      !canEdit ||
+      overLimit
+    )
       return;
     if (formValidation.pitchOver) {
       setErrorBox({
@@ -615,7 +639,8 @@ export function SetupView({
   };
 
   const runPitchJob = async (attempt: { previousPitch: string | null; feedback: string }) => {
-    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit) return;
+    if (saving || starting || setupJobBusy || connectionBusy || recordsBusy || conflict !== null || !canEdit)
+      return;
     if (!formValidation.ok) {
       setErrorBox({
         title: "Check the setup fields",
@@ -658,7 +683,16 @@ export function SetupView({
   };
 
   const startTypedOrPitch = async () => {
-    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit || overLimit) {
+    if (
+      saving ||
+      starting ||
+      setupJobBusy ||
+      connectionBusy ||
+      recordsBusy ||
+      conflict !== null ||
+      !canEdit ||
+      overLimit
+    ) {
       return;
     }
     if (!formValidation.ok) {
@@ -704,7 +738,8 @@ export function SetupView({
   const approvePitch = async (start: boolean) => {
     const proposal = scratch.pitchProposal;
     if (!proposal) return;
-    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit) return;
+    if (saving || starting || setupJobBusy || connectionBusy || recordsBusy || conflict !== null || !canEdit)
+      return;
     const validation = setupFormValidation(draft.fields, proposal.rendered, draft.narratorConnectionId);
     if (!validation.ok) {
       setErrorBox({
@@ -734,7 +769,8 @@ export function SetupView({
   };
 
   const startGuided = async (mode: "propose" | "refine") => {
-    if (saving || starting || setupJobBusy || connectionBusy || conflict !== null || !canEdit) return;
+    if (saving || starting || setupJobBusy || connectionBusy || recordsBusy || conflict !== null || !canEdit)
+      return;
     if (fieldsOver) {
       setGuidedError({
         title: "Check the setup fields",
@@ -881,7 +917,7 @@ export function SetupView({
   const pickConnection = capabilityProps.ui?.pickConnection;
 
   const chooseConnection = async () => {
-    if (typeof pickConnection !== "function" || connectionBusy || busy || conflict !== null) {
+    if (typeof pickConnection !== "function" || recordsBusy || connectionBusy || busy || conflict !== null) {
       return;
     }
     setConnectionBusy(true);
@@ -917,6 +953,53 @@ export function SetupView({
     }
   };
 
+  const chooseRecordsConnection = async () => {
+    if (typeof pickConnection !== "function" || recordsBusy || connectionBusy || busy || conflict !== null) {
+      return;
+    }
+    setRecordsBusy(true);
+    setRecordsError(null);
+    setRecordsNotice(null);
+    try {
+      const result = await pickConnection({
+        kind: "chat",
+        value: draft.recordsConnectionId,
+        title: "Choose Records model (optional)",
+        includeDefault: false,
+        includeLocalSidecar: false,
+      });
+      if (result.status === "selected") {
+        const value = typeof result.value === "string" && result.value ? result.value : null;
+        setDraft((previous) => ({ ...previous, recordsConnectionId: value }));
+        setErrorBox(null);
+        setSaveNotice(null);
+        if (value) {
+          setRecordsNotice("Records connection selected. Save or start the campaign to keep it.");
+          announce("Records connection selected.");
+        } else {
+          setRecordsNotice("Same as Narrator selected.");
+          announce("Same as Narrator selected.");
+        }
+      }
+    } catch {
+      const mapped = clientError("The connection picker could not open. Try again.");
+      setRecordsError(mapped);
+      announce(mapped.message);
+    } finally {
+      setRecordsBusy(false);
+    }
+  };
+
+  const clearRecordsConnection = () => {
+    if (busy || connectionBusy || recordsBusy) return;
+    setDraft((previous) => ({ ...previous, recordsConnectionId: null }));
+    setRecordsError(null);
+    setRecordsNotice("Same as Narrator selected. Save or start the campaign to keep it.");
+    setErrorBox(null);
+    setSaveNotice(null);
+    announce("Same as Narrator selected.");
+  };
+
   const reloadLatest = () => {
     if (activeCampaignId) {
       writeSessionValue(campaignDraftStorageKey(activeCampaignId), null);
@@ -937,6 +1020,8 @@ export function SetupView({
     setSaveNotice(null);
     setConnectionError(null);
     setConnectionNotice(null);
+    setRecordsError(null);
+    setRecordsNotice(null);
     setGuidedError(null);
     setPitchError(null);
     setGuidedJob(null);
@@ -1058,6 +1143,7 @@ export function SetupView({
             starting ||
             setupJobBusy ||
             connectionBusy ||
+            recordsBusy ||
             conflict !== null ||
             fieldsOver ||
             requestOver ||
@@ -1223,6 +1309,7 @@ export function SetupView({
                 starting ||
                 setupJobBusy ||
                 connectionBusy ||
+                recordsBusy ||
                 conflict !== null ||
                 fieldsOver ||
                 guidedFeedbackOver ||
@@ -1408,6 +1495,7 @@ export function SetupView({
                 starting ||
                 setupJobBusy ||
                 connectionBusy ||
+                recordsBusy ||
                 conflict !== null ||
                 pitchFeedbackOver ||
                 !formValidation.ok
@@ -1637,7 +1725,7 @@ export function SetupView({
                       type="button"
                       data-testid="setup-connection-picker"
                       onClick={() => void chooseConnection()}
-                      disabled={connectionBusy || busy || conflict !== null}
+                      disabled={connectionBusy || recordsBusy || busy || conflict !== null}
                     >
                       {connectionBusy ? "Choosing..." : "Choose connection"}
                     </button>
@@ -1662,12 +1750,70 @@ export function SetupView({
                 ) : null}
               </div>
 
+              <div className="tavola-section" aria-labelledby="tavola-setup-records-heading">
+                <h3 id="tavola-setup-records-heading">{RECORDS_MODEL_LABEL}</h3>
+                <p className="tavola-muted" data-testid="setup-records-help">
+                  {RECORDS_MODEL_HELP}
+                </p>
+                <p>
+                  <span className="tavola-label">Records model: </span>
+                  <span data-testid="setup-records-selection-model">
+                    {recordsModelDisplayLabel(recordsConnectionResponse, draft.recordsConnectionId)}
+                  </span>
+                </p>
+                {typeof pickConnection !== "function" ? (
+                  <p className="tavola-notice">
+                    Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara
+                    Engine to choose a Records model.
+                  </p>
+                ) : (
+                  <div className="tavola-actions">
+                    <button
+                      type="button"
+                      data-testid="setup-records-picker"
+                      onClick={() => void chooseRecordsConnection()}
+                      disabled={recordsBusy || connectionBusy || busy || conflict !== null}
+                    >
+                      {recordsBusy ? "Choosing..." : "Choose connection"}
+                    </button>
+                    {draft.recordsConnectionId !== null ? (
+                      <button
+                        type="button"
+                        data-testid="setup-records-clear"
+                        onClick={clearRecordsConnection}
+                        disabled={recordsBusy || connectionBusy || busy || conflict !== null}
+                      >
+                        Use Same as Narrator
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+                {recordsError ? (
+                  <ErrorBox
+                    title="Could not choose the Records connection"
+                    error={recordsError}
+                    testId="setup-records-error"
+                  />
+                ) : null}
+                {recordsNotice ? (
+                  <p className="tavola-muted" data-testid="setup-records-notice">
+                    {recordsNotice}
+                  </p>
+                ) : null}
+              </div>
+
               <div className="tavola-actions">
                 <button
                   type="submit"
                   data-testid="setup-save"
                   disabled={
-                    saving || starting || setupJobBusy || connectionBusy || conflict !== null || overLimit
+                    saving ||
+                    starting ||
+                    setupJobBusy ||
+                    connectionBusy ||
+                    recordsBusy ||
+                    conflict !== null ||
+                    overLimit
                   }
                 >
                   {saving ? "Saving..." : "Save"}
@@ -1682,6 +1828,7 @@ export function SetupView({
                     starting ||
                     setupJobBusy ||
                     connectionBusy ||
+                    recordsBusy ||
                     conflict !== null ||
                     overLimit ||
                     !draft.narratorConnectionId

@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { SAVE_VERSION } from "../../src/core/save-version.ts";
 import { runBackupStep } from "./flows/backup.mjs";
 import { runHistoryStep } from "./flows/history.mjs";
 import { runCatalogStep, runInstallStep } from "./flows/install.mjs";
@@ -47,7 +48,8 @@ const FLOW_STEPS = [
   },
   {
     id: "setup",
-    title: "Browser Setup: Guided setup, Edit setup, Pitch review, stale New pitch, and draft save",
+    title:
+      "Browser Setup: Guided setup, Records picker, Edit setup, Pitch review, stale New pitch, and draft save",
     run: runSetupStep,
   },
   {
@@ -64,7 +66,7 @@ const FLOW_STEPS = [
   },
   {
     id: "backup",
-    title: "Scripted provider: format 4 backup export, format 3 refusal, hidden import, remap, and play",
+    title: `Scripted provider: format ${SAVE_VERSION} backup export, format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 refusal, hidden import, remap, and play`,
     run: runBackupStep,
   },
   {

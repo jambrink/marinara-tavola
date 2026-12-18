@@ -12,11 +12,12 @@ import {
 import { codePointsAtMost } from "./canonical.ts";
 import { RNG_KEY_PATTERN } from "./limits.ts";
 import { isValidTurnId } from "./ids.ts";
+import { SAVE_VERSION } from "./save-version.ts";
 
-export const CAMPAIGN_SCHEMA_VERSION = 5 as const;
+export const CAMPAIGN_SCHEMA_VERSION = SAVE_VERSION;
 export const CAMPAIGN_DOCUMENT_KIND = "campaign";
 export const CAMPAIGN_ID_PREFIX = "tavola:campaign:";
-export const CAMPAIGN_RULES_VERSION = 3 as const;
+export const CAMPAIGN_RULES_VERSION = SAVE_VERSION;
 export type CampaignRulesVersion = typeof CAMPAIGN_RULES_VERSION;
 
 export const CAMPAIGN_LIMITS = Object.freeze({
@@ -83,6 +84,7 @@ export interface CampaignCreateInput {
   contentBoundaries: string;
   openingPlan?: string;
   narratorConnectionId: string | null;
+  recordsConnectionId?: string | null;
 }
 
 export interface CampaignPatchInput {
@@ -148,6 +150,7 @@ const CREATE_KEYS = [
   "contentBoundaries",
   "openingPlan",
   "narratorConnectionId",
+  "recordsConnectionId",
 ] as const;
 
 const PATCH_KEYS = [
@@ -401,7 +404,7 @@ export function validateCampaignDocument(
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
   if (input.schemaVersion !== CAMPAIGN_SCHEMA_VERSION) {
-    errors.push(issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 5."));
+    errors.push(issue("schemaVersion", "schemaVersion.invalid", `Schema version must be ${SAVE_VERSION}.`));
   }
   if (!isValidCampaignId(input.id)) {
     errors.push(issue("id", "id.invalid", "Campaign id must start with tavola:campaign: and hold a UUID."));
@@ -438,7 +441,7 @@ export function validateCampaignDocument(
     errors.push(issue("seed", "seed.invalid", "Seed must be 32 lowercase hex characters."));
   }
   if (input.rulesVersion !== CAMPAIGN_RULES_VERSION) {
-    errors.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 3."));
+    errors.push(issue("rulesVersion", "rulesVersion.invalid", `Rules version must be ${SAVE_VERSION}.`));
   }
   if (
     typeof input.lifecycle !== "string" ||
@@ -481,8 +484,8 @@ export function validateCampaignDocument(
   };
 }
 
-// Raw classification: only schema 5 is read as a campaign. Older and newer
-// documents are reported by their schema version and never migrated.
+// Raw classification: only the current schema is read as a campaign. Older
+// and newer documents are reported by their schema version and never migrated.
 export function readCampaign(data: unknown, options: CampaignValidationOptions = {}): CampaignReadResult {
   if (!isPlainObject(data)) {
     return {
@@ -510,7 +513,7 @@ export function readCampaign(data: unknown, options: CampaignValidationOptions =
   return {
     ok: false,
     kind: "invalid",
-    errors: [issue("schemaVersion", "schemaVersion.invalid", "Schema version must be 5.")],
+    errors: [issue("schemaVersion", "schemaVersion.invalid", `Schema version must be ${SAVE_VERSION}.`)],
   };
 }
 
@@ -570,6 +573,11 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
   const connectionPresent = Object.prototype.hasOwnProperty.call(input, "narratorConnectionId");
   const connectionId = connectionPresent ? input.narratorConnectionId : null;
   if (connectionPresent) validateConnectionId(connectionId, "narratorConnectionId", errors);
+  const recordsConnectionPresent = Object.prototype.hasOwnProperty.call(input, "recordsConnectionId");
+  const recordsConnectionId = recordsConnectionPresent ? input.recordsConnectionId : null;
+  if (recordsConnectionPresent) {
+    validateConnectionId(recordsConnectionId, "recordsConnectionId", errors, "recordsConnectionId");
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -583,6 +591,7 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
       contentBoundaries: contentBoundaries as string,
       openingPlan: openingPlan as string,
       narratorConnectionId: connectionId as string | null,
+      recordsConnectionId: recordsConnectionId as string | null,
     },
   };
 }
@@ -699,7 +708,7 @@ export function createCampaignDocument(input: {
     playerName: input.data.playerName,
     playerDescription: input.data.playerDescription,
     contentBoundaries: input.data.contentBoundaries,
-    recordsConnectionId: null,
+    recordsConnectionId: input.data.recordsConnectionId ?? null,
     openingPlan: input.data.openingPlan ?? "",
     narratorConnectionId: input.data.narratorConnectionId,
     seed: input.seed,

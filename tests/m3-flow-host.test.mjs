@@ -141,7 +141,7 @@ function messagesCharacters(messages) {
 test("opening Plan salvage order commits code-owned threads and pressure with GM-only notices", async (t) => {
   const planRaw = {
     hook: "  ",
-    opening: "",
+    opening: "You stand at the river dock.",
     threads: [
       {
         title: "Main".repeat(40),
@@ -202,7 +202,7 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
   assert.equal(turn.planCall.model.promptCharacters, messagesCharacters(planCalls[0].messages));
 
   assert.equal(turn.stateAfter.plan.hook, "Find the key.");
-  assert.equal(turn.stateAfter.plan.opening, pitch);
+  assert.equal(turn.stateAfter.plan.opening, "You stand at the river dock.");
   assert.deepEqual(
     turn.stateAfter.plan.threads.map((thread) => ({
       id: thread.id,
@@ -297,8 +297,10 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
     (call) => kindForSystem(call.messages[0].content) === "records",
   );
   const narratorText = narratorCall.messages.map((message) => message.content).join("\n");
-  assert.match(narratorText, /the player read the pitch; show it, do not summarize it/u);
-  assert.match(narratorText, /Plan opening:/u);
+  assert.equal(narratorText.includes(pitch), false);
+  assert.equal(narratorText.includes("the player read the pitch"), false);
+  assert.equal(narratorText.includes("Story pitch:"), false);
+  assert.match(narratorText, /Plan opening:\nYou stand at the river dock\./u);
   assert.match(narratorText, /The guild holds it\./u);
   assert.equal(narratorText.includes("Secret one"), false);
   assert.equal(narratorText.includes("Secret two"), false);
@@ -379,6 +381,13 @@ test("opening Plan repair, invalid main, provider, capacity, and Narrator failur
       ],
       expectedCode: "provider_error",
       expectedPlanCalls: 1,
+      narrator: [proseReply("Should not run.")],
+    },
+    {
+      name: "empty Plan opening with a saved pitch",
+      plan: [responseOk(defaultPlan({ opening: "   " }))],
+      expectedCode: "format_invalid",
+      expectedPlanCalls: 2,
       narrator: [proseReply("Should not run.")],
     },
   ]) {
@@ -469,7 +478,16 @@ test("opening regeneration copies plan and pressure without plan calls or replay
   const host = await createHost(t, { "conn-1": { chat } });
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
+  const pitch = created.campaign.openingPlan;
   const opened = await openCampaign(host, campaignId, "req-open");
+  const openingNarrator = host.models.calls.chatInputs
+    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.equal(openingNarrator.includes(pitch), false);
+  assert.match(openingNarrator, /Plan opening:\nYou stand at the river dock\./u);
+
   const target = host.documents.peek(opened.turnId).data;
   assert.equal(
     target.operations.quests.some((entry) => entry.origin === "thread_progress"),
@@ -487,6 +505,14 @@ test("opening regeneration copies plan and pressure without plan calls or replay
     opened.requestId,
   );
   const regenTurn = host.documents.peek(regen.turnId).data;
+  const regenNarrator = host.models.calls.chatInputs
+    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.equal(regenNarrator.includes(pitch), false);
+  assert.match(regenNarrator, /Plan opening:\nYou stand at the river dock\./u);
+  assert.match(regenNarrator, /Write the opening scene\./u);
   const planCallsAfter = host.models.calls.chatInputs.filter(
     (call) => kindForSystem(call.messages[0].content) === "plan",
   ).length;

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import {
   BACKUP_FORMAT,
@@ -66,7 +67,7 @@ function records(overrides = {}) {
 
 function campaignDoc() {
   return {
-    schemaVersion: 5,
+    schemaVersion: SAVE_VERSION,
     id: CAMPAIGN_ID,
     title: "Flooded City",
     premise: "A river city floods.",
@@ -79,7 +80,7 @@ function campaignDoc() {
     openingPlan: "Begin at the river dock.",
     narratorConnectionId: null,
     seed: SEED,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
     createdAt: NOW,
@@ -95,9 +96,9 @@ function buildFixture() {
     }),
     probeId: "req-open",
     rngKey: RNG_OPEN,
-    parent: createEmptyWorldSnapshot({ rngKey: RNG_OPEN, storyPoint: 1, rulesVersion: 3 }),
+    parent: createEmptyWorldSnapshot({ rngKey: RNG_OPEN, storyPoint: 1, rulesVersion: SAVE_VERSION }),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: {
       mode: "opening",
       draft: {
@@ -133,7 +134,7 @@ function buildFixture() {
   };
   const model = modelInfo();
   const openingTurn = validateTurnDocument({
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     id: TURN_IDS[0],
     campaignId: CAMPAIGN_ID,
     parentId: null,
@@ -142,7 +143,7 @@ function buildFixture() {
     requestHash: hashTuple(openingRequest),
     request: openingRequest,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     response: {
       prose: "Rain falls on the river city.",
       recap: openingResult.response.recap,
@@ -177,7 +178,7 @@ function buildFixture() {
     rngKey: RNG_ACT,
     parent: openingTurn.value.stateAfter,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -191,7 +192,7 @@ function buildFixture() {
     action: { kind: "do", text: "Force the gate." },
   };
   const actTurn = validateTurnDocument({
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     id: TURN_IDS[1],
     campaignId: CAMPAIGN_ID,
     parentId: TURN_IDS[0],
@@ -200,7 +201,7 @@ function buildFixture() {
     requestHash: hashTuple(actRequest),
     request: actRequest,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     response: {
       prose: "You reach for the gate.",
       recap: actResult.response.recap,
@@ -230,7 +231,7 @@ function buildFixture() {
     rngKey: RNG_ROLL,
     parent: actTurn.value.stateAfter,
     storyPoint: 3,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -244,7 +245,7 @@ function buildFixture() {
     checkId: pending.id,
   };
   const rollTurn = validateTurnDocument({
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     id: TURN_IDS[2],
     campaignId: CAMPAIGN_ID,
     parentId: TURN_IDS[1],
@@ -253,7 +254,7 @@ function buildFixture() {
     requestHash: hashTuple(rollRequest),
     request: rollRequest,
     storyPoint: 3,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     response: {
       prose: "The roll resolves.",
       recap: rollResult.response.recap,
@@ -280,7 +281,7 @@ function buildFixture() {
 
 function progressFor(turns) {
   return {
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     campaignId: CAMPAIGN_ID,
     headTurnId: turns.at(-1).id,
     nodes: turns.map((turn) => progressNodeFromTurn(turn)),
@@ -299,7 +300,7 @@ function backupFor(turns) {
   });
 }
 
-test("backup format 4 round-trips a valid story tree through validation and remap clears connections", () => {
+test(`backup format ${SAVE_VERSION} round-trips a valid story tree through validation and remap clears connections`, () => {
   const { openingTurn, actTurn, rollTurn } = buildFixture();
   const envelope = backupFor([openingTurn, actTurn, rollTurn]);
   assert.equal(envelope.format, BACKUP_FORMAT);
@@ -315,7 +316,7 @@ test("backup format 4 round-trips a valid story tree through validation and rema
 test("backup validation refuses older and newer formats without reading turns", () => {
   const { openingTurn } = buildFixture();
   const envelope = backupFor([openingTurn]);
-  for (const formatVersion of [1, 2, 3, 5]) {
+  for (const formatVersion of [1, 2, 3, 4, SAVE_VERSION - 1, SAVE_VERSION + 1]) {
     const result = validateBackupEnvelope({ ...envelope, formatVersion }, { sha256 });
     assert.equal(result.ok, false);
     assert.ok(result.errors.some((entry) => entry.path === "formatVersion"));
@@ -526,7 +527,7 @@ test("Turn invariants reject wrong checkDecision, records, model, and response c
   }
 });
 
-test("format 4 round-trips a closed thread with historical operations while terminal quest links are cleared", () => {
+test(`format ${SAVE_VERSION} round-trips a closed thread with historical operations while terminal quest links are cleared`, () => {
   const { openingTurn, actTurn } = buildFixture();
   const opening = structuredClone(openingTurn);
   const act = structuredClone(actTurn);
@@ -926,7 +927,7 @@ test("backup validation checks pitch, operation origins, thread operations, coun
 
   checkInvalid(
     (envelope) => {
-      envelope.campaign.schemaVersion = 4;
+      envelope.campaign.schemaVersion = SAVE_VERSION - 1;
     },
     "campaign.schemaVersion",
     "backup.campaign",
@@ -934,9 +935,25 @@ test("backup validation checks pitch, operation origins, thread operations, coun
 
   checkInvalid(
     (envelope) => {
-      envelope.progress.schemaVersion = 2;
+      envelope.progress.schemaVersion = SAVE_VERSION - 1;
     },
     "progress",
+    "schemaVersion.invalid",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[1].schemaVersion = SAVE_VERSION - 1;
+    },
+    "turns[1]",
+    "schemaVersion.invalid",
+  );
+
+  checkInvalid(
+    (envelope) => {
+      envelope.turns[1].stateAfter.schemaVersion = SAVE_VERSION - 1;
+    },
+    "turns[1]",
     "schemaVersion.invalid",
   );
 

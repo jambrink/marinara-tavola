@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { openingOutcome, actOutcome } from "./core-helpers.mjs";
 import { createEmptyWorldSnapshot, isSceneScopedFact, validateWorldSnapshot } from "../src/core/world.ts";
@@ -25,7 +26,7 @@ function records(overrides = {}) {
 }
 
 function emptySnapshot() {
-  const snapshot = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 });
+  const snapshot = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION });
   snapshot.scene = { location: "River dock", presentIds: [] };
   return snapshot;
 }
@@ -37,7 +38,7 @@ test("opening needs only a non-empty scene location and accepts zero pressures, 
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
   assert.equal(outcome.snapshot.pressures.length, 0);
@@ -51,7 +52,7 @@ test("opening needs only a non-empty scene location and accepts zero pressures, 
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   assert.equal(missing.ok, true, "a bad location falls back to Location not recorded");
   assert.equal(missing.snapshot.scene.location, "Location not recorded");
@@ -62,7 +63,7 @@ test("opening needs only a non-empty scene location and accepts zero pressures, 
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   assert.equal(noScene.ok, true);
   assert.equal(noScene.snapshot.scene.location, "Location not recorded");
@@ -100,7 +101,7 @@ test("opening Plan creates 0 to 1 pressure with cadence 4 and code-owned clocks 
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan,
   });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
@@ -153,7 +154,7 @@ test("unknown NPCs store a description, rename when revealed, and keep knownToPl
     rngKey: RNG,
     parent: emptySnapshot(),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   assert.equal(opening.ok, true, JSON.stringify(opening));
   assert.equal(opening.snapshot.npcs[0].knownToPlayer, false);
@@ -175,7 +176,7 @@ test("unknown NPCs store a description, rename when revealed, and keep knownToPl
     rngKey: "fedcba9876543210fedcba9876543210",
     parent: opening.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: "0123456789abcdef0123456789abcdef",
     sha256: (value) => createHash("sha256").update(value).digest("hex"),
   });
@@ -201,7 +202,7 @@ test("scene-scoped fact classification accepts only valid NPC or quest links for
   assert.equal(isSceneScopedFact({ kind: "debt", aboutId: "npc:99" }, context), false);
 });
 
-test("world snapshot schema requires knownToPlayer and records schema 2", () => {
+test(`world snapshot schema requires knownToPlayer and records schema ${SAVE_VERSION}`, () => {
   const snap = emptySnapshot();
   assert.equal(validateWorldSnapshot(snap).ok, true);
   const bad = structuredClone(snap);
@@ -209,13 +210,17 @@ test("world snapshot schema requires knownToPlayer and records schema 2", () => 
   bad.npcs = [{ id: "npc:1", name: "X", status: "active" }];
   bad.counters.npc = 1;
   assert.equal(validateWorldSnapshot(bad).ok, false);
-  assert.equal(validateWorldSnapshot({ ...snap, schemaVersion: 1 }).ok, false);
-  assert.equal(validateWorldSnapshot({ ...snap, rulesVersion: 1 }).ok, false);
+  for (const schemaVersion of [1, SAVE_VERSION - 1]) {
+    assert.equal(validateWorldSnapshot({ ...snap, schemaVersion }).ok, false, `schema ${schemaVersion}`);
+  }
+  for (const rulesVersion of [1, SAVE_VERSION - 1]) {
+    assert.equal(validateWorldSnapshot({ ...snap, rulesVersion }).ok, false, `rules ${rulesVersion}`);
+  }
 });
 
 test("raw campaign reads classify current, older, newer, and invalid without migration", () => {
   const current = {
-    schemaVersion: 5,
+    schemaVersion: SAVE_VERSION,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods.",
@@ -228,19 +233,19 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     openingPlan: "",
     narratorConnectionId: "conn-1",
     seed: RNG,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
     createdAt: NOW,
     updatedAt: NOW,
   };
   assert.equal(readCampaign(current).ok, true);
-  assert.equal(readCampaign({ ...current, schemaVersion: 4 }).kind, "older");
-  assert.equal(readCampaign({ ...current, schemaVersion: 6 }).kind, "newer");
+  assert.equal(readCampaign({ ...current, schemaVersion: SAVE_VERSION - 1 }).kind, "older");
+  assert.equal(readCampaign({ ...current, schemaVersion: SAVE_VERSION + 1 }).kind, "newer");
   assert.equal(readCampaign({ ...current, title: "" }).kind, "invalid");
 });
 
-test("Turn and Progress schema 3 validate a correction and its node", () => {
+test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its node`, () => {
   const snapshot = emptySnapshot();
   snapshot.storyPoint = 2;
   snapshot.plan = {
@@ -259,7 +264,7 @@ test("Turn and Progress schema 3 validate a correction and its node", () => {
     edits: [{ kind: "npc", id: "npc:1", changes: { name: "Odile" } }],
   };
   const turn = {
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     id: "tavola:turn:00000000-0000-4000-8000-000000000002",
     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
@@ -268,7 +273,7 @@ test("Turn and Progress schema 3 validate a correction and its node", () => {
     requestHash: "a".repeat(64),
     request,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     response: { prose: "", recap: "Recap.", suggestions: [] },
     roll: null,
     backOff: null,
@@ -286,7 +291,7 @@ test("Turn and Progress schema 3 validate a correction and its node", () => {
   };
   assert.equal(validateTurnDocument(turn).ok, true);
   const progress = {
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     campaignId: turn.campaignId,
     headTurnId: turn.id,
     nodes: [
@@ -300,8 +305,8 @@ test("Turn and Progress schema 3 validate a correction and its node", () => {
         storyPoint: 1,
         recap: "Opening.",
         createdAt: NOW,
-        schemaVersion: 3,
-        rulesVersion: 3,
+        schemaVersion: SAVE_VERSION,
+        rulesVersion: SAVE_VERSION,
         offeredCheckId: null,
         revealedCheckId: null,
       },
@@ -315,8 +320,8 @@ test("Turn and Progress schema 3 validate a correction and its node", () => {
         storyPoint: 2,
         recap: "Recap.",
         createdAt: NOW,
-        schemaVersion: 3,
-        rulesVersion: 3,
+        schemaVersion: SAVE_VERSION,
+        rulesVersion: SAVE_VERSION,
         offeredCheckId: null,
         revealedCheckId: null,
       },

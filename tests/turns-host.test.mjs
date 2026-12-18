@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
@@ -721,7 +722,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
   const snapshot = createEmptyWorldSnapshot({
     rngKey: SEED,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   snapshot.plan = {
     hook: "A hidden truth.",
@@ -797,7 +798,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
     promptCharacters: 100,
   };
   const openingTurn = {
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     id: "tavola:turn:00000000-0000-4000-8000-000000000002",
     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     parentId: null,
@@ -806,7 +807,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
     requestHash: createHash("sha256").update(canonicalJson(openingRequest)).digest("hex"),
     request: openingRequest,
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     response: { prose: "Opening.", recap: "Opening.", suggestions: [] },
     roll: null,
     backOff: null,
@@ -866,7 +867,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
     name: progressId,
     description: "",
     data: {
-      schemaVersion: 3,
+      schemaVersion: SAVE_VERSION,
       campaignId,
       headTurnId: openingTurn.id,
       nodes: [progressNodeFromTurn(validatedOpening.value)],

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0-beta.3
+
+This beta release sharpens story direction and narration, and adds a Records model picker to campaign setup.
+
+**Save compatibility:** Tavola 0.3.0-beta.3 uses save version 6 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.2 campaigns, Progress, Turns, snapshots, or format 4 backups. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backups in formats 1 through 5 with an older-version message and writes nothing. This includes format 4 backups from 0.3.0-beta.2. There is no migration. Keep 0.3.0-beta.2 if you need those saves or backups. It also does not support 0.3.0-beta or 0.2.x saves.
+
+### Story direction and prompts
+
+- The Narrator never receives the Story pitch. Plan uses the saved Story pitch. Records receives it only on the opening. Replan uses the existing plan and recent context, not the raw pitch.
+- The Plan `opening` field is one situation only. It states the place, the moment, why the player character is there, and the first perceivable sign of the main thread. It does not add other hooks. The field keeps its 400-code-point limit.
+- The Narrator STORY PLAN shows only the main thread, threads already in play, and the currently pushed thread. A side thread unlocks when the main thread is in play and at least 5 acts have passed, or when the main thread is cold. Records still gets all live thread labels.
+- The Narrator opening instructions now ask for a real first scene for a reader who knows nothing. The scene establishes the place, the player character, and why the player character is there before any hook. It gives one sign of the main hook and no player-character dialogue or decision that the player did not declare. An opening is 150 to 300 words. Ordinary turn length does not change.
+- The new-person limit counts each foreground person who speaks or acts, named or unnamed. Background crowds stay unnamed and brief. The limit applies to the opening and to ordinary turns.
+
+### Setup
+
+- Campaign setup has a **Records model (optional)** picker again. The default is **Same as Narrator**. The selection saves with the campaign through create or PATCH. Pitch and Plan calls stay on the Narrator connection. Records and Check decision calls use the Records connection.
+
 ## 0.3.0-beta.2
 
 This beta release adds campaign direction, a shared guided and manual setup flow with a Story pitch, bounded prompt sizes, scene facts, and stronger Records handling.

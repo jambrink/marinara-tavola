@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { isNodeInVersionGroup, skipAncestor, versionGroupForNode } from "../src/core/history.ts";
 import { copiedCheckForTarget, copiedMoveForTarget } from "../src/core/regenerate.ts";
@@ -31,7 +32,7 @@ test("copied regeneration facts reuse the target check and stored move outcome",
   const offer = { ...CHECK_TIER_TABLE.easy, stake: "S", onCost: "C", onMiss: "M" };
   const pending = {
     id: checkIdFor(2, RNG),
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     storyPoint: 2,
     offer,
     result: rollCheck({ seed: SEED, checkId: checkIdFor(2, RNG), offer, sha256 }),

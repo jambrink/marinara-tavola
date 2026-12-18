@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { BACKUP_FORMAT, BACKUP_FORMAT_VERSION } from "../src/core/backup.ts";
 import { campaignStateLabel } from "../src/client/pure.ts";
 import { responseOk, turnListCalls } from "./fake-host.mjs";
@@ -95,8 +96,8 @@ function unsupportedVariant(kind, reason) {
           ? {
               kind: "campaign",
               change: (data) => {
-                if (reason === "older") return { ...data, schemaVersion: 4 };
-                if (reason === "newer") return { ...data, schemaVersion: 6 };
+                if (reason === "older") return { ...data, schemaVersion: SAVE_VERSION - 1 };
+                if (reason === "newer") return { ...data, schemaVersion: SAVE_VERSION + 1 };
                 return { ...data, title: "" };
               },
             }
@@ -104,8 +105,8 @@ function unsupportedVariant(kind, reason) {
             ? {
                 kind: "progress",
                 change: (data) => {
-                  if (reason === "older") return { ...data, schemaVersion: 2 };
-                  if (reason === "newer") return { ...data, schemaVersion: 4 };
+                  if (reason === "older") return { ...data, schemaVersion: SAVE_VERSION - 1 };
+                  if (reason === "newer") return { ...data, schemaVersion: SAVE_VERSION + 1 };
                   return {
                     ...data,
                     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
@@ -115,8 +116,8 @@ function unsupportedVariant(kind, reason) {
             : {
                 kind: "turn",
                 change: (data) => {
-                  if (reason === "older") return { ...data, schemaVersion: 2 };
-                  if (reason === "newer") return { ...data, schemaVersion: 4 };
+                  if (reason === "older") return { ...data, schemaVersion: SAVE_VERSION - 1 };
+                  if (reason === "newer") return { ...data, schemaVersion: SAVE_VERSION + 1 };
                   return { ...data, response: { ...data.response, prose: "" } };
                 },
               },
@@ -126,7 +127,7 @@ function unsupportedVariant(kind, reason) {
   };
 }
 
-test("format 4 export and import round-trip and clear connection ids", async (t) => {
+test(`format ${SAVE_VERSION} export and import round-trip and clear connection ids`, async (t) => {
   const take = (queue) => {
     let index = 0;
     return () => queue[Math.min(index++, queue.length - 1)];
@@ -232,10 +233,10 @@ test("format 4 export and import round-trip and clear connection ids", async (t)
   assert.equal(importedTurnIds.includes(regen.turnId), false);
 });
 
-test("format 1, 2, and 3 backups are refused with backup_unsupported and write nothing", async (t) => {
+test("older backups, including 0.3.0-beta.2 format 4, are refused with backup_unsupported and write nothing", async (t) => {
   const target = await createHost(t, { "conn-1": {} });
   target.documents.resetCalls();
-  for (const version of [1, 2, 3]) {
+  for (const version of [1, 2, 3, 4, SAVE_VERSION - 1]) {
     const response = await target.invoke("POST", "/campaigns/import", {
       format: BACKUP_FORMAT,
       formatVersion: version,
@@ -249,7 +250,7 @@ test("format 1, 2, and 3 backups are refused with backup_unsupported and write n
   }
   const newer = await target.invoke("POST", "/campaigns/import", {
     format: BACKUP_FORMAT,
-    formatVersion: 5,
+    formatVersion: SAVE_VERSION + 1,
   });
   assert.equal(newer.status, 400);
   assert.equal(newer.body.error, "backup_unsupported");
@@ -331,7 +332,7 @@ test("invalid imports are refused before any write with bounded issues", async (
   assert.equal(opened.turnId.startsWith("tavola:turn:"), true);
 });
 
-test("format 4 imports stored mechanics that do not match the seed and plays", async (t) => {
+test(`format ${SAVE_VERSION} imports stored mechanics that do not match the seed and plays`, async (t) => {
   const counters = { decision: 0, narrator: 0, records: 0 };
   const sourceChat = scriptedChat({
     decision: () => {
@@ -405,10 +406,10 @@ test("format 4 imports stored mechanics that do not match the seed and plays", a
   });
   const nextTurn = target.documents.peek(played.turnId).data;
   assert.equal(nextTurn.parentId, importedRollId);
-  assert.equal(nextTurn.stateAfter.rulesVersion, 3);
+  assert.equal(nextTurn.stateAfter.rulesVersion, SAVE_VERSION);
 });
 
-test("unsupported campaigns stay listed and can be removed through Remove", async (t) => {
+test("unsupported 0.3.0-beta.2 campaigns stay listed and can be removed through Remove", async (t) => {
   const host = await createHost(t, { "conn-1": {} });
   const id = "tavola:campaign:00000000-0000-4000-8000-000000000001";
   await host.documents.store.create({
@@ -418,7 +419,7 @@ test("unsupported campaigns stay listed and can be removed through Remove", asyn
     name: "Old City",
     description: "",
     data: {
-      schemaVersion: 3,
+      schemaVersion: 5,
       id,
       title: "Old City",
       premise: "Old.",
@@ -427,9 +428,11 @@ test("unsupported campaigns stay listed and can be removed through Remove", asyn
       playerName: "Mira",
       playerDescription: "Old.",
       contentBoundaries: "",
+      recordsConnectionId: null,
+      openingPlan: "",
       narratorConnectionId: "conn-1",
       seed: "0123456789abcdef0123456789abcdef",
-      rulesVersion: 1,
+      rulesVersion: 3,
       lifecycle: "ready",
       savePoints: [],
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -492,7 +495,7 @@ test("Remove deletes unindexed Turns by raw campaign id and spares another campa
   const baseline = await baselineDocumentSet(t);
   const host = await seedHost(t, baseline.records, {
     kind: "campaign",
-    change: (data) => ({ ...data, schemaVersion: 3 }),
+    change: (data) => ({ ...data, schemaVersion: SAVE_VERSION - 1 }),
   });
   const unindexedId = "tavola:turn:00000000-0000-4000-8000-000000000077";
   const foreignId = "tavola:turn:00000000-0000-4000-8000-000000000078";
@@ -507,7 +510,7 @@ test("Remove deletes unindexed Turns by raw campaign id and spares another campa
       kind: "turn",
       name: id,
       description: "",
-      data: { schemaVersion: 1, id, campaignId },
+      data: { schemaVersion: SAVE_VERSION - 1, id, campaignId },
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
@@ -560,7 +563,7 @@ test("Remove refuses newer Progress or Turn data even in mixed-version trees", a
     kind: "turn",
     change: (data) => ({
       ...data,
-      schemaVersion: 4,
+      schemaVersion: SAVE_VERSION + 1,
       campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
     }),
   });
@@ -580,7 +583,7 @@ test("Remove refuses newer Progress or Turn data even in mixed-version trees", a
 
   const mixed = await seedHost(t, baseline.records, {
     kind: "progress",
-    change: (data) => ({ ...data, schemaVersion: 1 }),
+    change: (data) => ({ ...data, schemaVersion: SAVE_VERSION - 1 }),
   });
   const newerUnindexedId = "tavola:turn:00000000-0000-4000-8000-000000000088";
   await mixed.documents.store.create({
@@ -589,7 +592,7 @@ test("Remove refuses newer Progress or Turn data even in mixed-version trees", a
     kind: "turn",
     name: newerUnindexedId,
     description: "",
-    data: { schemaVersion: 4, id: newerUnindexedId, campaignId: baseline.campaignId },
+    data: { schemaVersion: SAVE_VERSION + 1, id: newerUnindexedId, campaignId: baseline.campaignId },
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
   });
@@ -606,7 +609,7 @@ test("Remove retries after interruption following Turn and Progress deletion", a
   const baseline = await baselineDocumentSet(t);
   const host = await seedHost(t, baseline.records, {
     kind: "progress",
-    change: (data) => ({ ...data, schemaVersion: 1 }),
+    change: (data) => ({ ...data, schemaVersion: SAVE_VERSION - 1 }),
   });
   const progressId = progressIdFor(baseline.campaignId);
   host.documents.faults.add({
@@ -760,7 +763,7 @@ test("every campaign route short-circuits unsupported documents with 409 and no 
   }
 });
 
-test("format 4 round-trips historical thread operations while terminal quest links are cleared", async (t) => {
+test(`format ${SAVE_VERSION} round-trips historical thread operations while terminal quest links are cleared`, async (t) => {
   const plan = {
     hook: "HIDDEN_HOOK",
     opening: "You stand at the river dock.",

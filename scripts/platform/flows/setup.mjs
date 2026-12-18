@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
 import { renderPitch } from "../../../src/core/setup.ts";
-import { SCRIPTED_MARKERS, SCRIPTED_PITCH } from "../scripted-provider.mjs";
+import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, SCRIPTED_PITCH } from "../scripted-provider.mjs";
 import {
   createUiHelpers,
   ensureBrowserPage,
@@ -41,6 +41,57 @@ export async function runSetupStep(ctx) {
   await browserProof.newCampaignViaUi(page);
   await browserProof.waitForSetup(page);
   await browserProof.selectConnectionViaUi(page, connection.displayName);
+
+  // Pre-opening Records model picker: default Same as Narrator, then select a
+  // separate scripted Records Connection and keep it through create and reload.
+  const recordsDisplayName = "Tavola scripted records";
+  const recordsConnectionResponse = await ctx.api("/api/connections", {
+    method: "POST",
+    body: {
+      name: recordsDisplayName,
+      provider: "custom",
+      baseUrl: `${ctx.scriptedProvider.baseUrl}/v1`,
+      apiKey: ctx.scriptedApiKey,
+      model: SCRIPTED_MODEL_ID,
+      maxContext: 32768,
+      treatAsLocalEndpoint: true,
+    },
+    timeoutMs: 30_000,
+  });
+  assert.ok(
+    recordsConnectionResponse.status === 200 || recordsConnectionResponse.status === 201,
+    `setup Records connection create HTTP status: ${recordsConnectionResponse.status}`,
+  );
+  const recordsConnectionId = recordsConnectionResponse.json?.id;
+  assert.ok(
+    typeof recordsConnectionId === "string" && recordsConnectionId.length > 0,
+    "setup Records connection id returned",
+  );
+  await browserProof.reloadTavola(page);
+  const setupAfterRecordsCreate = await browserProof.waitForTavolaScreen(page);
+  assert.equal(setupAfterRecordsCreate.screen, "setup", "Records connection create keeps Setup open");
+  assert.equal(
+    ((await element.locator('[data-testid="setup-records-selection-model"]').textContent()) ?? "").trim(),
+    "Same as Narrator",
+    "setup Records model defaults to Same as Narrator",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-records-clear"]').count(),
+    0,
+    "setup Records clear is hidden for Same as Narrator",
+  );
+  const pickedSetupRecords = await browserProof.selectSetupRecordsConnectionViaUi(page, recordsDisplayName);
+  assert.equal(
+    pickedSetupRecords.notice,
+    "Records connection selected. Save or start the campaign to keep it.",
+    "setup Records picker notice",
+  );
+  assert.equal(pickedSetupRecords.modelText, SCRIPTED_MODEL_ID, "setup Records model line shows the pick");
+  assert.equal(
+    await element.locator('[data-testid="setup-records-clear"]').count(),
+    1,
+    "setup Records clear is shown for a separate Records model",
+  );
 
   // Guided setup: Propose -> choose/answer -> Refine -> Confirm enters Edit setup without saving.
   const callsBeforeGuided = provider.totalCalls();
@@ -226,6 +277,16 @@ export async function runSetupStep(ctx) {
     DEFAULT_CONTENT_BOUNDARIES,
     "new campaign content boundaries default",
   );
+  assert.equal(
+    createdBody.campaign.recordsConnectionId,
+    recordsConnectionId,
+    "setup Records selection saves with campaign create",
+  );
+  assert.equal(
+    createdBody.campaign.narratorConnectionId,
+    connection.id,
+    "Pitch and Plan keep the Narrator connection",
+  );
   const campaign = {
     id: createdBody.campaign.id,
     title: createdBody.campaign.title,
@@ -251,6 +312,11 @@ export async function runSetupStep(ctx) {
   // Edit setup preserves the proposal and marks it stale after a field edit.
   await element.locator('[data-testid="pitch-edit-setup"]').click();
   await element.locator('[data-testid="setup-edit-heading"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    ((await element.locator('[data-testid="setup-records-selection-model"]').textContent()) ?? "").trim(),
+    SCRIPTED_MODEL_ID,
+    "setup Records selection survives Guided confirm into Edit setup",
+  );
   await element.locator('[data-testid="setup-tone"]').fill("tense and changed");
   const staleNotice = element.locator('[data-testid="setup-pitch-stale"]');
   await staleNotice.waitFor({ state: "visible", timeout: 10_000 });
@@ -346,6 +412,11 @@ export async function runSetupStep(ctx) {
   assert.equal(savedDetail.status, 200, "campaign detail after Save without starting");
   assert.equal(savedDetail.json?.state, "draft", "Save without starting leaves a ready draft");
   assert.equal(savedDetail.json?.campaign?.openingPlan, altRendered, "saved draft keeps the exact pitch");
+  assert.equal(
+    savedDetail.json?.campaign?.recordsConnectionId,
+    recordsConnectionId,
+    "saved draft keeps the setup Records connection",
+  );
   assert.equal(savedDetail.json?.progress?.nodeCount ?? 0, 0, "Save without starting wrote no opening");
 
   const fields = {
@@ -386,6 +457,11 @@ export async function runSetupStep(ctx) {
     savedEditDetail.json?.campaign?.openingPlan,
     altRendered,
     "field save keeps the saved Story pitch",
+  );
+  assert.equal(
+    savedEditDetail.json?.campaign?.recordsConnectionId,
+    recordsConnectionId,
+    "field save keeps the setup Records connection",
   );
 
   await ui.capture("platform-setup-wide.png", '[data-testid="setup-screen"]', {
@@ -450,12 +526,20 @@ export async function runSetupStep(ctx) {
   assert.equal(await browserProof.readFieldValue(page, "Campaign title"), campaign.title, "reload title");
   assert.equal(await browserProof.readFieldValue(page, "Tone"), campaign.tone, "reload tone");
   assert.equal(await browserProof.readFieldValue(page, "Story pitch"), altRendered, "reload Story pitch");
+  await waitForCondition(
+    async () =>
+      (
+        (await element.locator('[data-testid="setup-records-selection-model"]').textContent()) ?? ""
+      ).trim() === SCRIPTED_MODEL_ID,
+    10_000,
+    "reload showed the saved setup Records model",
+  );
   const afterReload = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
   assert.equal(afterReload.status, 200, "campaign detail after reload");
   assert.equal(afterReload.json?.revision, campaign.revision, "reload revision unchanged");
 
   return {
-    summary: `Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
+    summary: `Setup checked the Records model default and kept a separate Records selection through create, save, and reload. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
     browser: { label: ctx.browserLabel, version: ctx.browserVersion },
     mounted,
     connection: { displayName: connection.displayName, model: connection.model },

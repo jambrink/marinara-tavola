@@ -1,4 +1,6 @@
-export const RULES_VERSION = 3 as const;
+import { SAVE_VERSION } from "./save-version.ts";
+
+export const RULES_VERSION = SAVE_VERSION;
 
 export interface RulesDirection {
   readonly idleActsBeforePush: number;
@@ -32,7 +34,7 @@ export interface RulesTable {
   readonly budgets: RulesBudgets;
 }
 
-// The only rules set in 0.3.0-beta.2. There is one save version and one rules
+// The only rules set in 0.3.0-beta.3. There is one save version and one rules
 // version.
 export const RULES: RulesTable = Object.freeze({
   version: RULES_VERSION,

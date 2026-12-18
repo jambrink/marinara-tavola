@@ -15,6 +15,7 @@ import type {
   ValidatedSceneChange,
 } from "./response.ts";
 import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
+import { SAVE_VERSION } from "./save-version.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 import { fitSnapshotToBudget, recordIdsIn } from "./budget.ts";
 import {
@@ -88,7 +89,7 @@ export interface ReduceSnapshotOptions {
   checkId?: string;
   // Regeneration reuses the target's copied check and world-move outcome.
   regeneration?: RegenerationPolicy;
-  // Rules 3 selection skip. The nearest non-correction ancestor decides it.
+  // Rules selection skip. The nearest non-correction ancestor decides it.
   skipFrom?: MoveSkipFrom | null;
   // Code-owned Plan or Replan application for this Turn.
   plan?: ReducePlanInput;
@@ -297,10 +298,12 @@ export function reduceSnapshotResponse(
     );
   }
   if (!rules || rulesVersion !== RULES_VERSION) {
-    inputIssues.push(issue("rulesVersion", "rulesVersion.invalid", "Rules version must be 3."));
+    inputIssues.push(issue("rulesVersion", "rulesVersion.invalid", `Rules version must be ${SAVE_VERSION}.`));
   }
   if (!isPlainObject(parent) || parent.schemaVersion !== WORLD_SCHEMA_VERSION) {
-    inputIssues.push(issue("parent", "parent.invalid", "Parent snapshot must be schema version 3."));
+    inputIssues.push(
+      issue("parent", "parent.invalid", `Parent snapshot must be schema version ${SAVE_VERSION}.`),
+    );
   }
   if (options.kind === "opening") {
     if (!options.plan || (options.plan.mode !== "opening" && options.plan.mode !== "opening_copied")) {

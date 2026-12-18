@@ -1,5 +1,6 @@
 import {
   CAMPAIGN_DOCUMENT_KIND,
+  CAMPAIGN_SCHEMA_VERSION,
   campaignView,
   readCampaign,
   validateCampaignDocument,
@@ -32,7 +33,7 @@ export type CampaignRecordRead =
       record: CapabilityDocumentRecord;
       campaign: Campaign;
       view: CampaignView;
-      storedVersion: 5;
+      storedVersion: typeof CAMPAIGN_SCHEMA_VERSION;
       needsPersist: boolean;
       removing: boolean;
     }

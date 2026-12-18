@@ -368,7 +368,9 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
     .join("\n");
   assert.match(openingNarrator, /HIDDEN_MAIN_SECRET/u);
   assert.equal(openingNarrator.includes("HIDDEN_SIDE_SECRET"), false);
-  assert.match(openingNarrator, /the player read the pitch; show it, do not summarize it/u);
+  assert.equal(openingNarrator.includes("A flooded river city where the locks stay closed"), false);
+  assert.equal(openingNarrator.includes("the player read the pitch"), false);
+  assert.match(openingNarrator, /Plan opening:\nYou stand at the river dock\./u);
 
   const decisionPrompt = host.models.calls.chatInputs
     .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))

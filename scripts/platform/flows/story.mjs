@@ -10,7 +10,13 @@ import {
   SCRIPTED_RECORDS,
 } from "../scripted-provider.mjs";
 import { renderPitch } from "../../../src/core/setup.ts";
-import { CHECK_BAND_LABELS, checkIdFor, publicCheckView, rollCheck } from "../../../src/core/check.ts";
+import {
+  CHECK_BAND_LABELS,
+  CHECK_RULES_VERSION,
+  checkIdFor,
+  publicCheckView,
+  rollCheck,
+} from "../../../src/core/check.ts";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { delay, restartEngine, sha256Hex } from "../support.mjs";
@@ -1098,7 +1104,7 @@ export async function runStoryStep(ctx) {
   const expectedCheck1Public = publicCheckView({
     id: check1CheckId,
     offer: check1Offer,
-    rulesVersion: 3,
+    rulesVersion: CHECK_RULES_VERSION,
   });
   await assertPublicCheckResponses(ctx, campaignId, check1JobId, check1TurnId, "check 1");
   const check1TurnResponse = await ctx.api(
@@ -1335,7 +1341,7 @@ export async function runStoryStep(ctx) {
   const expectedCheck2Public = publicCheckView({
     id: check2CheckId,
     offer: check2Offer,
-    rulesVersion: 3,
+    rulesVersion: CHECK_RULES_VERSION,
   });
   assert.equal(await ui.textOf("check-action"), `Your action: ${check2Text}`, "second check action line");
   assert.equal(await ui.textOf("check-tier"), "Easy", "second check tier");

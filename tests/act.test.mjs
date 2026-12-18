@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { DEFAULT_OPENING_PLAN, openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
 import { applyCorrection, canonicalizeCorrectionEdits } from "../src/core/correction.ts";
@@ -37,9 +38,9 @@ function opening() {
     }),
     probeId: "req-open",
     rngKey: RNG,
-    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 }),
+    parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION }),
     storyPoint: 1,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     plan: {
       mode: "opening",
       draft: {
@@ -93,7 +94,7 @@ test("records operations apply in order with local refs and inherited parent sta
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
   });
@@ -128,7 +129,7 @@ test("pressure creation on an act is dropped with a notice while the rest commit
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
   });
@@ -166,7 +167,7 @@ test("optional refs drop while required refs and protected fields reject the ite
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
   });
@@ -185,7 +186,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
   const offer = { ...CHECK_TIER_TABLE.easy, stake: "Try", onCost: "Cost", onMiss: "Miss" };
   const pendingCheck = {
     id: checkIdFor(2, RNG2),
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     storyPoint: 2,
     offer,
     result: rollCheck({ seed: SEED, checkId: checkIdFor(2, RNG2), offer, sha256 }),
@@ -207,9 +208,9 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
     {
       kind: "opening",
       rngKey: RNG,
-      parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: 3 }),
+      parent: createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 1, rulesVersion: SAVE_VERSION }),
       storyPoint: 1,
-      rulesVersion: 3,
+      rulesVersion: SAVE_VERSION,
       plan: DEFAULT_OPENING_PLAN,
     },
   );
@@ -218,7 +219,15 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
 
   const actEmpty = reduceSnapshotResponse(
     { ...empty, check: offer },
-    { kind: "act", rngKey: RNG2, parent: open.snapshot, storyPoint: 2, rulesVersion: 3, seed: SEED, sha256 },
+    {
+      kind: "act",
+      rngKey: RNG2,
+      parent: open.snapshot,
+      storyPoint: 2,
+      rulesVersion: SAVE_VERSION,
+      seed: SEED,
+      sha256,
+    },
   );
   assert.equal(actEmpty.ok, true);
   assert.equal(actEmpty.snapshot.storyPoint, 2);
@@ -235,7 +244,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
       rngKey: "11111111111111111111111111111111",
       parent: rollParent,
       storyPoint: 3,
-      rulesVersion: 3,
+      rulesVersion: SAVE_VERSION,
       seed: SEED,
       sha256,
       checkId: rollParent.pendingCheck.id,
@@ -248,7 +257,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
     rngKey: "22222222222222222222222222222222",
     parent: rollParent,
     storyPoint: 3,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     checkId: rollParent.pendingCheck.id,
   });
   assert.equal(backOff.ok, true);
@@ -265,7 +274,7 @@ test("roll and backoff response checks are code-owned and copied", () => {
     rngKey: RNG2,
     parent: open.snapshot,
     storyPoint: 2,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
     decidedCheck: offer,
@@ -278,7 +287,7 @@ test("roll and backoff response checks are code-owned and copied", () => {
     rngKey: "33333333333333333333333333333333",
     parent: act.snapshot,
     storyPoint: 3,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     checkId: pending.id,
     seed: SEED,
     sha256,
@@ -310,7 +319,7 @@ test("corrections validate allowlists, protected fields, and canonical edits", (
   assert.equal(parsed.edits[0].kind, "npc");
 });
 
-test("a correction Turn validates with schema 2 timing and a null model", () => {
+test(`a correction Turn validates with schema ${SAVE_VERSION} timing and a null model`, () => {
   const open = opening();
   const snapshot = open.snapshot;
   const request = {
@@ -321,7 +330,7 @@ test("a correction Turn validates with schema 2 timing and a null model", () => 
     edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
   };
   const turn = {
-    schemaVersion: 3,
+    schemaVersion: SAVE_VERSION,
     id: "tavola:turn:00000000-0000-4000-8000-000000000002",
     campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
@@ -330,7 +339,7 @@ test("a correction Turn validates with schema 2 timing and a null model", () => 
     requestHash: "a".repeat(64),
     request,
     storyPoint: snapshot.storyPoint,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     response: { prose: "", recap: "Recap.", suggestions: [] },
     roll: null,
     backOff: null,

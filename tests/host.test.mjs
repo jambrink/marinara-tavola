@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { activate } from "../src/server/index.ts";
 import { createTavolaService } from "../src/server/service.ts";
 import { registerTavolaRoutes } from "../src/server/routes.ts";
@@ -85,12 +86,13 @@ test("activate registers routes under /api/tavola and campaign create, list, get
 
   const created = await createCampaign(host.invoke);
   assert.equal(created.revision, 1);
-  assert.equal(created.campaign.schemaVersion, 5);
-  assert.equal(created.campaign.rulesVersion, 3);
+  assert.equal(created.campaign.schemaVersion, SAVE_VERSION);
+  assert.equal(created.campaign.rulesVersion, SAVE_VERSION);
   assert.equal(Object.hasOwn(created.campaign, "seed"), false);
   assert.match(created.campaign.id, /^tavola:campaign:[0-9a-f-]{36}$/);
   assert.equal(created.campaign.title, "Flooded City");
   assert.equal(created.campaign.narratorConnectionId, "conn-1");
+  assert.equal(created.campaign.recordsConnectionId, null);
 
   const list = await host.invoke("GET", "/campaigns");
   assert.equal(list.status, 200);
@@ -115,6 +117,28 @@ test("activate registers routes under /api/tavola and campaign create, list, get
     assert.deepEqual(badRemove.body.issues, [{ path: "id", code: "id.invalid" }], invalid);
   }
   assert.equal(host.documents.calls.remove, 0);
+});
+
+test("campaign create accepts an optional recordsConnectionId and rejects bad values", async (t) => {
+  const host = await setup();
+  t.after(() => host.cleanup());
+  const created = await host.invoke(
+    "POST",
+    "/campaigns",
+    campaignBody({ recordsConnectionId: "conn-records" }),
+  );
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.campaign.recordsConnectionId, "conn-records");
+  const detail = await host.invoke("GET", `/campaigns/${created.body.campaign.id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.campaign.recordsConnectionId, "conn-records");
+  const reserved = await host.invoke("POST", "/campaigns", campaignBody({ recordsConnectionId: "random" }));
+  assert.equal(reserved.status, 400);
+  assert.ok(
+    reserved.body.issues.some(
+      (entry) => entry.path === "recordsConnectionId" && entry.code === "recordsConnectionId.reserved",
+    ),
+  );
 });
 
 test("duplicate create does not overwrite the existing document", async () => {

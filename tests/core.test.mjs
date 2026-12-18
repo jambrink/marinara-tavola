@@ -1,15 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
 import {
   applyCampaignPatch,
   CAMPAIGN_LIMITS,
+  CAMPAIGN_RULES_VERSION,
+  CAMPAIGN_SCHEMA_VERSION,
   createCampaignDocument,
+  validateCampaignCreateInput,
   validateCampaignDocument,
   validateCampaignPatchInput,
 } from "../src/core/campaign.ts";
 import { validateRecordsResponse } from "../src/core/response.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
-import { CHECK_TIER_TABLE } from "../src/core/check.ts";
+import { CHECK_RULES_VERSION, CHECK_TIER_TABLE } from "../src/core/check.ts";
 import { classifyCompletion, extractJsonObject, stripJsonFence } from "../src/core/result.ts";
 import {
   buildDecisionMessages,
@@ -27,14 +31,35 @@ import {
   repairTurn,
   UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
 } from "../src/core/prompt.ts";
-import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { createEmptyWorldSnapshot, WORLD_SCHEMA_VERSION } from "../src/core/world.ts";
+import { PROGRESS_SCHEMA_VERSION } from "../src/core/progress.ts";
+import { TURN_SCHEMA_VERSION } from "../src/core/turn.ts";
+import { RULES_VERSION } from "../src/core/rules.ts";
+import { BACKUP_FORMAT_VERSION, BACKUP_FORMAT_VERSIONS } from "../src/core/backup.ts";
 
 const NOW = "2026-12-17T00:00:00.000Z";
 const SEED = "0123456789abcdef0123456789abcdef";
 
+test("all stored versions derive from SAVE_VERSION", () => {
+  assert.equal(Number.isInteger(SAVE_VERSION), true);
+  for (const version of [
+    CAMPAIGN_SCHEMA_VERSION,
+    CAMPAIGN_RULES_VERSION,
+    PROGRESS_SCHEMA_VERSION,
+    TURN_SCHEMA_VERSION,
+    WORLD_SCHEMA_VERSION,
+    RULES_VERSION,
+    CHECK_RULES_VERSION,
+    BACKUP_FORMAT_VERSION,
+  ]) {
+    assert.equal(version, SAVE_VERSION);
+  }
+  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [SAVE_VERSION]);
+});
+
 function campaign(overrides = {}) {
   return {
-    schemaVersion: 5,
+    schemaVersion: SAVE_VERSION,
     id: "tavola:campaign:00000000-0000-4000-8000-000000000001",
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -47,7 +72,7 @@ function campaign(overrides = {}) {
     openingPlan: "Begin at the dock.",
     narratorConnectionId: "conn-1",
     seed: SEED,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
     createdAt: NOW,
@@ -83,7 +108,7 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
   const base = createEmptyWorldSnapshot({
     rngKey: "0123456789abcdef0123456789abcdef",
     storyPoint: 12,
-    rulesVersion: 3,
+    rulesVersion: SAVE_VERSION,
   });
   base.counters = { npc: npcs, quest: quests, pressure: pressures, fact: facts, thread: 0 };
   base.plan = {
@@ -161,9 +186,30 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
   return base;
 }
 
-test("campaign schema 5 PATCH accepts recordsConnectionId and openingPlan and rejects bad values", () => {
+test(`campaign schema ${SAVE_VERSION} PATCH accepts recordsConnectionId and openingPlan and rejects bad values`, () => {
   const created = createCampaignDocument({ id: campaign().id, data: campaign(), now: NOW, seed: SEED });
   assert.equal(validateCampaignDocument(created).ok, true);
+  assert.equal(created.recordsConnectionId, null);
+  const createInput = {
+    title: "Flooded City",
+    premise: "A river city floods while the locks stay closed.",
+    tone: "hopeful mystery",
+    writingDirections: "",
+    playerName: "Mira",
+    playerDescription: "A ferry pilot.",
+    contentBoundaries: "",
+    narratorConnectionId: "conn-1",
+  };
+  const createdWithRecords = validateCampaignCreateInput({
+    ...createInput,
+    recordsConnectionId: "conn-records",
+  });
+  assert.equal(createdWithRecords.ok, true);
+  assert.equal(createdWithRecords.value.recordsConnectionId, "conn-records");
+  const createdDefaultRecords = validateCampaignCreateInput(createInput);
+  assert.equal(createdDefaultRecords.ok, true);
+  assert.equal(createdDefaultRecords.value.recordsConnectionId, null);
+  assert.equal(validateCampaignCreateInput({ ...createInput, recordsConnectionId: "random" }).ok, false);
   const valid = validateCampaignPatchInput({
     expectedRevision: 1,
     recordsConnectionId: "conn-records",
@@ -493,7 +539,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
     snapshot: createEmptyWorldSnapshot({
       rngKey: "0123456789abcdef0123456789abcdef",
       storyPoint: 1,
-      rulesVersion: 3,
+      rulesVersion: SAVE_VERSION,
     }),
     opening: true,
     recentTurns: [],
@@ -501,7 +547,13 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
   assert.equal(opening[0].role, "system");
   assert.equal(opening[0].content.endsWith(CHILD_SAFETY_RULE), true);
   assert.match(opening.at(-1).content, /Write the opening scene\./);
-  assert.match(opening.at(-1).content, /Begin at the dock\./);
+  assert.equal(
+    opening
+      .map((message) => message.content)
+      .join("\n")
+      .includes("Begin at the dock."),
+    false,
+  );
 
   const action = { kind: "say", text: "Ask about the tides." };
   const checkOffer = { ...CHECK_TIER_TABLE.easy, stake: "Learn the truth", onCost: "Cost", onMiss: "Miss" };
@@ -548,7 +600,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
       ...state,
       pendingCheck: {
         id: "check:2:abcdef123456:0",
-        rulesVersion: 3,
+        rulesVersion: SAVE_VERSION,
         storyPoint: 2,
         offer: checkOffer,
         result: { dice: [1, 2, 3], total: 6, band: "miss" },
@@ -628,7 +680,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
 });
 
 test("Narrator notes label fact links without raw record ids", () => {
-  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 2, rulesVersion: 3 });
+  const base = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 2, rulesVersion: SAVE_VERSION });
   const state = {
     ...base,
     counters: { npc: 1, quest: 1, pressure: 1, fact: 3 },

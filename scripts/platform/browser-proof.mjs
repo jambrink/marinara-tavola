@@ -421,6 +421,47 @@ export async function selectConnectionViaUi(page, connectionName) {
   return { notice: (await notice.textContent())?.trim() ?? "", connectionText };
 }
 
+export async function selectSetupRecordsConnectionViaUi(page, connectionName) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="setup-records-picker"]').click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  try {
+    await row.waitFor({ state: "visible", timeout: 20_000 });
+  } catch (error) {
+    const snapshot = await dialog.evaluate((node) => ({
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1200),
+      buttons: [...node.querySelectorAll("button")]
+        .map((button) => ({
+          label: button.getAttribute("aria-label"),
+          text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+        }))
+        .slice(0, 40),
+    }));
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Setup Records Connection picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
+    );
+  }
+  const modelPromise = waitForConnectionModel(page);
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const notice = element.locator('[data-testid="setup-records-notice"]');
+  await notice
+    .filter({ hasText: "Records connection selected. Save or start the campaign to keep it." })
+    .waitFor({ timeout: 15_000 });
+  const model = await modelPromise;
+  const recordsModel = element.locator('[data-testid="setup-records-selection-model"]');
+  if (model) {
+    await recordsModel.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+  }
+  return {
+    notice: ((await notice.textContent()) ?? "").trim(),
+    modelText: ((await recordsModel.textContent()) ?? "").trim(),
+  };
+}
+
 export async function selectSettingsConnectionViaUi(page, connectionName) {
   const element = tavolaElement(page);
   await element.locator('[data-testid="settings-connection-picker"]').click();
