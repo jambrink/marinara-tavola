@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-beta.4
 
 This beta adds GM-only raw model output storage, adds bounded Records reference normalization, and prepares version 0.3.0-beta.4.
 
