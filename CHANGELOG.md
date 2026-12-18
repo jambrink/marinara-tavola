@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.3.0-beta.5
+
+This beta adds hidden story arcs, chapters, and chapter cards, and prepares version 0.3.0-beta.5.
+
+**Save compatibility:** Tavola 0.3.0-beta.5 uses save version 9 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, 0.2.x, or earlier 0.3.0-beta.5 campaigns, Progress, Turns, or snapshots. **Older saves and backups are unsupported.** Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 8 with an older-version message and writes nothing. There is no migration.
+
+### Story arcs and chapters
+
+- Every plan thread has hidden `turn` and `conclusion` text of at most 300 code points. The `turn` follows from the `secret` and changes what the thread means or what the player can do. The `conclusion` is a decisive situation with at least two outcomes the player chooses between. Plan, Replan, and chapter Replan prompts include an original worked example.
+- Plan, Replan, and chapter Replan require every new or revised thread to state the player character's personal stake in its objective, drawn from the setup: something the player character wants, owes, fears, or lost. The objective is player-safe. No stored field, schema, or save version changes.
+- An invalid main thread fails the opening through Retry. Invalid side threads drop. Code never invents arc text. The Story pitch has no arc text.
+- Each thread has code-owned `stage` (`open`, `turned`, `finale`), `stageAct`, `lastPushAct`, and `conclusionDeliveredAct`. The main stage clock is time-driven: the `turn` beat is due at 12 acts since the stage started, the `conclusion` beat at 10 acts after the turn, and the closing direction at 8 acts after the conclusion. Thresholds live in Rules. Plan state adds `closingOpportunities` and `mainConclusionDue`.
+- One direction per eligible turn: pressure trigger, closing direction, world resolution, main beat, then ordinary push. `Turn.direction` records `world_resolves` with its thread id. Check offers, Rolls, Back off, corrections, and pressure-move turns are not eligible fresh-act opportunities. A main beat rides the main push and sets the stage, stage clock, zero pushes, and last push act. Ordinary pushes pick never-pushed threads first, then the oldest last push, then plan order.
+- A cold main resets its pushes to zero with no Replan and no beat. Cold Replan excludes the main thread. Replan keeps the main at index 0; its title, secret, turn, and conclusion are locked. An omitted in-play side is restored with a GM notice.
+- Early Records `closedThreads` closes of the main thread do not end the story. At the open stage the close is ignored with a GM notice. At the turned stage the close is ignored with a GM notice, and the conclusion becomes due on the next main push without exposing it in hidden plan lines. At the finale stage the close applies as usual.
+- The safety net sends one closing direction, then gives the player two eligible fresh-act opportunities. A Records close at the finale during those opportunities closes as the player's decision. If the main stays live, the next eligible fresh act sends one `world_resolves` direction with the hidden conclusion. Other people or forces make the decision without the player character, and the prose shows the consequence. Code closes the main even when Records fails. A pending check still defers the chapter end until Roll or Back off. The old automatic close on the next action is removed.
+- All linked quests terminal close a thread only when the parent stage was `finale`. Code closure and chapter end still run when Records fails.
+- Main closure sets `mainVacant`, captures the closing main, and defers the chapter end when a check is pending. The chapter end increments `chapter`, resolves active or triggered pressures, drops a pending move with a notice, closes clue facts linked to the closed main, records the chapter card, and writes a best-effort save point named `Chapter N`. The save point is idempotent by turn ID and is skipped with a visible notice at the save-point cap or on a write conflict.
+- A chapter card in the turn flow shows **Chapter N complete** and up to four public recaps from the chapter's first, turn, conclusion, and closing acts. No thread titles appear. History marks chapter ends.
+- The next fresh act while `mainVacant` runs one chapter Replan with the closing turn prose and recap and the NPCs present in the chapter. Its system rule requires the new main to be a different problem that grows from the consequence of the last decision, not the open decision of the closing scene. It selects a new main, may reuse an in-play side at `open`, revises or drops sides, and adds one new pressure. Missing pressure leaves no new pressure with a notice. On failure, code promotes the most recently pushed side; with no side, the chapter retries after the normal gap. Resolved pressures stay for history at most 12 in total.
+- A regenerated act copies the target's chapter Replan application and makes no new Replan call. Direction selection, closing opportunities, and conclusion-due state stay deterministic. Regenerating the closing act recomputes closure as usual.
+- Records lists the main thread (marked `(finale)` at that stage) and in-play threads, plus the line: Put a thread in closedThreads only when its decision is made in this turn's prose.
+- The Narrator system text stays at 5,000 characters and the Records system text stays below 4,000 characters. New direction instructions go in per-turn user messages. Undelivered arc text never reaches the Narrator, Records, Decision, Ideas, or normal views. GM views, History GM notes, raw output, and backups include it.
+- Decision no longer receives triggered or resolved pressures as linkable records.
+- Opening Plan, Replan, and chapter Replan calls have a dedicated 16,384-token output allowance so reasoning models can finish the larger arc JSON. Narrator, Decision, and Records keep the 8,192-token cap. The Plan-family prompt character budget reserves the same per-call allowance so prompt fitting and host context fitting agree.
+- Normal Turn views include the chapter card and chapter end number. GM views include plan stage, arc text, direction (including `world_resolves`), closing opportunities, conclusion-due state, chapter-pending fields, and the chapter Replan copy. History GM notes show direction, chapter and stage fields, and thread arcs.
+
+### Versions and backups
+
+- Package version is 0.3.0-beta.5.
+- Save version 9 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 9 only.
+- Backup format 9 includes chapter end, chapter card, chapter Replan copy, closing opportunities, conclusion-due state, the `world_resolves` direction, and Progress chapter markers. Import checks chapter state consistency.
+
 ## 0.3.0-beta.4
 
 This beta adds GM-only raw model output storage, adds bounded Records reference normalization, and prepares version 0.3.0-beta.4.

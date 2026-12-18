@@ -5,6 +5,7 @@ import type { ValidationIssue } from "./issues.ts";
 import type { TurnActActionKind } from "./limits.ts";
 import { PLAYER_REF, PROBE_LIMITS } from "./limits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
+import { mainThreadOf, type TurnDirection } from "./arcs.ts";
 import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
 import { isSceneScopedFact } from "./world.ts";
 import {
@@ -40,20 +41,24 @@ export {
 } from "./prompt-base.ts";
 export { campaignSection, repairTurn, REPAIR_INSTRUCTION, REPAIR_PACKET_LIMITS } from "./prompt-shared.ts";
 export {
+  buildChapterReplanMessages,
   buildGuidedProposeMessages,
   buildGuidedRefineMessages,
   buildPitchMessages,
   buildPlanMessages,
   buildReplanMessages,
+  fitChapterReplanMessages,
   fitGuidedProposeMessages,
   fitGuidedRefineMessages,
   fitPitchMessages,
   fitPlanMessages,
   fitReplanMessages,
+  CHAPTER_REPLAN_SYSTEM_TEXT,
   GUIDED_SYSTEM_TEXT,
   PITCH_SYSTEM_TEXT,
   PLAN_SYSTEM_TEXT,
   REPLAN_SYSTEM_TEXT,
+  type ChapterReplanPromptInput,
   type GuidedProposePromptInput,
   type GuidedRefinePromptInput,
   type PitchPromptInput,
@@ -337,11 +342,25 @@ function questUntied(quest: WorldSnapshot["quests"][number], present: ReadonlySe
   return false;
 }
 
+export const RECORDS_CLOSED_THREAD_LINE =
+  "Put a thread in closedThreads only when its decision is made in this turn's prose.";
+
+// Records gets only the main thread (marked at the finale) and in-play
+// threads. Arc text, stage metadata, and other hidden plan fields stay out.
 function renderThreadLabels(plan: WorldPlan | null | undefined): string[] {
   if (!plan || plan.threads.length === 0) return [];
+  const main = mainThreadOf(plan);
+  const listed: { id: string; title: string; finale: boolean }[] = [];
+  if (main) listed.push({ id: main.id, title: main.title, finale: main.stage === "finale" });
+  for (const thread of plan.threads) {
+    if (thread.inPlay && thread.id !== main?.id) {
+      listed.push({ id: thread.id, title: thread.title, finale: false });
+    }
+  }
+  if (listed.length === 0) return [];
   return [
     "Live threads (lookup labels only):",
-    ...plan.threads.map((thread) => `- ${thread.id}: ${thread.title}`),
+    ...listed.map((thread) => `- ${thread.id}: ${thread.title}${thread.finale ? " (finale)" : ""}`),
   ];
 }
 
@@ -411,6 +430,7 @@ function renderSideNotes(
       lines.push(`- ${pressure.id}: ${pressure.name} | ${pressure.status}`);
       continue;
     }
+    if (pressure.status !== "active" && pressure.status !== "dormant") continue;
     if (state.pressureMinimal) {
       lines.push(`- ${pressure.id}: ${pressure.name} | ${pressure.goal}`);
       continue;
@@ -448,15 +468,22 @@ function renderNarratorPlanLines(
   if (!plan) return [];
   const lines: string[] = ["Story plan (hidden):", `Hook: ${plan.hook}`];
   const visibleThreads = narratorVisiblePlanThreads(plan, pushThreadId);
+  const mainId = mainThreadOf(plan)?.id ?? null;
   if (visibleThreads.length > 0) {
     lines.push("Threads:");
-    visibleThreads.forEach((thread, index) => {
-      const isMain = index === 0;
+    visibleThreads.forEach((thread) => {
+      const isMain = mainId !== null && thread.id === mainId;
       const inPlayForPrompt = thread.inPlay || thread.id === pushThreadId;
       const parts = [`- ${thread.id}: ${thread.title} | lead: ${thread.lead}`];
       if (!state.dropActiveDetail && (isMain || inPlayForPrompt)) {
         if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
         parts.push(`secret: ${thread.secret}`);
+        if (isMain && (thread.stage === "turned" || thread.stage === "finale")) {
+          parts.push(`turn: ${thread.turn}`);
+        }
+        if (isMain && thread.conclusionDeliveredAct > 0) {
+          parts.push(`conclusion: ${thread.conclusion}`);
+        }
       }
       lines.push(parts.join(" | "));
     });
@@ -551,9 +578,10 @@ function renderNarratorNotes(
     lines.push("Facts:");
     lines.push(...keptFacts);
   }
-  if (snapshot.pressures.length > 0) {
+  const livePressures = snapshot.pressures.filter((pressure) => pressure.status !== "resolved");
+  if (livePressures.length > 0) {
     lines.push("Pressures:");
-    for (const pressure of snapshot.pressures) {
+    for (const pressure of livePressures) {
       if (state.pressureMinimal) {
         lines.push(`- ${pressure.name}: wants ${pressure.goal}`);
         continue;
@@ -629,12 +657,45 @@ export interface NarratorPromptInput {
   backOff?: { offer: CheckOffer } | null;
   plan?: WorldPlan | null;
   pushThreadId?: string | null;
+  direction?: TurnDirection | null;
 }
 
-function pushDirectionBlock(input: NarratorPromptInput): string {
-  if (!input.pushThreadId) return "";
+function directionBlock(input: NarratorPromptInput): string {
+  const direction =
+    input.direction ?? (input.pushThreadId ? { kind: "push" as const, threadId: input.pushThreadId } : null);
+  if (!direction) return "";
   const plan = input.plan ?? input.snapshot.plan;
-  const thread = plan.threads.find((entry) => entry.id === input.pushThreadId);
+  if (direction.kind === "pressure_trigger") {
+    const pressure = input.snapshot.pressures.find((entry) => entry.id === direction.pressureId);
+    if (!pressure) {
+      return "DIRECTION: Show the pressure consequence this turn through what the player character sees or loses. Do not add a new complication this turn.";
+    }
+    return `DIRECTION (pressure ${pressure.id} — ${pressure.name}): ${pressure.consequence}. Show this consequence now through what the player character sees or loses. Do not add a new complication this turn.`;
+  }
+  const thread = plan.threads.find((entry) => entry.id === direction.threadId);
+  if (direction.kind === "closing") {
+    if (!thread) {
+      return "DIRECTION: Bring the finale to a clear decision now. Do not choose for the player character. End the prose on the choice.";
+    }
+    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. Bring the decision to a clear point now. Make the choice immediate, do not choose for the player character, and end the prose on the choice.`;
+  }
+  if (direction.kind === "world_resolves") {
+    if (!thread) {
+      return "DIRECTION (world resolves): Other people or forces make the finale decision without the player character. Do not give the player character a choice, decision, action, or line. Show the consequence in the world.";
+    }
+    return `DIRECTION (thread ${thread.id} — world resolves): ${thread.conclusion}. Other people or forces make this decision without the player character. Do not give the player character a choice, decision, action, or line; show the consequence in the world.`;
+  }
+  if (direction.kind === "main_beat") {
+    if (!thread) {
+      return direction.beat === "turn"
+        ? "DIRECTION: Show the planned turn now through events the player character perceives. Do not decide the player character's actions."
+        : "DIRECTION: Present the planned decisive situation now. Do not decide the player character's actions.";
+    }
+    if (direction.beat === "turn") {
+      return `DIRECTION (thread ${thread.id} — turn): ${thread.turn}. Show this change of meaning now through events the player character perceives. Do not decide the player character's actions.`;
+    }
+    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. Present this decisive situation now, with the player character's options open. Do not decide the player character's actions.`;
+  }
   if (!thread) {
     return "DIRECTION: Follow the delivered story thread this turn and show one concrete, perceivable opportunity or sign without deciding the player character's actions.";
   }
@@ -655,7 +716,7 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
     }
     return lines.join("\n");
   }
-  const direction = pushDirectionBlock(input);
+  const direction = directionBlock(input);
   const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
   if (input.roll) {
     return appendDirection(
@@ -940,7 +1001,11 @@ function renderRecordsMessages(input: RecordsPromptInput, state: CutState): Prom
         : "Current records: none (opening).",
     );
   } else {
-    sections.push(renderSideNotes(input.snapshot, state, { mode: "records", plan: input.plan ?? undefined }));
+    const recordsText = renderSideNotes(input.snapshot, state, {
+      mode: "records",
+      plan: input.plan ?? undefined,
+    });
+    sections.push(`${recordsText}\n${RECORDS_CLOSED_THREAD_LINE}`);
   }
   const facts: string[] = [];
   if (input.opening) {

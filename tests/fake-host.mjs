@@ -264,6 +264,8 @@ export function defaultPlanReply(overrides = {}) {
         lead: "The lock keeper's ledger",
         contact: "The ferryman",
         secret: "The guild chair holds the only key.",
+        turn: "The ledger names the guild chair.",
+        conclusion: "The guild chair offers a bargain for the key.",
       },
     ],
     pressures: [
@@ -303,6 +305,8 @@ function defaultReplanReply(messages) {
         objective: "Follow the fresh rumor.",
         lead: "A torn notice on the dock post",
         secret: "The notice names the guild chair.",
+        turn: "The notice points at the harbor ledger.",
+        conclusion: "The harbor clerk offers the ledger for a price.",
       },
     ],
   };
@@ -373,6 +377,7 @@ function scriptedCallKind(messages) {
   if (system.startsWith("You decide one thing only")) return "decision";
   if (system.startsWith("You create a hidden story plan")) return "plan";
   if (system.startsWith("You revise the hidden live thread set")) return "replan";
+  if (system.startsWith("You begin the next chapter")) return "replan";
   if (system.startsWith("You write one player-safe Story pitch")) return "pitch";
   if (system.startsWith("You help the player prepare")) return "guided";
   if (system.startsWith("You are the narrator and game master")) return "narrator";

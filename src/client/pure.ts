@@ -3422,6 +3422,7 @@ export function planCallTriggerLabel(trigger: unknown): string {
   if (trigger === "opening") return "Opening";
   if (trigger === "no_thread") return "No live threads";
   if (trigger === "cold") return "Cold thread";
+  if (trigger === "chapter") return "Chapter Replan";
   return typeof trigger === "string" && trigger.length > 0 ? trigger : GM_NOT_RECORDED;
 }
 

@@ -84,6 +84,33 @@ function snapshotDocuments(host) {
   return JSON.stringify([...host.documents.records.values()]);
 }
 
+function autoFinaleRecords(options = {}) {
+  const { openingReply = () => openingRecordsReply(), closeRecap = "Chapter ends." } = options;
+  return (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) return openingReply(messages);
+    const finale = /- (thread:\d+): [^\n]*\(finale\)/u.exec(user);
+    if (finale) {
+      return recordsReply({ recap: closeRecap, closedThreads: [finale[1]], usedComplication: false });
+    }
+    return recordsReply({ recap: "The ferryman looks up." });
+  };
+}
+
+async function commitUntilChapterEnd(host, campaignId, head, prefix) {
+  let current = head;
+  for (let index = 1; index <= 80; index += 1) {
+    const act = await commitAct(host, campaignId, `${prefix}-${index}`, current.requestId, {
+      kind: "do",
+      text: `Continue ${index}.`,
+    });
+    const turn = host.documents.peek(act.turnId).data;
+    if (turn.chapterEnd !== null) return { act, turn };
+    current = act;
+  }
+  throw new Error("Chapter did not end within the scripted act limit.");
+}
+
 function unsupportedVariant(kind, reason) {
   return {
     kind,
@@ -783,12 +810,24 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
         objective: "Find who closed the locks.",
         lead: "The lock keeper's ledger",
         secret: "HIDDEN_MAIN_SECRET",
+        turn: "HIDDEN_MAIN_TURN",
+        conclusion: "HIDDEN_MAIN_CONCLUSION",
       },
       {
         title: "Side thread",
         objective: "Watch the tide.",
         lead: "A marked post",
         secret: "HIDDEN_SIDE_SECRET",
+        turn: "HIDDEN_SIDE_TURN",
+        conclusion: "HIDDEN_SIDE_CONCLUSION",
+      },
+      {
+        title: "Other side thread",
+        objective: "Watch the quay.",
+        lead: "A second post",
+        secret: "HIDDEN_OTHER_SIDE_SECRET",
+        turn: "HIDDEN_OTHER_SIDE_TURN",
+        conclusion: "HIDDEN_OTHER_SIDE_CONCLUSION",
       },
     ],
     pressures: [],
@@ -833,7 +872,7 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
           advanced: ["thread:1"],
         });
       }
-      return recordsReply({ recap: "Act two.", closedThreads: ["thread:1"] });
+      return recordsReply({ recap: "Act two.", closedThreads: ["thread:3"] });
     },
   });
   const host = await createHost(t, { "conn-1": { chat } });
@@ -847,7 +886,7 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
   });
   const act2 = await commitAct(host, campaignId, "req-hist-2", act1.requestId, {
     kind: "do",
-    text: "Close the main thread.",
+    text: "Close the other side thread.",
   });
   const act1Turn = host.documents.peek(act1.turnId).data;
   const act2Turn = host.documents.peek(act2.turnId).data;
@@ -866,12 +905,17 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
     ),
     true,
   );
-  assert.deepEqual(act2Turn.operations.threads, { advanced: [], closed: ["thread:1"] });
-  assert.equal(act2Turn.stateAfter.plan.threads.length, 0);
+  assert.deepEqual(act2Turn.operations.threads, { advanced: [], closed: ["thread:3"] });
+  assert.deepEqual(
+    act2Turn.stateAfter.plan.threads.map((thread) => thread.id),
+    ["thread:1"],
+  );
   assert.equal(
-    act2Turn.stateAfter.quests.some((quest) => quest.threadId !== undefined),
+    act2Turn.stateAfter.quests.some(
+      (quest) => quest.threadId === "thread:2" || quest.threadId === "thread:3",
+    ),
     false,
-    "every quest link is cleared when its thread closes",
+    "closed thread quest links are cleared",
   );
 
   const exported = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
@@ -893,8 +937,11 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
     true,
     "historical advanced validation uses the Turn's own stateAfter, not the current head",
   );
-  assert.deepEqual(importedSecond.operations.threads, { advanced: [], closed: ["thread:1"] });
-  assert.equal(importedSecond.stateAfter.plan.threads.length, 0);
+  assert.deepEqual(importedSecond.operations.threads, { advanced: [], closed: ["thread:3"] });
+  assert.deepEqual(
+    importedSecond.stateAfter.plan.threads.map((thread) => thread.id),
+    ["thread:1"],
+  );
 
   const brokenHistorical = structuredClone(envelope);
   brokenHistorical.turns[2].operations.threads.closed = ["thread:2"];
@@ -920,4 +967,176 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
     JSON.stringify(rejectedPitch.body.issues),
   );
   assert.deepEqual(writeCounts(pitchHost.documents), { create: 0, update: 0, remove: 0 });
+});
+
+test("backup round-trips chapter end state, card, chapter Replan copy, and Progress chapter markers", async (t) => {
+  const plan = {
+    hook: "Hidden hook.",
+    opening: "Opening scene.",
+    threads: [
+      {
+        title: "Main thread",
+        objective: "Close the chapter.",
+        lead: "A clue",
+        secret: "HIDDEN_MAIN_SECRET",
+        turn: "HIDDEN_MAIN_TURN",
+        conclusion: "HIDDEN_MAIN_CONCLUSION",
+      },
+    ],
+    pressures: [
+      {
+        name: "Lock Guild",
+        goal: "Seal the river",
+        sign: "Chains rattle",
+        consequence: "The lower district floods.",
+        moves: ["One.", "Two.", "Three.", "Four."],
+      },
+    ],
+  };
+  const chat = scriptedChat({
+    plan: () => responseOk(plan),
+    decision: () => decisionReply(null),
+    narrator: (messages) =>
+      proseReply(
+        /Write the opening scene/u.test(messages.at(-1)?.content ?? "")
+          ? "Rain falls on the river city."
+          : "The ferryman looks up.",
+      ),
+    records: autoFinaleRecords({ closeRecap: "Chapter one ends." }),
+    replan: () =>
+      responseOk({
+        threads: [
+          {
+            title: "Second main",
+            objective: "Follow the storm.",
+            lead: "A bell",
+            secret: "HIDDEN_SECOND_SECRET",
+            turn: "HIDDEN_SECOND_TURN",
+            conclusion: "HIDDEN_SECOND_CONCLUSION",
+          },
+        ],
+        pressures: [
+          {
+            name: "Harbor Storm",
+            goal: "Break the wall.",
+            sign: "Green sky.",
+            consequence: "The harbor floods.",
+            moves: ["Rain.", "Crack.", "Flood.", "Wreck."],
+          },
+        ],
+      }),
+  });
+  const source = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(source);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(source, campaignId);
+  const closedChapter = await commitUntilChapterEnd(source, campaignId, opening, "req-backup-close");
+  const closing = closedChapter.act;
+  assert.equal(closedChapter.turn.chapterEnd, 1);
+  const chapterReplan = await commitAct(source, campaignId, "req-backup-replan", closing.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const chapterReplanTurn = source.documents.peek(chapterReplan.turnId).data;
+  const exported = await source.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  const exportedClosing = envelope.turns.find((turn) => turn.requestId === closing.requestId);
+  const exportedReplan = envelope.turns.find((turn) => turn.requestId === chapterReplan.requestId);
+  assert.equal(exportedClosing.chapterEnd, 1);
+  assert.equal(exportedClosing.chapterCard.chapter, 1);
+  assert.equal(exportedReplan.chapterReplanCopy.mode, "replan");
+  assert.equal(exportedReplan.chapterReplanCopy.pressureCreate.id, "pressure:2");
+  const chapterTwoStartAct = closedChapter.turn.stateAfter.plan.actCount + 1;
+  assert.equal(exportedReplan.stateAfter.plan.chapterStartAct, chapterTwoStartAct);
+  assert.equal(envelope.progress.nodes.filter((node) => node.chapterEnd !== null).length, 1);
+
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedClosing = importedTurns.find((turn) => turn.requestId === closing.requestId);
+  const importedReplan = importedTurns.find((turn) => turn.requestId === chapterReplan.requestId);
+  assert.equal(importedClosing.chapterEnd, 1);
+  assert.deepEqual(importedClosing.chapterCard, exportedClosing.chapterCard);
+  assert.deepEqual(importedReplan.chapterReplanCopy, exportedReplan.chapterReplanCopy);
+  assert.equal(importedReplan.stateAfter.plan.chapterStartAct, chapterTwoStartAct);
+  assert.equal(importedReplan.stateAfter.plan.threads[0].turn, "HIDDEN_SECOND_TURN");
+  assert.equal(importedReplan.stateAfter.plan.closingOpportunities, 0);
+  assert.equal(importedReplan.stateAfter.plan.mainConclusionDue, false);
+  assert.equal(chapterReplanTurn.stateAfter.plan.chapterStartAct, chapterTwoStartAct);
+  const importedProgress = [...target.documents.records.values()].find(
+    (record) => record.kind === "progress",
+  );
+  assert.equal(importedProgress.data.nodes.filter((node) => node.chapterEnd !== null).length, 1);
+});
+
+test("backup exports and imports a failed chapter Replan Turn that promoted an in-play side", async (t) => {
+  const plan = {
+    hook: "Hidden hook.",
+    opening: "Opening scene.",
+    threads: [
+      {
+        title: "Main thread",
+        objective: "Close the chapter.",
+        lead: "A clue",
+        secret: "HIDDEN_MAIN_SECRET",
+        turn: "HIDDEN_MAIN_TURN",
+        conclusion: "HIDDEN_MAIN_CONCLUSION",
+      },
+      {
+        title: "Side thread",
+        objective: "Keep the tide watch.",
+        lead: "A marked post",
+        secret: "HIDDEN_SIDE_SECRET",
+        turn: "HIDDEN_SIDE_TURN",
+        conclusion: "HIDDEN_SIDE_CONCLUSION",
+      },
+    ],
+    pressures: [],
+  };
+  const chat = scriptedChat({
+    plan: () => responseOk(plan),
+    decision: () => decisionReply(null),
+    narrator: () => proseReply("The ferryman looks up."),
+    records: autoFinaleRecords({ closeRecap: "Chapter one ends." }),
+    replan: () => ({ content: "not json", finishReason: "stop" }),
+  });
+  const source = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(source);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(source, campaignId);
+  const closedChapter = await commitUntilChapterEnd(source, campaignId, opening, "req-backup-promote-close");
+  const closing = closedChapter.act;
+  assert.equal(closedChapter.turn.chapterEnd, 1);
+  const promoted = await commitAct(source, campaignId, "req-backup-promote", closing.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const exported = await source.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  const exportedPromoted = envelope.turns.find((turn) => turn.requestId === promoted.requestId);
+  assert.equal(exportedPromoted.planCall.status, "failed");
+  assert.equal(exportedPromoted.planCall.trigger, "chapter");
+  assert.equal(exportedPromoted.chapterReplanCopy.mode, "promote");
+  assert.equal(exportedPromoted.stateAfter.plan.lastReplanAttemptStoryPoint, null);
+  assert.equal(exportedPromoted.stateAfter.plan.threads[0].id, "thread:2");
+
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedCampaignId = imported.body.campaign.id;
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedPromoted = importedTurns.find((turn) => turn.requestId === promoted.requestId);
+  assert.equal(importedPromoted.planCall.status, "failed");
+  assert.equal(importedPromoted.planCall.trigger, "chapter");
+  assert.equal(importedPromoted.chapterReplanCopy.mode, "promote");
+  assert.equal(importedPromoted.stateAfter.plan.lastReplanAttemptStoryPoint, null);
+  const reexported = await target.invoke("GET", `/campaigns/${importedCampaignId}/backup`);
+  assert.equal(reexported.status, 200, JSON.stringify(reexported.body));
 });

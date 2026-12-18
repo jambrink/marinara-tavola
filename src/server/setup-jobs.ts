@@ -434,6 +434,7 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     rulesVersion: CAMPAIGN_RULES_VERSION,
     lifecycle: "ready",
     savePoints: [],
+    chapterSavePointSkips: [],
     createdAt: now,
     updatedAt: now,
   };

@@ -52,6 +52,9 @@ export interface WorldCounters {
   thread: number;
 }
 
+export const PLAN_THREAD_STAGES = ["open", "turned", "finale"] as const;
+export type PlanThreadStage = (typeof PLAN_THREAD_STAGES)[number];
+
 export interface PlanThread {
   id: string;
   title: string;
@@ -59,6 +62,12 @@ export interface PlanThread {
   lead: string;
   contact?: string;
   secret: string;
+  turn: string;
+  conclusion: string;
+  stage: PlanThreadStage;
+  stageAct: number;
+  lastPushAct: number;
+  conclusionDeliveredAct: number;
   lastProgressStoryPoint: number;
   lastProgressAct: number;
   pushes: 0 | 1 | 2;
@@ -72,6 +81,13 @@ export interface WorldPlan {
   idleActs: 0 | 1 | 2 | 3;
   actCount: number;
   lastReplanAttemptStoryPoint: number | null;
+  chapter: number;
+  chapterStartAct: number;
+  mainVacant: boolean;
+  pendingChapterEnd: string | null;
+  closingDirectionAct: number;
+  closingOpportunities: 0 | 1 | 2;
+  mainConclusionDue: boolean;
 }
 
 export function emptyWorldPlan(): WorldPlan {
@@ -82,6 +98,13 @@ export function emptyWorldPlan(): WorldPlan {
     idleActs: 0,
     actCount: 0,
     lastReplanAttemptStoryPoint: null,
+    chapter: 1,
+    chapterStartAct: 0,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
   };
 }
 
@@ -129,6 +152,7 @@ export interface WorldPressure {
   lastMoveStoryPoint: number;
   nudgedStoryPoint: number | null;
   moves: PressureMoves;
+  triggerShown: boolean;
 }
 
 export interface WorldFact {
@@ -271,6 +295,13 @@ const PLAN_KEYS = [
   "idleActs",
   "actCount",
   "lastReplanAttemptStoryPoint",
+  "chapter",
+  "chapterStartAct",
+  "mainVacant",
+  "pendingChapterEnd",
+  "closingDirectionAct",
+  "closingOpportunities",
+  "mainConclusionDue",
 ] as const;
 const PLAN_THREAD_KEYS = [
   "id",
@@ -279,6 +310,12 @@ const PLAN_THREAD_KEYS = [
   "lead",
   "contact",
   "secret",
+  "turn",
+  "conclusion",
+  "stage",
+  "stageAct",
+  "lastPushAct",
+  "conclusionDeliveredAct",
   "lastProgressStoryPoint",
   "lastProgressAct",
   "pushes",
@@ -320,6 +357,7 @@ const PRESSURE_KEYS = [
   "lastMoveStoryPoint",
   "nudgedStoryPoint",
   "moves",
+  "triggerShown",
 ] as const;
 const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
 const SCENE_KEYS = ["location", "presentIds"] as const;
@@ -454,7 +492,14 @@ export function validateWorldSnapshot(
       rawPlan.threads.length === 0 &&
       rawPlan.actCount === 0 &&
       rawPlan.idleActs === 0 &&
-      rawPlan.lastReplanAttemptStoryPoint === null;
+      rawPlan.lastReplanAttemptStoryPoint === null &&
+      rawPlan.chapter === 1 &&
+      rawPlan.chapterStartAct === 0 &&
+      rawPlan.mainVacant === false &&
+      rawPlan.pendingChapterEnd === null &&
+      rawPlan.closingDirectionAct === 0 &&
+      rawPlan.closingOpportunities === 0 &&
+      rawPlan.mainConclusionDue === false;
     if (!unstarted) {
       if (typeof rawPlan.hook === "string" && rawPlan.hook.trim().length === 0) {
         pushError(issue("plan.hook", "plan.hook.required", "Plan hook must not be empty."));
@@ -496,6 +541,76 @@ export function validateWorldSnapshot(
           "plan.lastReplanAttemptStoryPoint",
           "Last Replan story point is in the future.",
         ),
+      );
+    }
+    if (!isIntegerInRange(rawPlan.chapter, 1, 1_000_000_000)) {
+      pushError(issue("plan.chapter", "plan.chapter", "Chapter must be a positive integer."));
+    }
+    if (!isIntegerInRange(rawPlan.chapterStartAct, 0, 1_000_000_000)) {
+      pushError(
+        issue(
+          "plan.chapterStartAct",
+          "plan.chapterStartAct",
+          "Chapter start act must be a non-negative integer.",
+        ),
+      );
+    } else if (
+      isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
+      rawPlan.chapterStartAct > rawPlan.actCount
+    ) {
+      pushError(issue("plan.chapterStartAct", "plan.chapterStartAct", "Chapter start act is in the future."));
+    }
+    if (typeof rawPlan.mainVacant !== "boolean") {
+      pushError(issue("plan.mainVacant", "plan.mainVacant", "Main vacant must be a boolean."));
+    }
+    if (
+      rawPlan.pendingChapterEnd !== null &&
+      (typeof rawPlan.pendingChapterEnd !== "string" || !THREAD_ID_PATTERN.test(rawPlan.pendingChapterEnd))
+    ) {
+      pushError(
+        issue(
+          "plan.pendingChapterEnd",
+          "plan.pendingChapterEnd",
+          "Pending chapter end must be null or a thread id.",
+        ),
+      );
+    }
+    if (!isIntegerInRange(rawPlan.closingDirectionAct, 0, 1_000_000_000)) {
+      pushError(
+        issue(
+          "plan.closingDirectionAct",
+          "plan.closingDirectionAct",
+          "Closing direction act must be a non-negative integer.",
+        ),
+      );
+    } else if (
+      isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
+      rawPlan.closingDirectionAct > rawPlan.actCount
+    ) {
+      pushError(
+        issue(
+          "plan.closingDirectionAct",
+          "plan.closingDirectionAct",
+          "Closing direction act is in the future.",
+        ),
+      );
+    }
+    if (
+      rawPlan.closingOpportunities !== 0 &&
+      rawPlan.closingOpportunities !== 1 &&
+      rawPlan.closingOpportunities !== 2
+    ) {
+      pushError(
+        issue(
+          "plan.closingOpportunities",
+          "plan.closingOpportunities",
+          "Closing opportunities must be 0, 1, or 2.",
+        ),
+      );
+    }
+    if (typeof rawPlan.mainConclusionDue !== "boolean") {
+      pushError(
+        issue("plan.mainConclusionDue", "plan.mainConclusionDue", "Main conclusion due must be a boolean."),
       );
     }
     const threads: PlanThread[] = [];
@@ -557,6 +672,31 @@ export function validateWorldSnapshot(
           PROBE_LIMITS.threadSecretMax,
           recordErrors,
         );
+        checkString(raw.turn, `${path}.turn`, "thread.turn", PROBE_LIMITS.threadTurnMax, recordErrors);
+        checkString(
+          raw.conclusion,
+          `${path}.conclusion`,
+          "thread.conclusion",
+          PROBE_LIMITS.threadConclusionMax,
+          recordErrors,
+        );
+        if (typeof raw.stage !== "string" || !(PLAN_THREAD_STAGES as readonly string[]).includes(raw.stage)) {
+          recordErrors.push(
+            issue(`${path}.stage`, "thread.stage", "Thread stage must be open, turned, or finale."),
+          );
+        }
+        for (const key of ["stageAct", "lastPushAct", "conclusionDeliveredAct"] as const) {
+          if (!isIntegerInRange(raw[key], 0, 1_000_000_000)) {
+            recordErrors.push(
+              issue(`${path}.${key}`, `thread.${key}`, `Thread ${key} must be a non-negative integer.`),
+            );
+          } else if (
+            isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
+            (raw[key] as number) > rawPlan.actCount
+          ) {
+            recordErrors.push(issue(`${path}.${key}`, `thread.${key}`, `Thread ${key} is in the future.`));
+          }
+        }
         if (!isIntegerInRange(raw.lastProgressStoryPoint, 0, 1_000_000_000)) {
           recordErrors.push(
             issue(
@@ -607,6 +747,12 @@ export function validateWorldSnapshot(
             lead: raw.lead as string,
             ...(raw.contact !== undefined ? { contact: raw.contact as string } : {}),
             secret: raw.secret as string,
+            turn: raw.turn as string,
+            conclusion: raw.conclusion as string,
+            stage: raw.stage as PlanThreadStage,
+            stageAct: raw.stageAct as number,
+            lastPushAct: raw.lastPushAct as number,
+            conclusionDeliveredAct: raw.conclusionDeliveredAct as number,
             lastProgressStoryPoint: raw.lastProgressStoryPoint as number,
             lastProgressAct: raw.lastProgressAct as number,
             pushes: raw.pushes as 0 | 1 | 2,
@@ -626,7 +772,18 @@ export function validateWorldSnapshot(
         rawPlan.idleActs === 3) &&
       isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
       (rawPlan.lastReplanAttemptStoryPoint === null ||
-        isIntegerInRange(rawPlan.lastReplanAttemptStoryPoint, 1, 1_000_000_000))
+        isIntegerInRange(rawPlan.lastReplanAttemptStoryPoint, 1, 1_000_000_000)) &&
+      isIntegerInRange(rawPlan.chapter, 1, 1_000_000_000) &&
+      isIntegerInRange(rawPlan.chapterStartAct, 0, 1_000_000_000) &&
+      typeof rawPlan.mainVacant === "boolean" &&
+      (rawPlan.pendingChapterEnd === null ||
+        (typeof rawPlan.pendingChapterEnd === "string" &&
+          THREAD_ID_PATTERN.test(rawPlan.pendingChapterEnd))) &&
+      isIntegerInRange(rawPlan.closingDirectionAct, 0, 1_000_000_000) &&
+      (rawPlan.closingOpportunities === 0 ||
+        rawPlan.closingOpportunities === 1 ||
+        rawPlan.closingOpportunities === 2) &&
+      typeof rawPlan.mainConclusionDue === "boolean"
     ) {
       plan = {
         hook: rawPlan.hook,
@@ -635,6 +792,13 @@ export function validateWorldSnapshot(
         idleActs: rawPlan.idleActs,
         actCount: rawPlan.actCount,
         lastReplanAttemptStoryPoint: rawPlan.lastReplanAttemptStoryPoint as number | null,
+        chapter: rawPlan.chapter as number,
+        chapterStartAct: rawPlan.chapterStartAct as number,
+        mainVacant: rawPlan.mainVacant as boolean,
+        pendingChapterEnd: rawPlan.pendingChapterEnd as string | null,
+        closingDirectionAct: rawPlan.closingDirectionAct as number,
+        closingOpportunities: rawPlan.closingOpportunities as 0 | 1 | 2,
+        mainConclusionDue: rawPlan.mainConclusionDue as boolean,
       };
     } else if (threads.length > 0) {
       plan = { ...emptyWorldPlan(), threads };
@@ -1017,6 +1181,11 @@ export function validateWorldSnapshot(
       ) {
         recordErrors.push(issue(`${path}.status`, "pressure.status", "Pressure status is not valid."));
       }
+      if (typeof raw.triggerShown !== "boolean") {
+        recordErrors.push(
+          issue(`${path}.triggerShown`, "pressure.triggerShown", "Pressure triggerShown must be a boolean."),
+        );
+      }
       if (!isPlainObject(raw.clock)) {
         recordErrors.push(issue(`${path}.clock`, "pressure.clock.type", "Clock must be an object."));
       } else {
@@ -1139,6 +1308,7 @@ export function validateWorldSnapshot(
           lastMoveStoryPoint: raw.lastMoveStoryPoint as number,
           nudgedStoryPoint: raw.nudgedStoryPoint as number | null,
           moves,
+          triggerShown: raw.triggerShown as boolean,
         });
       }
       pushIssues(recordErrors);
@@ -1499,12 +1669,16 @@ export function validateWorldSnapshot(
         issue(`quests.${quest.id}.pressureId`, "quest.pressureId.unknown", "Pressure does not exist."),
       );
     }
-    if (quest.threadId !== undefined && !planThreadIds.has(quest.threadId)) {
+    if (
+      quest.threadId !== undefined &&
+      !planThreadIds.has(quest.threadId) &&
+      quest.threadId !== plan.pendingChapterEnd
+    ) {
       errors.push(
         issue(
           `quests.${quest.id}.threadId`,
           "quest.threadId.unknown",
-          "Thread link must point to a live plan thread.",
+          "Thread link must point to a live plan thread or the pending chapter end.",
         ),
       );
     }

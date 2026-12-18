@@ -61,6 +61,7 @@ import {
   type PlanDraft,
   type ReplanApplication,
 } from "./plan.ts";
+import { cloneWorldPlan, type ChapterReplanCopy, type TurnDirection } from "./arcs.ts";
 
 export type ReduceSnapshotKind = "opening" | "act" | "roll" | "back_off";
 
@@ -72,7 +73,8 @@ export type ReducePlanInput =
       pressureCreate?: ValidatedPressureCreate | null;
     }
   | { mode: "replan"; application: ReplanApplication }
-  | { mode: "replan_failed" };
+  | { mode: "replan_failed" }
+  | { mode: "chapter_replan"; copy: ChapterReplanCopy };
 
 export interface ReduceSnapshotOptions {
   kind: ReduceSnapshotKind;
@@ -95,6 +97,8 @@ export interface ReduceSnapshotOptions {
   plan?: ReducePlanInput;
   // The thread selected for a delivered push on an eligible act, if any.
   deliveredPushThreadId?: string | null;
+  // The single direction selected after Decision, if any.
+  direction?: TurnDirection | null;
   // Records failed: exact prose and code-owned effects commit; model ops do not.
   recordsFailed?: boolean;
 }
@@ -107,6 +111,8 @@ export interface ReduceSnapshotSuccess {
   reducerIssues: ValidationIssue[];
   // The world move delivered in this Turn and its resolution, or null.
   move: TurnMove | null;
+  // The chapter number when this Turn ends a chapter, or null.
+  chapterEnd: number | null;
 }
 
 export interface ReduceSnapshotFailure {
@@ -253,7 +259,7 @@ function remap(idMap: Map<string, string>, value: string | undefined): string | 
 }
 
 function clonePlan(plan: WorldPlan): WorldPlan {
-  return { ...plan, threads: plan.threads.map((thread) => ({ ...thread })) };
+  return cloneWorldPlan(plan);
 }
 
 function clonePressure(pressure: WorldPressure): WorldPressure {
@@ -314,9 +320,14 @@ export function reduceSnapshotResponse(
   } else if (options.plan && options.kind !== "act") {
     inputIssues.push(issue("plan", "plan.unexpected", "Only an act applies a Replan."));
   }
-  if (options.kind === "act" && options.regeneration && options.plan) {
+  if (
+    options.kind === "act" &&
+    options.regeneration &&
+    options.plan &&
+    options.plan.mode !== "chapter_replan"
+  ) {
     inputIssues.push(
-      issue("plan", "plan.unexpected", "A regenerated act uses the parent plan without Replan."),
+      issue("plan", "plan.unexpected", "A regenerated act copies only a chapter Replan application."),
     );
   }
   if (options.kind === "roll" || options.kind === "back_off") {
@@ -446,6 +457,42 @@ export function reduceSnapshotResponse(
     }
   };
 
+  const addPressureCreate = (pressureCreate: ValidatedPressureCreate): void => {
+    if (pressures.length >= rules.caps.pressures) {
+      notices.push(
+        makeNotice(
+          "chapter_pressure_limit",
+          "pressures",
+          "The resolved pressure limit prevented a new chapter pressure.",
+        ),
+      );
+      return;
+    }
+    const pressureIdNumber = Number(pressureCreate.id.slice("pressure:".length));
+    if (Number.isInteger(pressureIdNumber) && pressureIdNumber > 0) {
+      counters.pressure = Math.max(counters.pressure, pressureIdNumber);
+    }
+    pressures.push({
+      id: pressureCreate.id,
+      name: pressureCreate.name,
+      goal: pressureCreate.goal,
+      sign: pressureCreate.sign,
+      consequence: pressureCreate.consequence,
+      status: pressureCreate.status,
+      clock: { ...pressureCreate.clock },
+      cadence: pressureCreate.cadence,
+      lastMoveStoryPoint: pressureCreate.lastMoveStoryPoint,
+      nudgedStoryPoint: pressureCreate.nudgedStoryPoint,
+      moves: [...pressureCreate.moves] as PressureMoves,
+      triggerShown: false,
+    });
+    operations.pressures.push({
+      ...pressureCreate,
+      clock: { ...pressureCreate.clock },
+      moves: [...pressureCreate.moves] as PressureMoves,
+    });
+  };
+
   // Plan/Replan code-owned effects apply before Records effects.
   if (options.kind === "opening" && options.plan?.mode === "opening") {
     const opening = options.plan;
@@ -504,28 +551,7 @@ export function reduceSnapshotResponse(
           ),
         );
       } else {
-        const pressureIdNumber = Number(pressureCreate.id.slice("pressure:".length));
-        if (Number.isInteger(pressureIdNumber) && pressureIdNumber > 0) {
-          counters.pressure = Math.max(counters.pressure, pressureIdNumber);
-        }
-        pressures.push({
-          id: pressureCreate.id,
-          name: pressureCreate.name,
-          goal: pressureCreate.goal,
-          sign: pressureCreate.sign,
-          consequence: pressureCreate.consequence,
-          status: pressureCreate.status,
-          clock: { ...pressureCreate.clock },
-          cadence: pressureCreate.cadence,
-          lastMoveStoryPoint: pressureCreate.lastMoveStoryPoint,
-          nudgedStoryPoint: pressureCreate.nudgedStoryPoint,
-          moves: [...pressureCreate.moves] as PressureMoves,
-        });
-        operations.pressures.push({
-          ...pressureCreate,
-          clock: { ...pressureCreate.clock },
-          moves: [...pressureCreate.moves] as PressureMoves,
-        });
+        addPressureCreate(pressureCreate);
       }
     }
   } else if (options.kind === "act" && options.plan?.mode === "replan") {
@@ -536,8 +562,58 @@ export function reduceSnapshotResponse(
       if (!operations.threads.closed.includes(closedId)) operations.threads.closed.push(closedId);
       unlinkQuestsFromThread(closedId, "A quest link to a closed thread was removed.");
     }
+    if (application.reinsertedIds.length > 0) {
+      for (const reinsertedId of application.reinsertedIds) {
+        notices.push(
+          makeNotice(
+            "replan_thread_restored",
+            "plan.threads",
+            `Replan omission restored thread ${reinsertedId}.`,
+          ),
+        );
+      }
+    }
   } else if (options.kind === "act" && options.plan?.mode === "replan_failed") {
     plan.lastReplanAttemptStoryPoint = storyPoint;
+  } else if (options.kind === "act" && options.plan?.mode === "chapter_replan") {
+    const copy = options.plan.copy;
+    plan = clonePlan(copy.plan);
+    counters.thread = Math.max(counters.thread, copy.nextThreadCounter);
+    for (const closedId of copy.closedIds) {
+      if (!operations.threads.closed.includes(closedId)) operations.threads.closed.push(closedId);
+      unlinkQuestsFromThread(closedId, "A quest link to a closed thread was removed.");
+    }
+    if (copy.mode === "replan") {
+      if (copy.pressureCreate !== null) addPressureCreate(copy.pressureCreate);
+      if (copy.pressureNotice === "missing") {
+        notices.push(makeNotice("chapter_pressure_missing", "planCall", "The chapter has no pressure."));
+      } else if (copy.pressureNotice === "limit") {
+        notices.push(
+          makeNotice(
+            "chapter_pressure_limit",
+            "pressures",
+            "The resolved pressure limit prevented a new chapter pressure.",
+          ),
+        );
+      }
+    } else if (copy.mode === "promote") {
+      notices.push(
+        makeNotice(
+          "chapter_replan_failed",
+          "planCall",
+          "The chapter Replan failed. A side thread was promoted to main.",
+        ),
+      );
+    } else {
+      plan.lastReplanAttemptStoryPoint = storyPoint;
+      notices.push(
+        makeNotice(
+          "chapter_replan_failed",
+          "planCall",
+          "The chapter Replan failed. The next attempt waits for the normal gap.",
+        ),
+      );
+    }
   }
 
   const currentActCount = options.kind === "act" ? plan.actCount + 1 : plan.actCount;
@@ -561,13 +637,17 @@ export function reduceSnapshotResponse(
     applyLinkedMissEffect(effectState, { pendingCheck: parent.pendingCheck, storyPoint, rules });
   }
 
+  const direction: TurnDirection | null =
+    options.kind === "opening"
+      ? null
+      : (options.direction ??
+        (typeof options.deliveredPushThreadId === "string" && options.deliveredPushThreadId.length > 0
+          ? { kind: "push", threadId: options.deliveredPushThreadId }
+          : null));
   const newFactIds = new Set<string>();
   let questBackstop = false;
   const questProgressThreadIds = new Set<string>();
-  const pushDelivered =
-    options.kind === "act" &&
-    typeof options.deliveredPushThreadId === "string" &&
-    options.deliveredPushThreadId.length > 0;
+  const pushDelivered = direction !== null && (direction.kind === "push" || direction.kind === "main_beat");
 
   if (!recordsFailed) {
     // NPCs first.
@@ -972,10 +1052,18 @@ export function reduceSnapshotResponse(
     if (pushThreadId === null) return;
     const thread = plan.threads.find((entry) => entry.id === pushThreadId);
     if (!thread) return;
+    thread.lastPushAct = currentActCount;
     if (progressedIds.has(thread.id)) return;
     thread.inPlay = true;
     thread.pushes = Math.min(2, thread.pushes + 1) as 0 | 1 | 2;
   };
+
+  const parentMain = parent.plan.mainVacant ? null : (parent.plan.threads[0] ?? null);
+  const parentMainId = parentMain?.id ?? null;
+  const parentMainStage = parentMain?.stage ?? null;
+  const currentMainId = plan.mainVacant ? null : (plan.threads[0]?.id ?? null);
+  const mainStageBeforeRecords = plan.mainVacant ? null : (plan.threads[0]?.stage ?? null);
+  let closedMainId: string | null = null;
 
   let progressedIds: Set<string> = new Set<string>();
   if (options.kind === "opening") {
@@ -993,31 +1081,102 @@ export function reduceSnapshotResponse(
     }
     plan.idleActs = 0;
     plan.lastReplanAttemptStoryPoint = null;
-  } else if (!recordsFailed) {
-    const advancedRaw = cleanThreadList(response.changes.threads.advanced, "records.advanced");
-    const closedRaw = cleanThreadList(response.changes.threads.closed, "records.closedThreads");
+  } else {
+    const advancedRaw = recordsFailed
+      ? []
+      : cleanThreadList(response.changes.threads.advanced, "records.advanced");
+    let closedRaw = recordsFailed
+      ? []
+      : cleanThreadList(response.changes.threads.closed, "records.closedThreads");
+    // Early Records closes of the main thread: at open the close is ignored;
+    // at turned the close is ignored and the hidden conclusion becomes due on
+    // the next eligible main push. At finale the close applies as usual.
+    if (currentMainId !== null && closedRaw.includes(currentMainId)) {
+      if (mainStageBeforeRecords === "open") {
+        closedRaw = closedRaw.filter((id) => id !== currentMainId);
+        notices.push(
+          makeNotice(
+            "main_close_ignored",
+            "records.closedThreads",
+            "Records closed the main thread before its turn. The close was ignored.",
+          ),
+        );
+      } else if (mainStageBeforeRecords === "turned") {
+        closedRaw = closedRaw.filter((id) => id !== currentMainId);
+        plan.mainConclusionDue = true;
+        notices.push(
+          makeNotice(
+            "main_conclusion_due",
+            "records.closedThreads",
+            "Records closed the main thread at the turn. The conclusion is due on the next main beat.",
+          ),
+        );
+      }
+    }
     const terminalClosed = plan.threads
       .filter((thread) => {
         const linked = quests.filter((quest) => quest.threadId === thread.id);
-        return linked.length > 0 && linked.every((quest) => isTerminalQuestStatus(quest.status));
+        if (linked.length === 0 || !linked.every((quest) => isTerminalQuestStatus(quest.status))) {
+          return false;
+        }
+        if (currentMainId !== null && thread.id === currentMainId) {
+          return parentMainId === currentMainId && parentMainStage === "finale";
+        }
+        return true;
       })
       .map((thread) => thread.id);
+    const worldResolvesClosed =
+      direction?.kind === "world_resolves" && currentMainId !== null && direction.threadId === currentMainId
+        ? [currentMainId]
+        : [];
+    if (worldResolvesClosed.length > 0) {
+      notices.push(
+        makeNotice(
+          "world_resolves",
+          "plan.threads",
+          "The world resolved the main thread without the player character.",
+        ),
+      );
+    }
     const closedOrder: string[] = [];
-    for (const id of [...closedRaw, ...terminalClosed]) {
+    for (const id of [...closedRaw, ...terminalClosed, ...worldResolvesClosed]) {
       if (!closedOrder.includes(id)) closedOrder.push(id);
     }
     const closedSet = new Set(closedOrder);
+    if (currentMainId !== null && closedSet.has(currentMainId)) {
+      closedMainId = currentMainId;
+      plan.mainVacant = true;
+    }
     for (const id of closedOrder) {
       if (!operations.threads.closed.includes(id)) operations.threads.closed.push(id);
       plan.threads = plan.threads.filter((thread) => thread.id !== id);
-      unlinkQuestsFromThread(id, "A quest link to a closed thread was removed.");
+      // The closed main keeps its quest links until the chapter end so its
+      // clue facts can be found and closed at the real chapter end, including
+      // after a pending-check deferral.
+      if (id !== closedMainId) {
+        unlinkQuestsFromThread(id, "A quest link to a closed thread was removed.");
+      }
+    }
+    // Count eligible fresh-act opportunities after the closing direction. A
+    // check offer, a Roll, a Back off, a correction, or a pressure-move turn
+    // carries no opportunity.
+    if (
+      options.kind === "act" &&
+      parent.plan.closingDirectionAct !== 0 &&
+      parentMain !== null &&
+      parentMainStage === "finale" &&
+      !parent.plan.mainVacant &&
+      response.check === undefined &&
+      deliveredMove === null
+    ) {
+      plan.closingOpportunities = Math.min(2, parent.plan.closingOpportunities + 1) as 0 | 1 | 2;
     }
     const survivingAdvanced = advancedRaw.filter(
       (id) => !closedSet.has(id) && plan.threads.some((thread) => thread.id === id),
     );
     operations.threads.advanced = survivingAdvanced;
     progressedIds = new Set(survivingAdvanced);
-    if (questBackstop) {
+    if (!recordsFailed && questBackstop) {
       for (const id of questProgressThreadIds) {
         if (plan.threads.some((thread) => thread.id === id)) progressedIds.add(id);
       }
@@ -1029,34 +1188,56 @@ export function reduceSnapshotResponse(
       thread.pushes = 0;
       thread.inPlay = true;
     }
-    const acceptedProgress = survivingAdvanced.length > 0 || questBackstop;
+    // Direction effects are code-owned and apply even when Records failed.
+    if (direction !== null) {
+      if (direction.kind === "pressure_trigger") {
+        const pressure = pressures.find((entry) => entry.id === direction.pressureId);
+        if (pressure && pressure.status === "triggered") pressure.triggerShown = true;
+      } else if (direction.kind === "closing") {
+        plan.closingDirectionAct = currentActCount;
+        plan.closingOpportunities = 0;
+      } else if (direction.kind === "main_beat") {
+        const thread = plan.threads.find((entry) => entry.id === direction.threadId);
+        if (thread) {
+          thread.inPlay = true;
+          thread.pushes = 0;
+          thread.lastPushAct = currentActCount;
+          thread.stageAct = currentActCount;
+          if (direction.beat === "turn") {
+            thread.stage = "turned";
+          } else {
+            thread.stage = "finale";
+            thread.conclusionDeliveredAct = currentActCount;
+            plan.mainConclusionDue = false;
+          }
+        }
+      }
+    }
+    if (direction?.kind === "push") {
+      applyPushEffect(direction.threadId, progressedIds);
+    }
+    const acceptedProgress = survivingAdvanced.length > 0 || (!recordsFailed && questBackstop);
     if (options.kind === "act") {
       if (acceptedProgress) plan.idleActs = 0;
       else if (pushDelivered) plan.idleActs = 0;
       else plan.idleActs = Math.min(3, parent.plan.idleActs + 1) as 0 | 1 | 2 | 3;
     } else if (acceptedProgress) {
       plan.idleActs = 0;
+    } else if (pushDelivered) {
+      plan.idleActs = 0;
     } else {
       plan.idleActs = parent.plan.idleActs;
     }
     if (survivingAdvanced.length > 0) createFallbackLead(plan.threads);
-    applyPushEffect(
-      typeof options.deliveredPushThreadId === "string" ? options.deliveredPushThreadId : null,
-      progressedIds,
-    );
-  } else {
-    // Records failure: push pacing still applies; no model thread effects.
-    progressedIds = new Set<string>();
-    if (options.kind === "act") {
-      if (pushDelivered) plan.idleActs = 0;
-      else plan.idleActs = Math.min(3, parent.plan.idleActs + 1) as 0 | 1 | 2 | 3;
-    } else {
-      plan.idleActs = parent.plan.idleActs;
+    // A cold main resets pushes without a Replan or a beat.
+    if (!plan.mainVacant) {
+      const main = plan.threads[0];
+      if (main && main.pushes >= rules.direction.pushesBeforeCold) main.pushes = 0;
     }
-    applyPushEffect(
-      typeof options.deliveredPushThreadId === "string" ? options.deliveredPushThreadId : null,
-      progressedIds,
-    );
+    if (closedMainId !== null) {
+      plan.mainConclusionDue = false;
+      plan.closingOpportunities = 0;
+    }
   }
 
   // Scene fact lifetime: model closes already applied; newScene closes active
@@ -1164,6 +1345,94 @@ export function reduceSnapshotResponse(
     pendingCheck = { id: checkId, rulesVersion, storyPoint, offer, result };
   }
 
+  let chapterEndValue: number | null = null;
+  if (options.kind !== "opening") {
+    const mainClosedThisTurn = closedMainId !== null;
+    const pendingChapterFromParent = parent.plan.pendingChapterEnd;
+    if (mainClosedThisTurn) plan.mainVacant = true;
+    let endChapter = false;
+    if (mainClosedThisTurn) {
+      if (pendingCheck !== null) {
+        plan.pendingChapterEnd = closedMainId;
+      } else {
+        endChapter = true;
+      }
+    } else if (
+      pendingChapterFromParent !== null &&
+      pendingCheck === null &&
+      (options.kind === "roll" || options.kind === "back_off")
+    ) {
+      endChapter = true;
+    }
+    if (endChapter) {
+      const closingMainId = mainClosedThisTurn ? closedMainId : pendingChapterFromParent;
+      chapterEndValue = plan.chapter;
+      plan.chapter = plan.chapter + 1;
+      plan.pendingChapterEnd = null;
+      plan.mainVacant = true;
+      plan.lastReplanAttemptStoryPoint = null;
+      if (closingMainId !== null) {
+        const linkedQuestIds = new Set(
+          quests.filter((quest) => quest.threadId === closingMainId).map((quest) => quest.id),
+        );
+        if (linkedQuestIds.size > 0) {
+          let closedClues = 0;
+          for (const fact of facts) {
+            if (
+              fact.status === "active" &&
+              fact.kind === "clue" &&
+              fact.aboutId !== undefined &&
+              linkedQuestIds.has(fact.aboutId)
+            ) {
+              fact.status = "closed";
+              operations.facts.push({ op: "close", id: fact.id, reason: "chapter_end" });
+              closedClues += 1;
+            }
+          }
+          if (closedClues > 0) {
+            notices.push(
+              makeNotice(
+                "chapter_facts_closed",
+                "facts",
+                `Closed ${closedClues} clue fact${closedClues === 1 ? "" : "s"} for the closed main thread.`,
+              ),
+            );
+          }
+          unlinkQuestsFromThread(closingMainId, "A quest link to a closed thread was removed.");
+        }
+      }
+      for (const pressure of pressures) {
+        if (pressure.status !== "active" && pressure.status !== "triggered") continue;
+        pressure.status = "resolved";
+        operations.pressures.push({
+          op: "update",
+          id: pressure.id,
+          changes: { status: "resolved" },
+        });
+      }
+      if (effectState.pendingMove !== null) {
+        const droppedMove = effectState.pendingMove;
+        effectState.pendingMove = null;
+        if (
+          moveResolution !== null &&
+          moveResolution.id === droppedMove.id &&
+          (moveResolution.outcome === "deferred" || moveResolution.outcome === "missing")
+        ) {
+          // The pressure is over, so the unresolved move is superseded rather
+          // than left pending. This matches stored move validation.
+          moveResolution = { ...moveResolution, outcome: "superseded" };
+        }
+        notices.push(
+          makeNotice(
+            "chapter_pending_move_dropped",
+            "pendingMove",
+            "The pending pressure move was dropped because the chapter ended.",
+          ),
+        );
+      }
+    }
+  }
+
   if (options.kind === "opening" && scene.location.trim().length === 0) {
     return {
       ok: false,
@@ -1228,5 +1497,6 @@ export function reduceSnapshotResponse(
     notices: boundNotices(notices),
     reducerIssues,
     move: moveResolution,
+    chapterEnd: chapterEndValue,
   };
 }

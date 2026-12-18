@@ -46,6 +46,7 @@ function pressure(overrides = {}) {
     lastMoveStoryPoint: 1,
     nudgedStoryPoint: null,
     moves: ["Send a patrol.", "Close a gate.", "Seal the bridge.", "Flood the district."],
+    triggerShown: false,
     ...overrides,
   };
 }
@@ -64,6 +65,13 @@ function snapshot(overrides = {}) {
     idleActs: 0,
     actCount: 0,
     lastReplanAttemptStoryPoint: null,
+    chapter: 1,
+    chapterStartAct: 0,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
   };
   base.pressures = overrides.pressures ?? [pressure()];
   base.scene = { location: "Dock", presentIds: [] };

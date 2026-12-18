@@ -6,6 +6,7 @@ import {
   BACKUP_FORMAT,
   BACKUP_FORMAT_VERSION,
   buildBackupEnvelope,
+  remapBackup,
   validateBackupEnvelope,
 } from "../src/core/backup.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
@@ -87,6 +88,7 @@ function campaignDoc() {
     rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
+    chapterSavePointSkips: [],
     createdAt: NOW,
     updatedAt: NOW,
   };
@@ -114,6 +116,8 @@ function buildFixture() {
             objective: "Main objective",
             lead: "Main lead",
             secret: "Main secret",
+            turn: "Main turn",
+            conclusion: "Main conclusion",
           },
         ],
         pressures: [
@@ -163,6 +167,10 @@ function buildFixture() {
     checkDecision: null,
     planCall: { status: "created", trigger: "opening", model, failureCode: null },
     push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: openingResult.snapshot,
     createdAt: NOW,
@@ -222,6 +230,10 @@ function buildFixture() {
     checkDecision: { status: "check", model, failureCode: null },
     planCall: null,
     push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: actResult.snapshot,
     createdAt: NOW,
@@ -275,6 +287,10 @@ function buildFixture() {
     checkDecision: null,
     planCall: null,
     push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: rollResult.snapshot,
     createdAt: NOW,
@@ -327,6 +343,55 @@ test(`backup format ${SAVE_VERSION} round-trips a valid story tree through valid
   const rawValidated = validateBackupEnvelope(withRawOutput, { sha256 });
   assert.equal(rawValidated.ok, true, JSON.stringify(rawValidated));
   assert.equal(rawValidated.value.turns[1].model.rawOutputs[0].text, "RAW_BACKUP_OUTPUT");
+});
+
+test("backup round-trips closing opportunities, conclusion due, and world_resolves direction", () => {
+  const { openingTurn, actTurn, rollTurn } = buildFixture();
+  const closingTurn = structuredClone(rollTurn);
+  closingTurn.direction = { kind: "world_resolves", threadId: "thread:1" };
+  closingTurn.stateAfter.plan.closingDirectionAct = 1;
+  closingTurn.stateAfter.plan.closingOpportunities = 2;
+  closingTurn.stateAfter.plan.mainConclusionDue = true;
+  const envelope = backupFor([openingTurn, actTurn, closingTurn]);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(200 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  const imported = remapped.turns[2];
+  assert.deepEqual(imported.direction, { kind: "world_resolves", threadId: "thread:1" });
+  assert.equal(imported.stateAfter.plan.closingDirectionAct, 1);
+  assert.equal(imported.stateAfter.plan.closingOpportunities, 2);
+  assert.equal(imported.stateAfter.plan.mainConclusionDue, true);
+  const invalid = structuredClone(envelope);
+  invalid.turns[2].stateAfter.plan.closingOpportunities = 3;
+  assert.equal(validateBackupEnvelope(invalid, { sha256 }).ok, false);
+});
+
+test("backup validates and remaps chapter save point skip turn ids", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const envelope = backupFor([openingTurn, actTurn]);
+  envelope.campaign.chapterSavePointSkips = [actTurn.id];
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(100 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.deepEqual(remapped.campaign.chapterSavePointSkips, [remapped.turns[1].id]);
+  const bad = backupFor([openingTurn, actTurn]);
+  bad.campaign.chapterSavePointSkips = [TURN_IDS[3]];
+  const rejected = validateBackupEnvelope(bad, { sha256 });
+  assert.equal(rejected.ok, false);
+  assert.ok(
+    rejected.errors.some((entry) => entry.code === "backup.chapter_save_point_skip_turn"),
+    JSON.stringify(rejected.errors),
+  );
 });
 
 test("backup validation refuses older and newer formats without reading turns", () => {
@@ -563,6 +628,52 @@ test("Turn invariants reject wrong checkDecision, records, model, and response c
   }
 });
 
+test("Turn validation rejects pressure creation on a regenerated act without a chapter Replan copy", () => {
+  const { actTurn } = buildFixture();
+  const act = structuredClone(actTurn);
+  act.request.regenerateTargetRequestId = "req-open";
+  act.requestHash = hashTuple(act.request);
+  act.checkDecision = { status: "copied", model: null, failureCode: null };
+  const pressure = {
+    id: "pressure:2",
+    name: "Next pressure",
+    goal: "Close the harbor.",
+    sign: "Bells ring.",
+    consequence: "The harbor closes.",
+    status: "active",
+    clock: { segments: 4, filled: 0 },
+    cadence: 4,
+    lastMoveStoryPoint: 2,
+    nudgedStoryPoint: null,
+    moves: ["One.", "Two.", "Three.", "Four."],
+    triggerShown: false,
+  };
+  act.stateAfter.counters.pressure = 2;
+  act.stateAfter.pressures.push(pressure);
+  act.operations.pressures.push({
+    op: "create",
+    id: pressure.id,
+    name: pressure.name,
+    goal: pressure.goal,
+    sign: pressure.sign,
+    consequence: pressure.consequence,
+    moves: [...pressure.moves],
+    status: pressure.status,
+    clock: { ...pressure.clock },
+    cadence: pressure.cadence,
+    lastMoveStoryPoint: pressure.lastMoveStoryPoint,
+    nudgedStoryPoint: pressure.nudgedStoryPoint,
+  });
+  const rejected = validateTurnDocument(act);
+  assert.equal(rejected.ok, false);
+  assert.ok(
+    rejected.errors.some(
+      (entry) => entry.path === "operations.pressures" && entry.code === "pressure.opening_only",
+    ),
+    JSON.stringify(rejected.errors),
+  );
+});
+
 test(`format ${SAVE_VERSION} round-trips a closed thread with historical operations while terminal quest links are cleared`, () => {
   const { openingTurn, actTurn } = buildFixture();
   const opening = structuredClone(openingTurn);
@@ -770,6 +881,7 @@ test("backup checks Replan planCall timestamps and push parent-live or new-Repla
     structuredClone(openingTurn),
     noCheckAct((act) => {
       act.push = { threadId: "thread:1" };
+      act.direction = { kind: "push", threadId: "thread:1" };
     }),
   ]);
   const parentPushValidated = validateBackupEnvelope(parentPush, { sha256 });
@@ -784,6 +896,7 @@ test("backup checks Replan planCall timestamps and push parent-live or new-Repla
       act.planCall = { status: "replanned", trigger: "cold", model: modelInfo(), failureCode: null };
       act.stateAfter.plan.lastReplanAttemptStoryPoint = null;
       act.push = { threadId: "thread:4" };
+      act.direction = { kind: "push", threadId: "thread:4" };
     }),
   ]);
   const replanPushValidated = validateBackupEnvelope(replanPush, { sha256 });
@@ -793,6 +906,7 @@ test("backup checks Replan planCall timestamps and push parent-live or new-Repla
     structuredClone(openingTurn),
     noCheckAct((act) => {
       act.push = { threadId: "thread:2" };
+      act.direction = { kind: "push", threadId: "thread:2" };
     }),
   ]);
   const absentPushResult = validateBackupEnvelope(absentPush, { sha256 });
@@ -904,11 +1018,13 @@ test("backup validation checks pitch, operation origins, thread operations, coun
 
   checkInvalid(
     (envelope) => {
-      envelope.turns[0].stateAfter.pressures.push({
-        ...envelope.turns[0].stateAfter.pressures[0],
-        id: "pressure:2",
-      });
-      envelope.turns[0].stateAfter.counters.pressure = 2;
+      for (let index = 2; index <= 13; index += 1) {
+        envelope.turns[0].stateAfter.pressures.push({
+          ...envelope.turns[0].stateAfter.pressures[0],
+          id: `pressure:${index}`,
+        });
+      }
+      envelope.turns[0].stateAfter.counters.pressure = 13;
     },
     "turns[0]",
     "pressures.cap",

@@ -9,7 +9,13 @@ import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/wor
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { buildDecisionMessages, fitSideMessages, repairTurn } from "../src/core/prompt.ts";
-import { CAPACITY_ERROR_MESSAGE, GenerationError, generateWithRepair } from "../src/server/generator.ts";
+import {
+  CAPACITY_ERROR_MESSAGE,
+  GenerationError,
+  PLAN_MAX_OUTPUT_TOKENS,
+  computeMaxTokens,
+  generateWithRepair,
+} from "../src/server/generator.ts";
 import { waitForCondition } from "./fake-host.mjs";
 import {
   commitAct,
@@ -741,6 +747,12 @@ test("a Records reducer failure takes the prose fallback with the parent records
         objective: "Find the key.",
         lead: "The ledger",
         secret: "The guild holds it.",
+        turn: "The ledger names the guild.",
+        conclusion: "The guild offers a bargain for the key.",
+        stage: "open",
+        stageAct: 0,
+        lastPushAct: 0,
+        conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
         pushes: 0,
@@ -750,6 +762,13 @@ test("a Records reducer failure takes the prose fallback with the parent records
     idleActs: 0,
     actCount: 0,
     lastReplanAttemptStoryPoint: null,
+    chapter: 1,
+    chapterStartAct: 0,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
   };
   snapshot.counters.thread = 1;
   snapshot.scene = { location: "The dock", presentIds: [] };
@@ -833,6 +852,10 @@ test("a Records reducer failure takes the prose fallback with the parent records
     checkDecision: null,
     planCall: { status: "created", trigger: "opening", model, failureCode: null },
     push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
     timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
     stateAfter: validatedSnapshot.value,
     createdAt: NOW,
@@ -1105,4 +1128,61 @@ test("repair prompt fit failures after a first response keep first attempt raw o
       },
     );
   }
+});
+
+test("per-call output cap raises only that call's limit and unknown-context budget", async () => {
+  assert.equal(computeMaxTokens(null), 8192);
+  assert.equal(computeMaxTokens(null, PLAN_MAX_OUTPUT_TOKENS), PLAN_MAX_OUTPUT_TOKENS);
+  assert.equal(computeMaxTokens(8192, PLAN_MAX_OUTPUT_TOKENS), 8192);
+  const run = async (outputTokenCap, estimatedTokensBefore) => {
+    const fitMaxTokens = [];
+    const chatMaxTokens = [];
+    const model = {
+      name: "FakeProvider",
+      connectionId: "conn-1",
+      model: "fake-model",
+      maxContext: null,
+      maxOutputTokens: null,
+      fitContext: (messages, options) => {
+        fitMaxTokens.push(options?.maxTokens);
+        return {
+          messages,
+          maxTokens: options?.maxTokens,
+          estimatedTokensBefore,
+          estimatedTokensAfter: estimatedTokensBefore,
+          trimmed: false,
+        };
+      },
+      chatComplete: async (_messages, options) => {
+        chatMaxTokens.push(options?.maxTokens);
+        return { content: "{}", finishReason: "stop" };
+      },
+    };
+    const outcome = await generateWithRepair({
+      model,
+      signal: new AbortController().signal,
+      ...(outputTokenCap === undefined ? {} : { outputTokenCap }),
+      buildFirstMessages: () => [{ role: "user", content: "first prompt" }],
+      buildRepairMessages: () => [{ role: "user", content: "repair prompt" }],
+      evaluate: () => ({ ok: true, value: "ok", semanticErrors: [] }),
+    });
+    return { outcome, fitMaxTokens, chatMaxTokens };
+  };
+
+  const plan = await run(PLAN_MAX_OUTPUT_TOKENS, 8000);
+  assert.equal(plan.outcome.result, "ok");
+  assert.deepEqual(plan.fitMaxTokens, [16384]);
+  assert.deepEqual(plan.chatMaxTokens, [16384]);
+  await assert.rejects(
+    run(PLAN_MAX_OUTPUT_TOKENS, 8001),
+    (error) => error instanceof GenerationError && error.code === "capacity",
+  );
+
+  const turnCall = await run(undefined, 8000);
+  assert.deepEqual(turnCall.fitMaxTokens, [8192]);
+  assert.deepEqual(turnCall.chatMaxTokens, [8192]);
+  await assert.rejects(
+    run(undefined, 8001),
+    (error) => error instanceof GenerationError && error.code === "capacity",
+  );
 });

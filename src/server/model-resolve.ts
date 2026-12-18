@@ -13,9 +13,17 @@ import type { RouteResult } from "./http.ts";
 export const PROMPT_CHARACTERS_PER_TOKEN = 3;
 
 // Number of UTF-16 units allowed for a prompt before the host fitContext call.
-export function promptCharacterBudget(model: CapabilityResolvedLanguageModel): number {
+// Pass the same per-call output cap used for the generator so the prompt fit
+// budget matches the reserved output tokens.
+export function promptCharacterBudget(
+  model: CapabilityResolvedLanguageModel,
+  outputTokenCap?: number,
+): number {
   if (model.maxContext === null) return UNKNOWN_PROMPT_CHARACTER_BUDGET;
-  const promptTokens = Math.max(0, model.maxContext - computeMaxTokens(model.maxOutputTokens));
+  const promptTokens = Math.max(
+    0,
+    model.maxContext - computeMaxTokens(model.maxOutputTokens, outputTokenCap),
+  );
   return promptTokens * PROMPT_CHARACTERS_PER_TOKEN;
 }
 

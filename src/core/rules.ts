@@ -6,6 +6,9 @@ export interface RulesDirection {
   readonly idleActsBeforePush: number;
   readonly pushesBeforeCold: number;
   readonly replanMinGap: number;
+  readonly mainTurnBeatActs: number;
+  readonly mainConclusionBeatActs: number;
+  readonly closingDirectionActs: number;
 }
 
 export interface RulesCaps {
@@ -34,8 +37,12 @@ export interface RulesTable {
   readonly budgets: RulesBudgets;
 }
 
-// The only rules set in 0.3.0-beta.4. There is one save version and one rules
-// version.
+// The only rules set in 0.3.0-beta.5. There is one save version and one rules
+// version. The main arc gaps target about 34 acts per time-driven chapter:
+// 12 acts to the turn beat, 10 to the conclusion beat, 8 to the closing
+// direction, two eligible fresh-act opportunities for the player to decide,
+// then world_resolves on the following eligible fresh act. Deferral on pushes,
+// checks, and pressure moves only makes a chapter longer.
 export const RULES: RulesTable = Object.freeze({
   version: RULES_VERSION,
   clockSegments: 4,
@@ -47,11 +54,14 @@ export const RULES: RulesTable = Object.freeze({
     idleActsBeforePush: 3,
     pushesBeforeCold: 2,
     replanMinGap: 3,
+    mainTurnBeatActs: 12,
+    mainConclusionBeatActs: 10,
+    closingDirectionActs: 8,
   }),
   caps: Object.freeze({
     npcs: 60,
     openQuests: 20,
-    pressures: 1,
+    pressures: 12,
     activeFacts: 120,
     causeLog: 200,
     carriedEvents: 8,

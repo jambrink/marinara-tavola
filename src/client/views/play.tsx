@@ -2583,6 +2583,24 @@ export function PlayView({
                     <h3 id="tavola-recap-heading">Recap</h3>
                     <p data-testid="play-recap">{turn.recap}</p>
                   </section>
+                  {turn.chapterCard ? (
+                    <section
+                      className="tavola-notice"
+                      aria-labelledby="tavola-chapter-card-heading"
+                      data-testid="chapter-card"
+                    >
+                      <h3 id="tavola-chapter-card-heading" data-testid="chapter-card-title">
+                        {turn.chapterCard.title}
+                      </h3>
+                      {turn.chapterCard.recaps.length > 0 ? (
+                        <ul className="tavola-notice-list" data-testid="chapter-card-recap">
+                          {turn.chapterCard.recaps.map((recap, index) => (
+                            <li key={index}>{recap}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </section>
+                  ) : null}
                   {showIdeas ? (
                     <details className="tavola-details" data-testid="ideas">
                       <summary data-testid="ideas-toggle">Ideas</summary>

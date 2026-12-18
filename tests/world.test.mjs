@@ -82,6 +82,8 @@ test("opening Plan creates 0 to 1 pressure with cadence 4 and code-owned clocks 
           objective: "Main objective",
           lead: "Main lead",
           secret: "Main secret",
+          turn: "Main turn",
+          conclusion: "Main conclusion",
         },
       ],
       pressures: [
@@ -237,6 +239,7 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
+    chapterSavePointSkips: [],
     createdAt: NOW,
     updatedAt: NOW,
   };
@@ -256,6 +259,13 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
     idleActs: 1,
     actCount: 1,
     lastReplanAttemptStoryPoint: null,
+    chapter: 1,
+    chapterStartAct: 0,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
   };
   const request = {
     kind: "correction",
@@ -286,6 +296,10 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
     checkDecision: null,
     planCall: null,
     push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
     timing: { requestedAt: NOW, startedAt: null, proseReadyAt: null },
     stateAfter: snapshot,
     createdAt: NOW,
@@ -310,6 +324,7 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
         rulesVersion: SAVE_VERSION,
         offeredCheckId: null,
         revealedCheckId: null,
+        chapterEnd: null,
       },
       {
         turnId: turn.id,
@@ -325,6 +340,7 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
         rulesVersion: SAVE_VERSION,
         offeredCheckId: null,
         revealedCheckId: null,
+        chapterEnd: null,
       },
     ],
     inflight: null,

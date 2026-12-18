@@ -57,6 +57,16 @@ import { RULES, rulesForVersion, RULES_VERSION } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { TURN_MOVE_OUTCOMES, type TurnMove, type TurnMoveOutcome } from "./moves.ts";
 import { canonicalizeCorrectionEdits, type CorrectionEdit } from "./correction.ts";
+import {
+  TURN_DIRECTION_KINDS,
+  type ChapterCard,
+  type ChapterReplanCopy,
+  type ChapterReplanCopyMode,
+  type TurnDirection,
+  type TurnDirectionKind,
+} from "./arcs.ts";
+import type { ValidatedPressureCreate } from "./response.ts";
+import { PLAN_THREAD_STAGES, type PlanThread, type WorldPlan } from "./world.ts";
 
 export const TURN_SCHEMA_VERSION = SAVE_VERSION;
 export const TURN_DOCUMENT_KIND = "turn";
@@ -174,7 +184,7 @@ export interface TurnModelInfo {
 
 export interface TurnPlanCallInfo {
   status: "created" | "copied" | "replanned" | "failed";
-  trigger: "opening" | "no_thread" | "cold";
+  trigger: "opening" | "no_thread" | "cold" | "chapter";
   model: TurnModelInfo | null;
   failureCode: string | null;
 }
@@ -209,6 +219,10 @@ export interface TurnDocument {
   checkDecision: TurnCheckDecisionInfo | null;
   planCall: TurnPlanCallInfo | null;
   push: TurnPush | null;
+  direction: TurnDirection | null;
+  chapterEnd: number | null;
+  chapterCard: ChapterCard | null;
+  chapterReplanCopy: ChapterReplanCopy | null;
   timing: TurnTiming;
   stateAfter: WorldSnapshot;
   createdAt: string;
@@ -246,6 +260,10 @@ const TURN_KEYS = [
   "checkDecision",
   "planCall",
   "push",
+  "direction",
+  "chapterEnd",
+  "chapterCard",
+  "chapterReplanCopy",
   "timing",
   "stateAfter",
   "createdAt",
@@ -294,6 +312,16 @@ const RECORDS_KEYS = ["status", "model", "failureCode"] as const;
 const CHECK_DECISION_KEYS = ["status", "model", "failureCode"] as const;
 const PLAN_CALL_KEYS = ["status", "trigger", "model", "failureCode"] as const;
 const PUSH_KEYS = ["threadId"] as const;
+const DIRECTION_KEYS = ["kind", "threadId", "pressureId", "beat"] as const;
+const CHAPTER_CARD_KEYS = ["chapter", "recaps"] as const;
+const CHAPTER_REPLAN_COPY_KEYS = [
+  "mode",
+  "plan",
+  "nextThreadCounter",
+  "closedIds",
+  "pressureCreate",
+  "pressureNotice",
+] as const;
 const TIMING_KEYS = ["requestedAt", "startedAt", "proseReadyAt"] as const;
 
 function isTimestamp(value: unknown): value is string {
@@ -1026,14 +1054,21 @@ function checkOps(
       } else if (snapshot && !factIds.has(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.unknown", "Fact id is not in the snapshot."));
       }
-      if (raw.reason !== undefined && raw.reason !== "scene_change" && raw.reason !== "scene_cap") {
+      if (
+        raw.reason !== undefined &&
+        raw.reason !== "scene_change" &&
+        raw.reason !== "scene_cap" &&
+        raw.reason !== "chapter_end"
+      ) {
         recordErrors.push(issue(`${path}.reason`, "enum", "Fact close reason is not valid."));
       }
       if (recordErrors.length === 0) {
         facts.push({
           op: "close",
           id: raw.id as string,
-          ...(raw.reason !== undefined ? { reason: raw.reason as "scene_change" | "scene_cap" } : {}),
+          ...(raw.reason !== undefined
+            ? { reason: raw.reason as "scene_change" | "scene_cap" | "chapter_end" }
+            : {}),
         });
       }
       pushIssuesBounded(errors, recordErrors, errorLimit);
@@ -1497,7 +1532,7 @@ function checkPlanCallInfo(
     recordErrors.push(issue("planCall.status", "planCall.status", "Plan call status is not valid."));
   }
   const trigger = input.trigger;
-  if (trigger !== "opening" && trigger !== "no_thread" && trigger !== "cold") {
+  if (trigger !== "opening" && trigger !== "no_thread" && trigger !== "cold" && trigger !== "chapter") {
     recordErrors.push(issue("planCall.trigger", "planCall.trigger", "Plan call trigger is not valid."));
   }
   let model: TurnModelInfo | null = null;
@@ -1530,9 +1565,18 @@ function checkPlanCallInfo(
       issue("planCall.trigger", "planCall.trigger", "A copied plan has the opening trigger."),
     );
   }
-  if ((status === "replanned" || status === "failed") && trigger !== "no_thread" && trigger !== "cold") {
+  if (
+    (status === "replanned" || status === "failed") &&
+    trigger !== "no_thread" &&
+    trigger !== "cold" &&
+    trigger !== "chapter"
+  ) {
     recordErrors.push(
-      issue("planCall.trigger", "planCall.trigger", "A Replan needs the no_thread or cold trigger."),
+      issue(
+        "planCall.trigger",
+        "planCall.trigger",
+        "A Replan needs the no_thread, cold, or chapter trigger.",
+      ),
     );
   }
   pushValidationIssues(errors, recordErrors, errorLimit);
@@ -1572,6 +1616,424 @@ function checkPushInfo(
   pushValidationIssues(errors, recordErrors, errorLimit);
   if (recordErrors.length > 0) return null;
   return { threadId: input.threadId as string };
+}
+
+function checkDirection(
+  input: unknown,
+  errors: ValidationIssue[],
+  kind: TurnKind | null,
+  options: TurnValidationOptions = {},
+): TurnDirection | null {
+  if (input === undefined) {
+    errors.push(issue("direction", "direction.type", "Turn direction must be an object or null."));
+    return null;
+  }
+  if (input === null) return null;
+  if (kind !== "act" && kind !== "roll") {
+    errors.push(issue("direction", "direction.kind", "This turn kind cannot carry a direction."));
+    return null;
+  }
+  if (!isPlainObject(input)) {
+    errors.push(issue("direction", "direction.type", "Turn direction must be an object or null."));
+    return null;
+  }
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(recordErrors, errors, input, DIRECTION_KEYS, "direction", errorLimitOf(options));
+  const directionKind = input.kind;
+  if (
+    typeof directionKind !== "string" ||
+    !(TURN_DIRECTION_KINDS as readonly string[]).includes(directionKind)
+  ) {
+    recordErrors.push(issue("direction.kind", "direction.kind", "Direction kind is not valid."));
+  }
+  const hasThread = input.threadId !== undefined;
+  const hasPressure = input.pressureId !== undefined;
+  const hasBeat = input.beat !== undefined;
+  if (directionKind === "pressure_trigger") {
+    if (typeof input.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(input.pressureId)) {
+      recordErrors.push(issue("direction.pressureId", "direction.pressureId", "Pressure id is not valid."));
+    }
+    if (hasThread || hasBeat) {
+      recordErrors.push(issue("direction", "direction.fields", "This direction carries only a pressure id."));
+    }
+  } else if (
+    directionKind === "closing" ||
+    directionKind === "world_resolves" ||
+    directionKind === "main_beat" ||
+    directionKind === "push"
+  ) {
+    if (typeof input.threadId !== "string" || !THREAD_ID_PATTERN.test(input.threadId)) {
+      recordErrors.push(
+        issue("direction.threadId", "direction.threadId", "Direction thread id is not valid."),
+      );
+    }
+    if (hasPressure) {
+      recordErrors.push(
+        issue("direction.pressureId", "direction.fields", "This direction carries no pressure id."),
+      );
+    }
+    if (directionKind === "main_beat") {
+      if (input.beat !== "turn" && input.beat !== "conclusion") {
+        recordErrors.push(issue("direction.beat", "direction.beat", "Main beat must be turn or conclusion."));
+      }
+    } else if (hasBeat) {
+      recordErrors.push(issue("direction.beat", "direction.fields", "This direction carries no beat."));
+    }
+  }
+  pushValidationIssues(errors, recordErrors, errorLimitOf(options));
+  if (recordErrors.length > 0) return null;
+  if (directionKind === "pressure_trigger") {
+    return { kind: "pressure_trigger", pressureId: input.pressureId as string };
+  }
+  if (directionKind === "closing") {
+    return { kind: "closing", threadId: input.threadId as string };
+  }
+  if (directionKind === "world_resolves") {
+    return { kind: "world_resolves", threadId: input.threadId as string };
+  }
+  if (directionKind === "main_beat") {
+    return {
+      kind: "main_beat",
+      threadId: input.threadId as string,
+      beat: input.beat as "turn" | "conclusion",
+    };
+  }
+  return { kind: "push", threadId: input.threadId as string };
+}
+
+function checkChapterEnd(
+  input: unknown,
+  errors: ValidationIssue[],
+  kind: TurnKind | null,
+  options: TurnValidationOptions = {},
+): number | null {
+  if (input === undefined) {
+    errors.push(issue("chapterEnd", "chapterEnd.type", "Chapter end must be a number or null."));
+    return null;
+  }
+  if (input === null) return null;
+  if (!isIntegerInRange(input, 1, 1_000_000_000)) {
+    errors.push(issue("chapterEnd", "chapterEnd.invalid", "Chapter end must be null or a positive integer."));
+    return null;
+  }
+  if (kind === "opening" || kind === "correction") {
+    errors.push(issue("chapterEnd", "chapterEnd.kind", "This turn kind cannot end a chapter."));
+    return null;
+  }
+  return input;
+}
+
+function checkChapterCard(
+  input: unknown,
+  errors: ValidationIssue[],
+  chapterEnd: number | null,
+  options: TurnValidationOptions = {},
+): ChapterCard | null {
+  if (input === undefined) {
+    errors.push(issue("chapterCard", "chapterCard.type", "Chapter card must be an object or null."));
+    return null;
+  }
+  if (input === null) {
+    if (chapterEnd !== null) {
+      errors.push(issue("chapterCard", "chapterCard.required", "A chapter end turn needs a chapter card."));
+    }
+    return null;
+  }
+  if (chapterEnd === null) {
+    errors.push(
+      issue("chapterCard", "chapterCard.unexpected", "Only a chapter end turn carries a chapter card."),
+    );
+  }
+  if (!isPlainObject(input)) {
+    errors.push(issue("chapterCard", "chapterCard.type", "Chapter card must be an object or null."));
+    return null;
+  }
+  const errorLimit = errorLimitOf(options);
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(recordErrors, errors, input, CHAPTER_CARD_KEYS, "chapterCard", errorLimit);
+  if (!isIntegerInRange(input.chapter, 1, 1_000_000_000)) {
+    recordErrors.push(issue("chapterCard.chapter", "chapterCard.chapter", "Chapter number is not valid."));
+  } else if (chapterEnd !== null && input.chapter !== chapterEnd) {
+    recordErrors.push(
+      issue("chapterCard.chapter", "chapterCard.mismatch", "Chapter card must name the chapter end."),
+    );
+  }
+  const recaps: string[] = [];
+  if (!Array.isArray(input.recaps)) {
+    recordErrors.push(issue("chapterCard.recaps", "chapterCard.recaps", "Chapter recaps must be an array."));
+  } else if (input.recaps.length > 4) {
+    recordErrors.push(
+      issue("chapterCard.recaps", "chapterCard.recaps", "A chapter card holds at most four recaps."),
+    );
+  } else {
+    for (let index = 0; index < input.recaps.length; index += 1) {
+      const entry = input.recaps[index];
+      if (
+        typeof entry !== "string" ||
+        entry.trim().length === 0 ||
+        !codePointsAtMost(entry, PROBE_LIMITS.recapMax)
+      ) {
+        recordErrors.push(
+          issue(`chapterCard.recaps[${index}]`, "chapterCard.recaps", "A chapter recap is not valid."),
+        );
+      } else {
+        recaps.push(entry);
+      }
+    }
+  }
+  pushValidationIssues(errors, recordErrors, errorLimit);
+  if (recordErrors.length > 0 || chapterEnd === null) return null;
+  return { chapter: chapterEnd, recaps };
+}
+
+function checkChapterReplanCopy(
+  input: unknown,
+  errors: ValidationIssue[],
+  options: TurnValidationOptions = {},
+): ChapterReplanCopy | null {
+  if (input === undefined) {
+    errors.push(
+      issue("chapterReplanCopy", "chapterReplanCopy.type", "Chapter Replan copy must be an object or null."),
+    );
+    return null;
+  }
+  if (input === null) return null;
+  if (!isPlainObject(input)) {
+    errors.push(
+      issue("chapterReplanCopy", "chapterReplanCopy.type", "Chapter Replan copy must be an object or null."),
+    );
+    return null;
+  }
+  const errorLimit = errorLimitOf(options);
+  const recordErrors: ValidationIssue[] = [];
+  addRecordUnknownKeys(
+    recordErrors,
+    errors,
+    input,
+    CHAPTER_REPLAN_COPY_KEYS,
+    "chapterReplanCopy",
+    errorLimit,
+  );
+  if (input.mode !== "replan" && input.mode !== "promote" && input.mode !== "failed") {
+    recordErrors.push(issue("chapterReplanCopy.mode", "chapterReplanCopy.mode", "Copy mode is not valid."));
+  }
+  if (!isIntegerInRange(input.nextThreadCounter, 0, 1_000_000)) {
+    recordErrors.push(
+      issue(
+        "chapterReplanCopy.nextThreadCounter",
+        "chapterReplanCopy.counter",
+        "Thread counter must be a non-negative integer.",
+      ),
+    );
+  }
+  const closedIds: string[] = [];
+  if (!Array.isArray(input.closedIds)) {
+    recordErrors.push(
+      issue("chapterReplanCopy.closedIds", "chapterReplanCopy.closedIds", "Closed ids must be an array."),
+    );
+  } else {
+    const seen = new Set<string>();
+    for (let index = 0; index < input.closedIds.length; index += 1) {
+      const id = input.closedIds[index];
+      if (typeof id !== "string" || !THREAD_ID_PATTERN.test(id) || seen.has(id)) {
+        recordErrors.push(
+          issue(
+            `chapterReplanCopy.closedIds[${index}]`,
+            "chapterReplanCopy.closedIds",
+            "Closed thread id is not valid.",
+          ),
+        );
+      } else {
+        seen.add(id);
+        closedIds.push(id);
+      }
+    }
+  }
+  if (
+    input.pressureNotice !== null &&
+    input.pressureNotice !== "missing" &&
+    input.pressureNotice !== "limit"
+  ) {
+    recordErrors.push(
+      issue(
+        "chapterReplanCopy.pressureNotice",
+        "chapterReplanCopy.pressureNotice",
+        "Pressure notice is not valid.",
+      ),
+    );
+  }
+  let pressureCreate: ValidatedPressureCreate | null = null;
+  if (input.pressureCreate !== null) {
+    if (!isPlainObject(input.pressureCreate)) {
+      recordErrors.push(
+        issue(
+          "chapterReplanCopy.pressureCreate",
+          "chapterReplanCopy.pressureCreate",
+          "Pressure create is not valid.",
+        ),
+      );
+    } else {
+      const create = input.pressureCreate;
+      if (create.op !== "create") {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.op",
+            "chapterReplanCopy.pressureCreate",
+            "Pressure create op is not valid.",
+          ),
+        );
+      }
+      if (typeof create.id !== "string" || !PRESSURE_ID_PATTERN.test(create.id)) {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.id",
+            "chapterReplanCopy.pressureCreate",
+            "Pressure id is not valid.",
+          ),
+        );
+      }
+      for (const key of ["name", "goal", "sign", "consequence"] as const) {
+        const max =
+          key === "name"
+            ? PROBE_LIMITS.nameMax
+            : key === "goal"
+              ? PROBE_LIMITS.goalMax
+              : key === "sign"
+                ? PROBE_LIMITS.signMax
+                : PROBE_LIMITS.consequenceMax;
+        checkString(create[key], `chapterReplanCopy.pressureCreate.${key}`, max, recordErrors);
+      }
+      const moves: string[] = [];
+      if (!Array.isArray(create.moves) || create.moves.length !== PROBE_LIMITS.pressureMoves) {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.moves",
+            "chapterReplanCopy.pressureCreate",
+            "A pressure needs four moves.",
+          ),
+        );
+      } else {
+        create.moves.forEach((entry, index) => {
+          if (
+            checkString(
+              entry,
+              `chapterReplanCopy.pressureCreate.moves[${index}]`,
+              PROBE_LIMITS.pressureMoveMax,
+              recordErrors,
+            )
+          ) {
+            moves.push(entry);
+          }
+        });
+      }
+      if (create.status !== "active") {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.status",
+            "chapterReplanCopy.pressureCreate",
+            "New pressure must start active.",
+          ),
+        );
+      }
+      let clockOk = false;
+      const createClock = create.clock;
+      if (!isPlainObject(createClock)) {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.clock",
+            "chapterReplanCopy.pressureCreate",
+            "Clock is not valid.",
+          ),
+        );
+      } else {
+        if (createClock.segments !== RULES.clockSegments) {
+          recordErrors.push(
+            issue(
+              "chapterReplanCopy.pressureCreate.clock.segments",
+              "chapterReplanCopy.pressureCreate",
+              "Clock segments are not valid.",
+            ),
+          );
+        }
+        if (!isIntegerInRange(createClock.filled, 0, createClock.segments as number)) {
+          recordErrors.push(
+            issue(
+              "chapterReplanCopy.pressureCreate.clock.filled",
+              "chapterReplanCopy.pressureCreate",
+              "Clock filled is not valid.",
+            ),
+          );
+        } else {
+          clockOk = true;
+        }
+      }
+      if (
+        !isIntegerInRange(create.cadence, 1, 100) ||
+        !RULES.pressureCadence.includes(create.cadence as number)
+      ) {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.cadence",
+            "chapterReplanCopy.pressureCreate",
+            "Cadence is not valid.",
+          ),
+        );
+      }
+      if (!isIntegerInRange(create.lastMoveStoryPoint, 1, 1_000_000_000)) {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.lastMoveStoryPoint",
+            "chapterReplanCopy.pressureCreate",
+            "Last move story point is not valid.",
+          ),
+        );
+      }
+      if (create.nudgedStoryPoint !== null && !isIntegerInRange(create.nudgedStoryPoint, 1, 1_000_000_000)) {
+        recordErrors.push(
+          issue(
+            "chapterReplanCopy.pressureCreate.nudgedStoryPoint",
+            "chapterReplanCopy.pressureCreate",
+            "Nudged story point is not valid.",
+          ),
+        );
+      }
+      if (recordErrors.length === 0 && clockOk && moves.length === PROBE_LIMITS.pressureMoves) {
+        pressureCreate = {
+          op: "create",
+          id: create.id as string,
+          name: create.name as string,
+          goal: create.goal as string,
+          sign: create.sign as string,
+          consequence: create.consequence as string,
+          moves: moves as [string, string, string, string],
+          status: "active",
+          clock: {
+            segments: (createClock as { segments: number }).segments,
+            filled: (createClock as { filled: number }).filled,
+          },
+          cadence: create.cadence as number,
+          lastMoveStoryPoint: create.lastMoveStoryPoint as number,
+          nudgedStoryPoint: create.nudgedStoryPoint as number | null,
+        };
+      }
+    }
+  }
+  let plan: WorldPlan | null = null;
+  if (!isPlainObject(input.plan)) {
+    recordErrors.push(issue("chapterReplanCopy.plan", "chapterReplanCopy.plan", "Copied plan is not valid."));
+  } else {
+    plan = input.plan as unknown as WorldPlan;
+  }
+  pushValidationIssues(errors, recordErrors, errorLimit);
+  if (recordErrors.length > 0 || plan === null) return null;
+  return {
+    mode: input.mode as ChapterReplanCopyMode,
+    plan,
+    nextThreadCounter: input.nextThreadCounter as number,
+    closedIds,
+    pressureCreate,
+    pressureNotice: input.pressureNotice as "missing" | "limit" | null,
+  };
 }
 
 function checkTiming(
@@ -2117,6 +2579,12 @@ export function validateTurnDocument(
     errors.push(issue("push", "push.type", "Push must be an object or null."));
   }
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const direction = checkDirection(input.direction, errors, kind, options);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
+  const chapterEnd = checkChapterEnd(input.chapterEnd, errors, kind, options);
+  const chapterCard = checkChapterCard(input.chapterCard, errors, chapterEnd, options);
+  const chapterReplanCopy = checkChapterReplanCopy(input.chapterReplanCopy, errors, options);
+  if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   const timing = checkTiming(input.timing, errors, kind, options);
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   let snapshot: WorldSnapshot | null = null;
@@ -2157,6 +2625,35 @@ export function validateTurnDocument(
           ),
         );
       }
+      if (chapterReplanCopy !== null) {
+        const copyPlan = { ...chapterReplanCopy.plan, actCount: snapshot.plan.actCount };
+        const synthetic = {
+          ...(input.stateAfter as Record<string, unknown>),
+          plan: copyPlan,
+        };
+        const copyValidation = validateWorldSnapshot(synthetic, { enforceBudget: false, errorLimit: 1 });
+        if (!copyValidation.ok) {
+          errors.push(
+            issue(
+              "chapterReplanCopy.plan",
+              "chapterReplanCopy.plan",
+              "The copied chapter Replan plan is not valid.",
+            ),
+          );
+        } else if (chapterReplanCopy.pressureCreate !== null) {
+          const created = chapterReplanCopy.pressureCreate;
+          const pressure = snapshot.pressures.find((entry) => entry.id === created.id);
+          if (!pressure) {
+            errors.push(
+              issue(
+                "chapterReplanCopy.pressureCreate",
+                "chapterReplanCopy.pressureCreate",
+                "The copied pressure must exist in the snapshot.",
+              ),
+            );
+          }
+        }
+      }
     }
   }
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
@@ -2167,13 +2664,16 @@ export function validateTurnDocument(
     kind !== "opening" &&
     operations.pressures.some((entry) => entry.op === "create")
   ) {
-    errors.push(
-      issue(
-        "operations.pressures",
-        "pressure.opening_only",
-        "Pressure creation is allowed only in the opening Turn.",
-      ),
-    );
+    const chapterChapterReplanAllowed = kind === "act" && chapterReplanCopy !== null;
+    if (!chapterChapterReplanAllowed) {
+      errors.push(
+        issue(
+          "operations.pressures",
+          "pressure.opening_only",
+          "Pressure creation is allowed only in the opening Turn or a chapter Replan Turn.",
+        ),
+      );
+    }
   }
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   const move = checkTurnMove(
@@ -2329,17 +2829,64 @@ export function validateTurnDocument(
     }
   }
 
+  if (direction !== null) {
+    if (kind === "act" && response?.check !== undefined) {
+      errors.push(issue("direction", "direction.check", "A check offer act carries no direction."));
+    }
+    if (move !== null) {
+      errors.push(issue("direction", "direction.move", "A turn with a world move carries no direction."));
+    }
+    if (kind === "roll" && direction.kind === "push") {
+      errors.push(issue("direction.kind", "direction.kind", "A roll turn carries no ordinary push."));
+    }
+  }
   if (push !== null) {
-    if (kind !== "act") {
-      errors.push(issue("push", "push.kind", "Only an act turn can carry a delivered push."));
+    if (kind !== "act" && kind !== "roll") {
+      errors.push(issue("push", "push.kind", "Only an act or roll turn can carry a delivered push."));
     } else {
-      if (response?.check !== undefined) {
+      if (kind === "act" && response?.check !== undefined) {
         errors.push(issue("push", "push.check", "An act with a check offer cannot carry a push."));
       }
       if (move !== null) {
-        errors.push(issue("push", "push.move", "An act with a world move cannot carry a push."));
+        errors.push(issue("push", "push.move", "A turn with a world move cannot carry a push."));
+      }
+      if (direction === null || (direction.kind !== "push" && direction.kind !== "main_beat")) {
+        errors.push(issue("push", "push.direction", "A delivered push needs a matching direction."));
+      } else if (direction.threadId !== push.threadId) {
+        errors.push(issue("push", "push.thread", "The pushed thread must match the direction."));
+      }
+      if (kind === "roll" && direction?.kind !== "main_beat") {
+        errors.push(issue("push", "push.kind", "A roll push carries only a main beat."));
       }
     }
+  }
+  if (direction !== null && (direction.kind === "push" || direction.kind === "main_beat")) {
+    if (push === null) {
+      errors.push(issue("push", "push.required", "This direction needs a delivered push."));
+    }
+  }
+  if (chapterReplanCopy !== null) {
+    if (kind !== "act") {
+      errors.push(
+        issue("chapterReplanCopy", "chapterReplanCopy.kind", "Only an act copies a chapter Replan."),
+      );
+    }
+    if (request !== null && request.regenerateTargetRequestId === null) {
+      if (planCall === null || planCall.trigger !== "chapter") {
+        errors.push(
+          issue(
+            "chapterReplanCopy",
+            "chapterReplanCopy.plan",
+            "A chapter Replan copy needs a chapter plan call.",
+          ),
+        );
+      }
+    }
+  }
+  if (planCall !== null && planCall.trigger === "chapter" && chapterReplanCopy === null) {
+    errors.push(
+      issue("chapterReplanCopy", "chapterReplanCopy.required", "A chapter plan call needs its copy."),
+    );
   }
   if (kind === "opening") {
     if (planCall === null) {
@@ -2545,6 +3092,10 @@ export function validateTurnDocument(
     checkDecision: kind === "act" ? checkDecision : null,
     planCall,
     push,
+    direction,
+    chapterEnd,
+    chapterCard,
+    chapterReplanCopy,
     timing,
     stateAfter: snapshot,
     createdAt: input.createdAt as string,

@@ -69,6 +69,8 @@ function baseThread(overrides = {}) {
     lead: "The lock keeper's ledger",
     contact: "HIDDEN_CONTACT",
     secret: "HIDDEN_MAIN_SECRET",
+    turn: "HIDDEN_MAIN_TURN",
+    conclusion: "HIDDEN_MAIN_CONCLUSION",
     ...overrides,
   };
 }
@@ -121,6 +123,13 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
     { code: "records_item_normalized", path: "records.scene", message: "Hidden normalization." },
     { code: "plan_salvaged", path: "plan", message: "Plan salvage: 1 optional item dropped." },
     { code: "plan_failed", path: "planCall", message: "The story plan was not revised." },
+    { code: "chapter_replan_failed", path: "planCall", message: "The chapter Replan failed." },
+    { code: "chapter_pressure_missing", path: "planCall", message: "The chapter has no pressure." },
+    {
+      code: "chapter_pressure_limit",
+      path: "pressures",
+      message: "The resolved pressure limit prevented a new chapter pressure.",
+    },
     { code: "thread_closed", path: "quests.quest:1", message: "A quest link was removed." },
     { code: "lead_cap_skipped", path: "quests", message: "Lead skipped." },
     { code: "scene_facts_closed", path: "facts", message: "Closed scene facts." },
@@ -133,6 +142,7 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   crafted.records.model.rawOutputs = [{ attempt: "first", text: "HIDDEN_RAW_RECORDS", truncated: false }];
   crafted.planCall = { status: "replanned", trigger: "no_thread", model: crafted.model, failureCode: null };
   crafted.push = { threadId: "thread:1" };
+  crafted.direction = { kind: "push", threadId: "thread:1" };
   crafted.stateAfter.facts.push({
     id: "fact:99",
     text: "Closed scene fact.",
@@ -171,9 +181,14 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   assert.equal(Object.hasOwn(view, "model"), false);
   assert.equal(Object.hasOwn(view, "planCall"), false);
   assert.equal(Object.hasOwn(view, "push"), false);
+  assert.equal(Object.hasOwn(view, "direction"), false);
+  assert.equal(Object.hasOwn(view, "chapterReplanCopy"), false);
+  assert.equal(Object.hasOwn(view, "chapterEnd"), true);
   for (const forbidden of [
     "HIDDEN_HOOK",
     "HIDDEN_MAIN_SECRET",
+    "HIDDEN_MAIN_TURN",
+    "HIDDEN_MAIN_CONCLUSION",
     "HIDDEN_SIDE_SECRET",
     "HIDDEN_CONTACT",
     "HIDDEN_SIDE_CONTACT",
@@ -250,6 +265,12 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   );
   assert.equal(gm.plan.hook, "HIDDEN_HOOK");
   assert.equal(gm.plan.threads[1].secret, "HIDDEN_SIDE_SECRET");
+  assert.equal(gm.plan.threads[0].turn, "HIDDEN_MAIN_TURN");
+  assert.equal(gm.plan.threads[0].conclusion, "HIDDEN_MAIN_CONCLUSION");
+  assert.equal(gm.plan.threads[0].stage, "open");
+  assert.deepEqual(gm.direction, { kind: "push", threadId: "thread:1" });
+  assert.equal(gm.plan.chapter, 1);
+  assert.equal(gm.plan.mainVacant, false);
   assert.equal(JSON.stringify(gm).includes("rngKey"), false);
   assert.equal(JSON.stringify(gm).includes("seed"), false);
 });

@@ -50,6 +50,8 @@ export const SCRIPTED_PLAN = Object.freeze({
       lead: "The harbor warden at the quay",
       contact: "Nerissa Vale",
       secret: "HIDDEN_PLAN_SECRET Nerissa knows who climbed the tower and keeps the spare key.",
+      turn: "HIDDEN_PLAN_TURN The spare key opens the tower stair from the quay.",
+      conclusion: "HIDDEN_PLAN_CONCLUSION The warden offers the key if you relight the lantern before dawn.",
     },
     {
       title: "Steady the lock gate",
@@ -57,6 +59,9 @@ export const SCRIPTED_PLAN = Object.freeze({
       lead: "A rusted gate chain at the lock house",
       contact: "Bram Ostrin",
       secret: "HIDDEN_PLAN_SECRET_TWO The lock keeper loosened the chain on purpose.",
+      turn: "HIDDEN_PLAN_TURN_TWO The loose chain leads to a hidden sluice under the lock house.",
+      conclusion:
+        "HIDDEN_PLAN_CONCLUSION_TWO The lock keeper offers to seal the sluice if you keep the gate open.",
     },
   ],
   pressures: [
@@ -583,6 +588,7 @@ function classifyCall(messages) {
   if (system.includes("You are the narrator and game master")) return "narrator";
   if (system.includes("You create a hidden story plan")) return "plan";
   if (system.includes("You revise the hidden live thread set")) return "replan";
+  if (system.includes("You begin the next chapter")) return "replan";
   if (system.includes("You write one player-safe Story pitch")) return "pitch";
   if (system.includes("You help the player prepare")) return "guided";
   return "unknown";
@@ -752,6 +758,22 @@ function replanOutputFor(messages) {
           objective: "Follow the strongest clue in the harbor.",
           lead: "A watchful neighbor at the quay",
           secret: "A hidden hand still works against the harbor.",
+          turn: "The neighbor names the hand behind the harbor debts.",
+          conclusion: "The neighbor offers proof against the hand if you protect the quay.",
+        },
+      ],
+      pressures: [
+        {
+          name: "The Harbor Watch",
+          goal: "Close the quay before the next tide.",
+          sign: "Watch lanterns gather at the harbor mouth.",
+          consequence: "The quay closes and the harbor is sealed.",
+          moves: [
+            "Watch lanterns line the quay.",
+            "The harbor gate closes.",
+            "Boats are held at the mole.",
+            "The quay closes and the harbor is sealed.",
+          ],
         },
       ],
     };

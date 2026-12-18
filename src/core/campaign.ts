@@ -33,6 +33,7 @@ export const CAMPAIGN_LIMITS = Object.freeze({
   savePointsMax: 100,
   savePointNameMax: 80,
   savePointIdMax: 80,
+  chapterSavePointSkipsMax: 500,
 });
 
 export const CAMPAIGN_LIFECYCLES = ["ready", "importing"] as const;
@@ -69,6 +70,7 @@ export interface Campaign {
   rulesVersion: CampaignRulesVersion;
   lifecycle: CampaignLifecycle;
   savePoints: CampaignSavePoint[];
+  chapterSavePointSkips: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -140,6 +142,7 @@ const CAMPAIGN_KEYS = [
   "rulesVersion",
   "lifecycle",
   "savePoints",
+  "chapterSavePointSkips",
   "createdAt",
   "updatedAt",
 ] as const;
@@ -395,6 +398,49 @@ export function validateSavePoints(
   return true;
 }
 
+function validateChapterSavePointSkips(
+  value: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  options: CampaignValidationOptions = {},
+): value is string[] {
+  const errorLimit = errorLimitOf(options);
+  const bounded = isBoundedValidation(options);
+  const pushIssue = (entry: ValidationIssue) => {
+    if (errors.length < errorLimit) errors.push(entry);
+  };
+  if (!Array.isArray(value)) {
+    pushIssue(issue(path, "chapterSavePointSkips.type", "Chapter save point skips must be an array."));
+    return false;
+  }
+  if (value.length > CAMPAIGN_LIMITS.chapterSavePointSkipsMax) {
+    pushIssue(
+      issue(
+        path,
+        "chapterSavePointSkips.too_long",
+        `A campaign can keep at most ${CAMPAIGN_LIMITS.chapterSavePointSkipsMax} chapter save point skips.`,
+      ),
+    );
+    if (bounded) return true;
+  }
+  const seen = new Set<string>();
+  for (let index = 0; index < value.length && errors.length < errorLimit; index += 1) {
+    const entry = value[index];
+    if (!isValidTurnId(entry)) {
+      pushIssue(
+        issue(`${path}[${index}]`, "chapterSavePointSkips.turnId.invalid", "Skipped turn id is not valid."),
+      );
+    } else if (seen.has(entry)) {
+      pushIssue(
+        issue(`${path}[${index}]`, "chapterSavePointSkips.turnId.duplicate", "Skipped turn id is repeated."),
+      );
+    } else {
+      seen.add(entry);
+    }
+  }
+  return true;
+}
+
 export function validateCampaignDocument(
   input: unknown,
   options: CampaignValidationOptions = {},
@@ -471,6 +517,10 @@ export function validateCampaignDocument(
   if (bounded && errors.length >= errorLimit) {
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
+  validateChapterSavePointSkips(input.chapterSavePointSkips, "chapterSavePointSkips", errors, options);
+  if (bounded && errors.length >= errorLimit) {
+    return { ok: false, errors: errors.slice(0, errorLimit) };
+  }
   validateTimestamp(input.createdAt, "createdAt", errors);
   validateTimestamp(input.updatedAt, "updatedAt", errors);
   if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
@@ -494,6 +544,7 @@ export function validateCampaignDocument(
       rulesVersion: CAMPAIGN_RULES_VERSION,
       lifecycle: input.lifecycle as CampaignLifecycle,
       savePoints: input.savePoints as CampaignSavePoint[],
+      chapterSavePointSkips: input.chapterSavePointSkips as string[],
       createdAt: input.createdAt as string,
       updatedAt: input.updatedAt as string,
     },
@@ -758,6 +809,7 @@ export function createCampaignDocument(input: {
     rulesVersion: CAMPAIGN_RULES_VERSION,
     lifecycle: "ready",
     savePoints: [],
+    chapterSavePointSkips: [],
     createdAt: input.now,
     updatedAt: input.now,
   };

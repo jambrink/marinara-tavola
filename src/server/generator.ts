@@ -14,6 +14,12 @@ import type {
 // computeMaxTokens still clamps the value to the model's maxOutputTokens when known.
 export const MAX_OUTPUT_TOKENS = 8192;
 
+// Plan-family calls only: opening Plan, Replan, and Chapter Replan. The arc JSON
+// is larger than other replies and reasoning models spend most of the output
+// budget on thinking before the JSON. Narrator, Decision, and Records keep
+// MAX_OUTPUT_TOKENS.
+export const PLAN_MAX_OUTPUT_TOKENS = 16384;
+
 // Conservative prompt budget used when a model does not report a context limit.
 export const UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS = 8000;
 
@@ -77,12 +83,16 @@ function promptCharactersOf(messages: readonly CapabilityLanguageModelMessage[])
   return total;
 }
 
-export function computeMaxTokens(maxOutputTokens: number | null): number {
+export function computeMaxTokens(maxOutputTokens: number | null, outputTokenCap?: number): number {
+  const cap =
+    typeof outputTokenCap === "number" && Number.isFinite(outputTokenCap) && outputTokenCap >= 1
+      ? Math.floor(outputTokenCap)
+      : MAX_OUTPUT_TOKENS;
   // Zero and negative values mean the model does not report a usable output limit.
   if (typeof maxOutputTokens === "number" && Number.isFinite(maxOutputTokens) && maxOutputTokens >= 1) {
-    return Math.max(1, Math.min(MAX_OUTPUT_TOKENS, Math.floor(maxOutputTokens)));
+    return Math.max(1, Math.min(cap, Math.floor(maxOutputTokens)));
   }
-  return MAX_OUTPUT_TOKENS;
+  return cap;
 }
 
 function createInitialMetrics(model: CapabilityResolvedLanguageModel): GenerationMetrics {
@@ -124,6 +134,8 @@ export type GeneratorEvaluation<T> =
 export interface GeneratorRequest<T> {
   model: CapabilityResolvedLanguageModel;
   signal: AbortSignal;
+  // Optional per-call output cap before the model's own maxOutputTokens clamp.
+  outputTokenCap?: number;
   now?: () => number;
   buildFirstMessages: () => CapabilityLanguageModelMessage[];
   buildRepairMessages: (input: {
@@ -166,7 +178,9 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   const startedAt = now();
   const metrics = createInitialMetrics(model);
   const captureRawOutput = request.captureRawOutput === true;
-  const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens);
+  const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens, request.outputTokenCap);
+  const unknownContextTotalBudgetTokens =
+    UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS + Math.max(0, requestedMaxTokens - MAX_OUTPUT_TOKENS);
 
   let promptTokens: number | null = null;
   let outputTokens: number | null = null;
@@ -227,7 +241,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       fit.maxTokens < requestedMaxTokens;
     const overUnknownBudget =
       model.maxContext === null &&
-      fit.estimatedTokensBefore + requestedMaxTokens > UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS;
+      fit.estimatedTokensBefore + requestedMaxTokens > unknownContextTotalBudgetTokens;
     if (fit.trimmed || changed || reducedOutput || overUnknownBudget) {
       fail("capacity", CAPACITY_ERROR_MESSAGE);
     }

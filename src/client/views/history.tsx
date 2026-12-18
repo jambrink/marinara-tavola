@@ -681,6 +681,22 @@ export function HistoryView({
           <h5 id="tavola-history-recap-heading">Recap</h5>
           <p>{selectedTurn.recap}</p>
         </section>
+        {selectedTurn.chapterCard ? (
+          <section
+            className="tavola-notice"
+            aria-labelledby="tavola-history-chapter-card-heading"
+            data-testid="history-chapter-card"
+          >
+            <h5 id="tavola-history-chapter-card-heading">{selectedTurn.chapterCard.title}</h5>
+            {selectedTurn.chapterCard.recaps.length > 0 ? (
+              <ul className="tavola-notice-list">
+                {selectedTurn.chapterCard.recaps.map((recap, index) => (
+                  <li key={index}>{recap}</li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        ) : null}
         {selectedTurn.notices.length > 0 ? (
           <section aria-labelledby="tavola-history-notices-heading">
             <h5 id="tavola-history-notices-heading">Notices</h5>
@@ -727,6 +743,42 @@ export function HistoryView({
               <p data-testid="history-gm-push">
                 <span className="tavola-label">Push:</span> {gmTurn.push.threadId}
               </p>
+            ) : null}
+            {gmTurn.direction ? (
+              <p data-testid="history-gm-direction">
+                <span className="tavola-label">Direction:</span> {gmTurn.direction.kind}
+                {gmTurn.direction.threadId ? ` ${gmTurn.direction.threadId}` : ""}
+                {gmTurn.direction.pressureId ? ` ${gmTurn.direction.pressureId}` : ""}
+                {gmTurn.direction.beat ? ` ${gmTurn.direction.beat}` : ""}
+              </p>
+            ) : null}
+            {gmTurn.plan ? (
+              <div data-testid="history-gm-plan">
+                <p>
+                  <span className="tavola-label">Chapter:</span> {gmTurn.plan.chapter ?? 1} ·{" "}
+                  <span className="tavola-label">Chapter start act:</span> {gmTurn.plan.chapterStartAct ?? 0}{" "}
+                  · <span className="tavola-label">Main vacant:</span> {gmTurn.plan.mainVacant ? "yes" : "no"}{" "}
+                  · <span className="tavola-label">Pending chapter end:</span>{" "}
+                  {gmTurn.plan.pendingChapterEnd ?? "none"} ·{" "}
+                  <span className="tavola-label">Closing opportunities:</span>{" "}
+                  {gmTurn.plan.closingOpportunities ?? 0} ·{" "}
+                  <span className="tavola-label">Conclusion due:</span>{" "}
+                  {gmTurn.plan.mainConclusionDue ? "yes" : "no"}
+                </p>
+                <ul className="tavola-notice-list">
+                  {gmTurn.plan.threads.map((thread) => (
+                    <li key={thread.id}>
+                      <span className="tavola-label">
+                        {thread.id}: {thread.title}
+                      </span>{" "}
+                      stage {thread.stage ?? "open"} · stage act {thread.stageAct ?? 0} · last push{" "}
+                      {thread.lastPushAct ?? 0} · conclusion act {thread.conclusionDeliveredAct ?? 0}
+                      {thread.turn ? ` · turn: ${thread.turn}` : ""}
+                      {thread.conclusion ? ` · conclusion: ${thread.conclusion}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
             {gmTiming ? (
               <section aria-labelledby="tavola-history-gm-timing-heading">
@@ -1019,6 +1071,9 @@ export function HistoryView({
                             {isHead ? " · Head" : ""}
                             {node.lost ? " · Lost" : ""}
                             {isSelected ? " · Selected" : ""}
+                            {node.chapterEnd !== null && node.chapterEnd !== undefined
+                              ? ` · Chapter ${node.chapterEnd} complete`
+                              : ""}
                           </span>
                           <span className="tavola-muted">{node.recap}</span>
                         </span>

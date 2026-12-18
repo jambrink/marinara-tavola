@@ -78,6 +78,7 @@ function campaign(overrides = {}) {
     rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
+    chapterSavePointSkips: [],
     createdAt: NOW,
     updatedAt: NOW,
     ...overrides,
@@ -125,6 +126,12 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
         lead: "The lock keeper's ledger.",
         contact: "The ferryman",
         secret: "The guild chair holds the only key.",
+        turn: "The ledger points to the chair.",
+        conclusion: "The chair offers a bargain for the key.",
+        stage: "open",
+        stageAct: 0,
+        lastPushAct: 0,
+        conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
         pushes: 0,
@@ -134,6 +141,13 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
     idleActs: 0,
     actCount: 0,
     lastReplanAttemptStoryPoint: null,
+    chapter: 1,
+    chapterStartAct: 0,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
   };
   base.counters.thread = 1;
   base.npcs = Array.from({ length: npcs }, (_, index) => ({
@@ -181,6 +195,7 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
           lastMoveStoryPoint: 10,
           nudgedStoryPoint: null,
           moves: ["m".repeat(300), "m".repeat(300), "m".repeat(300), "m".repeat(300)],
+          triggerShown: false,
         }));
   base.scene = {
     location: "L".repeat(200),

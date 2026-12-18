@@ -14,6 +14,7 @@ export interface HistoryPathNodeView {
   recap: string;
   createdAt: string;
   lost: boolean;
+  chapterEnd: number | null;
   versionCount: number;
   versionTurnIds: string[];
 }
@@ -156,6 +157,7 @@ export function historyViewFor(input: {
       recap: node.recap,
       createdAt: node.createdAt,
       lost: node.lost === true,
+      chapterEnd: node.chapterEnd,
       versionCount: versionTurnIds.length,
       versionTurnIds,
     });

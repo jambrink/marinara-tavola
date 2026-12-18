@@ -54,6 +54,8 @@ const HIDDEN_TURN_KEYS = [
   "model",
   "planCall",
   "push",
+  "direction",
+  "chapterReplanCopy",
   "plan",
   "threads",
   "promptCharacters",
@@ -235,6 +237,12 @@ export async function runStoryStep(ctx) {
   const normalPlayText = await element.locator('[data-testid="play-screen"]').innerText();
   assert.equal(normalPlayText.includes("HIDDEN_PLAN_HOOK"), false, "normal Play hides the plan hook");
   assert.equal(normalPlayText.includes("HIDDEN_PLAN_SECRET"), false, "normal Play hides plan secrets");
+  assert.equal(normalPlayText.includes("HIDDEN_PLAN_TURN"), false, "normal Play hides thread turns");
+  assert.equal(
+    normalPlayText.includes("HIDDEN_PLAN_CONCLUSION"),
+    false,
+    "normal Play hides thread conclusions",
+  );
   assert.equal(normalPlayText.includes("Story plan (spoilers)"), false, "normal Play hides the plan spoiler");
 
   const openingDetail = await waitForCampaignDetail(
@@ -290,6 +298,16 @@ export async function runStoryStep(ctx) {
     false,
     "public opening turn view hides plan secrets",
   );
+  assert.equal(
+    JSON.stringify(turn).includes("HIDDEN_PLAN_TURN"),
+    false,
+    "public opening turn view hides thread turns",
+  );
+  assert.equal(
+    JSON.stringify(turn).includes("HIDDEN_PLAN_CONCLUSION"),
+    false,
+    "public opening turn view hides thread conclusions",
+  );
   const snapshot = turn?.stateAfter;
   assert.deepEqual(
     snapshot?.npcs?.map((entry) => entry.id),
@@ -337,6 +355,14 @@ export async function runStoryStep(ctx) {
     "opening Records prompt characters recorded",
   );
   assert.equal(openingGm.gm.plan?.hook, SCRIPTED_PLAN.hook, "GM opening turn includes the Story plan");
+  assert.equal(openingGm.gm.plan?.chapter, 1, "GM opening plan starts at chapter 1");
+  assert.equal(openingGm.gm.plan?.threads?.[0]?.stage, "open", "GM opening plan shows the main stage");
+  assert.equal(openingGm.gm.plan?.threads?.[0]?.turn, SCRIPTED_PLAN.threads[0].turn, "GM plan turn");
+  assert.equal(
+    openingGm.gm.plan?.threads?.[0]?.conclusion,
+    SCRIPTED_PLAN.threads[0].conclusion,
+    "GM plan conclusion",
+  );
 
   const startCalls = provider.callsSince(callsBeforeStart);
   const pitchCalls = startCalls.filter((call) => call.callKind === "pitch");
@@ -814,6 +840,13 @@ export async function runStoryStep(ctx) {
   const storyPlanText = await storyPlanDetails.innerText();
   assert.ok(storyPlanText.includes(SCRIPTED_PLAN.hook), "Story plan shows the hidden hook when opened");
   assert.ok(storyPlanText.includes("HIDDEN_PLAN_SECRET"), "Story plan shows thread secrets when opened");
+  assert.ok(storyPlanText.includes("HIDDEN_PLAN_TURN"), "Story plan shows thread turns when opened");
+  assert.ok(
+    storyPlanText.includes("HIDDEN_PLAN_CONCLUSION"),
+    "Story plan shows thread conclusions when opened",
+  );
+  assert.ok(storyPlanText.includes("Chapter:"), "Story plan shows the chapter field when opened");
+  assert.ok(storyPlanText.includes("stage open"), "Story plan shows the main stage when opened");
   await ui.capture("platform-story-story-plan.png", '[data-testid="story-plan-card"]', {
     block: "center",
     mustBeVisible: ['[data-testid="story-plan"]'],

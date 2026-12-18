@@ -235,6 +235,7 @@ import {
   setupStartIntent,
 } from "../src/client/pure.ts";
 import { renderPitch } from "../src/core/setup.ts";
+import { chapterCardTitle } from "../src/core/arcs.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../src/core/transitions.ts";
 import { BACKUP_MAX_BYTES as CORE_BACKUP_MAX_BYTES } from "../src/core/backup.ts";
 import {
@@ -3640,6 +3641,9 @@ test("GM prompt size text keeps character and provider token counts separate", (
   assert.equal(planCallTriggerLabel("opening"), "Opening");
   assert.equal(planCallTriggerLabel("no_thread"), "No live threads");
   assert.equal(planCallTriggerLabel("cold"), "Cold thread");
+  assert.equal(planCallTriggerLabel("chapter"), "Chapter Replan");
+  assert.equal(chapterCardTitle(1), "Chapter 1 complete");
+  assert.equal(chapterCardTitle(2), "Chapter 2 complete");
   assert.equal(jobPhaseLabel("planning"), "Planning the story");
   assert.equal(jobCancelAvailable({ status: "running", phase: "planning" }), true);
   assert.equal(

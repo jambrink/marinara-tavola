@@ -18,6 +18,8 @@ const DEFAULT_OPENING_PLAN = {
         objective: "Main objective",
         lead: "Main lead",
         secret: "Main secret",
+        turn: "Main turn",
+        conclusion: "Main conclusion",
       },
     ],
     pressures: [],
@@ -78,6 +80,7 @@ export function openingOutcome(options) {
     notices: reduced.notices,
     semanticErrors: validation.semanticErrors,
     move: null,
+    chapterEnd: reduced.chapterEnd,
   };
 }
 
@@ -114,6 +117,7 @@ export function actOutcome(options) {
     ...(options.deliveredPushThreadId !== undefined
       ? { deliveredPushThreadId: options.deliveredPushThreadId }
       : {}),
+    ...(options.direction !== undefined ? { direction: options.direction } : {}),
     ...(options.recordsFailed !== undefined ? { recordsFailed: options.recordsFailed } : {}),
     notices: validation.notices,
   });
@@ -129,6 +133,7 @@ export function actOutcome(options) {
     notices: reduced.notices,
     semanticErrors: validation.semanticErrors,
     move: reduced.move,
+    chapterEnd: reduced.chapterEnd,
   };
 }
 
@@ -156,6 +161,7 @@ export function rollOutcome(options) {
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
+    ...(options.direction !== undefined ? { direction: options.direction } : {}),
     notices: validation.notices,
     checkId: options.checkId,
   });
@@ -175,6 +181,7 @@ export function rollOutcome(options) {
     semanticErrors: validation.semanticErrors,
     roll,
     move: reduced.move,
+    chapterEnd: reduced.chapterEnd,
   };
 }
 
@@ -202,6 +209,7 @@ export function backOffOutcome(options) {
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
+    ...(options.direction !== undefined ? { direction: options.direction } : {}),
     notices: validation.notices,
     checkId: options.checkId,
   });
@@ -214,5 +222,6 @@ export function backOffOutcome(options) {
     notices: reduced.notices,
     semanticErrors: validation.semanticErrors,
     move: reduced.move,
+    chapterEnd: reduced.chapterEnd,
   };
 }

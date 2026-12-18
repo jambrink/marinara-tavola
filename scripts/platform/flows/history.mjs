@@ -33,6 +33,8 @@ const HIDDEN_TURN_KEYS = [
   "model",
   "planCall",
   "push",
+  "direction",
+  "chapterReplanCopy",
   "plan",
   "threads",
   "promptCharacters",

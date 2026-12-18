@@ -1,0 +1,183 @@
+import { RULES, type RulesTable } from "./rules.ts";
+import type { ValidatedPressureCreate } from "./response.ts";
+import type { PlanThread, WorldPlan, WorldPressure } from "./world.ts";
+import { selectPushThread } from "./plan.ts";
+
+// Pure story-arc direction selection and chapter helpers. No I/O and no Node
+// imports.
+
+export const TURN_DIRECTION_KINDS = [
+  "pressure_trigger",
+  "closing",
+  "world_resolves",
+  "main_beat",
+  "push",
+] as const;
+export type TurnDirectionKind = (typeof TURN_DIRECTION_KINDS)[number];
+
+export type TurnDirection =
+  | { kind: "pressure_trigger"; pressureId: string }
+  | { kind: "closing"; threadId: string }
+  | { kind: "world_resolves"; threadId: string }
+  | { kind: "main_beat"; threadId: string; beat: "turn" | "conclusion" }
+  | { kind: "push"; threadId: string };
+
+export type DirectionTurnKind = "opening" | "act" | "roll" | "back_off" | "correction";
+
+export function mainThreadOf(plan: WorldPlan): PlanThread | null {
+  if (plan.mainVacant) return null;
+  return plan.threads[0] ?? null;
+}
+
+export function cloneWorldPlan(plan: WorldPlan): WorldPlan {
+  return { ...plan, threads: plan.threads.map((thread) => ({ ...thread })) };
+}
+
+export function mainBeatDue(
+  plan: WorldPlan,
+  actCount: number,
+  rules: RulesTable = RULES,
+): "turn" | "conclusion" | null {
+  const main = mainThreadOf(plan);
+  if (!main) return null;
+  if (main.stage === "open" && actCount - main.stageAct >= rules.direction.mainTurnBeatActs) return "turn";
+  if (
+    main.stage === "turned" &&
+    (plan.mainConclusionDue || actCount - main.stageAct >= rules.direction.mainConclusionBeatActs)
+  ) {
+    return "conclusion";
+  }
+  return null;
+}
+
+export function closingDirectionDue(
+  plan: WorldPlan,
+  actCount: number,
+  rules: RulesTable = RULES,
+): PlanThread | null {
+  const main = mainThreadOf(plan);
+  if (!main) return null;
+  if (main.stage !== "finale" || main.conclusionDeliveredAct <= 0) return null;
+  if (plan.closingDirectionAct !== 0) return null;
+  if (actCount - main.conclusionDeliveredAct < rules.direction.closingDirectionActs) return null;
+  return main;
+}
+
+// After the closing direction and two eligible fresh-act opportunities that
+// did not close the main, the next eligible fresh act sends world_resolves.
+export function worldResolvesDue(plan: WorldPlan): PlanThread | null {
+  const main = mainThreadOf(plan);
+  if (!main) return null;
+  if (main.stage !== "finale" || main.conclusionDeliveredAct <= 0) return null;
+  if (plan.closingDirectionAct === 0) return null;
+  if (plan.closingOpportunities < 2) return null;
+  return main;
+}
+
+export interface DirectionSelectionInput {
+  kind: DirectionTurnKind;
+  plan: WorldPlan;
+  pressures: readonly WorldPressure[];
+  // Current act count: parent plan.actCount plus one for a fresh act.
+  actCount: number;
+  parentIdleActs: number;
+  hasCheckOffer: boolean;
+  moveDelivered: boolean;
+  ancestorMoveDelivered: boolean;
+  pendingMoveOffer: boolean;
+  rules?: RulesTable;
+}
+
+// One DIRECTION per eligible turn, in priority order. A deferred direction
+// changes no state. Evaluated after Decision.
+export function selectTurnDirection(input: DirectionSelectionInput): TurnDirection | null {
+  const rules = input.rules ?? RULES;
+  const eligibleFreshAct = input.kind === "act" && !input.hasCheckOffer && !input.moveDelivered;
+  const eligible123 = eligibleFreshAct || (input.kind === "roll" && !input.moveDelivered);
+  if (eligible123) {
+    const triggered = input.pressures.find(
+      (pressure) => pressure.status === "triggered" && !pressure.triggerShown,
+    );
+    if (triggered) return { kind: "pressure_trigger", pressureId: triggered.id };
+    const closing = closingDirectionDue(input.plan, input.actCount, rules);
+    if (closing) return { kind: "closing", threadId: closing.id };
+    if (eligibleFreshAct) {
+      const worldResolves = worldResolvesDue(input.plan);
+      if (worldResolves) return { kind: "world_resolves", threadId: worldResolves.id };
+    }
+  }
+  const pushWouldHappen =
+    ((input.kind === "act" && !input.hasCheckOffer) || input.kind === "roll") &&
+    !input.moveDelivered &&
+    !input.ancestorMoveDelivered &&
+    !input.pendingMoveOffer &&
+    input.parentIdleActs >= rules.direction.idleActsBeforePush - 1;
+  if (pushWouldHappen) {
+    const beat = mainBeatDue(input.plan, input.actCount, rules);
+    const main = mainThreadOf(input.plan);
+    if (beat !== null && main) {
+      return { kind: "main_beat", threadId: main.id, beat };
+    }
+    if (input.kind === "act" && !input.hasCheckOffer) {
+      const pushed = selectPushThread(input.plan, rules);
+      if (pushed) return { kind: "push", threadId: pushed.id };
+    }
+  }
+  return null;
+}
+
+export function directionThreadId(direction: TurnDirection | null): string | null {
+  if (direction === null) return null;
+  if (
+    direction.kind === "push" ||
+    direction.kind === "main_beat" ||
+    direction.kind === "closing" ||
+    direction.kind === "world_resolves"
+  ) {
+    return direction.threadId;
+  }
+  return null;
+}
+
+// Chapter Replan copy stored on the Turn for regeneration. The plan is the
+// effective plan before Records effects apply.
+export type ChapterReplanCopyMode = "replan" | "promote" | "failed";
+
+export interface ChapterReplanCopy {
+  mode: ChapterReplanCopyMode;
+  plan: WorldPlan;
+  nextThreadCounter: number;
+  closedIds: string[];
+  pressureCreate: ValidatedPressureCreate | null;
+  pressureNotice: "missing" | "limit" | null;
+}
+
+export interface ChapterCard {
+  chapter: number;
+  recaps: string[];
+}
+
+export interface ChapterCardEntry {
+  key: string;
+  recap: string | null | undefined;
+}
+
+// At most four public recap lines from the chapter's first, turn, conclusion,
+// and closing acts, in that order, with missing or repeated entries skipped.
+export function buildChapterCardRecaps(entries: readonly ChapterCardEntry[]): string[] {
+  const seenKeys = new Set<string>();
+  const recaps: string[] = [];
+  for (const entry of entries) {
+    if (seenKeys.has(entry.key)) continue;
+    seenKeys.add(entry.key);
+    const text = typeof entry.recap === "string" ? entry.recap.trim() : "";
+    if (text.length === 0) continue;
+    recaps.push(text);
+    if (recaps.length >= 4) break;
+  }
+  return recaps;
+}
+
+export function chapterCardTitle(chapter: number): string {
+  return `Chapter ${chapter} complete`;
+}

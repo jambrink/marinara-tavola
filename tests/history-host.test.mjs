@@ -11,6 +11,7 @@ import {
   openingRecordsReply,
   proseReply,
   recordsReply,
+  responseOk,
   scriptedChat,
 } from "./host-kit.mjs";
 
@@ -155,4 +156,72 @@ test("history and head moves never rewrite Turns or call the model", async (t) =
       entry.id.startsWith("tavola:turn:"),
   );
   assert.equal(turnWrites.length, 0);
+});
+
+test("branch restore keeps the stage clock state so the next act delivers the same main beat", async (t) => {
+  const records = [openingRecordsReply()];
+  for (let index = 1; index <= 13; index += 1) {
+    records.push(recordsReply({ recap: "Turn " + index + "." }));
+  }
+  let recordsCount = 0;
+  const chat = scriptedChat({
+    plan: () =>
+      responseOk({
+        hook: "Hidden hook.",
+        opening: "Opening scene.",
+        threads: [
+          {
+            title: "Main thread",
+            objective: "Close the chapter.",
+            lead: "A clue",
+            secret: "HIDDEN_SECRET",
+            turn: "HIDDEN_TURN",
+            conclusion: "HIDDEN_CONCLUSION",
+          },
+        ],
+        pressures: [],
+      }),
+    decision: () => decisionReply(null),
+    narrator: () => proseReply("Rain falls."),
+    records: () => {
+      const reply = records[Math.min(recordsCount, records.length - 1)];
+      recordsCount += 1;
+      return reply;
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  let head = await openCampaign(host, campaignId);
+  let eleven = null;
+  for (let index = 1; index <= 12; index += 1) {
+    head = await commitAct(host, campaignId, "req-stage-" + index, head.requestId, {
+      kind: "do",
+      text: "Turn " + index + ".",
+    });
+    if (index === 11) eleven = head;
+  }
+  const beatTurn = host.documents.peek(head.turnId).data;
+  assert.deepEqual(beatTurn.direction, { kind: "main_beat", threadId: "thread:1", beat: "turn" });
+  assert.equal(beatTurn.stateAfter.plan.threads[0].stage, "turned");
+  assert.equal(beatTurn.stateAfter.plan.threads[0].stageAct, 12);
+
+  const branch = await host.invoke("POST", "/campaigns/" + campaignId + "/head", {
+    expectedHeadRequestId: head.requestId,
+    mode: "branch",
+    turnId: eleven.turnId,
+  });
+  assert.equal(branch.status, 200, JSON.stringify(branch.body));
+  const restored = host.documents.peek(eleven.turnId).data;
+  assert.equal(restored.stateAfter.plan.threads[0].stage, "open");
+  assert.equal(restored.stateAfter.plan.chapter, 1);
+  const again = await commitAct(host, campaignId, "req-stage-12-again", eleven.requestId, {
+    kind: "do",
+    text: "Turn 12 again.",
+  });
+  const againTurn = host.documents.peek(again.turnId).data;
+  assert.deepEqual(againTurn.direction, { kind: "main_beat", threadId: "thread:1", beat: "turn" });
+  assert.equal(againTurn.stateAfter.plan.threads[0].stage, "turned");
+  assert.equal(againTurn.stateAfter.plan.threads[0].stageAct, 12);
+  assert.equal(branch.body.headTurn.id, eleven.turnId);
 });

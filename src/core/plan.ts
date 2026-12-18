@@ -23,6 +23,8 @@ export interface PlanThreadDraft {
   lead: string;
   contact?: string;
   secret: string;
+  turn: string;
+  conclusion: string;
 }
 
 export interface PressureDraft {
@@ -68,6 +70,8 @@ function parsePlanThread(
     lead: number;
     contact: number;
     secret: number;
+    turn: number;
+    conclusion: number;
   },
 ): PlanThreadDraft | null {
   if (!isPlainObject(raw)) return null;
@@ -80,7 +84,18 @@ function parsePlanThread(
   const objective = requiredString(raw.objective, limits.objective);
   const lead = requiredString(raw.lead, limits.lead);
   const secret = requiredString(raw.secret, limits.secret);
-  if (title === null || objective === null || lead === null || secret === null) return null;
+  const turn = requiredString(raw.turn, limits.turn);
+  const conclusion = requiredString(raw.conclusion, limits.conclusion);
+  if (
+    title === null ||
+    objective === null ||
+    lead === null ||
+    secret === null ||
+    turn === null ||
+    conclusion === null
+  ) {
+    return null;
+  }
   let contact: string | undefined;
   if (raw.contact !== undefined && raw.contact !== null) {
     if (typeof raw.contact !== "string") return null;
@@ -93,6 +108,8 @@ function parsePlanThread(
     lead,
     ...(contact !== undefined ? { contact } : {}),
     secret,
+    turn,
+    conclusion,
   };
 }
 
@@ -141,6 +158,8 @@ const PLAN_TEXT_LIMITS = Object.freeze({
   lead: PROBE_LIMITS.threadLeadMax,
   contact: PROBE_LIMITS.threadContactMax,
   secret: PROBE_LIMITS.threadSecretMax,
+  turn: PROBE_LIMITS.threadTurnMax,
+  conclusion: PROBE_LIMITS.threadConclusionMax,
 });
 
 const PRESSURE_TEXT_LIMITS = Object.freeze({
@@ -249,6 +268,10 @@ const STARTING_PROGRESS = Object.freeze({
   lastProgressAct: 0,
   pushes: 0 as const,
   inPlay: false,
+  stage: "open" as const,
+  stageAct: 0,
+  lastPushAct: 0,
+  conclusionDeliveredAct: 0,
 });
 
 export function openingPlanFromDraft(
@@ -266,6 +289,8 @@ export function openingPlanFromDraft(
       lead: thread.lead,
       ...(thread.contact !== undefined ? { contact: thread.contact } : {}),
       secret: thread.secret,
+      turn: thread.turn,
+      conclusion: thread.conclusion,
       ...STARTING_PROGRESS,
     };
   });
@@ -277,6 +302,13 @@ export function openingPlanFromDraft(
       idleActs: 0,
       actCount: 0,
       lastReplanAttemptStoryPoint: null,
+      chapter: 1,
+      chapterStartAct: 0,
+      mainVacant: false,
+      pendingChapterEnd: null,
+      closingDirectionAct: 0,
+      closingOpportunities: 0,
+      mainConclusionDue: false,
     },
     nextThreadCounter: Math.max(0, numeric - 1),
   };
@@ -301,18 +333,23 @@ export function pressureFromDraft(
     lastMoveStoryPoint: input.storyPoint,
     nudgedStoryPoint: null,
     moves: [...draft.moves] as PressureMoves,
+    triggerShown: false,
   };
 }
 
-export type ReplanTrigger = "no_thread" | "cold";
+export type ReplanTrigger = "no_thread" | "cold" | "chapter";
 
 export type ReplanEligibility =
   { eligible: true; trigger: ReplanTrigger } | { eligible: false; trigger: null };
 
 // Replan eligibility is derived only from the live plan at a fresh act.
+// A vacant main runs the chapter Replan. Cold Replan excludes the main thread.
 export function deriveReplanEligibility(plan: WorldPlan): ReplanEligibility {
+  if (plan.mainVacant) return { eligible: true, trigger: "chapter" };
   if (plan.threads.length === 0) return { eligible: true, trigger: "no_thread" };
-  if (plan.threads.some((thread) => thread.pushes >= 2)) return { eligible: true, trigger: "cold" };
+  if (plan.threads.some((thread, index) => index > 0 && thread.pushes >= 2)) {
+    return { eligible: true, trigger: "cold" };
+  }
   return { eligible: false, trigger: null };
 }
 
@@ -349,6 +386,7 @@ export interface ReplanApplication {
   revisedIds: string[];
   newIds: string[];
   closedIds: string[];
+  reinsertedIds: string[];
 }
 
 export type ReplanParseResult =
@@ -361,6 +399,8 @@ interface ParsedReplanThread {
   lead: string;
   contact?: string | null;
   secret?: string | null;
+  turn?: string | null;
+  conclusion?: string | null;
   changed: boolean;
 }
 
@@ -368,10 +408,27 @@ function sameOptional(left: string | undefined, right: string | undefined): bool
   return left === right;
 }
 
+function readOptionalThreadText(
+  raw: Record<string, unknown>,
+  key: "contact" | "secret" | "turn" | "conclusion",
+  max: number,
+  path: string,
+  errors: ValidationIssue[],
+): { present: boolean; value: string | null } {
+  if (raw[key] === undefined || raw[key] === null) return { present: false, value: null };
+  if (typeof raw[key] !== "string") {
+    errors.push(issue(`${path}.${key}`, `replan.thread.${key}`, `${key} must be a string.`));
+    return { present: true, value: null };
+  }
+  const text = trimAndTruncateModelText(raw[key] as string, max);
+  return { present: true, value: text.length > 0 ? text : null };
+}
+
 // Replan returns only the desired ordered live set. Existing IDs keep or
 // revise threads, omitted optional text preserves old values, and new threads
-// get the next monotonic IDs. A cold-triggered Replan cannot close protected
-// threads.
+// get the next monotonic IDs. The main stays at index 0 and its title and arc
+// fields are frozen outside the chapter Replan. An omitted in-play side is
+// reinserted. A cold-triggered Replan cannot close protected threads.
 export function parseReplanResponse(
   input: unknown,
   context: {
@@ -397,6 +454,7 @@ export function parseReplanResponse(
   }
   const errors: ValidationIssue[] = [];
   const existingById = new Map(context.plan.threads.map((thread) => [thread.id, thread]));
+  const mainOld = context.plan.mainVacant ? null : (context.plan.threads[0] ?? null);
   const seenIds = new Set<string>();
   const parsed: ParsedReplanThread[] = [];
   for (const [index, raw] of input.threads.entries()) {
@@ -411,7 +469,7 @@ export function parseReplanResponse(
       const text = trimAndTruncateModelText(value, max);
       return text.trim().length > 0 ? text : null;
     };
-    const title = readRequired("title", PROBE_LIMITS.threadTitleMax);
+    let title = readRequired("title", PROBE_LIMITS.threadTitleMax);
     const objective = readRequired("objective", PROBE_LIMITS.objectiveMax);
     const lead = readRequired("lead", PROBE_LIMITS.threadLeadMax);
     if (title === null || objective === null || lead === null) {
@@ -437,46 +495,174 @@ export function parseReplanResponse(
       seenIds.add(raw.id);
       existingId = raw.id;
     }
-    let contact: string | null | undefined;
-    if (raw.contact !== undefined && raw.contact !== null) {
-      if (typeof raw.contact !== "string") {
-        errors.push(issue(`${path}.contact`, "replan.thread.contact", "Contact must be a string."));
-        continue;
-      }
-      const text = trimAndTruncateModelText(raw.contact, PROBE_LIMITS.threadContactMax);
-      if (text.length > 0) contact = text;
-    }
-    let secret: string | null | undefined;
-    if (raw.secret !== undefined && raw.secret !== null) {
-      if (typeof raw.secret !== "string") {
-        errors.push(issue(`${path}.secret`, "replan.thread.secret", "Secret must be a string."));
-        continue;
-      }
-      const text = trimAndTruncateModelText(raw.secret, PROBE_LIMITS.threadSecretMax);
-      if (text.length > 0) secret = text;
-    }
+    const contactRead = readOptionalThreadText(raw, "contact", PROBE_LIMITS.threadContactMax, path, errors);
+    const secretRead = readOptionalThreadText(raw, "secret", PROBE_LIMITS.threadSecretMax, path, errors);
+    const turnRead = readOptionalThreadText(raw, "turn", PROBE_LIMITS.threadTurnMax, path, errors);
+    const conclusionRead = readOptionalThreadText(
+      raw,
+      "conclusion",
+      PROBE_LIMITS.threadConclusionMax,
+      path,
+      errors,
+    );
+    if (errors.some((entry) => entry.path.startsWith(path))) continue;
+    const contact = contactRead.value;
+    const secret = secretRead.value;
+    const turn = turnRead.value;
+    const conclusion = conclusionRead.value;
     if (existingId !== undefined) {
       const old = existingById.get(existingId) as PlanThread;
+      const isLockedMain = mainOld !== null && existingId === mainOld.id && context.trigger !== "chapter";
+      if (isLockedMain) title = old.title;
+      const effectiveSecret = isLockedMain
+        ? old.secret
+        : secret === null || secret === undefined
+          ? old.secret
+          : secret;
+      const effectiveTurn = isLockedMain ? old.turn : turn === null || turn === undefined ? old.turn : turn;
+      const effectiveConclusion = isLockedMain
+        ? old.conclusion
+        : conclusion === null || conclusion === undefined
+          ? old.conclusion
+          : conclusion;
+      const effectiveContact = contact === null || contact === undefined ? old.contact : contact;
       const changed =
         old.title !== title ||
         old.objective !== objective ||
         old.lead !== lead ||
-        (contact !== null && contact !== undefined && !sameOptional(old.contact, contact)) ||
-        (secret !== null && secret !== undefined && old.secret !== secret);
-      parsed.push({ existingId, title, objective, lead, contact, secret, changed });
+        !sameOptional(old.contact, effectiveContact) ||
+        old.secret !== effectiveSecret ||
+        old.turn !== effectiveTurn ||
+        old.conclusion !== effectiveConclusion;
+      parsed.push({
+        existingId,
+        title,
+        objective,
+        lead,
+        contact: effectiveContact ?? null,
+        secret: effectiveSecret,
+        turn: effectiveTurn,
+        conclusion: effectiveConclusion,
+        changed,
+      });
     } else {
       if (secret === undefined || secret === null) {
         errors.push(issue(`${path}.secret`, "replan.thread.secret_required", "A new thread needs a secret."));
         continue;
       }
-      parsed.push({ title, objective, lead, contact, secret, changed: true });
+      if (turn === undefined || turn === null) {
+        errors.push(issue(`${path}.turn`, "replan.thread.turn_required", "A new thread needs a turn."));
+        continue;
+      }
+      if (conclusion === undefined || conclusion === null) {
+        errors.push(
+          issue(
+            `${path}.conclusion`,
+            "replan.thread.conclusion_required",
+            "A new thread needs a conclusion.",
+          ),
+        );
+        continue;
+      }
+      parsed.push({ title, objective, lead, contact, secret, turn, conclusion, changed: true });
     }
   }
   if (errors.length > 0) return { ok: false, errors };
+
+  // Put the existing main back at index 0. Reinsert an omitted main.
+  const reinsertedIds: string[] = [];
+  if (mainOld !== null) {
+    const mainIndex = parsed.findIndex((entry) => entry.existingId === mainOld.id);
+    if (mainIndex === -1) {
+      parsed.unshift({
+        existingId: mainOld.id,
+        title: mainOld.title,
+        objective: mainOld.objective,
+        lead: mainOld.lead,
+        contact: mainOld.contact ?? null,
+        secret: mainOld.secret,
+        turn: mainOld.turn,
+        conclusion: mainOld.conclusion,
+        changed: false,
+      });
+      seenIds.add(mainOld.id);
+      reinsertedIds.push(mainOld.id);
+    } else if (mainIndex > 0) {
+      const [mainEntry] = parsed.splice(mainIndex, 1);
+      if (mainEntry) parsed.unshift(mainEntry);
+    }
+  }
+  // Reinsert omitted in-play side threads at their place in the old plan order.
+  const oldIndexById = new Map(context.plan.threads.map((thread, index) => [thread.id, index]));
+  const parsedIds = new Set(parsed.map((entry) => entry.existingId).filter((id): id is string => !!id));
+  context.plan.threads.forEach((old, oldIndex) => {
+    if (mainOld !== null && old.id === mainOld.id) return;
+    if (!old.inPlay || parsedIds.has(old.id)) return;
+    let insertionIndex = -1;
+    for (let index = 0; index < parsed.length; index += 1) {
+      const existingId = parsed[index]?.existingId;
+      if (existingId === undefined) continue;
+      const existingIndex = oldIndexById.get(existingId);
+      if (existingIndex !== undefined && existingIndex > oldIndex) {
+        insertionIndex = index;
+        break;
+      }
+    }
+    if (insertionIndex === -1) {
+      let lastExisting = -1;
+      for (let index = 0; index < parsed.length; index += 1) {
+        if (parsed[index]?.existingId !== undefined) lastExisting = index;
+      }
+      insertionIndex = lastExisting === -1 ? parsed.length : lastExisting + 1;
+    }
+    parsed.splice(insertionIndex, 0, {
+      existingId: old.id,
+      title: old.title,
+      objective: old.objective,
+      lead: old.lead,
+      contact: old.contact ?? null,
+      secret: old.secret,
+      turn: old.turn,
+      conclusion: old.conclusion,
+      changed: false,
+    });
+    parsedIds.add(old.id);
+    reinsertedIds.push(old.id);
+  });
+  if (parsed.length > rules.caps.planThreads) {
+    let overBy = parsed.length - rules.caps.planThreads;
+    // Over cap: drop new threads first. The main and every in-play side stay.
+    for (let index = parsed.length - 1; index >= 0 && overBy > 0; index -= 1) {
+      const entry = parsed[index];
+      if (!entry || entry.existingId !== undefined) continue;
+      parsed.splice(index, 1);
+      overBy -= 1;
+    }
+    if (overBy > 0) {
+      for (let index = parsed.length - 1; index >= 0 && overBy > 0; index -= 1) {
+        const entry = parsed[index];
+        if (!entry || entry.existingId === undefined) continue;
+        if (mainOld !== null && entry.existingId === mainOld.id) continue;
+        const old = existingById.get(entry.existingId);
+        if (old?.inPlay) continue;
+        parsed.splice(index, 1);
+        overBy -= 1;
+      }
+    }
+    if (overBy > 0) {
+      return {
+        ok: false,
+        errors: [issue("threads", "replan.threads_count", "Replan must return one to three live threads.")],
+      };
+    }
+  }
+  const seenAfterReinsert = new Set(
+    parsed.map((entry) => entry.existingId).filter((id): id is string => !!id),
+  );
   if (context.trigger === "cold") {
     const protectedIds = protectedThreadIdsForColdReplan(context.plan, context.quests);
     for (const protectedId of protectedIds) {
-      if (!seenIds.has(protectedId)) {
+      if (!seenAfterReinsert.has(protectedId)) {
         errors.push(
           issue(
             "threads",
@@ -498,6 +684,9 @@ export function parseReplanResponse(
       const old = existingById.get(entry.existingId) as PlanThread;
       const contact = entry.contact === null || entry.contact === undefined ? old.contact : entry.contact;
       const secret = entry.secret === null || entry.secret === undefined ? old.secret : entry.secret;
+      const turn = entry.turn === null || entry.turn === undefined ? old.turn : entry.turn;
+      const conclusion =
+        entry.conclusion === null || entry.conclusion === undefined ? old.conclusion : entry.conclusion;
       threads.push({
         id: old.id,
         title: entry.title,
@@ -505,6 +694,12 @@ export function parseReplanResponse(
         lead: entry.lead,
         ...(contact !== undefined ? { contact } : {}),
         secret,
+        turn,
+        conclusion,
+        stage: old.stage,
+        stageAct: old.stageAct,
+        lastPushAct: old.lastPushAct,
+        conclusionDeliveredAct: old.conclusionDeliveredAct,
         lastProgressStoryPoint: old.lastProgressStoryPoint,
         lastProgressAct: old.lastProgressAct,
         pushes: 0,
@@ -523,6 +718,8 @@ export function parseReplanResponse(
         lead: entry.lead,
         ...(entry.contact !== undefined && entry.contact !== null ? { contact: entry.contact } : {}),
         secret: entry.secret as string,
+        turn: entry.turn as string,
+        conclusion: entry.conclusion as string,
         ...STARTING_PROGRESS,
       });
     }
@@ -544,23 +741,29 @@ export function parseReplanResponse(
       revisedIds,
       newIds,
       closedIds,
+      reinsertedIds,
     },
   };
 }
 
-// Push selection needs parent.idleActs of at least two; a cold thread
-// (pushes >= 2) is not eligible. Highest lastProgressStoryPoint wins with plan
-// order as the tie breaker. With no progress anywhere, the first non-cold
-// thread is chosen.
+// Ordinary push selection: non-cold live threads, never pushed first, then
+// oldest lastPushAct, then plan order.
 export function selectPushThread(plan: WorldPlan, rules: RulesTable = RULES): PlanThread | null {
   if (plan.threads.length === 0) return null;
-  const nonCold = plan.threads.filter((thread) => thread.pushes < rules.direction.pushesBeforeCold);
+  const nonCold = plan.threads
+    .map((thread, index) => ({ thread, index }))
+    .filter((entry) => entry.thread.pushes < rules.direction.pushesBeforeCold);
   if (nonCold.length === 0) return null;
-  let best = nonCold[0] as PlanThread;
-  for (const thread of nonCold.slice(1)) {
-    if (thread.lastProgressStoryPoint > best.lastProgressStoryPoint) best = thread;
-  }
-  return best;
+  nonCold.sort((left, right) => {
+    const leftNever = left.thread.lastPushAct === 0;
+    const rightNever = right.thread.lastPushAct === 0;
+    if (leftNever !== rightNever) return leftNever ? -1 : 1;
+    if (left.thread.lastPushAct !== right.thread.lastPushAct) {
+      return left.thread.lastPushAct - right.thread.lastPushAct;
+    }
+    return left.index - right.index;
+  });
+  return nonCold[0]?.thread ?? null;
 }
 
 export function isPushTurnEligible(input: {
@@ -581,25 +784,480 @@ export function isPushTurnEligible(input: {
   return selectPushThread(input.plan, rules);
 }
 
+// Chapter Replan output: a new main at index 0 (new or reused in-play side),
+// revised or dropped sides, and an optional pressure parsed like the opening
+// pressure.
+export interface ChapterReplanApplication {
+  plan: WorldPlan;
+  nextThreadCounter: number;
+  closedIds: string[];
+  newIds: string[];
+  reusedMainId: string | null;
+  pressure: PressureDraft | null;
+  pressureMissing: boolean;
+  salvageSummary: string | null;
+}
+
+export type ChapterReplanParseResult =
+  { ok: true; application: ChapterReplanApplication } | { ok: false; errors: ValidationIssue[] };
+
+export function parseChapterReplanResponse(
+  input: unknown,
+  context: {
+    plan: WorldPlan;
+    counters: WorldCounters;
+    actCount: number;
+    rules?: RulesTable;
+  },
+): ChapterReplanParseResult {
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [issue("", "chapter_replan.type", "The chapter Replan response must be a JSON object.")],
+    };
+  }
+  const rules = context.rules ?? RULES;
+  if (
+    !Array.isArray(input.threads) ||
+    input.threads.length < 1 ||
+    input.threads.length > rules.caps.planThreads
+  ) {
+    return {
+      ok: false,
+      errors: [
+        issue(
+          "threads",
+          "chapter_replan.threads_count",
+          "The chapter Replan must return one to three live threads.",
+        ),
+      ],
+    };
+  }
+  const existingById = new Map(context.plan.threads.map((thread) => [thread.id, thread]));
+  const notes: string[] = [];
+  let droppedCount = 0;
+  const readThreadText = (
+    raw: Record<string, unknown>,
+    key: string,
+    max: number,
+    path: string,
+    errors: ValidationIssue[],
+    required: boolean,
+  ): string | null | undefined => {
+    if (raw[key] === undefined || raw[key] === null) {
+      if (!required) return null;
+      errors.push(issue(`${path}.${key}`, "chapter_replan.thread.field", `${key} is required.`));
+      return undefined;
+    }
+    if (typeof raw[key] !== "string") {
+      errors.push(issue(`${path}.${key}`, "chapter_replan.thread.field", `${key} must be a string.`));
+      return undefined;
+    }
+    const text = trimAndTruncateModelText(raw[key] as string, max);
+    if (text.trim().length === 0) {
+      if (!required) return null;
+      errors.push(issue(`${path}.${key}`, "chapter_replan.thread.field", `${key} is required.`));
+      return undefined;
+    }
+    return text;
+  };
+
+  const mainErrors: ValidationIssue[] = [];
+  const mainRaw = input.threads[0];
+  if (!isPlainObject(mainRaw)) {
+    return {
+      ok: false,
+      errors: [issue("threads[0]", "chapter_replan.main_invalid", "The first thread must be the new main.")],
+    };
+  }
+  const mainTitle = readThreadText(
+    mainRaw,
+    "title",
+    PROBE_LIMITS.threadTitleMax,
+    "threads[0]",
+    mainErrors,
+    true,
+  );
+  const mainObjective = readThreadText(
+    mainRaw,
+    "objective",
+    PROBE_LIMITS.objectiveMax,
+    "threads[0]",
+    mainErrors,
+    true,
+  );
+  const mainLead = readThreadText(
+    mainRaw,
+    "lead",
+    PROBE_LIMITS.threadLeadMax,
+    "threads[0]",
+    mainErrors,
+    true,
+  );
+  const mainSecret = readThreadText(
+    mainRaw,
+    "secret",
+    PROBE_LIMITS.threadSecretMax,
+    "threads[0]",
+    mainErrors,
+    true,
+  );
+  const mainTurn = readThreadText(
+    mainRaw,
+    "turn",
+    PROBE_LIMITS.threadTurnMax,
+    "threads[0]",
+    mainErrors,
+    true,
+  );
+  const mainConclusion = readThreadText(
+    mainRaw,
+    "conclusion",
+    PROBE_LIMITS.threadConclusionMax,
+    "threads[0]",
+    mainErrors,
+    true,
+  );
+  const mainContact = readThreadText(
+    mainRaw,
+    "contact",
+    PROBE_LIMITS.threadContactMax,
+    "threads[0]",
+    mainErrors,
+    false,
+  );
+  let reusedMainId: string | null = null;
+  if (mainRaw.id !== undefined && mainRaw.id !== null) {
+    if (typeof mainRaw.id !== "string" || !THREAD_ID_PATTERN.test(mainRaw.id)) {
+      mainErrors.push(issue("threads[0].id", "chapter_replan.main_invalid", "Main thread id is not valid."));
+    } else {
+      const existing = existingById.get(mainRaw.id);
+      if (!existing || !existing.inPlay) {
+        mainErrors.push(
+          issue(
+            "threads[0].id",
+            "chapter_replan.main_invalid",
+            "The reused main must be an in-play side thread.",
+          ),
+        );
+      } else {
+        reusedMainId = mainRaw.id;
+      }
+    }
+  }
+  if (
+    mainErrors.length > 0 ||
+    mainTitle === undefined ||
+    mainObjective === undefined ||
+    mainLead === undefined ||
+    mainSecret === undefined ||
+    mainTurn === undefined ||
+    mainConclusion === undefined ||
+    mainContact === undefined
+  ) {
+    return {
+      ok: false,
+      errors:
+        mainErrors.length > 0
+          ? mainErrors
+          : [issue("threads[0]", "chapter_replan.main_invalid", "The new main thread is not valid.")],
+    };
+  }
+
+  let nextThreadCounter = context.counters.thread;
+  const newIds: string[] = [];
+  let mainId: string;
+  let mainThread: PlanThread;
+  const mainTitleText = mainTitle as string;
+  const mainObjectiveText = mainObjective as string;
+  const mainLeadText = mainLead as string;
+  const mainSecretText = mainSecret as string;
+  const mainTurnText = mainTurn as string;
+  const mainConclusionText = mainConclusion as string;
+  if (reusedMainId !== null) {
+    const old = existingById.get(reusedMainId) as PlanThread;
+    mainId = old.id;
+    mainThread = {
+      id: old.id,
+      title: mainTitleText,
+      objective: mainObjectiveText,
+      lead: mainLeadText,
+      ...(mainContact !== null
+        ? { contact: mainContact }
+        : old.contact !== undefined
+          ? { contact: old.contact }
+          : {}),
+      secret: mainSecretText,
+      turn: mainTurnText,
+      conclusion: mainConclusionText,
+      stage: "open",
+      stageAct: context.actCount,
+      lastPushAct: old.lastPushAct,
+      conclusionDeliveredAct: 0,
+      lastProgressStoryPoint: old.lastProgressStoryPoint,
+      lastProgressAct: old.lastProgressAct,
+      pushes: 0,
+      inPlay: old.inPlay,
+    };
+  } else {
+    nextThreadCounter += 1;
+    mainId = `thread:${nextThreadCounter}`;
+    newIds.push(mainId);
+    mainThread = {
+      id: mainId,
+      title: mainTitleText,
+      objective: mainObjectiveText,
+      lead: mainLeadText,
+      ...(mainContact !== null ? { contact: mainContact } : {}),
+      secret: mainSecretText,
+      turn: mainTurnText,
+      conclusion: mainConclusionText,
+      ...STARTING_PROGRESS,
+      stageAct: context.actCount,
+    };
+  }
+
+  const threads: PlanThread[] = [mainThread];
+  const usedIds = new Set<string>();
+  if (reusedMainId !== null) usedIds.add(reusedMainId);
+  for (let index = 1; index < input.threads.length; index += 1) {
+    const path = `threads[${index}]`;
+    const raw = input.threads[index];
+    if (!isPlainObject(raw)) {
+      droppedCount += 1;
+      continue;
+    }
+    if (threads.length >= rules.caps.planThreads) {
+      droppedCount += 1;
+      continue;
+    }
+    const sideErrors: ValidationIssue[] = [];
+    const title = readThreadText(raw, "title", PROBE_LIMITS.threadTitleMax, path, sideErrors, true);
+    const objective = readThreadText(raw, "objective", PROBE_LIMITS.objectiveMax, path, sideErrors, true);
+    const lead = readThreadText(raw, "lead", PROBE_LIMITS.threadLeadMax, path, sideErrors, true);
+    if (title === undefined || objective === undefined || lead === undefined || sideErrors.length > 0) {
+      droppedCount += 1;
+      continue;
+    }
+    const sideTitle = title as string;
+    const sideObjective = objective as string;
+    const sideLead = lead as string;
+    let existingId: string | undefined;
+    if (raw.id !== undefined && raw.id !== null) {
+      if (
+        typeof raw.id !== "string" ||
+        !THREAD_ID_PATTERN.test(raw.id) ||
+        !existingById.has(raw.id) ||
+        usedIds.has(raw.id) ||
+        raw.id === mainId
+      ) {
+        droppedCount += 1;
+        continue;
+      }
+      existingId = raw.id;
+    }
+    if (existingId !== undefined) {
+      const old = existingById.get(existingId) as PlanThread;
+      const contact = readThreadText(raw, "contact", PROBE_LIMITS.threadContactMax, path, sideErrors, false);
+      const secret = readThreadText(raw, "secret", PROBE_LIMITS.threadSecretMax, path, sideErrors, false);
+      const turn = readThreadText(raw, "turn", PROBE_LIMITS.threadTurnMax, path, sideErrors, false);
+      const conclusion = readThreadText(
+        raw,
+        "conclusion",
+        PROBE_LIMITS.threadConclusionMax,
+        path,
+        sideErrors,
+        false,
+      );
+      if (sideErrors.length > 0) {
+        droppedCount += 1;
+        continue;
+      }
+      usedIds.add(existingId);
+      threads.push({
+        id: old.id,
+        title: sideTitle,
+        objective: sideObjective,
+        lead: sideLead,
+        ...(contact !== null && contact !== undefined
+          ? { contact }
+          : old.contact !== undefined
+            ? { contact: old.contact }
+            : {}),
+        secret: secret ?? old.secret,
+        turn: turn ?? old.turn,
+        conclusion: conclusion ?? old.conclusion,
+        stage: old.stage,
+        stageAct: old.stageAct,
+        lastPushAct: old.lastPushAct,
+        conclusionDeliveredAct: old.conclusionDeliveredAct,
+        lastProgressStoryPoint: old.lastProgressStoryPoint,
+        lastProgressAct: old.lastProgressAct,
+        pushes: 0,
+        inPlay: old.inPlay,
+      });
+    } else {
+      const contact = readThreadText(raw, "contact", PROBE_LIMITS.threadContactMax, path, sideErrors, false);
+      const secret = readThreadText(raw, "secret", PROBE_LIMITS.threadSecretMax, path, sideErrors, true);
+      const turn = readThreadText(raw, "turn", PROBE_LIMITS.threadTurnMax, path, sideErrors, true);
+      const conclusion = readThreadText(
+        raw,
+        "conclusion",
+        PROBE_LIMITS.threadConclusionMax,
+        path,
+        sideErrors,
+        true,
+      );
+      if (
+        sideErrors.length > 0 ||
+        secret === undefined ||
+        secret === null ||
+        turn === undefined ||
+        turn === null ||
+        conclusion === undefined ||
+        conclusion === null
+      ) {
+        droppedCount += 1;
+        continue;
+      }
+      nextThreadCounter += 1;
+      const id = `thread:${nextThreadCounter}`;
+      newIds.push(id);
+      threads.push({
+        id,
+        title: sideTitle,
+        objective: sideObjective,
+        lead: sideLead,
+        ...(contact !== null && contact !== undefined ? { contact } : {}),
+        secret: secret as string,
+        turn: turn as string,
+        conclusion: conclusion as string,
+        ...STARTING_PROGRESS,
+      });
+    }
+  }
+
+  let pressure: PressureDraft | null = null;
+  let pressureMissing = false;
+  if (input.pressures === undefined || input.pressures === null) {
+    pressureMissing = true;
+  } else if (!Array.isArray(input.pressures)) {
+    pressureMissing = true;
+    notes.push("pressures");
+  } else {
+    const valid: PressureDraft[] = [];
+    for (const rawPressure of input.pressures) {
+      const parsed = parsePlanPressure(rawPressure, PRESSURE_TEXT_LIMITS);
+      if (parsed !== null) valid.push(parsed);
+    }
+    if (valid.length > 1) {
+      notes.push(`${valid.length - 1} extra pressure${valid.length - 1 === 1 ? "" : "s"}`);
+    }
+    if (valid[0] !== undefined) pressure = valid[0];
+    else pressureMissing = true;
+  }
+  if (input.pressures !== undefined && input.pressures !== null && !Array.isArray(input.pressures)) {
+    droppedCount += 1;
+  }
+
+  const closedIds = context.plan.threads
+    .filter((thread) => thread.id !== mainId && !usedIds.has(thread.id))
+    .map((thread) => thread.id);
+  const plan: WorldPlan = {
+    ...context.plan,
+    threads,
+    mainVacant: false,
+    chapterStartAct: context.actCount,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
+    lastReplanAttemptStoryPoint: null,
+  };
+  const parts: string[] = [];
+  if (notes.length > 0) parts.push(notes.slice(0, 8).join(", "));
+  if (droppedCount > 0) parts.push(`${droppedCount} optional item${droppedCount === 1 ? "" : "s"} dropped`);
+  return {
+    ok: true,
+    application: {
+      plan,
+      nextThreadCounter,
+      closedIds,
+      newIds,
+      reusedMainId,
+      pressure,
+      pressureMissing,
+      salvageSummary: parts.length > 0 ? `Chapter Replan salvage: ${parts.join("; ")}.` : null,
+    },
+  };
+}
+
+// Promotion fallback: the most recently pushed side thread, with plan order as
+// the tie breaker. Returns null when no side thread is live.
+export function selectPromotionThread(plan: WorldPlan): PlanThread | null {
+  if (plan.threads.length === 0) return null;
+  let best = plan.threads[0] as PlanThread;
+  let bestIndex = 0;
+  plan.threads.forEach((thread, index) => {
+    if (index === 0) return;
+    if (thread.lastPushAct > best.lastPushAct) {
+      best = thread;
+      bestIndex = index;
+    }
+  });
+  return bestIndex >= 0 ? best : null;
+}
+
+export function promoteSideToMain(
+  plan: WorldPlan,
+  threadId: string,
+  actCount: number,
+): { plan: WorldPlan; promoted: boolean } {
+  const index = plan.threads.findIndex((thread) => thread.id === threadId);
+  if (index === -1) return { plan, promoted: false };
+  const chosen = plan.threads[index] as PlanThread;
+  const rest = plan.threads.filter((thread) => thread.id !== threadId);
+  const promotedMain: PlanThread = {
+    ...chosen,
+    stage: "open",
+    stageAct: actCount,
+    conclusionDeliveredAct: 0,
+    pushes: 0,
+  };
+  return {
+    plan: {
+      ...plan,
+      threads: [promotedMain, ...rest],
+      mainVacant: false,
+      chapterStartAct: actCount,
+      pendingChapterEnd: null,
+      closingDirectionAct: 0,
+      closingOpportunities: 0,
+      mainConclusionDue: false,
+      lastReplanAttemptStoryPoint: null,
+    },
+    promoted: true,
+  };
+}
+
 // Acts after the opening before side threads unlock to the Narrator.
 export const NARRATOR_SIDE_THREAD_UNLOCK_ACTS = 5;
 
 // The Narrator STORY PLAN shows the main thread, threads already inPlay, and
 // the pushed thread. A side thread is unlocked after five acts with the main
-// thread in play, or when the main thread is cold. Pure and deterministic.
+// thread in play. A cold main resets its pushes to zero, so pushes alone never
+// unlock sides. While the main is vacant no thread counts as main. Pure and
+// deterministic.
 export function narratorVisiblePlanThreads(
   plan: WorldPlan | null | undefined,
   pushThreadId: string | null | undefined,
-  rules: RulesTable = RULES,
 ): PlanThread[] {
   if (!plan || plan.threads.length === 0) return [];
-  const main = plan.threads[0] as PlanThread;
-  const sideUnlocked =
-    (main.inPlay && plan.actCount >= NARRATOR_SIDE_THREAD_UNLOCK_ACTS) ||
-    main.pushes >= rules.direction.pushesBeforeCold;
+  const main = plan.mainVacant ? null : (plan.threads[0] ?? null);
+  const sideUnlocked = main !== null && main.inPlay && plan.actCount >= NARRATOR_SIDE_THREAD_UNLOCK_ACTS;
   const visible: PlanThread[] = [];
   plan.threads.forEach((thread, index) => {
-    if (index === 0 || thread.inPlay || thread.id === pushThreadId || sideUnlocked) {
+    if ((index === 0 && main !== null) || thread.inPlay || thread.id === pushThreadId || sideUnlocked) {
       visible.push(thread);
     }
   });

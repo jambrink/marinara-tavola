@@ -38,6 +38,7 @@ export interface ProgressNode {
   rulesVersion: number;
   offeredCheckId: string | null;
   revealedCheckId: string | null;
+  chapterEnd: number | null;
   lost?: true;
 }
 
@@ -63,6 +64,7 @@ export function progressNodeFromTurn(turn: TurnDocument): ProgressNode {
     rulesVersion: turn.rulesVersion,
     offeredCheckId,
     revealedCheckId,
+    chapterEnd: turn.chapterEnd,
   };
 }
 
@@ -131,6 +133,7 @@ const NODE_KEYS = [
   "rulesVersion",
   "offeredCheckId",
   "revealedCheckId",
+  "chapterEnd",
   "lost",
 ] as const;
 const INFLIGHT_KEYS = [
@@ -301,6 +304,15 @@ export function validateProgressDocument(
           ),
         );
       }
+      if (raw.chapterEnd !== null && !isIntegerInRange(raw.chapterEnd, 1, 1_000_000_000)) {
+        recordErrors.push(
+          issue(
+            `${path}.chapterEnd`,
+            "chapterEnd.invalid",
+            "Chapter end must be null or a positive integer.",
+          ),
+        );
+      }
       if (raw.lost !== undefined && raw.lost !== true) {
         recordErrors.push(issue(`${path}.lost`, "lost.invalid", "Lost marker must be true when present."));
       }
@@ -319,6 +331,7 @@ export function validateProgressDocument(
           rulesVersion: raw.rulesVersion as number,
           offeredCheckId: (raw.offeredCheckId as string | null | undefined) ?? null,
           revealedCheckId: (raw.revealedCheckId as string | null | undefined) ?? null,
+          chapterEnd: (raw.chapterEnd as number | null | undefined) ?? null,
           ...(raw.lost === true ? { lost: true as const } : {}),
         });
         nodeIds.add(raw.turnId as string);

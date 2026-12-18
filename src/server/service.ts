@@ -527,6 +527,12 @@ export class TavolaService {
     }
   }
 
+  private chapterSavePointSkipped(campaign: Campaign, turn: TurnDocument): boolean {
+    if (turn.chapterEnd === null) return false;
+    if (campaign.savePoints.some((entry) => entry.turnId === turn.id)) return false;
+    return campaign.chapterSavePointSkips.includes(turn.id);
+  }
+
   // The check panel needs the offering Turn's public action even when the head
   // is a correction that copies the pending check. Find the nearest ancestor
   // Progress node that offered this check, then read its public action.
@@ -619,7 +625,9 @@ export class TavolaService {
         if (!turnRead.ok) {
           if (turnRead.reason !== "not_found") return unsupportedCampaign(turnRead.reason);
         } else if (turnRead.turn.campaignId === id) {
-          headTurn = turnView(turnRead.turn, await this.checkActionForTurn(progress, turnRead.turn));
+          headTurn = turnView(turnRead.turn, await this.checkActionForTurn(progress, turnRead.turn), {
+            chapterSavePointSkipped: this.chapterSavePointSkipped(read.campaign, turnRead.turn),
+          });
         }
       }
       const state: CampaignState = activeJobId
@@ -1263,7 +1271,9 @@ export class TavolaService {
             status: "unchanged",
             headTurnId: headNode.turnId,
             headRequestId: headNode.requestId,
-            headTurn: turnView(targetRead.turn, await this.checkActionForTurn(progress, targetRead.turn)),
+            headTurn: turnView(targetRead.turn, await this.checkActionForTurn(progress, targetRead.turn), {
+              chapterSavePointSkipped: this.chapterSavePointSkipped(campaign, targetRead.turn),
+            }),
           },
         };
       }
@@ -1291,7 +1301,9 @@ export class TavolaService {
           status: "moved",
           headTurnId: targetNode.turnId,
           headRequestId: targetNode.requestId,
-          headTurn: turnView(targetRead.turn, await this.checkActionForTurn(nextProgress, targetRead.turn)),
+          headTurn: turnView(targetRead.turn, await this.checkActionForTurn(nextProgress, targetRead.turn), {
+            chapterSavePointSkipped: this.chapterSavePointSkipped(campaign, targetRead.turn),
+          }),
         },
       };
     });
@@ -1470,7 +1482,9 @@ export class TavolaService {
         return { status: 404, body: { error: "not_found", message: "Turn not found." } };
       }
       const body: Record<string, unknown> = {
-        turn: turnView(turnRead.turn, await this.checkActionForTurn(progressRead.progress, turnRead.turn)),
+        turn: turnView(turnRead.turn, await this.checkActionForTurn(progressRead.progress, turnRead.turn), {
+          chapterSavePointSkipped: this.chapterSavePointSkipped(read.campaign, turnRead.turn),
+        }),
       };
       if (query?.gm === "1") body.gm = turnGmView(turnRead.turn);
       return { status: 200, body };

@@ -114,6 +114,7 @@ export interface Campaign {
   rulesVersion: number;
   lifecycle: "ready" | "importing";
   savePoints: Array<{ id: string; name: string; turnId: string; createdAt: string }>;
+  chapterSavePointSkips?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -149,6 +150,7 @@ export interface HistoryPathNode {
   recap: string;
   createdAt: string;
   lost: boolean;
+  chapterEnd?: number | null;
   versionCount: number;
   versionTurnIds: string[];
 }
@@ -351,6 +353,8 @@ export interface TurnView {
   recap: string;
   suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
+  chapterEnd?: number | null;
+  chapterCard?: { chapter: number; title: string; recaps: string[] } | null;
   stateAfter: PublicWorldSnapshot;
   model: TurnModelView | null;
 }
@@ -373,6 +377,7 @@ export interface TurnPlansPressure {
   cadence: number;
   lastMoveStoryPoint: number;
   nudgedStoryPoint: number | null;
+  triggerShown?: boolean;
 }
 
 export interface TurnPlansMove {
@@ -406,6 +411,12 @@ export interface TurnPlansThread {
   lead: string;
   contact?: string;
   secret: string;
+  turn?: string;
+  conclusion?: string;
+  stage?: "open" | "turned" | "finale" | string;
+  stageAct?: number;
+  lastPushAct?: number;
+  conclusionDeliveredAct?: number;
   lastProgressStoryPoint: number;
   lastProgressAct: number;
   pushes: 0 | 1 | 2;
@@ -419,6 +430,13 @@ export interface TurnPlansPlan {
   idleActs: number;
   actCount: number;
   lastReplanAttemptStoryPoint: number | null;
+  chapter?: number;
+  chapterStartAct?: number;
+  mainVacant?: boolean;
+  pendingChapterEnd?: string | null;
+  closingDirectionAct?: number;
+  closingOpportunities?: 0 | 1 | 2;
+  mainConclusionDue?: boolean;
 }
 
 export interface TurnPlansFact {
@@ -507,6 +525,9 @@ export interface TurnGmView {
   records: TurnGmRecords | null;
   planCall: TurnGmPlanCall | null;
   push?: { threadId: string } | null;
+  direction?: { kind: string; threadId?: string; pressureId?: string; beat?: string } | null;
+  chapterEnd?: number | null;
+  plan?: TurnPlansPlan;
   notices: TurnGmNotice[];
 }
 

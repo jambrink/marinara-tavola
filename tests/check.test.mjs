@@ -59,6 +59,8 @@ function opening() {
             objective: "Main objective",
             lead: "Main lead",
             secret: "Main secret",
+            turn: "Main turn",
+            conclusion: "Main conclusion",
           },
         ],
         pressures: [

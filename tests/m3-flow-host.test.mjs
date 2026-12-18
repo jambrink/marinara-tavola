@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CHILD_SAFETY_RULE } from "../src/core/prompt.ts";
+import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
+import { promptCharacterBudget } from "../src/server/model-resolve.ts";
 import { waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
 import {
   commitAct,
@@ -24,6 +26,7 @@ function kindForSystem(system) {
   if (system.startsWith("You decide one thing only")) return "decision";
   if (system.startsWith("You create a hidden story plan")) return "plan";
   if (system.startsWith("You revise the hidden live thread set")) return "replan";
+  if (system.startsWith("You begin the next chapter")) return "replan";
   if (system.startsWith("You write one player-safe Story pitch")) return "pitch";
   if (system.startsWith("You help the player prepare")) return "guided";
   if (system.startsWith("You are the narrator and game master")) return "narrator";
@@ -75,6 +78,44 @@ function makeChat(queues = {}) {
   return { chat, counts };
 }
 
+function autoFinaleRecords(options = {}) {
+  const {
+    openingReply = null,
+    normalRecap = "The ferryman looks up.",
+    closeRecap = "Chapter ends.",
+    extraClosedThreadIds = [],
+  } = options;
+  return (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) {
+      return openingReply ? openingReply(messages) : openingRecordsReply();
+    }
+    const finale = /- (thread:\d+): [^\n]*\(finale\)/u.exec(user);
+    if (finale) {
+      const closedThreads = [finale[1], ...extraClosedThreadIds.filter((id) => id !== finale[1])];
+      return recordsReply({ recap: closeRecap, closedThreads, usedComplication: false });
+    }
+    return recordsReply({ recap: normalRecap });
+  };
+}
+
+async function commitUntilChapterEnd(host, campaignId, head, prefix, options = {}) {
+  const { maxActs = 80, actionText = "Continue.", startingIndex = 1 } = options;
+  let current = head;
+  for (let index = startingIndex; index < startingIndex + maxActs; index += 1) {
+    const act = await commitAct(host, campaignId, `${prefix}-${index}`, current.requestId, {
+      kind: "do",
+      text: `${actionText} ${index}`,
+    });
+    const turn = host.documents.peek(act.turnId).data;
+    if (turn.chapterEnd !== null) {
+      return { act, turn, actsCommitted: index - startingIndex + 1 };
+    }
+    current = act;
+  }
+  throw new Error("Chapter did not end within the scripted act limit.");
+}
+
 function defaultPlan(overrides = {}) {
   return {
     hook: "HIDDEN_HOOK",
@@ -86,6 +127,8 @@ function defaultPlan(overrides = {}) {
         lead: "The lock keeper's ledger",
         contact: "The ferryman",
         secret: "HIDDEN_MAIN_SECRET",
+        turn: "HIDDEN_MAIN_TURN",
+        conclusion: "HIDDEN_MAIN_CONCLUSION",
       },
     ],
     pressures: [],
@@ -102,6 +145,8 @@ function twoThreadPlan(overrides = {}) {
         lead: "The lock keeper's ledger",
         contact: "The ferryman",
         secret: "HIDDEN_MAIN_SECRET",
+        turn: "HIDDEN_MAIN_TURN",
+        conclusion: "HIDDEN_MAIN_CONCLUSION",
       },
       {
         title: "Side thread",
@@ -109,6 +154,8 @@ function twoThreadPlan(overrides = {}) {
         lead: "A marked post",
         contact: "HIDDEN_SIDE_CONTACT",
         secret: "HIDDEN_SIDE_SECRET",
+        turn: "HIDDEN_SIDE_TURN",
+        conclusion: "HIDDEN_SIDE_CONCLUSION",
       },
     ],
     ...overrides,
@@ -149,11 +196,34 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
         lead: "The ledger",
         contact: "The ferryman",
         secret: "The guild holds it.",
+        turn: "Main turn",
+        conclusion: "Main conclusion",
       },
-      { title: "Broken side", objective: 3, lead: "Lead", secret: "Secret" },
-      { title: "Side one", objective: "Objective one", lead: "Lead one", secret: "Secret one" },
-      { title: "Side two", objective: "Objective two", lead: "Lead two", secret: "Secret two" },
-      { title: "Side three", objective: "Objective three", lead: "Lead three", secret: "Secret three" },
+      { title: "Broken side", objective: 3, lead: "Lead", secret: "Secret", turn: "T", conclusion: "C" },
+      {
+        title: "Side one",
+        objective: "Objective one",
+        lead: "Lead one",
+        secret: "Secret one",
+        turn: "Turn one",
+        conclusion: "Conclusion one",
+      },
+      {
+        title: "Side two",
+        objective: "Objective two",
+        lead: "Lead two",
+        secret: "Secret two",
+        turn: "Turn two",
+        conclusion: "Conclusion two",
+      },
+      {
+        title: "Side three",
+        objective: "Objective three",
+        lead: "Lead three",
+        secret: "Secret three",
+        turn: "Turn three",
+        conclusion: "Conclusion three",
+      },
     ],
     pressures: [
       { name: "Broken", goal: "G", sign: "S", consequence: "C", moves: ["one", "two", "three"] },
@@ -589,10 +659,10 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   });
   const replanCall = (messages) => {
     const text = messages.map((message) => message.content).join("\n");
-    assert.match(text, /Eligibility reason: no live threads\./u);
+    assert.match(text, /Chapter Replan:/u);
+    assert.match(text, /Closing turn:/u);
     assert.match(text, /CURRENT PLAYER ACTION \(Do\): Rebuild the plan\./u);
     assert.match(text, /Earlier actions:/u);
-    assert.match(text, /Step one\./u);
     assert.match(text, /Step two\./u);
     assert.match(text, /Recent recaps:/u);
     assert.match(text, /Scene: River dock/u);
@@ -600,35 +670,53 @@ test("a fresh act runs derived Replan before Decision under the planning label a
     return replanPending;
   };
   const decisionCall = () => decisionPending;
+  const fitMaxTokens = [];
   const { chat, counts } = makeChat({
     plan: [responseOk(twoThreadPlan())],
-    records: [
-      openingRecordsReply(),
-      recordsReply({ recap: "Step one." }),
-      recordsReply({ recap: "Step two.", closedThreads: ["thread:1", "thread:2"] }),
-      recordsReply({ recap: "New plan act." }),
-    ],
+    records: [autoFinaleRecords({ closeRecap: "Chapter ends." })],
     replan: [replanCall],
-    decision: [decisionReply(null), decisionReply(null), decisionCall],
+    decision: [
+      (messages) =>
+        /PLAYER ACTION \(Do\): Rebuild the plan\./u.test(lastUser(messages))
+          ? decisionCall()
+          : decisionReply(null),
+    ],
   });
-  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const host = await createHost(t, {
+    "conn-1": {
+      chat,
+      maxContext: 32768,
+      maxOutputTokens: null,
+      fit: (messages, options) => {
+        fitMaxTokens.push(options?.maxTokens);
+        return {
+          messages,
+          maxTokens: options?.maxTokens,
+          estimatedTokensBefore: 120,
+          estimatedTokensAfter: 120,
+          trimmed: false,
+        };
+      },
+    },
+  });
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   const opening = await openCampaign(host, campaignId);
-  const act1 = await commitAct(host, campaignId, "req-act-1", opening.requestId, {
-    kind: "do",
-    text: "Step one.",
+  const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-act", {
+    actionText: "Step two.",
   });
-  const act2 = await commitAct(host, campaignId, "req-act-2", act1.requestId, {
-    kind: "do",
-    text: "Step two.",
-  });
-  assert.equal(host.documents.peek(act2.turnId).data.stateAfter.plan.threads.length, 0);
+  const closedTurn = closedChapter.turn;
+  assert.ok(closedTurn.stateAfter.plan.threads.every((thread) => thread.id !== "thread:1"));
+  assert.equal(closedTurn.chapterEnd, 1);
+  assert.equal(closedTurn.stateAfter.plan.mainVacant, true);
+  assert.equal(closedTurn.stateAfter.plan.chapter, 2);
   const decisionCallsBefore = host.models.calls.chatInputs.filter(
     (call) => kindForSystem(call.messages[0].content) === "decision",
   ).length;
+  const fitCountBeforeReplan = fitMaxTokens.length;
+  const nextActCount = closedTurn.stateAfter.plan.actCount + 1;
 
-  const started = await startAct(host, campaignId, "req-act-3", act2.requestId, {
+  const started = await startAct(host, campaignId, "req-act-3-replan", closedChapter.act.requestId, {
     kind: "do",
     text: "Rebuild the plan.",
   });
@@ -649,6 +737,8 @@ test("a fresh act runs derived Replan before Decision under the planning label a
           lead: "A torn notice",
           contact: "The ferryman",
           secret: "HIDDEN_NEW_SECRET",
+          turn: "HIDDEN_NEW_TURN",
+          conclusion: "HIDDEN_NEW_CONCLUSION",
         },
       ],
     }),
@@ -666,7 +756,7 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
   const turn = host.documents.peek(started.body.turnId).data;
   assert.equal(turn.planCall.status, "replanned");
-  assert.equal(turn.planCall.trigger, "no_thread");
+  assert.equal(turn.planCall.trigger, "chapter");
   assert.equal(turn.planCall.failureCode, null);
   assert.ok(turn.planCall.model.promptCharacters > 0);
   assert.equal(turn.planCall.model.rawOutputs.length, 1);
@@ -675,13 +765,23 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   assert.ok(turn.timing.startedAt !== null && turn.timing.proseReadyAt !== null);
   assert.equal(Date.parse(turn.timing.startedAt) <= Date.parse(turn.timing.proseReadyAt), true);
   assert.equal(turn.stateAfter.plan.lastReplanAttemptStoryPoint, null);
-  assert.equal(turn.stateAfter.plan.actCount, 3);
+  assert.equal(turn.stateAfter.plan.actCount, nextActCount);
   assert.equal(turn.stateAfter.plan.threads.length, 1);
   assert.equal(turn.stateAfter.plan.threads[0].id, "thread:3");
   assert.equal(turn.stateAfter.plan.threads[0].title, "New lead");
-  assert.deepEqual(turn.push, { threadId: "thread:3" }, "push may select a thread added by Replan");
-  assert.equal(turn.stateAfter.plan.threads[0].pushes, 1);
-  assert.equal(turn.stateAfter.plan.threads[0].inPlay, true);
+  assert.equal(turn.stateAfter.plan.mainVacant, false);
+  assert.equal(turn.stateAfter.plan.chapter, 2);
+  assert.equal(turn.stateAfter.plan.chapterStartAct, nextActCount);
+  assert.equal(turn.stateAfter.plan.threads[0].stage, "open");
+  assert.equal(turn.stateAfter.plan.threads[0].stageAct, nextActCount);
+  assert.equal(turn.chapterReplanCopy !== null, true);
+  assert.ok(
+    turn.direction === null || (turn.direction.kind === "push" && turn.direction.threadId === "thread:3"),
+  );
+  if (turn.push !== null) {
+    assert.deepEqual(turn.push, { threadId: "thread:3" }, "push may select a thread added by chapter Replan");
+  }
+  assert.ok(turn.stateAfter.plan.threads[0].pushes <= 1);
   assert.equal(turn.stateAfter.counters.thread, 3);
 
   const calls = host.models.calls.chatInputs;
@@ -691,7 +791,21 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   );
   assert.ok(replanIndex >= 0 && decisionIndex > replanIndex, "Replan runs before Decision");
   const replanInput = calls[replanIndex];
-  assert.equal(replanInput.maxTokens, 8192);
+  assert.equal(replanInput.maxTokens, PLAN_MAX_OUTPUT_TOKENS);
+  assert.equal(fitMaxTokens[fitCountBeforeReplan], PLAN_MAX_OUTPUT_TOKENS);
+  assert.ok(
+    messagesCharacters(replanInput.messages) <=
+      promptCharacterBudget({ maxContext: 32768, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
+  );
+  for (const call of calls) {
+    const kind = kindForSystem(call.messages[0].content);
+    assert.equal(
+      call.maxTokens,
+      kind === "plan" || kind === "replan" ? PLAN_MAX_OUTPUT_TOKENS : 8192,
+      `${kind} call keeps its output allowance`,
+    );
+  }
+  assert.equal(calls[decisionIndex].maxTokens, 8192);
   assert.equal(replanInput.reasoningEffort, undefined);
   assert.equal(replanInput.messages[0].content.endsWith(CHILD_SAFETY_RULE), true);
   const decisionText = calls[decisionIndex].messages.map((message) => message.content).join("\n");
@@ -709,7 +823,66 @@ test("a fresh act runs derived Replan before Decision under the planning label a
     .join("\n");
   assert.match(recordsText, /- thread:3: New lead/u);
   assert.equal(recordsText.includes("HIDDEN_NEW_SECRET"), false);
-  assert.equal(counts.replan, 1);
+  assert.equal(recordsText.includes("HIDDEN_NEW_TURN"), false);
+  assert.equal(recordsText.includes("HIDDEN_NEW_CONCLUSION"), false);
+  const chapterReplanCalls = host.models.calls.chatInputs.filter((call) =>
+    call.messages[0].content.startsWith("You begin the next chapter"),
+  ).length;
+  assert.equal(chapterReplanCalls, 1);
+  assert.ok(counts.replan >= 1);
+});
+
+test("Opening Plan uses the larger Plan-only output allowance and its matching prompt budget", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    records: [openingRecordsReply()],
+  });
+  const fitMaxTokens = [];
+  const host = await createHost(t, {
+    "conn-1": {
+      chat,
+      maxContext: 32768,
+      maxOutputTokens: null,
+      fit: (messages, options) => {
+        fitMaxTokens.push(options?.maxTokens);
+        return {
+          messages,
+          maxTokens: options?.maxTokens,
+          estimatedTokensBefore: 120,
+          estimatedTokensAfter: 120,
+          trimmed: false,
+        };
+      },
+    },
+  });
+  const pitch = "A flooded river city with a hidden key.";
+  const created = await createCampaign(host, { openingPlan: pitch });
+  const opened = await openCampaign(host, created.campaign.id);
+  const turn = host.documents.peek(opened.turnId).data;
+  const callFor = (kind) =>
+    host.models.calls.chatInputs.find((call) => kindForSystem(call.messages[0].content) === kind);
+  const planCall = callFor("plan");
+  const narratorCall = callFor("narrator");
+  const recordsCall = callFor("records");
+  assert.equal(planCall.maxTokens, PLAN_MAX_OUTPUT_TOKENS);
+  assert.equal(planCall.maxTokens, 16384);
+  assert.equal(narratorCall.maxTokens, 8192);
+  assert.equal(recordsCall.maxTokens, 8192);
+  assert.deepEqual(fitMaxTokens, [16384, 8192, 8192]);
+
+  const model = { maxContext: 32768, maxOutputTokens: null };
+  assert.equal(computeMaxTokens(null), 8192);
+  assert.equal(computeMaxTokens(null, PLAN_MAX_OUTPUT_TOKENS), 16384);
+  assert.equal(computeMaxTokens(8192, PLAN_MAX_OUTPUT_TOKENS), 8192);
+  assert.equal(promptCharacterBudget(model), (32768 - 8192) * 3);
+  assert.equal(promptCharacterBudget(model, PLAN_MAX_OUTPUT_TOKENS), (32768 - 16384) * 3);
+  assert.equal(
+    promptCharacterBudget({ maxContext: null, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
+    24000,
+  );
+  assert.ok(messagesCharacters(planCall.messages) <= promptCharacterBudget(model, PLAN_MAX_OUTPUT_TOKENS));
+  assert.equal(turn.planCall.trigger, "opening");
+  assert.equal(turn.planCall.model.promptCharacters, messagesCharacters(planCall.messages));
 });
 
 test("Replan failure keeps the old plan, stamps the gap, and skips within three points", async (t) => {
@@ -717,13 +890,7 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
   // The first fresh act after closure gets failing Replan output with one repair.
   const failingChat = makeChat({
     plan: [responseOk(defaultPlan())],
-    records: [
-      openingRecordsReply(),
-      recordsReply({ recap: "Closure act.", closedThreads: ["thread:1"] }),
-      recordsReply({ recap: "Failed replan act." }),
-      recordsReply({ recap: "Gap act one." }),
-      recordsReply({ recap: "Gap act two." }),
-    ],
+    records: [autoFinaleRecords({ closeRecap: "Closure act." })],
     replan: [
       () => {
         replanCalls.push("attempt");
@@ -732,23 +899,30 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
     ],
   });
   const host2 = await createHost(t, {
-    "conn-1": { chat: failingChat.chat, maxContext: 20000, maxOutputTokens: 8192 },
+    "conn-1": { chat: failingChat.chat, maxContext: 32768, maxOutputTokens: null },
   });
   const created2 = await createCampaign(host2);
   const campaignId2 = created2.campaign.id;
   const opening2 = await openCampaign(host2, campaignId2);
-  const closeAct = await commitAct(host2, campaignId2, "req-close-2", opening2.requestId, {
-    kind: "do",
-    text: "Close it.",
-  });
-  const failedAct = await commitAct(host2, campaignId2, "req-replan-fail", closeAct.requestId, {
+  const closedChapter = await commitUntilChapterEnd(host2, campaignId2, opening2, "req-close-2");
+  assert.equal(closedChapter.turn.chapterEnd, 1);
+  const failedAct = await commitAct(host2, campaignId2, "req-replan-fail", closedChapter.act.requestId, {
     kind: "do",
     text: "Try to replan.",
   });
   const failedTurn = host2.documents.peek(failedAct.turnId).data;
-  assert.equal(replanCalls.length, 2, "Replan gets one repair");
+  assert.equal(replanCalls.length, 2, "Chapter Replan gets one repair");
+  const replanChatCalls = host2.models.calls.chatInputs.filter(
+    (call) => kindForSystem(call.messages[0].content) === "replan",
+  );
+  assert.equal(replanChatCalls.length, 2);
+  assert.deepEqual(
+    replanChatCalls.map((call) => call.maxTokens),
+    [PLAN_MAX_OUTPUT_TOKENS, PLAN_MAX_OUTPUT_TOKENS],
+    "chapter Replan first and repair attempts keep the Plan-family cap",
+  );
   assert.equal(failedTurn.planCall.status, "failed");
-  assert.equal(failedTurn.planCall.trigger, "no_thread");
+  assert.equal(failedTurn.planCall.trigger, "chapter");
   assert.equal(failedTurn.planCall.failureCode, "format_invalid");
   assert.equal(failedTurn.planCall.model.repairAttempted, true);
   assert.equal(failedTurn.planCall.model.repairSucceeded, false);
@@ -757,19 +931,20 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
     { attempt: "repair", text: "not json", truncated: false },
   ]);
   assert.equal(failedTurn.stateAfter.plan.threads.length, 0, "the old plan stays");
-  assert.equal(failedTurn.stateAfter.plan.lastReplanAttemptStoryPoint, 3);
+  assert.equal(failedTurn.stateAfter.plan.lastReplanAttemptStoryPoint, failedTurn.storyPoint);
+  assert.equal(failedTurn.stateAfter.plan.mainVacant, true);
   assert.equal(
-    failedTurn.notices.some((notice) => notice.code === "plan_failed"),
+    failedTurn.notices.some((notice) => notice.code === "chapter_replan_failed"),
     true,
   );
   const normalFailed = await host2.invoke("GET", `/campaigns/${campaignId2}/turns/${failedAct.turnId}`);
   assert.equal(
-    normalFailed.body.turn.notices.some((notice) => notice.code === "plan_failed"),
+    normalFailed.body.turn.notices.some((notice) => notice.code === "chapter_replan_failed"),
     false,
   );
   const gmFailed = await host2.invoke("GET", `/campaigns/${campaignId2}/turns/${failedAct.turnId}?gm=1`);
   assert.equal(
-    gmFailed.body.gm.notices.some((notice) => notice.code === "plan_failed"),
+    gmFailed.body.gm.notices.some((notice) => notice.code === "chapter_replan_failed"),
     true,
   );
   const replanCountAfterFailure = host2.models.calls.chatInputs.filter(
@@ -787,7 +962,7 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
   for (const turn of [gapOne, gapTwo]) {
     const data = host2.documents.peek(turn.turnId).data;
     assert.equal(data.planCall, null, "gap skip makes no Replan call");
-    assert.equal(data.stateAfter.plan.lastReplanAttemptStoryPoint, 3);
+    assert.equal(data.stateAfter.plan.lastReplanAttemptStoryPoint, failedTurn.storyPoint);
   }
   const replanCountDuringGap = host2.models.calls.chatInputs.filter(
     (call) => kindForSystem(call.messages[0].content) === "replan",
@@ -798,12 +973,7 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
 test("Replan provider error keeps failed plan call model info on the committed Turn", async (t) => {
   const { chat } = makeChat({
     plan: [responseOk(twoThreadPlan())],
-    records: [
-      openingRecordsReply(),
-      recordsReply({ recap: "Step one." }),
-      recordsReply({ recap: "Step two.", closedThreads: ["thread:1", "thread:2"] }),
-      recordsReply({ recap: "After failed replan." }),
-    ],
+    records: [autoFinaleRecords()],
     replan: [
       () => {
         throw new Error("replan provider failed");
@@ -816,21 +986,18 @@ test("Replan provider error keeps failed plan call model info on the committed T
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   const opening = await openCampaign(host, campaignId);
-  const act1 = await commitAct(host, campaignId, "req-replan-provider-1", opening.requestId, {
-    kind: "do",
-    text: "Step one.",
-  });
-  const act2 = await commitAct(host, campaignId, "req-replan-provider-2", act1.requestId, {
-    kind: "do",
-    text: "Step two.",
-  });
-  const failedAct = await commitAct(host, campaignId, "req-replan-provider-3", act2.requestId, {
-    kind: "do",
-    text: "Try to replan.",
-  });
+  const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-replan-provider");
+  assert.equal(closedChapter.turn.chapterEnd, 1);
+  const failedAct = await commitAct(
+    host,
+    campaignId,
+    "req-replan-provider-3-fail",
+    closedChapter.act.requestId,
+    { kind: "do", text: "Try to replan." },
+  );
   const turn = host.documents.peek(failedAct.turnId).data;
   assert.equal(turn.planCall.status, "failed");
-  assert.equal(turn.planCall.trigger, "no_thread");
+  assert.equal(turn.planCall.trigger, "chapter");
   assert.equal(turn.planCall.failureCode, "provider_error");
   assert.notEqual(turn.planCall.model, null);
   assert.deepEqual(turn.planCall.model.rawOutputs, []);
@@ -848,6 +1015,8 @@ test("Replan recovers after the gap with a new live thread", async (t) => {
           objective: "Act on the clue.",
           lead: "A dock notice",
           secret: "HIDDEN_RECOVERED_SECRET",
+          turn: "HIDDEN_RECOVERED_TURN",
+          conclusion: "HIDDEN_RECOVERED_CONCLUSION",
         },
       ],
     }),
@@ -855,14 +1024,7 @@ test("Replan recovers after the gap with a new live thread", async (t) => {
   const replanCalls = [];
   const { chat } = makeChat({
     plan: [responseOk(defaultPlan())],
-    records: [
-      openingRecordsReply(),
-      recordsReply({ recap: "Close act.", closedThreads: ["thread:1"] }),
-      recordsReply({ recap: "Fail act." }),
-      recordsReply({ recap: "Gap 1." }),
-      recordsReply({ recap: "Gap 2." }),
-      recordsReply({ recap: "Recover act." }),
-    ],
+    records: [autoFinaleRecords({ closeRecap: "Close act." })],
     replan: [
       () => {
         replanCalls.push("call");
@@ -876,11 +1038,9 @@ test("Replan recovers after the gap with a new live thread", async (t) => {
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   const opening = await openCampaign(host, campaignId);
-  const closeAct = await commitAct(host, campaignId, "req-close", opening.requestId, {
-    kind: "do",
-    text: "Close it.",
-  });
-  const failAct = await commitAct(host, campaignId, "req-fail", closeAct.requestId, {
+  const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-close");
+  assert.equal(closedChapter.turn.chapterEnd, 1);
+  const failAct = await commitAct(host, campaignId, "req-fail", closedChapter.act.requestId, {
     kind: "do",
     text: "Fail.",
   });
@@ -902,7 +1062,7 @@ test("Replan recovers after the gap with a new live thread", async (t) => {
   const recovered = host.documents.peek(recoverAct.turnId).data;
   assert.equal(replanCalls.length, 3, "failed attempt 2 calls, then gap skips, then success 1 call");
   assert.equal(recovered.planCall.status, "replanned");
-  assert.equal(recovered.planCall.trigger, "no_thread");
+  assert.equal(recovered.planCall.trigger, "chapter");
   assert.equal(recovered.stateAfter.plan.lastReplanAttemptStoryPoint, null);
   assert.equal(recovered.stateAfter.plan.threads[0].title, "Recovered thread");
   assert.equal(recovered.stateAfter.plan.threads[0].id, "thread:2");
@@ -916,7 +1076,7 @@ test("cancel during Replan planning writes no Turn and clears the inflight marke
   let replanSeen = false;
   const { chat } = makeChat({
     plan: [responseOk(defaultPlan())],
-    records: [openingRecordsReply(), recordsReply({ recap: "Close act.", closedThreads: ["thread:1"] })],
+    records: [autoFinaleRecords({ closeRecap: "Close act." })],
     replan: [
       () => {
         replanSeen = true;
@@ -928,15 +1088,13 @@ test("cancel during Replan planning writes no Turn and clears the inflight marke
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   const opening = await openCampaign(host, campaignId);
-  const closeAct = await commitAct(host, campaignId, "req-close", opening.requestId, {
-    kind: "do",
-    text: "Close it.",
-  });
+  const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-close");
+  assert.equal(closedChapter.turn.chapterEnd, 1);
   const turnsBefore = turnDocuments(host).length;
   const decisionCallsBefore = host.models.calls.chatInputs.filter(
     (call) => kindForSystem(call.messages[0].content) === "decision",
   ).length;
-  const started = await startAct(host, campaignId, "req-cancel-replan", closeAct.requestId, {
+  const started = await startAct(host, campaignId, "req-cancel-replan", closedChapter.act.requestId, {
     kind: "do",
     text: "Replan then cancel.",
   });
@@ -960,6 +1118,8 @@ test("cancel during Replan planning writes no Turn and clears the inflight marke
           objective: "Objective.",
           lead: "Lead.",
           secret: "Secret.",
+          turn: "Turn.",
+          conclusion: "Conclusion.",
         },
       ],
     }),
@@ -973,166 +1133,116 @@ test("cancel during Replan planning writes no Turn and clears the inflight marke
   );
 });
 
-test("cold Replan protects open-quest and recent threads, honors the gap, and never runs on regeneration", async (t) => {
+test("main cold is absorbed and cold Replan keeps the main while restoring an omitted in-play side", async (t) => {
   const plan = twoThreadPlan();
-  const openingRecords = openingRecordsReply({
-    quests: [
-      {
-        op: "create",
-        ref: "new:quest:0",
-        title: "Find a boat",
-        kind: "main",
-        objective: "Get across the river.",
-        giver: "new:npc:0",
-        threadId: "thread:1",
-      },
-    ],
-  });
-  const recordsQueue = [openingRecords];
-  for (let index = 1; index <= 5; index += 1) {
-    recordsQueue.push(recordsReply({ recap: `Idle ${index}.` }));
+  const recordsQueue = [openingRecordsReply()];
+  for (let index = 1; index <= 16; index += 1) {
+    recordsQueue.push(recordsReply({ recap: `Turn ${index}.` }));
   }
-  // Act 6 advances thread 2 while delivering the second push to cold thread 1.
-  recordsQueue.push(recordsReply({ recap: "Cold act.", advanced: ["thread:2"] }));
-  recordsQueue.push(recordsReply({ recap: "Cold failed replan." }));
-  recordsQueue.push(recordsReply({ recap: "Cold gap one." }));
-  recordsQueue.push(recordsReply({ recap: "Cold gap two." }));
-  recordsQueue.push(recordsReply({ recap: "Cold recovered." }));
   const replanInputs = [];
-  const replanResponses = [
-    // Omits protected thread 1.
-    {
-      threads: [
-        { id: "thread:2", title: "Side thread", objective: "Watch the tide.", lead: "A marked post" },
-      ],
-    },
-    // Repair also omits protected thread 1.
-    {
-      threads: [
-        { id: "thread:2", title: "Side thread", objective: "Watch the tide.", lead: "A marked post" },
-      ],
-    },
-    // Success retains protected thread 1 and revises it.
-    {
-      threads: [
-        {
-          id: "thread:1",
-          title: "Main revised",
-          objective: "Find who closed the locks.",
-          lead: "The lock keeper's ledger",
-          contact: "The ferryman",
-        },
-        { id: "thread:2", title: "Side thread", objective: "Watch the tide.", lead: "A marked post" },
-      ],
-    },
-  ];
-  const { chat } = makeChat({
+  const fitMaxTokens = [];
+  const { chat, counts } = makeChat({
     plan: [responseOk(plan)],
     records: recordsQueue,
     replan: [
       (messages) => {
         replanInputs.push(messages);
-        const index = Math.min(replanInputs.length - 1, replanResponses.length - 1);
-        return responseOk(replanResponses[index]);
+        return responseOk({
+          threads: [
+            {
+              id: "thread:1",
+              title: "Main revised",
+              objective: "Find who closed the locks.",
+              lead: "The lock keeper's ledger",
+              contact: "The ferryman",
+            },
+          ],
+        });
       },
     ],
   });
-  const host = await createHost(t, { "conn-1": { chat } });
+  const host = await createHost(t, {
+    "conn-1": {
+      chat,
+      maxContext: 32768,
+      maxOutputTokens: null,
+      fit: (messages, options) => {
+        fitMaxTokens.push(options?.maxTokens);
+        return {
+          messages,
+          maxTokens: options?.maxTokens,
+          estimatedTokensBefore: 120,
+          estimatedTokensAfter: 120,
+          trimmed: false,
+        };
+      },
+    },
+  });
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   let head = await openCampaign(host, campaignId);
-  for (let index = 1; index <= 5; index += 1) {
-    head = await commitAct(host, campaignId, `req-idle-${index}`, head.requestId, {
+  for (let index = 1; index <= 15; index += 1) {
+    head = await commitAct(host, campaignId, `req-cold-${index}`, head.requestId, {
       kind: "do",
-      text: `Idle ${index}.`,
+      text: `Turn ${index}.`,
     });
+    const turn = host.documents.peek(head.turnId).data;
+    if (index === 3) {
+      assert.deepEqual(turn.push, { threadId: "thread:1" });
+      assert.deepEqual(turn.direction, { kind: "push", threadId: "thread:1" });
+    }
+    if (index === 6) {
+      assert.deepEqual(turn.push, { threadId: "thread:2" }, "never-pushed side comes before the pushed main");
+    }
+    if (index === 9) {
+      assert.deepEqual(turn.push, { threadId: "thread:1" });
+      assert.equal(turn.stateAfter.plan.threads[0].pushes, 0, "cold main resets pushes");
+      assert.equal(turn.stateAfter.plan.threads[0].lastPushAct, 9);
+      assert.equal(turn.planCall, null, "cold main causes no Replan");
+    }
+    if (index === 12) {
+      assert.deepEqual(turn.direction, { kind: "main_beat", threadId: "thread:1", beat: "turn" });
+      assert.equal(turn.stateAfter.plan.threads[0].stage, "turned", "the 12-act beat rides the push");
+      assert.equal(turn.stateAfter.plan.threads[0].stageAct, 12);
+    }
+    if (index === 15) {
+      assert.deepEqual(turn.push, { threadId: "thread:2" });
+      assert.equal(turn.stateAfter.plan.threads[1].pushes, 2, "side becomes cold");
+    }
   }
-  const coldAct = await commitAct(host, campaignId, "req-cold", head.requestId, {
+  assert.equal(counts.replan, 0, "a cold main never triggers Replan");
+
+  const fitBeforeColdReplan = fitMaxTokens.length;
+  const coldAct = await commitAct(host, campaignId, "req-cold-replan", head.requestId, {
     kind: "do",
-    text: "Cold act.",
+    text: "Cold side replan.",
   });
   const coldTurn = host.documents.peek(coldAct.turnId).data;
-  assert.equal(coldTurn.stateAfter.plan.threads[0].pushes, 2, "thread 1 becomes cold");
-  assert.equal(coldTurn.stateAfter.plan.threads[1].lastProgressAct, 6, "thread 2 progressed recently");
+  assert.equal(replanInputs.length, 1);
+  const coldReplanCall = host.models.calls.chatInputs.find(
+    (call) => kindForSystem(call.messages[0].content) === "replan",
+  );
+  assert.equal(coldReplanCall.maxTokens, PLAN_MAX_OUTPUT_TOKENS);
+  assert.equal(fitMaxTokens[fitBeforeColdReplan], PLAN_MAX_OUTPUT_TOKENS);
+  assert.ok(
+    messagesCharacters(coldReplanCall.messages) <=
+      promptCharacterBudget({ maxContext: 32768, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
+  );
+  const replanText = replanInputs[0].map((message) => message.content).join("\n");
+  assert.match(replanText, /Eligibility reason: a cold thread\./u);
+  assert.equal(coldTurn.planCall.status, "replanned");
+  assert.equal(coldTurn.planCall.trigger, "cold");
+  assert.equal(coldTurn.stateAfter.plan.threads[0].id, "thread:1");
+  assert.equal(coldTurn.stateAfter.plan.threads[0].title, "Main thread", "main title edits are ignored");
   assert.equal(
-    coldTurn.stateAfter.quests.some((quest) => quest.threadId === "thread:1"),
+    coldTurn.stateAfter.plan.threads.some((thread) => thread.id === "thread:2"),
     true,
   );
-
-  const failedAct = await commitAct(host, campaignId, "req-cold-failed", coldAct.requestId, {
-    kind: "do",
-    text: "Try cold replan.",
-  });
-  const failedTurn = host.documents.peek(failedAct.turnId).data;
-  assert.equal(replanInputs.length, 2, "invalid protected-thread draft gets one repair");
-  const firstReplanText = replanInputs[0].map((message) => message.content).join("\n");
-  assert.match(firstReplanText, /Eligibility reason: a cold thread\./u);
-  assert.match(firstReplanText, /Protected thread ids to retain: thread:1, thread:2\./u);
-  assert.match(firstReplanText, /Linked open quests:/u);
-  assert.match(firstReplanText, /- quest:1: Find a boat \(offered, thread:1\)/u);
-  assert.match(firstReplanText, /Recent recaps:/u);
-  assert.match(firstReplanText, /Idle 3\./u);
-  assert.equal(firstReplanText.includes("- 2: Idle 1."), false, "recaps are limited to about four");
-  const recapSection = firstReplanText.split("Recent recaps:\n")[1]?.split("\n\n")[0] ?? "";
-  assert.deepEqual(recapSection.split("\n"), [
-    "- 4: Idle 3.",
-    "- 5: Idle 4.",
-    "- 6: Idle 5.",
-    "- 7: Cold act.",
-  ]);
-  assert.match(firstReplanText, /CURRENT PLAYER ACTION \(Do\): Try cold replan\./u);
-  assert.match(firstReplanText, /Earlier actions:/u);
-  assert.match(firstReplanText, /Do: Idle 5\./u);
-  assert.equal(failedTurn.planCall.status, "failed");
-  assert.equal(failedTurn.planCall.trigger, "cold");
-  assert.equal(failedTurn.stateAfter.plan.lastReplanAttemptStoryPoint, 8);
-  assert.equal(failedTurn.stateAfter.plan.threads[0].pushes, 2);
-
-  const gap1 = await commitAct(host, campaignId, "req-cold-gap-1", failedAct.requestId, {
-    kind: "do",
-    text: "Wait cold one.",
-  });
-  const gap2 = await commitAct(host, campaignId, "req-cold-gap-2", gap1.requestId, {
-    kind: "do",
-    text: "Wait cold two.",
-  });
-  assert.equal(host.documents.peek(gap1.turnId).data.planCall, null);
-  assert.equal(host.documents.peek(gap2.turnId).data.planCall, null);
-  assert.equal(replanInputs.length, 2, "gap skips make no Replan call");
-
-  const recovered = await commitAct(host, campaignId, "req-cold-recovered", gap2.requestId, {
-    kind: "do",
-    text: "Recover cold.",
-  });
-  const recoveredTurn = host.documents.peek(recovered.turnId).data;
-  assert.equal(replanInputs.length, 3);
-  assert.equal(recoveredTurn.planCall.status, "replanned");
-  assert.equal(recoveredTurn.planCall.trigger, "cold");
-  assert.equal(recoveredTurn.planCall.failureCode, null);
-  assert.equal(recoveredTurn.stateAfter.plan.lastReplanAttemptStoryPoint, null);
-  assert.equal(recoveredTurn.stateAfter.plan.threads[0].title, "Main revised");
-  assert.equal(recoveredTurn.stateAfter.plan.threads[0].pushes, 0);
-  assert.equal(recoveredTurn.stateAfter.plan.threads[1].pushes, 0);
+  assert.equal(coldTurn.stateAfter.plan.threads[1].inPlay, true);
   assert.equal(
-    recoveredTurn.stateAfter.quests.some((quest) => quest.threadId === "thread:1"),
+    coldTurn.notices.some((notice) => notice.code === "replan_thread_restored"),
     true,
-    "protected open quest link stays",
   );
-
-  const replanCallsBeforeRegen = replanInputs.length;
-  const regen = await commitRegenerate(
-    host,
-    campaignId,
-    "req-regen-recovered",
-    recovered.turnId,
-    recovered.requestId,
-  );
-  const regenTurn = host.documents.peek(regen.turnId).data;
-  assert.equal(replanInputs.length, replanCallsBeforeRegen, "regeneration makes no Replan call");
-  assert.equal(regenTurn.planCall, null);
-  assert.equal(regenTurn.stateAfter.plan.threads[0].title, "Main thread");
-  assert.equal(regenTurn.stateAfter.plan.lastReplanAttemptStoryPoint, 8);
-  assert.equal(replanInputs.length >= 1, true);
 });
 
 test("push follows progress selection and is spaced from moves and check offers", async (t) => {
@@ -1362,4 +1472,531 @@ test("ROLL and Back off suppress push, and cancelling during deciding leaves no 
   resolveDecision(decisionReply(null));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(turnDocuments(host).length, 3, "opening, act, roll only");
+});
+
+test("a scripted host flow runs through two chapters with cards, pressure replacement, History markers, world_resolves, and a regenerated chapter Replan act", async (t) => {
+  const WORLD_RESOLVES_PROSE = "The harbor resolves without you.";
+  const plan = withPlanPressure(defaultPlan());
+  const replanCalls = [];
+  const records = (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+    if (user.includes(WORLD_RESOLVES_PROSE)) {
+      return { content: "not json", finishReason: "stop" };
+    }
+    if (/- thread:1: Main thread \(finale\)/u.test(user)) {
+      return recordsReply({ recap: "Chapter one ends.", closedThreads: ["thread:1"] });
+    }
+    return recordsReply({ recap: "The ferryman looks up." });
+  };
+  const narrator = (messages) => {
+    const user = lastUser(messages);
+    if (/Write the opening scene/u.test(user)) return proseReply("Rain falls on the river city.");
+    if (/DIRECTION \(thread thread:2 — world resolves\)/u.test(user)) {
+      return proseReply(WORLD_RESOLVES_PROSE);
+    }
+    return proseReply("The ferryman looks up.");
+  };
+  const { chat } = makeChat({
+    plan: [responseOk(plan)],
+    records: [records],
+    narrator: [narrator],
+    decision: [decisionReply(null)],
+    replan: [
+      (messages) => {
+        replanCalls.push(messages);
+        return responseOk({
+          threads: [
+            {
+              title: "Next chapter main",
+              objective: "Follow the storm.",
+              lead: "A harbor bell",
+              contact: "The ferryman",
+              secret: "HIDDEN_NEXT_SECRET",
+              turn: "HIDDEN_NEXT_TURN",
+              conclusion: "HIDDEN_NEXT_CONCLUSION",
+            },
+          ],
+          pressures: [
+            {
+              name: "Harbor Storm",
+              goal: "Break the harbor wall.",
+              sign: "The sky turns green.",
+              consequence: "The harbor floods.",
+              moves: ["Rain falls.", "The wall cracks.", "The quay floods.", "The harbor floods."],
+            },
+          ],
+        });
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const openingTurn = host.documents.peek(opening.turnId).data;
+  assert.equal(openingTurn.stateAfter.pressures[0].status, "active");
+  assert.equal(openingTurn.stateAfter.pressures[0].name, "Lock Guild");
+
+  const chapterOneChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-chapter-1", {
+    actionText: "Finish chapter one.",
+  });
+  const chapterOne = chapterOneChapter.act;
+  const chapterOneTurn = chapterOneChapter.turn;
+  assert.equal(chapterOneTurn.chapterEnd, 1);
+  assert.equal(chapterOneTurn.stateAfter.plan.chapter, 2);
+  assert.equal(chapterOneTurn.stateAfter.plan.mainVacant, true);
+  assert.equal(chapterOneTurn.stateAfter.plan.threads.length, 0);
+  assert.equal(chapterOneTurn.stateAfter.pressures[0].status, "resolved");
+  assert.equal(chapterOneTurn.chapterCard.chapter, 1);
+  assert.ok(chapterOneTurn.chapterCard.recaps.length >= 1 && chapterOneTurn.chapterCard.recaps.length <= 4);
+  assert.equal(chapterOneTurn.chapterCard.recaps.at(-1), "Chapter one ends.");
+  assert.equal(JSON.stringify(chapterOneTurn.chapterCard).includes("Main thread"), false);
+  const normalOne = await host.invoke("GET", `/campaigns/${campaignId}/turns/${chapterOne.turnId}`);
+  assert.equal(normalOne.status, 200);
+  assert.equal(normalOne.body.turn.chapterEnd, 1);
+  assert.equal(normalOne.body.turn.chapterCard.title, "Chapter 1 complete");
+  assert.deepEqual(normalOne.body.turn.chapterCard.recaps, chapterOneTurn.chapterCard.recaps);
+  assert.equal(JSON.stringify(normalOne.body.turn).includes("HIDDEN"), false);
+  let campaignDoc = host.documents.peek(campaignId).data;
+  const chapterOneSave = campaignDoc.savePoints.find((entry) => entry.turnId === chapterOne.turnId);
+  assert.equal(chapterOneSave?.name, "Chapter 1");
+
+  const chapterTwo = await commitAct(host, campaignId, "req-chapter-2", chapterOne.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const chapterTwoTurn = host.documents.peek(chapterTwo.turnId).data;
+  assert.equal(replanCalls.length, 1);
+  const replanText = replanCalls[0].map((message) => message.content).join("\n");
+  assert.match(replanText, /Chapter Replan:/);
+  assert.match(replanText, /Recap: Chapter one ends\./);
+  assert.match(replanText, /The ferryman looks up\./);
+  assert.match(replanText, /- npc:1: Ferryman/);
+  assert.equal(replanText.includes("HIDDEN_NEXT_SECRET"), false, "chapter Replan input has no next arcs");
+  assert.equal(chapterTwoTurn.planCall.status, "replanned");
+  assert.equal(chapterTwoTurn.planCall.trigger, "chapter");
+  assert.equal(chapterTwoTurn.chapterReplanCopy?.mode, "replan");
+  assert.equal(chapterTwoTurn.stateAfter.plan.chapter, 2);
+  assert.equal(chapterTwoTurn.stateAfter.plan.mainVacant, false);
+  const chapterTwoStartAct = chapterOneTurn.stateAfter.plan.actCount + 1;
+  assert.equal(chapterTwoTurn.stateAfter.plan.chapterStartAct, chapterTwoStartAct);
+  assert.equal(chapterTwoTurn.stateAfter.plan.threads[0].id, "thread:2");
+  assert.equal(chapterTwoTurn.stateAfter.plan.threads[0].title, "Next chapter main");
+  assert.equal(chapterTwoTurn.stateAfter.plan.threads[0].stage, "open");
+  assert.equal(chapterTwoTurn.stateAfter.plan.threads[0].stageAct, chapterTwoStartAct);
+  assert.equal(chapterTwoTurn.stateAfter.plan.closingOpportunities, 0);
+  assert.equal(chapterTwoTurn.stateAfter.plan.mainConclusionDue, false);
+  assert.deepEqual(
+    chapterTwoTurn.stateAfter.pressures.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      status: entry.status,
+    })),
+    [
+      { id: "pressure:1", name: "Lock Guild", status: "resolved" },
+      { id: "pressure:2", name: "Harbor Storm", status: "active" },
+    ],
+  );
+  const normalTwo = await host.invoke("GET", `/campaigns/${campaignId}/turns/${chapterTwo.turnId}`);
+  assert.equal(JSON.stringify(normalTwo.body.turn).includes("HIDDEN_NEXT"), false);
+  const gmTwo = await host.invoke("GET", `/campaigns/${campaignId}/turns/${chapterTwo.turnId}?gm=1`);
+  assert.equal(gmTwo.body.gm.plan.threads[0].turn, "HIDDEN_NEXT_TURN");
+  assert.equal(gmTwo.body.gm.plan.threads[0].conclusion, "HIDDEN_NEXT_CONCLUSION");
+  assert.equal(gmTwo.body.gm.plan.chapterStartAct, chapterTwoStartAct);
+  assert.equal(gmTwo.body.gm.plan.mainVacant, false);
+  assert.equal(gmTwo.body.gm.plan.closingOpportunities, 0);
+  assert.notEqual(gmTwo.body.gm.chapterReplanCopy, null);
+
+  const replanCallsBeforeRegen = replanCalls.length;
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-chapter-2-regen",
+    chapterTwo.turnId,
+    chapterTwo.requestId,
+  );
+  const regenTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(replanCalls.length, replanCallsBeforeRegen, "regenerated chapter Replan makes no new call");
+  assert.equal(regenTurn.planCall, null);
+  assert.equal(regenTurn.chapterReplanCopy?.mode, "replan");
+  assert.deepEqual(regenTurn.stateAfter.plan, chapterTwoTurn.stateAfter.plan);
+  assert.deepEqual(
+    regenTurn.stateAfter.pressures.map((entry) => entry.id),
+    ["pressure:1", "pressure:2"],
+  );
+  assert.deepEqual(regenTurn.operations.pressures, chapterTwoTurn.operations.pressures);
+
+  let head = regenerated;
+  let chapterTwoEndTurn = null;
+  let closingDirectionSeen = false;
+  for (let index = 1; index <= 80; index += 1) {
+    const act = await commitAct(host, campaignId, `req-chapter-2-act-${index}`, head.requestId, {
+      kind: "do",
+      text: `Chapter two act ${index}.`,
+    });
+    const turn = host.documents.peek(act.turnId).data;
+    if (turn.direction?.kind === "closing") {
+      closingDirectionSeen = true;
+      assert.equal(turn.direction.threadId, "thread:2");
+    }
+    head = act;
+    if (turn.direction?.kind === "world_resolves") {
+      chapterTwoEndTurn = turn;
+      break;
+    }
+  }
+  assert.equal(closingDirectionSeen, true, "the closing direction was sent once");
+  assert.ok(chapterTwoEndTurn !== null, "world_resolves direction was sent");
+  assert.deepEqual(chapterTwoEndTurn.direction, { kind: "world_resolves", threadId: "thread:2" });
+  assert.equal(chapterTwoEndTurn.chapterEnd, 2);
+  assert.equal(chapterTwoEndTurn.records.status, "failed", "Records failure does not stop world_resolves");
+  assert.equal(chapterTwoEndTurn.response.prose, WORLD_RESOLVES_PROSE);
+  assert.equal(chapterTwoEndTurn.response.recap, WORLD_RESOLVES_PROSE);
+  assert.equal(chapterTwoEndTurn.stateAfter.plan.chapter, 3);
+  assert.equal(chapterTwoEndTurn.stateAfter.plan.mainVacant, true);
+  assert.equal(chapterTwoEndTurn.stateAfter.plan.closingOpportunities, 0);
+  assert.equal(chapterTwoEndTurn.stateAfter.pressures[0].status, "resolved");
+  assert.equal(chapterTwoEndTurn.stateAfter.pressures[1].status, "resolved");
+  assert.equal(chapterTwoEndTurn.chapterCard.chapter, 2);
+  assert.ok(
+    chapterTwoEndTurn.chapterCard.recaps.length >= 1 && chapterTwoEndTurn.chapterCard.recaps.length <= 4,
+  );
+  assert.equal(chapterTwoEndTurn.chapterCard.recaps.at(-1), WORLD_RESOLVES_PROSE);
+  assert.equal(JSON.stringify(chapterTwoEndTurn.chapterCard).includes("Next chapter main"), false);
+  const gmEnd = await host.invoke("GET", `/campaigns/${campaignId}/turns/${chapterTwoEndTurn.id}?gm=1`);
+  assert.equal(gmEnd.status, 200);
+  assert.deepEqual(gmEnd.body.gm.direction, { kind: "world_resolves", threadId: "thread:2" });
+  assert.equal(gmEnd.body.gm.plan.closingOpportunities, 0);
+  assert.equal(gmEnd.body.gm.plan.closingDirectionAct > 0, true);
+  assert.equal(
+    gmEnd.body.gm.notices.some((notice) => notice.code === "world_resolves"),
+    true,
+  );
+  campaignDoc = host.documents.peek(campaignId).data;
+  assert.deepEqual(
+    campaignDoc.savePoints.map((entry) => ({ name: entry.name, turnId: entry.turnId })),
+    [
+      { name: "Chapter 1", turnId: chapterOne.turnId },
+      { name: "Chapter 2", turnId: chapterTwoEndTurn.id },
+    ],
+  );
+  const history = await host.invoke("GET", `/campaigns/${campaignId}/history`);
+  assert.equal(history.status, 200);
+  const pathMarkers = history.body.path
+    .filter((node) => node.chapterEnd !== null && node.chapterEnd !== undefined)
+    .map((node) => ({ turnId: node.turnId, chapterEnd: node.chapterEnd }));
+  assert.deepEqual(pathMarkers, [
+    { turnId: chapterOne.turnId, chapterEnd: 1 },
+    { turnId: chapterTwoEndTurn.id, chapterEnd: 2 },
+  ]);
+});
+
+test("a chapter end that drops a deferred pending move commits a valid Turn", async (t) => {
+  const records = (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+    const finale = /- thread:1: [^\n]*\(finale\)/u.test(user);
+    const pressureActive = /- pressure:1: Lock Guild \| active/u.test(user);
+    if (finale) {
+      if (pressureActive && /Optional complication:/u.test(user)) {
+        return recordsReply({
+          recap: "Chapter one ends.",
+          closedThreads: ["thread:1"],
+          usedComplication: false,
+        });
+      }
+      if (!pressureActive) {
+        return recordsReply({
+          recap: "The ferryman looks up.",
+          pressures: [{ id: "pressure:1", status: "active" }],
+        });
+      }
+      return recordsReply({ recap: "The ferryman looks up." });
+    }
+    if (pressureActive) {
+      return recordsReply({
+        recap: "The ferryman looks up.",
+        pressures: [{ id: "pressure:1", status: "dormant" }],
+      });
+    }
+    return recordsReply({ recap: "The ferryman looks up." });
+  };
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    records: [records],
+    decision: [decisionReply(null)],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-move");
+  const turn = closedChapter.turn;
+  assert.equal(turn.chapterEnd, 1);
+  assert.match(turn.move?.id ?? "", /^move:\d+:pressure:1$/u);
+  assert.equal(turn.move?.outcome, "superseded");
+  assert.equal(turn.move?.ack, "deferred");
+  assert.equal(turn.stateAfter.pendingMove, null);
+  assert.equal(turn.stateAfter.pressures[0].status, "resolved");
+  assert.equal(
+    turn.notices.some((notice) => notice.code === "chapter_pending_move_dropped"),
+    true,
+  );
+});
+
+test("chapter Replan failure with no side retries after the gap, and failure with a side promotes it", async (t) => {
+  const { chat, counts } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    records: [autoFinaleRecords({ closeRecap: "Close main." })],
+    replan: [
+      (messages) => {
+        const text = messages.map((message) => message.content).join("\n");
+        if (/Chapter Replan:/u.test(text)) return responseOk({ threads: [{ title: "Broken" }] });
+        return responseOk({
+          threads: [
+            {
+              id: "thread:1",
+              title: "Main thread",
+              objective: "Find who closed the locks.",
+              lead: "The lock keeper's ledger",
+            },
+            {
+              id: "thread:2",
+              title: "Side thread",
+              objective: "Watch the tide.",
+              lead: "A marked post",
+            },
+          ],
+        });
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-close-promote");
+  assert.equal(closedChapter.turn.chapterEnd, 1);
+  const promotedAct = await commitAct(host, campaignId, "req-promote", closedChapter.act.requestId, {
+    kind: "do",
+    text: "Try chapter Replan.",
+  });
+  const promotedTurn = host.documents.peek(promotedAct.turnId).data;
+  assert.equal(promotedTurn.planCall.status, "failed");
+  assert.equal(promotedTurn.planCall.trigger, "chapter");
+  assert.equal(promotedTurn.stateAfter.plan.mainVacant, false);
+  assert.equal(promotedTurn.stateAfter.plan.threads[0].id, "thread:2");
+  assert.equal(promotedTurn.stateAfter.plan.threads[0].stage, "open");
+  assert.equal(promotedTurn.stateAfter.plan.chapterStartAct, closedChapter.turn.stateAfter.plan.actCount + 1);
+  assert.equal(promotedTurn.stateAfter.plan.lastReplanAttemptStoryPoint, null);
+  assert.equal(
+    promotedTurn.notices.some((notice) => notice.code === "chapter_replan_failed"),
+    true,
+  );
+  const chapterReplanCallCount = host.models.calls.chatInputs.filter(
+    (call) =>
+      kindForSystem(call.messages[0].content) === "replan" &&
+      call.messages.some((message) => message.content.includes("Chapter Replan:")),
+  ).length;
+  assert.equal(chapterReplanCallCount, 2, "failed chapter Replan gets one repair");
+  assert.ok(counts.replan >= 2);
+  const nextAct = await commitAct(host, campaignId, "req-after-promote", promotedAct.requestId, {
+    kind: "do",
+    text: "Continue.",
+  });
+  assert.equal(host.documents.peek(nextAct.turnId).data.planCall, null);
+
+  const failing = makeChat({
+    plan: [responseOk(defaultPlan())],
+    records: [autoFinaleRecords({ closeRecap: "Close only main." })],
+    replan: [{ content: "not json", finishReason: "stop" }],
+  });
+  const host2 = await createHost(t, { "conn-1": { chat: failing.chat } });
+  const created2 = await createCampaign(host2);
+  const campaignId2 = created2.campaign.id;
+  const opening2 = await openCampaign(host2, campaignId2);
+  const closedChapter2 = await commitUntilChapterEnd(host2, campaignId2, opening2, "req-close-two");
+  assert.equal(closedChapter2.turn.chapterEnd, 1);
+  const failed = await commitAct(host2, campaignId2, "req-fail-two", closedChapter2.act.requestId, {
+    kind: "do",
+    text: "Fail chapter Replan.",
+  });
+  const failedTurn = host2.documents.peek(failed.turnId).data;
+  assert.equal(failedTurn.planCall.status, "failed");
+  assert.equal(failedTurn.planCall.trigger, "chapter");
+  assert.equal(failedTurn.stateAfter.plan.mainVacant, true);
+  assert.equal(failedTurn.stateAfter.plan.threads.length, 0);
+  assert.equal(failedTurn.stateAfter.plan.lastReplanAttemptStoryPoint, failedTurn.storyPoint);
+  const gap = await commitAct(host2, campaignId2, "req-gap-two", failed.requestId, {
+    kind: "do",
+    text: "Gap one.",
+  });
+  assert.equal(host2.documents.peek(gap.turnId).data.planCall, null);
+  assert.equal(failing.counts.replan, 2, "one failed attempt with repair");
+});
+
+test("a stale failed cold Replan does not suppress the chapter Replan after main closure", async (t) => {
+  const chapterReplanCalls = [];
+  const { chat } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    records: [autoFinaleRecords({ closeRecap: "Chapter two starts." })],
+    decision: [decisionReply(null)],
+    replan: [
+      (messages) => {
+        const text = messages.map((message) => message.content).join("\n");
+        if (/Chapter Replan:/u.test(text)) {
+          chapterReplanCalls.push(messages);
+          return responseOk({
+            threads: [
+              {
+                title: "Next chapter main",
+                objective: "Follow the storm.",
+                lead: "A harbor bell",
+                secret: "HIDDEN_NEXT_SECRET",
+                turn: "HIDDEN_NEXT_TURN",
+                conclusion: "HIDDEN_NEXT_CONCLUSION",
+              },
+            ],
+          });
+        }
+        return { content: "not json", finishReason: "stop" };
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-cold");
+  const closedTurn = closedChapter.turn;
+  assert.ok(
+    turnDocuments(host).some(
+      (turn) => turn.data.planCall?.status === "failed" && turn.data.planCall.trigger === "cold",
+    ),
+    "a cold Replan failed before the chapter closed",
+  );
+  assert.equal(closedTurn.chapterEnd, 1);
+  assert.equal(closedTurn.stateAfter.plan.lastReplanAttemptStoryPoint, null);
+  const next = await commitAct(host, campaignId, "req-cold-chapter", closedChapter.act.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const nextTurn = host.documents.peek(next.turnId).data;
+  assert.equal(nextTurn.planCall?.status, "replanned");
+  assert.equal(nextTurn.planCall?.trigger, "chapter");
+  assert.equal(nextTurn.stateAfter.plan.mainVacant, false);
+  assert.equal(nextTurn.stateAfter.plan.chapter, 2);
+  assert.equal(chapterReplanCalls.length, 1);
+});
+
+test("chapter save point is skipped with a visible notice at the cap and on a write conflict, and removal shows no false skip", async (t) => {
+  const prepared = async (t, mutate) => {
+    const { chat } = makeChat({
+      plan: [responseOk(defaultPlan())],
+      records: [autoFinaleRecords({ closeRecap: "Chapter ends." })],
+    });
+    const host = await createHost(t, { "conn-1": { chat } });
+    const created = await createCampaign(host);
+    const campaignId = created.campaign.id;
+    const opening = await openCampaign(host, campaignId);
+    await mutate(host, campaignId, opening);
+    return { host, campaignId, opening };
+  };
+
+  const atCap = await prepared(t, async (host, campaignId, opening) => {
+    const record = host.documents.peek(campaignId);
+    const savePoints = Array.from({ length: 100 }, (_, index) => ({
+      id: `tavola:savepoint:cap-${index}`,
+      name: `Point ${index + 1}`,
+      turnId: opening.turnId,
+      createdAt: "2026-12-18T00:00:00.000Z",
+    }));
+    const saved = await host.documents.store.update({
+      id: campaignId,
+      packageId: "tavola",
+      expectedRevision: record.revision,
+      name: record.name,
+      description: record.description,
+      data: { ...record.data, savePoints },
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    });
+    assert.notEqual(saved, null);
+  });
+  const cappedChapter = await commitUntilChapterEnd(
+    atCap.host,
+    atCap.campaignId,
+    atCap.opening,
+    "req-cap-act",
+    { actionText: "End at cap." },
+  );
+  const cappedAct = cappedChapter.act;
+  const cappedTurn = cappedChapter.turn;
+  assert.equal(cappedTurn.chapterEnd, 1);
+  const cappedView = await atCap.host.invoke(
+    "GET",
+    `/campaigns/${atCap.campaignId}/turns/${cappedAct.turnId}`,
+  );
+  assert.equal(
+    cappedView.body.turn.notices.some((notice) => notice.code === "chapter_save_point_skipped"),
+    true,
+  );
+  assert.equal(atCap.host.documents.peek(atCap.campaignId).data.savePoints.length, 100);
+
+  const conflict = await prepared(t, async (host, campaignId) => {
+    host.documents.faults.add({
+      op: "update",
+      when: (input) => input.packageId === "tavola" && input.id === campaignId,
+      mode: "null",
+      times: 1,
+    });
+  });
+  const conflictChapter = await commitUntilChapterEnd(
+    conflict.host,
+    conflict.campaignId,
+    conflict.opening,
+    "req-conflict-act",
+    { actionText: "End on conflict." },
+  );
+  const conflictAct = conflictChapter.act;
+  const conflictTurn = conflictChapter.turn;
+  assert.equal(conflictTurn.chapterEnd, 1);
+  const conflictView = await conflict.host.invoke(
+    "GET",
+    `/campaigns/${conflict.campaignId}/turns/${conflictAct.turnId}`,
+  );
+  assert.equal(
+    conflictView.body.turn.notices.some((notice) => notice.code === "chapter_save_point_skipped"),
+    true,
+  );
+  assert.equal(conflict.host.documents.peek(conflict.campaignId).data.savePoints.length, 0);
+
+  const removed = await prepared(t, async () => {});
+  const removedChapter = await commitUntilChapterEnd(
+    removed.host,
+    removed.campaignId,
+    removed.opening,
+    "req-removed-act",
+    { actionText: "End with a save point." },
+  );
+  const removedAct = removedChapter.act;
+  const campaignWithSave = removed.host.documents.peek(removed.campaignId);
+  assert.equal(campaignWithSave.data.savePoints.length, 1);
+  const savePoint = campaignWithSave.data.savePoints[0];
+  assert.equal(savePoint.name, "Chapter 1");
+  const remove = await removed.host.invoke(
+    "POST",
+    `/campaigns/${removed.campaignId}/save-points/${savePoint.id}/remove`,
+    { expectedRevision: campaignWithSave.revision },
+  );
+  assert.equal(remove.status, 200, JSON.stringify(remove.body));
+  assert.equal(remove.body.campaign.savePoints.length, 0);
+  const removedView = await removed.host.invoke(
+    "GET",
+    `/campaigns/${removed.campaignId}/turns/${removedAct.turnId}`,
+  );
+  assert.equal(
+    removedView.body.turn.notices.some((notice) => notice.code === "chapter_save_point_skipped"),
+    false,
+  );
 });

@@ -22,12 +22,14 @@ import type { PlanThread, WorldPlan } from "./world.ts";
 export const PLAN_SYSTEM_TEXT = [
   "You create a hidden story plan for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences. Honor the saved Story pitch and campaign setup.",
   "",
-  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
+  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
   "",
   "- hook and opening are at most 400 characters. hook is hidden GM truth; opening is exactly one situation: the place, the moment, why the player character is there, and the first perceivable sign of the main thread only. Do not add other hooks.",
-  "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400.",
+  "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
   "- Titles and objectives are player-safe plain descriptions or names already in setup or pitch. Put new names only in the hidden lead and contact fields.",
-  "- Each lead is a concrete person, place, notice, or object. Each secret is the hidden truth of that thread.",
+  "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
+  "- Each lead is a concrete person, place, notice, or object. Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
+  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
   "- pressures has zero or one entry. Its name is at most 80 characters, goal and sign are at most 300, consequence is at most 400, and moves has four escalating strings of at most 300 characters each.",
   "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
@@ -38,13 +40,38 @@ export const PLAN_SYSTEM_TEXT = [
 export const REPLAN_SYSTEM_TEXT = [
   "You revise the hidden live thread set for a solo tabletop role-playing campaign at the start of a fresh act. Return one JSON object only. Do not write story or Markdown fences. Do not edit the hook, opening, or pressure.",
   "",
-  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret"?:string}]}',
+  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret"?:string,"turn"?:string,"conclusion"?:string}]}',
   "",
-  "- Return 1 to 3 ordered live threads. Existing ids keep or revise those threads. An omitted contact or secret preserves the old value.",
-  "- A new thread has no id and needs title, objective, lead, and secret. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400.",
+  "- Return 1 to 3 ordered live threads. Existing ids keep or revise those threads. An omitted contact, secret, turn, or conclusion preserves the old value.",
+  "- A new thread has no id and needs title, objective, lead, secret, turn, and conclusion. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
+  "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
+  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
   "- Use recent recaps and actions to follow the player's interest. Preserve established secrets and events.",
+  "- Keep the existing main thread first. Its title, secret, turn, and conclusion stay unchanged. Retain every in-play side thread; an omitted side is restored.",
   "- When the eligibility reason is cold, retain by id every protected thread listed in the input.",
-  "- Keep titles and objectives player-safe. Hidden truth stays in secret.",
+  "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
+  "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
+  "",
+  CHILD_SAFETY_RULE,
+].join("\n");
+
+export const CHAPTER_REPLAN_SYSTEM_TEXT = [
+  "You begin the next chapter of a solo tabletop role-playing campaign at the start of a fresh act. Return one JSON object only. Do not write story or Markdown fences. Do not edit the hook or opening.",
+  "",
+  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
+  "",
+  "- threads has 1 to 3 ordered entries. The first thread is the new main and needs title, objective, lead, secret, turn, and conclusion. To reuse an in-play side thread, return its id first; it restarts at the open stage.",
+  "- Later entries keep, revise, or add side threads. An existing id with omitted contact, secret, turn, or conclusion preserves the old value. A new side thread needs title, objective, lead, secret, turn, and conclusion.",
+  "- title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
+  "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
+  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
+  "- Grow the next chapter from the closing prose and recap and the NPCs present in the chapter. Choose fresh stakes that fit what the player did.",
+  "- The new main thread is a different problem that grows from the consequence of the last decision, not the open decision of the closing scene.",
+  "- pressures has zero or one entry. Its name is at most 80 characters, goal and sign are at most 300, consequence is at most 400, and moves has four escalating strings of at most 300 characters each. Give one new pressure, or omit it when the chapter has no new pressure.",
+  "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
+  "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
+  "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
+  "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -238,6 +265,8 @@ interface ReplanState {
   sideSecretsRemoved: boolean;
   mainSecretRemoved: boolean;
   mainContactRemoved: boolean;
+  mainTurnRemoved: boolean;
+  mainConclusionRemoved: boolean;
   repair?: PromptBuildOptions["repair"];
 }
 
@@ -252,6 +281,16 @@ function renderReplanThread(thread: PlanThread, index: number, state: ReplanStat
   if (!state.sideSecretsRemoved || isMain) {
     if (thread.secret.length > 0 && (!isMain || !state.mainSecretRemoved)) {
       parts.push(`secret: ${thread.secret}`);
+    }
+  }
+  if (!state.sideSecretsRemoved || isMain) {
+    if (thread.turn.length > 0 && (!isMain || !state.mainTurnRemoved)) {
+      parts.push(`turn: ${thread.turn}`);
+    }
+  }
+  if (!state.sideSecretsRemoved || isMain) {
+    if (thread.conclusion.length > 0 && (!isMain || !state.mainConclusionRemoved)) {
+      parts.push(`conclusion: ${thread.conclusion}`);
     }
   }
   return parts.join(" | ");
@@ -332,6 +371,8 @@ function initialReplanState(input: ReplanPromptInput, repair?: PromptBuildOption
     sideSecretsRemoved: false,
     mainSecretRemoved: false,
     mainContactRemoved: false,
+    mainTurnRemoved: false,
+    mainConclusionRemoved: false,
     ...(repair ? { repair } : {}),
   };
 }
@@ -403,10 +444,244 @@ export function fitReplanMessages(
         return true;
       },
     },
+    {
+      code: "replan:omit_main_turn",
+      apply: (current) => {
+        if (current.mainTurnRemoved) return false;
+        current.mainTurnRemoved = true;
+        return true;
+      },
+    },
+    {
+      code: "replan:omit_main_conclusion",
+      apply: (current) => {
+        if (current.mainConclusionRemoved) return false;
+        current.mainConclusionRemoved = true;
+        return true;
+      },
+    },
   ];
   return fitPromptBySteps({
     state,
     render: (current) => renderReplanMessages(input, current),
+    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    steps,
+  });
+}
+
+export interface ChapterReplanPromptNpc {
+  id: string;
+  name?: string | null;
+  knownToPlayer?: boolean;
+}
+
+export interface ChapterReplanPromptInput {
+  campaign: Campaign;
+  plan: WorldPlan;
+  closing: { prose: string; recap: string };
+  chapterNpcs: readonly ChapterReplanPromptNpc[];
+  scene: { location: string; present: readonly ReplanPromptPresent[] };
+  openQuests: readonly ReplanPromptQuest[];
+  recaps: readonly { storyPoint: number; recap: string }[];
+  previousActions?: readonly { kind: TurnActActionKind; text: string }[];
+  action: { kind: TurnActActionKind; text: string };
+}
+
+interface ChapterReplanState {
+  cut: SetupCutState;
+  recaps: { storyPoint: number; recap: string }[];
+  previousActions: { kind: TurnActActionKind; text: string }[];
+  closingProseLimit: number | null;
+  presentIdsOnly: boolean;
+  omitLinkedQuests: boolean;
+  npcIdsOnly: boolean;
+  omitThreadDetail: boolean;
+  repair?: PromptBuildOptions["repair"];
+}
+
+function renderChapterReplanThread(thread: PlanThread, state: ChapterReplanState): string {
+  const parts = [`- ${thread.id}: ${thread.title} | objective: ${thread.objective} | lead: ${thread.lead}`];
+  if (!state.omitThreadDetail) {
+    if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
+    if (thread.secret.length > 0) parts.push(`secret: ${thread.secret}`);
+    if (thread.turn.length > 0) parts.push(`turn: ${thread.turn}`);
+    if (thread.conclusion.length > 0) parts.push(`conclusion: ${thread.conclusion}`);
+  }
+  parts.push(`inPlay: ${thread.inPlay ? "yes" : "no"}`);
+  return parts.join(" | ");
+}
+
+function renderChapterReplanMessages(
+  input: ChapterReplanPromptInput,
+  state: ChapterReplanState,
+): PromptMessage[] {
+  const messages: PromptMessage[] = [
+    { role: "system", content: CHAPTER_REPLAN_SYSTEM_TEXT },
+    { role: "user", content: campaignSection(input.campaign, setupViewFromCut(state.cut)) },
+  ];
+  const sections: string[] = [];
+  sections.push("Chapter Replan: the previous main thread closed. Begin the next chapter.");
+  sections.push(`Story hook:\n${input.plan.hook}`);
+  sections.push(
+    [
+      "Live side threads:",
+      ...input.plan.threads.map((thread) => renderChapterReplanThread(thread, state)),
+    ].join("\n"),
+  );
+  const recap = input.closing.recap.trim();
+  const prose =
+    state.closingProseLimit === null
+      ? input.closing.prose
+      : truncateCodePoints(input.closing.prose, state.closingProseLimit);
+  sections.push(
+    ["Closing turn:", ...(recap.length > 0 ? [`Recap: ${recap}`] : []), `Prose:\n${prose}`].join("\n"),
+  );
+  if (input.chapterNpcs.length > 0) {
+    sections.push(
+      [
+        "NPCs present in the chapter:",
+        ...input.chapterNpcs.map((npc) =>
+          state.npcIdsOnly || !npc.name ? `- ${npc.id}` : `- ${npc.id}: ${npc.name}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  const present = input.scene.present.map((entry) =>
+    state.presentIdsOnly ? entry.id : entry.name ? `${entry.id}: ${entry.name}` : entry.id,
+  );
+  sections.push(`Scene: ${input.scene.location}\nPresent: ${present.join(", ") || "(none)"}`);
+  const openQuests = input.openQuests
+    .filter(
+      (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
+    )
+    .slice(0, 3);
+  if (!state.omitLinkedQuests && openQuests.length > 0) {
+    sections.push(
+      [
+        "Linked open quests:",
+        ...openQuests.map(
+          (quest) =>
+            `- ${quest.id}: ${quest.title} (${quest.status}${quest.threadId ? `, ${quest.threadId}` : ""})${quest.objective ? ` | ${quest.objective}` : ""}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  if (state.recaps.length > 0) {
+    sections.push(
+      ["Recent recaps:", ...state.recaps.map((entry) => `- ${entry.storyPoint}: ${entry.recap}`)].join("\n"),
+    );
+  }
+  if (state.previousActions.length > 0) {
+    sections.push(
+      [
+        "Earlier actions:",
+        ...state.previousActions.map((entry) => `- ${actionLine(entry.kind, entry.text)}`),
+      ].join("\n"),
+    );
+  }
+  sections.push(
+    `CURRENT PLAYER ACTION (${input.action.kind === "say" ? "Say" : "Do"}): ${input.action.text}`,
+  );
+  messages.push({ role: "user", content: sections.join("\n\n") });
+  return appendRepair(messages, "replan", state.repair);
+}
+
+function initialChapterReplanState(
+  input: ChapterReplanPromptInput,
+  repair?: PromptBuildOptions["repair"],
+): ChapterReplanState {
+  return {
+    cut: initialSetupCut(),
+    recaps: input.recaps.slice(-4).map((entry) => ({ ...entry })),
+    previousActions: (input.previousActions ?? []).slice(-2).map((entry) => ({ ...entry })),
+    closingProseLimit: null,
+    presentIdsOnly: false,
+    omitLinkedQuests: false,
+    npcIdsOnly: false,
+    omitThreadDetail: false,
+    ...(repair ? { repair } : {}),
+  };
+}
+
+export function buildChapterReplanMessages(input: ChapterReplanPromptInput): PromptMessage[] {
+  return renderChapterReplanMessages(input, initialChapterReplanState(input));
+}
+
+export function fitChapterReplanMessages(
+  input: ChapterReplanPromptInput,
+  options: PromptBuildOptions = {},
+): PromptFitResult {
+  const state = initialChapterReplanState(input, options.repair);
+  const steps: PromptFitStep<ChapterReplanState>[] = [
+    {
+      code: "chapter_replan:drop_oldest_recap",
+      apply: (current) => {
+        if (current.recaps.length === 0) return false;
+        current.recaps.shift();
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:drop_older_action",
+      apply: (current) => {
+        if (current.previousActions.length === 0) return false;
+        current.previousActions.shift();
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:cut_closing_prose_2000",
+      apply: (current) => {
+        if (current.closingProseLimit !== null) return false;
+        current.closingProseLimit = 2000;
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:cut_closing_prose_800",
+      apply: (current) => {
+        if (current.closingProseLimit !== 2000) return false;
+        current.closingProseLimit = 800;
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:omit_linked_quests",
+      apply: (current) => {
+        if (current.omitLinkedQuests) return false;
+        current.omitLinkedQuests = true;
+        return true;
+      },
+    },
+    ...setupCutSteps<ChapterReplanState>("chapter_replan", true, false, true),
+    {
+      code: "chapter_replan:present_ids_only",
+      apply: (current) => {
+        if (current.presentIdsOnly) return false;
+        current.presentIdsOnly = true;
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:npc_ids_only",
+      apply: (current) => {
+        if (current.npcIdsOnly) return false;
+        current.npcIdsOnly = true;
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:omit_thread_detail",
+      apply: (current) => {
+        if (current.omitThreadDetail) return false;
+        current.omitThreadDetail = true;
+        return true;
+      },
+    },
+  ];
+  return fitPromptBySteps({
+    state,
+    render: (current) => renderChapterReplanMessages(input, current),
     maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
     steps,
   });

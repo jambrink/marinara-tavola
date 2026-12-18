@@ -20,6 +20,7 @@ export const PROMPT_SYSTEM_CAPS = Object.freeze({
   decision: 2500,
   plan: 3500,
   replan: 3500,
+  chapterReplan: 3500,
   pitch: 2000,
   guided: 4000,
 });

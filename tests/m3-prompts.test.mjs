@@ -21,6 +21,7 @@ import {
   fitRecordsMessages,
   fitReplanMessages,
   fitSideMessages,
+  CHAPTER_REPLAN_SYSTEM_TEXT,
   GUIDED_SYSTEM_TEXT,
   largestPromptCharacters,
   NARRATOR_SYSTEM_TEMPLATE,
@@ -59,6 +60,7 @@ function campaign(overrides = {}) {
     rulesVersion: SAVE_VERSION,
     lifecycle: "ready",
     savePoints: [],
+    chapterSavePointSkips: [],
     createdAt: "2026-12-17T00:00:00.000Z",
     updatedAt: "2026-12-17T00:00:00.000Z",
     ...overrides,
@@ -73,6 +75,12 @@ function planThread(id, overrides = {}) {
     lead: `Thread ${id} lead`,
     contact: `Thread ${id} contact`,
     secret: `Thread ${id} secret`,
+    turn: `Thread ${id} turn`,
+    conclusion: `Thread ${id} conclusion`,
+    stage: "open",
+    stageAct: 0,
+    lastPushAct: 0,
+    conclusionDeliveredAct: 0,
     lastProgressStoryPoint: 0,
     lastProgressAct: 0,
     pushes: 0,
@@ -89,6 +97,13 @@ function plan(overrides = {}) {
     idleActs: 2,
     actCount: 4,
     lastReplanAttemptStoryPoint: null,
+    chapter: 1,
+    chapterStartAct: 0,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
     ...overrides,
   };
 }
@@ -130,6 +145,7 @@ function snapshot(overrides = {}) {
       lastMoveStoryPoint: 1,
       nudgedStoryPoint: null,
       moves: ["SECRET_MOVE_0", "SECRET_MOVE_1", "SECRET_MOVE_2", "SECRET_MOVE_3"],
+      triggerShown: false,
     },
   ];
   base.facts = [
@@ -318,6 +334,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     ["decision", DECISION_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.decision],
     ["plan", PLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.plan],
     ["replan", REPLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.replan],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.chapterReplan],
     ["pitch", PITCH_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.pitch],
     ["guided", GUIDED_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.guided],
   ];
@@ -336,6 +353,37 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     const limits = REPAIR_PACKET_LIMITS[kind];
     assert.ok(message.content.length < limits.previousOutputMax + limits.errorTextMax + 500, kind);
   }
+});
+
+test("Plan-family system texts require a personal stake in every new or revised thread objective", () => {
+  const stakeRule =
+    "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.";
+  const rows = [
+    ["plan", PLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.plan],
+    ["replan", REPLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.replan],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.chapterReplan],
+  ];
+  for (const [name, text, cap] of rows) {
+    assert.ok(text.length <= cap, `${name} ${text.length} <= ${cap}`);
+    assert.equal(text.includes(stakeRule), true, name);
+    assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
+    assert.equal(text.split(CHILD_SAFETY_RULE).length - 1, 1, name);
+  }
+});
+
+test("chapter Replan requires a different next problem from the closing decision within its cap", () => {
+  assert.ok(CHAPTER_REPLAN_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.chapterReplan);
+  assert.equal(CHAPTER_REPLAN_SYSTEM_TEXT.endsWith(CHILD_SAFETY_RULE), true);
+  assert.match(
+    CHAPTER_REPLAN_SYSTEM_TEXT,
+    /The new main thread is a different problem that grows from the consequence of the last decision, not the open decision of the closing scene\./,
+  );
+  assert.match(
+    CHAPTER_REPLAN_SYSTEM_TEXT,
+    /Each conclusion is a decisive situation with at least two outcomes/,
+  );
+  assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
+  assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
 });
 
 test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
@@ -476,6 +524,8 @@ test("fit table: every builder measures actual length, follows deterministic cut
         "replan:omit_side_secret_contact",
         "replan:omit_main_secret",
         "replan:omit_main_contact",
+        "replan:omit_main_turn",
+        "replan:omit_main_conclusion",
       ],
       assertFullCut: (text) => {
         assert.match(text, /Eligibility reason: a cold thread\./);
@@ -501,6 +551,8 @@ test("fit table: every builder measures actual length, follows deterministic cut
         for (const removed of [
           "Thread thread:1 secret",
           "Thread thread:1 contact",
+          "Thread thread:1 turn",
+          "Thread thread:1 conclusion",
           "Thread thread:2 secret",
           "W".repeat(20),
           "P".repeat(20),
@@ -711,9 +763,10 @@ test("fit table: every builder measures actual length, follows deterministic cut
         assert.ok(text.includes("Player action (Say): Ask about the tides."));
         assert.ok(text.includes("Optional complication: The gate creaks."));
         assert.ok(text.includes("Live threads (lookup labels only):"));
-        for (const id of ["thread:1", "thread:2", "thread:3"]) {
+        for (const id of ["thread:1", "thread:2"]) {
           assert.ok(text.includes(`${id}: Thread ${id} title`), id);
         }
+        assert.equal(text.includes("thread:3: Thread thread:3 title"), false);
         assert.ok(text.includes("pressure:1: Lock Guild | active"));
         assert.equal(text.includes("SECRET_PRESSURE_GOAL"), false);
         assert.equal(text.includes("CLOSED_SCENE_FACT"), false);
@@ -943,6 +996,284 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   );
   assert.match(decision[0].content, /what happens to you if it misses/);
   assert.equal(decision[0].content.endsWith(CHILD_SAFETY_RULE), true);
+});
+
+test("arc redaction rows keep undelivered arc text out of Narrator, Records, Decision, and normal views while DIRECTION survives fitting", () => {
+  const campaignDoc = campaign();
+  const basePlan = (mainOverrides = {}, planOverrides = {}) =>
+    plan({
+      actCount: 10,
+      ...planOverrides,
+      threads: [
+        planThread("thread:1", {
+          turn: "HIDDEN_TURN_TEXT",
+          conclusion: "HIDDEN_CONCLUSION_TEXT",
+          ...mainOverrides,
+        }),
+        planThread("thread:2", {
+          inPlay: true,
+          turn: "HIDDEN_SIDE_TURN",
+          conclusion: "HIDDEN_SIDE_CONCLUSION",
+        }),
+        planThread("thread:3", { turn: "HIDDEN_UNPLAYED_TURN", conclusion: "HIDDEN_UNPLAYED_CONCLUSION" }),
+      ],
+    });
+  const makeState = (mainOverrides, pressureOverrides = [], planOverrides = {}) => {
+    const state = snapshot({
+      plan: basePlan(mainOverrides, planOverrides),
+      pressures: [
+        {
+          id: "pressure:1",
+          name: "Active Guild",
+          goal: "Goal",
+          sign: "Sign",
+          consequence: "Consequence",
+          status: "active",
+          clock: { segments: 4, filled: 1 },
+          cadence: 4,
+          lastMoveStoryPoint: 1,
+          nudgedStoryPoint: null,
+          moves: ["Move 0", "Move 1", "Move 2", "Move 3"],
+          triggerShown: false,
+        },
+        {
+          id: "pressure:2",
+          name: "Triggered Guild",
+          goal: "Goal 2",
+          sign: "Sign 2",
+          consequence: "Consequence 2",
+          status: "triggered",
+          clock: { segments: 4, filled: 4 },
+          cadence: 4,
+          lastMoveStoryPoint: 1,
+          nudgedStoryPoint: null,
+          moves: ["Move A", "Move B", "Move C", "Move D"],
+          triggerShown: false,
+        },
+        {
+          id: "pressure:3",
+          name: "Resolved Guild",
+          goal: "Goal 3",
+          sign: "Sign 3",
+          consequence: "Consequence 3",
+          status: "resolved",
+          clock: { segments: 4, filled: 2 },
+          cadence: 4,
+          lastMoveStoryPoint: 1,
+          nudgedStoryPoint: null,
+          moves: ["Move X", "Move Y", "Move Z", "Move W"],
+          triggerShown: false,
+        },
+        ...pressureOverrides,
+      ],
+      counters: { npc: 1, quest: 2, pressure: 3, fact: 5, thread: 3 },
+    });
+    return state;
+  };
+
+  const openState = makeState({});
+  const narratorOpen = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: openState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(narratorOpen.includes("HIDDEN_TURN_TEXT"), false);
+  assert.equal(narratorOpen.includes("HIDDEN_CONCLUSION_TEXT"), false);
+  assert.equal(narratorOpen.includes("HIDDEN_SIDE_TURN"), false);
+  assert.match(narratorOpen, /Active Guild/);
+  assert.equal(narratorOpen.includes("Resolved Guild"), false, "resolved pressures are not live threats");
+
+  const turnedState = makeState({ stage: "turned", stageAct: 4, conclusionDeliveredAct: 0 });
+  const narratorTurned = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: turnedState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narratorTurned, /turn: HIDDEN_TURN_TEXT/);
+  assert.equal(narratorTurned.includes("HIDDEN_CONCLUSION_TEXT"), false);
+
+  const dueState = makeState({ stage: "turned", stageAct: 4, conclusionDeliveredAct: 0 }, [], {
+    mainConclusionDue: true,
+  });
+  const narratorDue = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: dueState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narratorDue, /turn: HIDDEN_TURN_TEXT/);
+  assert.equal(
+    narratorDue.includes("HIDDEN_CONCLUSION_TEXT"),
+    false,
+    "a due conclusion is not exposed in ordinary hidden plan lines",
+  );
+
+  const finaleState = makeState({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 });
+  const narratorFinale = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narratorFinale, /turn: HIDDEN_TURN_TEXT/);
+  assert.match(narratorFinale, /conclusion: HIDDEN_CONCLUSION_TEXT/);
+  assert.equal(narratorFinale.includes("HIDDEN_SIDE_CONCLUSION"), false);
+  assert.equal(narratorFinale.includes("Resolved Guild"), false);
+
+  const recordsMessages = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    prose: "The ferryman looks up.",
+    action: { kind: "say", text: "Ask." },
+    plan: basePlan({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 }),
+  });
+  const recordsText = recordsMessages.map((message) => message.content).join("\n");
+  assert.match(recordsText, /- thread:1: Thread thread:1 title \(finale\)/);
+  assert.match(recordsText, /- thread:2: Thread thread:2 title/);
+  assert.equal(recordsText.includes("thread:3"), false);
+  assert.match(
+    recordsText,
+    /Put a thread in closedThreads only when its decision is made in this turn's prose\./,
+  );
+  assert.match(recordsText, /pressure:3: Resolved Guild \| resolved/);
+  for (const hidden of [
+    "HIDDEN_TURN_TEXT",
+    "HIDDEN_CONCLUSION_TEXT",
+    "HIDDEN_SIDE_TURN",
+    "HIDDEN_SIDE_CONCLUSION",
+    "HIDDEN_UNPLAYED_TURN",
+  ]) {
+    assert.equal(recordsText.includes(hidden), false, hidden);
+  }
+
+  const decisionText = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    recentTurns: [{ storyPoint: 4, prose: "Rain falls." }],
+    action: { kind: "say", text: "Ask." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(decisionText, /Active Guild/);
+  assert.equal(decisionText.includes("Triggered Guild"), false);
+  assert.equal(decisionText.includes("Resolved Guild"), false);
+  assert.equal(decisionText.includes("thread:1"), false);
+
+  const triggerDirection = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 }),
+    direction: { kind: "pressure_trigger", pressureId: "pressure:2" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(triggerDirection, /DIRECTION \(pressure pressure:2 — Triggered Guild\): Consequence 2\./);
+
+  const closingDirection = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 }),
+    direction: { kind: "closing", threadId: "thread:1" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(closingDirection, /HIDDEN_CONCLUSION_TEXT/);
+  assert.match(closingDirection, /end the prose on the choice/);
+
+  const worldResolvesDirection = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan(
+      { stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 },
+      { closingDirectionAct: 8, closingOpportunities: 2 },
+    ),
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(worldResolvesDirection, /HIDDEN_CONCLUSION_TEXT/);
+  assert.match(worldResolvesDirection, /world resolves/);
+  assert.match(worldResolvesDirection, /without the player character/);
+  assert.match(worldResolvesDirection, /Do not give the player character a choice/);
+  assert.match(worldResolvesDirection, /show the consequence/);
+
+  const beatDirection = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: turnedState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan({ stage: "turned", stageAct: 4 }),
+    direction: { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(beatDirection, /DIRECTION \(thread thread:1 — turn\): HIDDEN_TURN_TEXT/);
+
+  const fitInput = {
+    campaign: campaignDoc,
+    snapshot: openState,
+    opening: false,
+    recentTurns: [
+      {
+        storyPoint: 4,
+        action: { kind: "do", text: "Open the door." },
+        prose: "P".repeat(400),
+        recap: "Door.",
+      },
+    ],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan({ stage: "turned", stageAct: 4 }),
+    direction: { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+  };
+  const initial = buildNarratorMessages(fitInput).reduce(
+    (total, message) => total + message.content.length,
+    0,
+  );
+  const fitted = fitNarratorMessages(fitInput, initial - 1);
+  assert.equal(fitted.ok, true, JSON.stringify(fitted));
+  const fittedText = fitted.messages.map((message) => message.content).join("\n");
+  assert.match(fittedText, /DIRECTION \(thread thread:1 — turn\): HIDDEN_TURN_TEXT/);
+
+  const worldFitInput = {
+    ...fitInput,
+    plan: basePlan({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 }),
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  };
+  const initialWorld = buildNarratorMessages(worldFitInput).reduce(
+    (total, message) => total + message.content.length,
+    0,
+  );
+  const fittedWorld = fitNarratorMessages(worldFitInput, initialWorld - 1);
+  assert.equal(fittedWorld.ok, true, JSON.stringify(fittedWorld));
+  const fittedWorldText = fittedWorld.messages.map((message) => message.content).join("\n");
+  assert.match(fittedWorldText, /DIRECTION \(thread thread:1 — world resolves\): HIDDEN_CONCLUSION_TEXT/);
 });
 
 test("repair packets are bounded for Plan/Replan and Pitch/Guided families and fit with their builder", () => {

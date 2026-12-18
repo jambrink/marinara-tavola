@@ -104,7 +104,7 @@ export interface ValidatedFactAdd {
 export interface ValidatedFactClose {
   op: "close";
   id: string;
-  reason?: "scene_change" | "scene_cap";
+  reason?: "scene_change" | "scene_cap" | "chapter_end";
 }
 
 export type PressureMovesTuple = [string, string, string, string];

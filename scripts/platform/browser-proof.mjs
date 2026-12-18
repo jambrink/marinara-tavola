@@ -34,10 +34,39 @@ function tavolaElement(page) {
   return page.locator("marinara-capability-tavola").first();
 }
 
+const APP_BANNER_HOST_SELECTOR = 'div[class*="z-[9999]"][class*="max-h-[50dvh]"]';
+
+// Dismiss Engine app banners through their accessible Dismiss control. A banner
+// without a Dismiss control is a real blocker and must fail the proof.
+export async function dismissAppBanners(page) {
+  await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+  const host = page.locator(APP_BANNER_HOST_SELECTOR).first();
+  let dismissed = 0;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if ((await host.count()) === 0 || !(await host.isVisible().catch(() => false))) return dismissed;
+    const dismiss = host.getByRole("button", { name: "Dismiss", exact: true }).first();
+    if ((await dismiss.count()) === 0 || !(await dismiss.isVisible().catch(() => false))) {
+      const text = ((await host.innerText().catch(() => "")) ?? "")
+        .replace(/\s+/gu, " ")
+        .trim()
+        .slice(0, 200);
+      throw new Error(`An Engine app banner without a Dismiss control covers the page: ${text}`);
+    }
+    await dismiss.click();
+    dismissed += 1;
+    await delay(150);
+  }
+  if ((await host.count()) > 0 && (await host.isVisible().catch(() => false))) {
+    throw new Error("An Engine app banner still covers the page after dismissal.");
+  }
+  return dismissed;
+}
+
 export async function ensureTavolaOpen(page) {
   await page.waitForLoadState("domcontentloaded");
   const tab = page.locator('button[data-home-package-id="tavola"]').first();
   await tab.waitFor({ state: "attached", timeout: 60_000 });
+  await dismissAppBanners(page);
   const element = tavolaElement(page);
   if ((await element.count()) === 0) {
     await tab.click();
@@ -91,6 +120,7 @@ export async function openHomeAndTavola(page, baseUrl) {
   await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
   const tab = page.locator('button[data-home-package-id="tavola"]').first();
   await tab.waitFor({ state: "attached", timeout: 60_000 });
+  await dismissAppBanners(page);
   await dismissOnboarding(page);
   return ensureTavolaOpen(page);
 }

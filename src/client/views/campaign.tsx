@@ -932,8 +932,21 @@ export function CampaignView({
                         </p>
                         <p>
                           <span className="tavola-label">Acts:</span> {currentPlans.plan.actCount} ·{" "}
-                          <span className="tavola-label">Idle acts:</span> {currentPlans.plan.idleActs}
+                          <span className="tavola-label">Idle acts:</span> {currentPlans.plan.idleActs} ·{" "}
+                          <span className="tavola-label">Chapter:</span> {currentPlans.plan.chapter ?? 1} ·{" "}
+                          <span className="tavola-label">Main vacant:</span>{" "}
+                          {currentPlans.plan.mainVacant ? "yes" : "no"} ·{" "}
+                          <span className="tavola-label">Closing opportunities:</span>{" "}
+                          {currentPlans.plan.closingOpportunities ?? 0} ·{" "}
+                          <span className="tavola-label">Conclusion due:</span>{" "}
+                          {currentPlans.plan.mainConclusionDue ? "yes" : "no"}
                         </p>
+                        {currentPlans.plan.pendingChapterEnd ? (
+                          <p>
+                            <span className="tavola-label">Pending chapter end:</span>{" "}
+                            {currentPlans.plan.pendingChapterEnd}
+                          </p>
+                        ) : null}
                         {currentPlans.plan.lastReplanAttemptStoryPoint === null ? null : (
                           <p>
                             <span className="tavola-label">Last failed replan:</span> story point{" "}
@@ -950,10 +963,14 @@ export function CampaignView({
                               <p>Lead: {thread.lead}</p>
                               {thread.contact ? <p>Contact: {thread.contact}</p> : null}
                               <p>Secret: {thread.secret}</p>
+                              {thread.turn ? <p>Turn: {thread.turn}</p> : null}
+                              {thread.conclusion ? <p>Conclusion: {thread.conclusion}</p> : null}
                               <p className="tavola-muted">
                                 Progress: story point {thread.lastProgressStoryPoint} · act{" "}
                                 {thread.lastProgressAct} · pushes {thread.pushes} ·{" "}
-                                {thread.inPlay ? "in play" : "not in play"}
+                                {thread.inPlay ? "in play" : "not in play"} · stage {thread.stage ?? "open"} ·
+                                stage act {thread.stageAct ?? 0} · last push {thread.lastPushAct ?? 0} ·
+                                conclusion act {thread.conclusionDeliveredAct ?? 0}
                               </p>
                             </li>
                           ))}

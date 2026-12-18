@@ -3,6 +3,7 @@ import { cloneTurnMove, type TurnMove } from "./moves.ts";
 import type { ValidatedPressureCreate } from "./response.ts";
 import type { TurnDocument } from "./turn.ts";
 import type { WorldPlan } from "./world.ts";
+import type { ChapterReplanCopy } from "./arcs.ts";
 
 // Pure regeneration copy policy helpers. This module has no I/O and no Node
 // imports. The copied facts are taken from the stored target Turn so other
@@ -15,6 +16,8 @@ export interface RegenerationPolicy {
   copiedCheck?: PendingCheck | null;
   // The target's stored world-move outcome, or null when the target had no move.
   storedMove: TurnMove | null;
+  // Present only when the target act applied a chapter Replan or its fallback.
+  copiedChapterReplan?: ChapterReplanCopy | null;
 }
 
 export function copiedCheckForTarget(target: TurnDocument): PendingCheck | null {
@@ -36,6 +39,30 @@ export function copiedOpeningPlanForTarget(target: TurnDocument): WorldPlan | nu
   return {
     ...target.stateAfter.plan,
     threads: target.stateAfter.plan.threads.map((thread) => ({ ...thread })),
+  };
+}
+
+export function copiedChapterReplanForTarget(target: TurnDocument): ChapterReplanCopy | null {
+  if (target.kind !== "act") return null;
+  const copy = target.chapterReplanCopy;
+  if (copy === null) return null;
+  return {
+    mode: copy.mode,
+    plan: {
+      ...copy.plan,
+      threads: copy.plan.threads.map((thread) => ({ ...thread })),
+    },
+    nextThreadCounter: copy.nextThreadCounter,
+    closedIds: [...copy.closedIds],
+    pressureCreate:
+      copy.pressureCreate === null
+        ? null
+        : {
+            ...copy.pressureCreate,
+            clock: { ...copy.pressureCreate.clock },
+            moves: [...copy.pressureCreate.moves] as [string, string, string, string],
+          },
+    pressureNotice: copy.pressureNotice,
   };
 }
 

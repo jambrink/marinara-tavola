@@ -415,7 +415,7 @@ export function validateBackupEnvelope(
     }
   }
 
-  // Rule 5: save points must reference indexed turns.
+  // Rule 5: save points and chapter save point skips must reference indexed turns.
   campaign.savePoints.forEach((savePoint, index) => {
     if (errors.length >= BACKUP_ERROR_LIMIT) return;
     if (!nodesByTurnId.has(savePoint.turnId)) {
@@ -423,6 +423,16 @@ export function validateBackupEnvelope(
         `campaign.savePoints[${index}].turnId`,
         "backup.save_point_turn",
         "A save point must reference an indexed turn.",
+      );
+    }
+  });
+  campaign.chapterSavePointSkips.forEach((turnId, index) => {
+    if (errors.length >= BACKUP_ERROR_LIMIT) return;
+    if (!nodesByTurnId.has(turnId)) {
+      add(
+        `campaign.chapterSavePointSkips[${index}]`,
+        "backup.chapter_save_point_skip_turn",
+        "A chapter save point skip must reference an indexed turn.",
       );
     }
   });
@@ -641,15 +651,43 @@ export function validateBackupEnvelope(
         "A successful Replan clears the failure timestamp.",
       );
     }
-    if (
-      turn.planCall?.status === "failed" &&
-      turn.stateAfter.plan.lastReplanAttemptStoryPoint !== turn.storyPoint
-    ) {
-      add(
-        `turns[${index}].stateAfter.plan.lastReplanAttemptStoryPoint`,
-        "backup.plan_failure",
-        "A failed Replan stamps this Turn's story point.",
-      );
+    if (turn.planCall?.status === "failed") {
+      const promotedChapter =
+        turn.planCall.trigger === "chapter" && turn.chapterReplanCopy?.mode === "promote";
+      const failureStampCleared = promotedChapter || turn.chapterEnd !== null;
+      if (failureStampCleared) {
+        if (turn.stateAfter.plan.lastReplanAttemptStoryPoint !== null) {
+          add(
+            `turns[${index}].stateAfter.plan.lastReplanAttemptStoryPoint`,
+            "backup.plan_failure",
+            "A promoted chapter Replan or a chapter end clears the failure timestamp.",
+          );
+        }
+      } else if (turn.stateAfter.plan.lastReplanAttemptStoryPoint !== turn.storyPoint) {
+        add(
+          `turns[${index}].stateAfter.plan.lastReplanAttemptStoryPoint`,
+          "backup.plan_failure",
+          "A failed Replan stamps this Turn's story point.",
+        );
+      }
+    }
+    if (node.kind !== "correction" && parentSnapshot !== null) {
+      const parentChapter = parentSnapshot.plan.chapter;
+      if (turn.chapterEnd !== null) {
+        if (turn.chapterEnd !== parentChapter || turn.stateAfter.plan.chapter !== parentChapter + 1) {
+          add(
+            `turns[${index}].chapterEnd`,
+            "backup.chapter_end",
+            "A chapter end must match the parent chapter and increment it once.",
+          );
+        }
+      } else if (turn.stateAfter.plan.chapter !== parentChapter) {
+        add(
+          `turns[${index}].chapterEnd`,
+          "backup.chapter_end",
+          "Only a chapter end Turn increments the chapter.",
+        );
+      }
     }
     const threadOps = turn.operations.threads;
     const afterPlanThreadIds = new Set(turn.stateAfter.plan.threads.map((thread) => thread.id));
@@ -932,6 +970,7 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
     seed,
     lifecycle: "importing",
     savePoints,
+    chapterSavePointSkips: value.campaign.chapterSavePointSkips.map((turnId) => mapTurnId(turnId) as string),
     updatedAt: options.now,
   };
 

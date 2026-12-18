@@ -1,4 +1,5 @@
 import type { Notice } from "../core/notices.ts";
+import { chapterCardTitle, type ChapterReplanCopy, type TurnDirection } from "../core/arcs.ts";
 import type { ActActionKind, FactKind } from "../core/limits.ts";
 import { PRESSURE_ID_PATTERN } from "../core/limits.ts";
 import type { CorrectionRecordKind } from "../core/correction.ts";
@@ -143,6 +144,8 @@ export interface TurnView {
   recap: string;
   suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
+  chapterEnd: number | null;
+  chapterCard: { chapter: number; title: string; recaps: string[] } | null;
   stateAfter: PublicWorldSnapshot;
 }
 
@@ -164,6 +167,7 @@ export interface TurnPlansPressure {
   cadence: number;
   lastMoveStoryPoint: number;
   nudgedStoryPoint: number | null;
+  triggerShown: boolean;
 }
 
 export interface TurnPlansPendingCheck {
@@ -206,6 +210,13 @@ export interface TurnPlansPlan {
   idleActs: WorldPlan["idleActs"];
   actCount: number;
   lastReplanAttemptStoryPoint: number | null;
+  chapter: number;
+  chapterStartAct: number;
+  mainVacant: boolean;
+  pendingChapterEnd: string | null;
+  closingDirectionAct: number;
+  closingOpportunities: 0 | 1 | 2;
+  mainConclusionDue: boolean;
 }
 
 export interface TurnPlansView {
@@ -248,6 +259,9 @@ export interface TurnGmView {
   records: TurnRecordsInfo | null;
   planCall: TurnGmPlanCallView | null;
   push: TurnPush | null;
+  direction: TurnDirection | null;
+  chapterEnd: number | null;
+  chapterReplanCopy: ChapterReplanCopy | null;
   operations: ValidatedChanges;
   plan: TurnPlansPlan;
   notices: TurnGmNoticeView[];
@@ -291,6 +305,13 @@ function planCopy(plan: WorldPlan): TurnPlansPlan {
     idleActs: plan.idleActs,
     actCount: plan.actCount,
     lastReplanAttemptStoryPoint: plan.lastReplanAttemptStoryPoint,
+    chapter: plan.chapter,
+    chapterStartAct: plan.chapterStartAct,
+    mainVacant: plan.mainVacant,
+    pendingChapterEnd: plan.pendingChapterEnd,
+    closingDirectionAct: plan.closingDirectionAct,
+    closingOpportunities: plan.closingOpportunities,
+    mainConclusionDue: plan.mainConclusionDue,
   };
 }
 
@@ -365,6 +386,7 @@ export function plansView(turn: TurnDocument): TurnPlansView {
       cadence: pressure.cadence,
       lastMoveStoryPoint: pressure.lastMoveStoryPoint,
       nudgedStoryPoint: pressure.nudgedStoryPoint,
+      triggerShown: pressure.triggerShown,
     })),
     quests: snapshot.quests.map((quest) => ({
       id: quest.id,
@@ -441,6 +463,9 @@ export function turnGmView(turn: TurnDocument): TurnGmView {
         }
       : null,
     push: turn.push ? { ...turn.push } : null,
+    direction: turn.direction ? structuredClone(turn.direction) : null,
+    chapterEnd: turn.chapterEnd,
+    chapterReplanCopy: turn.chapterReplanCopy ? structuredClone(turn.chapterReplanCopy) : null,
     operations: operationsCopy(turn.operations),
     plan: planCopy(turn.stateAfter.plan),
     notices: turn.notices.map((notice) => ({
@@ -558,7 +583,11 @@ function publicTurnCheckView(turn: TurnDocument): PublicCheckView | null {
   });
 }
 
-export function turnView(turn: TurnDocument, offeringAction: string | null = null): TurnView {
+export function turnView(
+  turn: TurnDocument,
+  offeringAction: string | null = null,
+  options: { chapterSavePointSkipped?: boolean } = {},
+): TurnView {
   const action: TurnActionView | null =
     turn.kind === "act" && turn.request.kind === "act"
       ? { kind: turn.request.action.kind, text: turn.request.action.text }
@@ -601,7 +630,26 @@ export function turnView(turn: TurnDocument, offeringAction: string | null = nul
       kind: suggestion.kind,
       text: suggestion.text,
     })),
-    notices: publicNotices(turn.notices),
+    notices: [
+      ...publicNotices(turn.notices),
+      ...(turn.chapterEnd !== null && options.chapterSavePointSkipped === true
+        ? [
+            {
+              code: "chapter_save_point_skipped",
+              message: `The Chapter ${turn.chapterEnd} save point was not saved.`,
+            },
+          ]
+        : []),
+    ],
+    chapterEnd: turn.chapterEnd,
+    chapterCard:
+      turn.chapterCard === null
+        ? null
+        : {
+            chapter: turn.chapterCard.chapter,
+            title: chapterCardTitle(turn.chapterCard.chapter),
+            recaps: [...turn.chapterCard.recaps],
+          },
     stateAfter: publicSnapshotView(turn.stateAfter),
   };
 }

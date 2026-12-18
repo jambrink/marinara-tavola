@@ -39,6 +39,12 @@ function planThread(id, overrides = {}) {
     lead: `Lead ${id}`,
     contact: `Contact ${id}`,
     secret: `Secret ${id}`,
+    turn: `Turn ${id}`,
+    conclusion: `Conclusion ${id}`,
+    stage: "open",
+    stageAct: 0,
+    lastPushAct: 0,
+    conclusionDeliveredAct: 0,
     lastProgressStoryPoint: 0,
     lastProgressAct: 0,
     pushes: 0,
@@ -57,6 +63,13 @@ function baseParent(overrides = {}) {
     idleActs: 1,
     actCount: 2,
     lastReplanAttemptStoryPoint: null,
+    chapter: 1,
+    chapterStartAct: 0,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closingDirectionAct: 0,
+    closingOpportunities: 0,
+    mainConclusionDue: false,
   };
   snapshot.scene = { location: "Dock", presentIds: ["player"] };
   return { ...snapshot, ...overrides };
@@ -686,6 +699,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       name: "same id in advanced, closedThreads, terminal quest, and push: closed wins",
       build: () => {
         const parent = baseParent();
+        parent.plan.threads[0].stage = "finale";
+        parent.plan.threads[0].conclusionDeliveredAct = 2;
         parent.quests = [
           {
             id: "quest:1",
@@ -732,6 +747,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       name: "explicit closure clears every quest link including terminal quests",
       build: () => {
         const parent = baseParent();
+        parent.plan.threads[0].stage = "finale";
+        parent.plan.threads[0].conclusionDeliveredAct = 2;
         parent.quests = [
           {
             id: "quest:1",
@@ -809,7 +826,7 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       },
     },
     {
-      name: "terminal linked quest closes a thread when it was the last open link",
+      name: "terminal linked quest closes an in-play side thread when it was the last open link",
       build: () => {
         const parent = baseParent();
         parent.quests = [
@@ -820,7 +837,7 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             status: "active",
             objective: "Try.",
             involvedIds: [],
-            threadId: "thread:1",
+            threadId: "thread:2",
           },
         ];
         return parent;
@@ -829,11 +846,11 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       reduce: {},
       check: (result) => {
         assert.equal(
-          result.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+          result.snapshot.plan.threads.some((thread) => thread.id === "thread:2"),
           false,
         );
         assert.equal(result.snapshot.quests.find((quest) => quest.id === "quest:1").threadId, undefined);
-        assert.deepEqual(result.operations.threads.closed, ["thread:1"]);
+        assert.deepEqual(result.operations.threads.closed, ["thread:2"]);
         const derived = deriveReplanEligibility(result.snapshot.plan);
         assert.deepEqual(derived, { eligible: false, trigger: null });
       },
@@ -907,7 +924,9 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
         const snapshot = result.snapshot;
         assert.equal(snapshot.plan.idleActs, 0);
         assert.equal(snapshot.plan.actCount, 3);
-        assert.equal(snapshot.plan.threads[0].pushes, 2);
+        // A cold main is absorbed back to zero pushes without a Replan or beat.
+        assert.equal(snapshot.plan.threads[0].pushes, 0);
+        assert.equal(snapshot.plan.threads[0].lastPushAct, 3);
         assert.equal(snapshot.plan.threads[0].inPlay, true);
         assert.equal(snapshot.plan.threads[1].pushes, 0);
       },
@@ -995,7 +1014,14 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
                 objective: "Objective thread:1",
                 lead: "Lead thread:1",
               },
-              { title: "Brand new", objective: "New objective", lead: "New lead", secret: "New secret" },
+              {
+                title: "Brand new",
+                objective: "New objective",
+                lead: "New lead",
+                secret: "New secret",
+                turn: "New turn",
+                conclusion: "New conclusion",
+              },
             ],
           },
           {
@@ -1322,7 +1348,7 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       },
     },
     {
-      name: "delivered push reaches cold at two pushes",
+      name: "a delivered push that would make the main cold resets main pushes to zero",
       build: () => {
         const parent = baseParent();
         parent.plan.threads[0].pushes = 1;
@@ -1331,12 +1357,12 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       raw: records(),
       reduce: { deliveredPushThreadId: "thread:1" },
       check: (result) => {
-        assert.equal(result.snapshot.plan.threads[0].pushes, 2);
+        assert.equal(result.snapshot.plan.threads[0].pushes, 0);
         assert.equal(result.snapshot.plan.threads[0].inPlay, true);
       },
     },
     {
-      name: "delivered push on a cold thread caps pushes at two",
+      name: "a cold main push stays reset to zero without a Replan",
       build: () => {
         const parent = baseParent();
         parent.plan.threads[0].pushes = 2;
@@ -1345,7 +1371,7 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       raw: records(),
       reduce: { deliveredPushThreadId: "thread:1" },
       check: (result) => {
-        assert.equal(result.snapshot.plan.threads[0].pushes, 2);
+        assert.equal(result.snapshot.plan.threads[0].pushes, 0);
         assert.equal(result.snapshot.plan.threads[0].inPlay, true);
       },
     },
@@ -1547,8 +1573,22 @@ test("Opening carve-out applies the Plan, creates 0-1 pressure, drops closedThre
       hook: "Hidden hook.",
       opening: "Opening situation.",
       threads: [
-        { title: "Main", objective: "Main objective", lead: "Main lead", secret: "Main secret" },
-        { title: "Side", objective: "Side objective", lead: "Side lead", secret: "Side secret" },
+        {
+          title: "Main",
+          objective: "Main objective",
+          lead: "Main lead",
+          secret: "Main secret",
+          turn: "Main turn",
+          conclusion: "Main conclusion",
+        },
+        {
+          title: "Side",
+          objective: "Side objective",
+          lead: "Side lead",
+          secret: "Side secret",
+          turn: "Side turn",
+          conclusion: "Side conclusion",
+        },
       ],
       pressures: [
         {
@@ -1620,6 +1660,12 @@ test("Opening carve-out applies the Plan, creates 0-1 pressure, drops closedThre
     objective: "Side objective",
     lead: "Side lead",
     secret: "Side secret",
+    turn: "Side turn",
+    conclusion: "Side conclusion",
+    stage: "open",
+    stageAct: 0,
+    lastPushAct: 0,
+    conclusionDeliveredAct: 0,
     lastProgressStoryPoint: 0,
     lastProgressAct: 0,
     pushes: 0,
@@ -1646,7 +1692,16 @@ test("Opening Records failure commits the plan and pressure without model ops or
       draft: {
         hook: "Hook",
         opening: "Opening",
-        threads: [{ title: "Main", objective: "Obj", lead: "Lead", secret: "Secret" }],
+        threads: [
+          {
+            title: "Main",
+            objective: "Obj",
+            lead: "Lead",
+            secret: "Secret",
+            turn: "Turn",
+            conclusion: "Conclusion",
+          },
+        ],
         pressures: [
           {
             name: "Pressure",
@@ -1675,8 +1730,22 @@ test("opening quest backstop create and terminal linked quest leave plan counter
       hook: "Hook",
       opening: "Opening",
       threads: [
-        { title: "Main", objective: "Main objective", lead: "Main lead", secret: "Main secret" },
-        { title: "Side", objective: "Side objective", lead: "Side lead", secret: "Side secret" },
+        {
+          title: "Main",
+          objective: "Main objective",
+          lead: "Main lead",
+          secret: "Main secret",
+          turn: "Main turn",
+          conclusion: "Main conclusion",
+        },
+        {
+          title: "Side",
+          objective: "Side objective",
+          lead: "Side lead",
+          secret: "Side secret",
+          turn: "Side turn",
+          conclusion: "Side conclusion",
+        },
       ],
       pressures: [],
     },
@@ -1754,7 +1823,16 @@ test("opening quest backstop create and terminal linked quest leave plan counter
       draft: {
         hook: "Hook",
         opening: "Opening",
-        threads: [{ title: "Main", objective: "Main objective", lead: "Main lead", secret: "Main secret" }],
+        threads: [
+          {
+            title: "Main",
+            objective: "Main objective",
+            lead: "Main lead",
+            secret: "Main secret",
+            turn: "Main turn",
+            conclusion: "Main conclusion",
+          },
+        ],
         pressures: [],
       },
     },
@@ -1779,8 +1857,22 @@ test("opening regeneration copies the unchanged plan and complete pressure-creat
       hook: "Hook",
       opening: "Opening",
       threads: [
-        { title: "Main", objective: "Obj", lead: "Lead", secret: "Secret" },
-        { title: "Side", objective: "Obj2", lead: "Lead2", secret: "Secret2" },
+        {
+          title: "Main",
+          objective: "Obj",
+          lead: "Lead",
+          secret: "Secret",
+          turn: "Turn",
+          conclusion: "Conclusion",
+        },
+        {
+          title: "Side",
+          objective: "Obj2",
+          lead: "Lead2",
+          secret: "Secret2",
+          turn: "Turn 2",
+          conclusion: "Conclusion 2",
+        },
       ],
       pressures: [
         {
@@ -1921,6 +2013,10 @@ test("closed fact stubs stay valid through the reducer and a Turn document", () 
     checkDecision: null,
     planCall: null,
     push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
     timing: { requestedAt: "2026-12-17T00:00:00.000Z", startedAt: null, proseReadyAt: null },
     stateAfter: snapshot,
     createdAt: "2026-12-17T00:00:00.000Z",
