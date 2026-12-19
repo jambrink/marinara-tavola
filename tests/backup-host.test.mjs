@@ -838,7 +838,7 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
     decision: () => decisionReply(null),
     narrator: (messages) =>
       proseReply(
-        /Write the opening scene/u.test(messages.at(-1)?.content ?? "")
+        /^# Your job\n\nOPENING$/mu.test(messages.at(-1)?.content ?? "")
           ? "Rain falls on the river city."
           : "The ferryman looks up.",
       ),
@@ -998,7 +998,7 @@ test("backup round-trips chapter end state, card, chapter Replan copy, and Progr
     decision: () => decisionReply(null),
     narrator: (messages) =>
       proseReply(
-        /Write the opening scene/u.test(messages.at(-1)?.content ?? "")
+        /^# Your job\n\nOPENING$/mu.test(messages.at(-1)?.content ?? "")
           ? "Rain falls on the river city."
           : "The ferryman looks up.",
       ),

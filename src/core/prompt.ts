@@ -94,9 +94,6 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "- Add nothing beyond the declared action.",
   "- On a Roll result, start from the established result. On a Back off, open with withdrawal.",
   "",
-  "OPENING",
-  "- Write a real first scene for a reader who knows nothing. Establish the place, the player character, and why the player character is there before any hook.",
-  "- Give one sign of the main hook. Use at most one new foreground person who speaks or acts, named or unnamed. Write no player-character dialogue or decision not declared by the player.",
   "",
   "AGENCY AND PLAYER CONTROL",
   "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments. Stop where the player must decide. Answer questions without setting objectives.",
@@ -128,6 +125,41 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
+
+export const OPENING_LOCATION_HEADING = "## Opening location (the whole area; most of it is not seen yet)";
+
+const OPENING_JOB_HEAD = [
+  "OPENING",
+  "- Write the first scene of the story",
+  "- Facts above have NOT been established yet, do NOT take them for granted",
+  "- Describe from the player character's point of view. They are NOT omniscient, they can ONLY see from their own eyes. Describe things they can actually see *right now*, and describe HOW they can see it.",
+  "- Establish the place, establish the player character, and describe why the player character is there",
+];
+
+const OPENING_LOCATION_JOB_LINES = [
+  "- The Opening location describes the whole area, not what the player sees first. Show the player character arriving and the place where the main lead waits, seen from a distance. Do NOT show the lead's objects or people yet; they wait for later turns, when the player goes closer or looks. End before the player character reaches them.",
+  "- That distant place is the only hint of the main lead. No one in the scene mentions it, points to it, or warns about it.",
+];
+
+const OPENING_JOB_TAIL = [
+  "- A new foreground person is optional, at most one. If one appears, they speak or act about their own business, not the main lead.",
+  "- Do not include all elements of the plan on this turn, leave breathing room. You will have future turns to add more.",
+  "- Write no player-character dialogue or actions",
+  "- The player has not read the above plan, do not assume they have",
+];
+
+export const OPENING_SCENERY_HEADER = "Opening-area scenery (GM notes; some details may still be unshown):";
+
+export const OPENING_SCENERY_RULE =
+  "Use only physical details available in the current place; ignore arrival background. Do not treat this as a checklist or repeat what is established. Never push details into the scene or have someone explain them. Reveal at most one unshown detail, only when the player approaches or looks at its place, and only as much as position and senses allow. Otherwise use nothing from this block.";
+
+function openingJobBlock(hasOpeningLocation: boolean): string {
+  return [
+    ...OPENING_JOB_HEAD,
+    ...(hasOpeningLocation ? OPENING_LOCATION_JOB_LINES : []),
+    ...OPENING_JOB_TAIL,
+  ].join("\n");
+}
 
 export const DECISION_SYSTEM_TEXT = [
   "You decide one thing only: whether the player's current action, exactly as written, needs a dice roll in this tabletop role-playing story. Return one JSON object only. Do not write story.",
@@ -229,6 +261,7 @@ export function normalizeNarratorProse(raw: string): NormalizedProseResult {
 // Shared note rendering and fit state
 
 interface CutState {
+  omitOpeningScenery: boolean;
   decisionTurnsKept: number;
   inactiveNpcMode: "full" | "stub" | "omit";
   omitClosed: boolean;
@@ -249,6 +282,7 @@ interface CutState {
 
 function initialCutState(): CutState {
   return {
+    omitOpeningScenery: false,
     decisionTurnsKept: 2,
     inactiveNpcMode: "full",
     omitClosed: false,
@@ -499,6 +533,7 @@ function renderNarratorNotes(
   rollMissPressure: { offer: CheckOffer; result: CheckResult } | null,
   plan: WorldPlan | null | undefined,
   pushThreadId: string | null | undefined,
+  openingScenery: boolean,
 ): string {
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["GM NOTES (hidden from the player)"];
@@ -512,6 +547,12 @@ function renderNarratorNotes(
     if (npc) presentLabels.push(npc.knownToPlayer ? npc.name : npc.name);
   }
   lines.push(`Scene: ${snapshot.scene.location}. Present: ${presentLabels.join(", ") || "(none)"}.`);
+  const activePlan = plan ?? snapshot.plan;
+  if (openingScenery && !state.omitOpeningScenery && activePlan.opening.trim().length > 0) {
+    lines.push(OPENING_SCENERY_HEADER);
+    lines.push(activePlan.opening);
+    lines.push(OPENING_SCENERY_RULE);
+  }
   const people = snapshot.npcs.filter((npc) => !shouldOmitNpc(npc, present, state).omit);
   if (people.length > 0) {
     lines.push("People:");
@@ -643,6 +684,42 @@ export interface NarratorHistoryTurn {
   backOff?: boolean;
 }
 
+export type OpeningSceneryTurnKind = "opening" | "act" | "correction" | "roll" | "back_off";
+
+export interface OpeningSceneryBranchTurn {
+  kind: OpeningSceneryTurnKind;
+  newScene: boolean;
+}
+
+// Opening-area scenery is available only during the first ten fresh player acts
+// of chapter 1 and only until a committed Turn after the opening records a new
+// scene on the active branch. Rolls and Back off use the act they resolve.
+export function openingSceneryWindowOpen(input: {
+  kind: OpeningSceneryTurnKind;
+  parentActCount: number;
+  chapter: number;
+  opening: string;
+}): boolean {
+  if (input.kind !== "act" && input.kind !== "roll" && input.kind !== "back_off") return false;
+  const actNumber = input.kind === "act" ? input.parentActCount + 1 : input.parentActCount;
+  if (actNumber < 1 || actNumber > 10) return false;
+  if (input.chapter !== 1) return false;
+  return input.opening.trim().length > 0;
+}
+
+export function openingSceneryIncluded(input: {
+  kind: OpeningSceneryTurnKind;
+  parentActCount: number;
+  chapter: number;
+  opening: string;
+  branchTurns: readonly OpeningSceneryBranchTurn[];
+}): boolean {
+  if (!openingSceneryWindowOpen(input)) return false;
+  return !input.branchTurns.some(
+    (turn) => turn.kind !== "opening" && turn.kind !== "correction" && turn.newScene,
+  );
+}
+
 export interface NarratorPromptInput {
   campaign: Campaign;
   snapshot: WorldSnapshot;
@@ -658,6 +735,8 @@ export interface NarratorPromptInput {
   plan?: WorldPlan | null;
   pushThreadId?: string | null;
   direction?: TurnDirection | null;
+  // Derived by the server from the active turn chain and plan state.
+  openingScenery?: boolean;
 }
 
 function directionBlock(input: NarratorPromptInput): string {
@@ -708,14 +787,6 @@ function directionBlock(input: NarratorPromptInput): string {
 }
 
 function narratorResolutionBlock(input: NarratorPromptInput): string {
-  if (input.opening) {
-    const plan = input.plan ?? null;
-    const lines = ["Write the opening scene."];
-    if (plan && plan.opening.trim().length > 0) {
-      lines.push(`Plan opening:\n${plan.opening}`);
-    }
-    return lines.join("\n");
-  }
   const direction = directionBlock(input);
   const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
   if (input.roll) {
@@ -751,7 +822,32 @@ interface NarratorRenderState {
   cut: CutState;
 }
 
+function openingNarratorUserContent(input: NarratorPromptInput, state: NarratorRenderState): string {
+  const campaignLines = campaignSection(input.campaign, setupViewFor(state.cut)).split("\n");
+  const planLines = renderNarratorPlanLines(input.plan ?? null, state.cut, input.pushThreadId);
+  const planBody = planLines.slice(1).join("\n");
+  const openingText = input.plan?.opening ?? "";
+  const hasOpeningLocation = openingText.trim().length > 0;
+  const sections: string[] = [
+    `# Secret GM Notes\n## Campaign background\n${campaignLines.slice(1).join("\n")}`,
+  ];
+  sections.push(planBody.length > 0 ? `## Story plan (hidden)\n${planBody}` : "## Story plan (hidden)");
+  if (hasOpeningLocation) {
+    sections.push(`${OPENING_LOCATION_HEADING}\n${openingText}`);
+  }
+  // Any other opening input belongs here, before the job block, in its current
+  // content and order. The opening has no such input today.
+  sections.push(`# Your job\n\n${openingJobBlock(hasOpeningLocation)}`);
+  return sections.join("\n\n");
+}
+
 function renderNarratorMessages(input: NarratorPromptInput, state: NarratorRenderState): PromptMessage[] {
+  if (input.opening) {
+    return [
+      systemMessage(narratorSystemText(input.campaign)),
+      { role: "user", content: openingNarratorUserContent(input, state) },
+    ];
+  }
   const messages: PromptMessage[] = [
     systemMessage(narratorSystemText(input.campaign)),
     { role: "user", content: campaignSection(input.campaign, setupViewFor(state.cut)) },
@@ -799,24 +895,17 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorRende
     input.roll && input.roll.result.band === "miss"
       ? { offer: input.roll.offer, result: input.roll.result }
       : null;
-  let finalContent: string;
-  if (input.opening) {
-    const planLines = renderNarratorPlanLines(input.plan ?? null, state.cut, input.pushThreadId).join("\n");
-    const resolution = narratorResolutionBlock(input);
-    finalContent = planLines.length > 0 ? `${planLines}\n\n${resolution}` : resolution;
-  } else {
-    const notes = renderNarratorNotes(
-      input.snapshot,
-      state.cut,
-      carried,
-      input.moveText,
-      rollMissPressure,
-      input.plan,
-      input.pushThreadId,
-    );
-    finalContent = `${notes}\n\n${narratorResolutionBlock(input)}`;
-  }
-  messages.push({ role: "user", content: finalContent });
+  const notes = renderNarratorNotes(
+    input.snapshot,
+    state.cut,
+    carried,
+    input.moveText,
+    rollMissPressure,
+    input.plan,
+    input.pushThreadId,
+    input.openingScenery === true,
+  );
+  messages.push({ role: "user", content: `${notes}\n\n${narratorResolutionBlock(input)}` });
   return messages;
 }
 
@@ -828,7 +917,16 @@ export function buildNarratorMessages(input: NarratorPromptInput): PromptMessage
   });
 }
 
-function advanceNarratorNotesCut(cut: CutState, snapshot: WorldSnapshot, present: Set<string>): boolean {
+function advanceNarratorNotesCut(
+  cut: CutState,
+  snapshot: WorldSnapshot,
+  present: Set<string>,
+  openingScenery: boolean,
+): boolean {
+  if (openingScenery && !cut.omitOpeningScenery) {
+    cut.omitOpeningScenery = true;
+    return true;
+  }
   if (cut.inactiveNpcMode === "full") {
     cut.inactiveNpcMode = "stub";
     return true;
@@ -892,7 +990,8 @@ function advanceNarratorNotesCut(cut: CutState, snapshot: WorldSnapshot, present
 // character budget:
 // 1. Move the oldest recent story Turn to a recap line, oldest first, then drop
 //    old recap lines, oldest first.
-// 2. Cut the GM notes with the side-prompt order steps 2 to 8.
+// 2. Cut the GM notes with the side-prompt order steps 2 to 8. The optional
+//    opening-area scenery block is cut first among the GM-note cuts.
 // Never cut: the system message (unit-tested cap 5000 characters), title, tone,
 // player name, content boundaries, scene and present people, and the action or
 // resolution block. If the prompt still does not fit, the job fails with the
@@ -909,6 +1008,8 @@ export function fitNarratorMessages(
   const cuts: string[] = [];
   const sortedTurns = [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
   const present = new Set(input.snapshot.scene.presentIds);
+  const activePlan = input.plan ?? input.snapshot.plan;
+  const hasScenery = !input.opening && input.openingScenery === true && activePlan.opening.trim().length > 0;
   const build = () => renderNarratorMessages(input, state);
   let messages = build();
   let characters = messagesCharacters(messages);
@@ -926,7 +1027,7 @@ export function fitNarratorMessages(
     characters = messagesCharacters(messages);
   }
   while (characters > maxCharacters) {
-    if (!advanceNarratorNotesCut(state.cut, input.snapshot, present)) break;
+    if (!advanceNarratorNotesCut(state.cut, input.snapshot, present, hasScenery)) break;
     cuts.push("narrator:notes_cut");
     messages = build();
     characters = messagesCharacters(messages);

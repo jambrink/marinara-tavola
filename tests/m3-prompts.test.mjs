@@ -25,6 +25,10 @@ import {
   GUIDED_SYSTEM_TEXT,
   largestPromptCharacters,
   NARRATOR_SYSTEM_TEMPLATE,
+  OPENING_LOCATION_HEADING,
+  OPENING_SCENERY_HEADER,
+  OPENING_SCENERY_RULE,
+  openingSceneryIncluded,
   PITCH_SYSTEM_TEXT,
   PLAN_SYSTEM_TEXT,
   PROMPT_SYSTEM_CAPS,
@@ -886,28 +890,30 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   const openingText = opening.map((message) => message.content).join("\n");
   assert.equal(openingText.includes(campaignDoc.openingPlan), false);
   assert.equal(openingText.includes("the player read the pitch"), false);
-  assert.match(openingText, /Plan opening:\nOpening situation text\./);
-  assert.match(openingText, /Write the opening scene\./);
+  assert.match(
+    openingText,
+    /## Opening location \(the whole area; most of it is not seen yet\)\nOpening situation text\./,
+  );
+  assert.match(openingText, /# Your job\n\nOPENING\n- Write the first scene of the story/);
   assert.match(openingText, /Thread thread:1 secret/);
   for (const hidden of ["thread:2", "thread:3"]) {
     assert.equal(openingText.includes(`Thread ${hidden}`), false, hidden);
     assert.equal(openingText.includes(`lead: Thread ${hidden}`), false, hidden);
   }
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Write a real first scene for a reader who knows nothing/);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("\nOPENING\n"), false);
+  for (const removed of [
+    "Write a real first scene for a reader who knows nothing",
+    "Establish the place, the player character, and why the player character is there before any hook",
+    "Give one sign of the main hook",
+    "Write no player-character dialogue or decision not declared by the player",
+  ]) {
+    assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes(removed), false, removed);
+  }
   assert.match(
     NARRATOR_SYSTEM_TEMPLATE,
-    /Establish the place, the player character, and why the player character is there before any hook/,
-  );
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Give one sign of the main hook/);
-  assert.match(
-    NARRATOR_SYSTEM_TEMPLATE,
-    /at most one new foreground person who speaks or acts, named or unnamed/,
+    /At most one new foreground person who speaks or acts per turn, named or unnamed/,
   );
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /Background crowds stay unnamed and brief/);
-  assert.match(
-    NARRATOR_SYSTEM_TEMPLATE,
-    /Write no player-character dialogue or decision not declared by the player/,
-  );
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /Opening: 150 to 300 words/);
   assert.match(
     NARRATOR_SYSTEM_TEMPLATE,
@@ -996,6 +1002,181 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   );
   assert.match(decision[0].content, /what happens to you if it misses/);
   assert.equal(decision[0].content.endsWith(CHILD_SAFETY_RULE), true);
+});
+
+test("opening Narrator message uses one structured user message and the exact job block", () => {
+  const campaignDoc = campaign();
+  const openingPlan = plan({
+    hook: "Opening hook.",
+    opening: "Dusk on the breakwater.",
+    threads: [planThread("thread:1"), planThread("thread:2")],
+  });
+  const opening = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
+    opening: true,
+    recentTurns: [],
+    plan: openingPlan,
+  });
+  assert.equal(opening.length, 2);
+  assert.equal(opening[0].role, "system");
+  assert.equal(opening[1].role, "user");
+  assert.equal(opening[0].content.includes("\nOPENING\n"), false);
+  const expectedUser = [
+    "# Secret GM Notes",
+    "## Campaign background",
+    "Title: Flooded City",
+    `Premise: ${campaignDoc.premise}`,
+    "Tone: hopeful mystery",
+    "Writing directions: Keep sentences short and concrete.",
+    "Player: Mira",
+    `Player description: ${campaignDoc.playerDescription}`,
+    "Content ratings / boundaries: No graphic harm.",
+    "",
+    "## Story plan (hidden)",
+    "Hook: Opening hook.",
+    "Threads:",
+    "- thread:1: Thread thread:1 title | lead: Thread thread:1 lead | contact: Thread thread:1 contact | secret: Thread thread:1 secret",
+    "",
+    OPENING_LOCATION_HEADING,
+    "Dusk on the breakwater.",
+    "",
+    "# Your job",
+    "",
+    "OPENING",
+    "- Write the first scene of the story",
+    "- Facts above have NOT been established yet, do NOT take them for granted",
+    "- Describe from the player character's point of view. They are NOT omniscient, they can ONLY see from their own eyes. Describe things they can actually see *right now*, and describe HOW they can see it.",
+    "- Establish the place, establish the player character, and describe why the player character is there",
+    "- The Opening location describes the whole area, not what the player sees first. Show the player character arriving and the place where the main lead waits, seen from a distance. Do NOT show the lead's objects or people yet; they wait for later turns, when the player goes closer or looks. End before the player character reaches them.",
+    "- That distant place is the only hint of the main lead. No one in the scene mentions it, points to it, or warns about it.",
+    "- A new foreground person is optional, at most one. If one appears, they speak or act about their own business, not the main lead.",
+    "- Do not include all elements of the plan on this turn, leave breathing room. You will have future turns to add more.",
+    "- Write no player-character dialogue or actions",
+    "- The player has not read the above plan, do not assume they have",
+  ].join("\n");
+  assert.equal(opening[1].content, expectedUser);
+  assert.equal(opening[1].content.includes("Campaign setup:"), false);
+  assert.equal(opening[1].content.includes("Story plan (hidden):"), false);
+  assert.equal(opening[1].content.includes("Plan opening:"), false);
+  assert.equal(opening[1].content.includes("Write the opening scene."), false);
+  assert.equal(opening[1].content.includes(campaignDoc.openingPlan), false);
+
+  const emptyOpening = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
+    opening: true,
+    recentTurns: [],
+    plan: plan({ opening: "   ", threads: [planThread("thread:1")] }),
+  });
+  const emptyContent = emptyOpening[1].content;
+  assert.equal(emptyContent.includes(OPENING_LOCATION_HEADING), false);
+  assert.equal(emptyContent.includes("The Opening location describes"), false);
+  assert.equal(emptyContent.includes("That distant place is the only hint"), false);
+  assert.match(emptyContent, /# Your job\n\nOPENING\n- Write the first scene of the story\n/);
+});
+
+test("pitch system text asks for disparate, choosable directions and forbids restating boundaries", () => {
+  assert.ok(PITCH_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.pitch);
+  assert.equal(
+    PITCH_SYSTEM_TEXT.includes(
+      "- A pitch covers the start, the visible hook, the intended experience, and two or three disparate, choosable directions.",
+    ),
+    true,
+  );
+  assert.equal(PITCH_SYSTEM_TEXT.includes("two or three possible directions."), false);
+  const boundaryLine =
+    "- Respect the content boundaries. Do not restate them or the safety rule in the pitch.";
+  const lines = PITCH_SYSTEM_TEXT.split("\n");
+  assert.equal(
+    lines.indexOf(boundaryLine),
+    lines.findIndex((line) => line.startsWith("- Include no campaign secrets")) + 1,
+  );
+  assert.equal(lines.at(-1), CHILD_SAFETY_RULE);
+  assert.equal(PITCH_SYSTEM_TEXT.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
+});
+
+test("opening-area scenery rows follow act, chapter, newScene, Roll, and correction rules", () => {
+  const base = {
+    parentActCount: 0,
+    chapter: 1,
+    opening: "Dusk on the breakwater.",
+    branchTurns: [{ kind: "opening", newScene: false }],
+  };
+  const rows = [
+    ["act 1", { ...base, kind: "act" }, true],
+    ["act 10", { ...base, kind: "act", parentActCount: 9 }, true],
+    [
+      "act 11",
+      {
+        ...base,
+        kind: "act",
+        parentActCount: 10,
+        branchTurns: [
+          { kind: "opening", newScene: false },
+          ...Array.from({ length: 10 }, () => ({ kind: "act", newScene: false })),
+        ],
+      },
+      false,
+    ],
+    ["roll resolving act 10", { ...base, kind: "roll", parentActCount: 10 }, true],
+    ["back off resolving act 11", { ...base, kind: "back_off", parentActCount: 11 }, false],
+    ["chapter 2 act", { ...base, kind: "act", parentActCount: 0, chapter: 2 }, false],
+    ["chapter 2 roll resolving act 10", { ...base, kind: "roll", parentActCount: 10, chapter: 2 }, false],
+    [
+      "chapter 2 back off resolving act 10",
+      { ...base, kind: "back_off", parentActCount: 10, chapter: 2 },
+      false,
+    ],
+    [
+      "newScene after opening",
+      {
+        ...base,
+        kind: "act",
+        parentActCount: 1,
+        branchTurns: [
+          { kind: "opening", newScene: false },
+          { kind: "act", newScene: true },
+        ],
+      },
+      false,
+    ],
+    ["correction", { ...base, kind: "correction", parentActCount: 1 }, false],
+    ["empty opening", { ...base, kind: "act", opening: "  " }, false],
+  ];
+  for (const [name, row, expected] of rows) {
+    assert.equal(openingSceneryIncluded(row), expected, name);
+  }
+});
+
+test("opening-area scenery renders after Scene in GM notes and is the first GM-note cut", () => {
+  const input = {
+    campaign: campaign(),
+    snapshot: snapshot({ plan: plan({ opening: "Dusk on the breakwater." }) }),
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Look around." },
+    openingScenery: true,
+  };
+  const lines = buildNarratorMessages(input).at(-1).content.split("\n");
+  const sceneIndex = lines.findIndex((line) => line.startsWith("Scene: River dock."));
+  assert.equal(sceneIndex > 0, true);
+  assert.equal(lines[sceneIndex + 1], OPENING_SCENERY_HEADER);
+  assert.equal(lines[sceneIndex + 2], "Dusk on the breakwater.");
+  assert.equal(lines[sceneIndex + 3], OPENING_SCENERY_RULE);
+  const without = buildNarratorMessages({ ...input, openingScenery: false })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(without.includes(OPENING_SCENERY_HEADER), false);
+  const initial = promptCharactersOf(buildNarratorMessages(input));
+  const fit = fitNarratorMessages(input, initial - 1);
+  assert.equal(fit.ok, true);
+  assert.equal(fit.cuts[0], "narrator:notes_cut");
+  const fitted = fit.messages.map((message) => message.content).join("\n");
+  assert.equal(fitted.includes(OPENING_SCENERY_HEADER), false);
+  assert.equal(fitted.includes("Dusk on the breakwater."), false);
+  assert.match(fitted, /GM NOTES \(hidden from the player\)/);
+  assert.match(fitted, /Scene: River dock\./);
 });
 
 test("arc redaction rows keep undelivered arc text out of Narrator, Records, Decision, and normal views while DIRECTION survives fitting", () => {

@@ -624,10 +624,14 @@ function detectResolution(messages) {
   return { kind: "roll", band: bandMatch ? (RESOLUTION_BAND.get(bandMatch[1]) ?? null) : null };
 }
 
+function isOpeningNarratorPrompt(messages) {
+  return /^# Your job\n\nOPENING$/mu.test(lastUserText(messages));
+}
+
 function scenarioFor({ callKind, marker, resolution, messages }) {
   if (resolution) return resolution.kind === "roll" ? "rollResolution" : "backOffResolution";
   if (marker && MARKER_SCENARIOS.has(marker)) return MARKER_SCENARIOS.get(marker);
-  if (callKind === "narrator" && lastUserText(messages).includes("Write the opening scene.")) {
+  if (callKind === "narrator" && isOpeningNarratorPrompt(messages)) {
     return "opening";
   }
   if (callKind === "records" && joinedPrompt(messages).includes("Turn type: opening")) return "opening";
@@ -924,7 +928,7 @@ export async function startScriptedProvider(options = {}) {
       scenario === "opening" &&
       callKind === "narrator" &&
       marker === "delay" &&
-      lastUserText(messages).includes("Write the opening scene.")
+      isOpeningNarratorPrompt(messages)
     ) {
       return delayMs;
     }

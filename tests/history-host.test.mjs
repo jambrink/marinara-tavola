@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
 import { waitForCondition } from "./fake-host.mjs";
 import {
   commitAct,
@@ -53,7 +54,7 @@ test("regenerate commits a sibling with the target key and History reports versi
     ],
     records: [
       openingRecordsReply(),
-      recordsReply({ recap: "One." }),
+      recordsReply({ recap: "One.", scene: { location: "New dock", newScene: true } }),
       recordsReply({ recap: "Two." }),
       recordsReply({ recap: "One again." }),
     ],
@@ -62,19 +63,34 @@ test("regenerate commits a sibling with the target key and History reports versi
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   const opened = await openCampaign(host, campaignId);
+  const narratorTexts = () =>
+    host.models.calls.chatInputs
+      .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+      .map((call) => call.messages.map((message) => message.content).join("\n"));
   const act1 = await commitAct(host, campaignId, "req-act-1", opened.requestId, {
     kind: "say",
     text: "First.",
   });
+  assert.equal(narratorTexts().at(-1).includes(OPENING_SCENERY_HEADER), true, "act 1 scenery");
   const act2 = await commitAct(host, campaignId, "req-act-2", act1.requestId, {
     kind: "do",
     text: "Second.",
   });
+  assert.equal(
+    narratorTexts().at(-1).includes(OPENING_SCENERY_HEADER),
+    false,
+    "act 2 omits scenery after newScene",
+  );
   const act1Turn = host.documents.peek(act1.turnId).data;
   const decisionCallsBefore = host.models.calls.chatInputs.filter((call) =>
     call.messages[0].content.startsWith("You decide one thing only"),
   ).length;
   const regen = await commitRegenerate(host, campaignId, "req-regen-1", act1.turnId, act2.requestId);
+  assert.equal(
+    narratorTexts().at(-1).includes(OPENING_SCENERY_HEADER),
+    true,
+    "regenerated act 1 sees the same scenery decision as the original",
+  );
   const decisionCallsAfter = host.models.calls.chatInputs.filter((call) =>
     call.messages[0].content.startsWith("You decide one thing only"),
   ).length;
@@ -118,6 +134,60 @@ test("regenerate commits a sibling with the target key and History reports versi
   const afterSave = await host.invoke("GET", `/campaigns/${campaignId}/history`);
   assert.equal(afterSave.body.savePoints.length, 1);
   assert.equal(afterSave.body.savePoints[0].name, "Renamed");
+});
+
+test("regenerated act after an earlier newScene keeps opening-area scenery omitted", async (t) => {
+  const chat = queueChat({
+    decision: [decisionReply(null)],
+    narrator: [
+      proseReply("Rain falls on the river city."),
+      proseReply("One."),
+      proseReply("Two."),
+      proseReply("Three."),
+      proseReply("Two again."),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "One.", scene: { location: "New dock", newScene: true } }),
+      recordsReply({ recap: "Two." }),
+      recordsReply({ recap: "Three." }),
+      recordsReply({ recap: "Two again." }),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const narratorText = () =>
+    host.models.calls.chatInputs
+      .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+      .at(-1)
+      .messages.map((message) => message.content)
+      .join("\n");
+  const act1 = await commitAct(host, campaignId, "req-omit-1", opened.requestId, {
+    kind: "do",
+    text: "First.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, "act 1 scenery");
+  const act2 = await commitAct(host, campaignId, "req-omit-2", act1.requestId, {
+    kind: "do",
+    text: "Second.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), false, "act 2 omits scenery");
+  const act3 = await commitAct(host, campaignId, "req-omit-3", act2.requestId, {
+    kind: "do",
+    text: "Third.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), false, "act 3 omits scenery");
+  const regen = await commitRegenerate(host, campaignId, "req-omit-regen-2", act2.turnId, act3.requestId);
+  const sibling = host.documents.peek(regen.turnId).data;
+  assert.equal(sibling.parentId, act1.turnId);
+  assert.equal(sibling.request.regenerateTargetRequestId, act2.requestId);
+  assert.equal(
+    narratorText().includes(OPENING_SCENERY_HEADER),
+    false,
+    "regenerated act 2 keeps scenery omitted",
+  );
 });
 
 test("history and head moves never rewrite Turns or call the model", async (t) => {

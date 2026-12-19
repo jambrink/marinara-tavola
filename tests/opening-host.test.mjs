@@ -43,7 +43,7 @@ test("opening commits one Turn with phase prompts, model info, timing, and the e
     .flatMap((call) => call.messages.map((message) => message.content))
     .join("\n");
   assert.match(promptText, /Begin at the dock\./);
-  assert.match(promptText, /Write the opening scene\./);
+  assert.match(promptText, /# Your job\n\nOPENING\n- Write the first scene of the story/);
   assert.match(promptText, /Turn type: opening/);
 
   const progress = host.documents.peek(progressIdFor(campaignId)).data;

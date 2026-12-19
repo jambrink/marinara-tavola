@@ -271,7 +271,7 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
     }
     if (system.startsWith("You are the narrator and game master")) {
       return proseReply(
-        /Write the opening scene/u.test(messages.at(-1)?.content ?? "") ? "Rain falls." : "The dock.",
+        /^# Your job\n\nOPENING$/mu.test(messages.at(-1)?.content ?? "") ? "Rain falls." : "The dock.",
       );
     }
     if (system.startsWith("You read one finished turn")) {

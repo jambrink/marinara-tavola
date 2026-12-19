@@ -62,7 +62,7 @@ function queueChat(queues = {}) {
     if (kind === "narrator") {
       const user = [...messages].reverse().find((message) => message.role === "user")?.content ?? "";
       return proseReply(
-        /Write the opening scene/u.test(user) ? "Rain falls on the river city." : "The ferryman looks up.",
+        /^# Your job\n\nOPENING$/mu.test(user) ? "Rain falls on the river city." : "The ferryman looks up.",
       );
     }
     if (kind === "records") {

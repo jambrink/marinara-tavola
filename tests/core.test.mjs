@@ -591,7 +591,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
   });
   assert.equal(opening[0].role, "system");
   assert.equal(opening[0].content.endsWith(CHILD_SAFETY_RULE), true);
-  assert.match(opening.at(-1).content, /Write the opening scene\./);
+  assert.match(opening.at(-1).content, /# Your job\n\nOPENING\n- Write the first scene of the story/);
   assert.equal(
     opening
       .map((message) => message.content)

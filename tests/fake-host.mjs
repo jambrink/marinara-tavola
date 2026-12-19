@@ -403,7 +403,7 @@ function defaultCompletion(messages) {
     return { content: JSON.stringify(defaultGuidedReply()), finishReason: "stop" };
   }
   if (kind === "narrator") {
-    const opening = /Write the opening scene/u.test(lastMessageContent(messages, "user"));
+    const opening = /^# Your job\n\nOPENING$/mu.test(lastMessageContent(messages, "user"));
     return {
       content: opening ? "Rain falls on the river city." : "The ferryman looks up.",
       finishReason: "stop",

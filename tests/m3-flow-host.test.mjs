@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CHILD_SAFETY_RULE } from "../src/core/prompt.ts";
+import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
 import { promptCharacterBudget } from "../src/server/model-resolve.ts";
 import { waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
 import {
   commitAct,
+  commitBackOff,
   commitCorrection,
   commitRegenerate,
   commitRoll,
@@ -65,7 +66,7 @@ function makeChat(queues = {}) {
     if (kind === "narrator") {
       const user = lastUser(messages);
       return proseReply(
-        /Write the opening scene/u.test(user) ? "Rain falls on the river city." : "The ferryman looks up.",
+        /^# Your job\n\nOPENING$/mu.test(user) ? "Rain falls on the river city." : "The ferryman looks up.",
       );
     }
     if (kind === "records") {
@@ -370,7 +371,10 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
   assert.equal(narratorText.includes(pitch), false);
   assert.equal(narratorText.includes("the player read the pitch"), false);
   assert.equal(narratorText.includes("Story pitch:"), false);
-  assert.match(narratorText, /Plan opening:\nYou stand at the river dock\./u);
+  assert.match(
+    narratorText,
+    /## Opening location \(the whole area; most of it is not seen yet\)\nYou stand at the river dock\./u,
+  );
   assert.match(narratorText, /The guild holds it\./u);
   assert.equal(narratorText.includes("Secret one"), false);
   assert.equal(narratorText.includes("Secret two"), false);
@@ -560,7 +564,10 @@ test("opening regeneration copies plan and pressure without plan calls or replay
     .messages.map((message) => message.content)
     .join("\n");
   assert.equal(openingNarrator.includes(pitch), false);
-  assert.match(openingNarrator, /Plan opening:\nYou stand at the river dock\./u);
+  assert.match(
+    openingNarrator,
+    /## Opening location \(the whole area; most of it is not seen yet\)\nYou stand at the river dock\./u,
+  );
 
   const target = host.documents.peek(opened.turnId).data;
   assert.equal(
@@ -585,8 +592,11 @@ test("opening regeneration copies plan and pressure without plan calls or replay
     .messages.map((message) => message.content)
     .join("\n");
   assert.equal(regenNarrator.includes(pitch), false);
-  assert.match(regenNarrator, /Plan opening:\nYou stand at the river dock\./u);
-  assert.match(regenNarrator, /Write the opening scene\./u);
+  assert.match(
+    regenNarrator,
+    /## Opening location \(the whole area; most of it is not seen yet\)\nYou stand at the river dock\./u,
+  );
+  assert.match(regenNarrator, /# Your job\n\nOPENING\n- Write the first scene of the story/u);
   const planCallsAfter = host.models.calls.chatInputs.filter(
     (call) => kindForSystem(call.messages[0].content) === "plan",
   ).length;
@@ -1474,6 +1484,229 @@ test("ROLL and Back off suppress push, and cancelling during deciding leaves no 
   assert.equal(turnDocuments(host).length, 3, "opening, act, roll only");
 });
 
+test("opening-area scenery follows the active branch: acts 1 to 10, Rolls, and Back off include it; act 11 and a newScene omit it", async (t) => {
+  let decisionCount = 0;
+  const decision = () => {
+    decisionCount += 1;
+    return decisionCount === 9 || decisionCount === 10
+      ? decisionCheckReply({ tier: "easy" })
+      : decisionReply(null);
+  };
+  const narrator = () => proseReply("The ferryman looks up.");
+  const records = (messages) =>
+    /Turn type:\s*opening/u.test(lastUser(messages)) ? openingRecordsReply() : recordsReply();
+  const { chat } = makeChat({
+    decision: [decision],
+    narrator: [narrator],
+    records: [records],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  let head = await openCampaign(host, campaignId);
+  const narratorText = () =>
+    host.models.calls.chatInputs
+      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .at(-1)
+      .messages.map((message) => message.content)
+      .join("\n");
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), false, "opening has no scenery");
+  for (let act = 1; act <= 8; act += 1) {
+    head = await commitAct(host, campaignId, `req-scenery-${act}`, head.requestId, {
+      kind: "do",
+      text: `Act ${act}.`,
+    });
+    assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, `act ${act} scenery`);
+    assert.match(narratorText(), /You stand at the river dock\./);
+  }
+  const act9 = await commitAct(host, campaignId, "req-scenery-9", head.requestId, {
+    kind: "do",
+    text: "Act 9.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, "act 9 scenery");
+  const pending9 = host.documents.peek(act9.turnId).data.stateAfter.pendingCheck;
+  assert.notEqual(pending9, null, "act 9 offers a check");
+  const backOff = await commitBackOff(host, campaignId, "req-scenery-back-off", act9.requestId, pending9.id);
+  assert.match(narratorText(), /The player pulls back\./);
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, "Back off uses act 9");
+  const act10 = await commitAct(host, campaignId, "req-scenery-10", backOff.requestId, {
+    kind: "do",
+    text: "Act 10.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, "act 10 scenery");
+  const pending10 = host.documents.peek(act10.turnId).data.stateAfter.pendingCheck;
+  assert.notEqual(pending10, null, "act 10 offers a check");
+  const roll = await commitRoll(host, campaignId, "req-scenery-roll", act10.requestId, pending10.id);
+  assert.match(narratorText(), /RESULT \(established\)/);
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, "Roll uses act 10");
+  const act11 = await commitAct(host, campaignId, "req-scenery-11", roll.requestId, {
+    kind: "do",
+    text: "Act 11.",
+  });
+  assert.notEqual(act11.turnId, null);
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), false, "act 11 omits scenery");
+  assert.equal(narratorText().includes("You stand at the river dock."), false);
+});
+
+test("chapter 2 omits opening-area scenery when chapter 1 closes in the first ten acts", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null)],
+    narrator: [
+      proseReply("Rain falls on the river city."),
+      proseReply("The chapter closes."),
+      proseReply("The next chapter begins."),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "The main thread is resolved.", closedThreads: ["thread:1"] }),
+      recordsReply({ recap: "Chapter two opens." }),
+    ],
+    replan: [
+      responseOk({
+        threads: [
+          {
+            title: "Next chapter main",
+            objective: "Follow the next clue.",
+            lead: "A fresh clue",
+            secret: "HIDDEN_NEXT_SECRET",
+            turn: "HIDDEN_NEXT_TURN",
+            conclusion: "HIDDEN_NEXT_CONCLUSION",
+          },
+        ],
+        pressures: [],
+      }),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  // Put the main thread at its finale stage so the Records close applies on act 1
+  // and chapter 2 starts inside the act-1-to-10 window.
+  const openingRecord = host.documents.peek(opening.turnId);
+  const openingData = structuredClone(openingRecord.data);
+  openingData.stateAfter.plan.threads[0].stage = "finale";
+  const updatedOpening = await host.documents.store.update({
+    id: opening.turnId,
+    packageId: "tavola",
+    expectedRevision: openingRecord.revision,
+    name: openingRecord.name,
+    description: openingRecord.description,
+    data: openingData,
+    updatedAt: openingRecord.updatedAt,
+  });
+  assert.notEqual(updatedOpening, null);
+  const narratorText = () =>
+    host.models.calls.chatInputs
+      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .at(-1)
+      .messages.map((message) => message.content)
+      .join("\n");
+  const closingAct = await commitAct(host, campaignId, "req-early-chapter-close", opening.requestId, {
+    kind: "do",
+    text: "Resolve the main thread.",
+  });
+  const closingTurn = host.documents.peek(closingAct.turnId).data;
+  assert.equal(closingTurn.chapterEnd, 1, "chapter 1 closed through Records");
+  assert.equal(closingTurn.stateAfter.plan.chapter, 2);
+  assert.equal(closingTurn.stateAfter.plan.mainVacant, true);
+  assert.ok(closingTurn.stateAfter.plan.actCount <= 10, "chapter 1 closed inside the scenery window");
+  const parentActCount = closingTurn.stateAfter.plan.actCount;
+  const chapterTwo = await commitAct(host, campaignId, "req-early-chapter-two", closingAct.requestId, {
+    kind: "do",
+    text: "Begin chapter 2.",
+  });
+  const chapterTwoTurn = host.documents.peek(chapterTwo.turnId).data;
+  assert.equal(chapterTwoTurn.planCall?.trigger, "chapter");
+  assert.equal(chapterTwoTurn.stateAfter.plan.chapter, 2);
+  assert.equal(chapterTwoTurn.stateAfter.plan.actCount, parentActCount + 1);
+  assert.ok(parentActCount <= 10, "chapter-2 parent act count stays inside the scenery window");
+  assert.equal(
+    narratorText().includes(OPENING_SCENERY_HEADER),
+    false,
+    "chapter 2 omits scenery because chapter != 1",
+  );
+});
+
+test("an unreadable active-branch ancestor suppresses opening-area scenery while history loading continues", async (t) => {
+  const { chat } = makeChat({
+    records: [openingRecordsReply(), recordsReply({ recap: "One." }), recordsReply({ recap: "Two." })],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const narratorText = () =>
+    host.models.calls.chatInputs
+      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .at(-1)
+      .messages.map((message) => message.content)
+      .join("\n");
+  const act1 = await commitAct(host, campaignId, "req-unreadable-1", opening.requestId, {
+    kind: "do",
+    text: "First.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, "act 1 scenery");
+  // Fail this ancestor only after admission loaded the head Turn and before the
+  // prompt history read path runs.
+  const originalResolve = host.models.host.resolveForRequest;
+  host.models.host.resolveForRequest = async (request) => {
+    const resolved = await originalResolve.call(host.models.host, request);
+    host.documents.hooks.beforeGetById = async (input) => {
+      if (input.packageId === "tavola" && input.id === act1.turnId) {
+        throw new Error("Injected unreadable Turn.");
+      }
+    };
+    return resolved;
+  };
+  const act2 = await commitAct(host, campaignId, "req-unreadable-2", act1.requestId, {
+    kind: "do",
+    text: "Second.",
+  });
+  const act2Turn = host.documents.peek(act2.turnId).data;
+  assert.equal(act2Turn.response.prose, "The ferryman looks up.");
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), false, "unreadable ancestor hides scenery");
+  assert.equal(narratorText().includes("You stand at the river dock."), false);
+});
+
+test("a committed newScene after the opening ends opening-area scenery", async (t) => {
+  const { chat } = makeChat({
+    records: [
+      openingRecordsReply(),
+      recordsReply({
+        scene: { location: "New dock", present: ["player"], newScene: true },
+      }),
+      recordsReply(),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const narratorText = () =>
+    host.models.calls.chatInputs
+      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .at(-1)
+      .messages.map((message) => message.content)
+      .join("\n");
+  const act1 = await commitAct(host, campaignId, "req-new-scene-1", opening.requestId, {
+    kind: "do",
+    text: "Cross the dock.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), true, "act 1 scenery");
+  assert.equal(
+    host.documents.peek(act1.turnId).data.operations.scene?.newScene,
+    true,
+    "act 1 Records marks a new scene",
+  );
+  await commitAct(host, campaignId, "req-new-scene-2", act1.requestId, {
+    kind: "do",
+    text: "Keep walking.",
+  });
+  assert.equal(narratorText().includes(OPENING_SCENERY_HEADER), false, "newScene ends scenery");
+});
+
 test("a scripted host flow runs through two chapters with cards, pressure replacement, History markers, world_resolves, and a regenerated chapter Replan act", async (t) => {
   const WORLD_RESOLVES_PROSE = "The harbor resolves without you.";
   const plan = withPlanPressure(defaultPlan());
@@ -1491,7 +1724,7 @@ test("a scripted host flow runs through two chapters with cards, pressure replac
   };
   const narrator = (messages) => {
     const user = lastUser(messages);
-    if (/Write the opening scene/u.test(user)) return proseReply("Rain falls on the river city.");
+    if (/^# Your job\n\nOPENING$/mu.test(user)) return proseReply("Rain falls on the river city.");
     if (/DIRECTION \(thread thread:2 — world resolves\)/u.test(user)) {
       return proseReply(WORLD_RESOLVES_PROSE);
     }
@@ -1607,7 +1840,6 @@ test("a scripted host flow runs through two chapters with cards, pressure replac
   assert.equal(gmTwo.body.gm.plan.mainVacant, false);
   assert.equal(gmTwo.body.gm.plan.closingOpportunities, 0);
   assert.notEqual(gmTwo.body.gm.chapterReplanCopy, null);
-
   const replanCallsBeforeRegen = replanCalls.length;
   const regenerated = await commitRegenerate(
     host,

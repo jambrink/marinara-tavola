@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
 import { plansView, turnGmView, turnView } from "../src/server/views.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import {
@@ -290,7 +291,7 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
     plan: () => plan,
     narrator: (messages) =>
       proseReply(
-        /Write the opening scene/u.test(messages.at(-1)?.content ?? "")
+        /^# Your job\n\nOPENING$/mu.test(messages.at(-1)?.content ?? "")
           ? "Rain falls."
           : "The ferryman looks up.",
       ),
@@ -402,7 +403,26 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   assert.equal(openingNarrator.includes("HIDDEN_SIDE_SECRET"), false);
   assert.equal(openingNarrator.includes("A flooded river city where the locks stay closed"), false);
   assert.equal(openingNarrator.includes("the player read the pitch"), false);
-  assert.match(openingNarrator, /Plan opening:\nYou stand at the river dock\./u);
+  assert.match(
+    openingNarrator,
+    /## Opening location \(the whole area; most of it is not seen yet\)\nYou stand at the river dock\./u,
+  );
+  const actNarrator = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.equal(actNarrator.includes(OPENING_SCENERY_HEADER), true);
+  assert.match(actNarrator, /You stand at the river dock\./u);
+  for (const body of [detail.body, normalTurn.body, gmTurn.body, plans.status === 200 ? plans.body : {}]) {
+    assert.equal(
+      JSON.stringify(body).includes(OPENING_SCENERY_HEADER),
+      false,
+      "scenery stays inside the Narrator prompt only",
+    );
+  }
+  assert.equal(JSON.stringify(detail.body).includes("You stand at the river dock."), false);
+  assert.equal(JSON.stringify(normalTurn.body).includes("You stand at the river dock."), false);
 
   const decisionPrompt = host.models.calls.chatInputs
     .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))

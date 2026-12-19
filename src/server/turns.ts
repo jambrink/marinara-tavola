@@ -56,10 +56,13 @@ import {
   fitNarratorMessages,
   fitSideMessages,
   normalizeNarratorProse,
+  openingSceneryIncluded,
+  openingSceneryWindowOpen,
   recapFromProse,
   type DecisionPromptInput,
   type NarratorHistoryTurn,
   type NarratorPromptInput,
+  type OpeningSceneryBranchTurn,
   type PromptMessage,
   type RecordsPromptInput,
 } from "../core/prompt.ts";
@@ -288,6 +291,7 @@ interface PromptHistory {
   replanRecaps: { storyPoint: number; recap: string }[];
   replanPreviousActions: { kind: TurnActActionKind; text: string }[];
   skipFrom: MoveSkipFrom | null;
+  openingScenery: boolean;
 }
 
 interface NarratorStepResult {
@@ -2243,6 +2247,7 @@ export class TurnPipeline {
         plan: promptPlan,
         pushThreadId: push?.threadId ?? null,
         direction,
+        openingScenery: history.openingScenery,
       };
       const narrator = await this.runNarratorStep(ctx, signal, narratorInput, timing);
       await this.throwIfAborted(signal);
@@ -3039,6 +3044,32 @@ export class TurnPipeline {
         text: turn.request.action.text,
       });
     }
+    // Opening-area scenery is derived from the active turn chain and plan state.
+    const parentPlan = ctx.parentSnapshot.plan;
+    const sceneryBase = {
+      kind: ctx.kind,
+      parentActCount: parentPlan.actCount,
+      chapter: parentPlan.chapter,
+      opening: parentPlan.opening,
+    };
+    let openingScenery = false;
+    if (openingSceneryWindowOpen(sceneryBase)) {
+      const branchTurns: OpeningSceneryBranchTurn[] = [];
+      let branchReadable = true;
+      for (const node of storyNodes) {
+        if (node.kind === "opening") continue;
+        const turn = await readTurnForHistory(node.turnId);
+        if (turn === null) {
+          // Optional scenery fails closed when an active-branch Turn is unreadable.
+          branchReadable = false;
+          break;
+        }
+        const newScene = turn.operations.scene?.newScene === true;
+        branchTurns.push({ kind: node.kind, newScene });
+        if (newScene) break;
+      }
+      openingScenery = branchReadable && openingSceneryIncluded({ ...sceneryBase, branchTurns });
+    }
     let skipFrom: MoveSkipFrom | null = null;
     const ancestor = skipAncestor(ctx.pathNodes, ctx.parentId);
     if (ancestor) {
@@ -3065,6 +3096,7 @@ export class TurnPipeline {
       replanRecaps,
       replanPreviousActions,
       skipFrom,
+      openingScenery,
     };
   }
 
