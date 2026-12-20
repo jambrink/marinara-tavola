@@ -95,6 +95,7 @@ export function buildBackupEnvelope(input: BuildBackupInput): BackupEnvelope {
   const campaign = cloneValue(input.campaign);
   campaign.narratorConnectionId = null;
   campaign.recordsConnectionId = null;
+  campaign.planConnectionId = null;
   campaign.lifecycle = "ready";
   const nodes: ProgressNode[] = [];
   for (const node of input.progress?.nodes ?? []) {
@@ -254,6 +255,13 @@ export function validateBackupEnvelope(
             "campaign.recordsConnectionId",
             "backup.connection_id",
             "A backup campaign cannot include a Records connection id.",
+          );
+        }
+        if (campaign.planConnectionId !== null) {
+          add(
+            "campaign.planConnectionId",
+            "backup.connection_id",
+            "A backup campaign cannot include a Planning connection id.",
           );
         }
       }
@@ -967,6 +975,7 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
     id: options.newCampaignId,
     narratorConnectionId: null,
     recordsConnectionId: null,
+    planConnectionId: null,
     seed,
     lifecycle: "importing",
     savePoints,

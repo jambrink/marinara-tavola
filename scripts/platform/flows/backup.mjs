@@ -123,6 +123,7 @@ export async function runBackupStep(ctx) {
   );
   assert.equal(envelope.campaign?.narratorConnectionId, null, "backup narrator connection id is null");
   assert.equal(envelope.campaign?.recordsConnectionId, null, "backup records connection id is null");
+  assert.equal(envelope.campaign?.planConnectionId, null, "backup planning connection id is null");
   assert.equal(envelope.campaign?.lifecycle, "ready", "backup campaign lifecycle is ready");
   assert.equal(envelope.progress?.schemaVersion, SAVE_VERSION, "backup progress schema version");
   for (const field of ["inflight", "interrupted", "turnLost"]) {
@@ -368,6 +369,7 @@ export async function runBackupStep(ctx) {
     null,
     "imported campaign has no Records connection",
   );
+  assert.equal(importBody?.campaign?.planConnectionId, null, "imported campaign has no Planning connection");
   assert.ok(
     Number.isInteger(importBody?.revision) && importBody.revision >= 1,
     "imported campaign revision is returned",
@@ -473,6 +475,11 @@ export async function runBackupStep(ctx) {
     "Same as Narrator",
     "imported Settings starts with Records same as Narrator",
   );
+  assert.equal(
+    ((await element.locator('[data-testid="settings-planning-current-model"]').textContent()) ?? "").trim(),
+    "Same as Narrator",
+    "imported Settings starts with Planning same as Narrator",
+  );
   const picked = await browserProof.selectSettingsConnectionViaUi(page, connection.displayName);
   assert.ok(
     picked.notice.includes("Narrator connection selected. Select Save connection to keep it."),
@@ -509,6 +516,11 @@ export async function runBackupStep(ctx) {
     saveConnectionBody?.campaign?.recordsConnectionId,
     null,
     "Settings Save connection leaves Records same as Narrator",
+  );
+  assert.equal(
+    saveConnectionBody?.campaign?.planConnectionId,
+    null,
+    "Settings Save connection leaves Planning same as Narrator",
   );
   assert.ok(
     saveConnectionBody?.revision > revisionBeforeSave,
@@ -594,6 +606,7 @@ export async function runBackupStep(ctx) {
       lifecycle: importBody.campaign.lifecycle,
       narratorConnectionIdNull: true,
       recordsConnectionIdNull: true,
+      planConnectionIdNull: true,
       revision: importBody.revision,
       nodeCount: importedDetail.progress.nodeCount,
       headRequestIdKept: true,
@@ -609,6 +622,7 @@ export async function runBackupStep(ctx) {
     connectionSaved: {
       status: saveConnectionResponse.status(),
       onlyConnectionAndRevision: true,
+      planningStillSameAsNarrator: true,
       recordsStillSameAsNarrator: true,
       revisionBumped: true,
     },

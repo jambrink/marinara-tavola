@@ -63,6 +63,7 @@ export interface Campaign {
   playerDescription: string;
   contentBoundaries: string;
   recordsConnectionId: string | null;
+  planConnectionId: string | null;
   openingPlan: string;
   storeRawModelOutput: boolean;
   narratorConnectionId: string | null;
@@ -89,6 +90,7 @@ export interface CampaignCreateInput {
   storeRawModelOutput?: boolean;
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
+  planConnectionId?: string | null;
 }
 
 export interface CampaignPatchInput {
@@ -106,6 +108,7 @@ export interface CampaignPatchChange {
   contentBoundaries?: string;
   narratorConnectionId?: string | null;
   recordsConnectionId?: string | null;
+  planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
 }
@@ -135,6 +138,7 @@ const CAMPAIGN_KEYS = [
   "playerDescription",
   "contentBoundaries",
   "recordsConnectionId",
+  "planConnectionId",
   "openingPlan",
   "storeRawModelOutput",
   "narratorConnectionId",
@@ -159,6 +163,7 @@ const CREATE_KEYS = [
   "storeRawModelOutput",
   "narratorConnectionId",
   "recordsConnectionId",
+  "planConnectionId",
 ] as const;
 
 const PATCH_KEYS = [
@@ -172,6 +177,7 @@ const PATCH_KEYS = [
   "contentBoundaries",
   "narratorConnectionId",
   "recordsConnectionId",
+  "planConnectionId",
   "openingPlan",
   "storeRawModelOutput",
 ] as const;
@@ -481,6 +487,7 @@ export function validateCampaignDocument(
     errors,
   );
   validateConnectionId(input.recordsConnectionId, "recordsConnectionId", errors, "recordsConnectionId");
+  validateConnectionId(input.planConnectionId, "planConnectionId", errors, "planConnectionId");
   validateOptionalText(
     input.openingPlan,
     "openingPlan",
@@ -537,6 +544,7 @@ export function validateCampaignDocument(
       playerDescription: input.playerDescription as string,
       contentBoundaries: input.contentBoundaries as string,
       recordsConnectionId: input.recordsConnectionId as string | null,
+      planConnectionId: input.planConnectionId as string | null,
       openingPlan: input.openingPlan as string,
       storeRawModelOutput: input.storeRawModelOutput as boolean,
       narratorConnectionId: input.narratorConnectionId as string | null,
@@ -656,6 +664,11 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
   if (recordsConnectionPresent) {
     validateConnectionId(recordsConnectionId, "recordsConnectionId", errors, "recordsConnectionId");
   }
+  const planConnectionPresent = Object.prototype.hasOwnProperty.call(input, "planConnectionId");
+  const planConnectionId = planConnectionPresent ? input.planConnectionId : null;
+  if (planConnectionPresent) {
+    validateConnectionId(planConnectionId, "planConnectionId", errors, "planConnectionId");
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -671,6 +684,7 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
       storeRawModelOutput: storeRawModelOutput as boolean,
       narratorConnectionId: connectionId as string | null,
       recordsConnectionId: recordsConnectionId as string | null,
+      planConnectionId: planConnectionId as string | null,
     },
   };
 }
@@ -744,6 +758,11 @@ export function validateCampaignPatchInput(input: unknown): CampaignValidationRe
     changes.recordsConnectionId = input.recordsConnectionId as string | null;
     changeCount += 1;
   }
+  if (Object.prototype.hasOwnProperty.call(input, "planConnectionId")) {
+    validateConnectionId(input.planConnectionId, "planConnectionId", errors, "planConnectionId");
+    changes.planConnectionId = input.planConnectionId as string | null;
+    changeCount += 1;
+  }
   if (Object.prototype.hasOwnProperty.call(input, "openingPlan")) {
     validateOptionalText(
       input.openingPlan,
@@ -802,6 +821,7 @@ export function createCampaignDocument(input: {
     playerDescription: input.data.playerDescription,
     contentBoundaries: input.data.contentBoundaries,
     recordsConnectionId: input.data.recordsConnectionId ?? null,
+    planConnectionId: input.data.planConnectionId ?? null,
     openingPlan: input.data.openingPlan ?? "",
     storeRawModelOutput: input.data.storeRawModelOutput ?? true,
     narratorConnectionId: input.data.narratorConnectionId,
@@ -831,6 +851,8 @@ export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChan
         : current.narratorConnectionId,
     recordsConnectionId:
       changes.recordsConnectionId !== undefined ? changes.recordsConnectionId : current.recordsConnectionId,
+    planConnectionId:
+      changes.planConnectionId !== undefined ? changes.planConnectionId : current.planConnectionId,
     openingPlan: changes.openingPlan ?? current.openingPlan,
     storeRawModelOutput:
       changes.storeRawModelOutput !== undefined ? changes.storeRawModelOutput : current.storeRawModelOutput,

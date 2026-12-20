@@ -133,6 +133,8 @@ export function ConnectionModelLines({
   response,
   testIdPrefix,
   connectionLabel = "Connection",
+  planConnectionId = null,
+  planResponse = null,
   recordsConnectionId = null,
   recordsResponse = null,
 }: {
@@ -140,11 +142,14 @@ export function ConnectionModelLines({
   response: ConnectionModelResponse | null;
   testIdPrefix: string;
   connectionLabel?: string;
+  planConnectionId?: string | null;
+  planResponse?: ConnectionModelResponse | null;
   recordsConnectionId?: string | null;
   recordsResponse?: ConnectionModelResponse | null;
 }) {
   const narrator = connectionModelLabel(response, connectionId) ?? "No connection selected.";
   const connectionValue = connectionValueLabel(response, connectionId);
+  const planning = recordsModelDisplayLabel(planResponse, planConnectionId, "planning");
   const records = recordsModelDisplayLabel(recordsResponse, recordsConnectionId);
   return (
     <div data-testid={`${testIdPrefix}-models`}>
@@ -155,6 +160,10 @@ export function ConnectionModelLines({
       <p>
         <span className="tavola-label">Narrator: </span>
         <span data-testid={`${testIdPrefix}-narrator-model`}>{narrator}</span>
+      </p>
+      <p>
+        <span className="tavola-label">Planning: </span>
+        <span data-testid={`${testIdPrefix}-planning-model`}>{planning}</span>
       </p>
       <p>
         <span className="tavola-label">Records: </span>

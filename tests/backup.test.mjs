@@ -81,6 +81,7 @@ function campaignDoc() {
     playerDescription: "A ferry pilot.",
     contentBoundaries: "",
     recordsConnectionId: null,
+    planConnectionId: null,
     openingPlan: "Begin at the river dock.",
     storeRawModelOutput: true,
     narratorConnectionId: null,
@@ -331,6 +332,25 @@ test(`backup format ${SAVE_VERSION} round-trips a valid story tree through valid
   const badConnection = structuredClone(envelope);
   badConnection.campaign.recordsConnectionId = "conn-records";
   assert.equal(validateBackupEnvelope(badConnection, { sha256 }).ok, false);
+  const badPlanConnection = structuredClone(envelope);
+  badPlanConnection.campaign.planConnectionId = "conn-planning";
+  const badPlanResult = validateBackupEnvelope(badPlanConnection, { sha256 });
+  assert.equal(badPlanResult.ok, false);
+  assert.ok(
+    badPlanResult.errors.some(
+      (entry) => entry.path === "campaign.planConnectionId" && entry.code === "backup.connection_id",
+    ),
+    JSON.stringify(badPlanResult.errors),
+  );
+  const exportedPlanConnection = buildBackupEnvelope({
+    campaign: { ...campaignDoc(), planConnectionId: "conn-planning" },
+    progress: progressFor([openingTurn]),
+    turns: [openingTurn],
+    exportedAt: NOW,
+  });
+  assert.equal(exportedPlanConnection.campaign.planConnectionId, null);
+  assert.equal(exportedPlanConnection.campaign.narratorConnectionId, null);
+  assert.equal(exportedPlanConnection.campaign.recordsConnectionId, null);
   const withRawOutput = backupFor([
     structuredClone(openingTurn),
     (() => {

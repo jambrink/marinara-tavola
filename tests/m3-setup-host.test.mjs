@@ -231,6 +231,69 @@ test("Pitch setup returns rendered pitch, validates inputs, and exposes typed er
   assert.equal(unknown.status, 404);
 });
 
+test("Pitch setup uses the Planning connection and falls back to the Narrator", async (t) => {
+  const chat = scriptedChat({
+    pitch: () =>
+      responseOk({
+        start: "A flooded quay.",
+        hook: "The locks stay shut.",
+        play: "Find who holds the key.",
+        directions: ["Follow the ledger.", "Watch the tide."],
+      }),
+  });
+  const host = await createHost(t, {
+    "conn-1": { chat, model: "narrator-model" },
+    "conn-planning": { chat, model: "planning-model" },
+  });
+  const planned = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ planConnectionId: "conn-planning" }),
+  );
+  assert.equal(planned.status, 202, JSON.stringify(planned.body));
+  const plannedSettled = await waitSetup(host, planned.body.jobId);
+  assert.equal(plannedSettled.body.status, "completed", JSON.stringify(plannedSettled.body));
+  assert.equal(plannedSettled.body.metrics.modelName, "planning-model");
+  assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-planning");
+
+  const fallback = await host.invoke("POST", "/setup-jobs/pitch", pitchBody());
+  assert.equal(fallback.status, 202, JSON.stringify(fallback.body));
+  const fallbackSettled = await waitSetup(host, fallback.body.jobId);
+  assert.equal(fallbackSettled.body.status, "completed", JSON.stringify(fallbackSettled.body));
+  assert.equal(fallbackSettled.body.metrics.modelName, "narrator-model");
+  assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-1");
+
+  const sameAsNarrator = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ planConnectionId: "conn-1" }),
+  );
+  assert.equal(sameAsNarrator.status, 202, JSON.stringify(sameAsNarrator.body));
+  await waitSetup(host, sameAsNarrator.body.jobId);
+  assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-1");
+
+  const missing = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ planConnectionId: "missing-planning" }),
+  );
+  assert.equal(missing.status, 409, JSON.stringify(missing.body));
+  assert.equal(missing.body.error, "connection_unavailable");
+  assert.equal(
+    missing.body.message,
+    "The selected Planning connection is not available. Choose another saved Connection.",
+  );
+  const invalid = await host.invoke("POST", "/setup-jobs/pitch", pitchBody({ planConnectionId: "random" }));
+  assert.equal(invalid.status, 400, JSON.stringify(invalid.body));
+
+  host.models.calls.chatInputs.length = 0;
+  const guided = await host.invoke("POST", "/setup-jobs/guided", guidedBody());
+  assert.equal(guided.status, 202, JSON.stringify(guided.body));
+  const guidedSettled = await waitSetup(host, guided.body.jobId);
+  assert.equal(guidedSettled.body.status, "completed", JSON.stringify(guidedSettled.body));
+  assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-1");
+});
+
 test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission", async (t) => {
   let clock = 1_000_000;
   let resolvePitch;

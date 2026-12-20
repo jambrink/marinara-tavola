@@ -50,11 +50,13 @@ export interface CampaignDraftState {
   fields: CampaignFieldsShape;
   narratorConnectionId: string | null;
   recordsConnectionId: string | null;
+  planConnectionId: string | null;
 }
 
 export interface CampaignDraftSource extends CampaignFieldsShape {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
+  planConnectionId?: string | null;
   storeRawModelOutput?: boolean;
 }
 
@@ -139,6 +141,7 @@ export function emptyCampaignDraft(): CampaignDraftState {
     fields: { ...emptyCampaignFields(), contentBoundaries: DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES },
     narratorConnectionId: null,
     recordsConnectionId: null,
+    planConnectionId: null,
   };
 }
 
@@ -206,6 +209,7 @@ export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState
     fields,
     narratorConnectionId: normalizeCampaignConnectionId(source.narratorConnectionId),
     recordsConnectionId: normalizeCampaignConnectionId(source.recordsConnectionId ?? null),
+    planConnectionId: normalizeCampaignConnectionId(source.planConnectionId ?? null),
   };
 }
 
@@ -218,10 +222,12 @@ export function serializeCampaignDraft(draft: CampaignDraftState): string {
   for (const field of CAMPAIGN_TEXT_FIELDS) fields[field] = draft.fields[field] ?? "";
   const connection = normalizeCampaignConnectionId(draft.narratorConnectionId);
   const recordsConnection = normalizeCampaignConnectionId(draft.recordsConnectionId);
+  const planConnection = normalizeCampaignConnectionId(draft.planConnectionId);
   return JSON.stringify({
     fields,
     narratorConnectionId: connection,
     recordsConnectionId: recordsConnection,
+    planConnectionId: planConnection,
   });
 }
 
@@ -245,6 +251,7 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     fields,
     narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId),
     recordsConnectionId: normalizeCampaignConnectionId(parsed.recordsConnectionId),
+    planConnectionId: normalizeCampaignConnectionId(parsed.planConnectionId),
   };
 }
 
@@ -256,6 +263,7 @@ export interface PendingSettings {
   fieldEdits: Partial<CampaignFieldsShape>;
   connection: { connectionId: string | null } | null;
   recordsConnection: { connectionId: string | null } | null;
+  planConnection: { connectionId: string | null } | null;
   storeRawModelOutput: { value: boolean } | null;
 }
 
@@ -267,6 +275,7 @@ function pendingSettingsBase(pending: PendingSettings | null, campaignId: string
         fieldEdits: {},
         connection: null,
         recordsConnection: null,
+        planConnection: null,
         storeRawModelOutput: null,
       };
 }
@@ -308,6 +317,18 @@ export function applyPendingRecordsConnectionChange(
   };
 }
 
+export function applyPendingPlanConnectionChange(
+  pending: PendingSettings | null,
+  campaignId: string,
+  connectionId: string | null,
+): PendingSettings {
+  const base = pendingSettingsBase(pending, campaignId);
+  return {
+    ...base,
+    planConnection: { connectionId: normalizeCampaignConnectionId(connectionId) },
+  };
+}
+
 export function applyPendingStoreRawOutputChange(
   pending: PendingSettings | null,
   campaignId: string,
@@ -332,6 +353,7 @@ export interface SettingsDisplayValues {
   fields: CampaignFieldsShape;
   narratorConnectionId: string | null;
   recordsConnectionId: string | null;
+  planConnectionId: string | null;
   storeRawModelOutput: boolean;
 }
 
@@ -356,10 +378,13 @@ export function settingsDisplayValues(
   const recordsConnectionId = pending?.recordsConnection
     ? normalizeCampaignConnectionId(pending.recordsConnection.connectionId)
     : normalizeCampaignConnectionId(stored.recordsConnectionId ?? null);
+  const planConnectionId = pending?.planConnection
+    ? normalizeCampaignConnectionId(pending.planConnection.connectionId)
+    : normalizeCampaignConnectionId(stored.planConnectionId ?? null);
   const storeRawModelOutput = pending?.storeRawModelOutput
     ? pending.storeRawModelOutput.value === true
     : campaignStoreRawOutput(stored);
-  return { fields, narratorConnectionId, recordsConnectionId, storeRawModelOutput };
+  return { fields, narratorConnectionId, recordsConnectionId, planConnectionId, storeRawModelOutput };
 }
 
 // Field changes are computed from the displayed values against the latest
@@ -396,6 +421,14 @@ export function settingsHasRecordsConnectionChange(
   return settingsDisplayValues(stored, pending).recordsConnectionId !== base;
 }
 
+export function settingsHasPlanConnectionChange(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): boolean {
+  const base = normalizeCampaignConnectionId(stored.planConnectionId ?? null);
+  return settingsDisplayValues(stored, pending).planConnectionId !== base;
+}
+
 export function settingsHasStoreRawOutputChange(
   stored: CampaignDraftSource,
   pending: PendingSettings | null,
@@ -415,6 +448,11 @@ export interface SettingsConnectionPatch {
 export interface SettingsRecordsConnectionPatch {
   expectedRevision: number;
   recordsConnectionId: string | null;
+}
+
+export interface SettingsPlanConnectionPatch {
+  expectedRevision: number;
+  planConnectionId: string | null;
 }
 
 export interface SettingsStoreRawOutputPatch {
@@ -463,6 +501,20 @@ export function buildSettingsRecordsConnectionPatch(
   return { expectedRevision, recordsConnectionId: connectionId };
 }
 
+// Builds a Planning connection-only PATCH. A null selection means Same as
+// Narrator. Returns null when the pending selection matches the saved campaign.
+export function buildSettingsPlanConnectionPatch(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+  expectedRevision: number,
+): SettingsPlanConnectionPatch | null {
+  if (!pending || !pending.planConnection) return null;
+  const base = normalizeCampaignConnectionId(stored.planConnectionId ?? null);
+  const connectionId = normalizeCampaignConnectionId(pending.planConnection.connectionId);
+  if (connectionId === base) return null;
+  return { expectedRevision, planConnectionId: connectionId };
+}
+
 export function buildSettingsStoreRawOutputPatch(
   stored: CampaignDraftSource,
   pending: PendingSettings | null,
@@ -482,6 +534,7 @@ export function clearPendingFieldEdits(
   if (
     pending.connection === null &&
     pending.recordsConnection === null &&
+    pending.planConnection === null &&
     pending.storeRawModelOutput === null
   )
     return null;
@@ -490,6 +543,7 @@ export function clearPendingFieldEdits(
     fieldEdits: {},
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
@@ -502,6 +556,7 @@ export function clearPendingConnectionEdits(
   if (
     Object.keys(pending.fieldEdits).length === 0 &&
     pending.recordsConnection === null &&
+    pending.planConnection === null &&
     pending.storeRawModelOutput === null
   )
     return null;
@@ -510,6 +565,7 @@ export function clearPendingConnectionEdits(
     fieldEdits: pending.fieldEdits,
     connection: null,
     recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
@@ -522,6 +578,7 @@ export function clearPendingRecordsConnectionEdits(
   if (
     Object.keys(pending.fieldEdits).length === 0 &&
     pending.connection === null &&
+    pending.planConnection === null &&
     pending.storeRawModelOutput === null
   )
     return null;
@@ -530,6 +587,29 @@ export function clearPendingRecordsConnectionEdits(
     fieldEdits: pending.fieldEdits,
     connection: pending.connection,
     recordsConnection: null,
+    planConnection: pending.planConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
+  };
+}
+
+export function clearPendingPlanConnectionEdits(
+  pending: PendingSettings | null,
+  campaignId: string,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  if (
+    Object.keys(pending.fieldEdits).length === 0 &&
+    pending.connection === null &&
+    pending.recordsConnection === null &&
+    pending.storeRawModelOutput === null
+  )
+    return null;
+  return {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+    planConnection: null,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
@@ -542,7 +622,8 @@ export function clearPendingStoreRawOutputEdit(
   if (
     Object.keys(pending.fieldEdits).length === 0 &&
     pending.connection === null &&
-    pending.recordsConnection === null
+    pending.recordsConnection === null &&
+    pending.planConnection === null
   )
     return null;
   return {
@@ -550,6 +631,7 @@ export function clearPendingStoreRawOutputEdit(
     fieldEdits: pending.fieldEdits,
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
     storeRawModelOutput: null,
   };
 }
@@ -559,6 +641,7 @@ function hasPendingSettingsEdits(pending: PendingSettings): boolean {
     Object.keys(pending.fieldEdits).length > 0 ||
     pending.connection !== null ||
     pending.recordsConnection !== null ||
+    pending.planConnection !== null ||
     pending.storeRawModelOutput !== null
   );
 }
@@ -582,6 +665,7 @@ export function clearSavedFieldEdits(
     fieldEdits,
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -605,6 +689,7 @@ export function clearSavedConnectionEdit(
     fieldEdits: pending.fieldEdits,
     connection,
     recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -628,6 +713,31 @@ export function clearSavedRecordsConnectionEdit(
     fieldEdits: pending.fieldEdits,
     connection: pending.connection,
     recordsConnection,
+    planConnection: pending.planConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
+  };
+  return hasPendingSettingsEdits(next) ? next : null;
+}
+
+// Clears the Planning connection edit only if it still equals the sent id.
+export function clearSavedPlanConnectionEdit(
+  pending: PendingSettings | null,
+  campaignId: string,
+  sentConnectionId: string | null,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  const sent = normalizeCampaignConnectionId(sentConnectionId);
+  const planConnection =
+    pending.planConnection !== null &&
+    normalizeCampaignConnectionId(pending.planConnection.connectionId) === sent
+      ? null
+      : pending.planConnection;
+  const next: PendingSettings = {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+    planConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -646,6 +756,7 @@ export function clearSavedStoreRawOutputEdit(
     fieldEdits: pending.fieldEdits,
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
     storeRawModelOutput: matches ? null : pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -2470,16 +2581,41 @@ export function connectionValueLabel(
   return connectionModelLabel(response, connectionId) ?? "No Narrator connection selected.";
 }
 
+export type OptionalModelRole = "planning" | "records";
+
 export const RECORDS_SAME_AS_NARRATOR_LABEL = "Same as Narrator";
+export const PLANNING_SAME_AS_NARRATOR_LABEL = "Same as Narrator";
+export const PLANNING_MODEL_LABEL = "Planning model (optional)";
+export const PLANNING_MODEL_HELP =
+  "Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.";
+export const PLANNING_MODEL_FIELD_LABEL = "Planning model";
 export const RECORDS_MODEL_LABEL = "Records model (optional)";
 export const RECORDS_MODEL_HELP =
   "Decides when a roll is needed and updates records and ideas. A fast model is fine.";
+export const RECORDS_MODEL_FIELD_LABEL = "Records model";
+
+export function optionalModelSameAsNarratorLabel(role: OptionalModelRole): string {
+  return role === "planning" ? PLANNING_SAME_AS_NARRATOR_LABEL : RECORDS_SAME_AS_NARRATOR_LABEL;
+}
+
+export function optionalModelRoleLabel(role: OptionalModelRole): string {
+  return role === "planning" ? PLANNING_MODEL_LABEL : RECORDS_MODEL_LABEL;
+}
+
+export function optionalModelRoleHelp(role: OptionalModelRole): string {
+  return role === "planning" ? PLANNING_MODEL_HELP : RECORDS_MODEL_HELP;
+}
+
+export function optionalModelFieldLabel(role: OptionalModelRole): string {
+  return role === "planning" ? PLANNING_MODEL_FIELD_LABEL : RECORDS_MODEL_FIELD_LABEL;
+}
 
 export function recordsModelDisplayLabel(
   response: { model?: unknown; available?: unknown } | null,
   recordsConnectionId: string | null,
+  role: OptionalModelRole = "records",
 ): string {
-  return connectionModelLabel(response, recordsConnectionId) ?? RECORDS_SAME_AS_NARRATOR_LABEL;
+  return connectionModelLabel(response, recordsConnectionId) ?? optionalModelSameAsNarratorLabel(role);
 }
 
 export function gmNotesStorageKey(campaignId: string): string {
@@ -3185,6 +3321,7 @@ const FIELD_LABELS: Record<string, string> = {
   contentBoundaries: "Content ratings / boundaries",
   narratorConnectionId: "Narrator connection",
   recordsConnectionId: "Records connection",
+  planConnectionId: "Planning connection",
   expectedRevision: "Revision",
   id: "Campaign ID",
   campaignId: "Campaign",
@@ -4176,6 +4313,7 @@ export function buildGuidedSetupInput(input: {
 
 export interface PitchSetupInput {
   connectionId: string;
+  planConnectionId?: string | null;
   fields: CampaignFieldsShape;
   chosenCharacter?: GuidedCharacter;
   drivesLine?: string;
@@ -4185,6 +4323,7 @@ export interface PitchSetupInput {
 
 export function buildPitchSetupInput(input: {
   connectionId: string | null;
+  planConnectionId?: string | null;
   fields: CampaignFieldsShape;
   proposal: GuidedProposal | null;
   selection: GuidedSelection | null;
@@ -4195,6 +4334,8 @@ export function buildPitchSetupInput(input: {
   const connectionId = normalizeCampaignConnectionId(input.connectionId);
   if (!connectionId) return null;
   const body: PitchSetupInput = { connectionId, fields: { ...input.fields } };
+  const planConnectionId = normalizeCampaignConnectionId(input.planConnectionId ?? null);
+  if (planConnectionId !== null) body.planConnectionId = planConnectionId;
   let drives: string | null = null;
   if (input.proposal && input.selection && "characterIndex" in input.selection) {
     const character = input.proposal.characters[input.selection.characterIndex];

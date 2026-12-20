@@ -71,6 +71,7 @@ function campaign(overrides = {}) {
     playerDescription: "A ferry pilot.",
     contentBoundaries: "No gore.",
     recordsConnectionId: null,
+    planConnectionId: null,
     openingPlan: "Begin at the dock.",
     storeRawModelOutput: true,
     narratorConnectionId: "conn-1",
@@ -205,12 +206,15 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
   return base;
 }
 
-test(`campaign schema ${SAVE_VERSION} PATCH accepts recordsConnectionId and openingPlan and rejects bad values`, () => {
+test(`campaign schema ${SAVE_VERSION} PATCH accepts connections and openingPlan and rejects bad values`, () => {
   const created = createCampaignDocument({ id: campaign().id, data: campaign(), now: NOW, seed: SEED });
   assert.equal(validateCampaignDocument(created).ok, true);
   assert.equal(created.recordsConnectionId, null);
+  assert.equal(created.planConnectionId, null);
   assert.equal(created.storeRawModelOutput, true);
   assert.equal(validateCampaignDocument({ ...created, storeRawModelOutput: "yes" }).ok, false);
+  assert.equal(validateCampaignDocument({ ...created, planConnectionId: "random" }).ok, false);
+  assert.equal(validateCampaignDocument({ ...created, planConnectionId: undefined }).ok, false);
   const createInput = {
     title: "Flooded City",
     premise: "A river city floods while the locks stay closed.",
@@ -227,28 +231,43 @@ test(`campaign schema ${SAVE_VERSION} PATCH accepts recordsConnectionId and open
   });
   assert.equal(createdWithRecords.ok, true);
   assert.equal(createdWithRecords.value.recordsConnectionId, "conn-records");
+  const createdWithPlanning = validateCampaignCreateInput({
+    ...createInput,
+    planConnectionId: "conn-planning",
+  });
+  assert.equal(createdWithPlanning.ok, true);
+  assert.equal(createdWithPlanning.value.planConnectionId, "conn-planning");
   const createdDefaultRecords = validateCampaignCreateInput(createInput);
   assert.equal(createdDefaultRecords.ok, true);
   assert.equal(createdDefaultRecords.value.recordsConnectionId, null);
+  assert.equal(createdDefaultRecords.value.planConnectionId, null);
   assert.equal(createdDefaultRecords.value.storeRawModelOutput, true);
   assert.equal(
     validateCampaignCreateInput({ ...createInput, storeRawModelOutput: false }).value.storeRawModelOutput,
     false,
   );
   assert.equal(validateCampaignCreateInput({ ...createInput, recordsConnectionId: "random" }).ok, false);
+  assert.equal(validateCampaignCreateInput({ ...createInput, planConnectionId: "random" }).ok, false);
+  assert.equal(
+    validateCampaignCreateInput({ ...createInput, planConnectionId: "__local_sidecar__" }).ok,
+    false,
+  );
   assert.equal(validateCampaignCreateInput({ ...createInput, storeRawModelOutput: "no" }).ok, false);
   const valid = validateCampaignPatchInput({
     expectedRevision: 1,
     recordsConnectionId: "conn-records",
+    planConnectionId: "conn-planning",
     openingPlan: "Start at the dock.",
     storeRawModelOutput: false,
   });
   assert.equal(valid.ok, true);
   const patched = applyCampaignPatch(created, valid.value.changes, NOW);
   assert.equal(patched.recordsConnectionId, "conn-records");
+  assert.equal(patched.planConnectionId, "conn-planning");
   assert.equal(patched.openingPlan, "Start at the dock.");
   assert.equal(patched.storeRawModelOutput, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, recordsConnectionId: "random" }).ok, false);
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, planConnectionId: "random" }).ok, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(1201) }).ok, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, storeRawModelOutput: "no" }).ok, false);
   assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 1200);

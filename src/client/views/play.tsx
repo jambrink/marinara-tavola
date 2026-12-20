@@ -24,6 +24,7 @@ import {
   applyChoiceToComposer,
   applyPendingConnectionChange,
   applyPendingFieldChange,
+  applyPendingPlanConnectionChange,
   applyPendingRecordsConnectionChange,
   applyPendingStoreRawOutputChange,
   campaignStateLabel,
@@ -32,10 +33,12 @@ import {
   choiceKindLabel,
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
+  clearPendingPlanConnectionEdits,
   clearPendingRecordsConnectionEdits,
   clearPendingStoreRawOutputEdit,
   clearSavedConnectionEdit,
   clearSavedFieldEdits,
+  clearSavedPlanConnectionEdit,
   clearSavedRecordsConnectionEdit,
   clearSavedStoreRawOutputEdit,
   clipText,
@@ -239,9 +242,16 @@ function writeComposer(campaignId: string, state: ComposerDraftState): void {
 }
 
 function outcomeForStartError(error: MappedError): PlayOutcome {
-  if (error.kind === "connection_unavailable" || error.code === "connection_missing") {
+  if (error.kind === "connection_unavailable") {
     return {
       reason: error.code ?? "connection_unavailable",
+      title: "A connection is not available",
+      message: error.message,
+    };
+  }
+  if (error.code === "connection_missing") {
+    return {
+      reason: "connection_missing",
       title: "Choose a Narrator connection",
       message: error.message,
     };
@@ -308,6 +318,7 @@ export function PlayView({
   const [pendingSettings, setPendingSettings] = useState<PendingSettings | null>(null);
   const [settingsSavingFields, setSettingsSavingFields] = useState(false);
   const [settingsSavingConnection, setSettingsSavingConnection] = useState(false);
+  const [settingsSavingPlanning, setSettingsSavingPlanning] = useState(false);
   const [settingsSavingRecords, setSettingsSavingRecords] = useState(false);
   const [settingsSavingStoreRawOutput, setSettingsSavingStoreRawOutput] = useState(false);
   const [detailStatus, setDetailStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -2308,10 +2319,12 @@ export function PlayView({
       pending={settingsPending}
       savingFields={settingsSavingFields}
       savingConnection={settingsSavingConnection}
+      savingPlanning={settingsSavingPlanning}
       savingRecords={settingsSavingRecords}
       savingStoreRawOutput={settingsSavingStoreRawOutput}
       onSavingFieldsChange={setSettingsSavingFields}
       onSavingConnectionChange={setSettingsSavingConnection}
+      onSavingPlanningChange={setSettingsSavingPlanning}
       onSavingRecordsChange={setSettingsSavingRecords}
       onSavingStoreRawOutputChange={setSettingsSavingStoreRawOutput}
       onFieldChange={(field, value) =>
@@ -2319,6 +2332,9 @@ export function PlayView({
       }
       onConnectionChange={(connectionId) =>
         setPendingSettings((previous) => applyPendingConnectionChange(previous, campaignId, connectionId))
+      }
+      onPlanConnectionChange={(connectionId) =>
+        setPendingSettings((previous) => applyPendingPlanConnectionChange(previous, campaignId, connectionId))
       }
       onRecordsConnectionChange={(connectionId) =>
         setPendingSettings((previous) =>
@@ -2334,6 +2350,9 @@ export function PlayView({
       onConnectionSaved={(connectionId) =>
         setPendingSettings((previous) => clearSavedConnectionEdit(previous, campaignId, connectionId))
       }
+      onPlanConnectionSaved={(connectionId) =>
+        setPendingSettings((previous) => clearSavedPlanConnectionEdit(previous, campaignId, connectionId))
+      }
       onRecordsConnectionSaved={(connectionId) =>
         setPendingSettings((previous) => clearSavedRecordsConnectionEdit(previous, campaignId, connectionId))
       }
@@ -2345,6 +2364,9 @@ export function PlayView({
       }
       onDiscardConnection={() =>
         setPendingSettings((previous) => clearPendingConnectionEdits(previous, campaignId))
+      }
+      onDiscardPlanConnection={() =>
+        setPendingSettings((previous) => clearPendingPlanConnectionEdits(previous, campaignId))
       }
       onDiscardRecordsConnection={() =>
         setPendingSettings((previous) => clearPendingRecordsConnectionEdits(previous, campaignId))

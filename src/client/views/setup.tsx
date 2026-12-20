@@ -51,8 +51,11 @@ import {
   pitchDraftLabel,
   pitchErrorPlacement,
   pollDelayMs,
+  PLANNING_MODEL_HELP,
+  PLANNING_MODEL_LABEL,
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
+  connectionValueLabel,
   recordsModelDisplayLabel,
   serializeCampaignDraft,
   serializeOpeningState,
@@ -80,13 +83,7 @@ import {
   type SetupScratch,
   type StoredRoute,
 } from "../pure.ts";
-import {
-  CampaignFieldInput,
-  ConnectionModelLines,
-  ErrorBox,
-  ExportBackupSection,
-  useConnectionModel,
-} from "./shared.tsx";
+import { CampaignFieldInput, ErrorBox, ExportBackupSection, useConnectionModel } from "./shared.tsx";
 
 const SETUP_FIELD_TEST_IDS: Readonly<Record<CampaignTextField, string>> = Object.freeze({
   title: "setup-title",
@@ -163,10 +160,14 @@ export function SetupView({
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [connectionError, setConnectionError] = useState<MappedError | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const [planningBusy, setPlanningBusy] = useState(false);
+  const [planningError, setPlanningError] = useState<MappedError | null>(null);
+  const [planningNotice, setPlanningNotice] = useState<string | null>(null);
   const [recordsBusy, setRecordsBusy] = useState(false);
   const [recordsError, setRecordsError] = useState<MappedError | null>(null);
   const [recordsNotice, setRecordsNotice] = useState<string | null>(null);
   const connectionResponse = useConnectionModel(draft.narratorConnectionId);
+  const planningConnectionResponse = useConnectionModel(draft.planConnectionId);
   const recordsConnectionResponse = useConnectionModel(draft.recordsConnectionId);
   const scratchRef = useRef(scratch);
   scratchRef.current = scratch;
@@ -202,6 +203,7 @@ export function SetupView({
                 fields: stored.fields,
                 narratorConnectionId: stored.narratorConnectionId ?? base.narratorConnectionId,
                 recordsConnectionId: stored.recordsConnectionId,
+                planConnectionId: stored.planConnectionId,
               }
             : base,
         );
@@ -224,6 +226,8 @@ export function SetupView({
         setConflict(null);
         setConnectionError(null);
         setConnectionNotice(null);
+        setPlanningError(null);
+        setPlanningNotice(null);
         setRecordsError(null);
         setRecordsNotice(null);
         setStatus("ready");
@@ -466,6 +470,7 @@ export function SetupView({
           ...draft.fields,
           narratorConnectionId: draft.narratorConnectionId,
           recordsConnectionId: draft.recordsConnectionId,
+          planConnectionId: draft.planConnectionId,
           openingPlan: targetPitch,
         });
         const current = response.campaign;
@@ -498,6 +503,10 @@ export function SetupView({
       }
       if ((draft.recordsConnectionId ?? null) !== (campaign.recordsConnectionId ?? null)) {
         patch.recordsConnectionId = draft.recordsConnectionId;
+        changeCount += 1;
+      }
+      if ((draft.planConnectionId ?? null) !== (campaign.planConnectionId ?? null)) {
+        patch.planConnectionId = draft.planConnectionId;
         changeCount += 1;
       }
       if (targetPitch !== (campaign.openingPlan ?? "")) {
@@ -617,6 +626,7 @@ export function SetupView({
       starting ||
       setupJobBusy ||
       connectionBusy ||
+      planningBusy ||
       recordsBusy ||
       conflict !== null ||
       !canEdit ||
@@ -639,7 +649,16 @@ export function SetupView({
   };
 
   const runPitchJob = async (attempt: { previousPitch: string | null; feedback: string }) => {
-    if (saving || starting || setupJobBusy || connectionBusy || recordsBusy || conflict !== null || !canEdit)
+    if (
+      saving ||
+      starting ||
+      setupJobBusy ||
+      connectionBusy ||
+      planningBusy ||
+      recordsBusy ||
+      conflict !== null ||
+      !canEdit
+    )
       return;
     if (!formValidation.ok) {
       setErrorBox({
@@ -651,6 +670,7 @@ export function SetupView({
     }
     const input = buildPitchSetupInput({
       connectionId: draft.narratorConnectionId,
+      planConnectionId: draft.planConnectionId,
       fields: draft.fields,
       proposal: scratch.proposal,
       selection: scratch.selection,
@@ -688,6 +708,7 @@ export function SetupView({
       starting ||
       setupJobBusy ||
       connectionBusy ||
+      planningBusy ||
       recordsBusy ||
       conflict !== null ||
       !canEdit ||
@@ -738,7 +759,16 @@ export function SetupView({
   const approvePitch = async (start: boolean) => {
     const proposal = scratch.pitchProposal;
     if (!proposal) return;
-    if (saving || starting || setupJobBusy || connectionBusy || recordsBusy || conflict !== null || !canEdit)
+    if (
+      saving ||
+      starting ||
+      setupJobBusy ||
+      connectionBusy ||
+      planningBusy ||
+      recordsBusy ||
+      conflict !== null ||
+      !canEdit
+    )
       return;
     const validation = setupFormValidation(draft.fields, proposal.rendered, draft.narratorConnectionId);
     if (!validation.ok) {
@@ -769,7 +799,16 @@ export function SetupView({
   };
 
   const startGuided = async (mode: "propose" | "refine") => {
-    if (saving || starting || setupJobBusy || connectionBusy || recordsBusy || conflict !== null || !canEdit)
+    if (
+      saving ||
+      starting ||
+      setupJobBusy ||
+      connectionBusy ||
+      planningBusy ||
+      recordsBusy ||
+      conflict !== null ||
+      !canEdit
+    )
       return;
     if (fieldsOver) {
       setGuidedError({
@@ -917,7 +956,14 @@ export function SetupView({
   const pickConnection = capabilityProps.ui?.pickConnection;
 
   const chooseConnection = async () => {
-    if (typeof pickConnection !== "function" || recordsBusy || connectionBusy || busy || conflict !== null) {
+    if (
+      typeof pickConnection !== "function" ||
+      recordsBusy ||
+      planningBusy ||
+      connectionBusy ||
+      busy ||
+      conflict !== null
+    ) {
       return;
     }
     setConnectionBusy(true);
@@ -953,8 +999,69 @@ export function SetupView({
     }
   };
 
+  const choosePlanningConnection = async () => {
+    if (
+      typeof pickConnection !== "function" ||
+      planningBusy ||
+      recordsBusy ||
+      connectionBusy ||
+      busy ||
+      conflict !== null
+    ) {
+      return;
+    }
+    setPlanningBusy(true);
+    setPlanningError(null);
+    setPlanningNotice(null);
+    try {
+      const result = await pickConnection({
+        kind: "chat",
+        value: draft.planConnectionId,
+        title: "Choose Planning model (optional)",
+        includeDefault: false,
+        includeLocalSidecar: false,
+      });
+      if (result.status === "selected") {
+        const value = typeof result.value === "string" && result.value ? result.value : null;
+        setDraft((previous) => ({ ...previous, planConnectionId: value }));
+        setErrorBox(null);
+        setSaveNotice(null);
+        if (value) {
+          setPlanningNotice("Planning connection selected. Save or start the campaign to keep it.");
+          announce("Planning connection selected.");
+        } else {
+          setPlanningNotice("Same as Narrator selected.");
+          announce("Same as Narrator selected.");
+        }
+      }
+    } catch {
+      const mapped = clientError("The connection picker could not open. Try again.");
+      setPlanningError(mapped);
+      announce(mapped.message);
+    } finally {
+      setPlanningBusy(false);
+    }
+  };
+
+  const clearPlanningConnection = () => {
+    if (busy || connectionBusy || planningBusy || recordsBusy) return;
+    setDraft((previous) => ({ ...previous, planConnectionId: null }));
+    setPlanningError(null);
+    setPlanningNotice("Same as Narrator selected. Save or start the campaign to keep it.");
+    setErrorBox(null);
+    setSaveNotice(null);
+    announce("Same as Narrator selected.");
+  };
+
   const chooseRecordsConnection = async () => {
-    if (typeof pickConnection !== "function" || recordsBusy || connectionBusy || busy || conflict !== null) {
+    if (
+      typeof pickConnection !== "function" ||
+      recordsBusy ||
+      planningBusy ||
+      connectionBusy ||
+      busy ||
+      conflict !== null
+    ) {
       return;
     }
     setRecordsBusy(true);
@@ -991,7 +1098,7 @@ export function SetupView({
   };
 
   const clearRecordsConnection = () => {
-    if (busy || connectionBusy || recordsBusy) return;
+    if (busy || connectionBusy || planningBusy || recordsBusy) return;
     setDraft((previous) => ({ ...previous, recordsConnectionId: null }));
     setRecordsError(null);
     setRecordsNotice("Same as Narrator selected. Save or start the campaign to keep it.");
@@ -1020,6 +1127,8 @@ export function SetupView({
     setSaveNotice(null);
     setConnectionError(null);
     setConnectionNotice(null);
+    setPlanningError(null);
+    setPlanningNotice(null);
     setRecordsError(null);
     setRecordsNotice(null);
     setGuidedError(null);
@@ -1037,6 +1146,8 @@ export function SetupView({
     setSaveNotice(null);
     setConnectionError(null);
     setConnectionNotice(null);
+    setPlanningError(null);
+    setPlanningNotice(null);
   };
 
   const updatePitchDraft = (value: string) => {
@@ -1143,6 +1254,7 @@ export function SetupView({
             starting ||
             setupJobBusy ||
             connectionBusy ||
+            planningBusy ||
             recordsBusy ||
             conflict !== null ||
             fieldsOver ||
@@ -1309,6 +1421,7 @@ export function SetupView({
                 starting ||
                 setupJobBusy ||
                 connectionBusy ||
+                planningBusy ||
                 recordsBusy ||
                 conflict !== null ||
                 fieldsOver ||
@@ -1495,6 +1608,7 @@ export function SetupView({
                 starting ||
                 setupJobBusy ||
                 connectionBusy ||
+                planningBusy ||
                 recordsBusy ||
                 conflict !== null ||
                 pitchFeedbackOver ||
@@ -1706,100 +1820,178 @@ export function SetupView({
                 ) : null}
               </div>
 
-              <div className="tavola-section" aria-labelledby="tavola-setup-narrator-heading">
-                <h3 id="tavola-setup-narrator-heading">Narrator connection</h3>
-                <ConnectionModelLines
-                  connectionId={draft.narratorConnectionId}
-                  response={connectionResponse}
-                  testIdPrefix="setup"
-                  connectionLabel="Connection"
-                />
-                {typeof pickConnection !== "function" ? (
-                  <p className="tavola-notice">
-                    Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara
-                    Engine to choose a Narrator connection.
-                  </p>
-                ) : (
-                  <div className="tavola-actions">
-                    <button
-                      type="button"
-                      data-testid="setup-connection-picker"
-                      onClick={() => void chooseConnection()}
-                      disabled={connectionBusy || recordsBusy || busy || conflict !== null}
-                    >
-                      {connectionBusy ? "Choosing..." : "Choose connection"}
-                    </button>
-                  </div>
-                )}
-                {!draft.narratorConnectionId ? (
-                  <p className="tavola-notice" data-testid="setup-connection-required">
-                    Choose a Narrator connection before you start the campaign.
-                  </p>
-                ) : null}
-                {connectionError ? (
-                  <ErrorBox
-                    title="Could not choose the Narrator connection"
-                    error={connectionError}
-                    testId="setup-connection-error"
-                  />
-                ) : null}
-                {connectionNotice ? (
-                  <p className="tavola-muted" data-testid="setup-connection-notice">
-                    {connectionNotice}
-                  </p>
-                ) : null}
-              </div>
+              <div
+                className="tavola-section"
+                aria-labelledby="tavola-setup-models-heading"
+                data-testid="setup-models-group"
+              >
+                <h3 id="tavola-setup-models-heading">Models</h3>
 
-              <div className="tavola-section" aria-labelledby="tavola-setup-records-heading">
-                <h3 id="tavola-setup-records-heading">{RECORDS_MODEL_LABEL}</h3>
-                <p className="tavola-muted" data-testid="setup-records-help">
-                  {RECORDS_MODEL_HELP}
-                </p>
-                <p>
-                  <span className="tavola-label">Records model: </span>
-                  <span data-testid="setup-records-selection-model">
-                    {recordsModelDisplayLabel(recordsConnectionResponse, draft.recordsConnectionId)}
-                  </span>
-                </p>
-                {typeof pickConnection !== "function" ? (
-                  <p className="tavola-notice">
-                    Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara
-                    Engine to choose a Records model.
+                <div className="tavola-card" data-testid="setup-narrator-row">
+                  <h4>Narrator</h4>
+                  <p className="tavola-muted" data-testid="setup-narrator-help">
+                    Writes the story you read.
                   </p>
-                ) : (
-                  <div className="tavola-actions">
-                    <button
-                      type="button"
-                      data-testid="setup-records-picker"
-                      onClick={() => void chooseRecordsConnection()}
-                      disabled={recordsBusy || connectionBusy || busy || conflict !== null}
-                    >
-                      {recordsBusy ? "Choosing..." : "Choose connection"}
-                    </button>
-                    {draft.recordsConnectionId !== null ? (
+                  <p>
+                    <span className="tavola-label">Narrator model: </span>
+                    <span data-testid="setup-narrator-model">
+                      <span data-testid="setup-connection-value">
+                        {connectionValueLabel(connectionResponse, draft.narratorConnectionId)}
+                      </span>
+                    </span>
+                  </p>
+                  {typeof pickConnection !== "function" ? (
+                    <p className="tavola-notice">
+                      Tavola needs a newer Marinara Engine to open the shared connection picker. Update
+                      Marinara Engine to choose a Narrator connection.
+                    </p>
+                  ) : (
+                    <div className="tavola-actions">
                       <button
                         type="button"
-                        data-testid="setup-records-clear"
-                        onClick={clearRecordsConnection}
-                        disabled={recordsBusy || connectionBusy || busy || conflict !== null}
+                        data-testid="setup-connection-picker"
+                        onClick={() => void chooseConnection()}
+                        disabled={connectionBusy || planningBusy || recordsBusy || busy || conflict !== null}
                       >
-                        Use Same as Narrator
+                        {connectionBusy ? "Choosing..." : "Choose connection"}
                       </button>
-                    ) : null}
-                  </div>
-                )}
-                {recordsError ? (
-                  <ErrorBox
-                    title="Could not choose the Records connection"
-                    error={recordsError}
-                    testId="setup-records-error"
-                  />
-                ) : null}
-                {recordsNotice ? (
-                  <p className="tavola-muted" data-testid="setup-records-notice">
-                    {recordsNotice}
+                    </div>
+                  )}
+                  {!draft.narratorConnectionId ? (
+                    <p className="tavola-notice" data-testid="setup-connection-required">
+                      Choose a Narrator connection before you start the campaign.
+                    </p>
+                  ) : null}
+                  {connectionError ? (
+                    <ErrorBox
+                      title="Could not choose the Narrator connection"
+                      error={connectionError}
+                      testId="setup-connection-error"
+                    />
+                  ) : null}
+                  {connectionNotice ? (
+                    <p className="tavola-muted" data-testid="setup-connection-notice">
+                      {connectionNotice}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="tavola-card" data-testid="setup-planning-row">
+                  <h4>{PLANNING_MODEL_LABEL}</h4>
+                  <p className="tavola-muted" data-testid="setup-planning-help">
+                    {PLANNING_MODEL_HELP}
                   </p>
-                ) : null}
+                  <p>
+                    <span className="tavola-label">Planning model: </span>
+                    <span data-testid="setup-planning-selection-model">
+                      {recordsModelDisplayLabel(
+                        planningConnectionResponse,
+                        draft.planConnectionId,
+                        "planning",
+                      )}
+                    </span>
+                  </p>
+                  {typeof pickConnection !== "function" ? (
+                    <p className="tavola-notice">
+                      Tavola needs a newer Marinara Engine to open the shared connection picker. Update
+                      Marinara Engine to choose a Planning model.
+                    </p>
+                  ) : (
+                    <div className="tavola-actions">
+                      <button
+                        type="button"
+                        data-testid="setup-planning-picker"
+                        onClick={() => void choosePlanningConnection()}
+                        disabled={planningBusy || recordsBusy || connectionBusy || busy || conflict !== null}
+                      >
+                        {planningBusy ? "Choosing..." : "Choose connection"}
+                      </button>
+                      {draft.planConnectionId !== null ? (
+                        <button
+                          type="button"
+                          data-testid="setup-planning-clear"
+                          onClick={clearPlanningConnection}
+                          disabled={
+                            planningBusy || recordsBusy || connectionBusy || busy || conflict !== null
+                          }
+                        >
+                          Use Same as Narrator
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
+                  {planningError ? (
+                    <ErrorBox
+                      title="Could not choose the Planning connection"
+                      error={planningError}
+                      testId="setup-planning-error"
+                    />
+                  ) : null}
+                  {planningNotice ? (
+                    <p className="tavola-muted" data-testid="setup-planning-notice">
+                      {planningNotice}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="tavola-card" data-testid="setup-records-row">
+                  <h4>{RECORDS_MODEL_LABEL}</h4>
+                  <p className="tavola-muted" data-testid="setup-records-help">
+                    {RECORDS_MODEL_HELP}
+                  </p>
+                  <p>
+                    <span className="tavola-label">Records model: </span>
+                    <span data-testid="setup-records-selection-model">
+                      {recordsModelDisplayLabel(recordsConnectionResponse, draft.recordsConnectionId)}
+                    </span>
+                  </p>
+                  {typeof pickConnection !== "function" ? (
+                    <p className="tavola-notice">
+                      Tavola needs a newer Marinara Engine to open the shared connection picker. Update
+                      Marinara Engine to choose a Records model.
+                    </p>
+                  ) : (
+                    <div className="tavola-actions">
+                      <button
+                        type="button"
+                        data-testid="setup-records-picker"
+                        onClick={() => void chooseRecordsConnection()}
+                        disabled={recordsBusy || planningBusy || connectionBusy || busy || conflict !== null}
+                      >
+                        {recordsBusy ? "Choosing..." : "Choose connection"}
+                      </button>
+                      {draft.recordsConnectionId !== null ? (
+                        <button
+                          type="button"
+                          data-testid="setup-records-clear"
+                          onClick={clearRecordsConnection}
+                          disabled={
+                            recordsBusy || planningBusy || connectionBusy || busy || conflict !== null
+                          }
+                        >
+                          Use Same as Narrator
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
+                  {recordsError ? (
+                    <ErrorBox
+                      title="Could not choose the Records connection"
+                      error={recordsError}
+                      testId="setup-records-error"
+                    />
+                  ) : null}
+                  {recordsNotice ? (
+                    <p className="tavola-muted" data-testid="setup-records-notice">
+                      {recordsNotice}
+                    </p>
+                  ) : null}
+                </div>
+
+                <p className="tavola-muted" data-testid="setup-models-reasoning-note">
+                  To use a different reasoning level for one role, make a separate Engine connection with that
+                  level and choose it here.
+                </p>
               </div>
 
               <div className="tavola-actions">
@@ -1811,6 +2003,7 @@ export function SetupView({
                     starting ||
                     setupJobBusy ||
                     connectionBusy ||
+                    planningBusy ||
                     recordsBusy ||
                     conflict !== null ||
                     overLimit
@@ -1828,6 +2021,7 @@ export function SetupView({
                     starting ||
                     setupJobBusy ||
                     connectionBusy ||
+                    planningBusy ||
                     recordsBusy ||
                     conflict !== null ||
                     overLimit ||

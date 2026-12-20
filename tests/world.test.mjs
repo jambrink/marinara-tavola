@@ -268,6 +268,7 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     playerDescription: "A ferry pilot.",
     contentBoundaries: "",
     recordsConnectionId: null,
+    planConnectionId: null,
     openingPlan: "",
     storeRawModelOutput: true,
     narratorConnectionId: "conn-1",

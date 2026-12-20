@@ -108,6 +108,7 @@ export interface Campaign {
   playerDescription: string;
   contentBoundaries: string;
   recordsConnectionId?: string | null;
+  planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
   narratorConnectionId: string | null;
@@ -590,6 +591,7 @@ export interface OpeningJobView {
 export interface CampaignCreateInput extends CampaignFieldsShape {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
+  planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
 }
@@ -598,6 +600,7 @@ export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
   expectedRevision: number;
   narratorConnectionId?: string | null;
   recordsConnectionId?: string | null;
+  planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
 }
@@ -966,6 +969,7 @@ export interface GuidedSetupRequest {
 
 export interface PitchSetupRequest {
   connectionId: string;
+  planConnectionId?: string | null;
   fields: CampaignFieldsShape;
   chosenCharacter?: GuidedCharacter;
   drivesLine?: string;

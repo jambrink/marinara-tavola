@@ -57,6 +57,7 @@ function campaign(overrides = {}) {
     playerDescription: "A ferry pilot.\nHook: Owes the guild a debt.\nDrives: Protect the lower district.",
     contentBoundaries: "No graphic harm.",
     recordsConnectionId: null,
+    planConnectionId: null,
     openingPlan: "A flooded quay where the lock guild holds the only key.",
     storeRawModelOutput: true,
     narratorConnectionId: "conn-1",

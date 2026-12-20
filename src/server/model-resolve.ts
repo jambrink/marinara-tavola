@@ -81,34 +81,38 @@ export async function resolveNarratorModel(
   );
 }
 
-// The Records Connection is optional. Null means "Same as Narrator". An
-// explicit Connection resolves on its own and fails admission when unavailable.
-export async function resolveRecordsModel(
+// A role Connection is optional. Null means "Same as Narrator". An explicit
+// Connection resolves on its own and fails admission when unavailable.
+export interface RoleModelSelection {
+  role: string;
+  connectionId: string | null;
+  narratorConnectionId: string | null;
+  logLabel: string;
+}
+
+export async function resolveRoleModel(
   languageModels: CapabilityLanguageModelHost,
   logger: CapabilityRuntimeLogger,
-  campaign: Pick<Campaign, "id" | "narratorConnectionId" | "recordsConnectionId">,
+  selection: RoleModelSelection,
   narratorModel: CapabilityResolvedLanguageModel,
 ): Promise<{ ok: true; model: CapabilityResolvedLanguageModel } | { ok: false; result: RouteResult }> {
-  if (
-    campaign.recordsConnectionId === null ||
-    campaign.recordsConnectionId === campaign.narratorConnectionId
-  ) {
+  if (selection.connectionId === null || selection.connectionId === selection.narratorConnectionId) {
     return { ok: true, model: narratorModel };
   }
   try {
     const model = await languageModels.resolveForRequest({
-      connectionId: campaign.recordsConnectionId,
+      connectionId: selection.connectionId,
     });
     return { ok: true, model };
   } catch {
-    logger.warn("Tavola could not resolve the Records connection for campaign %s", campaign.id);
+    logger.warn("Tavola could not resolve the %s connection for %s", selection.role, selection.logLabel);
     return {
       ok: false,
       result: {
         status: 409,
         body: {
           error: "connection_unavailable",
-          message: "The selected Records connection is not available. Choose another saved Connection.",
+          message: `The selected ${selection.role} connection is not available. Choose another saved Connection.`,
         },
       },
     };

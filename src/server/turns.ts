@@ -144,7 +144,7 @@ import {
   type TurnJobLookup,
   type TurnJobPhase,
 } from "./jobs.ts";
-import { promptCharacterBudget, resolveNarratorModel, resolveRecordsModel } from "./model-resolve.ts";
+import { promptCharacterBudget, resolveNarratorModel, resolveRoleModel } from "./model-resolve.ts";
 import { CampaignQueue } from "./queue.ts";
 import { clearInflightForRequest, recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
 import {
@@ -224,6 +224,7 @@ interface ModelJobContext {
   campaign: Campaign;
   model: CapabilityResolvedLanguageModel;
   recordsModel: CapabilityResolvedLanguageModel;
+  planModel: CapabilityResolvedLanguageModel | null;
   requestedAt: string;
   kind: TurnJobKind;
   parentSnapshot: WorldSnapshot;
@@ -1038,10 +1039,15 @@ export class TurnPipeline {
 
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;
-    const resolvedRecords = await resolveRecordsModel(
+    const resolvedRecords = await resolveRoleModel(
       this.languageModels,
       this.logger,
-      campaign,
+      {
+        role: "Records",
+        connectionId: campaign.recordsConnectionId,
+        narratorConnectionId: campaign.narratorConnectionId,
+        logLabel: `campaign ${campaign.id}`,
+      },
       resolved.model,
     );
     if (!resolvedRecords.ok) return resolvedRecords.result;
@@ -1116,6 +1122,7 @@ export class TurnPipeline {
       campaign: settingsSnapshot,
       model: resolved.model,
       recordsModel: resolvedRecords.model,
+      planModel: null,
       requestedAt: startedAt,
       kind,
       parentSnapshot,
@@ -1530,13 +1537,30 @@ export class TurnPipeline {
 
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;
-    const resolvedRecords = await resolveRecordsModel(
+    const resolvedRecords = await resolveRoleModel(
       this.languageModels,
       this.logger,
-      campaign,
+      {
+        role: "Records",
+        connectionId: campaign.recordsConnectionId,
+        narratorConnectionId: campaign.narratorConnectionId,
+        logLabel: `campaign ${campaign.id}`,
+      },
       resolved.model,
     );
     if (!resolvedRecords.ok) return resolvedRecords.result;
+    const resolvedPlanning = await resolveRoleModel(
+      this.languageModels,
+      this.logger,
+      {
+        role: "Planning",
+        connectionId: campaign.planConnectionId,
+        narratorConnectionId: campaign.narratorConnectionId,
+        logLabel: `campaign ${campaign.id}`,
+      },
+      resolved.model,
+    );
+    if (!resolvedPlanning.ok) return resolvedPlanning.result;
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
@@ -1585,6 +1609,7 @@ export class TurnPipeline {
       campaign: settingsSnapshot,
       model: resolved.model,
       recordsModel: resolvedRecords.model,
+      planModel: resolvedPlanning.model,
       requestedAt: startedAt,
       kind: "opening",
       parentSnapshot: createEmptyWorldSnapshot({ rngKey, storyPoint: 1, rulesVersion: RULES_VERSION }),
@@ -1727,15 +1752,41 @@ export class TurnPipeline {
       };
     }
 
+    const kind = requestTuple.kind;
+    const storyPoint = headTurn.stateAfter.storyPoint + 1;
+    const rulesVersion = headTurn.stateAfter.rulesVersion;
+    const initialPhase = this.initialPhaseFor(kind, headTurn.stateAfter, storyPoint, rulesVersion);
+
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;
-    const resolvedRecords = await resolveRecordsModel(
+    const resolvedRecords = await resolveRoleModel(
       this.languageModels,
       this.logger,
-      campaign,
+      {
+        role: "Records",
+        connectionId: campaign.recordsConnectionId,
+        narratorConnectionId: campaign.narratorConnectionId,
+        logLabel: `campaign ${campaign.id}`,
+      },
       resolved.model,
     );
     if (!resolvedRecords.ok) return resolvedRecords.result;
+    let planModel: CapabilityResolvedLanguageModel | null = null;
+    if (initialPhase === "planning") {
+      const resolvedPlanning = await resolveRoleModel(
+        this.languageModels,
+        this.logger,
+        {
+          role: "Planning",
+          connectionId: campaign.planConnectionId,
+          narratorConnectionId: campaign.narratorConnectionId,
+          logLabel: `campaign ${campaign.id}`,
+        },
+        resolved.model,
+      );
+      if (!resolvedPlanning.ok) return resolvedPlanning.result;
+      planModel = resolvedPlanning.model;
+    }
     const persisted = await this.persistFirstMutation(campaign, read);
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
@@ -1746,11 +1797,8 @@ export class TurnPipeline {
       return { status: 500, body: { error: "internal", message: "Could not create the turn identity." } };
     }
     const rngKey = deriveRngKey(settingsSnapshot.seed, turnId);
-    const storyPoint = headTurn.stateAfter.storyPoint + 1;
-    const rulesVersion = headTurn.stateAfter.rulesVersion;
     const startedAt = this.now();
     const guardHeadTurnId = headNode.turnId;
-    const kind = requestTuple.kind;
     const inflight: ProgressInflight = {
       requestId,
       requestHash,
@@ -1787,13 +1835,13 @@ export class TurnPipeline {
       campaign: settingsSnapshot,
       model: resolved.model,
       recordsModel: resolvedRecords.model,
+      planModel,
       requestedAt: startedAt,
       kind,
       parentSnapshot: headTurn.stateAfter,
       action: requestTuple.kind === "act" ? requestTuple.action : null,
       pathNodes: pathNodesFromHead(progress, headNode.turnId),
     };
-    const initialPhase = this.initialPhaseFor(kind, headTurn.stateAfter, storyPoint, rulesVersion);
 
     const created = this.jobs.createTurnJob({
       jobId,
@@ -2342,18 +2390,26 @@ export class TurnPipeline {
     }
   }
 
+  private requirePlanModel(ctx: ModelJobContext): CapabilityResolvedLanguageModel {
+    if (ctx.planModel === null) {
+      throw new Error("A Plan-family call needs a resolved Planning model.");
+    }
+    return ctx.planModel;
+  }
+
   private async runPlanStep(
     ctx: ModelJobContext,
     signal: AbortSignal,
     timing: TimingState,
   ): Promise<PlanStepResult> {
-    const maxCharacters = promptCharacterBudget(ctx.model, PLAN_MAX_OUTPUT_TOKENS);
+    const planModel = this.requirePlanModel(ctx);
+    const maxCharacters = promptCharacterBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
     const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
     const fitted = fitPlanMessages(input, { maxCharacters });
     if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
     if (timing.startedAt === null) timing.startedAt = this.now();
     const outcome = await generateWithRepair<PlanCallValue>({
-      model: ctx.model,
+      model: planModel,
       signal,
       outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
       buildFirstMessages: () => this.hostMessages(fitted.messages),
@@ -2475,13 +2531,14 @@ export class TurnPipeline {
       ],
       chapterReplanCopy: null,
     });
-    const maxCharacters = promptCharacterBudget(ctx.model, PLAN_MAX_OUTPUT_TOKENS);
+    const planModel = this.requirePlanModel(ctx);
+    const maxCharacters = promptCharacterBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
     const fitted = fitReplanMessages(input, { maxCharacters });
     if (!fitted.ok) return failed("capacity", null);
     if (timing.startedAt === null) timing.startedAt = this.now();
     try {
       const outcome = await generateWithRepair<ReplanCallValue>({
-        model: ctx.model,
+        model: planModel,
         signal,
         outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
         buildFirstMessages: () => this.hostMessages(fitted.messages),
@@ -2613,13 +2670,14 @@ export class TurnPipeline {
         chapterReplanCopy: copy,
       };
     };
-    const maxCharacters = promptCharacterBudget(ctx.model, PLAN_MAX_OUTPUT_TOKENS);
+    const planModel = this.requirePlanModel(ctx);
+    const maxCharacters = promptCharacterBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
     const fitted = fitChapterReplanMessages(input, { maxCharacters });
     if (!fitted.ok) return failed("capacity", null);
     if (timing.startedAt === null) timing.startedAt = this.now();
     try {
       const outcome = await generateWithRepair<ChapterReplanCallValue>({
-        model: ctx.model,
+        model: planModel,
         signal,
         outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
         buildFirstMessages: () => this.hostMessages(fitted.messages),

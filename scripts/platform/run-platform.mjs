@@ -49,7 +49,7 @@ const FLOW_STEPS = [
   {
     id: "setup",
     title:
-      "Browser Setup: Guided setup, Records picker, Edit setup, Pitch review, stale New pitch, and draft save",
+      "Browser Setup: Guided setup, Planning default, Records picker, Edit setup, Pitch review, stale New pitch, and draft save",
     run: runSetupStep,
   },
   {

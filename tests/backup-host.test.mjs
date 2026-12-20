@@ -186,8 +186,12 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   const source = await createHost(t, {
     "conn-1": { chat },
     "conn-records": { chat },
+    "conn-planning": { chat },
   });
-  const created = await createCampaign(source, { recordsConnectionId: "conn-records" });
+  const created = await createCampaign(source, {
+    recordsConnectionId: "conn-records",
+    planConnectionId: "conn-planning",
+  });
   const sourceId = created.campaign.id;
   const opened = await openCampaign(source, sourceId);
   let head = opened;
@@ -230,6 +234,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   assert.deepEqual(exportedRegen.stateAfter.pendingCheck, exportedTarget.stateAfter.pendingCheck);
   assert.equal(envelope.campaign.narratorConnectionId, null);
   assert.equal(envelope.campaign.recordsConnectionId, null);
+  assert.equal(envelope.campaign.planConnectionId, null);
 
   const targetHost = await createHost(t, { "conn-1": {} });
   const imported = await targetHost.invoke("POST", "/campaigns/import", structuredClone(envelope));
@@ -238,6 +243,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   assert.equal(imported.body.campaign.lifecycle, "ready");
   assert.equal(imported.body.campaign.narratorConnectionId, null);
   assert.equal(imported.body.campaign.recordsConnectionId, null);
+  assert.equal(imported.body.campaign.planConnectionId, null);
   const importedId = imported.body.campaign.id;
   const detail = await targetHost.invoke("GET", `/campaigns/${importedId}`);
   assert.equal(detail.status, 200, JSON.stringify(detail.body));
@@ -332,6 +338,13 @@ test("invalid imports are refused before any write with bounded issues", async (
       expectedCode: "rawOutput.too_long",
       mutate: (envelope) => {
         envelope.turns[0].model.rawOutputs = [{ attempt: "first", text: "x".repeat(8001), truncated: true }];
+      },
+    },
+    {
+      name: "planning connection id is set",
+      expectedCode: "backup.connection_id",
+      mutate: (envelope) => {
+        envelope.campaign.planConnectionId = "conn-planning";
       },
     },
     {

@@ -9,12 +9,15 @@ import {
 import type { TavolaCapabilityProps } from "../props.ts";
 import {
   CAMPAIGN_FIELD_LAYOUT,
+  PLANNING_MODEL_HELP,
+  PLANNING_MODEL_LABEL,
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
   STORE_RAW_MODEL_OUTPUT_HELP,
   STORE_RAW_MODEL_OUTPUT_LABEL,
   buildSettingsConnectionPatch,
   buildSettingsFieldPatch,
+  buildSettingsPlanConnectionPatch,
   buildSettingsRecordsConnectionPatch,
   buildSettingsStoreRawOutputPatch,
   campaignFieldsOverLimit,
@@ -25,6 +28,7 @@ import {
   settingsDisplayValues,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
+  settingsHasPlanConnectionChange,
   settingsHasRecordsConnectionChange,
   settingsHasStoreRawOutputChange,
   connectionValueLabel,
@@ -42,7 +46,7 @@ import {
 } from "./shared.tsx";
 
 function conflictMessage(
-  part: "fields" | "connection" | "records",
+  part: "fields" | "connection" | "planning" | "records",
   revision: number | null,
   reloaded: boolean,
 ): string {
@@ -51,13 +55,21 @@ function conflictMessage(
       ? "Your field edits are kept and were not saved."
       : part === "connection"
         ? "Your connection selection is kept and was not saved."
-        : "Your records connection selection is kept and was not saved.";
+        : part === "planning"
+          ? "Your planning connection selection is kept and was not saved."
+          : "Your records connection selection is kept and was not saved.";
   const revisionText = revision !== null ? ` The current revision is ${revision}.` : "";
   if (!reloaded) {
     return `${kept} The latest campaign could not be reloaded.${revisionText}`;
   }
   const saveLabel =
-    part === "fields" ? "Save fields" : part === "connection" ? "Save connection" : "Save records connection";
+    part === "fields"
+      ? "Save fields"
+      : part === "connection"
+        ? "Save connection"
+        : part === "planning"
+          ? "Save planning connection"
+          : "Save records connection";
   return `${kept} The latest saved campaign is loaded.${revisionText} Select ${saveLabel} to try again.`;
 }
 
@@ -67,22 +79,27 @@ export function SettingsView({
   pending,
   savingFields,
   savingConnection,
+  savingPlanning,
   savingRecords,
   savingStoreRawOutput,
   onSavingFieldsChange,
   onSavingConnectionChange,
+  onSavingPlanningChange,
   onSavingRecordsChange,
   onSavingStoreRawOutputChange,
   onFieldChange,
   onConnectionChange,
+  onPlanConnectionChange,
   onRecordsConnectionChange,
   onStoreRawOutputChange,
   onFieldEditsSaved,
   onConnectionSaved,
+  onPlanConnectionSaved,
   onRecordsConnectionSaved,
   onStoreRawOutputSaved,
   onDiscardFieldEdits,
   onDiscardConnection,
+  onDiscardPlanConnection,
   onDiscardRecordsConnection,
   onDiscardStoreRawOutput,
   capabilityProps,
@@ -95,22 +112,27 @@ export function SettingsView({
   pending: PendingSettings | null;
   savingFields: boolean;
   savingConnection: boolean;
+  savingPlanning: boolean;
   savingRecords: boolean;
   savingStoreRawOutput: boolean;
   onSavingFieldsChange: (saving: boolean) => void;
   onSavingConnectionChange: (saving: boolean) => void;
+  onSavingPlanningChange: (saving: boolean) => void;
   onSavingRecordsChange: (saving: boolean) => void;
   onSavingStoreRawOutputChange: (saving: boolean) => void;
   onFieldChange: (field: CampaignTextField, value: string) => void;
   onConnectionChange: (connectionId: string | null) => void;
+  onPlanConnectionChange: (connectionId: string | null) => void;
   onRecordsConnectionChange: (connectionId: string | null) => void;
   onStoreRawOutputChange: (value: boolean) => void;
   onFieldEditsSaved: (patch: SettingsFieldPatch) => void;
   onConnectionSaved: (connectionId: string | null) => void;
+  onPlanConnectionSaved: (connectionId: string | null) => void;
   onRecordsConnectionSaved: (connectionId: string | null) => void;
   onStoreRawOutputSaved: (value: boolean) => void;
   onDiscardFieldEdits: () => void;
   onDiscardConnection: () => void;
+  onDiscardPlanConnection: () => void;
   onDiscardRecordsConnection: () => void;
   onDiscardStoreRawOutput: () => void;
   capabilityProps: TavolaCapabilityProps;
@@ -119,33 +141,42 @@ export function SettingsView({
   onAnnounce: (message: string) => void;
 }) {
   const [picking, setPicking] = useState(false);
+  const [pickingPlanning, setPickingPlanning] = useState(false);
   const [pickingRecords, setPickingRecords] = useState(false);
   const [fieldsError, setFieldsError] = useState<MappedError | null>(null);
   const [saveError, setSaveError] = useState<MappedError | null>(null);
   const [pickerError, setPickerError] = useState<MappedError | null>(null);
+  const [planningSaveError, setPlanningSaveError] = useState<MappedError | null>(null);
+  const [planningPickerError, setPlanningPickerError] = useState<MappedError | null>(null);
   const [recordsSaveError, setRecordsSaveError] = useState<MappedError | null>(null);
   const [recordsPickerError, setRecordsPickerError] = useState<MappedError | null>(null);
   const [fieldsNotice, setFieldsNotice] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const [planningNotice, setPlanningNotice] = useState<string | null>(null);
+  const [planningSaveNotice, setPlanningSaveNotice] = useState<string | null>(null);
   const [recordsNotice, setRecordsNotice] = useState<string | null>(null);
   const [recordsSaveNotice, setRecordsSaveNotice] = useState<string | null>(null);
   const [fieldsConflict, setFieldsConflict] = useState<string | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const [planningConflict, setPlanningConflict] = useState<string | null>(null);
   const [recordsConflict, setRecordsConflict] = useState<string | null>(null);
   const [rawOutputSaveError, setRawOutputSaveError] = useState<MappedError | null>(null);
   const [rawOutputConflict, setRawOutputConflict] = useState<string | null>(null);
   const [rawOutputNotice, setRawOutputNotice] = useState<string | null>(null);
 
   const pickConnection = capabilityProps.ui?.pickConnection;
-  const busy = savingFields || savingConnection || savingRecords || savingStoreRawOutput;
+  const busy = savingFields || savingConnection || savingPlanning || savingRecords || savingStoreRawOutput;
   const stored = campaignToDraft(campaign);
+  const storedPlanningConnectionId = campaign.planConnectionId ?? null;
   const storedRecordsConnectionId = campaign.recordsConnectionId ?? null;
   const display = settingsDisplayValues(campaign, pending);
   const connectionResponse = useConnectionModel(display.narratorConnectionId);
+  const planningResponse = useConnectionModel(display.planConnectionId);
   const recordsResponse = useConnectionModel(display.recordsConnectionId);
   const hasFieldEdits = settingsHasFieldChanges(campaign, pending);
   const hasConnectionEdit = settingsHasConnectionChange(campaign, pending);
+  const hasPlanningEdit = settingsHasPlanConnectionChange(campaign, pending);
   const hasRecordsEdit = settingsHasRecordsConnectionChange(campaign, pending);
   const hasRawOutputEdit = settingsHasStoreRawOutputChange(campaign, pending);
   const overLimit = campaignFieldsOverLimit(display.fields).length > 0;
@@ -159,7 +190,7 @@ export function SettingsView({
   };
 
   const reloadAfterConflict = async (
-    part: "fields" | "connection" | "records",
+    part: "fields" | "connection" | "planning" | "records",
     mapped: MappedError,
   ): Promise<string> => {
     const kept =
@@ -167,7 +198,9 @@ export function SettingsView({
         ? "Your field edits are kept."
         : part === "connection"
           ? "Your connection selection is kept."
-          : "Your records connection selection is kept.";
+          : part === "planning"
+            ? "Your planning connection selection is kept."
+            : "Your records connection selection is kept.";
     const refreshed = await onRefreshCampaign();
     if (refreshed) {
       onAnnounce(`This campaign changed elsewhere. Reloaded the latest campaign. ${kept}`);
@@ -299,6 +332,102 @@ export function SettingsView({
       onAnnounce(`Narrator connection was not saved. ${clipText(mapped.message)}`);
     } finally {
       onSavingConnectionChange(false);
+    }
+  };
+
+  const choosePlanningConnection = async () => {
+    if (typeof pickConnection !== "function" || pickingPlanning || busy) return;
+    setPickingPlanning(true);
+    setPlanningSaveError(null);
+    setPlanningPickerError(null);
+    setPlanningSaveNotice(null);
+    setPlanningNotice(null);
+    setPlanningConflict(null);
+    try {
+      const result = await pickConnection({
+        kind: "chat",
+        value: display.planConnectionId,
+        title: "Choose Planning model (optional)",
+        includeDefault: false,
+        includeLocalSidecar: false,
+      });
+      if (result.status === "selected") {
+        const value = typeof result.value === "string" && result.value ? result.value : null;
+        if (value === storedPlanningConnectionId) {
+          onDiscardPlanConnection();
+          setPlanningNotice("Planning connection is unchanged.");
+          onAnnounce("Planning connection is unchanged.");
+          return;
+        }
+        onPlanConnectionChange(value);
+        setPlanningNotice(
+          value
+            ? "Planning connection selected. Select Save planning connection to keep it."
+            : "Same as Narrator selected. Select Save planning connection to keep it.",
+        );
+        onAnnounce(value ? "Planning connection selected." : "Same as Narrator selected.");
+      }
+    } catch {
+      const mapped = clientError("The connection picker could not open. Try again.");
+      setPlanningPickerError(mapped);
+      onAnnounce(mapped.message);
+    } finally {
+      setPickingPlanning(false);
+    }
+  };
+
+  const discardPlanningConnection = () => {
+    if (busy) return;
+    onDiscardPlanConnection();
+    setPlanningSaveError(null);
+    setPlanningPickerError(null);
+    setPlanningSaveNotice(null);
+    setPlanningNotice(null);
+    setPlanningConflict(null);
+    onAnnounce("Planning connection selection discarded.");
+  };
+
+  const useSameAsNarratorForPlanning = () => {
+    if (busy) return;
+    setPlanningSaveError(null);
+    setPlanningPickerError(null);
+    setPlanningSaveNotice(null);
+    setPlanningConflict(null);
+    onPlanConnectionChange(null);
+    setPlanningNotice("Same as Narrator selected. Select Save planning connection to keep it.");
+    onAnnounce("Same as Narrator selected.");
+  };
+
+  const savePlanningConnection = async () => {
+    if (busy) return;
+    setPlanningSaveError(null);
+    setPlanningPickerError(null);
+    setPlanningSaveNotice(null);
+    setPlanningNotice(null);
+    setPlanningConflict(null);
+    const patch = buildSettingsPlanConnectionPatch(campaign, pending, revision);
+    if (!patch) {
+      setPlanningNotice("No changes to save.");
+      onAnnounce("No changes to save.");
+      return;
+    }
+    onSavingPlanningChange(true);
+    try {
+      const response = await patchCampaign(campaign.id, patch);
+      onCampaignUpdated(response);
+      onPlanConnectionSaved(patch.planConnectionId);
+      setPlanningSaveNotice("Planning connection saved.");
+      onAnnounce("Planning connection saved.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        setPlanningConflict(await reloadAfterConflict("planning", mapped));
+        return;
+      }
+      setPlanningSaveError(mapped);
+      onAnnounce(`Planning connection was not saved. ${clipText(mapped.message)}`);
+    } finally {
+      onSavingPlanningChange(false);
     }
   };
 
@@ -540,6 +669,8 @@ export function SettingsView({
           response={connectionResponse}
           testIdPrefix="settings"
           connectionLabel="Current connection"
+          planConnectionId={display.planConnectionId}
+          planResponse={planningResponse}
           recordsConnectionId={display.recordsConnectionId}
           recordsResponse={recordsResponse}
         />
@@ -622,6 +753,105 @@ export function SettingsView({
         {saveNotice ? (
           <p className="tavola-muted" data-testid="settings-save-notice">
             {saveNotice}
+          </p>
+        ) : null}
+      </section>
+
+      <section className="tavola-card" aria-labelledby="tavola-settings-planning-heading">
+        <h4 id="tavola-settings-planning-heading">{PLANNING_MODEL_LABEL}</h4>
+        <p className="tavola-muted" data-testid="settings-planning-help">
+          {PLANNING_MODEL_HELP}
+        </p>
+        <p>
+          <span className="tavola-label">Planning model: </span>
+          <span data-testid="settings-planning-current-model">
+            {recordsModelDisplayLabel(planningResponse, display.planConnectionId, "planning")}
+          </span>
+        </p>
+        {display.planConnectionId !== storedPlanningConnectionId ? (
+          <p className="tavola-muted" data-testid="settings-planning-selected">
+            {display.planConnectionId
+              ? `Selected connection: ${recordsModelDisplayLabel(planningResponse, display.planConnectionId, "planning")}. Select Save planning connection to keep it.`
+              : "Same as Narrator selected. Select Save planning connection to keep it."}
+          </p>
+        ) : null}
+        {typeof pickConnection !== "function" ? (
+          <p className="tavola-notice">
+            Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara Engine
+            to choose a Planning model.
+          </p>
+        ) : null}
+        <div className="tavola-actions">
+          {typeof pickConnection === "function" ? (
+            <button
+              type="button"
+              data-testid="settings-planning-picker"
+              onClick={() => void choosePlanningConnection()}
+              disabled={pickingPlanning || busy}
+            >
+              {pickingPlanning ? "Choosing..." : "Choose connection"}
+            </button>
+          ) : null}
+          {display.planConnectionId !== null ? (
+            <button
+              type="button"
+              data-testid="settings-planning-clear"
+              onClick={useSameAsNarratorForPlanning}
+              disabled={busy}
+            >
+              Use Same as Narrator
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="tavola-primary"
+            data-testid="settings-save-planning"
+            onClick={() => void savePlanningConnection()}
+            disabled={busy}
+          >
+            {savingPlanning ? "Saving..." : "Save planning connection"}
+          </button>
+          {hasPlanningEdit ? (
+            <button
+              type="button"
+              data-testid="settings-discard-planning"
+              onClick={discardPlanningConnection}
+              disabled={busy}
+            >
+              Discard selection
+            </button>
+          ) : null}
+        </div>
+        {planningNotice ? (
+          <p className="tavola-muted" data-testid="settings-planning-notice">
+            {planningNotice}
+          </p>
+        ) : null}
+        {planningConflict ? (
+          <div className="tavola-notice tavola-conflict" data-testid="settings-planning-conflict">
+            <p className="tavola-error-title">This campaign changed elsewhere</p>
+            <p>{planningConflict}</p>
+          </div>
+        ) : null}
+        {planningPickerError ? (
+          <ErrorBox
+            title="Could not open the connection picker"
+            error={planningPickerError}
+            testId="settings-planning-picker-error"
+            reason={planningPickerError.code ?? planningPickerError.kind}
+          />
+        ) : null}
+        {planningSaveError ? (
+          <ErrorBox
+            title="Could not save the Planning connection"
+            error={planningSaveError}
+            testId="settings-planning-error"
+            reason={planningSaveError.code ?? planningSaveError.kind}
+          />
+        ) : null}
+        {planningSaveNotice ? (
+          <p className="tavola-muted" data-testid="settings-planning-save-notice">
+            {planningSaveNotice}
           </p>
         ) : null}
       </section>

@@ -33,6 +33,7 @@ import {
   progressIdFor,
   proseReply,
   recordsReply,
+  responseOk,
   scriptedChat,
   startAct,
 } from "./host-kit.mjs";
@@ -1184,5 +1185,474 @@ test("per-call output cap raises only that call's limit and unknown-context budg
   await assert.rejects(
     run(undefined, 8001),
     (error) => error instanceof GenerationError && error.code === "capacity",
+  );
+});
+
+function chatKindOf(messages) {
+  const system = messages.find((message) => message.role === "system")?.content ?? "";
+  if (system.startsWith("You create a hidden story plan")) return "plan";
+  if (system.startsWith("You revise the hidden live thread set")) return "replan";
+  if (system.startsWith("You begin the next chapter")) return "replan";
+  if (system.startsWith("You decide one thing only")) return "decision";
+  if (system.startsWith("You are the narrator and game master")) return "narrator";
+  if (system.startsWith("You read one finished turn")) return "records";
+  return "other";
+}
+
+function lastUserOf(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === "user") return messages[index].content;
+  }
+  return "";
+}
+
+async function updateStoredTurn(host, turnId, mutate) {
+  const record = host.documents.peek(turnId);
+  const data = structuredClone(record.data);
+  mutate(data);
+  const updated = await host.documents.store.update({
+    id: turnId,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data,
+    updatedAt: record.updatedAt,
+  });
+  assert.notEqual(updated, null, "stored turn fixture updated");
+}
+
+function fullThread(overrides = {}) {
+  return {
+    title: "Main thread",
+    objective: "Find the key.",
+    lead: "The ledger",
+    contact: "The ferryman",
+    secret: "Main secret.",
+    turn: "Main turn.",
+    conclusion: "Main conclusion.",
+    ...overrides,
+  };
+}
+
+function twoThreadPlanReply() {
+  return {
+    hook: "Hidden hook.",
+    opening: "At the dock.",
+    threads: [
+      fullThread(),
+      fullThread({
+        title: "Side thread",
+        objective: "Watch the tide.",
+        lead: "A marked post",
+        contact: "Side contact",
+        secret: "Side secret.",
+        turn: "Side turn.",
+        conclusion: "Side conclusion.",
+      }),
+    ],
+    pressures: [],
+  };
+}
+
+test("Planning connection runs opening, cold Replan, no-thread Replan, and chapter Replan calls", async (t) => {
+  const chat = scriptedChat({
+    plan: () => responseOk(twoThreadPlanReply()),
+    replan: (messages) => {
+      const text = messages.map((message) => message.content).join("\n");
+      if (/Chapter Replan:/u.test(text)) {
+        return responseOk({
+          threads: [
+            fullThread({
+              title: "Next main",
+              objective: "Follow the storm.",
+              lead: "A harbor bell",
+              secret: "Next secret.",
+              turn: "Next turn.",
+              conclusion: "Next conclusion.",
+            }),
+          ],
+          pressures: [],
+        });
+      }
+      if (/Eligibility reason: no live threads\./u.test(text)) {
+        return responseOk({
+          threads: [
+            fullThread({
+              title: "Fresh main",
+              objective: "Find the key again.",
+              lead: "A fresh clue",
+              secret: "Fresh secret.",
+              turn: "Fresh turn.",
+              conclusion: "Fresh conclusion.",
+            }),
+          ],
+        });
+      }
+      return responseOk({
+        threads: [
+          { id: "thread:1", title: "Main thread", objective: "Find the key.", lead: "The ledger" },
+          { id: "thread:2", title: "Side thread", objective: "Watch the tide.", lead: "A marked post" },
+        ],
+      });
+    },
+    decision: () => decisionReply(null),
+    narrator: (messages) =>
+      proseReply(
+        /^# Your job\n\nOPENING$/mu.test(lastUserOf(messages))
+          ? "Rain falls on the river city."
+          : "The story continues.",
+      ),
+    records: (messages) =>
+      /Turn type:\s*opening/u.test(lastUserOf(messages))
+        ? openingRecordsReply()
+        : recordsReply({ recap: "Turn." }),
+  });
+  const host = await createHost(t, {
+    "conn-narrator": { chat, model: "narrator-model" },
+    "conn-planning": { chat, model: "planning-model" },
+    "conn-records": { chat, model: "records-model" },
+  });
+  const created = await createCampaign(host, {
+    narratorConnectionId: "conn-narrator",
+    planConnectionId: "conn-planning",
+    recordsConnectionId: "conn-records",
+  });
+  const campaignId = created.campaign.id;
+
+  const opened = await openCampaign(host, campaignId);
+  const openingTurn = host.documents.peek(opened.turnId).data;
+  const openingCalls = host.models.calls.chatInputs.slice();
+  assert.deepEqual(
+    openingCalls.map((call) => chatKindOf(call.messages)),
+    ["plan", "narrator", "records"],
+  );
+  assert.deepEqual(
+    openingCalls.map((call) => call.connectionId),
+    ["conn-planning", "conn-narrator", "conn-records"],
+  );
+  assert.equal(openingTurn.planCall.model.modelName, "planning-model");
+  assert.equal(openingTurn.model.modelName, "narrator-model");
+  assert.equal(openingTurn.records.model.modelName, "records-model");
+
+  await updateStoredTurn(host, opened.turnId, (turn) => {
+    const side = turn.stateAfter.plan.threads.find((thread) => thread.id === "thread:2");
+    side.pushes = 2;
+  });
+  const beforeCold = host.models.calls.chatInputs.length;
+  const coldAct = await commitAct(host, campaignId, "req-cold-plan", opened.requestId, {
+    kind: "do",
+    text: "Cold replan.",
+  });
+  const coldTurn = host.documents.peek(coldAct.turnId).data;
+  assert.equal(coldTurn.planCall.status, "replanned");
+  assert.equal(coldTurn.planCall.trigger, "cold");
+  assert.equal(coldTurn.planCall.model.modelName, "planning-model");
+  assert.equal(coldTurn.checkDecision.model.modelName, "records-model");
+  assert.equal(coldTurn.model.modelName, "narrator-model");
+  assert.equal(coldTurn.records.model.modelName, "records-model");
+  const coldCalls = host.models.calls.chatInputs.slice(beforeCold);
+  assert.deepEqual(
+    coldCalls.map((call) => chatKindOf(call.messages)),
+    ["replan", "decision", "narrator", "records"],
+  );
+  assert.deepEqual(
+    coldCalls.map((call) => call.connectionId),
+    ["conn-planning", "conn-records", "conn-narrator", "conn-records"],
+  );
+
+  await updateStoredTurn(host, coldAct.turnId, (turn) => {
+    turn.stateAfter.plan.threads = [];
+    for (const quest of turn.stateAfter.quests) delete quest.threadId;
+  });
+  const beforeNoThread = host.models.calls.chatInputs.length;
+  const noThreadAct = await commitAct(host, campaignId, "req-no-thread-plan", coldAct.requestId, {
+    kind: "do",
+    text: "No thread replan.",
+  });
+  const noThreadTurn = host.documents.peek(noThreadAct.turnId).data;
+  assert.equal(noThreadTurn.planCall.status, "replanned");
+  assert.equal(noThreadTurn.planCall.trigger, "no_thread");
+  assert.equal(noThreadTurn.planCall.model.modelName, "planning-model");
+  const noThreadCalls = host.models.calls.chatInputs.slice(beforeNoThread);
+  assert.deepEqual(
+    noThreadCalls.map((call) => chatKindOf(call.messages)),
+    ["replan", "decision", "narrator", "records"],
+  );
+  assert.deepEqual(
+    noThreadCalls.map((call) => call.connectionId),
+    ["conn-planning", "conn-records", "conn-narrator", "conn-records"],
+  );
+
+  await updateStoredTurn(host, noThreadAct.turnId, (turn) => {
+    turn.stateAfter.plan.mainVacant = true;
+  });
+  const beforeChapter = host.models.calls.chatInputs.length;
+  const chapterAct = await commitAct(host, campaignId, "req-chapter-plan", noThreadAct.requestId, {
+    kind: "do",
+    text: "Chapter replan.",
+  });
+  const chapterTurn = host.documents.peek(chapterAct.turnId).data;
+  assert.equal(chapterTurn.planCall.status, "replanned");
+  assert.equal(chapterTurn.planCall.trigger, "chapter");
+  assert.equal(chapterTurn.planCall.model.modelName, "planning-model");
+  assert.equal(chapterTurn.chapterReplanCopy?.mode, "replan");
+  const chapterCalls = host.models.calls.chatInputs.slice(beforeChapter);
+  assert.deepEqual(
+    chapterCalls.map((call) => chatKindOf(call.messages)),
+    ["replan", "decision", "narrator", "records"],
+  );
+  assert.deepEqual(
+    chapterCalls.map((call) => call.connectionId),
+    ["conn-planning", "conn-records", "conn-narrator", "conn-records"],
+  );
+});
+
+test("Planning unavailability blocks Plan-family admission without writes and skips optional roles", async (t) => {
+  const openingPlan = twoThreadPlanReply();
+
+  // A fresh opening resolves Planning before any write.
+  const missingOpenChat = scriptedChat({
+    plan: () => responseOk(openingPlan),
+    narrator: () => proseReply("Rain falls."),
+    records: () => openingRecordsReply(),
+  });
+  const missingOpenHost = await createHost(t, {
+    "conn-1": { chat: missingOpenChat },
+    "conn-records": { chat: missingOpenChat },
+  });
+  const missingOpen = await createCampaign(missingOpenHost, {
+    planConnectionId: "missing-planning",
+    recordsConnectionId: "conn-records",
+  });
+  missingOpenHost.documents.resetCalls();
+  missingOpenHost.models.calls.chatInputs.length = 0;
+  const failedOpening = await missingOpenHost.invoke(
+    "POST",
+    `/campaigns/${missingOpen.campaign.id}/opening`,
+    { requestId: "req-open-missing-planning", expectedHeadRequestId: null },
+  );
+  assert.equal(failedOpening.status, 409, JSON.stringify(failedOpening.body));
+  assert.equal(failedOpening.body.error, "connection_unavailable");
+  assert.equal(
+    failedOpening.body.message,
+    "The selected Planning connection is not available. Choose another saved Connection.",
+  );
+  assert.deepEqual(
+    {
+      create: missingOpenHost.documents.calls.create,
+      update: missingOpenHost.documents.calls.update,
+      remove: missingOpenHost.documents.calls.remove,
+    },
+    { create: 0, update: 0, remove: 0 },
+  );
+  assert.equal(missingOpenHost.documents.peek(progressIdFor(missingOpen.campaign.id)), null);
+  assert.equal(
+    [...missingOpenHost.documents.records.values()].filter((record) => record.kind === "turn").length,
+    0,
+  );
+  assert.equal(missingOpenHost.models.calls.chatComplete, 0);
+
+  // Ordinary acts, Roll, and Back off never resolve Planning.
+  const take = (queue) => {
+    let index = 0;
+    return () => queue[Math.min(index++, queue.length - 1)];
+  };
+  const optionalChat = scriptedChat({
+    decision: take([
+      decisionReply(null),
+      decisionCheckReply({ tier: "easy" }),
+      decisionCheckReply({ tier: "easy" }),
+    ]),
+    narrator: take([
+      proseReply("Rain falls."),
+      proseReply("Act one."),
+      proseReply("Act two."),
+      proseReply("Roll prose."),
+      proseReply("Act three."),
+      proseReply("Back off prose."),
+    ]),
+    records: take([
+      openingRecordsReply(),
+      recordsReply({ recap: "Act one." }),
+      recordsReply({ recap: "Act two." }),
+      recordsReply({ recap: "Roll." }),
+      recordsReply({ recap: "Act three." }),
+      recordsReply({ recap: "Back off." }),
+    ]),
+  });
+  const optionalHost = await createHost(t, { "conn-1": { chat: optionalChat } });
+  const optionalCampaign = await createCampaign(optionalHost);
+  const optionalId = optionalCampaign.campaign.id;
+  const optionalOpened = await openCampaign(optionalHost, optionalId);
+  const patched = await optionalHost.invoke("PATCH", `/campaigns/${optionalId}`, {
+    expectedRevision: optionalCampaign.revision,
+    planConnectionId: "missing-planning",
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  optionalHost.models.calls.resolveRequests.length = 0;
+  optionalHost.models.calls.chatInputs.length = 0;
+  const asked = await commitAct(optionalHost, optionalId, "req-ordinary", optionalOpened.requestId, {
+    kind: "say",
+    text: "Ask.",
+  });
+  const forcing = await commitAct(optionalHost, optionalId, "req-offer-1", asked.requestId, {
+    kind: "do",
+    text: "Force the gate.",
+  });
+  const pendingOne = optionalHost.documents.peek(forcing.turnId).data.stateAfter.pendingCheck;
+  assert.ok(pendingOne, "ordinary check offer pending");
+  await commitRoll(optionalHost, optionalId, "req-roll-optional", forcing.requestId, pendingOne.id);
+  const second = await commitAct(optionalHost, optionalId, "req-offer-2", "req-roll-optional", {
+    kind: "do",
+    text: "Try again.",
+  });
+  const pendingTwo = optionalHost.documents.peek(second.turnId).data.stateAfter.pendingCheck;
+  assert.ok(pendingTwo, "second check offer pending");
+  await commitBackOff(optionalHost, optionalId, "req-backoff-optional", second.requestId, pendingTwo.id);
+  assert.equal(
+    optionalHost.models.calls.resolveRequests.some((request) => request.connectionId === "missing-planning"),
+    false,
+    "ordinary acts, Roll, and Back off never resolve Planning",
+  );
+  assert.equal(
+    optionalHost.models.calls.chatInputs.some((call) =>
+      ["plan", "replan"].includes(chatKindOf(call.messages)),
+    ),
+    false,
+    "ordinary acts, Roll, and Back off never make a Plan-family call",
+  );
+
+  // A Replan-eligible act returns 409 and writes nothing.
+  const replanChat = scriptedChat({
+    plan: () => responseOk(openingPlan),
+    replan: () => responseOk({ threads: [fullThread()] }),
+    decision: () => decisionReply(null),
+    narrator: () => proseReply("The story continues."),
+    records: () => openingRecordsReply(),
+  });
+  const replanHost = await createHost(t, { "conn-1": { chat: replanChat } });
+  const replanCampaign = await createCampaign(replanHost);
+  const replanId = replanCampaign.campaign.id;
+  const replanOpened = await openCampaign(replanHost, replanId);
+  await updateStoredTurn(replanHost, replanOpened.turnId, (turn) => {
+    const side = turn.stateAfter.plan.threads.find((thread) => thread.id === "thread:2");
+    side.pushes = 2;
+  });
+  const replanPatched = await replanHost.invoke("PATCH", `/campaigns/${replanId}`, {
+    expectedRevision: replanCampaign.revision,
+    planConnectionId: "missing-planning",
+  });
+  assert.equal(replanPatched.status, 200, JSON.stringify(replanPatched.body));
+  replanHost.documents.resetCalls();
+  replanHost.models.calls.chatComplete = 0;
+  const blockedAct = await startAct(replanHost, replanId, "req-blocked-replan", replanOpened.requestId, {
+    kind: "do",
+    text: "Cold replan.",
+  });
+  assert.equal(blockedAct.status, 409, JSON.stringify(blockedAct.body));
+  assert.equal(blockedAct.body.error, "connection_unavailable");
+  assert.equal(
+    blockedAct.body.message,
+    "The selected Planning connection is not available. Choose another saved Connection.",
+  );
+  assert.deepEqual(
+    {
+      create: replanHost.documents.calls.create,
+      update: replanHost.documents.calls.update,
+      remove: replanHost.documents.calls.remove,
+    },
+    { create: 0, update: 0, remove: 0 },
+  );
+  assert.equal(replanHost.documents.peek(progressIdFor(replanId)).data.inflight, null);
+  assert.equal(replanHost.documents.peek(progressIdFor(replanId)).data.headTurnId, replanOpened.turnId);
+  assert.equal(replanHost.models.calls.chatComplete, 0);
+
+  // A regenerated opening reuses its copied plan and never resolves Planning.
+  const regenChat = scriptedChat({
+    plan: () => responseOk(openingPlan),
+    narrator: take([proseReply("Rain falls."), proseReply("Regenerated opening.")]),
+    records: take([openingRecordsReply(), openingRecordsReply()]),
+  });
+  const regenHost = await createHost(t, { "conn-1": { chat: regenChat } });
+  const regenCampaign = await createCampaign(regenHost);
+  const regenId = regenCampaign.campaign.id;
+  const regenOpened = await openCampaign(regenHost, regenId);
+  const regenPatched = await regenHost.invoke("PATCH", `/campaigns/${regenId}`, {
+    expectedRevision: regenCampaign.revision,
+    planConnectionId: "missing-planning",
+  });
+  assert.equal(regenPatched.status, 200, JSON.stringify(regenPatched.body));
+  regenHost.models.calls.resolveRequests.length = 0;
+  regenHost.models.calls.chatInputs.length = 0;
+  const regenOpening = await commitRegenerate(
+    regenHost,
+    regenId,
+    "req-regen-opening-planning",
+    regenOpened.turnId,
+    regenOpened.requestId,
+  );
+  const regenOpeningTurn = regenHost.documents.peek(regenOpening.turnId).data;
+  assert.deepEqual(regenOpeningTurn.planCall, {
+    status: "copied",
+    trigger: "opening",
+    model: null,
+    failureCode: null,
+  });
+  assert.equal(
+    regenHost.models.calls.resolveRequests.some((request) => request.connectionId === "missing-planning"),
+    false,
+  );
+  assert.deepEqual(
+    regenHost.models.calls.chatInputs.map((call) => chatKindOf(call.messages)),
+    ["narrator", "records"],
+  );
+
+  // A regenerated chapter-Replan act reuses its copied plan and never resolves Planning.
+  const chapterChat = scriptedChat({
+    plan: () => responseOk(openingPlan),
+    replan: () => responseOk({ threads: [fullThread({ title: "Next main" })], pressures: [] }),
+    decision: () => decisionReply(null),
+    narrator: () => proseReply("The story continues."),
+    records: (messages) =>
+      /Turn type:\s*opening/u.test(lastUserOf(messages)) ? openingRecordsReply() : recordsReply(),
+  });
+  const chapterHost = await createHost(t, { "conn-1": { chat: chapterChat } });
+  const chapterCampaign = await createCampaign(chapterHost);
+  const chapterId = chapterCampaign.campaign.id;
+  const chapterOpened = await openCampaign(chapterHost, chapterId);
+  await updateStoredTurn(chapterHost, chapterOpened.turnId, (turn) => {
+    turn.stateAfter.plan.mainVacant = true;
+  });
+  const chapterAct = await commitAct(chapterHost, chapterId, "req-chapter-copy", chapterOpened.requestId, {
+    kind: "do",
+    text: "Chapter replan.",
+  });
+  const chapterActTurn = chapterHost.documents.peek(chapterAct.turnId).data;
+  assert.equal(chapterActTurn.chapterReplanCopy?.mode, "replan");
+  const chapterPatched = await chapterHost.invoke("PATCH", `/campaigns/${chapterId}`, {
+    expectedRevision: chapterCampaign.revision,
+    planConnectionId: "missing-planning",
+  });
+  assert.equal(chapterPatched.status, 200, JSON.stringify(chapterPatched.body));
+  chapterHost.models.calls.resolveRequests.length = 0;
+  chapterHost.models.calls.chatInputs.length = 0;
+  const regenChapter = await commitRegenerate(
+    chapterHost,
+    chapterId,
+    "req-regen-chapter-planning",
+    chapterAct.turnId,
+    chapterAct.requestId,
+  );
+  const regenChapterTurn = chapterHost.documents.peek(regenChapter.turnId).data;
+  assert.equal(regenChapterTurn.planCall, null);
+  assert.equal(regenChapterTurn.chapterReplanCopy?.mode, "replan");
+  assert.equal(
+    chapterHost.models.calls.resolveRequests.some((request) => request.connectionId === "missing-planning"),
+    false,
+  );
+  assert.deepEqual(
+    chapterHost.models.calls.chatInputs.map((call) => chatKindOf(call.messages)),
+    ["narrator", "records"],
   );
 });

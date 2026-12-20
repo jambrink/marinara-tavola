@@ -2,6 +2,7 @@ import {
   CAMPAIGN_LIMITS,
   CAMPAIGN_RULES_VERSION,
   CAMPAIGN_SCHEMA_VERSION,
+  RESERVED_CONNECTION_IDS,
   type Campaign,
 } from "../core/campaign.ts";
 import { codePointsAtMost } from "../core/canonical.ts";
@@ -24,7 +25,7 @@ import {
   type PitchParts,
 } from "../core/setup.ts";
 import { fitGuidedProposeMessages, fitGuidedRefineMessages, fitPitchMessages } from "../core/prompt-m3.ts";
-import { promptCharacterBudget, resolveNarratorConnection } from "./model-resolve.ts";
+import { promptCharacterBudget, resolveNarratorConnection, resolveRoleModel } from "./model-resolve.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
@@ -427,6 +428,7 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     playerDescription: fields.playerDescription,
     contentBoundaries: fields.contentBoundaries,
     recordsConnectionId: null,
+    planConnectionId: null,
     openingPlan: "",
     storeRawModelOutput: true,
     narratorConnectionId: connectionId,
@@ -667,10 +669,31 @@ export class SetupJobService {
   async handleStartPitch(body: unknown): Promise<RouteResult> {
     if (jsonByteLength(body) > SETUP_BODY_MAX_BYTES) return bodyTooLarge();
     if (!isPlainObject(body)) return invalidInput([issue("", "input.type")]);
-    const allowed = ["connectionId", "fields", "chosenCharacter", "drivesLine", "previousPitch", "feedback"];
+    const allowed = [
+      "connectionId",
+      "planConnectionId",
+      "fields",
+      "chosenCharacter",
+      "drivesLine",
+      "previousPitch",
+      "feedback",
+    ];
     const issues: ValidationIssue[] = [];
     for (const key of Object.keys(body)) {
       if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
+    }
+    let planConnectionId: string | null = null;
+    if (body.planConnectionId !== undefined && body.planConnectionId !== null) {
+      if (
+        typeof body.planConnectionId !== "string" ||
+        body.planConnectionId.trim().length === 0 ||
+        body.planConnectionId.length > CAMPAIGN_LIMITS.connectionIdMax ||
+        RESERVED_CONNECTION_IDS.includes(body.planConnectionId)
+      ) {
+        issues.push(issue("planConnectionId", "planConnectionId.invalid"));
+      } else {
+        planConnectionId = body.planConnectionId;
+      }
     }
     const fields = parseSetupFields(body.fields, { requireCore: true });
     if (!fields.ok) issues.push(...fields.issues);
@@ -703,13 +726,25 @@ export class SetupJobService {
     if (issues.length > 0 || !fields.ok || !chosen.ok || !checkedFeedback.ok) {
       return invalidInput(issues.length > 0 ? issues : [issue("", "input.type")]);
     }
-    const resolved = await this.resolveConnection(body.connectionId);
-    if (!resolved.ok) return resolveConnectionError(resolved.result);
+    const resolvedNarrator = await this.resolveConnection(body.connectionId);
+    if (!resolvedNarrator.ok) return resolveConnectionError(resolvedNarrator.result);
+    const planned = await resolveRoleModel(
+      this.languageModels,
+      this.logger,
+      {
+        role: "Planning",
+        connectionId: planConnectionId,
+        narratorConnectionId: resolvedNarrator.connectionId,
+        logLabel: "a setup job",
+      },
+      resolvedNarrator.model,
+    );
+    if (!planned.ok) return resolveConnectionError(planned.result);
     const jobId = this.uuid();
     if (!REQUEST_ID_PATTERN.test(jobId)) {
       return { status: 500, body: { error: "internal", message: "Could not create a setup job id." } };
     }
-    const campaign = setupCampaign(fields.fields, resolved.connectionId, this.now());
+    const campaign = setupCampaign(fields.fields, resolvedNarrator.connectionId, this.now());
     const input = {
       campaign,
       chosenCharacter: chosen.character,
@@ -722,12 +757,12 @@ export class SetupJobService {
       kind: "pitch",
       mode: "pitch",
       execute: async (signal) => {
-        const maxCharacters = promptCharacterBudget(resolved.model);
+        const maxCharacters = promptCharacterBudget(planned.model);
         const fitted = fitPitchMessages(input, { maxCharacters });
         if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
         const outcome = await generateWithRepair<{ pitch: PitchParts; rendered: string; warnings: string[] }>(
           {
-            model: resolved.model,
+            model: planned.model,
             signal,
             buildFirstMessages: () => hostMessages(fitted.messages),
             buildRepairMessages: ({ previousOutput, formatErrors }) => {

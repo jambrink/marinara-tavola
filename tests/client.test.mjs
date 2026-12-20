@@ -9,6 +9,7 @@ import {
   applyChoiceToComposer,
   applyPendingConnectionChange,
   applyPendingFieldChange,
+  applyPendingPlanConnectionChange,
   applyPendingRecordsConnectionChange,
   applyPendingStoreRawOutputChange,
   BACKUP_ISSUE_DISPLAY_LIMIT,
@@ -20,6 +21,7 @@ import {
   buildCorrectionEdit,
   buildSettingsConnectionPatch,
   buildSettingsFieldPatch,
+  buildSettingsPlanConnectionPatch,
   buildSettingsRecordsConnectionPatch,
   buildSettingsStoreRawOutputPatch,
   CAMPAIGN_FIELD_LIMITS,
@@ -59,10 +61,12 @@ import {
   choiceKindLabel,
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
+  clearPendingPlanConnectionEdits,
   clearPendingRecordsConnectionEdits,
   clearPendingStoreRawOutputEdit,
   clearSavedConnectionEdit,
   clearSavedFieldEdits,
+  clearSavedPlanConnectionEdit,
   clearSavedRecordsConnectionEdit,
   clearSavedStoreRawOutputEdit,
   clipText,
@@ -162,6 +166,8 @@ import {
   plansForHead,
   POLL_BACKOFF_MS,
   pollDelayMs,
+  PLANNING_MODEL_HELP,
+  PLANNING_MODEL_LABEL,
   RECORDS_FAILURE_NOTICE_CODE,
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
@@ -173,6 +179,7 @@ import {
   settingsDisplayValues,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
+  settingsHasPlanConnectionChange,
   settingsHasRecordsConnectionChange,
   settingsHasStoreRawOutputChange,
   STORE_RAW_MODEL_OUTPUT_LABEL,
@@ -510,6 +517,7 @@ test("new campaign drafts start with default content boundaries without overwrit
   assert.equal(draft.fields.contentBoundaries, DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES);
   assert.equal(draft.fields.title, "");
   assert.equal(draft.recordsConnectionId, null);
+  assert.equal(draft.planConnectionId, null);
   assert.equal(emptyCampaignFields().contentBoundaries, "");
 
   const saved = parseStoredCampaignDraft(
@@ -543,15 +551,19 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
     fields,
     narratorConnectionId: null,
     recordsConnectionId: null,
+    planConnectionId: null,
   });
   const withRecords = campaignToDraft({
     ...fields,
     narratorConnectionId: "conn-1",
     recordsConnectionId: "conn-records",
+    planConnectionId: "conn-planning",
   });
   assert.equal(withRecords.recordsConnectionId, "conn-records");
+  assert.equal(withRecords.planConnectionId, "conn-planning");
   const restoredRecords = parseStoredCampaignDraft(serializeCampaignDraft(withRecords));
   assert.equal(restoredRecords?.recordsConnectionId, "conn-records");
+  assert.equal(restoredRecords?.planConnectionId, "conn-planning");
 
   const draft = {
     fields: fullFields({
@@ -889,6 +901,78 @@ test("settings keeps a separate Records connection selection and patch", () => {
   assert.equal(
     RECORDS_MODEL_HELP,
     "Decides when a roll is needed and updates records and ideas. A fast model is fine.",
+  );
+});
+
+test("settings keeps a separate Planning connection selection, patch, and display", () => {
+  const stored = {
+    ...fullFields(),
+    narratorConnectionId: "conn-narrator",
+    planConnectionId: "conn-planning",
+  };
+  let pending = applyPendingPlanConnectionChange(null, CAMPAIGN_ID, "conn-slow");
+  assert.equal(settingsHasPlanConnectionChange(stored, pending), true);
+  assert.equal(settingsHasConnectionChange(stored, pending), false);
+  assert.equal(settingsHasRecordsConnectionChange(stored, pending), false);
+  assert.equal(settingsHasFieldChanges(stored, pending), false);
+  assert.equal(settingsDisplayValues(stored, pending).planConnectionId, "conn-slow");
+  assert.deepEqual(buildSettingsPlanConnectionPatch(stored, pending, 4), {
+    expectedRevision: 4,
+    planConnectionId: "conn-slow",
+  });
+
+  const cleared = applyPendingPlanConnectionChange(pending, CAMPAIGN_ID, null);
+  assert.equal(settingsDisplayValues(stored, cleared).planConnectionId, null);
+  assert.equal(settingsHasPlanConnectionChange(stored, cleared), true);
+  assert.deepEqual(buildSettingsPlanConnectionPatch(stored, cleared, 4), {
+    expectedRevision: 4,
+    planConnectionId: null,
+  });
+
+  const storedNull = {
+    ...fullFields(),
+    narratorConnectionId: "conn-narrator",
+    planConnectionId: null,
+  };
+  assert.equal(settingsDisplayValues(storedNull, null).planConnectionId, null);
+  assert.equal(settingsHasPlanConnectionChange(storedNull, null), false);
+  assert.equal(
+    buildSettingsPlanConnectionPatch(
+      storedNull,
+      applyPendingPlanConnectionChange(null, CAMPAIGN_ID, null),
+      4,
+    ),
+    null,
+  );
+
+  let both = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Local title");
+  both = applyPendingPlanConnectionChange(both, CAMPAIGN_ID, "conn-slow");
+  both = applyPendingRecordsConnectionChange(both, CAMPAIGN_ID, "conn-fast");
+  const afterPlanningSave = clearSavedPlanConnectionEdit(both, CAMPAIGN_ID, "conn-slow");
+  assert.equal(afterPlanningSave.planConnection, null);
+  assert.equal(afterPlanningSave.recordsConnection.connectionId, "conn-fast");
+  assert.equal(afterPlanningSave.fieldEdits.title, "Local title");
+  const afterDiscardPlanning = clearPendingPlanConnectionEdits(both, CAMPAIGN_ID);
+  assert.equal(afterDiscardPlanning.planConnection, null);
+  assert.equal(afterDiscardPlanning.recordsConnection.connectionId, "conn-fast");
+  assert.equal(clearSavedPlanConnectionEdit(pending, OTHER_CAMPAIGN_ID, "conn-slow"), pending);
+  assert.equal(clearPendingPlanConnectionEdits(pending, OTHER_CAMPAIGN_ID), pending);
+  const changedDuringSave = applyPendingPlanConnectionChange(both, CAMPAIGN_ID, "conn-later");
+  assert.equal(
+    clearSavedPlanConnectionEdit(changedDuringSave, CAMPAIGN_ID, "conn-slow").planConnection.connectionId,
+    "conn-later",
+  );
+
+  assert.equal(recordsModelDisplayLabel(null, null, "planning"), "Same as Narrator");
+  assert.equal(
+    recordsModelDisplayLabel({ model: "Slow Model", available: true }, "conn-slow", "planning"),
+    "Slow Model",
+  );
+  assert.equal(recordsModelDisplayLabel(null, "conn-slow", "planning"), CONNECTION_LOADING_LABEL);
+  assert.equal(PLANNING_MODEL_LABEL, "Planning model (optional)");
+  assert.equal(
+    PLANNING_MODEL_HELP,
+    "Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.",
   );
 });
 
@@ -3258,6 +3342,7 @@ test("shared setup state moves through Guided, Edit setup, review, and saved pit
 
   const pitch = buildPitchSetupInput({
     connectionId: "conn-1",
+    planConnectionId: "conn-planning",
     fields: fullFields(),
     proposal: scratch.proposal,
     selection: scratch.selection,
@@ -3266,6 +3351,7 @@ test("shared setup state moves through Guided, Edit setup, review, and saved pit
     feedback: "",
   });
   assert.ok(pitch);
+  assert.equal(pitch.planConnectionId, "conn-planning");
   assert.equal(pitch.chosenCharacter?.name, "Tomas");
   assert.equal(pitch.drivesLine, "Drives: Tomas protects the lower streets.; Protect others.; A promise.");
   assert.equal(pitch.previousPitch, undefined);

@@ -483,6 +483,7 @@ export function createFakeLanguageModels(definitions = {}) {
       async chatComplete(messages, options = {}) {
         calls.chatComplete += 1;
         calls.chatInputs.push({
+          connectionId,
           messages: clone(messages),
           maxTokens: options.maxTokens,
           reasoningEffort: options.reasoningEffort,

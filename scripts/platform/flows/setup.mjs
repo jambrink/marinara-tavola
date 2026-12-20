@@ -80,6 +80,16 @@ export async function runSetupStep(ctx) {
     0,
     "setup Records clear is hidden for Same as Narrator",
   );
+  assert.equal(
+    ((await element.locator('[data-testid="setup-planning-selection-model"]').textContent()) ?? "").trim(),
+    "Same as Narrator",
+    "setup Planning model defaults to Same as Narrator",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-planning-clear"]').count(),
+    0,
+    "setup Planning clear is hidden for Same as Narrator",
+  );
   const pickedSetupRecords = await browserProof.selectSetupRecordsConnectionViaUi(page, recordsDisplayName);
   assert.equal(
     pickedSetupRecords.notice,
@@ -283,6 +293,11 @@ export async function runSetupStep(ctx) {
     "setup Records selection saves with campaign create",
   );
   assert.equal(
+    createdBody.campaign.planConnectionId,
+    null,
+    "setup Planning selection defaults to Same as Narrator",
+  );
+  assert.equal(
     createdBody.campaign.narratorConnectionId,
     connection.id,
     "Pitch and Plan keep the Narrator connection",
@@ -417,6 +432,11 @@ export async function runSetupStep(ctx) {
     recordsConnectionId,
     "saved draft keeps the setup Records connection",
   );
+  assert.equal(
+    savedDetail.json?.campaign?.planConnectionId,
+    null,
+    "saved draft keeps Planning same as Narrator",
+  );
   assert.equal(savedDetail.json?.progress?.nodeCount ?? 0, 0, "Save without starting wrote no opening");
 
   const fields = {
@@ -539,7 +559,7 @@ export async function runSetupStep(ctx) {
   assert.equal(afterReload.json?.revision, campaign.revision, "reload revision unchanged");
 
   return {
-    summary: `Setup checked the Records model default and kept a separate Records selection through create, save, and reload. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
+    summary: `Setup checked the Planning and Records model defaults and kept a separate Records selection through create, save, and reload. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
     browser: { label: ctx.browserLabel, version: ctx.browserVersion },
     mounted,
     connection: { displayName: connection.displayName, model: connection.model },

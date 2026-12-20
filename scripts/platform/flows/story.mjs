@@ -891,6 +891,11 @@ export async function runStoryStep(ctx) {
     "Records model help text",
   );
   assert.equal(
+    ((await element.locator('[data-testid="settings-planning-current-model"]').textContent()) ?? "").trim(),
+    "Same as Narrator",
+    "Planning model defaults to Same as Narrator",
+  );
+  assert.equal(
     ((await element.locator('[data-testid="settings-records-model"]').last().textContent()) ?? "").trim(),
     "Same as Narrator",
     "Records model defaults to Same as Narrator",
@@ -1474,6 +1479,13 @@ export async function runStoryStep(ctx) {
   assertNoHiddenKeys(backOffTurnResponse.json, HIDDEN_CHECK_KEYS, "Back off turn view");
   assert.equal(backOffTurnResponse.json?.turn?.roll, null, "Back off view has no roll");
 
+  const providerCalls = provider.getCalls();
+  const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided"];
+  assert.deepEqual(
+    providerCalls.filter((call) => !knownCallKinds.includes(call.callKind)),
+    [],
+    "every scripted provider call has an expected call kind",
+  );
   const providerSummary = provider.summary();
   return {
     summary:
@@ -1669,7 +1681,7 @@ export async function runStoryStep(ctx) {
       })),
     },
     providerCalls: providerSummary,
-    providerCallSequence: provider.getCalls().map((call) => ({
+    providerCallSequence: providerCalls.map((call) => ({
       callKind: call.callKind,
       scenario: call.scenario,
       isRepair: call.isRepair,
