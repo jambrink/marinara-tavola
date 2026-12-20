@@ -2248,6 +2248,13 @@ test("chapter Replan retains id-only and partial existing side threads with cold
         secret: "Old secret two",
         turn: "Old turn two",
         conclusion: "Old conclusion two",
+        stage: "turned",
+        stageAct: 5,
+        lastPushAct: 6,
+        conclusionDeliveredAct: 4,
+        lastProgressStoryPoint: 7,
+        lastProgressAct: 8,
+        pushes: 2,
         inPlay: true,
       }),
       fullThread({
@@ -2255,6 +2262,12 @@ test("chapter Replan retains id-only and partial existing side threads with cold
         title: "Borrowed signet",
         objective: "Old objective three",
         lead: "Old lead three",
+        stage: "open",
+        stageAct: 3,
+        lastPushAct: 4,
+        lastProgressStoryPoint: 5,
+        lastProgressAct: 6,
+        pushes: 1,
         inPlay: true,
       }),
     ],
@@ -2287,9 +2300,22 @@ test("chapter Replan retains id-only and partial existing side threads with cold
         assert.equal(threads[1].turn, "Old turn two");
         assert.equal(threads[1].conclusion, "Old conclusion two");
         assert.equal(threads[1].inPlay, true);
+        assert.equal(threads[1].stage, "turned");
+        assert.equal(threads[1].stageAct, 5);
+        assert.equal(threads[1].lastPushAct, 6);
+        assert.equal(threads[1].conclusionDeliveredAct, 4);
+        assert.equal(threads[1].lastProgressStoryPoint, 7);
+        assert.equal(threads[1].lastProgressAct, 8);
+        assert.equal(threads[1].pushes, 0);
         assert.equal(threads[2].id, "thread:3");
         assert.equal(threads[2].title, "Borrowed signet");
         assert.equal(threads[2].objective, "Old objective three");
+        assert.equal(threads[2].stage, "open");
+        assert.equal(threads[2].stageAct, 3);
+        assert.equal(threads[2].lastPushAct, 4);
+        assert.equal(threads[2].lastProgressStoryPoint, 5);
+        assert.equal(threads[2].lastProgressAct, 6);
+        assert.equal(threads[2].pushes, 0);
       },
     },
     {
@@ -2306,9 +2332,21 @@ test("chapter Replan retains id-only and partial existing side threads with cold
         assert.equal(threads[1].secret, "Old secret two");
         assert.equal(threads[1].turn, "Old turn two");
         assert.equal(threads[1].conclusion, "Old conclusion two");
+        assert.equal(threads[1].stage, "turned");
+        assert.equal(threads[1].stageAct, 5);
+        assert.equal(threads[1].lastPushAct, 6);
+        assert.equal(threads[1].lastProgressStoryPoint, 7);
+        assert.equal(threads[1].lastProgressAct, 8);
+        assert.equal(threads[1].pushes, 0);
         assert.equal(threads[2].title, "Borrowed signet");
         assert.equal(threads[2].objective, "New objective three");
         assert.equal(threads[2].lead, "New lead three");
+        assert.equal(threads[2].stage, "open");
+        assert.equal(threads[2].stageAct, 3);
+        assert.equal(threads[2].lastPushAct, 4);
+        assert.equal(threads[2].lastProgressStoryPoint, 5);
+        assert.equal(threads[2].lastProgressAct, 6);
+        assert.equal(threads[2].pushes, 0);
       },
     },
     {

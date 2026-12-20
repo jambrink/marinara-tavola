@@ -167,7 +167,7 @@ export type RecordKind = "npc" | "quest" | "pressure" | "fact";
 export interface ExistingRecords {
   npcs?: Record<string, { status?: string }>;
   quests?: Record<string, { status?: string }>;
-  pressures?: Record<string, { status?: string }>;
+  pressures?: Record<string, { status?: string; recordsDormantAct?: number | null }>;
   facts?: Record<string, { status?: string }>;
 }
 
@@ -270,16 +270,24 @@ const FACT_CLOSE_KEYS = ["op", "id"] as const;
 const PRESSURE_CHANGE_KEYS = ["status"] as const;
 const SCENE_KEYS = ["location", "present", "newScene"] as const;
 
+interface StoredRecord {
+  status?: string;
+  recordsDormantAct?: number | null;
+}
+
 interface KindStore {
   localRefs: Map<string, string>;
-  records: Map<string, { status?: string }>;
+  records: Map<string, StoredRecord>;
 }
 
 function makeKindStores(context: RecordsValidationContext): Record<RecordKind, KindStore> {
-  const make = (existing: Record<string, { status?: string }> | undefined): KindStore => {
-    const records = new Map<string, { status?: string }>();
+  const make = (existing: Record<string, StoredRecord> | undefined): KindStore => {
+    const records = new Map<string, StoredRecord>();
     for (const [id, value] of Object.entries(existing ?? {})) {
-      records.set(id, { ...(value.status !== undefined ? { status: value.status } : {}) });
+      records.set(id, {
+        ...(value.status !== undefined ? { status: value.status } : {}),
+        ...(value.recordsDormantAct !== undefined ? { recordsDormantAct: value.recordsDormantAct } : {}),
+      });
     }
     return { localRefs: new Map(), records };
   };
@@ -719,6 +727,10 @@ function parsePressureInput(
   if (status === current) return null;
   if (status === "resolved") {
     norm.dropped(path, "Records cannot resolve a pressure.");
+    return null;
+  }
+  if (current === "dormant" && status === "active" && record?.recordsDormantAct === null) {
+    norm.dropped(path, "Only the player can wake a pressure they set dormant.");
     return null;
   }
   if (!isAllowedPressureTransition(current, status)) {

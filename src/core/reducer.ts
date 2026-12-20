@@ -89,6 +89,8 @@ export interface ReduceSnapshotOptions {
   sha256?: CheckSha256 | null;
   // Roll and back off turns resolve the pending check named by the request.
   checkId?: string;
+  // The pressure created by the parent turn's chapter Replan, if any.
+  parentChapterReplanPressureId?: string | null;
   // Regeneration reuses the target's copied check and world-move outcome.
   regeneration?: RegenerationPolicy;
   // Rules selection skip. The nearest non-correction ancestor decides it.
@@ -215,7 +217,12 @@ export function existingFromSnapshot(snapshot: WorldSnapshot): ExistingRecords {
   return {
     npcs: Object.fromEntries(snapshot.npcs.map((entry) => [entry.id, { status: entry.status }])),
     quests: Object.fromEntries(snapshot.quests.map((entry) => [entry.id, { status: entry.status }])),
-    pressures: Object.fromEntries(snapshot.pressures.map((entry) => [entry.id, { status: entry.status }])),
+    pressures: Object.fromEntries(
+      snapshot.pressures.map((entry) => [
+        entry.id,
+        { status: entry.status, recordsDormantAct: entry.recordsDormantAct },
+      ]),
+    ),
     facts: Object.fromEntries(snapshot.facts.map((entry) => [entry.id, { status: entry.status }])),
   };
 }
@@ -427,21 +434,17 @@ export function reduceSnapshotResponse(
   const copiedCheckPressureId =
     options.kind === "act" ? options.regeneration?.copiedCheck?.offer.pressureId : undefined;
   if (copiedCheckPressureId !== undefined) pendingPressures.add(copiedCheckPressureId);
-  // A chapter-Replan pressure is created in its act, which has no parent copy
-  // of the record. On that act's Roll or Back off, the parent is the creating
-  // act: it is the chapter's first act and the pressure still carries the
-  // creation story point as its last move story point.
+  // A chapter-Replan pressure is created in its act. That act has no parent
+  // copy of the record, so the Roll or Back off reads the creating pressure
+  // id from the parent Turn's chapter Replan copy.
   const chapterReplanPressureId =
     options.kind === "act" && options.plan?.mode === "chapter_replan" && options.plan.copy.mode === "replan"
       ? (options.plan.copy.pressureCreate?.id ?? null)
-      : null;
-  const parentIsChapterReplanAct =
-    (options.kind === "roll" || options.kind === "back_off") &&
-    parent.plan.chapterStartAct > 0 &&
-    parent.plan.actCount === parent.plan.chapterStartAct;
+      : options.kind === "roll" || options.kind === "back_off"
+        ? (options.parentChapterReplanPressureId ?? null)
+        : null;
   const isChapterReplanPressure = (pressure: WorldPressure): boolean =>
-    (chapterReplanPressureId !== null && pressure.id === chapterReplanPressureId) ||
-    (parentIsChapterReplanAct && pressure.lastMoveStoryPoint === parent.storyPoint);
+    chapterReplanPressureId !== null && pressure.id === chapterReplanPressureId;
   const reject = (path: string, code: string, message: string) => {
     notices.push(makeNotice("operation_rejected", path, message));
     reducerIssues.push(issue(path, code, message));
@@ -754,6 +757,14 @@ export function reduceSnapshotResponse(
       if (nextStatus === record.status) continue;
       if (nextStatus === "resolved") {
         reject(`${path}.changes.status`, "invalid_transition", "Records cannot resolve a pressure.");
+        continue;
+      }
+      if (nextStatus === "active" && record.status === "dormant" && record.recordsDormantAct === null) {
+        reject(
+          `${path}.changes.status`,
+          "invalid_transition",
+          "Only the player can wake a pressure they set dormant.",
+        );
         continue;
       }
       if (!isAllowedPressureTransition(record.status, nextStatus)) {

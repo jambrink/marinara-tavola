@@ -1629,6 +1629,99 @@ test("chapter 2 omits opening-area scenery when chapter 1 closes in the first te
   );
 });
 
+test("host Roll on a chapter Replan act gets the parent chapter pressure id into reducer options", async (t) => {
+  const replanBlocked = "A pressure created by the current chapter Replan cannot change status yet.";
+  const records = (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+    if (/Turn type:\s*(roll|back off)/u.test(user)) {
+      return recordsReply({ pressures: [{ id: "pressure:1", status: "dormant" }] });
+    }
+    if (/- thread:1: Main thread \(finale\)/u.test(user)) {
+      return recordsReply({ recap: "Chapter ends.", closedThreads: ["thread:1"], usedComplication: false });
+    }
+    return recordsReply({ recap: "The ferryman answers." });
+  };
+  const decision = (messages) => {
+    const text = messages.map((message) => message.content).join("\n");
+    return text.includes("PLAYER ACTION (Do): Begin chapter 2.")
+      ? decisionCheckReply({ tier: "easy" })
+      : decisionReply(null);
+  };
+  const replan = (messages) => {
+    const text = messages.map((message) => message.content).join("\n");
+    if (!/Chapter Replan:/u.test(text)) return { content: "not json", finishReason: "stop" };
+    return responseOk({
+      threads: [
+        {
+          title: "Next chapter main",
+          objective: "Follow the storm.",
+          lead: "A harbor bell",
+          secret: "HIDDEN_NEXT_SECRET",
+          turn: "HIDDEN_NEXT_TURN",
+          conclusion: "HIDDEN_NEXT_CONCLUSION",
+        },
+      ],
+      pressures: [
+        {
+          name: "Harbor Storm",
+          goal: "Break the harbor wall.",
+          sign: "The sky turns green.",
+          consequence: "The harbor floods.",
+          moves: ["Rain falls.", "The wall cracks.", "The quay floods.", "The harbor floods."],
+        },
+      ],
+    });
+  };
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decision],
+    records: [records],
+    replan: [replan],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const openingRecord = host.documents.peek(opening.turnId);
+  const openingData = structuredClone(openingRecord.data);
+  openingData.stateAfter.plan.threads[0].stage = "finale";
+  const updatedOpening = await host.documents.store.update({
+    id: opening.turnId,
+    packageId: "tavola",
+    expectedRevision: openingRecord.revision,
+    name: openingRecord.name,
+    description: openingRecord.description,
+    data: openingData,
+    updatedAt: openingRecord.updatedAt,
+  });
+  assert.notEqual(updatedOpening, null);
+  const closing = await commitAct(host, campaignId, "req-wire-chapter-close", opening.requestId, {
+    kind: "do",
+    text: "Close the main thread.",
+  });
+  assert.equal(host.documents.peek(closing.turnId).data.chapterEnd, 1);
+  const chapterAct = await commitAct(host, campaignId, "req-wire-chapter-act", closing.requestId, {
+    kind: "do",
+    text: "Begin chapter 2.",
+  });
+  const chapterTurn = host.documents.peek(chapterAct.turnId).data;
+  assert.equal(chapterTurn.chapterReplanCopy?.mode, "replan");
+  assert.equal(chapterTurn.chapterReplanCopy?.pressureCreate?.id, "pressure:1");
+  const pending = chapterTurn.stateAfter.pendingCheck;
+  assert.notEqual(pending, null);
+  assert.equal(pending.offer.pressureId ?? null, null);
+  const rolled = await commitRoll(host, campaignId, "req-wire-roll", chapterAct.requestId, pending.id);
+  const rollTurn = host.documents.peek(rolled.turnId).data;
+  assert.equal(rollTurn.stateAfter.pressures[0].status, "active");
+  assert.ok(
+    rollTurn.notices.some(
+      (notice) => notice.code === "operation_rejected" && notice.message === replanBlocked,
+    ),
+    JSON.stringify(rollTurn.notices),
+  );
+});
+
 test("an unreadable active-branch ancestor suppresses opening-area scenery while history loading continues", async (t) => {
   const { chat } = makeChat({
     records: [openingRecordsReply(), recordsReply({ recap: "One." }), recordsReply({ recap: "Two." })],

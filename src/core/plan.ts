@@ -1050,7 +1050,9 @@ export function parseChapterReplanResponse(
     if (existingId !== undefined) {
       // Match cold Replan field merging on an existing side: a valid given
       // string updates the field, while an omitted or empty field keeps the
-      // old value. An id-only entry keeps the thread unchanged.
+      // old value. An id-only entry keeps the old text and fields. Every
+      // retained side resets its cold push progress at the chapter start, so
+      // a carried push count cannot trigger a cold Replan on the next act.
       const old = existingById.get(existingId) as PlanThread;
       const title = readThreadText(raw, "title", PROBE_LIMITS.threadTitleMax, path, sideErrors, false);
       const objective = readThreadText(raw, "objective", PROBE_LIMITS.objectiveMax, path, sideErrors, false);

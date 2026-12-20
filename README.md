@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Records Connection. A fast, inexpensive model is recommended for the Records Connection, and it does not need to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current source version: Tavola 0.3.0-beta.6. This beta changes the opening, scenery, and Story pitch prompts, adds a pressure pause rule, and prepares version 0.3.0-beta.6. It uses save version 10 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 9 saves and backups from 0.3.0-beta.5 and earlier 0.3.0-beta.6 builds are unsupported.
+Current source version: Tavola 0.3.0-beta.6. This beta changes the opening, scenery, and Story pitch prompts and adds a pressure pause rule. It uses save version 10 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 9 saves and backups from 0.3.0-beta.5 and earlier 0.3.0-beta.6 builds are unsupported.
 
 ## What you can do
 
