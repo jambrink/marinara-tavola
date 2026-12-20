@@ -14,7 +14,7 @@ import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { checkTierFields, openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { fitTurnDocumentToBudget } from "../src/core/budget.ts";
-import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
+import { PITCH_HISTORY_LIMITS, RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { copiedOpeningPlanForTarget, copiedOpeningPressureForTarget } from "../src/core/regenerate.ts";
@@ -92,6 +92,7 @@ function campaignDoc() {
     lifecycle: "ready",
     savePoints: [],
     chapterSavePointSkips: [],
+    pitchHistory: [],
     createdAt: NOW,
     updatedAt: NOW,
   };
@@ -377,6 +378,60 @@ test(`backup format ${SAVE_VERSION} round-trips a valid story tree through valid
     now: NOW,
   });
   assert.equal(dormantRemapped.turns[1].stateAfter.pressures[0].recordsDormantAct, 1);
+});
+
+test(`backup format ${SAVE_VERSION} carries pitch history and rejects entry and size bound violations`, () => {
+  const { openingTurn } = buildFixture();
+  const envelope = backupFor([openingTurn]);
+  const entry = {
+    at: NOW,
+    notes: "Keep the tide.",
+    pitch: "Start: A flooded quay.",
+    model: {
+      ...modelInfo(),
+      promptTokenBudget: 7592,
+      promptCuts: ["narrator:scenery×1"],
+      rawOutputs: [{ attempt: "first", text: "RAW_PITCH_OUTPUT", truncated: false }],
+    },
+  };
+  envelope.campaign.pitchHistory = [entry];
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  assert.deepEqual(validated.value.campaign.pitchHistory, [entry]);
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(400 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.deepEqual(remapped.campaign.pitchHistory, [entry]);
+
+  const badEntry = structuredClone(envelope);
+  badEntry.campaign.pitchHistory[0].notes = "n".repeat(2001);
+  assert.equal(validateBackupEnvelope(badEntry, { sha256 }).ok, false);
+
+  const over = structuredClone(envelope);
+  over.campaign.pitchHistory = [];
+  while (canonicalJson(over.campaign.pitchHistory).length <= PITCH_HISTORY_LIMITS.charactersMax) {
+    over.campaign.pitchHistory.push({
+      at: NOW,
+      notes: "n".repeat(2000),
+      pitch: "p".repeat(1200),
+      model: {
+        ...modelInfo(),
+        rawOutputs: [
+          { attempt: "first", text: "r".repeat(8000), truncated: true },
+          { attempt: "repair", text: "s".repeat(8000), truncated: true },
+        ],
+      },
+    });
+  }
+  const rejected = validateBackupEnvelope(over, { sha256 });
+  assert.equal(rejected.ok, false);
+  assert.ok(
+    rejected.errors.some((issue) => issue.code === "pitchHistory.too_large"),
+    JSON.stringify(rejected.errors),
+  );
 });
 
 test("backup round-trips closing opportunities, conclusion due, and world_resolves direction", () => {

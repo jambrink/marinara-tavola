@@ -71,7 +71,7 @@ import {
   type PromptMessage,
   type RecordsPromptInput,
 } from "../core/prompt.ts";
-import { promptTokenBudget, summarizePromptCuts } from "../core/prompt-base.ts";
+import { promptTokenBudget } from "../core/prompt-base.ts";
 import {
   deriveReplanEligibility,
   isReplanGapSkip,
@@ -126,6 +126,7 @@ import {
   STATE_OVER_BUDGET_ERROR_MESSAGE,
   generateText,
   generateWithRepair,
+  modelInfoFromMetrics,
   type GenerationMetrics,
 } from "./generator.ts";
 import type {
@@ -578,47 +579,6 @@ export function validateRegenerateBody(body: unknown): RegenerateBodyValidation 
     return { ok: false, issues: issues.length > 0 ? issues : [issue("", "input.type")] };
   }
   return { ok: true, requestId, targetTurnId, expectedHeadRequestId };
-}
-
-function usageNumber(value: number | null): number | null {
-  if (value === null) return null;
-  if (!Number.isFinite(value) || value < 0) return null;
-  return Math.floor(Math.min(value, 1_000_000_000));
-}
-
-function modelInfoFromMetrics(metrics: GenerationMetrics, includeRawOutput: boolean): TurnModelInfo {
-  const modelName = (metrics.modelName || "unknown").slice(0, 200);
-  const providerImplementation = (metrics.providerImplementation || "unknown").slice(0, 200);
-  return {
-    modelName,
-    providerImplementation,
-    usage: {
-      promptTokens: usageNumber(metrics.promptTokens),
-      outputTokens: usageNumber(metrics.outputTokens),
-      reasoningTokens: usageNumber(metrics.reasoningTokens),
-    },
-    latencyMs:
-      typeof metrics.latencyMs === "number" && Number.isFinite(metrics.latencyMs) && metrics.latencyMs >= 0
-        ? metrics.latencyMs
-        : 0,
-    finishReason: typeof metrics.finishReason === "string" ? metrics.finishReason.slice(0, 60) : null,
-    repairAttempted: metrics.repairAttempted,
-    repairSucceeded: metrics.repairSucceeded,
-    promptCharacters:
-      typeof metrics.promptCharacters === "number" &&
-      Number.isFinite(metrics.promptCharacters) &&
-      metrics.promptCharacters >= 0
-        ? Math.floor(metrics.promptCharacters)
-        : 0,
-    promptTokenBudget:
-      typeof metrics.promptTokenBudget === "number" &&
-      Number.isFinite(metrics.promptTokenBudget) &&
-      metrics.promptTokenBudget >= 0
-        ? Math.floor(metrics.promptTokenBudget)
-        : null,
-    promptCuts: summarizePromptCuts(Array.isArray(metrics.promptCuts) ? metrics.promptCuts : []),
-    rawOutputs: includeRawOutput ? metrics.rawOutputs.map((entry) => ({ ...entry })) : [],
-  };
 }
 
 function kindLabel(kind: TurnJobKind): string {

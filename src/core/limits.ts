@@ -44,6 +44,23 @@ export const RAW_OUTPUT_LIMITS = Object.freeze({
   marker: "\n[Raw model output truncated.]",
 });
 
+export const PITCH_LIMITS = Object.freeze({
+  partMax: 400,
+  renderedMax: 1200,
+  directionsMin: 2,
+  directionsMax: 3,
+  previousRenderedMax: 1200,
+  previousPitchCut: 300,
+  feedbackMax: 2000,
+  feedbackCut: 500,
+});
+
+// Bound for the Campaign pitch history list in canonical JSON characters.
+// There is no entry count cap; one size rule applies.
+export const PITCH_HISTORY_LIMITS = Object.freeze({
+  charactersMax: 262144,
+});
+
 export const PROBE_LIMITS = Object.freeze({
   recapMax: 300,
   proseMax: 12000,

@@ -4,6 +4,7 @@ import {
   cancelSetupJob,
   createCampaign,
   getCampaign,
+  getPlans,
   getSetupJob,
   patchCampaign,
   startGuidedSetup,
@@ -11,7 +12,6 @@ import {
   startPitchSetup,
   toMappedError,
   type Campaign,
-  type CampaignPatchInput,
   type ProgressSummary,
   type SetupJobView,
 } from "../api.ts";
@@ -23,12 +23,13 @@ import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
   buildGuidedSetupInput,
   buildPitchSetupInput,
+  buildSetupCreateInput,
+  buildSetupPatchInput,
   CAMPAIGN_FIELD_LAYOUT,
   campaignDraftStorageKey,
   campaignFieldsOverLimit,
   campaignStateLabel,
   campaignToDraft,
-  changedCampaignFields,
   clipText,
   clientError,
   decideOpeningStartError,
@@ -48,8 +49,10 @@ import {
   parseStoredCampaignDraft,
   parseStoredOpeningState,
   parseStoredSetupScratch,
+  pitchCompletionRevision,
   pitchDraftLabel,
   pitchErrorPlacement,
+  pitchHistoryNotice,
   pollDelayMs,
   PLANNING_MODEL_HELP,
   PLANNING_MODEL_LABEL,
@@ -75,6 +78,8 @@ import {
   setupScratchStartPitchJob,
   setupScratchStorageKey,
   setupStartIntent,
+  STORE_RAW_MODEL_OUTPUT_HELP,
+  STORE_RAW_MODEL_OUTPUT_LABEL,
   type CampaignDraftState,
   type CampaignState,
   type CampaignTextField,
@@ -83,7 +88,13 @@ import {
   type SetupScratch,
   type StoredRoute,
 } from "../pure.ts";
-import { CampaignFieldInput, ErrorBox, ExportBackupSection, useConnectionModel } from "./shared.tsx";
+import {
+  CampaignFieldInput,
+  ErrorBox,
+  ExportBackupSection,
+  PitchHistorySection,
+  useConnectionModel,
+} from "./shared.tsx";
 
 const SETUP_FIELD_TEST_IDS: Readonly<Record<CampaignTextField, string>> = Object.freeze({
   title: "setup-title",
@@ -147,6 +158,8 @@ export function SetupView({
   const [scratch, setScratch] = useState<SetupScratch>(() => readStoredSetupScratch(initialCampaignId));
   const [guidedJob, setGuidedJob] = useState<SetupJobView | null>(null);
   const [pitchJob, setPitchJob] = useState<SetupJobView | null>(null);
+  const [pitchHistory, setPitchHistory] = useState<unknown[]>([]);
+  const [pitchHistoryNoticeLine, setPitchHistoryNoticeLine] = useState<string | null>(null);
   const [guidedError, setGuidedError] = useState<{ title: string; message: string } | null>(null);
   const [pitchError, setPitchError] = useState<{ title: string; message: string } | null>(null);
   const [guidedStarting, setGuidedStarting] = useState(false);
@@ -171,6 +184,23 @@ export function SetupView({
   const recordsConnectionResponse = useConnectionModel(draft.recordsConnectionId);
   const scratchRef = useRef(scratch);
   scratchRef.current = scratch;
+  const revisionRef = useRef<number | null>(revision);
+  revisionRef.current = revision;
+  const activeCampaignIdRef = useRef<string | null>(activeCampaignId);
+  activeCampaignIdRef.current = activeCampaignId;
+  const pitchHistoryRequestRef = useRef(0);
+
+  const loadPitchHistory = async (campaignId: string) => {
+    const token = pitchHistoryRequestRef.current + 1;
+    pitchHistoryRequestRef.current = token;
+    try {
+      const plans = await getPlans(campaignId);
+      if (pitchHistoryRequestRef.current !== token) return;
+      setPitchHistory(Array.isArray(plans.pitchHistory) ? plans.pitchHistory : []);
+    } catch {
+      // A failed history read keeps the rows already shown.
+    }
+  };
 
   useEffect(() => {
     if (!loadedCampaignId) return;
@@ -193,6 +223,7 @@ export function SetupView({
         const current = response.campaign;
         setCampaign(current);
         setRevision(response.revision);
+        revisionRef.current = response.revision;
         setCampaignState(response.state);
         setProgress(response.progress);
         const stored = readStoredDraft(loadedCampaignId);
@@ -204,6 +235,7 @@ export function SetupView({
                 narratorConnectionId: stored.narratorConnectionId ?? base.narratorConnectionId,
                 recordsConnectionId: stored.recordsConnectionId,
                 planConnectionId: stored.planConnectionId,
+                storeRawModelOutput: stored.storeRawModelOutput,
               }
             : base,
         );
@@ -221,6 +253,7 @@ export function SetupView({
         setPitchJob(null);
         setGuidedError(null);
         setPitchError(null);
+        setPitchHistoryNoticeLine(null);
         setErrorBox(null);
         setSaveNotice(null);
         setConflict(null);
@@ -253,6 +286,14 @@ export function SetupView({
     if (status !== "ready" || blockedState !== null) return;
     writeSessionValue(setupScratchStorageKey(activeCampaignId), serializeSetupScratch(scratch));
   }, [activeCampaignId, blockedState, scratch, status]);
+
+  useEffect(() => {
+    if (!activeCampaignId || status !== "ready" || blockedState !== null) return;
+    void loadPitchHistory(activeCampaignId);
+    return () => {
+      pitchHistoryRequestRef.current += 1;
+    };
+  }, [activeCampaignId, status, blockedState, reloadKey]);
 
   // Rejoin a live Guided job by its stored job id after reload.
   useEffect(() => {
@@ -334,7 +375,22 @@ export function SetupView({
     };
   }, [scratch.guidedJobId, status, blockedState, onAnnounce]);
 
-  // Rejoin a live Pitch job by its stored job id after reload.
+  const applyPitchCompletionHistory = (view: SetupJobView) => {
+    setPitchHistoryNoticeLine(pitchHistoryNotice(view.history));
+    const outcome = pitchCompletionRevision(revisionRef.current, view);
+    if (outcome.action === "adopt") {
+      revisionRef.current = outcome.revision;
+      setRevision(outcome.revision);
+    } else if (outcome.action === "conflict") {
+      setConflict({ currentRevision: outcome.currentRevision });
+    }
+    if (view.history === "recorded" && activeCampaignIdRef.current) {
+      void loadPitchHistory(activeCampaignIdRef.current);
+    }
+  };
+
+  // Rejoin a live Pitch job by its stored job id after reload. Fresh and
+  // rejoined jobs use this same polling path.
   useEffect(() => {
     const jobId = scratch.pitchJobId;
     if (!jobId) {
@@ -356,6 +412,7 @@ export function SetupView({
           return;
         }
         if (view.status === "completed") {
+          applyPitchCompletionHistory(view);
           const result = view.result;
           const data =
             result && result.kind === "pitch" ? parsePitchJobResult(result.pitch, result.warnings) : null;
@@ -466,19 +523,15 @@ export function SetupView({
       options.openingPlan !== undefined ? options.openingPlan : scratchRef.current.pitchDraft;
     try {
       if (!activeCampaignId) {
-        const response = await createCampaign({
-          ...draft.fields,
-          narratorConnectionId: draft.narratorConnectionId,
-          recordsConnectionId: draft.recordsConnectionId,
-          planConnectionId: draft.planConnectionId,
-          openingPlan: targetPitch,
-        });
+        const response = await createCampaign(buildSetupCreateInput(draft, targetPitch));
         const current = response.campaign;
         const campaignId = current.id;
         const nextDraft = campaignToDraft(current);
+        activeCampaignIdRef.current = campaignId;
         setActiveCampaignId(campaignId);
         setCampaign(current);
         setRevision(response.revision);
+        revisionRef.current = response.revision;
         setCampaignState("draft");
         setProgress(null);
         setDraft(nextDraft);
@@ -493,45 +546,27 @@ export function SetupView({
         return { ok: true, campaignId, revision: response.revision };
       }
       if (!campaign || revision === null) return { ok: false };
-      const baseDraft = campaignToDraft(campaign);
-      const changes = changedCampaignFields(baseDraft.fields, draft.fields);
-      let changeCount = Object.keys(changes).length;
-      const patch: CampaignPatchInput = { expectedRevision: revision, ...changes };
-      if (draft.narratorConnectionId !== campaign.narratorConnectionId) {
-        patch.narratorConnectionId = draft.narratorConnectionId;
-        changeCount += 1;
-      }
-      if ((draft.recordsConnectionId ?? null) !== (campaign.recordsConnectionId ?? null)) {
-        patch.recordsConnectionId = draft.recordsConnectionId;
-        changeCount += 1;
-      }
-      if ((draft.planConnectionId ?? null) !== (campaign.planConnectionId ?? null)) {
-        patch.planConnectionId = draft.planConnectionId;
-        changeCount += 1;
-      }
-      if (targetPitch !== (campaign.openingPlan ?? "")) {
-        patch.openingPlan = targetPitch;
-        changeCount += 1;
-      }
+      const { patch, changeCount } = buildSetupPatchInput(campaign, draft, revision, targetPitch);
       if (changeCount === 0) {
         if (notifySaved) {
           setSaveNotice("No changes to save.");
           announce("No changes to save.");
         }
-        return { ok: true, campaignId: activeCampaignId, revision };
+        return { ok: true, campaignId: campaign.id, revision };
       }
       const response = await patchCampaign(activeCampaignId, patch);
       const current = response.campaign;
       const nextDraft = campaignToDraft(current);
       setCampaign(current);
       setRevision(response.revision);
+      revisionRef.current = response.revision;
       setDraft(nextDraft);
       writeSessionValue(campaignDraftStorageKey(activeCampaignId), serializeCampaignDraft(nextDraft));
       if (notifySaved) {
         setSaveNotice("Campaign saved.");
         announce("Campaign saved.");
       }
-      return { ok: true, campaignId: activeCampaignId, revision: response.revision };
+      return { ok: true, campaignId: current.id, revision: response.revision };
     } catch (error: unknown) {
       handleSaveFailure(error);
       return { ok: false };
@@ -687,10 +722,17 @@ export function SetupView({
     }
     setPitchStarting(true);
     setPitchError(null);
+    setPitchHistoryNoticeLine(null);
     setErrorBox(null);
     setSaveNotice(null);
     try {
-      const started = await startPitchSetup(input);
+      const saved = await persistDraft(false);
+      if (!saved.ok) return;
+      const started = await startPitchSetup({
+        ...input,
+        campaignId: saved.campaignId,
+        expectedRevision: saved.revision,
+      });
       setScratch((previous) => setupScratchStartPitchJob(previous, started.jobId, attempt));
       announce("Writing the Story pitch.");
     } catch (error: unknown) {
@@ -746,14 +788,7 @@ export function SetupView({
       );
       return;
     }
-    setStarting(true);
-    try {
-      const saved = await persistDraft(false);
-      if (!saved.ok) return;
-      await runPitchJob({ previousPitch: null, feedback: "" });
-    } finally {
-      setStarting(false);
-    }
+    await runPitchJob({ previousPitch: null, feedback: "" });
   };
 
   const approvePitch = async (start: boolean) => {
@@ -919,6 +954,7 @@ export function SetupView({
           message: view.error?.message ?? "The Story pitch was cancelled.",
         });
         setPitchJob(null);
+        setPitchHistoryNoticeLine(null);
         announce("The Story pitch was cancelled. Your form and previous pitch are kept.");
       } else {
         setScratch((previous) => setupScratchGuidedFailure(previous));
@@ -1133,6 +1169,7 @@ export function SetupView({
     setRecordsNotice(null);
     setGuidedError(null);
     setPitchError(null);
+    setPitchHistoryNoticeLine(null);
     setGuidedJob(null);
     setPitchJob(null);
     setReloadKey((value) => value + 1);
@@ -1620,6 +1657,12 @@ export function SetupView({
           </div>
         </div>
       ) : null}
+      {pitchHistoryNoticeLine ? (
+        <p className="tavola-muted" data-testid="pitch-history-notice">
+          {pitchHistoryNoticeLine}
+        </p>
+      ) : null}
+      {activeCampaignId ? <PitchHistorySection entries={pitchHistory} testIdPrefix="setup" /> : null}
     </section>
   );
 
@@ -1992,6 +2035,35 @@ export function SetupView({
                   To use a different reasoning level for one role, make a separate Engine connection with that
                   level and choose it here.
                 </p>
+              </div>
+
+              <div
+                className="tavola-card"
+                aria-labelledby="tavola-setup-debug-heading"
+                data-testid="setup-debug-group"
+              >
+                <h4 id="tavola-setup-debug-heading">Debugging</h4>
+                <div className="tavola-field">
+                  <label htmlFor="tavola-setup-store-raw-output">
+                    <input
+                      id="tavola-setup-store-raw-output"
+                      type="checkbox"
+                      data-testid="setup-store-raw-output"
+                      checked={draft.storeRawModelOutput !== false}
+                      onChange={(event) => {
+                        const value = event.target.checked;
+                        setDraft((previous) => ({ ...previous, storeRawModelOutput: value }));
+                        setErrorBox(null);
+                        setSaveNotice(null);
+                      }}
+                      disabled={busy}
+                    />{" "}
+                    {STORE_RAW_MODEL_OUTPUT_LABEL}
+                  </label>
+                  <p className="tavola-muted" data-testid="setup-store-raw-output-help">
+                    {STORE_RAW_MODEL_OUTPUT_HELP}
+                  </p>
+                </div>
               </div>
 
               <div className="tavola-actions">

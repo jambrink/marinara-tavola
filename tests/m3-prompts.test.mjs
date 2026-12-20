@@ -68,6 +68,7 @@ function campaign(overrides = {}) {
     lifecycle: "ready",
     savePoints: [],
     chapterSavePointSkips: [],
+    pitchHistory: [],
     createdAt: "2026-12-17T00:00:00.000Z",
     updatedAt: "2026-12-17T00:00:00.000Z",
     ...overrides,

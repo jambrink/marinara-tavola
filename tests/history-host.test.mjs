@@ -16,6 +16,16 @@ import {
   scriptedChat,
 } from "./host-kit.mjs";
 
+async function waitSetup(host, jobId, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await host.invoke("GET", `/setup-jobs/${jobId}`);
+    if (response.status === 200 && response.body.status !== "running") return response;
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
+  throw new Error("Setup job did not settle in time.");
+}
+
 function queueChat(queues = {}) {
   const counters = { decision: 0, narrator: 0, records: 0 };
   return scriptedChat({
@@ -134,6 +144,50 @@ test("regenerate commits a sibling with the target key and History reports versi
   const afterSave = await host.invoke("GET", `/campaigns/${campaignId}/history`);
   assert.equal(afterSave.body.savePoints.length, 1);
   assert.equal(afterSave.body.savePoints[0].name, "Renamed");
+});
+
+test("plans route returns pitch history before and after the opening and campaign GET omits it", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: scriptedChat({}) } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const started = await host.invoke("POST", "/setup-jobs/pitch", {
+    campaignId,
+    expectedRevision: created.revision,
+    connectionId: "conn-1",
+    fields: {
+      title: "Flooded City",
+      premise: "A river city floods while the locks stay closed.",
+      tone: "hopeful mystery",
+      writingDirections: "",
+      playerName: "Mira",
+      playerDescription: "A ferry pilot.",
+      contentBoundaries: "",
+    },
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.history, "recorded");
+
+  const plansBefore = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plansBefore.status, 200, JSON.stringify(plansBefore.body));
+  assert.equal(plansBefore.body.headTurnId, null);
+  assert.equal(plansBefore.body.pitchHistory.length, 1);
+  assert.equal(plansBefore.body.pitchHistory[0].pitch, settled.body.result.rendered);
+  assert.ok(plansBefore.body.pitchHistory[0].model.rawOutputs.length > 0);
+  const detailBefore = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detailBefore.status, 200, JSON.stringify(detailBefore.body));
+  assert.equal("pitchHistory" in detailBefore.body.campaign, false);
+
+  const opened = await openCampaign(host, campaignId);
+  const plansAfter = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plansAfter.status, 200, JSON.stringify(plansAfter.body));
+  assert.equal(plansAfter.body.headTurnId, opened.turnId);
+  assert.equal(plansAfter.body.pitchHistory.length, 1);
+  assert.equal(plansAfter.body.pitchHistory[0].pitch, settled.body.result.rendered);
+  const detailAfter = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detailAfter.status, 200, JSON.stringify(detailAfter.body));
+  assert.equal("pitchHistory" in detailAfter.body.campaign, false);
 });
 
 test("regenerated act after an earlier newScene keeps opening-area scenery omitted", async (t) => {

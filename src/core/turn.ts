@@ -1316,7 +1316,7 @@ function parseRawOutputs(
   return outputs;
 }
 
-function parseModelInfo(
+export function parseModelInfo(
   input: unknown,
   path: string,
   errors: ValidationIssue[],

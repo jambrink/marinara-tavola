@@ -6,13 +6,15 @@ import {
   CAMPAIGN_LIMITS,
   CAMPAIGN_RULES_VERSION,
   CAMPAIGN_SCHEMA_VERSION,
+  campaignView,
   createCampaignDocument,
   validateCampaignCreateInput,
   validateCampaignDocument,
   validateCampaignPatchInput,
 } from "../src/core/campaign.ts";
+import { canonicalJson } from "../src/core/canonical.ts";
 import { validateRecordsResponse } from "../src/core/response.ts";
-import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
+import { PITCH_HISTORY_LIMITS, RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { boundRawOutputText } from "../src/core/text.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
 import { CHECK_RULES_VERSION, CHECK_TIER_TABLE } from "../src/core/check.ts";
@@ -89,6 +91,7 @@ function campaign(overrides = {}) {
     lifecycle: "ready",
     savePoints: [],
     chapterSavePointSkips: [],
+    pitchHistory: [],
     createdAt: NOW,
     updatedAt: NOW,
     ...overrides,
@@ -281,6 +284,113 @@ test(`campaign schema ${SAVE_VERSION} PATCH accepts connections and openingPlan 
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(1201) }).ok, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, storeRawModelOutput: "no" }).ok, false);
   assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 1200);
+});
+
+test("campaign pitch history defaults empty, stays out of views and inputs, and enforces entry and size bounds", () => {
+  const created = createCampaignDocument({ id: campaign().id, data: campaign(), now: NOW, seed: SEED });
+  assert.deepEqual(created.pitchHistory, []);
+  const view = campaignView(created);
+  assert.equal("pitchHistory" in view, false);
+  assert.equal("seed" in view, false);
+  const model = (overrides = {}) => ({
+    modelName: "pitch-model",
+    providerImplementation: "fixture",
+    usage: { promptTokens: 10, outputTokens: 20, reasoningTokens: null },
+    latencyMs: 5,
+    finishReason: "stop",
+    repairAttempted: false,
+    repairSucceeded: false,
+    promptCharacters: 100,
+    promptTokenBudget: 7592,
+    promptCuts: [],
+    rawOutputs: [{ attempt: "first", text: "RAW_PITCH_OUTPUT", truncated: false }],
+    ...overrides,
+  });
+  const entry = (overrides = {}) => ({
+    at: NOW,
+    notes: "",
+    pitch: "Start: A flooded quay.",
+    model: model(),
+    ...overrides,
+  });
+  assert.equal(validateCampaignDocument({ ...created, pitchHistory: [entry()] }).ok, true);
+  assert.equal(
+    validateCampaignDocument({
+      ...created,
+      pitchHistory: [entry({ notes: "Keep the tide." })],
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateCampaignDocument({ ...created, pitchHistory: [entry({ notes: "n".repeat(2001) })] }).ok,
+    false,
+  );
+  assert.equal(
+    validateCampaignDocument({ ...created, pitchHistory: [entry({ pitch: "p".repeat(1201) })] }).ok,
+    false,
+  );
+  assert.equal(validateCampaignDocument({ ...created, pitchHistory: [entry({ pitch: "   " })] }).ok, false);
+  assert.equal(
+    validateCampaignDocument({ ...created, pitchHistory: [entry({ at: "not a date" })] }).ok,
+    false,
+  );
+  assert.equal(
+    validateCampaignDocument({
+      ...created,
+      pitchHistory: [
+        entry({
+          model: model({ rawOutputs: [{ attempt: "first", text: "r".repeat(8001), truncated: true }] }),
+        }),
+      ],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateCampaignDocument({ ...created, pitchHistory: [{ ...entry(), extra: true }] }).ok,
+    false,
+  );
+  assert.equal(validateCampaignDocument({ ...created, pitchHistory: undefined }).ok, false);
+
+  const createInput = {
+    title: "Flooded City",
+    premise: "A river city floods while the locks stay closed.",
+    tone: "hopeful mystery",
+    writingDirections: "",
+    playerName: "Mira",
+    playerDescription: "A ferry pilot.",
+    contentBoundaries: "",
+    narratorConnectionId: "conn-1",
+    pitchHistory: [entry()],
+  };
+  assert.equal(validateCampaignCreateInput(createInput).ok, false);
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, pitchHistory: [entry()] }).ok, false);
+
+  const bigEntry = () =>
+    entry({
+      notes: "n".repeat(2000),
+      pitch: "p".repeat(1200),
+      model: {
+        ...model(),
+        rawOutputs: [
+          { attempt: "first", text: "r".repeat(8000), truncated: true },
+          { attempt: "repair", text: "s".repeat(8000), truncated: true },
+        ],
+      },
+    });
+  const history = [];
+  let limit = 0;
+  while (canonicalJson(history).length <= PITCH_HISTORY_LIMITS.charactersMax && limit < 50) {
+    const next = [...history, bigEntry()];
+    if (canonicalJson(next).length > PITCH_HISTORY_LIMITS.charactersMax) {
+      history.push(bigEntry());
+      break;
+    }
+    history.push(bigEntry());
+    limit += 1;
+  }
+  const over = validateCampaignDocument({ ...created, pitchHistory: history });
+  assert.equal(over.ok, false);
+  assert.ok(over.errors.some((issue) => issue.code === "pitchHistory.too_large"));
 });
 
 test("raw model output text bounding keeps the cap, marker, and truncated flag", () => {

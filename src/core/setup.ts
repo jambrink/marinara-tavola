@@ -1,21 +1,13 @@
 import { codePointLength, codePointsAtMost, truncateCodePoints } from "./canonical.ts";
 import { CAMPAIGN_LIMITS, type CampaignPatchChange } from "./campaign.ts";
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
+import { PITCH_LIMITS } from "./limits.ts";
 import { trimAndTruncateModelText } from "./text.ts";
 
 // Pure Pitch and Guided setup parsing, salvage, and Confirm composition.
 // No I/O and no Node imports.
 
-export const PITCH_LIMITS = Object.freeze({
-  partMax: 400,
-  renderedMax: 1200,
-  directionsMin: 2,
-  directionsMax: 3,
-  previousRenderedMax: 1200,
-  previousPitchCut: 300,
-  feedbackMax: 2000,
-  feedbackCut: 500,
-});
+export { PITCH_LIMITS };
 
 export const GUIDED_LIMITS = Object.freeze({
   charactersMin: 3,

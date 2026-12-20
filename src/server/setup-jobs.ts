@@ -3,14 +3,22 @@ import {
   CAMPAIGN_RULES_VERSION,
   CAMPAIGN_SCHEMA_VERSION,
   RESERVED_CONNECTION_IDS,
+  isValidCampaignId,
   type Campaign,
+  type PitchHistoryEntry,
 } from "../core/campaign.ts";
-import { codePointsAtMost } from "../core/canonical.ts";
-import { isPlainObject, issue as coreIssue, type ValidationIssue } from "../core/issues.ts";
+import { canonicalJsonLength, codePointsAtMost } from "../core/canonical.ts";
+import {
+  isPlainObject,
+  isPositiveInteger,
+  issue as coreIssue,
+  type ValidationIssue,
+} from "../core/issues.ts";
 
 function issue(path: string, code: string): ValidationIssue {
   return coreIssue(path, code, "");
 }
+import { PITCH_HISTORY_LIMITS } from "../core/limits.ts";
 import {
   PITCH_LIMITS,
   GUIDED_LIMITS,
@@ -31,6 +39,7 @@ import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
   generateWithRepair,
+  modelInfoFromMetrics,
   type GenerationMetrics,
 } from "./generator.ts";
 import type {
@@ -39,12 +48,16 @@ import type {
   CapabilityResolvedLanguageModel,
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
-import { bodyTooLarge, invalidInput, jsonByteLength, type RouteResult } from "./http.ts";
+import { bodyTooLarge, invalidInput, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
 import { REQUEST_ID_PATTERN } from "./identity.ts";
+import type { JobManager } from "./jobs.ts";
+import type { CampaignQueue } from "./queue.ts";
+import type { TavolaDocumentStore } from "./store.ts";
 
 // Separate bounded in-memory setup job service for Guided Propose/Refine and
-// Pitch. These jobs write no durable documents and never lock a campaign's Turn
-// admission.
+// Pitch. It never locks a campaign's Turn admission. The only durable write is
+// the Debug pitch-history append to the Campaign, under the campaign queue,
+// before the opening.
 
 export const SETUP_BODY_MAX_BYTES = 32 * 1024;
 export const DEFAULT_SETUP_JOB_MAX = 32;
@@ -53,6 +66,7 @@ export const DEFAULT_SETUP_JOB_TTL_MS = 10 * 60 * 1000;
 export type SetupJobKind = "guided" | "pitch";
 export type SetupJobMode = "propose" | "refine" | "pitch";
 export type SetupJobStatus = "running" | "completed" | "failed" | "cancelled";
+export type SetupJobHistory = "recorded" | "off" | "full" | "failed";
 
 export interface SetupJobError {
   code: string;
@@ -87,6 +101,9 @@ export interface SetupJobView {
   elapsedMs: number;
   result?: SetupJobResult;
   metrics?: SetupJobMetrics;
+  history?: SetupJobHistory;
+  baseRevision?: number;
+  campaignRevision?: number;
   error?: SetupJobError;
 }
 
@@ -107,8 +124,19 @@ interface InternalSetupJob {
   controller: AbortController;
   result?: SetupJobResult;
   metrics?: SetupJobMetrics;
+  history?: SetupJobHistory;
+  baseRevision?: number;
+  campaignRevision?: number;
   error?: SetupJobError;
   promise: Promise<void>;
+}
+
+interface SetupJobOutcome {
+  result: SetupJobResult;
+  metrics: SetupJobMetrics;
+  history?: SetupJobHistory;
+  baseRevision?: number;
+  campaignRevision?: number;
 }
 
 function boundError(error: SetupJobError): SetupJobError {
@@ -124,8 +152,8 @@ function usageNumber(value: number | null): number | null {
   return Math.floor(Math.min(value, 1_000_000_000));
 }
 
-// Setup jobs are ephemeral and have no campaign debug setting. They do not
-// capture or return raw model output.
+// Client-visible setup metrics never include raw model output. A pitch job may
+// store bounded raw output in the durable pitch history entry when Debug is on.
 function metricsView(metrics: GenerationMetrics): SetupJobMetrics {
   return {
     modelName: (metrics.modelName || "unknown").slice(0, 200),
@@ -190,7 +218,7 @@ export class SetupJobManager {
     jobId: string;
     kind: SetupJobKind;
     mode: SetupJobMode;
-    execute: (signal: AbortSignal) => Promise<{ result: SetupJobResult; metrics: SetupJobMetrics }>;
+    execute: (signal: AbortSignal) => Promise<SetupJobOutcome>;
   }): { ok: true; jobId: string } | { ok: false; code: "too_many_jobs" } {
     this.prune();
     if (this.jobs.size >= this.maxJobs || this.jobs.has(input.jobId)) {
@@ -217,6 +245,9 @@ export class SetupJobManager {
         job.status = "completed";
         job.result = outcome.result;
         job.metrics = outcome.metrics;
+        if (outcome.history !== undefined) job.history = outcome.history;
+        if (outcome.baseRevision !== undefined) job.baseRevision = outcome.baseRevision;
+        if (outcome.campaignRevision !== undefined) job.campaignRevision = outcome.campaignRevision;
         this.finish(job);
       })
       .catch((error: unknown) => {
@@ -245,6 +276,9 @@ export class SetupJobManager {
       elapsedMs: Math.max(0, end - job.startedMs),
       ...(job.status === "completed" && job.result ? { result: job.result } : {}),
       ...(job.metrics ? { metrics: job.metrics } : {}),
+      ...(job.history !== undefined ? { history: job.history } : {}),
+      ...(job.baseRevision !== undefined ? { baseRevision: job.baseRevision } : {}),
+      ...(job.campaignRevision !== undefined ? { campaignRevision: job.campaignRevision } : {}),
       ...(job.error ? { error: boundError(job.error) } : {}),
     };
   }
@@ -417,6 +451,16 @@ function resolveConnectionError(result: RouteResult): RouteResult {
   return result;
 }
 
+function campaignRequired(): RouteResult {
+  return {
+    status: 400,
+    body: {
+      error: "campaign_required",
+      message: "Save the campaign before you start the Story pitch.",
+    },
+  };
+}
+
 function setupCampaign(fields: SetupFields, connectionId: string, now: string): Campaign {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
@@ -438,6 +482,7 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     lifecycle: "ready",
     savePoints: [],
     chapterSavePointSkips: [],
+    pitchHistory: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -457,6 +502,9 @@ export interface SetupJobServiceDeps {
   logger: CapabilityRuntimeLogger;
   now: () => string;
   uuid: () => string;
+  store: TavolaDocumentStore;
+  queue: CampaignQueue;
+  jobs: JobManager;
   manager?: SetupJobManager;
   managerOptions?: SetupJobManagerOptions;
 }
@@ -466,6 +514,9 @@ export class SetupJobService {
   private readonly logger: CapabilityRuntimeLogger;
   private readonly now: () => string;
   private readonly uuid: () => string;
+  private readonly store: TavolaDocumentStore;
+  private readonly queue: CampaignQueue;
+  private readonly jobs: JobManager;
   readonly manager: SetupJobManager;
 
   constructor(deps: SetupJobServiceDeps) {
@@ -473,7 +524,66 @@ export class SetupJobService {
     this.logger = deps.logger;
     this.now = deps.now;
     this.uuid = deps.uuid;
+    this.store = deps.store;
+    this.queue = deps.queue;
+    this.jobs = deps.jobs;
     this.manager = deps.manager ?? new SetupJobManager(deps.managerOptions ?? {});
+  }
+
+  private async appendPitchHistory(input: {
+    campaignId: string;
+    debugAtStart: boolean;
+    notes: string;
+    rendered: string;
+    model: ReturnType<typeof modelInfoFromMetrics>;
+  }): Promise<{
+    history: SetupJobHistory;
+    baseRevision?: number;
+    campaignRevision?: number;
+  }> {
+    if (!input.debugAtStart) return { history: "off" };
+    try {
+      return await this.queue.run(input.campaignId, async () => {
+        const read = await this.store.readCampaignRecord(input.campaignId);
+        if (!read.ok) return { history: "off" as const };
+        if (!read.campaign.storeRawModelOutput) return { history: "off" as const };
+        const progressRead = await this.store.readProgress(input.campaignId);
+        if (!progressRead.ok) return { history: "off" as const };
+        const progress = progressRead.progress;
+        if (progress && (progress.nodes.length > 0 || progress.inflight !== null)) {
+          return { history: "off" as const };
+        }
+        if (this.jobs.activeJobForCampaign(input.campaignId) !== null) {
+          return { history: "off" as const };
+        }
+        const now = this.now();
+        const entry: PitchHistoryEntry = {
+          at: now,
+          notes: input.notes,
+          pitch: input.rendered,
+          model: input.model,
+        };
+        const nextHistory = [...read.campaign.pitchHistory, entry];
+        const length = canonicalJsonLength(nextHistory);
+        if (length === null) return { history: "failed" as const };
+        if (length > PITCH_HISTORY_LIMITS.charactersMax) return { history: "full" as const };
+        const nextCampaign: Campaign = {
+          ...read.campaign,
+          pitchHistory: nextHistory,
+          updatedAt: now,
+        };
+        const baseRevision = read.record.revision;
+        const saved = await this.store.updateCampaign(nextCampaign, baseRevision, now);
+        if (!saved) return { history: "failed" as const };
+        return {
+          history: "recorded" as const,
+          baseRevision,
+          campaignRevision: saved.revision,
+        };
+      });
+    } catch {
+      return { history: "failed" };
+    }
   }
 
   private async resolveConnection(
@@ -671,6 +781,8 @@ export class SetupJobService {
     if (jsonByteLength(body) > SETUP_BODY_MAX_BYTES) return bodyTooLarge();
     if (!isPlainObject(body)) return invalidInput([issue("", "input.type")]);
     const allowed = [
+      "campaignId",
+      "expectedRevision",
       "connectionId",
       "planConnectionId",
       "fields",
@@ -727,6 +839,16 @@ export class SetupJobService {
     if (issues.length > 0 || !fields.ok || !chosen.ok || !checkedFeedback.ok) {
       return invalidInput(issues.length > 0 ? issues : [issue("", "input.type")]);
     }
+    const campaignId =
+      typeof body.campaignId === "string" && isValidCampaignId(body.campaignId) ? body.campaignId : null;
+    if (campaignId === null || !isPositiveInteger(body.expectedRevision)) return campaignRequired();
+    const campaignRead = await this.store.readCampaignRecord(campaignId);
+    if (!campaignRead.ok) {
+      if (campaignRead.reason === "not_found") return campaignRequired();
+      return unsupportedCampaign(campaignRead.reason);
+    }
+    if (campaignRead.campaign.lifecycle === "importing") return campaignRequired();
+    const debugAtStart = campaignRead.campaign.storeRawModelOutput;
     const resolvedNarrator = await this.resolveConnection(body.connectionId);
     if (!resolvedNarrator.ok) return resolveConnectionError(resolvedNarrator.result);
     const planned = await resolveRoleModel(
@@ -765,6 +887,9 @@ export class SetupJobService {
           {
             model: planned.model,
             signal,
+            promptTokenBudget: maxTokens,
+            promptCuts: fitted.cuts,
+            captureRawOutput: debugAtStart,
             buildFirstMessages: () => hostMessages(fitted.messages),
             buildRepairMessages: ({ previousOutput, formatErrors }) => {
               const repair = fitPitchMessages(input, {
@@ -793,6 +918,25 @@ export class SetupJobService {
             },
           },
         );
+        let history: {
+          history: SetupJobHistory;
+          baseRevision?: number;
+          campaignRevision?: number;
+        } = { history: "off" };
+        if (!signal.aborted) {
+          try {
+            const model = modelInfoFromMetrics(outcome.metrics, debugAtStart);
+            history = await this.appendPitchHistory({
+              campaignId,
+              debugAtStart,
+              notes: previousPitch === null ? "" : checkedFeedback.feedback,
+              rendered: outcome.result.rendered,
+              model,
+            });
+          } catch {
+            history = { history: "failed" };
+          }
+        }
         return {
           result: {
             kind: "pitch",
@@ -801,6 +945,7 @@ export class SetupJobService {
             warnings: outcome.result.warnings,
           },
           metrics: metricsView(outcome.metrics),
+          ...history,
         };
       },
     });

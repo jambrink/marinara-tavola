@@ -58,6 +58,7 @@ export interface CampaignDraftState {
   narratorConnectionId: string | null;
   recordsConnectionId: string | null;
   planConnectionId: string | null;
+  storeRawModelOutput: boolean;
 }
 
 export interface CampaignDraftSource extends CampaignFieldsShape {
@@ -149,6 +150,7 @@ export function emptyCampaignDraft(): CampaignDraftState {
     narratorConnectionId: null,
     recordsConnectionId: null,
     planConnectionId: null,
+    storeRawModelOutput: true,
   };
 }
 
@@ -217,6 +219,7 @@ export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState
     narratorConnectionId: normalizeCampaignConnectionId(source.narratorConnectionId),
     recordsConnectionId: normalizeCampaignConnectionId(source.recordsConnectionId ?? null),
     planConnectionId: normalizeCampaignConnectionId(source.planConnectionId ?? null),
+    storeRawModelOutput: campaignStoreRawOutput(source),
   };
 }
 
@@ -235,6 +238,7 @@ export function serializeCampaignDraft(draft: CampaignDraftState): string {
     narratorConnectionId: connection,
     recordsConnectionId: recordsConnection,
     planConnectionId: planConnection,
+    storeRawModelOutput: draft.storeRawModelOutput !== false,
   });
 }
 
@@ -259,6 +263,7 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId),
     recordsConnectionId: normalizeCampaignConnectionId(parsed.recordsConnectionId),
     planConnectionId: normalizeCampaignConnectionId(parsed.planConnectionId),
+    storeRawModelOutput: parsed.storeRawModelOutput !== false,
   };
 }
 
@@ -350,10 +355,76 @@ export function applyPendingStoreRawOutputChange(
 
 export const STORE_RAW_MODEL_OUTPUT_LABEL = "Store raw model output";
 export const STORE_RAW_MODEL_OUTPUT_HELP =
-  "Store raw model text from each call for History GM notes. Tavola never stores prompt text. Each stored output is at most 8000 Unicode code points, including the truncation marker.";
+  "Store raw model text from each call for History GM notes, and every Story pitch with your rewrite notes. Tavola never stores prompt text. Each stored output is at most 8000 Unicode code points, including the truncation marker.";
 
 export function campaignStoreRawOutput(stored: { storeRawModelOutput?: unknown }): boolean {
   return stored.storeRawModelOutput !== false;
+}
+
+export interface SetupCampaignCreateInput extends CampaignFieldsShape {
+  narratorConnectionId: string | null;
+  recordsConnectionId: string | null;
+  planConnectionId: string | null;
+  openingPlan: string;
+  storeRawModelOutput: boolean;
+}
+
+// Create body for a setup draft. The Debug choice is part of the draft.
+export function buildSetupCreateInput(
+  draft: CampaignDraftState,
+  openingPlan: string,
+): SetupCampaignCreateInput {
+  return {
+    ...draft.fields,
+    narratorConnectionId: draft.narratorConnectionId,
+    recordsConnectionId: draft.recordsConnectionId,
+    planConnectionId: draft.planConnectionId,
+    openingPlan,
+    storeRawModelOutput: draft.storeRawModelOutput !== false,
+  };
+}
+
+export interface SetupCampaignPatch extends Partial<CampaignFieldsShape> {
+  expectedRevision: number;
+  narratorConnectionId?: string | null;
+  recordsConnectionId?: string | null;
+  planConnectionId?: string | null;
+  openingPlan?: string;
+  storeRawModelOutput?: boolean;
+}
+
+// Setup draft PATCH change detection, including the Debug choice.
+export function buildSetupPatchInput(
+  campaign: CampaignDraftSource & { openingPlan?: string },
+  draft: CampaignDraftState,
+  revision: number,
+  openingPlan: string,
+): { patch: SetupCampaignPatch; changeCount: number } {
+  const base = campaignToDraft(campaign);
+  const changes = changedCampaignFields(base.fields, draft.fields);
+  const patch: SetupCampaignPatch = { expectedRevision: revision, ...changes };
+  let changeCount = Object.keys(changes).length;
+  if (draft.narratorConnectionId !== base.narratorConnectionId) {
+    patch.narratorConnectionId = draft.narratorConnectionId;
+    changeCount += 1;
+  }
+  if ((draft.recordsConnectionId ?? null) !== base.recordsConnectionId) {
+    patch.recordsConnectionId = draft.recordsConnectionId;
+    changeCount += 1;
+  }
+  if ((draft.planConnectionId ?? null) !== base.planConnectionId) {
+    patch.planConnectionId = draft.planConnectionId;
+    changeCount += 1;
+  }
+  if (openingPlan !== (campaign.openingPlan ?? "")) {
+    patch.openingPlan = openingPlan;
+    changeCount += 1;
+  }
+  if ((draft.storeRawModelOutput !== false) !== base.storeRawModelOutput) {
+    patch.storeRawModelOutput = draft.storeRawModelOutput !== false;
+    changeCount += 1;
+  }
+  return { patch, changeCount };
 }
 
 export interface SettingsDisplayValues {
@@ -3525,6 +3596,7 @@ export interface GmModelSource {
   promptCharacters?: unknown;
   promptTokenBudget?: unknown;
   promptCuts?: unknown;
+  rawOutputs?: unknown;
 }
 
 export interface GmModelDisplay {
@@ -3645,6 +3717,101 @@ export function gmRawOutputDisplay(
     });
   }
   return entries;
+}
+
+export const PITCH_HISTORY_FULL_NOTICE = "The pitch history is full. This version was not added.";
+export const PITCH_HISTORY_FAILED_NOTICE = "This pitch version could not be added to the pitch history.";
+
+// One muted notice line for a pitch job history outcome. Recorded and off show
+// no notice.
+export function pitchHistoryNotice(history: unknown): string | null {
+  if (history === "full") return PITCH_HISTORY_FULL_NOTICE;
+  if (history === "failed") return PITCH_HISTORY_FAILED_NOTICE;
+  return null;
+}
+
+export interface PitchCompletionRevisionSource {
+  baseRevision?: unknown;
+  campaignRevision?: unknown;
+}
+
+export type PitchCompletionRevisionResult =
+  | { action: "none" }
+  | { action: "adopt"; revision: number }
+  | { action: "conflict"; currentRevision: number | null };
+
+// Adopts the campaign revision written by a recorded pitch history append when
+// the client still holds the revision the job started from. Any other base
+// revision means another tab saved during the job.
+export function pitchCompletionRevision(
+  clientRevision: number | null,
+  view: PitchCompletionRevisionSource | null | undefined,
+): PitchCompletionRevisionResult {
+  const baseRevision =
+    view && typeof view.baseRevision === "number" && Number.isInteger(view.baseRevision)
+      ? view.baseRevision
+      : null;
+  const campaignRevision =
+    view && typeof view.campaignRevision === "number" && Number.isInteger(view.campaignRevision)
+      ? view.campaignRevision
+      : null;
+  if (baseRevision === null || campaignRevision === null) return { action: "none" };
+  if (clientRevision !== null && baseRevision === clientRevision) {
+    return { action: "adopt", revision: campaignRevision };
+  }
+  return { action: "conflict", currentRevision: campaignRevision };
+}
+
+export interface PitchHistoryRowDisplay {
+  version: number;
+  atText: string;
+  modelText: string;
+  elapsedText: string;
+  tokensText: string;
+  notesText: string;
+  pitch: string;
+  rawOutputs: GmRawOutputEntryDisplay[];
+  marksOpening: boolean;
+}
+
+// Shared pitch history rows, newest first. Version numbers are the stored
+// position plus one, so a rewrite keeps its version when the list grows.
+export function pitchHistoryRowDisplays(
+  entries: unknown,
+  openingPlan?: string | null,
+): PitchHistoryRowDisplay[] {
+  if (!Array.isArray(entries)) return [];
+  const rows: PitchHistoryRowDisplay[] = [];
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const raw = entries[index];
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as {
+      at?: unknown;
+      notes?: unknown;
+      pitch?: unknown;
+      model?: GmModelSource | null;
+    };
+    const pitch = typeof entry.pitch === "string" ? entry.pitch : "";
+    const notes = typeof entry.notes === "string" ? entry.notes : "";
+    const model = gmModelDisplay(entry.model ?? null);
+    const provider = model?.providerImplementation;
+    rows.push({
+      version: index + 1,
+      atText: typeof entry.at === "string" && entry.at.length > 0 ? entry.at : GM_NOT_RECORDED,
+      modelText: model ? (provider ? `${model.modelName} (${provider})` : model.modelName) : GM_NOT_RECORDED,
+      elapsedText: model ? model.latencyText : GM_NOT_RECORDED,
+      tokensText: model ? model.tokensText : GM_NOT_RECORDED,
+      notesText: notes.trim().length > 0 ? notes : "First pitch",
+      pitch,
+      rawOutputs: gmRawOutputDisplay(entry.model ?? null),
+      marksOpening:
+        typeof openingPlan === "string" &&
+        openingPlan.length > 0 &&
+        pitch.length > 0 &&
+        pitch === openingPlan,
+    });
+  }
+  return rows;
 }
 
 export function checkDecisionStatusLabel(status: unknown): string {

@@ -279,6 +279,7 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     lifecycle: "ready",
     savePoints: [],
     chapterSavePointSkips: [],
+    pitchHistory: [],
     createdAt: NOW,
     updatedAt: NOW,
   };

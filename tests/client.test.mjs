@@ -189,6 +189,7 @@ import {
   settingsHasPlanConnectionChange,
   settingsHasRecordsConnectionChange,
   settingsHasStoreRawOutputChange,
+  STORE_RAW_MODEL_OUTPUT_HELP,
   STORE_RAW_MODEL_OUTPUT_LABEL,
   storyInlineSegments,
   storyParagraphs,
@@ -217,6 +218,8 @@ import {
 import {
   buildGuidedSetupInput,
   buildPitchSetupInput,
+  buildSetupCreateInput,
+  buildSetupPatchInput,
   decideSetupJobResume,
   formatPromptCharacters,
   formatPromptCuts,
@@ -229,8 +232,13 @@ import {
   parseGuidedJobProposal,
   parsePitchJobResult,
   parseStoredSetupScratch,
+  pitchCompletionRevision,
   pitchDraftLabel,
   pitchErrorPlacement,
+  pitchHistoryNotice,
+  pitchHistoryRowDisplays,
+  PITCH_HISTORY_FAILED_NOTICE,
+  PITCH_HISTORY_FULL_NOTICE,
   planCallStatusLabel,
   planCallTriggerLabel,
   serializeSetupScratch,
@@ -561,6 +569,7 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
     narratorConnectionId: null,
     recordsConnectionId: null,
     planConnectionId: null,
+    storeRawModelOutput: true,
   });
   const withRecords = campaignToDraft({
     ...fields,
@@ -3731,6 +3740,130 @@ test("raw model output setting stays pending on its own and builds a boolean pat
   assert.equal(buildSettingsStoreRawOutputPatch(stored, same, 4), null);
   const storedOff = { ...stored, storeRawModelOutput: false };
   assert.equal(buildSettingsStoreRawOutputPatch(storedOff, same, 4)?.storeRawModelOutput, true);
+});
+
+test("setup draft carries Debug through session storage, create body, and patch detection", () => {
+  assert.equal(
+    STORE_RAW_MODEL_OUTPUT_HELP,
+    "Store raw model text from each call for History GM notes, and every Story pitch with your rewrite notes. Tavola never stores prompt text. Each stored output is at most 8000 Unicode code points, including the truncation marker.",
+  );
+  const draft = emptyCampaignDraft();
+  assert.equal(draft.storeRawModelOutput, true);
+  assert.equal(
+    campaignToDraft({ ...fullFields(), narratorConnectionId: "conn-1" }).storeRawModelOutput,
+    true,
+  );
+  assert.equal(
+    campaignToDraft({ ...fullFields(), narratorConnectionId: "conn-1", storeRawModelOutput: false })
+      .storeRawModelOutput,
+    false,
+  );
+  const off = {
+    ...draft,
+    fields: fullFields(),
+    narratorConnectionId: "conn-1",
+    storeRawModelOutput: false,
+  };
+  assert.equal(parseStoredCampaignDraft(serializeCampaignDraft(off)).storeRawModelOutput, false);
+  assert.equal(
+    parseStoredCampaignDraft(JSON.stringify({ fields: { title: "Older draft" } })).storeRawModelOutput,
+    true,
+  );
+  const create = buildSetupCreateInput(off, "Start: A flooded quay.");
+  assert.equal(create.storeRawModelOutput, false);
+  assert.equal(create.openingPlan, "Start: A flooded quay.");
+  assert.equal(create.title, "Flooded City");
+  assert.equal(create.narratorConnectionId, "conn-1");
+
+  const campaign = {
+    ...fullFields(),
+    narratorConnectionId: "conn-1",
+    recordsConnectionId: null,
+    planConnectionId: null,
+    openingPlan: "Start: A flooded quay.",
+    storeRawModelOutput: true,
+  };
+  const base = campaignToDraft(campaign);
+  const unchanged = buildSetupPatchInput(campaign, base, 5, "Start: A flooded quay.");
+  assert.equal(unchanged.changeCount, 0);
+  assert.deepEqual(unchanged.patch, { expectedRevision: 5 });
+  const debugPatch = buildSetupPatchInput(
+    campaign,
+    { ...base, storeRawModelOutput: false },
+    5,
+    "Start: A flooded quay.",
+  );
+  assert.equal(debugPatch.changeCount, 1);
+  assert.deepEqual(debugPatch.patch, { expectedRevision: 5, storeRawModelOutput: false });
+  const pitchPatch = buildSetupPatchInput(campaign, base, 5, "Start: A new quay.");
+  assert.equal(pitchPatch.changeCount, 1);
+  assert.deepEqual(pitchPatch.patch, { expectedRevision: 5, openingPlan: "Start: A new quay." });
+});
+
+test("pitch completion revision helper adopts on a match, conflicts on a mismatch, and maps notices", () => {
+  assert.deepEqual(pitchCompletionRevision(4, { baseRevision: 4, campaignRevision: 5 }), {
+    action: "adopt",
+    revision: 5,
+  });
+  assert.deepEqual(pitchCompletionRevision(4, { baseRevision: 5, campaignRevision: 6 }), {
+    action: "conflict",
+    currentRevision: 6,
+  });
+  assert.deepEqual(pitchCompletionRevision(4, { history: "off" }), { action: "none" });
+  assert.deepEqual(pitchCompletionRevision(4, { history: "full" }), { action: "none" });
+  assert.deepEqual(pitchCompletionRevision(null, { baseRevision: 4, campaignRevision: 5 }), {
+    action: "conflict",
+    currentRevision: 5,
+  });
+  assert.equal(PITCH_HISTORY_FULL_NOTICE, "The pitch history is full. This version was not added.");
+  assert.equal(PITCH_HISTORY_FAILED_NOTICE, "This pitch version could not be added to the pitch history.");
+  assert.equal(pitchHistoryNotice("full"), PITCH_HISTORY_FULL_NOTICE);
+  assert.equal(pitchHistoryNotice("failed"), PITCH_HISTORY_FAILED_NOTICE);
+  assert.equal(pitchHistoryNotice("recorded"), null);
+  assert.equal(pitchHistoryNotice("off"), null);
+  assert.equal(pitchHistoryNotice(undefined), null);
+});
+
+test("pitch history rows list newest first with version, notes, metrics, raw output, and opening marker", () => {
+  const rows = pitchHistoryRowDisplays(
+    [
+      {
+        at: "2026-12-17T00:00:00.000Z",
+        notes: "",
+        pitch: "Start: First quay.",
+        model: {
+          modelName: "Kestrel 3",
+          providerImplementation: "provider-a",
+          usage: { promptTokens: 10, outputTokens: 20, reasoningTokens: null },
+          latencyMs: 5,
+          rawOutputs: [{ attempt: "first", text: "RAW_FIRST", truncated: false }],
+        },
+      },
+      {
+        at: "2026-12-17T00:01:00.000Z",
+        notes: "Keep the tide.",
+        pitch: "Start: Second quay.",
+        model: { modelName: "Kestrel 4", latencyMs: 7 },
+      },
+    ],
+    "Start: Second quay.",
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].version, 2);
+  assert.equal(rows[0].notesText, "Keep the tide.");
+  assert.equal(rows[0].modelText, "Kestrel 4");
+  assert.equal(rows[0].elapsedText, "7 ms");
+  assert.equal(rows[0].marksOpening, true);
+  assert.equal(rows[0].pitch, "Start: Second quay.");
+  assert.equal(rows[1].version, 1);
+  assert.equal(rows[1].notesText, "First pitch");
+  assert.equal(rows[1].modelText, "Kestrel 3 (provider-a)");
+  assert.equal(rows[1].elapsedText, "5 ms");
+  assert.equal(rows[1].tokensText, "Prompt 10, output 20, reasoning not reported");
+  assert.equal(rows[1].rawOutputs.length, 1);
+  assert.equal(rows[1].rawOutputs[0].text, "RAW_FIRST");
+  assert.equal(rows[1].marksOpening, false);
+  assert.deepEqual(pitchHistoryRowDisplays(null, "x"), []);
 });
 
 test("collapsed GM raw output display maps attempts and bounds entries", () => {

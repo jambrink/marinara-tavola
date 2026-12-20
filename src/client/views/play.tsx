@@ -2746,6 +2746,7 @@ export function PlayView({
                   headRequestId={headRequestId}
                   gmNotesOn={gmNotesOn}
                   onGmNotesChange={setGmNotesOn}
+                  openingPlan={detail.campaign?.openingPlan ?? null}
                   locked={correctionFormsLocked({ turnJobActive, regeneratePending: regenerateWaiting })}
                   onRefreshHead={refreshDetail}
                   onAnnounce={onAnnounce}

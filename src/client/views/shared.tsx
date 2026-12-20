@@ -11,7 +11,9 @@ import {
   connectionModelLabel,
   connectionValueLabel,
   formatIssue,
+  GM_RAW_OUTPUT_LABEL,
   normalizeBackupError,
+  pitchHistoryRowDisplays,
   recordsModelDisplayLabel,
   storyParagraphs,
   type CampaignTextField,
@@ -170,6 +172,104 @@ export function ConnectionModelLines({
         <span data-testid={`${testIdPrefix}-records-model`}>{records}</span>
       </p>
     </div>
+  );
+}
+
+export function PitchHistorySection({
+  entries,
+  openingPlan = null,
+  testIdPrefix,
+}: {
+  entries: unknown;
+  openingPlan?: string | null;
+  testIdPrefix: string;
+}) {
+  const rows = pitchHistoryRowDisplays(entries, openingPlan);
+  return (
+    <details className="tavola-details" data-testid={`${testIdPrefix}-pitch-history`}>
+      <summary>Pitch history</summary>
+      {rows.length === 0 ? (
+        <p className="tavola-muted" data-testid={`${testIdPrefix}-pitch-history-empty`}>
+          No pitch history is recorded.
+        </p>
+      ) : (
+        <div className="tavola-stack">
+          {rows.map((row) => (
+            <details
+              className="tavola-details"
+              key={row.version}
+              data-testid={`${testIdPrefix}-pitch-history-version-${row.version}`}
+            >
+              <summary>
+                Version {row.version}
+                {row.marksOpening ? (
+                  <span
+                    className="tavola-label"
+                    data-testid={`${testIdPrefix}-pitch-history-opening-${row.version}`}
+                  >
+                    {" "}
+                    — Opening pitch
+                  </span>
+                ) : null}
+              </summary>
+              <dl className="tavola-dl">
+                <div>
+                  <dt>Time</dt>
+                  <dd data-testid={`${testIdPrefix}-pitch-history-time-${row.version}`}>{row.atText}</dd>
+                </div>
+                <div>
+                  <dt>Model</dt>
+                  <dd data-testid={`${testIdPrefix}-pitch-history-model-${row.version}`}>{row.modelText}</dd>
+                </div>
+                <div>
+                  <dt>Elapsed time</dt>
+                  <dd data-testid={`${testIdPrefix}-pitch-history-elapsed-${row.version}`}>
+                    {row.elapsedText}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Tokens</dt>
+                  <dd data-testid={`${testIdPrefix}-pitch-history-tokens-${row.version}`}>
+                    {row.tokensText}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Notes</dt>
+                  <dd data-testid={`${testIdPrefix}-pitch-history-notes-${row.version}`}>{row.notesText}</dd>
+                </div>
+              </dl>
+              <pre
+                className="tavola-pitch"
+                data-testid={`${testIdPrefix}-pitch-history-pitch-${row.version}`}
+              >
+                {row.pitch}
+              </pre>
+              {row.rawOutputs.length > 0 ? (
+                <details
+                  className="tavola-details"
+                  data-testid={`${testIdPrefix}-pitch-history-raw-${row.version}`}
+                >
+                  <summary>{GM_RAW_OUTPUT_LABEL}</summary>
+                  <dl className="tavola-dl">
+                    {row.rawOutputs.map((entry, index) => (
+                      <div key={`${entry.label}:${index}`}>
+                        <dt>
+                          {entry.label}
+                          {entry.truncated ? " (truncated)" : ""}
+                        </dt>
+                        <dd data-testid={`${testIdPrefix}-pitch-history-raw-text-${row.version}-${index}`}>
+                          {entry.text}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+              ) : null}
+            </details>
+          ))}
+        </div>
+      )}
+    </details>
   );
 }
 

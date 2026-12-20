@@ -472,6 +472,13 @@ export interface TurnPlansCauseEntry {
   segments: number;
 }
 
+export interface PitchHistoryEntryView {
+  at: string;
+  notes: string;
+  pitch: string;
+  model: TurnModelView;
+}
+
 export interface TurnPlansView {
   headTurnId: string | null;
   headRequestId: string | null;
@@ -491,6 +498,7 @@ export interface TurnPlansView {
   causeLog?: TurnPlansCauseEntry[];
   carriedEvents?: TurnPlansCarriedEvent[];
   pendingCheck?: TurnPlansPendingCheck | null;
+  pitchHistory?: PitchHistoryEntryView[];
 }
 
 export interface TurnGmTiming {
@@ -955,6 +963,8 @@ export type SetupJobResult =
   | { kind: "guided"; proposal: GuidedProposal; warnings: string[] }
   | { kind: "pitch"; pitch: PitchParts; rendered: string; warnings: string[] };
 
+export type SetupJobHistory = "recorded" | "off" | "full" | "failed";
+
 export interface SetupJobView {
   jobId: string;
   kind: "guided" | "pitch";
@@ -964,6 +974,9 @@ export interface SetupJobView {
   elapsedMs: number;
   result?: SetupJobResult;
   metrics?: SetupJobMetrics;
+  history?: SetupJobHistory | string;
+  baseRevision?: number;
+  campaignRevision?: number;
   error?: { code: string; message: string };
 }
 
@@ -985,6 +998,8 @@ export interface GuidedSetupRequest {
 }
 
 export interface PitchSetupRequest {
+  campaignId: string;
+  expectedRevision: number;
   connectionId: string;
   planConnectionId?: string | null;
   fields: CampaignFieldsShape;

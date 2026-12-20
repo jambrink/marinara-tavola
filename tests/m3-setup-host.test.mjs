@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { canonicalJson } from "../src/core/canonical.ts";
+import { PITCH_HISTORY_LIMITS } from "../src/core/limits.ts";
 import { CHILD_SAFETY_RULE } from "../src/core/prompt.ts";
+import { promptTokenBudget } from "../src/core/prompt-base.ts";
 import {
   createCampaign,
   createHost,
@@ -10,7 +13,7 @@ import {
   openingRecordsReply,
   scriptedChat,
 } from "./host-kit.mjs";
-import { responseOk, waitForCondition, waitForJob } from "./fake-host.mjs";
+import { defaultPlanReply, responseOk, waitForCondition, waitForJob } from "./fake-host.mjs";
 
 function chatKinds() {
   return (messages) => messages.find((message) => message.role === "system")?.content ?? "";
@@ -40,6 +43,20 @@ function pitchBody(overrides = {}) {
     },
     ...overrides,
   };
+}
+
+function pitchReply(overrides = {}) {
+  return {
+    start: "A flooded quay.",
+    hook: "The locks stay shut.",
+    play: "Find who holds the key.",
+    directions: ["Follow the ledger.", "Watch the tide."],
+    ...overrides,
+  };
+}
+
+function startPitch(host, campaignId, expectedRevision, overrides = {}) {
+  return host.invoke("POST", "/setup-jobs/pitch", pitchBody({ campaignId, expectedRevision, ...overrides }));
 }
 
 function guidedBody(overrides = {}) {
@@ -186,10 +203,14 @@ test("Pitch setup returns rendered pitch, validates inputs, and exposes typed er
       }),
   });
   const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const draft = await createCampaign(host);
+  const pitchFields = { campaignId: draft.campaign.id, expectedRevision: draft.revision };
+  const createsBefore = host.documents.calls.create;
   const started = await host.invoke(
     "POST",
     "/setup-jobs/pitch",
     pitchBody({
+      ...pitchFields,
       chosenCharacter: {
         name: "Mira",
         description: "A ferry pilot.",
@@ -216,14 +237,18 @@ test("Pitch setup returns rendered pitch, validates inputs, and exposes typed er
   assert.match(prompt, /Chosen Drives:\nDrives: Protect the lower district/u);
   assert.match(prompt, /Previous pitch:\nStart: Old quay\./u);
   assert.match(prompt, /Player feedback:\nMore mystery\./u);
-  assert.equal(host.documents.calls.create, 0);
+  assert.equal(host.documents.calls.create, createsBefore);
 
-  const badField = await host.invoke("POST", "/setup-jobs/pitch", pitchBody({ fields: { title: "" } }));
+  const badField = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ ...pitchFields, fields: { title: "" } }),
+  );
   assert.equal(badField.status, 400);
   const missingConnection = await host.invoke(
     "POST",
     "/setup-jobs/pitch",
-    pitchBody({ connectionId: "missing" }),
+    pitchBody({ ...pitchFields, connectionId: "missing" }),
   );
   assert.equal(missingConnection.status, 409, JSON.stringify(missingConnection.body));
   assert.equal(missingConnection.body.error, "connection_unavailable");
@@ -245,10 +270,12 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
     "conn-1": { chat, model: "narrator-model" },
     "conn-planning": { chat, model: "planning-model" },
   });
+  const draft = await createCampaign(host);
+  const pitchFields = { campaignId: draft.campaign.id, expectedRevision: draft.revision };
   const planned = await host.invoke(
     "POST",
     "/setup-jobs/pitch",
-    pitchBody({ planConnectionId: "conn-planning" }),
+    pitchBody({ ...pitchFields, planConnectionId: "conn-planning" }),
   );
   assert.equal(planned.status, 202, JSON.stringify(planned.body));
   const plannedSettled = await waitSetup(host, planned.body.jobId);
@@ -256,7 +283,7 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
   assert.equal(plannedSettled.body.metrics.modelName, "planning-model");
   assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-planning");
 
-  const fallback = await host.invoke("POST", "/setup-jobs/pitch", pitchBody());
+  const fallback = await host.invoke("POST", "/setup-jobs/pitch", pitchBody(pitchFields));
   assert.equal(fallback.status, 202, JSON.stringify(fallback.body));
   const fallbackSettled = await waitSetup(host, fallback.body.jobId);
   assert.equal(fallbackSettled.body.status, "completed", JSON.stringify(fallbackSettled.body));
@@ -266,7 +293,7 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
   const sameAsNarrator = await host.invoke(
     "POST",
     "/setup-jobs/pitch",
-    pitchBody({ planConnectionId: "conn-1" }),
+    pitchBody({ ...pitchFields, planConnectionId: "conn-1" }),
   );
   assert.equal(sameAsNarrator.status, 202, JSON.stringify(sameAsNarrator.body));
   await waitSetup(host, sameAsNarrator.body.jobId);
@@ -275,7 +302,7 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
   const missing = await host.invoke(
     "POST",
     "/setup-jobs/pitch",
-    pitchBody({ planConnectionId: "missing-planning" }),
+    pitchBody({ ...pitchFields, planConnectionId: "missing-planning" }),
   );
   assert.equal(missing.status, 409, JSON.stringify(missing.body));
   assert.equal(missing.body.error, "connection_unavailable");
@@ -283,7 +310,11 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
     missing.body.message,
     "The selected Planning connection is not available. Choose another saved Connection.",
   );
-  const invalid = await host.invoke("POST", "/setup-jobs/pitch", pitchBody({ planConnectionId: "random" }));
+  const invalid = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ ...pitchFields, planConnectionId: "random" }),
+  );
   assert.equal(invalid.status, 400, JSON.stringify(invalid.body));
 
   host.models.calls.chatInputs.length = 0;
@@ -356,7 +387,10 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
     },
   );
 
-  const setup = await host.invoke("POST", "/setup-jobs/pitch", pitchBody());
+  const draft = await createCampaign(host);
+  const campaignId = draft.campaign.id;
+  const firstPitchBody = pitchBody({ campaignId, expectedRevision: draft.revision });
+  const setup = await host.invoke("POST", "/setup-jobs/pitch", firstPitchBody);
   assert.equal(setup.status, 202, JSON.stringify(setup.body));
   const setupJobId = setup.body.jobId;
   const running = await host.invoke("GET", `/setup-jobs/${setupJobId}`);
@@ -364,8 +398,6 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
   assert.equal(running.body.status, "running");
   assert.ok(pendingSystem !== null);
 
-  const created = await createCampaign(host);
-  const campaignId = created.campaign.id;
   assert.equal(host.service.jobs.activeJobForCampaign(campaignId), null);
   const opened = await openCampaign(host, campaignId, "req-open-while-setup");
   assert.equal(opened.turnId.startsWith("tavola:turn:"), true);
@@ -390,7 +422,7 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
   assert.equal(afterCancel.body.status, "cancelled");
 
   pendingSystem = "already-used";
-  const second = await host.invoke("POST", "/setup-jobs/pitch", pitchBody());
+  const second = await host.invoke("POST", "/setup-jobs/pitch", firstPitchBody);
   assert.equal(second.status, 202, JSON.stringify(second.body));
   const settled = await waitSetup(host, second.body.jobId);
   assert.equal(settled.body.status, "completed");
@@ -416,7 +448,12 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
     { "conn-1": { chat: abortChat } },
     { setupJobManagerOptions: { ttlMs: 50, now: () => clock } },
   );
-  const slow = await host2.invoke("POST", "/setup-jobs/pitch", pitchBody());
+  const draft2 = await createCampaign(host2);
+  const slow = await host2.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ campaignId: draft2.campaign.id, expectedRevision: draft2.revision }),
+  );
   assert.equal(slow.status, 202);
   const slowRunning = await host2.invoke("GET", `/setup-jobs/${slow.body.jobId}`);
   assert.equal(slowRunning.body.status, "running");
@@ -478,11 +515,19 @@ test("draft pitch saves before opening, fresh opening needs it, and PATCH refuse
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.campaign.openingPlan, savedPitch);
 
-  const started = await host.invoke("POST", "/setup-jobs/pitch", pitchBody());
+  const started = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ campaignId: draftId, expectedRevision: saved.body.revision }),
+  );
   assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settledPitch = await waitSetup(host, started.body.jobId);
+  assert.equal(settledPitch.body.status, "completed", JSON.stringify(settledPitch.body));
+  assert.equal(settledPitch.body.history, "recorded");
+  const currentRevision = host.documents.peek(draftId).revision;
   const opened = await openCampaign(host, draftId, "req-open");
   const locked = await host.invoke("PATCH", `/campaigns/${draftId}`, {
-    expectedRevision: saved.body.revision,
+    expectedRevision: currentRevision,
     openingPlan: "A different pitch after opening.",
   });
   assert.equal(locked.status, 409, JSON.stringify(locked.body));
@@ -490,7 +535,7 @@ test("draft pitch saves before opening, fresh opening needs it, and PATCH refuse
   assert.equal(locked.body.message, "The Story pitch is locked after the opening.");
   const unchanged = host.documents.peek(draftId);
   assert.equal(unchanged.data.openingPlan, savedPitch);
-  assert.equal(unchanged.revision, saved.body.revision);
+  assert.equal(unchanged.revision, currentRevision);
   assert.equal(host.documents.peek(opened.turnId).data.stateAfter.plan.hook, "Hidden hook.");
 });
 
@@ -557,4 +602,327 @@ test("an in-flight opening locks the Story pitch before commit", async (t) => {
   const planText = planCall.messages.map((message) => message.content).join("\n");
   assert.match(planText, new RegExp(originalPitch));
   assert.equal(planText.includes("A different pitch"), false);
+});
+
+test("pitch history records Debug-on first and rewrite pitches with notes, model, budget, and raw output", async (t) => {
+  const replies = [
+    responseOk(pitchReply({ start: "First quay start." })),
+    responseOk(pitchReply({ start: "Second quay start." })),
+  ];
+  let index = 0;
+  const chat = scriptedChat({ pitch: () => replies[Math.min(index++, replies.length - 1)] });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const draft = await createCampaign(host);
+  const campaignId = draft.campaign.id;
+  const expectedBudget = promptTokenBudget({ maxContext: 20000, maxOutputTokens: 8192 });
+  const first = await startPitch(host, campaignId, draft.revision);
+  assert.equal(first.status, 202, JSON.stringify(first.body));
+  const firstSettled = await waitSetup(host, first.body.jobId);
+  assert.equal(firstSettled.body.status, "completed", JSON.stringify(firstSettled.body));
+  assert.equal(firstSettled.body.history, "recorded");
+  assert.equal(firstSettled.body.baseRevision, draft.revision);
+  assert.equal(firstSettled.body.campaignRevision, draft.revision + 1);
+  assert.equal("rawOutputs" in firstSettled.body.metrics, false);
+  assert.equal(JSON.stringify(firstSettled.body.metrics).includes("First quay start."), false);
+
+  const afterFirst = host.documents.peek(campaignId);
+  assert.equal(afterFirst.revision, firstSettled.body.campaignRevision);
+  assert.equal(afterFirst.data.pitchHistory.length, 1);
+  const firstEntry = afterFirst.data.pitchHistory[0];
+  assert.equal(firstEntry.notes, "");
+  assert.equal(firstEntry.pitch, firstSettled.body.result.rendered);
+  assert.equal(firstEntry.model.modelName, "fake-model");
+  assert.equal(firstEntry.model.providerImplementation, "FakeProvider");
+  assert.equal(firstEntry.model.promptTokenBudget, expectedBudget);
+  assert.deepEqual(firstEntry.model.promptCuts, []);
+  assert.equal(firstEntry.model.rawOutputs.length, 1);
+  assert.equal(firstEntry.model.rawOutputs[0].attempt, "first");
+  assert.equal(firstEntry.model.rawOutputs[0].text, replies[0].content);
+  assert.equal(firstEntry.model.rawOutputs[0].truncated, false);
+  assert.ok(typeof firstEntry.at === "string" && !Number.isNaN(Date.parse(firstEntry.at)));
+
+  const second = await startPitch(host, campaignId, firstSettled.body.campaignRevision, {
+    previousPitch: firstSettled.body.result.rendered,
+    feedback: "More mystery.",
+  });
+  assert.equal(second.status, 202, JSON.stringify(second.body));
+  const secondSettled = await waitSetup(host, second.body.jobId);
+  assert.equal(secondSettled.body.status, "completed", JSON.stringify(secondSettled.body));
+  assert.equal(secondSettled.body.history, "recorded");
+  assert.equal(secondSettled.body.baseRevision, firstSettled.body.campaignRevision);
+  assert.equal(secondSettled.body.campaignRevision, firstSettled.body.campaignRevision + 1);
+  const afterSecond = host.documents.peek(campaignId);
+  assert.equal(afterSecond.data.pitchHistory.length, 2);
+  const secondEntry = afterSecond.data.pitchHistory[1];
+  assert.equal(secondEntry.notes, "More mystery.");
+  assert.equal(secondEntry.pitch, secondSettled.body.result.rendered);
+  assert.equal(secondEntry.model.rawOutputs[0].text, replies[1].content);
+  assert.deepEqual(afterSecond.data.pitchHistory[0], firstEntry);
+});
+
+test("pitch history stays off when Debug is off at start or switched off during the job", async (t) => {
+  const hostOffStart = await createHost(t, { "conn-1": { chat: scriptedChat({}) } });
+  const offDraft = await createCampaign(hostOffStart, { storeRawModelOutput: false });
+  assert.equal(offDraft.campaign.storeRawModelOutput, false);
+  const offStarted = await startPitch(hostOffStart, offDraft.campaign.id, offDraft.revision);
+  assert.equal(offStarted.status, 202, JSON.stringify(offStarted.body));
+  const offSettled = await waitSetup(hostOffStart, offStarted.body.jobId);
+  assert.equal(offSettled.body.status, "completed", JSON.stringify(offSettled.body));
+  assert.equal(offSettled.body.result.kind, "pitch");
+  assert.equal(offSettled.body.history, "off");
+  assert.equal(offSettled.body.baseRevision, undefined);
+  assert.equal(offSettled.body.campaignRevision, undefined);
+  assert.equal("rawOutputs" in offSettled.body.metrics, false);
+  const offRecord = hostOffStart.documents.peek(offDraft.campaign.id);
+  assert.equal(offRecord.revision, offDraft.revision);
+  assert.deepEqual(offRecord.data.pitchHistory, []);
+
+  let resolvePitch;
+  let pitchStarted = false;
+  const pendingPitch = new Promise((resolve) => {
+    resolvePitch = resolve;
+  });
+  const hostOffAppend = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        pitch: () => {
+          pitchStarted = true;
+          return pendingPitch;
+        },
+      }),
+    },
+  });
+  const onDraft = await createCampaign(hostOffAppend);
+  const started = await startPitch(hostOffAppend, onDraft.campaign.id, onDraft.revision);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(() => pitchStarted, "pitch start");
+  const patched = await hostOffAppend.invoke("PATCH", `/campaigns/${onDraft.campaign.id}`, {
+    expectedRevision: onDraft.revision,
+    storeRawModelOutput: false,
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  resolvePitch(responseOk(pitchReply()));
+  const settled = await waitSetup(hostOffAppend, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.result.kind, "pitch");
+  assert.equal(settled.body.history, "off");
+  assert.equal(settled.body.baseRevision, undefined);
+  assert.equal(settled.body.campaignRevision, undefined);
+  const record = hostOffAppend.documents.peek(onDraft.campaign.id);
+  assert.equal(record.revision, patched.body.revision);
+  assert.deepEqual(record.data.pitchHistory, []);
+});
+
+test("pitch history stays off when an opening exists or an opening job is in flight", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: scriptedChat({}) } });
+  const draft = await createCampaign(host);
+  const opened = await openCampaign(host, draft.campaign.id);
+  const afterOpening = host.documents.peek(draft.campaign.id);
+  const existing = await startPitch(host, draft.campaign.id, afterOpening.revision);
+  assert.equal(existing.status, 202, JSON.stringify(existing.body));
+  const existingSettled = await waitSetup(host, existing.body.jobId);
+  assert.equal(existingSettled.body.status, "completed", JSON.stringify(existingSettled.body));
+  assert.equal(existingSettled.body.result.kind, "pitch");
+  assert.equal(existingSettled.body.history, "off");
+  assert.equal(host.documents.peek(draft.campaign.id).data.pitchHistory.length, 0);
+  assert.equal(opened.turnId.startsWith("tavola:turn:"), true);
+
+  let resolvePitch;
+  let pitchStarted = false;
+  const pendingPitch = new Promise((resolve) => {
+    resolvePitch = resolve;
+  });
+  let resolvePlan;
+  let planStarted = false;
+  const pendingPlan = new Promise((resolve) => {
+    resolvePlan = resolve;
+  });
+  const host2 = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        pitch: () => {
+          pitchStarted = true;
+          return pendingPitch;
+        },
+        plan: () => {
+          planStarted = true;
+          return pendingPlan;
+        },
+      }),
+    },
+  });
+  const draft2 = await createCampaign(host2);
+  const startedPitch = await startPitch(host2, draft2.campaign.id, draft2.revision);
+  assert.equal(startedPitch.status, 202, JSON.stringify(startedPitch.body));
+  await waitForCondition(() => pitchStarted, "pitch start");
+  const startedOpening = await host2.invoke("POST", `/campaigns/${draft2.campaign.id}/opening`, {
+    requestId: "req-open-while-pitch",
+    expectedHeadRequestId: null,
+  });
+  assert.equal(startedOpening.status, 202, JSON.stringify(startedOpening.body));
+  await waitForCondition(() => planStarted, "opening plan call");
+  resolvePitch(responseOk(pitchReply()));
+  const settledPitch = await waitSetup(host2, startedPitch.body.jobId);
+  assert.equal(settledPitch.body.status, "completed", JSON.stringify(settledPitch.body));
+  assert.equal(settledPitch.body.result.kind, "pitch");
+  assert.equal(settledPitch.body.history, "off");
+  assert.equal(host2.documents.peek(draft2.campaign.id).data.pitchHistory.length, 0);
+  resolvePlan(responseOk(defaultPlanReply()));
+  const settledOpening = await waitForJob(host2.invoke, startedOpening.body.jobId);
+  assert.equal(settledOpening.body.status, "committed", JSON.stringify(settledOpening.body));
+});
+
+test("pitch history reports full over the canonical JSON bound and still returns the pitch", async (t) => {
+  const rawPitch = () => {
+    const json = JSON.stringify(
+      pitchReply({
+        start: `A ${"a".repeat(260)}`,
+        hook: `B ${"b".repeat(260)}`,
+        play: `C ${"c".repeat(260)}`,
+      }),
+    );
+    return { content: `${" ".repeat(4000)}${json}${" ".repeat(4000)}`, finishReason: "stop" };
+  };
+  const host = await createHost(t, {
+    "conn-1": { chat: scriptedChat({ pitch: () => rawPitch() }) },
+  });
+  const draft = await createCampaign(host);
+  const campaignId = draft.campaign.id;
+  const first = await startPitch(host, campaignId, draft.revision, {
+    previousPitch: "Start: Old quay.",
+    feedback: "n".repeat(2000),
+  });
+  assert.equal(first.status, 202, JSON.stringify(first.body));
+  const firstSettled = await waitSetup(host, first.body.jobId);
+  assert.equal(firstSettled.body.history, "recorded", JSON.stringify(firstSettled.body));
+  const afterFirst = host.documents.peek(campaignId);
+  const template = afterFirst.data.pitchHistory[0];
+  assert.equal(template.model.rawOutputs.length, 1);
+  assert.equal(template.model.rawOutputs[0].text.length, 8000);
+  assert.equal(template.model.rawOutputs[0].truncated, true);
+  assert.equal(template.notes.length, 2000);
+
+  const seededHistory = [];
+  while (canonicalJson([...seededHistory, template]).length <= PITCH_HISTORY_LIMITS.charactersMax) {
+    seededHistory.push(structuredClone(template));
+    assert.ok(seededHistory.length <= 40, "seed loop stays bounded");
+  }
+  const seeded = await host.documents.store.update({
+    id: campaignId,
+    packageId: "tavola",
+    expectedRevision: afterFirst.revision,
+    name: afterFirst.name,
+    description: afterFirst.description,
+    data: { ...afterFirst.data, pitchHistory: seededHistory },
+    updatedAt: afterFirst.updatedAt,
+  });
+  assert.ok(seeded, "seeded campaign stores a valid history near the bound");
+  let revision = seeded.revision;
+  let fullJob = null;
+  for (let attempt = 0; attempt < 3 && fullJob === null; attempt += 1) {
+    const before = host.documents.peek(campaignId);
+    const started = await startPitch(host, campaignId, revision, {
+      previousPitch: firstSettled.body.result.rendered,
+      feedback: "n".repeat(2000),
+    });
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    const settled = await waitSetup(host, started.body.jobId);
+    assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+    assert.equal(settled.body.result.kind, "pitch");
+    if (settled.body.history === "full") {
+      assert.equal(settled.body.baseRevision, undefined);
+      assert.equal(settled.body.campaignRevision, undefined);
+      const after = host.documents.peek(campaignId);
+      assert.equal(after.revision, before.revision);
+      assert.equal(after.data.pitchHistory.length, before.data.pitchHistory.length);
+      assert.equal(after.data.pitchHistory.length, seededHistory.length);
+      fullJob = settled;
+      break;
+    }
+    assert.equal(settled.body.history, "recorded");
+    const after = host.documents.peek(campaignId);
+    assert.ok(after.data.pitchHistory.length > seededHistory.length);
+    revision = after.revision;
+  }
+  assert.ok(fullJob !== null, "a pitch over the bound reports full");
+});
+
+test("pitch history write failure reports failed while the pitch still completes", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: scriptedChat({}) } });
+  const draft = await createCampaign(host);
+  const campaignId = draft.campaign.id;
+  host.documents.faults.add({ op: "update", mode: "error", message: "forced pitch history write failure" });
+  const started = await startPitch(host, campaignId, draft.revision);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.result.kind, "pitch");
+  assert.equal(settled.body.result.rendered.length > 0, true);
+  assert.equal(settled.body.history, "failed");
+  assert.equal(settled.body.baseRevision, undefined);
+  assert.equal(settled.body.campaignRevision, undefined);
+  const after = host.documents.peek(campaignId);
+  assert.equal(after.revision, draft.revision);
+  assert.deepEqual(after.data.pitchHistory, []);
+});
+
+test("pitch history reports the base revision when another save lands during the job", async (t) => {
+  let resolvePitch;
+  let pitchStarted = false;
+  const pendingPitch = new Promise((resolve) => {
+    resolvePitch = resolve;
+  });
+  const host = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        pitch: () => {
+          pitchStarted = true;
+          return pendingPitch;
+        },
+      }),
+    },
+  });
+  const draft = await createCampaign(host);
+  const campaignId = draft.campaign.id;
+  const started = await startPitch(host, campaignId, draft.revision);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(() => pitchStarted, "pitch start");
+  const savedElsewhere = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: draft.revision,
+    title: "Saved elsewhere",
+  });
+  assert.equal(savedElsewhere.status, 200, JSON.stringify(savedElsewhere.body));
+  resolvePitch(responseOk(pitchReply()));
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.history, "recorded");
+  assert.equal(settled.body.baseRevision, savedElsewhere.body.revision);
+  assert.equal(settled.body.campaignRevision, savedElsewhere.body.revision + 1);
+  const after = host.documents.peek(campaignId);
+  assert.equal(after.data.title, "Saved elsewhere");
+  assert.equal(after.data.pitchHistory.length, 1);
+  assert.equal(after.revision, settled.body.campaignRevision);
+});
+
+test("pitch setup requires campaignId and expectedRevision and finds the campaign", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: scriptedChat({}) } });
+  const draft = await createCampaign(host);
+  const noCampaign = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ expectedRevision: draft.revision }),
+  );
+  assert.equal(noCampaign.status, 400, JSON.stringify(noCampaign.body));
+  assert.equal(noCampaign.body.error, "campaign_required");
+  const noRevision = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ campaignId: draft.campaign.id }),
+  );
+  assert.equal(noRevision.status, 400, JSON.stringify(noRevision.body));
+  assert.equal(noRevision.body.error, "campaign_required");
+  const missing = await startPitch(host, "tavola:campaign:00000000-0000-4000-8000-000000000099", 1);
+  assert.equal(missing.status, 400, JSON.stringify(missing.body));
+  assert.equal(missing.body.error, "campaign_required");
+  assert.equal(host.models.calls.chatComplete, 0);
 });

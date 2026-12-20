@@ -1,8 +1,13 @@
 import type { ValidationIssue } from "../core/issues.ts";
-import { MAX_OUTPUT_TOKENS, UNKNOWN_PROMPT_TOKEN_BUDGET, computeMaxTokens } from "../core/prompt-base.ts";
+import {
+  MAX_OUTPUT_TOKENS,
+  UNKNOWN_PROMPT_TOKEN_BUDGET,
+  computeMaxTokens,
+  summarizePromptCuts,
+} from "../core/prompt-base.ts";
 import { extractJsonObject, isCapacityFinishReason, isProviderDeclineFinishReason } from "../core/result.ts";
 import { boundRawOutputText } from "../core/text.ts";
-import type { TurnRawOutput } from "../core/turn.ts";
+import type { TurnModelInfo, TurnRawOutput } from "../core/turn.ts";
 import type {
   CapabilityLanguageModelCompletion,
   CapabilityLanguageModelCompletionOptions,
@@ -65,6 +70,49 @@ export interface GenerationMetrics {
   promptCuts: string[];
   // Bounded raw response text per attempt when the caller requests capture.
   rawOutputs: TurnRawOutput[];
+}
+
+function usageNumber(value: number | null): number | null {
+  if (value === null) return null;
+  if (!Number.isFinite(value) || value < 0) return null;
+  return Math.floor(Math.min(value, 1_000_000_000));
+}
+
+// Converts one generation metrics snapshot into the stored TurnModelInfo shape.
+// Raw output is included only when the caller requested capture for this call.
+export function modelInfoFromMetrics(metrics: GenerationMetrics, includeRawOutput: boolean): TurnModelInfo {
+  const modelName = (metrics.modelName || "unknown").slice(0, 200);
+  const providerImplementation = (metrics.providerImplementation || "unknown").slice(0, 200);
+  return {
+    modelName,
+    providerImplementation,
+    usage: {
+      promptTokens: usageNumber(metrics.promptTokens),
+      outputTokens: usageNumber(metrics.outputTokens),
+      reasoningTokens: usageNumber(metrics.reasoningTokens),
+    },
+    latencyMs:
+      typeof metrics.latencyMs === "number" && Number.isFinite(metrics.latencyMs) && metrics.latencyMs >= 0
+        ? metrics.latencyMs
+        : 0,
+    finishReason: typeof metrics.finishReason === "string" ? metrics.finishReason.slice(0, 60) : null,
+    repairAttempted: metrics.repairAttempted,
+    repairSucceeded: metrics.repairSucceeded,
+    promptCharacters:
+      typeof metrics.promptCharacters === "number" &&
+      Number.isFinite(metrics.promptCharacters) &&
+      metrics.promptCharacters >= 0
+        ? Math.floor(metrics.promptCharacters)
+        : 0,
+    promptTokenBudget:
+      typeof metrics.promptTokenBudget === "number" &&
+      Number.isFinite(metrics.promptTokenBudget) &&
+      metrics.promptTokenBudget >= 0
+        ? Math.floor(metrics.promptTokenBudget)
+        : null,
+    promptCuts: summarizePromptCuts(Array.isArray(metrics.promptCuts) ? metrics.promptCuts : []),
+    rawOutputs: includeRawOutput ? metrics.rawOutputs.map((entry) => ({ ...entry })) : [],
+  };
 }
 
 export class GenerationError extends Error {

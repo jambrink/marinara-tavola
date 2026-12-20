@@ -50,7 +50,7 @@ import {
   type MappedError,
   type PendingCorrectionSave,
 } from "../pure.ts";
-import { ErrorBox } from "./shared.tsx";
+import { ErrorBox, PitchHistorySection } from "./shared.tsx";
 
 export type CampaignTab = "people" | "quests" | "world" | "facts";
 
@@ -290,6 +290,7 @@ export function CampaignView({
   headRequestId,
   gmNotesOn,
   onGmNotesChange,
+  openingPlan = null,
   locked = false,
   onRefreshHead,
   onAnnounce,
@@ -300,6 +301,7 @@ export function CampaignView({
   headRequestId: string | null;
   gmNotesOn: boolean;
   onGmNotesChange: (enabled: boolean) => void;
+  openingPlan?: string | null;
   locked?: boolean;
   onRefreshHead: () => Promise<CampaignDetailResponse | null>;
   onAnnounce: (message: string) => void;
@@ -659,6 +661,13 @@ export function CampaignView({
             </button>
           </div>
         </ErrorBox>
+      ) : null}
+      {gmNotesOn && currentPlans ? (
+        <PitchHistorySection
+          entries={currentPlans.pitchHistory}
+          openingPlan={openingPlan}
+          testIdPrefix="campaign"
+        />
       ) : null}
 
       {tab === "people" ? (

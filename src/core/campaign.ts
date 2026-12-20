@@ -9,10 +9,11 @@ import {
   type ValidationIssue,
   type ValidationOptions,
 } from "./issues.ts";
-import { codePointsAtMost } from "./canonical.ts";
-import { RNG_KEY_PATTERN } from "./limits.ts";
+import { canonicalJsonLength, codePointsAtMost } from "./canonical.ts";
+import { PITCH_HISTORY_LIMITS, PITCH_LIMITS, RNG_KEY_PATTERN } from "./limits.ts";
 import { isValidTurnId } from "./ids.ts";
 import { SAVE_VERSION } from "./save-version.ts";
+import { parseModelInfo, type TurnModelInfo } from "./turn.ts";
 
 export const CAMPAIGN_SCHEMA_VERSION = SAVE_VERSION;
 export const CAMPAIGN_DOCUMENT_KIND = "campaign";
@@ -52,6 +53,13 @@ export interface CampaignSavePoint {
   createdAt: string;
 }
 
+export interface PitchHistoryEntry {
+  at: string;
+  notes: string;
+  pitch: string;
+  model: TurnModelInfo;
+}
+
 export interface Campaign {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   id: string;
@@ -72,11 +80,12 @@ export interface Campaign {
   lifecycle: CampaignLifecycle;
   savePoints: CampaignSavePoint[];
   chapterSavePointSkips: string[];
+  pitchHistory: PitchHistoryEntry[];
   createdAt: string;
   updatedAt: string;
 }
 
-export type CampaignView = Omit<Campaign, "seed">;
+export type CampaignView = Omit<Campaign, "seed" | "pitchHistory">;
 
 export interface CampaignCreateInput {
   title: string;
@@ -147,6 +156,7 @@ const CAMPAIGN_KEYS = [
   "lifecycle",
   "savePoints",
   "chapterSavePointSkips",
+  "pitchHistory",
   "createdAt",
   "updatedAt",
 ] as const;
@@ -183,6 +193,7 @@ const PATCH_KEYS = [
 ] as const;
 
 const SAVE_POINT_KEYS = ["id", "name", "turnId", "createdAt"] as const;
+const PITCH_HISTORY_ENTRY_KEYS = ["at", "notes", "pitch", "model"] as const;
 
 function validateTitle(value: unknown, path: string, errors: ValidationIssue[]) {
   if (typeof value !== "string") {
@@ -447,6 +458,73 @@ function validateChapterSavePointSkips(
   return true;
 }
 
+function parsePitchHistory(
+  input: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  options: CampaignValidationOptions = {},
+): PitchHistoryEntry[] | null {
+  const errorLimit = errorLimitOf(options);
+  const pushIssue = (entry: ValidationIssue) => {
+    if (errors.length < errorLimit) errors.push(entry);
+  };
+  if (!Array.isArray(input)) {
+    pushIssue(issue(path, "pitchHistory.type", "Pitch history must be an array."));
+    return null;
+  }
+  const startLength = errors.length;
+  const entries: PitchHistoryEntry[] = [];
+  for (let index = 0; index < input.length && errors.length < errorLimit; index += 1) {
+    const raw = input[index];
+    const entryPath = `${path}[${index}]`;
+    if (!isPlainObject(raw)) {
+      errors.push(issue(entryPath, "pitchHistory.entry", "A pitch history entry must be an object."));
+      continue;
+    }
+    const before = errors.length;
+    pushValidationIssues(
+      errors,
+      unknownKeys(raw, PITCH_HISTORY_ENTRY_KEYS, entryPath, Math.max(0, errorLimit - errors.length)),
+      errorLimit,
+    );
+    if (errors.length >= errorLimit) break;
+    validateTimestamp(raw.at, `${entryPath}.at`, errors);
+    if (typeof raw.notes !== "string") {
+      pushIssue(issue(`${entryPath}.notes`, "pitchHistory.notes.type", "Pitch notes must be a string."));
+    } else if (!codePointsAtMost(raw.notes, PITCH_LIMITS.feedbackMax)) {
+      pushIssue(issue(`${entryPath}.notes`, "pitchHistory.notes.too_long", "Pitch notes are too long."));
+    }
+    if (typeof raw.pitch !== "string") {
+      pushIssue(issue(`${entryPath}.pitch`, "pitchHistory.pitch.type", "Pitch text must be a string."));
+    } else if (raw.pitch.trim().length === 0) {
+      pushIssue(issue(`${entryPath}.pitch`, "pitchHistory.pitch.required", "Pitch text must not be empty."));
+    } else if (!codePointsAtMost(raw.pitch, PITCH_LIMITS.renderedMax)) {
+      pushIssue(issue(`${entryPath}.pitch`, "pitchHistory.pitch.too_long", "Pitch text is too long."));
+    }
+    if (errors.length >= errorLimit) break;
+    const model = parseModelInfo(raw.model, `${entryPath}.model`, errors, {
+      errorLimit: Math.max(0, errorLimit - errors.length),
+    });
+    if (errors.length > before || model === null) continue;
+    entries.push({
+      at: raw.at as string,
+      notes: raw.notes as string,
+      pitch: raw.pitch as string,
+      model,
+    });
+  }
+  if (errors.length === startLength) {
+    const length = canonicalJsonLength(input);
+    if (length === null) {
+      pushIssue(issue(path, "pitchHistory.serialization", "Pitch history cannot be serialized."));
+    } else if (length > PITCH_HISTORY_LIMITS.charactersMax) {
+      pushIssue(issue(path, "pitchHistory.too_large", "Pitch history is too large."));
+    }
+  }
+  if (errors.length > startLength) return null;
+  return entries;
+}
+
 export function validateCampaignDocument(
   input: unknown,
   options: CampaignValidationOptions = {},
@@ -528,6 +606,10 @@ export function validateCampaignDocument(
   if (bounded && errors.length >= errorLimit) {
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
+  const pitchHistory = parsePitchHistory(input.pitchHistory, "pitchHistory", errors, options);
+  if (bounded && errors.length >= errorLimit) {
+    return { ok: false, errors: errors.slice(0, errorLimit) };
+  }
   validateTimestamp(input.createdAt, "createdAt", errors);
   validateTimestamp(input.updatedAt, "updatedAt", errors);
   if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
@@ -553,6 +635,7 @@ export function validateCampaignDocument(
       lifecycle: input.lifecycle as CampaignLifecycle,
       savePoints: input.savePoints as CampaignSavePoint[],
       chapterSavePointSkips: input.chapterSavePointSkips as string[],
+      pitchHistory: pitchHistory as PitchHistoryEntry[],
       createdAt: input.createdAt as string,
       updatedAt: input.updatedAt as string,
     },
@@ -593,7 +676,7 @@ export function readCampaign(data: unknown, options: CampaignValidationOptions =
 }
 
 export function campaignView(campaign: Campaign): CampaignView {
-  const { seed: _seed, ...view } = campaign;
+  const { seed: _seed, pitchHistory: _pitchHistory, ...view } = campaign;
   return view;
 }
 
@@ -830,6 +913,7 @@ export function createCampaignDocument(input: {
     lifecycle: "ready",
     savePoints: [],
     chapterSavePointSkips: [],
+    pitchHistory: [],
     createdAt: input.now,
     updatedAt: input.now,
   };

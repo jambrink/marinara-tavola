@@ -301,6 +301,9 @@ export class TavolaService {
       logger: this.logger,
       now: this.nowIso,
       uuid: this.uuid,
+      store: this.store,
+      queue: this.queue,
+      jobs: this.jobs,
       ...(options.setupJobManagerOptions !== undefined
         ? { managerOptions: options.setupJobManagerOptions }
         : {}),
@@ -1396,6 +1399,7 @@ export class TavolaService {
             causeLog: [],
             carriedEvents: [],
             pendingCheck: null,
+            pitchHistory: read.campaign.pitchHistory,
           },
         };
       }
@@ -1431,6 +1435,7 @@ export class TavolaService {
           causeLog: view.causeLog,
           carriedEvents: view.carriedEvents,
           pendingCheck: view.pendingCheck,
+          pitchHistory: read.campaign.pitchHistory,
         },
       };
     });
