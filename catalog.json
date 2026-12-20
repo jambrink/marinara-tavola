@@ -5137,7 +5137,7 @@
         },
         "id": "tavola",
         "name": "Tavola",
-        "version": "0.3.0-beta.5",
+        "version": "0.3.0-beta.6",
         "description": "A model-led tabletop campaign workspace in its own Home tab. Install the package, restart Marinara Engine when prompted, then open Home and Tavola.",
         "engine": {
           "min": "2.5.3",
@@ -5188,16 +5188,16 @@
           },
           {
             "path": "server.mjs",
-            "sha256": "30bbba68e6a9cf9ea037c480752848a0370612dd4f6ec72faab6aeb7702ebd96",
-            "bytes": 795185
+            "sha256": "4d1606fb824fdbea2daa9141ac4692a76e5269e3e32eb45d9cf16937aa6d171c",
+            "bytes": 804200
           }
         ]
       },
       "category": "misc",
       "artifact": {
-        "url": "https://github.com/jambrink/marinara-tavola/releases/download/v0.3.0-beta.5/tavola-0.3.0-beta.5.zip",
-        "sha256": "445626704a6b73bc593b7d46cf912fa97499ed14c912c5e1f1897f3c895a5f6e",
-        "bytes": 228682
+        "url": "https://github.com/jambrink/marinara-tavola/releases/download/v0.3.0-beta.6/tavola-0.3.0-beta.6.zip",
+        "sha256": "3912e36c8de6eaa38643b321c2f316c818b639ed31cc3195446037cd64a88a82",
+        "bytes": 230720
       }
     }
   ],
