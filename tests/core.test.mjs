@@ -196,6 +196,7 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
           nudgedStoryPoint: null,
           moves: ["m".repeat(300), "m".repeat(300), "m".repeat(300), "m".repeat(300)],
           triggerShown: false,
+          recordsDormantAct: null,
         }));
   base.scene = {
     location: "L".repeat(200),
@@ -754,6 +755,7 @@ test("Narrator notes label fact links without raw record ids", () => {
         lastMoveStoryPoint: 1,
         nudgedStoryPoint: null,
         moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
+        recordsDormantAct: null,
       },
     ],
     facts: [

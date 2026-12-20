@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { openingOutcome, actOutcome } from "./core-helpers.mjs";
+import { pressureFromDraft } from "../src/core/plan.ts";
 import { createEmptyWorldSnapshot, isSceneScopedFact, validateWorldSnapshot } from "../src/core/world.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { validateProgressDocument } from "../src/core/progress.ts";
@@ -115,6 +116,7 @@ test("opening Plan creates 0 to 1 pressure with cadence 4 and code-owned clocks 
       clock: pressure.clock,
       lastMoveStoryPoint: pressure.lastMoveStoryPoint,
       nudgedStoryPoint: pressure.nudgedStoryPoint,
+      recordsDormantAct: pressure.recordsDormantAct,
       moves: pressure.moves,
     })),
     [
@@ -125,6 +127,7 @@ test("opening Plan creates 0 to 1 pressure with cadence 4 and code-owned clocks 
         clock: { segments: 4, filled: 0 },
         lastMoveStoryPoint: 1,
         nudgedStoryPoint: null,
+        recordsDormantAct: null,
         moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
       },
     ],
@@ -218,6 +221,39 @@ test(`world snapshot schema requires knownToPlayer and records schema ${SAVE_VER
   for (const rulesVersion of [1, SAVE_VERSION - 1]) {
     assert.equal(validateWorldSnapshot({ ...snap, rulesVersion }).ok, false, `rules ${rulesVersion}`);
   }
+  const marked = structuredClone(snap);
+  marked.storyPoint = 2;
+  marked.plan.hook = "Hook";
+  marked.plan.opening = "Opening";
+  marked.plan.actCount = 1;
+  marked.counters.pressure = 1;
+  marked.pressures = [
+    {
+      ...pressureFromDraft(
+        {
+          name: "Lock Guild",
+          goal: "Seal the river.",
+          sign: "Chains rattle.",
+          consequence: "Flood.",
+          moves: ["One.", "Two.", "Three.", "Four."],
+        },
+        { id: "pressure:1", storyPoint: 1 },
+      ),
+      status: "dormant",
+      recordsDormantAct: 1,
+    },
+  ];
+  assert.equal(validateWorldSnapshot(marked).ok, true);
+  marked.pressures[0].recordsDormantAct = 2;
+  const future = validateWorldSnapshot(marked);
+  assert.equal(future.ok, false);
+  assert.ok(
+    future.errors.some(
+      (entry) =>
+        entry.path === "pressures[0].recordsDormantAct" && entry.code === "pressure.recordsDormantAct",
+    ),
+    JSON.stringify(future.errors),
+  );
 });
 
 test("raw campaign reads classify current, older, newer, and invalid without migration", () => {

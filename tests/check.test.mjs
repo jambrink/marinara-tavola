@@ -172,6 +172,10 @@ test("a decided check offer pre-rolls from the tier and keeps an active pressure
 
 test("an inactive pressure link drops only the link with a non-public notice code", () => {
   const open = opening();
+  const parent = {
+    ...open.snapshot,
+    pressures: open.snapshot.pressures.map((pressure) => ({ ...pressure, status: "resolved" })),
+  };
   const offer = {
     ...CHECK_TIER_TABLE.easy,
     stake: "Force the lock",
@@ -180,12 +184,10 @@ test("an inactive pressure link drops only the link with a non-public notice cod
     pressureId: "pressure:1",
   };
   const act = actOutcome({
-    raw: records({
-      pressures: [{ id: "pressure:1", status: "resolved" }],
-    }),
+    raw: records(),
     probeId: "req-act",
     rngKey: RNG2,
-    parent: open.snapshot,
+    parent,
     storyPoint: 2,
     rulesVersion: SAVE_VERSION,
     seed: SEED,

@@ -2,21 +2,28 @@
 
 ## 0.3.0-beta.6
 
-This beta changes the opening, scenery, and Story pitch prompts, and prepares version 0.3.0-beta.6.
+This beta changes the opening, scenery, and Story pitch prompts, adds a pressure pause rule, and prepares version 0.3.0-beta.6.
 
-**Save compatibility:** Tavola 0.3.0-beta.6 uses save version 9 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. 0.3.0-beta.5 uses the same save version 9, so 0.3.0-beta.5 saves and backups keep working. Tavola does not support 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, 0.2.x, or earlier saves and backups. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 8 with an older-version message and writes nothing. There is no migration.
+**Save compatibility:** Tavola 0.3.0-beta.6 uses save version 10 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.5 or any older saves and backups, including version 9 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 9 with an older-version message and writes nothing. There is no migration.
+
+### Fixed
+
+- Records cannot resolve a pressure or set a new chapter pressure to dormant before the next act. A pressure id no longer causes a false protected-field notice.
+- A pressure that Records sets dormant returns to active on the next scene change or after 6 fresh acts. Player-corrected dormant pressures do not wake automatically. The clock does not change on wake.
+- At chapter end, active pressures, triggered pressures, and pressures that Records set dormant become resolved. A pressure that you set dormant with Correct stays dormant.
 
 ### Prompts
 
 - The Narrator system message no longer has an `OPENING` section. The opening call sends the system message and one user message with `# Secret GM Notes`, the campaign background, the hidden Story plan, the opening location, and `# Your job` with the `OPENING` block. When the plan opening is empty, the opening location section and its two job lines are omitted. The opening still omits the Story pitch and other threads' secrets.
 - Non-opening Narrator calls receive passive opening-area scenery in GM notes after the `Scene:` line for fresh acts 1 to 10 after the opening in chapter 1. The scenery stops when a committed turn after the opening records a new scene. Roll and Back off turns use the act they resolve, and corrections do not count. Under prompt budget pressure this block is cut first among the GM-note cuts. Normal routes and views never show it.
 - The Story pitch system text asks for two or three disparate, choosable directions. It tells the model to respect the content boundaries without restating them or the safety rule in the pitch.
+- The Records pressure rule offers only active and dormant statuses. It says dormant is only for a threat that the story clearly sets aside and pauses briefly.
 - The fixed safety line stays last in every system message.
 
 ### Versions and backups
 
 - Package version is 0.3.0-beta.6.
-- Save version stays 9 and adds no stored fields. There is no compatibility code.
+- Save version 10 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 10 only. Backup format 10 adds the nullable per-pressure `recordsDormantAct` marker. There is no compatibility code.
 
 ## 0.3.0-beta.5
 

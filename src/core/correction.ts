@@ -708,7 +708,10 @@ export function applyValidatedCorrection(
       if (changes.sign !== undefined) record.sign = changes.sign;
       if (changes.goal !== undefined) record.goal = changes.goal;
       if (changes.consequence !== undefined) record.consequence = changes.consequence;
-      if (changes.status !== undefined) record.status = changes.status;
+      if (changes.status !== undefined) {
+        record.status = changes.status;
+        record.recordsDormantAct = null;
+      }
     } else if (edit.kind === "fact") {
       const record = facts.find((entry) => entry.id === edit.id);
       if (!record) continue;

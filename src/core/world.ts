@@ -153,6 +153,7 @@ export interface WorldPressure {
   nudgedStoryPoint: number | null;
   moves: PressureMoves;
   triggerShown: boolean;
+  recordsDormantAct: number | null;
 }
 
 export interface WorldFact {
@@ -358,6 +359,7 @@ const PRESSURE_KEYS = [
   "nudgedStoryPoint",
   "moves",
   "triggerShown",
+  "recordsDormantAct",
 ] as const;
 const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
 const SCENE_KEYS = ["location", "presentIds"] as const;
@@ -1104,6 +1106,10 @@ export function validateWorldSnapshot(
     }
   }
 
+  const planActCount =
+    isPlainObject(input.plan) && isIntegerInRange(input.plan.actCount, 0, 1_000_000_000)
+      ? (input.plan.actCount as number)
+      : null;
   const pressures: WorldPressure[] = [];
   if (!Array.isArray(input.pressures)) {
     pushError(issue("pressures", "pressures.type", "Pressures must be an array."));
@@ -1266,6 +1272,33 @@ export function validateWorldSnapshot(
           );
         }
       }
+      if (raw.recordsDormantAct !== null) {
+        if (!isIntegerInRange(raw.recordsDormantAct, 0, 1_000_000_000)) {
+          recordErrors.push(
+            issue(
+              `${path}.recordsDormantAct`,
+              "pressure.recordsDormantAct",
+              "Records dormancy act must be null or a non-negative integer.",
+            ),
+          );
+        } else if (raw.status !== "dormant") {
+          recordErrors.push(
+            issue(
+              `${path}.recordsDormantAct`,
+              "pressure.recordsDormantAct",
+              "Records dormancy requires dormant status.",
+            ),
+          );
+        } else if (planActCount !== null && raw.recordsDormantAct > planActCount) {
+          recordErrors.push(
+            issue(
+              `${path}.recordsDormantAct`,
+              "pressure.recordsDormantAct",
+              "Records dormancy act is in the future.",
+            ),
+          );
+        }
+      }
       if (
         typeof raw.status === "string" &&
         WORLD_PRESSURE_STATUSES.includes(raw.status as WorldPressureStatus) &&
@@ -1309,6 +1342,7 @@ export function validateWorldSnapshot(
           nudgedStoryPoint: raw.nudgedStoryPoint as number | null,
           moves,
           triggerShown: raw.triggerShown as boolean,
+          recordsDormantAct: raw.recordsDormantAct as number | null,
         });
       }
       pushIssues(recordErrors);

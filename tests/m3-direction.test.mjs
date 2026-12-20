@@ -187,6 +187,7 @@ test("opening Plan assigns monotonic thread ids and code-owned pressure data", (
     nudgedStoryPoint: null,
     moves: ["Close one gate.", "Close two gates.", "Close three gates.", "Close all gates."],
     triggerShown: false,
+    recordsDormantAct: null,
   });
 });
 
@@ -1076,6 +1077,7 @@ function arcPressure(overrides = {}) {
     nudgedStoryPoint: null,
     moves: ["One.", "Two.", "Three.", "Four."],
     triggerShown: false,
+    recordsDormantAct: null,
     ...overrides,
   };
 }
@@ -2230,6 +2232,143 @@ test("chapter Replan parser reuses an in-play side, restarts it at open, and rep
     context,
   );
   assert.equal(notInPlay.ok, false, "only an in-play side can be reused as main");
+});
+
+test("chapter Replan retains id-only and partial existing side threads with cold Replan field merging", () => {
+  const plan = arcPlan({
+    actCount: 10,
+    mainVacant: true,
+    threads: [
+      fullThread({
+        id: "thread:2",
+        title: "Lanternwatch contracts",
+        objective: "Old objective two",
+        lead: "Old lead two",
+        contact: "Old contact two",
+        secret: "Old secret two",
+        turn: "Old turn two",
+        conclusion: "Old conclusion two",
+        inPlay: true,
+      }),
+      fullThread({
+        id: "thread:3",
+        title: "Borrowed signet",
+        objective: "Old objective three",
+        lead: "Old lead three",
+        inPlay: true,
+      }),
+    ],
+  });
+  const context = {
+    plan,
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 3 },
+    actCount: 11,
+    rules: RULES,
+  };
+  const main = {
+    title: "Next main",
+    objective: "Next objective",
+    lead: "Next lead",
+    secret: "Next secret",
+    turn: "Next turn",
+    conclusion: "Next conclusion",
+  };
+  const rows = [
+    {
+      name: "id-only sides keep old values",
+      sides: [{ id: "thread:2" }, { id: "thread:3" }],
+      check: (threads) => {
+        assert.equal(threads[1].id, "thread:2");
+        assert.equal(threads[1].title, "Lanternwatch contracts");
+        assert.equal(threads[1].objective, "Old objective two");
+        assert.equal(threads[1].lead, "Old lead two");
+        assert.equal(threads[1].contact, "Old contact two");
+        assert.equal(threads[1].secret, "Old secret two");
+        assert.equal(threads[1].turn, "Old turn two");
+        assert.equal(threads[1].conclusion, "Old conclusion two");
+        assert.equal(threads[1].inPlay, true);
+        assert.equal(threads[2].id, "thread:3");
+        assert.equal(threads[2].title, "Borrowed signet");
+        assert.equal(threads[2].objective, "Old objective three");
+      },
+    },
+    {
+      name: "sides with objective and lead but no title survive and keep the title",
+      sides: [
+        { id: "thread:2", objective: "New objective two", lead: "New lead two" },
+        { id: "thread:3", objective: "New objective three", lead: "New lead three" },
+      ],
+      check: (threads) => {
+        assert.equal(threads[1].title, "Lanternwatch contracts");
+        assert.equal(threads[1].objective, "New objective two");
+        assert.equal(threads[1].lead, "New lead two");
+        assert.equal(threads[1].contact, "Old contact two");
+        assert.equal(threads[1].secret, "Old secret two");
+        assert.equal(threads[1].turn, "Old turn two");
+        assert.equal(threads[1].conclusion, "Old conclusion two");
+        assert.equal(threads[2].title, "Borrowed signet");
+        assert.equal(threads[2].objective, "New objective three");
+        assert.equal(threads[2].lead, "New lead three");
+      },
+    },
+    {
+      name: "given optional text updates and empty or omitted text keeps the old value",
+      sides: [
+        { id: "thread:2", secret: "New secret two", contact: "  " },
+        { id: "thread:3", title: "New title three", conclusion: "New conclusion three" },
+      ],
+      check: (threads) => {
+        assert.equal(threads[1].title, "Lanternwatch contracts");
+        assert.equal(threads[1].contact, "Old contact two");
+        assert.equal(threads[1].secret, "New secret two");
+        assert.equal(threads[1].turn, "Old turn two");
+        assert.equal(threads[2].title, "New title three");
+        assert.equal(threads[2].objective, "Old objective three");
+        assert.equal(threads[2].conclusion, "New conclusion three");
+      },
+    },
+  ];
+  for (const row of rows) {
+    const parsed = parseChapterReplanResponse({ threads: [main, ...row.sides] }, context);
+    assert.equal(parsed.ok, true, `${row.name}: ${JSON.stringify(parsed)}`);
+    assert.deepEqual(parsed.application.closedIds, [], row.name);
+    assert.deepEqual(
+      parsed.application.plan.threads.map((entry) => entry.id),
+      ["thread:4", "thread:2", "thread:3"],
+      row.name,
+    );
+    row.check(parsed.application.plan.threads);
+  }
+
+  const unknown = parseChapterReplanResponse(
+    { threads: [main, { id: "thread:99" }, { id: "thread:2" }] },
+    context,
+  );
+  assert.equal(unknown.ok, true, JSON.stringify(unknown));
+  assert.deepEqual(
+    unknown.application.plan.threads.map((entry) => entry.id),
+    ["thread:4", "thread:2"],
+  );
+  assert.deepEqual(unknown.application.newIds, ["thread:4"]);
+  assert.deepEqual(unknown.application.closedIds, ["thread:3"]);
+
+  const incomplete = parseChapterReplanResponse(
+    {
+      threads: [
+        main,
+        { title: "New side without secret", objective: "O", lead: "L", turn: "T", conclusion: "C" },
+        { id: "thread:3", title: 7 },
+      ],
+    },
+    context,
+  );
+  assert.equal(incomplete.ok, true, JSON.stringify(incomplete));
+  assert.deepEqual(
+    incomplete.application.plan.threads.map((entry) => entry.id),
+    ["thread:4"],
+  );
+  assert.deepEqual(incomplete.application.newIds, ["thread:4"]);
+  assert.deepEqual(incomplete.application.closedIds, ["thread:2", "thread:3"]);
 });
 
 test("chapter Replan copy applies pressure, notices, and the chapter start transition; promotion fallback picks the most recently pushed side", () => {

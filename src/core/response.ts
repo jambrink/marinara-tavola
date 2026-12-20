@@ -689,6 +689,7 @@ function parsePressureInput(
     return null;
   }
   for (const key of Object.keys(raw)) {
+    if (key === "id") continue;
     if (!PRESSURE_CHANGE_KEYS.includes(key as (typeof PRESSURE_CHANGE_KEYS)[number])) {
       if (PROTECTED_FIELDS.has(key)) {
         norm.normalized(`${path}.${key}`, "A protected pressure field was stripped.");
@@ -716,6 +717,10 @@ function parsePressureInput(
   const record = stores.pressure.records.get(raw.id);
   const current = record?.status ?? "active";
   if (status === current) return null;
+  if (status === "resolved") {
+    norm.dropped(path, "Records cannot resolve a pressure.");
+    return null;
+  }
   if (!isAllowedPressureTransition(current, status)) {
     norm.dropped(path, "This pressure status change is not valid.");
     return null;

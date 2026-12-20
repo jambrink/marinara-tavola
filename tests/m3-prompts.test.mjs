@@ -150,6 +150,7 @@ function snapshot(overrides = {}) {
       nudgedStoryPoint: null,
       moves: ["SECRET_MOVE_0", "SECRET_MOVE_1", "SECRET_MOVE_2", "SECRET_MOVE_3"],
       triggerShown: false,
+      recordsDormantAct: null,
     },
   ];
   base.facts = [
@@ -385,6 +386,10 @@ test("chapter Replan requires a different next problem from the closing decision
   assert.match(
     CHAPTER_REPLAN_SYSTEM_TEXT,
     /Each conclusion is a decisive situation with at least two outcomes/,
+  );
+  assert.match(
+    CHAPTER_REPLAN_SYSTEM_TEXT,
+    /An existing id may omit any field\. An omitted or empty field keeps the old value, and an id-only entry keeps the thread unchanged\./,
   );
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
@@ -958,6 +963,16 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(records[0].content, /lookup labels, not public knowledge/);
   assert.match(
     records[0].content,
+    /pressures: status-only \[\{"id":"pressure:N","status":"active\|dormant"\}\]/,
+  );
+  assert.equal(records[0].content.includes("active|dormant|resolved"), false);
+  assert.match(
+    records[0].content,
+    /Dormant only if story clearly sets threat aside; brief pause, then code wakes\./,
+  );
+  assert.equal(records[0].content.includes("Never create/edit pressures"), false);
+  assert.match(
+    records[0].content,
     /clue: a name, rule, or secret the player character learned that changes what they can do or believe \(needs a concrete later consequence, not an about link alone\)/,
   );
   assert.match(
@@ -1216,6 +1231,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
           nudgedStoryPoint: null,
           moves: ["Move 0", "Move 1", "Move 2", "Move 3"],
           triggerShown: false,
+          recordsDormantAct: null,
         },
         {
           id: "pressure:2",
@@ -1230,6 +1246,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
           nudgedStoryPoint: null,
           moves: ["Move A", "Move B", "Move C", "Move D"],
           triggerShown: false,
+          recordsDormantAct: null,
         },
         {
           id: "pressure:3",
@@ -1244,6 +1261,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
           nudgedStoryPoint: null,
           moves: ["Move X", "Move Y", "Move Z", "Move W"],
           triggerShown: false,
+          recordsDormantAct: null,
         },
         ...pressureOverrides,
       ],

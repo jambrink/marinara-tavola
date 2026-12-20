@@ -2954,6 +2954,7 @@ export class TurnPipeline {
         nudgedStoryPoint: pressureCreate.nudgedStoryPoint,
         moves: [...pressureCreate.moves] as [string, string, string, string],
         triggerShown: false,
+        recordsDormantAct: null,
       });
     }
     return {

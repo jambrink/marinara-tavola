@@ -61,7 +61,7 @@ export const CHAPTER_REPLAN_SYSTEM_TEXT = [
   'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
   "",
   "- threads has 1 to 3 ordered entries. The first thread is the new main and needs title, objective, lead, secret, turn, and conclusion. To reuse an in-play side thread, return its id first; it restarts at the open stage.",
-  "- Later entries keep, revise, or add side threads. An existing id with omitted contact, secret, turn, or conclusion preserves the old value. A new side thread needs title, objective, lead, secret, turn, and conclusion.",
+  "- Later entries keep, revise, or add side threads. An existing id may omit any field. An omitted or empty field keeps the old value, and an id-only entry keeps the thread unchanged. A new side thread needs title, objective, lead, secret, turn, and conclusion.",
   "- title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
   "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
   '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',

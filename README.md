@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Records Connection. A fast, inexpensive model is recommended for the Records Connection, and it does not need to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current source version: Tavola 0.3.0-beta.6. This beta changes the opening, scenery, and Story pitch prompts. It uses save version 9 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. Saves and backups from 0.3.0-beta.5 use the same save version 9 and stay compatible. It does not open 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups.
+Current source version: Tavola 0.3.0-beta.6. This beta changes the opening, scenery, and Story pitch prompts, adds a pressure pause rule, and prepares version 0.3.0-beta.6. It uses save version 10 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 9 saves and backups from 0.3.0-beta.5 and earlier 0.3.0-beta.6 builds are unsupported.
 
 ## What you can do
 
@@ -65,10 +65,10 @@ Published packages and release notes are available from [GitHub Releases](https:
 
 ### Upgrade from 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x
 
-Tavola 0.3.0-beta.6 uses save version 9 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It opens saves and backups from Tavola 0.3.0-beta.5, which uses the same save version 9. It does not open, render, migrate, or import saves from Tavola 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x. **Older saves and backups are unsupported.**
+Tavola 0.3.0-beta.6 uses save version 10 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open, render, migrate, or import saves or backups from Tavola 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x. **Older saves and backups, including version 9, are unsupported.**
 
 - Campaigns made with an older save version appear in **Campaigns** as **Made with an older Tavola. Not supported.** Tavola does not change them. Select **Remove** to delete the campaign, its Progress, and its Turns. Remove has a confirmation step.
-- Tavola refuses backups in formats 1 through 8. The import shows an error and writes nothing.
+- Tavola refuses backups in formats 1 through 9. The import shows an error and writes nothing.
 - To keep an older campaign, stay on the older Tavola version and keep that Engine data. An older backup is not usable in 0.3.0-beta.6.
 - Campaigns made with a newer Tavola appear as **Made with a newer Tavola.** They stay read-only in this release.
 
@@ -161,7 +161,9 @@ While GM notes are off, the World tab shows **Turn on GM notes to correct pressu
 
 The opening Plan can create zero or one active pressure. Pressures track longer threats with four-segment clocks and four plan moves. During play, a due world move is an optional complication for the Narrator. If the Narrator does not use it on the first offer, the move stays pending. If the Narrator does not use it on the second offer, the move happens offscreen. Its clock advances, and the event becomes an established fact for the Narrator to reveal when it fits. Tavola does not select a new move on a Roll turn, a Back off turn, or after a shown move.
 
-When a pressure triggers, its consequence is shown once on-page through the next eligible DIRECTION. At chapter end, active or triggered pressures become resolved. A pending move is dropped with a GM notice. Resolved pressures stay for history and references, up to 12 in total. A chapter Replan adds one new pressure when the limit allows; at the limit the chapter has no new pressure and shows a notice.
+When a pressure triggers, its consequence is shown once on-page through the next eligible DIRECTION. At chapter end, active pressures, triggered pressures, and pressures that Records set dormant become resolved. A pressure that you set dormant with Correct stays dormant. A pending move is dropped with a GM notice. Resolved pressures stay for history and references, up to 12 in total. A chapter Replan adds one new pressure when the limit allows; at the limit the chapter has no new pressure and shows a notice.
+
+Records can set a pressure dormant only when the story clearly sets the threat aside. Dormant pauses the threat briefly. A pressure that Records sets dormant returns to active on the next scene change or after 6 fresh acts. Its clock does not change. Rolls and Back off do not count as acts. A pressure that you set dormant with Correct stays dormant until you change it.
 
 A third idle act can deliver a soft push toward a live thread. Code selects the thread by rotation, and the Narrator shows one concrete opportunity or sign from its lead. A main thread that reaches two pushes resets to zero instead of ending a chapter.
 
@@ -170,7 +172,7 @@ A third idle act can deliver a soft push toward a live thread. Code selects the 
 When the main thread closes, the chapter ends on that commit if no check is pending. If a check is pending, the chapter end waits for the Roll or Back off that clears the check. On chapter end:
 
 - Code increments the chapter number and records the chapter card: **Chapter N complete** and up to four public recaps from the chapter's first, turn, conclusion, and closing acts. No thread titles appear.
-- Active or triggered pressures become resolved, a pending move is dropped with a notice, and active clue facts linked to a quest of the closed main thread close.
+- Active pressures, triggered pressures, and pressures that Records set dormant become resolved. A pressure that you set dormant with Correct stays dormant. A pending move is dropped with a notice, and active clue facts linked to a quest of the closed main thread close.
 - Tavola tries to add a save point named `Chapter N`. If the save-point list is full or the save conflicts, the turn still commits and a notice says the chapter save point was not saved.
 - History marks the chapter end on the turn.
 
@@ -220,7 +222,7 @@ Open the **Settings** tab to edit the campaign fields, change the Narrator conne
 
 Select **Export backup** in **Setup** for a draft campaign. Select **Export backup** in **Settings** for a started campaign. Tavola downloads a JSON backup file. To import it, open **Campaigns** and select **Import campaign**.
 
-Tavola 0.3.0-beta.6 exports and imports backup format 9. It refuses backup formats 1 through 8 with a message and writes nothing.
+Tavola 0.3.0-beta.6 exports and imports backup format 10. It refuses backup formats 1 through 9 with a message and writes nothing.
 
 A backup file contains hidden GM state, including the Story plan, pressures, NPC plans, pre-rolled checks, stored dice, world moves, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
 
@@ -248,8 +250,8 @@ Tavola permits one active turn job per campaign. Wait for the job or cancel it b
 - **The story moved:** review the current head before you send again.
 - **Records were not updated:** the story is saved. Use Correct in People, Quests, or Facts, or regenerate the turn in History.
 - **Cancel is hidden or refused:** the story is written and records are saving. Wait for the turn to finish.
-- **Old campaign not supported:** Tavola 0.3.0-beta.6 does not open campaigns made with older save versions, including 0.3.0-beta.4. Select Remove to delete one, or return to the older Tavola version if you need the old campaign.
-- **Old backup refused:** Tavola 0.3.0-beta.6 does not import backups in formats 1 through 8. Format 8 backups from earlier 0.3.0-beta.5 builds, format 7 backups from 0.3.0-beta.4, and format 4 backups from 0.3.0-beta.2 are refused.
+- **Old campaign not supported:** Tavola 0.3.0-beta.6 does not open campaigns made with older save versions, including 0.3.0-beta.5 and version 9. Select Remove to delete one, or return to the older Tavola version if you need the old campaign.
+- **Old backup refused:** Tavola 0.3.0-beta.6 does not import backups in formats 1 through 9. Format 9 backups from 0.3.0-beta.5 and earlier 0.3.0-beta.6 builds, format 8 backups from earlier 0.3.0-beta.5 builds, format 7 backups from 0.3.0-beta.4, and format 4 backups from 0.3.0-beta.2 are refused.
 - **Story pitch missing:** enter a Story pitch in Edit setup, or select Continue to pitch to generate one. An opening needs a saved, non-empty Story pitch.
 - **Story pitch locked:** the opening already committed. The Story pitch cannot change after the opening.
 - **Stored data is not valid:** Tavola cannot open or change the campaign. Select Remove to delete it. Do not edit Engine documents by hand. Report the problem to the server administrator.

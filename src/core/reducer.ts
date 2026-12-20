@@ -270,6 +270,9 @@ function clonePressure(pressure: WorldPressure): WorldPressure {
   };
 }
 
+// A Records-dormant pressure wakes on a scene change or after this many fresh acts.
+const RECORDS_DORMANT_WAKE_ACTS = 6;
+
 function numericFactId(id: string): number {
   const numeric = Number(id.slice(5));
   return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
@@ -417,14 +420,28 @@ export function reduceSnapshotResponse(
   };
   const reducerIssues: ValidationIssue[] = [];
   const deliveredMovePressureId = deliveredMove === null ? null : deliveredMove.pressureId;
-  const pendingPressures =
-    options.kind === "roll" || options.kind === "back_off"
-      ? pendingMovePressureIds(parent)
-      : pendingPressureIds(parent);
+  // Roll and Back off resolve the parent pending check, so its pressure link
+  // counts as pending here too.
+  const pendingPressures = pendingPressureIds(parent);
   if (deliveredMovePressureId !== null) pendingPressures.add(deliveredMovePressureId);
   const copiedCheckPressureId =
     options.kind === "act" ? options.regeneration?.copiedCheck?.offer.pressureId : undefined;
   if (copiedCheckPressureId !== undefined) pendingPressures.add(copiedCheckPressureId);
+  // A chapter-Replan pressure is created in its act, which has no parent copy
+  // of the record. On that act's Roll or Back off, the parent is the creating
+  // act: it is the chapter's first act and the pressure still carries the
+  // creation story point as its last move story point.
+  const chapterReplanPressureId =
+    options.kind === "act" && options.plan?.mode === "chapter_replan" && options.plan.copy.mode === "replan"
+      ? (options.plan.copy.pressureCreate?.id ?? null)
+      : null;
+  const parentIsChapterReplanAct =
+    (options.kind === "roll" || options.kind === "back_off") &&
+    parent.plan.chapterStartAct > 0 &&
+    parent.plan.actCount === parent.plan.chapterStartAct;
+  const isChapterReplanPressure = (pressure: WorldPressure): boolean =>
+    (chapterReplanPressureId !== null && pressure.id === chapterReplanPressureId) ||
+    (parentIsChapterReplanAct && pressure.lastMoveStoryPoint === parent.storyPoint);
   const reject = (path: string, code: string, message: string) => {
     notices.push(makeNotice("operation_rejected", path, message));
     reducerIssues.push(issue(path, code, message));
@@ -485,6 +502,7 @@ export function reduceSnapshotResponse(
       nudgedStoryPoint: pressureCreate.nudgedStoryPoint,
       moves: [...pressureCreate.moves] as PressureMoves,
       triggerShown: false,
+      recordsDormantAct: null,
     });
     operations.pressures.push({
       ...pressureCreate,
@@ -619,6 +637,17 @@ export function reduceSnapshotResponse(
   const currentActCount = options.kind === "act" ? plan.actCount + 1 : plan.actCount;
   if (options.kind === "act") plan.actCount = currentActCount;
 
+  const newSceneApplied = !recordsFailed && response.changes.scene?.newScene === true;
+  for (const pressure of pressures) {
+    if (pressure.status !== "dormant" || pressure.recordsDormantAct === null) continue;
+    const wakeByAct =
+      options.kind === "act" && currentActCount - pressure.recordsDormantAct >= RECORDS_DORMANT_WAKE_ACTS;
+    if (!newSceneApplied && !wakeByAct) continue;
+    pressure.status = "active";
+    pressure.recordsDormantAct = null;
+    operations.pressures.push({ op: "update", id: pressure.id, changes: { status: "active" } });
+  }
+
   const effectState: PressureEffectState = {
     pressures,
     carriedEvents: [],
@@ -723,11 +752,23 @@ export function reduceSnapshotResponse(
         continue;
       }
       if (nextStatus === record.status) continue;
+      if (nextStatus === "resolved") {
+        reject(`${path}.changes.status`, "invalid_transition", "Records cannot resolve a pressure.");
+        continue;
+      }
       if (!isAllowedPressureTransition(record.status, nextStatus)) {
         reject(`${path}.changes.status`, "invalid_transition", "This pressure status change is not valid.");
         continue;
       }
-      if ((nextStatus === "resolved" || nextStatus === "dormant") && pendingPressures.has(target)) {
+      if (nextStatus === "dormant" && isChapterReplanPressure(record)) {
+        reject(
+          `${path}.changes.status`,
+          "invalid_transition",
+          "A pressure created by the current chapter Replan cannot change status yet.",
+        );
+        continue;
+      }
+      if (nextStatus === "dormant" && pendingPressures.has(target)) {
         reject(
           `${path}.changes.status`,
           "invalid_transition",
@@ -736,6 +777,7 @@ export function reduceSnapshotResponse(
         continue;
       }
       record.status = nextStatus;
+      record.recordsDormantAct = nextStatus === "dormant" ? currentActCount : null;
       if (options.kind !== "opening" && record.id !== deliveredMovePressureId) {
         record.nudgedStoryPoint = storyPoint;
       }
@@ -1251,7 +1293,7 @@ export function reduceSnapshotResponse(
     operations.facts.push({ op: "close", id: fact.id, reason });
     closedSceneFactIds.push(fact.id);
   };
-  if (!recordsFailed && response.changes.scene?.newScene === true) {
+  if (newSceneApplied) {
     for (const fact of facts) {
       if (parentFactIds.has(fact.id) && fact.status === "active" && sceneScoped(fact)) {
         closeSceneFact(fact, "scene_change");
@@ -1402,8 +1444,10 @@ export function reduceSnapshotResponse(
         }
       }
       for (const pressure of pressures) {
-        if (pressure.status !== "active" && pressure.status !== "triggered") continue;
+        const recordsDormant = pressure.status === "dormant" && pressure.recordsDormantAct !== null;
+        if (pressure.status !== "active" && pressure.status !== "triggered" && !recordsDormant) continue;
         pressure.status = "resolved";
+        pressure.recordsDormantAct = null;
         operations.pressures.push({
           op: "update",
           id: pressure.id,

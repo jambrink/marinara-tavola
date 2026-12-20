@@ -334,6 +334,7 @@ export function pressureFromDraft(
     nudgedStoryPoint: null,
     moves: [...draft.moves] as PressureMoves,
     triggerShown: false,
+    recordsDormantAct: null,
   };
 }
 
@@ -1032,16 +1033,6 @@ export function parseChapterReplanResponse(
       continue;
     }
     const sideErrors: ValidationIssue[] = [];
-    const title = readThreadText(raw, "title", PROBE_LIMITS.threadTitleMax, path, sideErrors, true);
-    const objective = readThreadText(raw, "objective", PROBE_LIMITS.objectiveMax, path, sideErrors, true);
-    const lead = readThreadText(raw, "lead", PROBE_LIMITS.threadLeadMax, path, sideErrors, true);
-    if (title === undefined || objective === undefined || lead === undefined || sideErrors.length > 0) {
-      droppedCount += 1;
-      continue;
-    }
-    const sideTitle = title as string;
-    const sideObjective = objective as string;
-    const sideLead = lead as string;
     let existingId: string | undefined;
     if (raw.id !== undefined && raw.id !== null) {
       if (
@@ -1057,7 +1048,13 @@ export function parseChapterReplanResponse(
       existingId = raw.id;
     }
     if (existingId !== undefined) {
+      // Match cold Replan field merging on an existing side: a valid given
+      // string updates the field, while an omitted or empty field keeps the
+      // old value. An id-only entry keeps the thread unchanged.
       const old = existingById.get(existingId) as PlanThread;
+      const title = readThreadText(raw, "title", PROBE_LIMITS.threadTitleMax, path, sideErrors, false);
+      const objective = readThreadText(raw, "objective", PROBE_LIMITS.objectiveMax, path, sideErrors, false);
+      const lead = readThreadText(raw, "lead", PROBE_LIMITS.threadLeadMax, path, sideErrors, false);
       const contact = readThreadText(raw, "contact", PROBE_LIMITS.threadContactMax, path, sideErrors, false);
       const secret = readThreadText(raw, "secret", PROBE_LIMITS.threadSecretMax, path, sideErrors, false);
       const turn = readThreadText(raw, "turn", PROBE_LIMITS.threadTurnMax, path, sideErrors, false);
@@ -1076,9 +1073,9 @@ export function parseChapterReplanResponse(
       usedIds.add(existingId);
       threads.push({
         id: old.id,
-        title: sideTitle,
-        objective: sideObjective,
-        lead: sideLead,
+        title: title ?? old.title,
+        objective: objective ?? old.objective,
+        lead: lead ?? old.lead,
         ...(contact !== null && contact !== undefined
           ? { contact }
           : old.contact !== undefined
@@ -1097,6 +1094,9 @@ export function parseChapterReplanResponse(
         inPlay: old.inPlay,
       });
     } else {
+      const title = readThreadText(raw, "title", PROBE_LIMITS.threadTitleMax, path, sideErrors, true);
+      const objective = readThreadText(raw, "objective", PROBE_LIMITS.objectiveMax, path, sideErrors, true);
+      const lead = readThreadText(raw, "lead", PROBE_LIMITS.threadLeadMax, path, sideErrors, true);
       const contact = readThreadText(raw, "contact", PROBE_LIMITS.threadContactMax, path, sideErrors, false);
       const secret = readThreadText(raw, "secret", PROBE_LIMITS.threadSecretMax, path, sideErrors, true);
       const turn = readThreadText(raw, "turn", PROBE_LIMITS.threadTurnMax, path, sideErrors, true);
@@ -1110,6 +1110,12 @@ export function parseChapterReplanResponse(
       );
       if (
         sideErrors.length > 0 ||
+        title === undefined ||
+        title === null ||
+        objective === undefined ||
+        objective === null ||
+        lead === undefined ||
+        lead === null ||
         secret === undefined ||
         secret === null ||
         turn === undefined ||
@@ -1125,13 +1131,13 @@ export function parseChapterReplanResponse(
       newIds.push(id);
       threads.push({
         id,
-        title: sideTitle,
-        objective: sideObjective,
-        lead: sideLead,
+        title,
+        objective,
+        lead,
         ...(contact !== null && contact !== undefined ? { contact } : {}),
-        secret: secret as string,
-        turn: turn as string,
-        conclusion: conclusion as string,
+        secret,
+        turn,
+        conclusion,
         ...STARTING_PROGRESS,
       });
     }

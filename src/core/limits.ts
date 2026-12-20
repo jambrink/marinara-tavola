@@ -120,6 +120,7 @@ export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "storyPoint",
   "lastMoveStoryPoint",
   "nudgedStoryPoint",
+  "recordsDormantAct",
   "pendingMove",
   "deliveries",
   "carriedEvents",

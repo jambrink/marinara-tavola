@@ -343,6 +343,19 @@ test(`backup format ${SAVE_VERSION} round-trips a valid story tree through valid
   const rawValidated = validateBackupEnvelope(withRawOutput, { sha256 });
   assert.equal(rawValidated.ok, true, JSON.stringify(rawValidated));
   assert.equal(rawValidated.value.turns[1].model.rawOutputs[0].text, "RAW_BACKUP_OUTPUT");
+  const dormantTurn = structuredClone(actTurn);
+  dormantTurn.stateAfter.pressures[0].status = "dormant";
+  dormantTurn.stateAfter.pressures[0].recordsDormantAct = 1;
+  const dormantEnvelope = backupFor([openingTurn, dormantTurn]);
+  const dormantValidated = validateBackupEnvelope(dormantEnvelope, { sha256 });
+  assert.equal(dormantValidated.ok, true, JSON.stringify(dormantValidated.errors));
+  let nextTurn = 0;
+  const dormantRemapped = remapBackup(dormantValidated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(300 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.equal(dormantRemapped.turns[1].stateAfter.pressures[0].recordsDormantAct, 1);
 });
 
 test("backup round-trips closing opportunities, conclusion due, and world_resolves direction", () => {
@@ -647,6 +660,7 @@ test("Turn validation rejects pressure creation on a regenerated act without a c
     nudgedStoryPoint: null,
     moves: ["One.", "Two.", "Three.", "Four."],
     triggerShown: false,
+    recordsDormantAct: null,
   };
   act.stateAfter.counters.pressure = 2;
   act.stateAfter.pressures.push(pressure);

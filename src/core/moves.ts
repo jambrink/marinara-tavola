@@ -209,6 +209,7 @@ export function advancePressureClock(
   }
   if (filled < segments) return { advanced: true, triggered: false };
   pressure.status = "triggered";
+  pressure.recordsDormantAct = null;
   pushCarriedEvent(state, input.rules, {
     kind: "pressure_triggered",
     pressureId: pressure.id,

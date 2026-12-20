@@ -47,6 +47,7 @@ function pressure(overrides = {}) {
     nudgedStoryPoint: null,
     moves: ["Send a patrol.", "Close a gate.", "Seal the bridge.", "Flood the district."],
     triggerShown: false,
+    recordsDormantAct: null,
     ...overrides,
   };
 }
