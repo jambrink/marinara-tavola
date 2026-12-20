@@ -59,6 +59,8 @@ const HIDDEN_TURN_KEYS = [
   "plan",
   "threads",
   "promptCharacters",
+  "promptTokenBudget",
+  "promptCuts",
   "rawOutputs",
 ];
 const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
@@ -326,6 +328,7 @@ export async function runStoryStep(ctx) {
   assert.equal(snapshot?.quests?.[0]?.status, "active", "public quest status");
   assert.equal(snapshot?.facts?.length, 2, "public fact count");
   assert.equal(snapshot?.scene?.location, "The Lantern Tide harbor at low moon", "public scene location");
+  assert.deepEqual(snapshot?.scene?.time, { day: 1, part: "morning" }, "opening public scene time");
   assert.equal(snapshot?.pendingCheck, null, "opening view has no pending check");
   assertNoHiddenKeys(turn, HIDDEN_TURN_KEYS, "opening turn view");
   assertNoHiddenKeys(turn, HIDDEN_CHECK_KEYS, "opening turn view");
@@ -600,6 +603,11 @@ export async function runStoryStep(ctx) {
   );
   assert.equal(act2Detail.progress.nodeCount, 3, "Act 2 created the third Progress node");
   assert.equal(act2Detail.headTurn?.storyPoint, 3, "Act 2 story point");
+  assert.deepEqual(
+    act2Detail.headTurn?.stateAfter?.scene?.time,
+    { day: 1, part: "evening" },
+    "Act 2 advanced the public scene time",
+  );
   assert.equal(
     ((await element.locator('[data-testid="turn-action"]').textContent()) ?? "").trim(),
     `You do: ${act2Text}`,
@@ -789,6 +797,12 @@ export async function runStoryStep(ctx) {
   assert.equal(peopleHidden.includes(editedWant), false, "People hides plan values after GM notes off");
 
   await browserProof.openCampaignTab(page, "world");
+  assert.equal(await ui.textOf("scene-time"), "Time: Day 1, evening", "World shows the scene time");
+  assert.equal(
+    await ui.textOf("carrying-line"),
+    "Carrying: The player carries a brass harbor key from the ferry pilot.; Sister Halden keeps the spare key to the lantern tower door.",
+    "World shows the Carrying list",
+  );
   assert.equal(
     ((await element.locator('[data-testid="world-gm-notes-hint"]').textContent()) ?? "").trim(),
     "Turn on GM notes to correct pressures.",
@@ -1244,7 +1258,7 @@ export async function runStoryStep(ctx) {
   assert.equal(await element.locator('[data-testid="composer-kind-try"]').count(), 0, "Try radio is removed");
   assert.equal(
     await ui.textOf("composer-blocked"),
-    "Resolve the pending check with Roll or Back off before sending another action.",
+    "Resolve the pending check before sending another action.",
     "composer blocked notice is shown",
   );
   await ui.capture("platform-story-check-pending.png", '[data-testid="pending-check"]', {
@@ -1383,8 +1397,19 @@ export async function runStoryStep(ctx) {
     rulesVersion: CHECK_RULES_VERSION,
   });
   assert.equal(await ui.textOf("check-action"), `Your action: ${check2Text}`, "second check action line");
-  assert.equal(await ui.textOf("check-tier"), "Easy", "second check tier");
+  assert.equal(await ui.textOf("check-tier"), "Desperate", "second check tier");
   assert.equal(await ui.textOf("check-stake"), check2Offer.stake, "second check stake");
+  assert.equal(check2Offer.backOff, "allowed", "second check allows Back off");
+  assert.equal(
+    check2Offer.onBackOff,
+    SCRIPTED_DECISIONS.checkBackOff.onBackOff,
+    "second check back off cost",
+  );
+  assert.equal(
+    await ui.textOf("check-back-off-notice"),
+    `Backing off: ${SCRIPTED_DECISIONS.checkBackOff.onBackOff}`,
+    "second check shows the back off cost",
+  );
   assert.equal(
     await ui.textOf("check-percent-miss"),
     `${expectedCheck2Public.percent.miss}%`,
@@ -1479,6 +1504,269 @@ export async function runStoryStep(ctx) {
   assertNoHiddenKeys(backOffTurnResponse.json, HIDDEN_CHECK_KEYS, "Back off turn view");
   assert.equal(backOffTurnResponse.json?.turn?.roll, null, "Back off view has no roll");
 
+  // Third check flow: a forced check shows only Roll, and Roll resolves it.
+  const check3StoryPoint = 9;
+  const check3Text = `Hold the tower door against the rising surge. ${SCRIPTED_MARKERS.checkForced}`;
+  const callsBeforeCheck3 = provider.totalCalls();
+  const check3Ui = await browserProof.sendActViaUi(page, { kind: "do", text: check3Text });
+  const check3TurnId = check3Ui.body.turnId;
+  const check3RequestId = check3Ui.body.requestId;
+  assert.equal(check3Ui.requestBody?.expectedHeadRequestId, backOffRequestId, "check 3 expected head");
+  assert.deepEqual(check3Ui.requestBody?.action, { kind: "do", text: check3Text }, "check 3 payload");
+  await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
+  const check3Detail = await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === check3TurnId &&
+      detail.progress?.headRequestId === check3RequestId &&
+      detail.progress?.inflightJobId === null,
+    "check 3 head",
+  );
+  assert.equal(check3Detail.progress.nodeCount, 10, "check 3 added the tenth Progress node");
+  assert.equal(check3Detail.headTurn?.kind, "act", "check 3 head kind");
+  assert.equal(check3Detail.headTurn?.storyPoint, check3StoryPoint, "check 3 story point");
+  assert.deepEqual(check3Detail.headTurn?.action, { kind: "do", text: check3Text }, "check 3 action");
+  const check3Calls = provider.callsSince(callsBeforeCheck3);
+  assertScriptedCallKinds(check3Calls, ["decision", "narrator", "records"], "forced check");
+  assert.deepEqual(
+    check3Calls.map((call) => call.scenario),
+    ["checkForced", "checkForced", "checkForced"],
+    "forced check provider scenarios",
+  );
+  const check3Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkForced);
+  assert.equal(check3Offer.backOff, "none", "forced check offer disallows Back off");
+  const check3CheckId = checkIdFor(check3StoryPoint, deriveRngKey(seed, check3TurnId));
+  const expectedCheck3Result = rollCheck({
+    seed,
+    checkId: check3CheckId,
+    offer: check3Offer,
+    sha256: sha256Hex,
+  });
+  const expectedCheck3Public = publicCheckView({
+    id: check3CheckId,
+    offer: check3Offer,
+    rulesVersion: CHECK_RULES_VERSION,
+  });
+  await assertPublicCheckResponses(ctx, campaignId, check3Ui.body.jobId, check3TurnId, "check 3");
+  const check3TurnResponse = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(check3TurnId)}`,
+  );
+  assert.equal(check3TurnResponse.status, 200, "check 3 GET turn");
+  const check3View = check3TurnResponse.json?.turn;
+  assert.deepEqual(
+    check3View?.stateAfter?.pendingCheck,
+    expectedCheck3Public,
+    "check 3 public pending check matches the public view",
+  );
+  assert.deepEqual(check3View?.check, expectedCheck3Public, "check 3 public turn check view");
+  assert.deepEqual(check3View?.suggestions, [], "forced check act drops Records Ideas");
+  assertNoHiddenKeys(check3View, HIDDEN_TURN_KEYS, "check 3 turn view");
+  assertNoHiddenKeys(check3View, HIDDEN_CHECK_KEYS, "check 3 turn view");
+  assert.equal(await ui.textOf("check-action"), `Your action: ${check3Text}`, "forced check action line");
+  assert.equal(await ui.textOf("check-tier"), "Hard", "forced check tier");
+  assert.equal(
+    await element.locator('[data-testid="check-back-off"]').count(),
+    0,
+    "forced check has no Back off button",
+  );
+  assert.equal(
+    await element.getByRole("button", { name: "Back off", exact: true }).count(),
+    0,
+    "forced check has no Back off control",
+  );
+  assert.equal(
+    await element.getByRole("button", { name: "Roll", exact: true }).count(),
+    1,
+    "forced check has one Roll control",
+  );
+  assert.equal(
+    await ui.textOf("check-back-off-notice"),
+    "No backing off: this is already happening.",
+    "forced check explains why only Roll is shown",
+  );
+  assert.equal(
+    await ui.textOf("composer-blocked"),
+    "Resolve the pending check before sending another action.",
+    "forced check blocks the composer with the current admission text",
+  );
+  assert.equal(
+    await element.locator('[data-testid="ideas"]').count(),
+    0,
+    "forced pending check has no Ideas",
+  );
+  const callsBeforeForcedRoll = provider.totalCalls();
+  const forcedRollResponsePromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "POST" &&
+      /^\/api\/tavola\/campaigns\/[^/]+\/roll$/u.test(new URL(candidate.url()).pathname),
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="check-roll"]').click();
+  const forcedRollResponse = await forcedRollResponsePromise;
+  const forcedRollResponseBody = await forcedRollResponse.json();
+  const forcedRollRequest = forcedRollResponse.request().postDataJSON();
+  assert.equal(
+    forcedRollResponse.status(),
+    202,
+    `forced Roll start status: ${forcedRollResponse.status()} ${JSON.stringify(forcedRollResponseBody)}`,
+  );
+  const forcedRollTurnId = forcedRollResponseBody.turnId;
+  const forcedRollRequestId = forcedRollResponseBody.requestId;
+  assert.equal(forcedRollRequest?.expectedHeadRequestId, check3RequestId, "forced Roll expected head");
+  assert.equal(forcedRollRequest?.checkId, check3CheckId, "forced Roll UI check id");
+  await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 40_000 });
+  const forcedRollDetail = await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === forcedRollTurnId &&
+      detail.progress?.headRequestId === forcedRollRequestId &&
+      detail.progress?.inflightJobId === null,
+    "forced Roll head",
+  );
+  assert.equal(forcedRollDetail.progress.nodeCount, 11, "forced Roll added the eleventh Progress node");
+  assert.equal(forcedRollDetail.headTurn?.kind, "roll", "forced Roll head kind");
+  assert.equal(forcedRollDetail.headTurn?.storyPoint, 10, "forced Roll story point");
+  assert.equal(forcedRollDetail.headTurn?.parentId, check3TurnId, "forced Roll parent is check 3");
+  assert.deepEqual(
+    forcedRollDetail.headTurn?.roll,
+    { checkId: check3CheckId, ...expectedCheck3Result },
+    "forced Roll reveals the stored result",
+  );
+  assert.equal(forcedRollDetail.headTurn?.stateAfter?.pendingCheck, null, "forced Roll clears pendingCheck");
+  assert.equal(
+    await ui.textOf("roll-dice"),
+    expectedCheck3Result.dice.join(", "),
+    "forced Roll dice match the stored dice",
+  );
+  assert.equal(await ui.textOf("roll-total"), String(expectedCheck3Result.total), "forced Roll total");
+  assert.equal(
+    await ui.textOf("roll-band"),
+    CHECK_BAND_LABELS[expectedCheck3Result.band],
+    "forced Roll band label",
+  );
+  const forcedRollCalls = provider.callsSince(callsBeforeForcedRoll);
+  assertScriptedCallKinds(forcedRollCalls, ["narrator", "records"], "forced Roll");
+  assert.deepEqual(
+    forcedRollCalls.map((call) => call.scenario),
+    ["rollResolution", "rollResolution"],
+    "forced Roll provider scenarios",
+  );
+  const forcedDecisionCalls = provider
+    .callsForScenario("checkForced")
+    .filter((call) => call.callKind === "decision");
+  assert.equal(forcedDecisionCalls.length, 1, "forced Roll made no new Check decision call");
+
+  // Fourth check flow: an easy instant check rolls at once with no Roll panel and keeps Ideas.
+  const check4StoryPoint = 11;
+  const check4Text = `Cross the flooded stair before the surge climbs higher. ${SCRIPTED_MARKERS.checkInstant}`;
+  const callsBeforeCheck4 = provider.totalCalls();
+  const check4Ui = await browserProof.sendActViaUi(page, { kind: "do", text: check4Text });
+  const check4TurnId = check4Ui.body.turnId;
+  const check4RequestId = check4Ui.body.requestId;
+  const check4JobId = check4Ui.body.jobId;
+  assert.equal(check4Ui.requestBody?.expectedHeadRequestId, forcedRollRequestId, "check 4 expected head");
+  assert.deepEqual(check4Ui.requestBody?.action, { kind: "do", text: check4Text }, "check 4 payload");
+  await element.locator('[data-testid="act-running"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="job-roll"]').waitFor({ state: "visible", timeout: 10_000 });
+  const check4Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkInstant);
+  assert.equal(check4Offer.backOff, "allowed", "instant check offer allows Back off");
+  assert.equal("onBackOff" in check4Offer, false, "instant check offer carries no back off cost");
+  const check4CheckId = checkIdFor(check4StoryPoint, deriveRngKey(seed, check4TurnId));
+  const expectedCheck4Result = rollCheck({
+    seed,
+    checkId: check4CheckId,
+    offer: check4Offer,
+    sha256: sha256Hex,
+  });
+  const expectedCheck4BandLabel = CHECK_BAND_LABELS[expectedCheck4Result.band];
+  const expectedCheck4RollLine = `Easy roll: ${expectedCheck4Result.dice.join(" + ")} = ${expectedCheck4Result.total} — ${expectedCheck4BandLabel}`;
+  assert.equal(
+    ((await element.locator('[data-testid="job-roll"]').textContent()) ?? "").trim(),
+    expectedCheck4RollLine,
+    "instant act waiting block shows the job roll",
+  );
+  assert.equal(
+    await element.locator('[data-testid="pending-check"]').count(),
+    0,
+    "instant act shows no Roll panel while running",
+  );
+  let check4JobRoll = null;
+  await waitForCondition(
+    async () => {
+      const jobResponse = await ctx.api(`/api/tavola/jobs/${encodeURIComponent(check4JobId)}`);
+      check4JobRoll = jobResponse.json?.roll ?? null;
+      return check4JobRoll !== null;
+    },
+    10_000,
+    "instant act job roll is visible before the Narrator call",
+  );
+  assert.equal(check4JobRoll.flow, "instant", "instant job roll flow");
+  assert.equal(check4JobRoll.tier, "easy", "instant job roll tier");
+  assert.equal(check4JobRoll.checkId, check4CheckId, "instant job roll check id");
+  assert.deepEqual(check4JobRoll.dice, expectedCheck4Result.dice, "instant job roll dice");
+  assert.equal(check4JobRoll.total, expectedCheck4Result.total, "instant job roll total");
+  assert.equal(check4JobRoll.band, expectedCheck4Result.band, "instant job roll band");
+  assert.equal(check4JobRoll.stake, check4Offer.stake, "instant job roll stake");
+  await browserProof.waitForPlayAction(page, check4Text, 40_000);
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
+  const check4Detail = await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === check4TurnId &&
+      detail.progress?.headRequestId === check4RequestId &&
+      detail.progress?.inflightJobId === null,
+    "instant check head",
+  );
+  assert.equal(check4Detail.progress.nodeCount, 12, "instant act added the twelfth Progress node");
+  assert.equal(check4Detail.headTurn?.kind, "act", "instant act head kind");
+  assert.equal(check4Detail.headTurn?.storyPoint, check4StoryPoint, "instant act story point");
+  assert.equal(check4Detail.headTurn?.stateAfter?.pendingCheck, null, "instant act has no pending check");
+  assert.deepEqual(
+    check4Detail.headTurn?.roll,
+    { checkId: check4CheckId, ...expectedCheck4Result },
+    "instant act stores and shows its roll",
+  );
+  const expectedCheck4Public = publicCheckView({
+    id: check4CheckId,
+    offer: check4Offer,
+    rulesVersion: CHECK_RULES_VERSION,
+  });
+  assert.deepEqual(check4Detail.headTurn?.check, expectedCheck4Public, "instant act keeps the public check");
+  assert.deepEqual(
+    check4Detail.headTurn?.suggestions,
+    SCRIPTED_RECORDS.roll.suggestions,
+    "instant act keeps Ideas",
+  );
+  const check4Calls = provider.callsSince(callsBeforeCheck4);
+  assertScriptedCallKinds(check4Calls, ["decision", "narrator", "records"], "instant check");
+  assert.deepEqual(
+    check4Calls.map((call) => call.scenario),
+    ["checkInstant", "rollResolution", "rollResolution"],
+    "instant check provider scenarios",
+  );
+  const instantDecisionCalls = provider
+    .callsForScenario("checkInstant")
+    .filter((call) => call.callKind === "decision");
+  assert.equal(instantDecisionCalls.length, 1, "instant act made one Check decision call");
+  assert.equal(
+    await element.locator('[data-testid="pending-check"]').count(),
+    0,
+    "instant act shows no Roll panel after commit",
+  );
+  assert.equal(await element.locator('[data-testid="roll-result"]').count(), 1, "instant act shows its roll");
+  assert.equal(await ui.textOf("roll-line"), expectedCheck4RollLine, "instant act roll line");
+  assert.equal(
+    await ui.textOf("roll-dice"),
+    expectedCheck4Result.dice.join(", "),
+    "instant act dice match the stored dice",
+  );
+  assert.equal(await ui.textOf("roll-total"), String(expectedCheck4Result.total), "instant act total");
+  assert.equal(await ui.textOf("roll-band"), expectedCheck4BandLabel, "instant act band label");
+  assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "instant act can show Ideas");
+
   const providerCalls = provider.getCalls();
   const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided"];
   assert.deepEqual(
@@ -1489,7 +1777,7 @@ export async function runStoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn with no provider call. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. Roll by keyboard revealed the stored dice without a new decision call, and a second decided check resolved by Back off with no dice reveal.",
+      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn with no provider call. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle: openingTitle,
@@ -1657,7 +1945,9 @@ export async function runStoryStep(ctx) {
       requestId: check2RequestId,
       storyPoint: check2StoryPoint,
       checkId: check2CheckId,
-      tierLabel: "Easy",
+      tierLabel: "Desperate",
+      backOffAllowed: true,
+      onBackOff: SCRIPTED_DECISIONS.checkBackOff.onBackOff,
       publicCheck: expectedCheck2Public,
       providerCalls: check2Calls.map((call) => ({
         callKind: call.callKind,
@@ -1675,6 +1965,61 @@ export async function runStoryStep(ctx) {
       ideasShown: true,
       decisionCallsUnchanged: true,
       providerCalls: backOffCalls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
+    },
+    forcedCheck: {
+      turnId: check3TurnId,
+      requestId: check3RequestId,
+      jobId: check3Ui.body.jobId,
+      storyPoint: check3StoryPoint,
+      checkId: check3CheckId,
+      tierLabel: "Hard",
+      backOff: "none",
+      rollOnly: true,
+      noBackOffControl: true,
+      admissionText: "Resolve the pending check before sending another action.",
+      publicCheck: expectedCheck3Public,
+      providerCalls: check3Calls.map((call) => ({
+        callKind: call.callKind,
+        scenario: call.scenario,
+        outcome: call.outcome,
+      })),
+      roll: {
+        turnId: forcedRollTurnId,
+        requestId: forcedRollRequestId,
+        storyPoint: 10,
+        clearedPendingCheck: true,
+        decisionCallsUnchanged: true,
+        providerCalls: forcedRollCalls.map((call) => ({
+          callKind: call.callKind,
+          scenario: call.scenario,
+          outcome: call.outcome,
+        })),
+      },
+    },
+    instantCheck: {
+      turnId: check4TurnId,
+      requestId: check4RequestId,
+      jobId: check4JobId,
+      storyPoint: check4StoryPoint,
+      checkId: check4CheckId,
+      tierLabel: "Easy",
+      instant: true,
+      jobRoll: {
+        flow: check4JobRoll.flow,
+        tier: check4JobRoll.tier,
+        dice: [...check4JobRoll.dice],
+        total: check4JobRoll.total,
+        band: check4JobRoll.band,
+      },
+      rollLine: expectedCheck4RollLine,
+      noRollPanel: true,
+      ideasShown: true,
+      publicCheck: expectedCheck4Public,
+      providerCalls: check4Calls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
         outcome: call.outcome,

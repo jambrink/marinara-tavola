@@ -19,6 +19,8 @@ export const SCRIPTED_MARKERS = Object.freeze({
   act2: "[tavola-scripted:act2]",
   checkRoll: "[tavola-scripted:check-roll]",
   checkBackOff: "[tavola-scripted:check-back-off]",
+  checkForced: "[tavola-scripted:check-forced]",
+  checkInstant: "[tavola-scripted:check-instant]",
   historyCheck: "[tavola-scripted:history-check]",
   historyFresh: "[tavola-scripted:history-fresh]",
   recordsFail: "[tavola-scripted:records-fail]",
@@ -35,6 +37,8 @@ const MARKER_SCENARIOS = new Map([
   ["act2", "act2"],
   ["check-roll", "checkRoll"],
   ["check-back-off", "checkBackOff"],
+  ["check-forced", "checkForced"],
+  ["check-instant", "checkInstant"],
   ["history-check", "historyCheck"],
   ["history-fresh", "historyFresh"],
   ["records-fail", "recordsFail"],
@@ -197,17 +201,35 @@ export const SCRIPTED_GUIDED = Object.freeze({
 export const SCRIPTED_DECISIONS = Object.freeze({
   checkRoll: Object.freeze({
     tier: "risky",
+    backOff: "allowed",
     stake: "Cross the flooded stair to the lantern tower before the tide turns.",
     onCost: "Reach the tower door, but drop the brass key into the surge.",
     onMiss: "The surge knocks Mara back to the quay and the tower stair stays out of reach.",
     pressureId: "pressure:1",
   }),
   checkBackOff: Object.freeze({
-    tier: "easy",
+    tier: "desperate",
+    backOff: "allowed",
     stake: "Slip past the lock keeper along the dark stair.",
     onCost: "Get past the keeper, but leave the lantern behind.",
     onMiss: "The lock keeper bars the stair and calls for the warden.",
+    onBackOff: "The lock keeper keeps your lantern until dawn.",
     pressureId: "pressure:1",
+  }),
+  checkForced: Object.freeze({
+    tier: "hard",
+    backOff: "none",
+    stake: "Hold the tower door against the rising surge.",
+    onCost: "Hold the door, but lose the spare key to the water.",
+    onMiss: "The surge forces you back from the tower door.",
+    pressureId: "pressure:1",
+  }),
+  checkInstant: Object.freeze({
+    tier: "easy",
+    backOff: "allowed",
+    stake: "Cross the flooded stair before the surge climbs higher.",
+    onCost: "Reach the tower door, but drop the brass key into the surge.",
+    onMiss: "The surge knocks Mara back to the quay and the stair stays out of reach.",
   }),
   historyCheck: Object.freeze({
     tier: "hard",
@@ -233,6 +255,8 @@ export const SCRIPTED_PROSE = Object.freeze({
     "The flooded stair holds long enough to reach the tower door. The brass key slips from your hand and drops into the surge as you catch the threshold.\n\nThe door opens, and the dark stair behind you disappears under the rising water.",
   rollMiss:
     "The flooded stair gives way under the surge. The brass key slips from your hand and drops into the dark water as the current pushes you back toward the quay.\n\nBack on the stones, the stair rises out of reach while the tide keeps climbing.",
+  checkForced:
+    "The tower door shudders as the surge slams against the lower quay. Water spills through the gap and climbs the threshold.\n\nThe bolt holds for now, while the next wave gathers beyond the breakwater.",
   backOff:
     'Mara steps back from the dark stair and lets the lock keeper walk past.\n\n"Wise to wait," Bram says without turning. "The stair will still be there when the water drops."',
   historyCheck:
@@ -412,6 +436,7 @@ const ACT2_RECORDS = {
     location: "The Lantern Tower stair",
     present: ["npc:1", "npc:5", "player"],
     newScene: true,
+    time: { part: "evening" },
   },
   npcs: [],
   quests: [{ op: "update", id: "quest:2", changes: { status: "active" } }],
@@ -455,6 +480,20 @@ const CHECK_BACK_OFF_RECORDS = {
     { kind: "say", text: "Bram, who holds the lock house keys?" },
     { kind: "do", text: "Check the chain beside the tower stair." },
   ],
+};
+
+const CHECK_FORCED_RECORDS = {
+  recap: "Mara braces the tower door while the surge climbs the threshold.",
+  usedComplication: false,
+  scene: {
+    location: "The Lantern Tower stair",
+    present: ["npc:1", "npc:5", "player"],
+  },
+  npcs: [],
+  quests: [],
+  facts: [],
+  pressures: [],
+  suggestions: [{ kind: "do", text: "Brace the door against the next wave." }],
 };
 
 const ROLL_RECORDS = {
@@ -543,6 +582,7 @@ export const SCRIPTED_RECORDS = Object.freeze({
   act2: ACT2_RECORDS,
   checkRoll: CHECK_ROLL_RECORDS,
   checkBackOff: CHECK_BACK_OFF_RECORDS,
+  checkForced: CHECK_FORCED_RECORDS,
   roll: ROLL_RECORDS,
   backOff: BACK_OFF_RECORDS,
   historyCheck: HISTORY_CHECK_RECORDS,
@@ -838,6 +878,16 @@ function responseContentFor({ callKind, scenario, kindIndex, resolution, message
     if (callKind === "records") return JSON.stringify(CHECK_BACK_OFF_RECORDS);
     return null;
   }
+  if (scenario === "checkForced") {
+    if (callKind === "decision") return decisionContent("checkForced");
+    if (callKind === "narrator") return SCRIPTED_PROSE.checkForced;
+    if (callKind === "records") return JSON.stringify(CHECK_FORCED_RECORDS);
+    return null;
+  }
+  if (scenario === "checkInstant") {
+    if (callKind === "decision") return decisionContent("checkInstant");
+    return null;
+  }
   if (scenario === "historyCheck") {
     if (callKind === "decision") return decisionContent("historyCheck");
     if (callKind === "narrator") {
@@ -930,6 +980,9 @@ export async function startScriptedProvider(options = {}) {
       marker === "delay" &&
       isOpeningNarratorPrompt(messages)
     ) {
+      return delayMs;
+    }
+    if (scenario === "rollResolution" && callKind === "narrator" && marker === "check-instant") {
       return delayMs;
     }
     if (

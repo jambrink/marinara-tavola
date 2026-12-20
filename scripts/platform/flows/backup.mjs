@@ -104,7 +104,8 @@ export async function runBackupStep(ctx) {
   const backupSha256 = sha256Hex(Buffer.from(backupText, "utf8"));
   const envelope = JSON.parse(backupText);
   assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
-  assert.equal(envelope.formatVersion, SAVE_VERSION, "backup format version");
+  assert.equal(SAVE_VERSION, 12, "beta.8 save version is 12");
+  assert.equal(envelope.formatVersion, SAVE_VERSION, "backup format version is 12");
   assert.ok(
     typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
     "backup exportedAt is an ISO date string",
@@ -155,6 +156,16 @@ export async function runBackupStep(ctx) {
     envelope.turns.every((turn) => turn?.stateAfter?.rulesVersion === SAVE_VERSION),
     "backup world snapshots use the save version as the rules version",
   );
+  assert.ok(
+    envelope.turns.every(
+      (turn) =>
+        turn?.stateAfter?.time &&
+        Number.isInteger(turn.stateAfter.time.day) &&
+        typeof turn.stateAfter.time.part === "string",
+    ),
+    "backup keeps world time in every snapshot",
+  );
+  assert.ok(Array.isArray(envelope.campaign?.pitchHistory), "backup carries pitch history");
   assert.ok(
     envelope.turns.some((turn) => turn?.planCall?.status === "created"),
     "backup keeps the opening plan call",
@@ -218,6 +229,7 @@ export async function runBackupStep(ctx) {
   };
 
   const previousEnvelope = previousSaveVersionBackup(envelope);
+  assert.equal(previousEnvelope.formatVersion, 11, "previous save version backup format is 11");
   assert.equal(previousEnvelope.formatVersion, SAVE_VERSION - 1, "previous save version backup format");
   assert.equal(previousEnvelope.campaign.schemaVersion, SAVE_VERSION - 1, "previous backup campaign schema");
   assert.equal(previousEnvelope.progress.schemaVersion, SAVE_VERSION - 1, "previous backup progress schema");
@@ -580,7 +592,7 @@ export async function runBackupStep(ctx) {
   );
 
   return {
-    summary: `Settings exported a format ${SAVE_VERSION} backup with shared save version ${SAVE_VERSION} across Campaign, Progress, Turn, world snapshot, rules, and check rules, with the saved Story pitch and no prompt text, Connection id, or API key. Import refused format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 backups with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format ${SAVE_VERSION} backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.`,
+    summary: `Settings exported a format ${SAVE_VERSION} backup with shared save version ${SAVE_VERSION} across Campaign, Progress, Turn, world snapshot, rules, and check rules, with the saved Story pitch, world time, pitch history, and no prompt text, Connection id, or API key. Import refused format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 backups with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format ${SAVE_VERSION} backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.`,
     saveVersion: SAVE_VERSION,
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     export: backupSummary,

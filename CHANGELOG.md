@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.3.0-beta.8
+
+This beta adds a five-tier dice flow with instant rolls and back-off choices. It adds prompt token budgets, a protected Narrator core, in-world time, a Carrying list, and Debug-gated pitch history.
+
+**Save compatibility:** Tavola 0.3.0-beta.8 uses save version 12 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.7 or any older saves and backups, including version 11 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 11 with an older-version message and writes nothing. There is no migration.
+
+### Dice and checks
+
+- Checks have five tiers: `routine`, `easy`, `risky`, `hard`, and `desperate`. All tiers roll 3d6. The tiers use these success, cost, and miss percentages in order: Routine 91/7/2, Easy 74/21/5, Risky 50/41/9, Hard 26/48/26, and Desperate 9/41/50.
+- Routine and easy checks are instant. Code rolls the check when the act commits, applies a linked Miss, and stores the roll on the Turn. The turn shows the dice line as soon as the prose arrives. The waiting panel also shows the roll before the Narrator call. The act has no Roll panel, no Back off choice, and it can offer Ideas.
+- Risky, hard, and desperate checks pause. The player selects Roll or Back off. A Roll reveals the stored dice and result at once. A Back off shows no dice.
+- Each stored check offer has `backOff`: `allowed` or `none`. It can also have `onBackOff` text of at most 300 code points when Back off is allowed. Missing or invalid values default to allowed. An instant check always allows Back off and carries no `onBackOff`.
+- The decision prompt lists all five tiers and asks for a tier that matches the fiction. The decision system cap is 3,000 characters. The Records system cap is 4,200 characters.
+- A forced check shows only Roll and the line **No backing off: this is already happening.** A Back off request on a forced check returns HTTP 409 with error `back_off_not_allowed` and the message **This check cannot be avoided. Roll to resolve it.** It writes nothing.
+- The act admission error message is **Resolve the pending check before playing another action.** The composer shows **Resolve the pending check before sending another action.**
+- With `onBackOff`, the check panel shows **Backing off: <text>.** The Narrator user message includes the cost of pulling back. The Back off Records prompt includes the same cost as an established fact. Back off at the table does not change mechanics beyond the story text.
+- Regenerating an instant act copies the offer and roll. The job shows the copied roll at start, makes no Check decision call, and applies the same linked Miss with the same dice.
+- Turn validation accepts an instant act only with a stored roll, no pending check, and a response check that matches the stored offer. A paused offer with a roll and an instant offer without a roll are invalid. Backup Rule 10 refuses a Back off child under a forced check. The reducer fails a Back off input under a forced check.
+
+### Prompts and context
+
+- Tavola uses its own deterministic token estimator. It sums code-point classes and adds 10 tokens per message. Unknown context uses one budget of 8,000 prompt tokens for both prompt fitting and the generator gate.
+- `promptTokenBudget` replaces the character budget. It subtracts the output cap and a context margin of at least 600 tokens or 3 percent of context, whichever is larger. A 32,768-token context with an 8,192-token output cap leaves 23,592 prompt tokens. The host `fitContext` gate remains the final check.
+- The Narrator core is never cut. It contains the system message, every setup field, the scene line with time, the Carrying line, the newest three story nodes as full turns, the final block with action and result, the plan floor, and live pressures. The opening turn also keeps the opening location block and `plan.opening`.
+- The Narrator cut ladder drops optional material in one bounded step at a time. It measures again after each step. The first cuts remove scenery, inactive absent NPCs, closed records, and optional plan detail. The last cuts remove recaps and cap the two older protected turns to 4,000 code points. The Narrator keeps at most 50 recap lines. If the core is still over budget, the call fails with `prompt_capacity` and the fixed message about shortening setup text or choosing a larger context. The failure happens before the Narrator call.
+- Decision and Records prompts keep the system message, setup fields, scene line, present IDs, and Carrying line. Writing directions and tone are the first side-prompt cuts. Setup fields are never cut in side prompts. A decision that does not fit plays without a roll. Records that do not fit takes the prose-only fallback.
+- A Turn's model info stores `promptTokenBudget` and `promptCuts`. History GM data shows both next to prompt characters.
+- The Narrator and Records system texts use shorter wording where meaning stays the same. The Narrator text is 4,861 characters. The Records text is 4,195 characters. The Say and Do rules apply to instant RESULT turns. The RESULT rule covers both a Roll result and an instant act. The opening length line moved to the opening job text.
+- The Plan system text keeps every place name from the Story pitch and sets the opening there when the pitch names a place.
+- The Records system text describes Ideas that move the scene, first-person Do Ideas, the `time` scene field, pressure clocks, and Carrying items.
+- The fixed safety line stays last in every system message.
+
+### Setup and pitch history
+
+- Setup has a **Debugging** card with **Store raw model output**. The checkbox is on by default in setup during the beta. The setting saves with the draft and campaign. The help text on Setup and Settings reads: **Store raw model text from each call for History GM notes, and every Story pitch with your rewrite notes. Tavola never stores prompt text. Each stored output is at most 8000 Unicode code points, including the truncation marker.**
+- A pitch job requires a campaign id and expected revision. Tavola saves the draft before each pitch. A recorded pitch history write adopts the new campaign revision in the client. A different base revision shows the existing campaign conflict UI.
+- When Debug is on, Tavola appends a pitch history entry to the Campaign under the campaign queue after a model-written pitch completes. The entry holds the time, rewrite notes, rendered pitch, and model metrics with raw output. Guided jobs never write history. A campaign with an opening or an in-flight job skips the append. The canonical JSON bound is 262,144 characters.
+- Setup and GM notes show the same collapsed **Pitch history** list. Rows are newest first and show version, time, model, elapsed time, tokens, notes or **First pitch**, pitch text, and collapsed raw output. GM notes mark the version that matches `openingPlan`.
+- The pitch job view adds `history`, `baseRevision`, and `campaignRevision`. The client shows one muted notice when history is full or could not be added. The pitch is still available. The Campaign view omits `pitchHistory`.
+- Setup jobs are still separate bounded in-memory jobs. They never lock Turn admission. The only durable write is the Debug pitch-history append to the Campaign, under the campaign queue, before the opening.
+
+### Time and Carrying
+
+- The world snapshot has `time`: `day` from 1 to 9,999 and `part` from `morning`, `afternoon`, `evening`, and `night`. The opening starts at Day 1, morning by default and can set a part.
+- Records can send `scene.time` only when the prose shows time passing. `days` from 1 to 30 is the total whole days passed and replaces the inferred wrap. With no `days`, a part earlier in the day order advances the day by one. Invalid values drop the change with the `time_invalid` notice and do not fail the turn.
+- The scene line in Narrator, decision, and Records prompts includes the current time as `Now: day N, part.` It is part of the protected core.
+- The World tab scene card shows the time as **Day N, part**. The scene correction form has **Day** and **Part** fields.
+- Code builds one closed Carrying list from active possession facts in fact order. The prompt line starts with `Carrying (complete list):` and ends with the fixed notice that anything not listed, including money, is not carried. The list is never cut.
+- The opening Narrator and Records prompts have no Carrying line because the opening Records call creates the possession facts. Later Narrator, Records, and decision prompts include it. Possession facts appear only in the Carrying line, not again in the facts list.
+- The World tab shows **Carrying: <items>** or **Carrying: nothing**. Corrections that add or close a possession fact change this list. Tavola has no separate item system.
+
+### Versions and backups
+
+- Package version is 0.3.0-beta.8.
+- Save version 12 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 12 only. Campaign adds `pitchHistory`. World snapshot adds `time`. Turns add the instant act `roll`, `promptTokenBudget`, `promptCuts`, and scene correction `day` and `part`. Check offers add `backOff` and `onBackOff`. Backup format 12 carries these fields. There is no compatibility code.
+
 ## 0.3.0-beta.7
 
 This beta adds a Planning Connection, changes fact retention and side-thread handling, and updates the opening and Records prompts.

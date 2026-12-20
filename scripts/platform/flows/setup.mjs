@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
 import { renderPitch } from "../../../src/core/setup.ts";
+import { STORE_RAW_MODEL_OUTPUT_HELP, STORE_RAW_MODEL_OUTPUT_LABEL } from "../../../src/client/pure.ts";
 import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, SCRIPTED_PITCH } from "../scripted-provider.mjs";
 import {
   createUiHelpers,
@@ -41,6 +42,19 @@ export async function runSetupStep(ctx) {
   await browserProof.newCampaignViaUi(page);
   await browserProof.waitForSetup(page);
   await browserProof.selectConnectionViaUi(page, connection.displayName);
+  const debugCheckbox = element.locator('[data-testid="setup-store-raw-output"]');
+  assert.equal(await debugCheckbox.count(), 1, "setup shows the Debug checkbox");
+  assert.equal(await debugCheckbox.isChecked(), true, "setup Debug checkbox defaults on");
+  assert.equal(
+    await debugCheckbox.evaluate((node) => node.labels?.[0]?.textContent?.trim() ?? ""),
+    STORE_RAW_MODEL_OUTPUT_LABEL,
+    "setup Debug checkbox label",
+  );
+  assert.equal(
+    await ui.textOf("setup-store-raw-output-help"),
+    STORE_RAW_MODEL_OUTPUT_HELP,
+    "setup Debug help text",
+  );
 
   // Pre-opening Records model picker: default Same as Narrator, then select a
   // separate scripted Records Connection and keep it through create and reload.
@@ -288,6 +302,11 @@ export async function runSetupStep(ctx) {
     "new campaign content boundaries default",
   );
   assert.equal(
+    createdBody.campaign.storeRawModelOutput,
+    true,
+    "setup Debug default saves with campaign create",
+  );
+  assert.equal(
     createdBody.campaign.recordsConnectionId,
     recordsConnectionId,
     "setup Records selection saves with campaign create",
@@ -392,6 +411,43 @@ export async function runSetupStep(ctx) {
     "replacement pitch has no warnings",
   );
 
+  // The setup Pitch history block shows the first pitch and the rewrite.
+  const setupPitchHistory = element.locator('[data-testid="setup-pitch-history"]');
+  await setupPitchHistory.waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="setup-pitch-history-version-1"]').count()) === 1 &&
+      (await element.locator('[data-testid="setup-pitch-history-version-2"]').count()) === 1,
+    15_000,
+    "setup pitch history shows both pitch versions",
+  );
+  await setupPitchHistory.locator("summary").first().click();
+  await waitForCondition(
+    async () => await setupPitchHistory.evaluate((node) => node.open),
+    5_000,
+    "setup pitch history opens",
+  );
+  assert.equal(
+    await ui.textOf("setup-pitch-history-notes-1"),
+    "First pitch",
+    "setup pitch history marks the first pitch",
+  );
+  assert.equal(
+    await ui.textOf("setup-pitch-history-notes-2"),
+    `More mystery at the lock house. ${SCRIPTED_MARKERS.pitchAlt}`,
+    "setup pitch history shows the rewrite notes",
+  );
+  assert.equal(
+    await ui.textOf("setup-pitch-history-pitch-2"),
+    altRendered,
+    "setup pitch history keeps the rewritten pitch text",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-pitch-history-raw-2"]').count(),
+    1,
+    "setup pitch history keeps the collapsed raw output",
+  );
+
   // Save without starting saves the exact pitch and confirmed fields through PATCH.
   const saveOnlyPromise = page.waitForResponse(
     (candidate) =>
@@ -409,7 +465,12 @@ export async function runSetupStep(ctx) {
     `Save without starting status: ${JSON.stringify(saveOnlyBody)}`,
   );
   assert.equal(saveOnlyRequest?.openingPlan, altRendered, "approval saves the exact reviewed pitch");
-  assert.equal(saveOnlyRequest?.tone, "tense and changed", "approval saves the confirmed edited fields");
+  assert.equal(saveOnlyRequest?.tone, undefined, "Save without starting sends only the unsaved pitch change");
+  assert.equal(
+    saveOnlyBody?.campaign?.tone,
+    "tense and changed",
+    "the pre-pitch save kept the confirmed edited tone",
+  );
   assert.equal(saveOnlyBody?.campaign?.openingPlan, altRendered, "saved draft pitch matches the review");
   await element.locator('[data-testid="setup-edit-heading"]').waitFor({ state: "visible", timeout: 15_000 });
   await element
@@ -427,6 +488,11 @@ export async function runSetupStep(ctx) {
   assert.equal(savedDetail.status, 200, "campaign detail after Save without starting");
   assert.equal(savedDetail.json?.state, "draft", "Save without starting leaves a ready draft");
   assert.equal(savedDetail.json?.campaign?.openingPlan, altRendered, "saved draft keeps the exact pitch");
+  assert.equal(
+    savedDetail.json?.campaign?.storeRawModelOutput,
+    true,
+    "saved draft keeps the Debug setting on",
+  );
   assert.equal(
     savedDetail.json?.campaign?.recordsConnectionId,
     recordsConnectionId,
@@ -554,12 +620,18 @@ export async function runSetupStep(ctx) {
     10_000,
     "reload showed the saved setup Records model",
   );
+  assert.equal(
+    await element.locator('[data-testid="setup-store-raw-output"]').isChecked(),
+    true,
+    "reload keeps the Debug checkbox on",
+  );
   const afterReload = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
   assert.equal(afterReload.status, 200, "campaign detail after reload");
   assert.equal(afterReload.json?.revision, campaign.revision, "reload revision unchanged");
+  assert.equal(afterReload.json?.campaign?.storeRawModelOutput, true, "reload keeps the saved Debug setting");
 
   return {
-    summary: `Setup checked the Planning and Records model defaults and kept a separate Records selection through create, save, and reload. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
+    summary: `Setup checked the Planning and Records model defaults, kept a separate Records selection through create, save, and reload, and checked that Debug is on by default and saved. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. The setup Pitch history block showed both pitch versions with the rewrite notes and raw output. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
     browser: { label: ctx.browserLabel, version: ctx.browserVersion },
     mounted,
     connection: { displayName: connection.displayName, model: connection.model },
@@ -570,6 +642,11 @@ export async function runSetupStep(ctx) {
       tone: campaign.tone,
       pitch: altRendered,
       revision: campaign.revision,
+    },
+    debug: {
+      defaultOn: true,
+      savedOnCreate: true,
+      savedAfterReload: true,
     },
     guided: {
       proposeCalls: provider.callsSince(callsBeforeGuided).filter((call) => call.callKind === "guided")
@@ -587,6 +664,9 @@ export async function runSetupStep(ctx) {
       editStaleNotice: true,
       staleStartMadeNoCall: true,
       newPitchSentPreviousRendered: true,
+      historyRowsShown: 2,
+      historyRewriteNotesShown: true,
+      historyRawOutputShown: true,
       saveWithoutStarting: {
         status: saveOnlyResponse.status,
         revision: saveOnlyBody.revision,

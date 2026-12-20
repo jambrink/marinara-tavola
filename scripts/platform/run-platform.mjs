@@ -49,19 +49,19 @@ const FLOW_STEPS = [
   {
     id: "setup",
     title:
-      "Browser Setup: Guided setup, Planning default, Records picker, Edit setup, Pitch review, stale New pitch, and draft save",
+      "Browser Setup: Guided setup, Planning default, Records picker, Debug, Edit setup, Pitch review, stale New pitch, Pitch history, and draft save",
     run: runSetupStep,
   },
   {
     id: "story",
     title:
-      "Scripted provider: Pitch, Plan, opening phases, Ideas, Leads, Records failure, checks, and GM notes",
+      "Scripted provider: Pitch, Plan, opening phases, Ideas, Leads, Records failure, five-tier checks, and GM notes",
     run: runStoryStep,
   },
   {
     id: "history",
     title:
-      "Scripted provider: typed pitch, regenerate with a copied check, History GM prompt sizes, and save points",
+      "Scripted provider: typed pitch, regenerate with a copied check, History GM prompt sizes, budgets, cuts, pitch history, and save points",
     run: runHistoryStep,
   },
   {
