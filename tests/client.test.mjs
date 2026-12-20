@@ -278,6 +278,7 @@ import {
   renameSavePoint,
   startAct,
   startBackOff,
+  startPitchSetup,
   startRegenerate,
   startRoll,
   toMappedError,
@@ -3814,6 +3815,36 @@ test("setup draft carries Debug through session storage, create body, and patch 
   const pitchPatch = buildSetupPatchInput(campaign, base, 5, "Start: A new quay.");
   assert.equal(pitchPatch.changeCount, 1);
   assert.deepEqual(pitchPatch.patch, { expectedRevision: 5, openingPlan: "Start: A new quay." });
+});
+
+test("startPitchSetup maps a 409 revision conflict with currentRevision for the Setup conflict notice", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, "/api/tavola/setup-jobs/pitch");
+    assert.equal(init?.method, "POST");
+    return new Response(JSON.stringify({ error: "conflict", currentRevision: 2 }), {
+      status: 409,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  await assert.rejects(
+    startPitchSetup({
+      campaignId: CAMPAIGN_ID,
+      expectedRevision: 1,
+      connectionId: "conn-1",
+      fields: fullFields(),
+    }),
+    (error) => {
+      const mapped = toMappedError(error);
+      assert.equal(mapped.kind, "conflict");
+      assert.equal(mapped.currentRevision, 2);
+      assert.equal(mapped.message, "This campaign changed elsewhere. Your edits were not saved.");
+      return true;
+    },
+  );
 });
 
 test("pitch completion revision helper adopts on a match, conflicts on a mismatch, and maps notices", () => {

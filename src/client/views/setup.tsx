@@ -737,6 +737,12 @@ export function SetupView({
       announce("Writing the Story pitch.");
     } catch (error: unknown) {
       const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        setPitchError(null);
+        setConflict({ currentRevision: mapped.currentRevision });
+        announce("This campaign changed elsewhere. Reload the latest version before you start.");
+        return;
+      }
       setPitchError({ title: "Could not start the Story pitch", message: mapped.message });
       announce(`The Story pitch did not start. ${clipText(mapped.message)}`);
     } finally {

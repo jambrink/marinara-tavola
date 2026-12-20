@@ -12,6 +12,7 @@ import {
   recordsReply,
   openingRecordsReply,
   scriptedChat,
+  writeCounts,
 } from "./host-kit.mjs";
 import { defaultPlanReply, responseOk, waitForCondition, waitForJob } from "./fake-host.mjs";
 
@@ -248,7 +249,11 @@ test("Pitch setup returns rendered pitch, validates inputs, and exposes typed er
   const missingConnection = await host.invoke(
     "POST",
     "/setup-jobs/pitch",
-    pitchBody({ ...pitchFields, connectionId: "missing" }),
+    pitchBody({
+      ...pitchFields,
+      expectedRevision: host.documents.peek(pitchFields.campaignId).revision,
+      connectionId: "missing",
+    }),
   );
   assert.equal(missingConnection.status, 409, JSON.stringify(missingConnection.body));
   assert.equal(missingConnection.body.error, "connection_unavailable");
@@ -282,6 +287,7 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
   assert.equal(plannedSettled.body.status, "completed", JSON.stringify(plannedSettled.body));
   assert.equal(plannedSettled.body.metrics.modelName, "planning-model");
   assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-planning");
+  pitchFields.expectedRevision = plannedSettled.body.campaignRevision;
 
   const fallback = await host.invoke("POST", "/setup-jobs/pitch", pitchBody(pitchFields));
   assert.equal(fallback.status, 202, JSON.stringify(fallback.body));
@@ -289,6 +295,7 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
   assert.equal(fallbackSettled.body.status, "completed", JSON.stringify(fallbackSettled.body));
   assert.equal(fallbackSettled.body.metrics.modelName, "narrator-model");
   assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-1");
+  pitchFields.expectedRevision = fallbackSettled.body.campaignRevision;
 
   const sameAsNarrator = await host.invoke(
     "POST",
@@ -296,8 +303,9 @@ test("Pitch setup uses the Planning connection and falls back to the Narrator", 
     pitchBody({ ...pitchFields, planConnectionId: "conn-1" }),
   );
   assert.equal(sameAsNarrator.status, 202, JSON.stringify(sameAsNarrator.body));
-  await waitSetup(host, sameAsNarrator.body.jobId);
+  const sameAsNarratorSettled = await waitSetup(host, sameAsNarrator.body.jobId);
   assert.equal(host.models.calls.chatInputs.at(-1).connectionId, "conn-1");
+  pitchFields.expectedRevision = sameAsNarratorSettled.body.campaignRevision;
 
   const missing = await host.invoke(
     "POST",
@@ -925,4 +933,91 @@ test("pitch setup requires campaignId and expectedRevision and finds the campaig
   assert.equal(missing.status, 400, JSON.stringify(missing.body));
   assert.equal(missing.body.error, "campaign_required");
   assert.equal(host.models.calls.chatComplete, 0);
+});
+
+test("pitch start rejects a stale expectedRevision with 409 conflict before model resolution or writes", async (t) => {
+  for (const storeRawModelOutput of [true, false]) {
+    const host = await createHost(t, {
+      "conn-1": { chat: scriptedChat({}) },
+      "conn-planning": { chat: scriptedChat({}) },
+    });
+    const draft = await createCampaign(host, { storeRawModelOutput });
+    const campaignId = draft.campaign.id;
+    const revised = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+      expectedRevision: draft.revision,
+      title: "Revised title",
+    });
+    assert.equal(revised.status, 200, JSON.stringify(revised.body));
+    assert.equal(revised.body.revision, 2);
+    const before = host.documents.peek(campaignId);
+    host.documents.resetCalls();
+    host.models.calls.resolve = 0;
+    host.models.calls.resolveForRequest = 0;
+    host.models.calls.chatComplete = 0;
+
+    const stale = await startPitch(host, campaignId, 1, { planConnectionId: "conn-planning" });
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.deepEqual(stale.body, { error: "conflict", currentRevision: 2 });
+    assert.equal(typeof stale.body.currentRevision, "number");
+    assert.equal(host.models.calls.resolve, 0, "no connection resolution");
+    assert.equal(host.models.calls.resolveForRequest, 0, "no Narrator or Planning model resolution");
+    assert.equal(host.models.calls.chatComplete, 0, "no model chat call");
+    assert.deepEqual(writeCounts(host.documents), { create: 0, update: 0, remove: 0 }, "no history write");
+    assert.deepEqual(host.documents.peek(campaignId), before, "revision and pitch history stay unchanged");
+  }
+});
+
+test("cancelling a pitch job while its history append waits in the campaign queue skips the append", async (t) => {
+  let releasePitch;
+  const pitchGate = new Promise((resolve) => {
+    releasePitch = resolve;
+  });
+  let pitchCalled = false;
+  const chat = scriptedChat({
+    pitch: () => {
+      pitchCalled = true;
+      return pitchGate;
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const draft = await createCampaign(host);
+  const campaignId = draft.campaign.id;
+  const started = await startPitch(host, campaignId, draft.revision);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(() => pitchCalled, "pitch model call");
+
+  let releasePatch;
+  let patchUpdating = false;
+  const patchGate = new Promise((resolve) => {
+    releasePatch = resolve;
+  });
+  host.documents.hooks.beforeUpdate = async (input) => {
+    if (input.id !== campaignId) return;
+    patchUpdating = true;
+    await patchGate;
+  };
+  const patchedPromise = host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: draft.revision,
+    title: "Saved while pitch finished",
+  });
+  await waitForCondition(() => patchUpdating, "queued campaign update");
+
+  releasePitch(responseOk(pitchReply({ start: "Late quay start." })));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(host.documents.calls.update, 1, "history append still waits behind the PATCH");
+
+  const cancelled = await host.invoke("POST", `/setup-jobs/${started.body.jobId}/cancel`);
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+  assert.equal(cancelled.body.status, "cancelled");
+
+  releasePatch();
+  const patched = await patchedPromise;
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  await host.service.queue.run(campaignId, () => {});
+
+  const after = host.documents.peek(campaignId);
+  assert.equal(host.documents.calls.update, 1, "cancelled job never calls updateCampaign");
+  assert.equal(after.revision, patched.body.revision);
+  assert.equal(after.data.title, "Saved while pitch finished");
+  assert.deepEqual(after.data.pitchHistory, [], "a cancelled pitch job appends no history");
 });

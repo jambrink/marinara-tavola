@@ -532,6 +532,7 @@ export class SetupJobService {
 
   private async appendPitchHistory(input: {
     campaignId: string;
+    signal: AbortSignal;
     debugAtStart: boolean;
     notes: string;
     rendered: string;
@@ -573,6 +574,7 @@ export class SetupJobService {
           updatedAt: now,
         };
         const baseRevision = read.record.revision;
+        if (input.signal.aborted) return { history: "off" as const };
         const saved = await this.store.updateCampaign(nextCampaign, baseRevision, now);
         if (!saved) return { history: "failed" as const };
         return {
@@ -848,6 +850,12 @@ export class SetupJobService {
       return unsupportedCampaign(campaignRead.reason);
     }
     if (campaignRead.campaign.lifecycle === "importing") return campaignRequired();
+    if (campaignRead.record.revision !== body.expectedRevision) {
+      return {
+        status: 409,
+        body: { error: "conflict", currentRevision: campaignRead.record.revision },
+      };
+    }
     const debugAtStart = campaignRead.campaign.storeRawModelOutput;
     const resolvedNarrator = await this.resolveConnection(body.connectionId);
     if (!resolvedNarrator.ok) return resolveConnectionError(resolvedNarrator.result);
@@ -928,6 +936,7 @@ export class SetupJobService {
             const model = modelInfoFromMetrics(outcome.metrics, debugAtStart);
             history = await this.appendPitchHistory({
               campaignId,
+              signal,
               debugAtStart,
               notes: previousPitch === null ? "" : checkedFeedback.feedback,
               rendered: outcome.result.rendered,

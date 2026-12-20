@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { BACKUP_FORMAT, BACKUP_FORMAT_VERSION } from "../src/core/backup.ts";
+import { checkTierFor } from "../src/core/check.ts";
 import { campaignStateLabel } from "../src/client/pure.ts";
 import { responseOk, turnListCalls } from "./fake-host.mjs";
 import {
@@ -267,6 +268,98 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
     .map((record) => record.id);
   assert.equal(importedTurnIds.includes(target.turnId), false);
   assert.equal(importedTurnIds.includes(regen.turnId), false);
+});
+
+test(`format ${SAVE_VERSION} backup round-trips an instant act with Ideas and a forced pending check`, async (t) => {
+  const take = (queue) => {
+    let index = 0;
+    return () => queue[Math.min(index++, queue.length - 1)];
+  };
+  const ideas = [
+    { kind: "say", text: "I can help you across the river." },
+    { kind: "do", text: "Slip into the crowd." },
+  ];
+  const chat = scriptedChat({
+    decision: take([
+      decisionCheckReply({
+        tier: "easy",
+        stake: "Lift the purse",
+        onCost: "Lose the coin",
+        onMiss: "A cry goes up",
+      }),
+      decisionCheckReply({
+        tier: "hard",
+        stake: "Force the lock",
+        onCost: "Break the pick",
+        onMiss: "The guard turns",
+        backOff: "none",
+      }),
+    ]),
+    narrator: take([
+      proseReply("Rain falls on the river city."),
+      proseReply("You lift the purse."),
+      proseReply("The lock clicks, but a guard turns."),
+    ]),
+    records: take([
+      openingRecordsReply(),
+      recordsReply({ recap: "You lift the purse.", suggestions: ideas }),
+      recordsReply({ recap: "A guard turns at the lock." }),
+    ]),
+  });
+  const source = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(source);
+  const sourceId = created.campaign.id;
+  const opened = await openCampaign(source, sourceId);
+  const instant = await commitAct(source, sourceId, "req-instant", opened.requestId, {
+    kind: "do",
+    text: "Lift the purse.",
+  });
+  const instantTurn = source.documents.peek(instant.turnId).data;
+  assert.ok(instantTurn.roll, "the easy act stores its instant roll");
+  assert.equal(checkTierFor(instantTurn.response.check), "easy");
+  assert.equal(instantTurn.stateAfter.pendingCheck, null);
+  assert.deepEqual(instantTurn.response.suggestions, ideas);
+
+  const forced = await commitAct(source, sourceId, "req-forced", instant.requestId, {
+    kind: "do",
+    text: "Force the lock.",
+  });
+  const forcedTurn = source.documents.peek(forced.turnId).data;
+  assert.equal(forcedTurn.roll, null);
+  assert.equal(forcedTurn.response.check?.backOff, "none");
+  assert.equal(forcedTurn.stateAfter.pendingCheck?.offer.backOff, "none");
+
+  const exported = await source.invoke("GET", `/campaigns/${sourceId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  assert.equal(envelope.formatVersion, BACKUP_FORMAT_VERSION);
+
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedId = imported.body.campaign.id;
+  assert.notEqual(importedId, sourceId);
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedInstant = importedTurns.find((turn) => turn.requestId === instant.requestId);
+  const importedForced = importedTurns.find((turn) => turn.requestId === forced.requestId);
+  assert.notEqual(importedInstant.id, instant.turnId);
+  assert.equal(importedForced.parentId, importedInstant.id);
+  assert.deepEqual(importedInstant.roll, instantTurn.roll);
+  assert.deepEqual(importedInstant.response.check, instantTurn.response.check);
+  assert.deepEqual(importedInstant.response.suggestions, ideas);
+  assert.equal(importedInstant.stateAfter.pendingCheck, null);
+  assert.deepEqual(importedForced.response.check, forcedTurn.response.check);
+  assert.deepEqual(importedForced.stateAfter.pendingCheck, forcedTurn.stateAfter.pendingCheck);
+  assert.equal(importedForced.stateAfter.pendingCheck.offer.backOff, "none");
+
+  const detail = await target.invoke("GET", `/campaigns/${importedId}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.headTurn.id, importedForced.id);
+  assert.equal(detail.body.headTurn.stateAfter.pendingCheck.backOff, "none");
+  const reexported = await target.invoke("GET", `/campaigns/${importedId}/backup`);
+  assert.equal(reexported.status, 200, JSON.stringify(reexported.body));
 });
 
 test("older backups, including 0.3.0-beta.2 format 4, are refused with backup_unsupported and write nothing", async (t) => {
