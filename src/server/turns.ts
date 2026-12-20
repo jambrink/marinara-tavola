@@ -228,6 +228,8 @@ interface ModelJobContext {
   requestedAt: string;
   kind: TurnJobKind;
   parentSnapshot: WorldSnapshot;
+  // The pressure created by the parent Turn's chapter Replan, if any.
+  parentChapterReplanPressureId: string | null;
   action: { kind: TurnActActionKind; text: string } | null;
   pathNodes: ProgressNode[];
   regeneration?: RegenerationPolicy;
@@ -988,6 +990,7 @@ export class TurnPipeline {
     let storyPoint: number;
     let rulesVersion: number;
     let action: { kind: TurnActActionKind; text: string } | null;
+    let parentChapterReplanPressureId: string | null = null;
     if (targetNode.kind === "opening") {
       parentId = null;
       guardHeadTurnId = targetNode.turnId;
@@ -1028,6 +1031,10 @@ export class TurnPipeline {
       guardHeadTurnId = parentId;
       rewindHeadId = parentId;
       parentSnapshot = parentRead.turn.stateAfter;
+      parentChapterReplanPressureId =
+        targetNode.kind === "roll" || targetNode.kind === "back_off"
+          ? (parentRead.turn.chapterReplanCopy?.pressureCreate?.id ?? null)
+          : null;
       pathNodes = pathNodesFromHead(progress, parentId);
       storyPoint = targetNode.storyPoint;
       rulesVersion = targetTurn.rulesVersion;
@@ -1126,6 +1133,7 @@ export class TurnPipeline {
       requestedAt: startedAt,
       kind,
       parentSnapshot,
+      parentChapterReplanPressureId,
       action,
       pathNodes,
       regeneration,
@@ -1613,6 +1621,7 @@ export class TurnPipeline {
       requestedAt: startedAt,
       kind: "opening",
       parentSnapshot: createEmptyWorldSnapshot({ rngKey, storyPoint: 1, rulesVersion: RULES_VERSION }),
+      parentChapterReplanPressureId: null,
       action: null,
       pathNodes: [],
     };
@@ -1839,6 +1848,10 @@ export class TurnPipeline {
       requestedAt: startedAt,
       kind,
       parentSnapshot: headTurn.stateAfter,
+      parentChapterReplanPressureId:
+        kind === "roll" || kind === "back_off"
+          ? (headTurn.chapterReplanCopy?.pressureCreate?.id ?? null)
+          : null,
       action: requestTuple.kind === "act" ? requestTuple.action : null,
       pathNodes: pathNodesFromHead(progress, headNode.turnId),
     };
@@ -3322,7 +3335,12 @@ export class TurnPipeline {
       seed: ctx.campaign.seed,
       sha256: sha256Hex,
       notices,
-      ...(ctx.kind === "roll" || ctx.kind === "back_off" ? { checkId: this.resolvingCheckId(ctx) } : {}),
+      ...(ctx.kind === "roll" || ctx.kind === "back_off"
+        ? {
+            checkId: this.resolvingCheckId(ctx),
+            parentChapterReplanPressureId: ctx.parentChapterReplanPressureId,
+          }
+        : {}),
       ...(ctx.regeneration !== undefined ? { regeneration: ctx.regeneration } : {}),
       ...(skipFrom !== null ? { skipFrom } : {}),
       ...(extra.planOption !== null && extra.planOption !== undefined ? { plan: extra.planOption } : {}),

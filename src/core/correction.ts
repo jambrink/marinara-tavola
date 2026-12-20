@@ -708,7 +708,7 @@ export function applyValidatedCorrection(
       if (changes.sign !== undefined) record.sign = changes.sign;
       if (changes.goal !== undefined) record.goal = changes.goal;
       if (changes.consequence !== undefined) record.consequence = changes.consequence;
-      if (changes.status !== undefined) {
+      if (changes.status !== undefined && changes.status !== record.status) {
         record.status = changes.status;
         record.recordsDormantAct = null;
       }

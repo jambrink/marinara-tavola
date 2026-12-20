@@ -391,7 +391,7 @@ test("chapter Replan requires a different next problem from the closing decision
   );
   assert.match(
     CHAPTER_REPLAN_SYSTEM_TEXT,
-    /An existing id may omit any field\. An omitted or empty field keeps the old value, and an id-only entry keeps the thread unchanged\./,
+    /Later entries keep, revise, or add side threads\. For an existing later entry, an id may omit any field\. An omitted or empty field keeps the old value, and an id-only entry keeps the thread's text\. A new side thread needs title, objective, lead, secret, turn, and conclusion\./,
   );
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);

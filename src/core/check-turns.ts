@@ -18,6 +18,7 @@ export function reduceRollResponse(
     sha256?: ((value: string) => string) | null;
     regeneration?: RegenerationPolicy;
     skipFrom?: MoveSkipFrom | null;
+    parentChapterReplanPressureId?: string | null;
   },
 ): ReduceSnapshotResult {
   return reduceSnapshotResponse(response, {
@@ -31,6 +32,9 @@ export function reduceRollResponse(
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
+    ...(options.parentChapterReplanPressureId !== undefined
+      ? { parentChapterReplanPressureId: options.parentChapterReplanPressureId }
+      : {}),
     checkId: options.checkId,
   });
 }
@@ -48,6 +52,7 @@ export function reduceBackOffResponse(
     sha256?: ((value: string) => string) | null;
     regeneration?: RegenerationPolicy;
     skipFrom?: MoveSkipFrom | null;
+    parentChapterReplanPressureId?: string | null;
   },
 ): ReduceSnapshotResult {
   return reduceSnapshotResponse(response, {
@@ -61,6 +66,9 @@ export function reduceBackOffResponse(
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
+    ...(options.parentChapterReplanPressureId !== undefined
+      ? { parentChapterReplanPressureId: options.parentChapterReplanPressureId }
+      : {}),
     checkId: options.checkId,
   });
 }

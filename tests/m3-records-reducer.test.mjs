@@ -106,10 +106,15 @@ function reduceActRaw(parent, raw, options = {}) {
     seed: SEED,
     sha256,
     notices: validation.notices,
+    ...(options.checkId !== undefined ? { checkId: options.checkId } : {}),
+    ...(options.parentChapterReplanPressureId !== undefined
+      ? { parentChapterReplanPressureId: options.parentChapterReplanPressureId }
+      : {}),
     ...(options.plan !== undefined ? { plan: options.plan } : {}),
     ...(options.deliveredPushThreadId !== undefined
       ? { deliveredPushThreadId: options.deliveredPushThreadId }
       : {}),
+    ...(options.direction !== undefined ? { direction: options.direction } : {}),
     ...(options.recordsFailed !== undefined ? { recordsFailed: options.recordsFailed } : {}),
   });
   assert.equal(reduced.ok, true, JSON.stringify(reduced));
@@ -1783,7 +1788,12 @@ test("Records pressure guards cover chapter Replan creation, Roll pending-check 
     result: rollCheck({ seed: SEED, checkId: pendingCheckId, offer, sha256 }),
   };
   const guarded = [
-    { parent: replanAct.snapshot, checkId: pendingId, message: replanBlocked },
+    {
+      parent: replanAct.snapshot,
+      checkId: pendingId,
+      message: replanBlocked,
+      parentChapterReplanPressureId: "pressure:1",
+    },
     { parent: pendingParent, checkId: pendingCheckId, message: pendingBlocked },
   ];
   for (const entry of guarded) {
@@ -1791,7 +1801,13 @@ test("Records pressure guards cover chapter Replan creation, Roll pending-check 
       const rejected = reduceActRaw(
         entry.parent,
         records({ pressures: [{ id: "pressure:1", status: "dormant" }] }),
-        { kind, checkId: entry.checkId },
+        {
+          kind,
+          checkId: entry.checkId,
+          ...(entry.parentChapterReplanPressureId !== undefined
+            ? { parentChapterReplanPressureId: entry.parentChapterReplanPressureId }
+            : {}),
+        },
       );
       assert.equal(rejected.validation.value.changes.pressures.length, 1, kind);
       assert.equal(rejected.reduced.snapshot.pressures[0].status, "active", kind);
@@ -1899,6 +1915,193 @@ test("Records dormant pressures wake on a scene change or after six fresh acts, 
   );
   assert.equal(correctedScene.reduced.snapshot.pressures[0].status, "dormant");
   assert.deepEqual(correctedScene.reduced.snapshot.pressures[0].clock, { segments: 4, filled: 2 });
+});
+
+test("Records cannot wake a player-dormant pressure, and a Records-dormant wake stays allowed", () => {
+  const makePressure = (overrides = {}) => ({
+    ...pressureFromDraft(
+      {
+        name: "Lock Guild",
+        goal: "Seal the river.",
+        sign: "Chains rattle.",
+        consequence: "Flood.",
+        moves: ["One.", "Two.", "Three.", "Four."],
+      },
+      { id: "pressure:1", storyPoint: 5 },
+    ),
+    ...overrides,
+  });
+  const parent = baseParent();
+  parent.counters = { ...parent.counters, pressure: 1 };
+  const playerParent = {
+    ...parent,
+    pressures: [makePressure({ status: "dormant", recordsDormantAct: null })],
+  };
+  const playerWake = records({ pressures: [{ id: "pressure:1", status: "active" }] });
+  const validation = validateRecordsResponse(playerWake, {
+    probeId: "req-player-dormant",
+    opening: false,
+    existing: existingFromSnapshot(playerParent),
+    parentSceneLocation: playerParent.scene.location,
+    playerName: "Mira",
+  });
+  assert.equal(validation.ok, true, JSON.stringify(validation));
+  assert.equal(validation.value.changes.pressures.length, 0);
+  assert.ok(
+    validation.notices.some(
+      (notice) =>
+        notice.code === "records_item_dropped" &&
+        notice.path === "records.pressures[0]" &&
+        notice.message === "Only the player can wake a pressure they set dormant.",
+    ),
+  );
+
+  const forcedResponse = {
+    recap: "Rain falls.",
+    suggestions: [],
+    usedComplication: false,
+    changes: {
+      npcs: [],
+      quests: [],
+      facts: [],
+      pressures: [{ op: "update", id: "pressure:1", changes: { status: "active" } }],
+      threads: { advanced: [], closed: [] },
+    },
+  };
+  const reduced = reduceSnapshotResponse(forcedResponse, {
+    kind: "act",
+    rngKey: RNG2,
+    parent: playerParent,
+    storyPoint: playerParent.storyPoint + 1,
+    rulesVersion: SAVE_VERSION,
+    seed: SEED,
+    sha256,
+  });
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  assert.equal(reduced.snapshot.pressures[0].status, "dormant");
+  assert.equal(reduced.snapshot.pressures[0].recordsDormantAct, null);
+  assert.ok(
+    reduced.notices.some(
+      (notice) =>
+        notice.code === "operation_rejected" &&
+        notice.path === "changes.pressures[0].changes.status" &&
+        notice.message === "Only the player can wake a pressure they set dormant.",
+    ),
+  );
+  assert.ok(
+    reduced.reducerIssues.some(
+      (entry) =>
+        entry.code === "invalid_transition" &&
+        entry.path === "changes.pressures[0].changes.status" &&
+        entry.message === "Only the player can wake a pressure they set dormant.",
+    ),
+  );
+
+  const recordsParent = {
+    ...parent,
+    pressures: [makePressure({ status: "dormant", recordsDormantAct: 3 })],
+  };
+  const recordsWake = reduceActRaw(
+    recordsParent,
+    records({ pressures: [{ id: "pressure:1", status: "active" }] }),
+  );
+  assert.equal(recordsWake.validation.value.changes.pressures.length, 1);
+  assert.equal(recordsWake.validation.value.changes.pressures[0].changes.status, "active");
+  assert.equal(recordsWake.reduced.snapshot.pressures[0].status, "active");
+  assert.equal(recordsWake.reduced.snapshot.pressures[0].recordsDormantAct, null);
+});
+
+test("correcting a pressure to its current status keeps the Records dormancy marker", () => {
+  const parent = baseParent();
+  parent.counters = { ...parent.counters, pressure: 1 };
+  parent.pressures = [
+    {
+      ...pressureFromDraft(
+        {
+          name: "Lock Guild",
+          goal: "Seal the river.",
+          sign: "Chains rattle.",
+          consequence: "Flood.",
+          moves: ["One.", "Two.", "Three.", "Four."],
+        },
+        { id: "pressure:1", storyPoint: 5 },
+      ),
+      status: "dormant",
+      recordsDormantAct: 2,
+    },
+  ];
+  const unchanged = applyCorrection(parent, [
+    { kind: "pressure", id: "pressure:1", changes: { status: "dormant" } },
+  ]);
+  assert.equal(unchanged.ok, true, JSON.stringify(unchanged));
+  assert.equal(unchanged.snapshot.pressures[0].status, "dormant");
+  assert.equal(unchanged.snapshot.pressures[0].recordsDormantAct, 2);
+  const changed = applyCorrection(unchanged.snapshot, [
+    { kind: "pressure", id: "pressure:1", changes: { status: "active" } },
+  ]);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.equal(changed.snapshot.pressures[0].status, "active");
+  assert.equal(changed.snapshot.pressures[0].recordsDormantAct, null);
+});
+
+test("a Roll or Back off on the chapter's first act allows an older pressure and blocks only the chapter Replan pressure", () => {
+  const replanBlocked = "A pressure created by the current chapter Replan cannot change status yet.";
+  const parent = baseParent();
+  parent.storyPoint = 11;
+  parent.plan.actCount = 10;
+  parent.plan.chapterStartAct = 10;
+  parent.plan.chapter = 2;
+  parent.counters = { ...parent.counters, pressure: 1 };
+  const offer = { ...CHECK_TIER_TABLE.easy, stake: "Cross", onCost: "Cost", onMiss: "Miss" };
+  const checkId = checkIdFor(parent.storyPoint, parent.rngKey);
+  parent.pendingCheck = {
+    id: checkId,
+    rulesVersion: SAVE_VERSION,
+    storyPoint: parent.storyPoint,
+    offer,
+    result: rollCheck({ seed: SEED, checkId, offer, sha256 }),
+  };
+  parent.pressures = [
+    {
+      ...pressureFromDraft(
+        {
+          name: "Old threat",
+          goal: "Goal.",
+          sign: "Sign.",
+          consequence: "Consequence.",
+          moves: ["One.", "Two.", "Three.", "Four."],
+        },
+        { id: "pressure:1", storyPoint: 10 },
+      ),
+      lastMoveStoryPoint: parent.storyPoint,
+    },
+  ];
+  for (const kind of ["roll", "back_off"]) {
+    const allowed = reduceActRaw(parent, records({ pressures: [{ id: "pressure:1", status: "dormant" }] }), {
+      kind,
+      checkId,
+    });
+    assert.equal(allowed.validation.value.changes.pressures.length, 1, kind);
+    assert.equal(allowed.reduced.snapshot.pressures[0].status, "dormant", kind);
+    assert.equal(allowed.reduced.snapshot.pressures[0].recordsDormantAct, 10, kind);
+    assert.equal(
+      allowed.reduced.notices.some((notice) => notice.message === replanBlocked),
+      false,
+      kind,
+    );
+    const rejected = reduceActRaw(parent, records({ pressures: [{ id: "pressure:1", status: "dormant" }] }), {
+      kind,
+      checkId,
+      parentChapterReplanPressureId: "pressure:1",
+    });
+    assert.equal(rejected.reduced.snapshot.pressures[0].status, "active", kind);
+    assert.ok(
+      rejected.reduced.notices.some(
+        (notice) => notice.code === "operation_rejected" && notice.message === replanBlocked,
+      ),
+      kind,
+    );
+  }
 });
 
 test("chapter end resolves active, triggered, and Records-dormant pressures but leaves player-dormant pressures unchanged", () => {

@@ -40,7 +40,7 @@ This beta adds a Planning Connection, changes fact retention and side-thread han
 
 ## 0.3.0-beta.6
 
-This beta changes the opening, scenery, and Story pitch prompts, adds a pressure pause rule, and prepares version 0.3.0-beta.6.
+This beta changes the opening, scenery, and Story pitch prompts and adds a pressure pause rule.
 
 **Save compatibility:** Tavola 0.3.0-beta.6 uses save version 10 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.5 or any older saves and backups, including version 9 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 9 with an older-version message and writes nothing. There is no migration.
 
