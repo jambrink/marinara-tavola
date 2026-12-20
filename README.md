@@ -77,7 +77,16 @@ Tavola 0.3.0-beta.7 uses save version 11 for Campaign, Progress, Turn, world sna
 
 1. Open **Tavola** and select **New campaign**.
 2. Select a **Narrator connection**. Tavola shows the Narrator, Planning, and Records model names.
-3. Optionally select a **Planning model (optional)** and a **Records model (optional)**. Both default to **Same as Narrator**. The Planning help text is **Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.** The Records help text is **Decides when a roll is needed and updates records and ideas. A fast model is fine.** The selections save with the campaign. The Story pitch, opening Plan, Replan, and chapter Replan calls use the Planning connection. Guided setup uses the Narrator connection. The Check decision and Records calls use the Records connection. To use a different reasoning level for one role, make a separate Engine connection with that level and choose it here. If a Plan-family turn needs the Planning connection and it is not available, Tavola stops before any write and asks you to choose another saved Connection. Ordinary acts, Rolls, and Back off still work.
+3. Optionally select a **Planning model (optional)** and a **Records model (optional)**. Both default to **Same as Narrator**.
+
+   - The Planning help text is **Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.** The Records help text is **Decides when a roll is needed and updates records and ideas. A fast model is fine.**
+   - The selections save with the campaign.
+   - The Story pitch, opening Plan, Replan, and chapter Replan calls use the Planning connection.
+   - Guided setup uses the Narrator connection.
+   - The Check decision and Records calls use the Records connection.
+   - To use a different reasoning level for one role, make a separate Engine connection with that level and choose it here.
+   - If a Plan-family turn needs the Planning connection and it is not available, Tavola stops before any write. It asks you to choose another saved Connection. Ordinary acts, Rolls, and Back off still work.
+
 4. Optionally select **Guided setup**. Enter a setup request, select **Propose setup**, choose a character or **Keep mine**, answer the questions, and use **Refine setup** with feedback as needed. Select **Confirm** to fill the form and enter **Edit setup**. Confirm saves nothing and makes no model call.
 5. In **Edit setup**, enter or change **Campaign title**, **Premise**, **Tone**, **Character name**, **Writing directions (optional)**, **Character description**, and **Content ratings / boundaries**. These fields keep their help, examples, labels, and limits.
 6. Enter your own **Story pitch** of up to 1200 code points, or leave it empty. A typed pitch is marked player-authored and starts the opening as written without a Pitch call.
@@ -98,7 +107,33 @@ Tavola saves setup drafts and bounded setup state in browser session storage. Co
 
 Use **Say** for speech and **Do** for other actions. Enter free-form text, then select **Send**. Tavola does not have a Try action.
 
-A fresh opening runs one **Plan** step on the Planning connection and then Narrator and Records. Plan writes a hidden hook, one opening situation with the exact spot where the player character starts, the concrete reason they are at that spot, and the first sign of the main thread that they can see or hear from there, one to three live threads, and at most one active pressure with four moves. The sign is at a distance or passing by. Any offer or item that the Story pitch promises comes later, when the player approaches. Each thread has a hidden `secret` (an answer), a hidden `turn` (what changes the thread's meaning or options), and a hidden `conclusion` (a decisive situation with at least two player-chosen outcomes). Every new or revised thread states the player character's personal stake in its player-safe objective, drawn from the setup: something the player character wants, owes, fears, or lost. Code owns all plan IDs, clocks, cadence, and arc stages. The opening requires a saved, non-empty Story pitch. Plan uses the Story pitch. Records receives it only on the opening. Replan keeps the plan created from the pitch and uses the existing plan and recent context, not the raw pitch. The Narrator never receives the Story pitch.
+A fresh opening runs one **Plan** step on the Planning connection and then Narrator and Records.
+
+Plan writes:
+
+- a hidden hook.
+- one opening situation with the exact spot where the player character starts.
+- the concrete reason they are at that spot.
+- the first sign of the main thread that they can see or hear from there.
+- one to three live threads.
+- at most one active pressure with four moves.
+
+The sign is at a distance or passing by. Any offer or item that the Story pitch promises comes later, when the player approaches.
+
+Each thread has three hidden fields:
+
+- `secret`: an answer.
+- `turn`: what changes the thread's meaning or options.
+- `conclusion`: a decisive situation with at least two player-chosen outcomes.
+
+Every new or revised thread states the player character's personal stake in its player-safe objective. The stake is drawn from the setup: something the player character wants, owes, fears, or lost.
+
+Code owns all plan IDs, clocks, cadence, and arc stages.
+
+- The opening requires a saved, non-empty Story pitch. Plan uses the Story pitch.
+- Records receives the Story pitch only on the opening.
+- Replan keeps the plan created from the pitch and uses the existing plan and recent context, not the raw pitch.
+- The Narrator never receives the Story pitch.
 
 On the opening turn, the Narrator receives the campaign background, hidden Story plan, and opening location in one user message with the `OPENING` job block. The opening starts with the player character already at that spot, doing what brought them. The main lead's place or sign may be visible from there, at a distance. The opening does not show the lead's objects or people up close yet. They wait for later turns, when the player goes closer or looks. No one in the scene points the player to that place.
 
@@ -106,7 +141,16 @@ The Narrator system message forbids stating the player's options in prose, such 
 
 During the first ten acts of chapter 1, the Narrator also receives the opening-area text as passive scenery in the hidden GM notes. The scenery stops after the first committed turn that Records marks as a new scene, and it is omitted from act 11 on. Roll and Back off turns use the act they resolve. The scenery is optional and is the first GM-note cut under prompt budget pressure. Normal routes and views never show this note.
 
-The Narrator sees only the main story thread, threads already in play, and the thread pushed or directed on the current Turn. A side thread unlocks to the Narrator after five acts with the main thread in play. A side thread leaves the Narrator `STORY PLAN` after 8 acts without progress, a push, its creation, or a new chapter. It stays in the plan unchanged. Records progress on an in-play side thread, or a push, returns a hidden idle thread to the Narrator prompt. A pushed thread stays visible, and the main thread never leaves the Narrator prompt because of idleness. Records receives only the main thread label (marked `(finale)` at that stage) and in-play side thread labels for lookup. It cannot name a non-in-play thread. Records also receives one per-turn rule line for `closedThreads`. That line puts only the main thread in `closedThreads` when the turn prose settles it, forbids activation of the main quest, and ties side quest transitions to the turn prose. Records cannot close a side thread directly. Tavola ignores a direct side close and shows **Records closed a side thread. The close was ignored.** A side thread closes through its last linked quest when that quest becomes terminal, or at a Replan. Arc text stays out of Records and Decision prompts.
+The Narrator sees only the main story thread, threads already in play, and the thread pushed or directed on the current Turn.
+
+- A side thread unlocks to the Narrator after five acts with the main thread in play.
+- A side thread leaves the Narrator `STORY PLAN` after 8 acts without progress, a push, its creation, or a new chapter. It stays in the plan unchanged.
+- Records progress on an in-play side thread, or a push, returns a hidden idle thread to the Narrator prompt.
+- A pushed thread stays visible, and the main thread never leaves the Narrator prompt because of idleness.
+
+Records receives only the main thread label (marked `(finale)` at that stage) and in-play side thread labels for lookup. It cannot name a non-in-play thread. Records also receives one per-turn rule line for `closedThreads`. That line puts only the main thread in `closedThreads` when the turn prose settles it. It forbids activation of the main quest and ties side quest transitions to the turn prose.
+
+Records cannot close a side thread directly. Tavola ignores a direct side close and shows **Records closed a side thread. The close was ignored.** A side thread closes through its last linked quest when that quest becomes terminal, or at a Replan. Arc text stays out of Records and Decision prompts.
 
 The main thread moves through three code-owned stages: `open`, `turned`, and `finale`. The stage clock is time-driven. The `turn` beat is due after 12 acts in a stage, the `conclusion` beat after 10 acts in the next stage, and the closing direction after 8 acts from the conclusion. A due beat rides the next main push and shows its twist or conclusion through one hidden DIRECTION in the Narrator user message. If the player lingers at the finale, the closing direction asks for a clear decision once; the player's next action settles it. A check offer defers that closure until Roll or Back off. A main thread resolved by Records at any stage closes the chapter at once.
 

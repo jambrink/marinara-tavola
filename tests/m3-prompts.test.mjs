@@ -417,7 +417,7 @@ test("Narrator Say dialogue and Do narration stay separate within the system cap
 test("Narrator system text forbids stating the player's options and stays within its cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
   const rule =
-    '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". NPC dialogue may still offer terms in-world.';
+    '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters and in-world text such as signs or notes may state choices directly.';
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(rule), true);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.split(CHILD_SAFETY_RULE).length - 1, 1);

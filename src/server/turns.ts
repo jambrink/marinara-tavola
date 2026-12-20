@@ -1032,10 +1032,18 @@ export class TurnPipeline {
       rewindHeadId = parentId;
       parentSnapshot = parentRead.turn.stateAfter;
       pathNodes = pathNodesFromHead(progress, parentId);
-      parentChapterReplanPressureId =
-        targetNode.kind === "roll" || targetNode.kind === "back_off"
-          ? await this.chapterReplanPressureIdForAncestor(campaignId, pathNodes, parentId, parentRead.turn)
-          : null;
+      if (targetNode.kind === "roll" || targetNode.kind === "back_off") {
+        const chapterPressure = await this.chapterReplanPressureIdForAncestor(
+          campaignId,
+          pathNodes,
+          parentId,
+          parentRead.turn,
+        );
+        if (!chapterPressure.ok) return chapterPressure.result;
+        parentChapterReplanPressureId = chapterPressure.pressureId;
+      } else {
+        parentChapterReplanPressureId = null;
+      }
       storyPoint = targetNode.storyPoint;
       rulesVersion = targetTurn.rulesVersion;
       action =
@@ -1691,26 +1699,62 @@ export class TurnPipeline {
   // nearest non-correction ancestor. A correction keeps the pending check and
   // clears its own chapter Replan copy, so skipping corrections keeps the guard
   // through any correction chain. A direct parent resolves to the same Turn.
+  // A failed or mismatched ancestor read fails closed so the guard cannot drop.
   private async chapterReplanPressureIdForAncestor(
     campaignId: string,
     pathNodes: readonly ProgressNode[],
     parentId: string,
     knownParent: TurnDocument,
-  ): Promise<string | null> {
+  ): Promise<{ ok: true; pressureId: string | null } | { ok: false; result: RouteResult }> {
     const ancestor = skipAncestor(pathNodes, parentId);
-    if (ancestor === null) return null;
-    let ancestorTurn: TurnDocument | null = null;
-    if (ancestor.turnId === knownParent.id && knownParent.campaignId === campaignId) {
+    if (ancestor === null) return { ok: true, pressureId: null };
+    let ancestorTurn: TurnDocument;
+    if (ancestor.turnId === knownParent.id) {
+      if (knownParent.campaignId !== campaignId) {
+        return {
+          ok: false,
+          result: {
+            status: 500,
+            body: { error: "stored_invalid", message: "The ancestor turn document is not valid." },
+          },
+        };
+      }
       ancestorTurn = knownParent;
     } else {
+      let read;
       try {
-        const read = await this.store.readTurn(ancestor.turnId);
-        if (read.ok && read.turn.campaignId === campaignId) ancestorTurn = read.turn;
+        read = await this.store.readTurn(ancestor.turnId);
       } catch {
-        ancestorTurn = null;
+        return {
+          ok: false,
+          result: {
+            status: 500,
+            body: { error: "internal", message: "The stored turn could not be checked." },
+          },
+        };
       }
+      if (!read.ok) {
+        if (read.reason !== "not_found") return { ok: false, result: unsupportedCampaign(read.reason) };
+        return {
+          ok: false,
+          result: {
+            status: 500,
+            body: { error: "stored_invalid", message: "The ancestor turn document is not valid." },
+          },
+        };
+      }
+      if (read.turn.campaignId !== campaignId) {
+        return {
+          ok: false,
+          result: {
+            status: 500,
+            body: { error: "stored_invalid", message: "The ancestor turn document is not valid." },
+          },
+        };
+      }
+      ancestorTurn = read.turn;
     }
-    return ancestorTurn?.chapterReplanCopy?.pressureCreate?.id ?? null;
+    return { ok: true, pressureId: ancestorTurn.chapterReplanCopy?.pressureCreate?.id ?? null };
   }
 
   private async loadHeadTurn(
@@ -1792,10 +1836,17 @@ export class TurnPipeline {
     const rulesVersion = headTurn.stateAfter.rulesVersion;
     const initialPhase = this.initialPhaseFor(kind, headTurn.stateAfter, storyPoint, rulesVersion);
     const pathNodes = pathNodesFromHead(progress, headNode.turnId);
-    const parentChapterReplanPressureId =
-      kind === "roll" || kind === "back_off"
-        ? await this.chapterReplanPressureIdForAncestor(campaignId, pathNodes, headNode.turnId, headTurn)
-        : null;
+    let parentChapterReplanPressureId: string | null = null;
+    if (kind === "roll" || kind === "back_off") {
+      const chapterPressure = await this.chapterReplanPressureIdForAncestor(
+        campaignId,
+        pathNodes,
+        headNode.turnId,
+        headTurn,
+      );
+      if (!chapterPressure.ok) return chapterPressure.result;
+      parentChapterReplanPressureId = chapterPressure.pressureId;
+    }
 
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;

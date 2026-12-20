@@ -21,6 +21,7 @@ import {
   recordsReply,
   startAct,
   startRoll,
+  writeCounts,
 } from "./host-kit.mjs";
 
 function kindForSystem(system) {
@@ -1916,6 +1917,60 @@ test("chapter Replan pressure guard survives a correction before Roll, Back off,
     assert.equal(regenPressure?.status, "active");
     assert.equal(regenPressure?.recordsDormantAct, null);
   }
+});
+
+test("a failed ancestor read stops Roll before any write or model call", async (t) => {
+  const { host, campaignId, chapterAct, pending, counts } = await setupChapterReplanCheck(t, () =>
+    recordsReply({ pressures: [{ id: "pressure:1", status: "dormant" }] }),
+  );
+  const firstCorrection = await commitCorrection(
+    host,
+    campaignId,
+    "req-ancestor-corr",
+    chapterAct.requestId,
+    [{ kind: "scene", changes: { location: "Dock office" } }],
+  );
+  assert.equal(firstCorrection.status, "committed");
+  const corrected = await commitCorrection(host, campaignId, "req-ancestor-corr-chain", "req-ancestor-corr", [
+    { kind: "scene", changes: { location: "The lock office" } },
+  ]);
+  assert.equal(corrected.status, "committed");
+  assert.equal(host.documents.peek(corrected.turnId).data.kind, "correction");
+  // Recovery also reads the ancestor. Arm the fault only for the admission
+  // ancestor read that directly follows the head Turn read.
+  let previousId = null;
+  let ancestorReadArmed = false;
+  host.documents.hooks.beforeGetById = async (input) => {
+    if (input.packageId !== "tavola") return;
+    if (previousId === corrected.turnId && input.id === chapterAct.turnId) ancestorReadArmed = true;
+    previousId = input.id;
+  };
+  host.documents.faults.add({
+    op: "getById",
+    when: (input) => ancestorReadArmed && input.packageId === "tavola" && input.id === chapterAct.turnId,
+    mode: "error",
+    times: 1,
+  });
+  const writesBefore = writeCounts(host.documents);
+  const modelBefore = { ...counts };
+  const progressBefore = host.documents.peek(progressIdFor(campaignId));
+  const headBefore = host.documents.peek(corrected.turnId);
+  const refused = await startRoll(
+    host,
+    campaignId,
+    "req-ancestor-fail-roll",
+    "req-ancestor-corr-chain",
+    pending.id,
+  );
+  assert.equal(refused.status, 500, JSON.stringify(refused.body));
+  assert.equal(refused.body.error, "internal");
+  assert.equal(refused.body.message, "The stored turn could not be checked.");
+  assert.deepEqual(writeCounts(host.documents), writesBefore);
+  assert.deepEqual(host.documents.peek(progressIdFor(campaignId)), progressBefore);
+  assert.deepEqual(host.documents.peek(corrected.turnId), headBefore);
+  assert.deepEqual(counts, modelBefore);
+  const reread = await host.documents.store.getById("tavola", chapterAct.turnId);
+  assert.equal(reread?.data.chapterReplanCopy?.pressureCreate?.id, "pressure:1");
 });
 
 test("an unreadable active-branch ancestor suppresses opening-area scenery while history loading continues", async (t) => {

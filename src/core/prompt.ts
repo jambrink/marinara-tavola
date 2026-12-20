@@ -97,7 +97,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   "AGENCY AND PLAYER CONTROL",
   "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments. Stop where the player must decide. Answer questions without setting objectives.",
-  '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". NPC dialogue may still offer terms in-world.',
+  '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters and in-world text such as signs or notes may state choices directly.',
   "",
   "GROUNDING AND DIALOGUE",
   "- Keep one place unless the player moves. Keep time, positions, and facts consistent. People who leave stay gone until they return.",
