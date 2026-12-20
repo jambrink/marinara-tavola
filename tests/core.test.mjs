@@ -43,7 +43,12 @@ import {
   repairTurn,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
 } from "../src/core/prompt.ts";
-import { createEmptyWorldSnapshot, carryingLine, WORLD_SCHEMA_VERSION } from "../src/core/world.ts";
+import {
+  createEmptyWorldSnapshot,
+  carryingLine,
+  recordsCarryingLine,
+  WORLD_SCHEMA_VERSION,
+} from "../src/core/world.ts";
 import { PROGRESS_SCHEMA_VERSION } from "../src/core/progress.ts";
 import { TURN_SCHEMA_VERSION } from "../src/core/turn.ts";
 import { RULES_VERSION } from "../src/core/rules.ts";
@@ -1603,7 +1608,6 @@ test("Narrator fit order, core survival, opening core, recap cap, and prompt_cap
     "narrator:scenery",
     "narrator:inactive_npc_stub",
     "narrator:inactive_npc_omit",
-    "narrator:omit_closed",
     "narrator:npc_drop_plans",
     "narrator:npc_drop_summary",
     "narrator:plan_sides_floor",
@@ -1933,26 +1937,39 @@ test("Carrying line is closed, code-built, and kept by Narrator, Records, and de
   const recordsText = buildRecordsMessages(recordsInput)
     .map((message) => message.content)
     .join("\n");
-  for (const text of [narratorText, decisionText, recordsText]) {
+  for (const text of [narratorText, decisionText]) {
     assert.ok(text.includes(carryingLine(state)), "carrying line present");
+    assert.equal(text.includes("fact:1"), false, "Narrator and Decision Carrying omit fact ids");
+  }
+  assert.ok(recordsText.includes(recordsCarryingLine(state)), "Records carrying line lists fact ids");
+  assert.equal(
+    recordsCarryingLine(state),
+    "Carrying (complete list): [fact:1] Lily carries a lockpick roll; [fact:2] a dark cloak. Nothing else; anything not listed, including money, is not carried.",
+  );
+  for (const text of [narratorText, decisionText, recordsText]) {
     assert.ok(text.includes("Now: day 2, evening."), "time present");
     assert.equal((text.match(/Lily carries a lockpick roll/gu) ?? []).length, 1, "possession once");
+    assert.equal((text.match(/fact:1/gu) ?? []).length <= 1, true, "fact id at most once");
     assert.equal(text.includes("a glass marble"), false, "closed possession left out");
+    assert.equal(text.includes("fact:3"), false, "closed possession id left out");
     assert.ok(text.includes("The ferryman watches."), "other facts stay listed");
   }
+  assert.equal((recordsText.match(/\[fact:1\]/gu) ?? []).length, 1, "Records active id once");
+  assert.equal((recordsText.match(/\[fact:2\]/gu) ?? []).length, 1, "Records second active id once");
   const narratorInitial = estimatePromptTokens(buildNarratorMessages(narratorInput));
   const narratorFit = fitNarratorMessages(narratorInput, narratorInitial - 1);
   assert.equal(narratorFit.ok, true, JSON.stringify(narratorFit));
   const narratorFitted = narratorFit.messages.map((message) => message.content).join("\n");
   assert.ok(narratorFitted.includes(carryingLine(state)));
   assert.ok(narratorFitted.includes("Now: day 2, evening."));
-  for (const [name, input, fit] of [
+  for (const [name, input, fit, expectedCarrying] of [
     [
       "decision",
       decisionInput,
       fitSideMessages(decisionInput, {
         maxTokens: estimatePromptTokens(buildDecisionMessages(decisionInput)) - 1,
       }),
+      carryingLine(state),
     ],
     [
       "records",
@@ -1960,11 +1977,12 @@ test("Carrying line is closed, code-built, and kept by Narrator, Records, and de
       fitSideMessages(recordsInput, {
         maxTokens: estimatePromptTokens(buildRecordsMessages(recordsInput)) - 1,
       }),
+      recordsCarryingLine(state),
     ],
   ]) {
     assert.equal(fit.ok, true, name);
     const fittedText = fit.messages.map((message) => message.content).join("\n");
-    assert.ok(fittedText.includes(carryingLine(state)), `${name} carrying`);
+    assert.ok(fittedText.includes(expectedCarrying), `${name} carrying`);
     assert.ok(fittedText.includes("Now: day 2, evening."), `${name} time`);
   }
   const openingNarrator = buildNarratorMessages({

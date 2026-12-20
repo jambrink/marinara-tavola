@@ -1066,6 +1066,39 @@ test("backup checks the Plan output exhaustion marker against the Turn plan call
   );
 });
 
+test("backup checks a regenerated act keeps the target Plan output-exhaustion marker", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const makeSibling = (marker) => {
+    const sibling = structuredClone(actTurn);
+    sibling.id = TURN_IDS[2];
+    sibling.requestId = "req-act-regen";
+    sibling.request = {
+      ...sibling.request,
+      regenerateTargetRequestId: "req-act",
+    };
+    sibling.requestHash = hashTuple(sibling.request);
+    sibling.checkDecision = { status: "copied", model: null, failureCode: null };
+    sibling.stateAfter.plan.planOutputExhaustedAct = marker;
+    return sibling;
+  };
+  const target = structuredClone(actTurn);
+  target.stateAfter.plan.planOutputExhaustedAct = 1;
+
+  const matched = validateBackupEnvelope(backupFor([openingTurn, target, makeSibling(1)]), { sha256 });
+  assert.equal(matched.ok, true, JSON.stringify(matched));
+
+  const cleared = validateBackupEnvelope(backupFor([openingTurn, target, makeSibling(null)]), { sha256 });
+  assert.equal(cleared.ok, false);
+  assert.ok(
+    cleared.errors.some(
+      (entry) =>
+        entry.path === "turns[2].stateAfter.plan.planOutputExhaustedAct" &&
+        entry.code === "backup.regenerate_plan_marker",
+    ),
+    JSON.stringify(cleared.errors),
+  );
+});
+
 test("opening regeneration copy helpers clone plan and pressure data and reject non-openings", () => {
   const { openingTurn, actTurn } = buildFixture();
   const copiedPlan = copiedOpeningPlanForTarget(openingTurn);

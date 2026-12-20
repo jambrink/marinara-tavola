@@ -1126,9 +1126,11 @@ export class TurnPipeline {
           }
         : {}),
       storedMove: copiedMoveForTarget(targetTurn),
-      ...(kind === "act" ? { copiedChapterReplan: copiedChapterReplanForTarget(targetTurn) } : {}),
-      ...(targetTurn.planCall?.failureCode === PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE
-        ? { copiedPlanOutputExhausted: true }
+      ...(kind === "act"
+        ? {
+            copiedChapterReplan: copiedChapterReplanForTarget(targetTurn),
+            copiedPlanOutputExhaustedAct: targetTurn.stateAfter.plan.planOutputExhaustedAct,
+          }
         : {}),
     };
     const openingCopy: OpeningCopiedPlan | undefined =

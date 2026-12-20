@@ -573,6 +573,16 @@ export function validateBackupEnvelope(
               "A regenerated act must keep the target action.",
             );
           }
+          if (
+            turn.kind === "act" &&
+            turn.stateAfter.plan.planOutputExhaustedAct !== targetTurn.stateAfter.plan.planOutputExhaustedAct
+          ) {
+            add(
+              `turns[${index}].stateAfter.plan.planOutputExhaustedAct`,
+              "backup.regenerate_plan_marker",
+              "A regenerated act must keep the target Plan output-exhaustion marker.",
+            );
+          }
         }
       }
     }

@@ -686,8 +686,8 @@ export function reduceSnapshotResponse(
 
   const currentActCount = options.kind === "act" ? plan.actCount + 1 : plan.actCount;
   if (options.kind === "act") plan.actCount = currentActCount;
-  if (options.kind === "act" && options.regeneration?.copiedPlanOutputExhausted === true) {
-    plan.planOutputExhaustedAct = currentActCount;
+  if (options.kind === "act" && options.regeneration?.copiedPlanOutputExhaustedAct !== undefined) {
+    plan.planOutputExhaustedAct = options.regeneration.copiedPlanOutputExhaustedAct;
   }
 
   const newSceneApplied = !recordsFailed && response.changes.scene?.newScene === true;

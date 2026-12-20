@@ -212,27 +212,44 @@ export function advanceWorldTime(
 }
 
 export interface CarryingFactLike {
+  id?: string;
   text: string;
   kind?: FactKind;
   status: string;
 }
 
+function activePossessionFacts(facts: readonly CarryingFactLike[]): CarryingFactLike[] {
+  return facts.filter(
+    (fact) => fact.kind === "possession" && fact.status === "active" && fact.text.trim().length > 0,
+  );
+}
+
 // Active possession facts, in fact order, with their text as written.
 export function carryingItems(facts: readonly CarryingFactLike[]): string[] {
-  return facts
-    .filter((fact) => fact.kind === "possession" && fact.status === "active")
-    .map((fact) => fact.text.trim())
-    .filter((text) => text.length > 0);
+  return activePossessionFacts(facts).map((fact) => fact.text.trim());
+}
+
+function renderCarryingList(entries: readonly string[]): string {
+  if (entries.length === 0) {
+    return "Carrying (complete list): nothing. Anything not listed, including money, is not carried.";
+  }
+  const list = entries.join("; ");
+  const end = /[.!?]$/u.test(list) ? "" : ".";
+  return `Carrying (complete list): ${list}${end} Nothing else; anything not listed, including money, is not carried.`;
 }
 
 export function carryingLine(snapshot: { facts: readonly CarryingFactLike[] }): string {
-  const items = carryingItems(snapshot.facts);
-  if (items.length === 0) {
-    return "Carrying (complete list): nothing. Anything not listed, including money, is not carried.";
-  }
-  const list = items.join("; ");
-  const end = /[.!?]$/u.test(list) ? "" : ".";
-  return `Carrying (complete list): ${list}${end} Nothing else; anything not listed, including money, is not carried.`;
+  return renderCarryingList(carryingItems(snapshot.facts));
+}
+
+// Records closes possession facts by fact id. Its Carrying line lists each
+// active possession fact id with its text once; closed items stay absent.
+export function recordsCarryingLine(snapshot: { facts: readonly CarryingFactLike[] }): string {
+  return renderCarryingList(
+    activePossessionFacts(snapshot.facts).map((fact) =>
+      fact.id ? `[${fact.id}] ${fact.text.trim()}` : fact.text.trim(),
+    ),
+  );
 }
 
 export const CAUSE_LOG_CAUSES = ["check_miss", "move_shown", "move_offscreen"] as const;

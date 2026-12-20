@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
+import { carryingLine } from "../src/core/world.ts";
 import { estimatePromptTokens, planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
 import { waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
@@ -1210,6 +1211,137 @@ test("chapter Replan with no usable text stamps the notice through promotion and
   const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
   assert.equal(regeneratedTurn.chapterReplanCopy.mode, "promote");
   assert.equal(regeneratedTurn.stateAfter.plan.planOutputExhaustedAct, failedTurn.stateAfter.plan.actCount);
+});
+
+test("Records closes an opening possession fact by id and the next Carrying list omits it", async (t) => {
+  const recordsPrompts = [];
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    records: [
+      openingRecordsReply({
+        facts: [
+          { op: "add", text: "Mira carries two copper coins.", kind: "possession", about: "player" },
+          { op: "add", text: "Mira carries a glass marble.", kind: "possession", about: "player" },
+        ],
+      }),
+      (messages) => {
+        recordsPrompts.push(messages.map((message) => message.content).join("\n"));
+        return recordsReply({ recap: "Mira pays one coin.", facts: [{ op: "close", id: "fact:1" }] });
+      },
+      (messages) => {
+        recordsPrompts.push(messages.map((message) => message.content).join("\n"));
+        return recordsReply({ recap: "Mira keeps the marble." });
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const paid = await commitAct(host, campaignId, "req-pay-coin", opening.requestId, {
+    kind: "do",
+    text: "Pay one copper coin.",
+  });
+  const paidTurn = host.documents.peek(paid.turnId).data;
+  assert.equal(paidTurn.records.status, "applied");
+  assert.ok(recordsPrompts[0].includes("[fact:1] Mira carries two copper coins."));
+  assert.ok(recordsPrompts[0].includes("[fact:2] Mira carries a glass marble."));
+  const afterPaid = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.deepEqual(
+    afterPaid.body.headTurn.stateAfter.facts.map((fact) => [fact.id, fact.status]),
+    [
+      ["fact:1", "closed"],
+      ["fact:2", "active"],
+    ],
+  );
+  assert.equal(carryingLine(paidTurn.stateAfter).includes("two copper coins"), false);
+  assert.ok(carryingLine(paidTurn.stateAfter).includes("Mira carries a glass marble."));
+  await commitAct(host, campaignId, "req-after-pay", paid.requestId, {
+    kind: "do",
+    text: "Keep walking.",
+  });
+  assert.equal(recordsPrompts[1].includes("fact:1"), false);
+  assert.equal(recordsPrompts[1].includes("two copper coins"), false);
+  assert.ok(recordsPrompts[1].includes("[fact:2] Mira carries a glass marble."));
+});
+
+test("regenerating a successful cold Replan after a parent exhaustion keeps the notice cleared", async (t) => {
+  let coldCalls = 0;
+  const { chat } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    replan: [
+      () => {
+        coldCalls += 1;
+        if (coldCalls === 1) return { content: "", finishReason: "length" };
+        return responseOk({
+          threads: [
+            {
+              id: "thread:1",
+              title: "Main thread",
+              objective: "Find who closed the locks.",
+              lead: "The lock keeper's ledger",
+            },
+            {
+              id: "thread:2",
+              title: "Side thread",
+              objective: "Watch the tide.",
+              lead: "A marked post",
+            },
+          ],
+        });
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.threads[1].pushes = 2;
+  });
+  const failedAct = await commitAct(host, campaignId, "req-clear-fail", opening.requestId, {
+    kind: "do",
+    text: "Fail a cold Replan.",
+  });
+  assert.equal(host.documents.peek(failedAct.turnId).data.stateAfter.plan.planOutputExhaustedAct, 1);
+  let head = failedAct;
+  for (let index = 0; index < 8; index += 1) {
+    head = await commitAct(host, campaignId, `req-clear-gap-${index}`, head.requestId, {
+      kind: "do",
+      text: "Wait through the pause.",
+    });
+    assert.equal(host.documents.peek(head.turnId).data.planCall, null);
+  }
+  const succeeded = await commitAct(host, campaignId, "req-clear-success", head.requestId, {
+    kind: "do",
+    text: "Succeed at cold Replan.",
+  });
+  const succeededTurn = host.documents.peek(succeeded.turnId).data;
+  assert.equal(succeededTurn.planCall.status, "replanned");
+  assert.equal(succeededTurn.stateAfter.plan.planOutputExhaustedAct, null);
+
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-regen-clear-success",
+    succeeded.turnId,
+    succeeded.requestId,
+  );
+  const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(regeneratedTurn.planCall, null);
+  assert.equal(regeneratedTurn.stateAfter.plan.planOutputExhaustedAct, null);
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.body.headTurn.stateAfter.planOutputExhausted, false);
+
+  await updateStoredTurn(host, regenerated.turnId, (turn) => {
+    turn.stateAfter.plan.threads[1].pushes = 2;
+  });
+  const next = await commitAct(host, campaignId, "req-after-clear-success", regenerated.requestId, {
+    kind: "do",
+    text: "Cold Replan runs without a pause.",
+  });
+  assert.equal(coldCalls, 3);
+  assert.equal(host.documents.peek(next.turnId).data.planCall.status, "replanned");
 });
 
 test("Replan failure keeps the old plan, stamps the gap, and skips within three points", async (t) => {

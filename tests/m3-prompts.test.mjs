@@ -354,6 +354,15 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     assert.ok(text.length <= cap, `${name} ${text.length} <= ${cap}`);
     assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
   }
+  assert.equal(DECISION_SYSTEM_TEXT.length, 2753);
+  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3000);
+  for (const description of [
+    '"stake": "what your action tries to get, at most 300 characters"',
+    '"onCost": "the cost you face if it partly succeeds, at most 300 characters"',
+    '"onMiss": "what happens to you if it misses, at most 300 characters"',
+  ]) {
+    assert.ok(DECISION_SYSTEM_TEXT.includes(description), description);
+  }
   const errors = Array.from({ length: 40 }, (_, index) => ({
     path: `field${index}`,
     code: "bad",
@@ -748,9 +757,8 @@ test("fit table: every builder measures actual length, follows deterministic cut
       build: buildNarratorMessages,
       fit: (input, options) => fitNarratorMessages(input, options.maxTokens),
       input: inputs.narratorInput,
-      firstCut: "narrator:omit_closed",
+      firstCut: "narrator:plan_sides_floor",
       fullCuts: [
-        "narrator:omit_closed",
         "narrator:plan_sides_floor",
         "narrator:plan_main_floor",
         "narrator:pressure_minimal",

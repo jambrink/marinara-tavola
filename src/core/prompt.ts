@@ -7,8 +7,8 @@ import { PLAYER_REF, PROBE_LIMITS } from "./limits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
 import { mainThreadOf, type TurnDirection } from "./arcs.ts";
 import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
-import { carryingLine, isSceneScopedFact } from "./world.ts";
-export { carryingLine } from "./world.ts";
+import { carryingLine, isSceneScopedFact, recordsCarryingLine } from "./world.ts";
+export { carryingLine, recordsCarryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
   PROMPT_SYSTEM_CAPS,
@@ -193,7 +193,7 @@ export const DECISION_SYSTEM_TEXT = [
   "",
   "Return exactly one of these shapes:",
   '{"check": null}',
-  '{"check": {"tier": "routine|easy|risky|hard|desperate", "stake": "…", "onCost": "…", "onMiss": "…", "backOff": "allowed|none", "onBackOff": "what backing off costs you, optional, at most 300 characters", "pressureId": "pressure id, optional"}}',
+  '{"check": {"tier": "routine|easy|risky|hard|desperate", "stake": "what your action tries to get, at most 300 characters", "onCost": "the cost you face if it partly succeeds, at most 300 characters", "onMiss": "what happens to you if it misses, at most 300 characters", "backOff": "allowed|none", "onBackOff": "what backing off costs you, optional, at most 300 characters", "pressureId": "pressure id, optional"}}',
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -282,7 +282,6 @@ export function normalizeNarratorProse(raw: string): NormalizedProseResult {
 interface NarratorCutState {
   omitOpeningScenery: boolean;
   inactiveNpcMode: "full" | "stub" | "omit";
-  omitClosed: boolean;
   dropNpcPlans: boolean;
   dropNpcSummary: boolean;
   planSidesFloor: boolean;
@@ -304,7 +303,6 @@ function initialNarratorCutState(): NarratorCutState {
   return {
     omitOpeningScenery: false,
     inactiveNpcMode: "full",
-    omitClosed: false,
     dropNpcPlans: false,
     dropNpcSummary: false,
     planSidesFloor: false,
@@ -461,7 +459,7 @@ function renderSideNotes(
   lines.push(
     `Scene: ${snapshot.scene.location}; Present: ${snapshot.scene.presentIds.join(", ") || "(none)"}; Now: day ${snapshot.time.day}, ${snapshot.time.part}.`,
   );
-  lines.push(carryingLine(snapshot));
+  lines.push(options.mode === "records" ? recordsCarryingLine(snapshot) : carryingLine(snapshot));
   if (options.mode === "records") {
     const plan = options.plan ?? snapshot.plan;
     const threadLines = renderThreadLabels(plan);
@@ -1078,9 +1076,6 @@ function narratorFitSteps(
     (npc) => !present.has(npc.id) && !isInactiveNpcStatus(npc.status),
   );
   const openQuests = snapshot.quests.filter((quest) => isOpenQuest(quest.status));
-  const hasClosedRecords =
-    snapshot.quests.some((quest) => isClosedQuest(quest.status)) ||
-    snapshot.facts.some((fact) => fact.status === "closed");
   const convertibleTurns = Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS);
   const protectedTurns = sortedTurns.slice(Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS));
   const olderProtectedTurns = protectedTurns.slice(0, Math.max(0, protectedTurns.length - 1));
@@ -1120,14 +1115,6 @@ function narratorFitSteps(
       apply: (state) => {
         if (inactiveAbsentNpcs.length === 0 || state.inactiveNpcMode !== "stub") return false;
         state.inactiveNpcMode = "omit";
-        return true;
-      },
-    },
-    {
-      code: "narrator:omit_closed",
-      apply: (state) => {
-        if (state.omitClosed || !hasClosedRecords) return false;
-        state.omitClosed = true;
         return true;
       },
     },
@@ -1306,7 +1293,7 @@ function narratorFitSteps(
 
 // Narrator fit. Every step runs only while the prompt is over the model's
 // token budget, one bounded step per pass, in the documented order:
-// scenery, inactive absent NPCs, closed records, NPC plans and summary, plan
+// scenery, inactive absent NPCs, NPC plans and summary, plan
 // detail, pressures, scene facts, the 4th recent turn, recaps down to the
 // floor, quests, absent active NPCs, lasting facts, remaining recaps, and the
 // older protected turn prose cap. Never cut: the system message, every setup
