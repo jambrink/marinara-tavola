@@ -1,8 +1,9 @@
 import type { ValidationIssue } from "./issues.ts";
 
-// Shared prompt measurement, fitting, and repair-packet helpers. Prompt
-// budgets use actual JavaScript UTF-16 .length. Field limits stay in code
-// points. There is no tokenizer and no stored full prompt.
+// Shared prompt measurement, fitting, and repair-packet helpers. Character
+// counts use actual JavaScript UTF-16 .length. Field limits stay in code
+// points. The token estimator is local, deterministic, and has no tokenizer;
+// there is no stored full prompt.
 
 export interface PromptMessage {
   role: "system" | "user" | "assistant";
@@ -25,19 +26,94 @@ export const PROMPT_SYSTEM_CAPS = Object.freeze({
   guided: 4000,
 });
 
-// Conservative UTF-16 budget used when the model context is unknown:
-// 8000 tokens x 3 characters.
-export const DEFAULT_PROMPT_CHARACTER_BUDGET = 24000;
-export const UNKNOWN_PROMPT_CHARACTER_BUDGET = DEFAULT_PROMPT_CHARACTER_BUDGET;
-export const UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET = DEFAULT_PROMPT_CHARACTER_BUDGET;
+// Output token cap for one model call. Reasoning models count their thinking
+// tokens against the output budget. The cap leaves room for thinking plus the
+// JSON reply. computeMaxTokens clamps the value to the model's maxOutputTokens
+// when known.
+export const MAX_OUTPUT_TOKENS = 8192;
+
+export function computeMaxTokens(maxOutputTokens: number | null, outputTokenCap?: number): number {
+  const cap =
+    typeof outputTokenCap === "number" && Number.isFinite(outputTokenCap) && outputTokenCap >= 1
+      ? Math.floor(outputTokenCap)
+      : MAX_OUTPUT_TOKENS;
+  // Zero and negative values mean the model does not report a usable output limit.
+  if (typeof maxOutputTokens === "number" && Number.isFinite(maxOutputTokens) && maxOutputTokens >= 1) {
+    return Math.max(1, Math.min(cap, Math.floor(maxOutputTokens)));
+  }
+  return cap;
+}
+
+// Conservative prompt token budget used when a model does not report a context
+// limit. This is the single source for both prompt fitting and the generator's
+// unknown-context gate.
+export const UNKNOWN_PROMPT_TOKEN_BUDGET = 8000;
+
+export interface PromptTokenBudgetModel {
+  maxContext: number | null;
+  maxOutputTokens: number | null;
+}
+
+// Prompt tokens available after the reserved output tokens and a small context
+// margin. The host fitContext call remains the final gate.
+export function promptTokenBudget(model: PromptTokenBudgetModel, outputTokenCap?: number): number {
+  if (model.maxContext === null) return UNKNOWN_PROMPT_TOKEN_BUDGET;
+  const output = computeMaxTokens(model.maxOutputTokens, outputTokenCap);
+  const margin = Math.max(600, Math.ceil(0.03 * model.maxContext));
+  return Math.max(0, model.maxContext - output - margin);
+}
+
+// Token upper-bound estimate. Classes are code-point ranges in hundredths of a
+// token per code point. They are intentionally stricter than common tokenizers
+// for Latin text so our own fit stays under the host's context gate.
+const ASCII_TOKEN_HUNDREDTHS = 28;
+const OTHER_BMP_TOKEN_HUNDREDTHS = 60;
+const HIGH_BMP_TOKEN_HUNDREDTHS = 100;
+const ASTRAL_TOKEN_HUNDREDTHS = 200;
+const MESSAGE_OVERHEAD_TOKENS = 10;
+
+export function estimatePromptTextTokens(text: string): number {
+  if (typeof text !== "string" || text.length === 0) return 0;
+  let hundredths = 0;
+  for (const character of text) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (codePoint <= 0x7f) hundredths += ASCII_TOKEN_HUNDREDTHS;
+    else if (codePoint < 0x2e80) hundredths += OTHER_BMP_TOKEN_HUNDREDTHS;
+    else if (codePoint <= 0xffff) hundredths += HIGH_BMP_TOKEN_HUNDREDTHS;
+    else hundredths += ASTRAL_TOKEN_HUNDREDTHS;
+  }
+  return Math.ceil(hundredths / 100);
+}
+
+export function estimatePromptTokens(messages: readonly PromptMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    total += MESSAGE_OVERHEAD_TOKENS + estimatePromptTextTokens(message.content);
+  }
+  return total;
+}
 
 export interface PromptCut {
   cuts: string[];
 }
 
 export type PromptFitResult =
-  | { ok: true; messages: PromptMessage[]; characters: number; cuts: string[] }
-  | { ok: false; code: "prompt_capacity"; characters: number; maxCharacters: number; cuts: string[] };
+  | {
+      ok: true;
+      messages: PromptMessage[];
+      tokens: number;
+      maxTokens: number;
+      characters: number;
+      cuts: string[];
+    }
+  | {
+      ok: false;
+      code: "prompt_capacity";
+      tokens: number;
+      maxTokens: number;
+      characters: number;
+      cuts: string[];
+    };
 
 export interface PromptCharacterMetrics {
   promptCharacters: number;
@@ -64,6 +140,35 @@ export function estimatedTokensForCharacters(characters: number): number {
   return Math.ceil(characters / 4);
 }
 
+// Bounds for the per-call cut summary stored in TurnModelInfo.
+export const PROMPT_CUT_LIMITS = Object.freeze({
+  entriesMax: 24,
+  entryLengthMax: 60,
+});
+
+// Collapse a cut code list into bounded "code×count" entries in first-seen
+// order. The list never exceeds 24 entries and each entry never exceeds 60
+// UTF-16 units.
+export function summarizePromptCuts(cuts: readonly string[]): string[] {
+  const counts = new Map<string, number>();
+  const order: string[] = [];
+  for (const code of cuts) {
+    if (typeof code !== "string" || code.length === 0) continue;
+    if (!counts.has(code)) {
+      order.push(code);
+      counts.set(code, 0);
+    }
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+    if (order.length >= PROMPT_CUT_LIMITS.entriesMax) break;
+  }
+  const entries: string[] = [];
+  for (const code of order.slice(0, PROMPT_CUT_LIMITS.entriesMax)) {
+    const entry = `${code}×${counts.get(code) ?? 0}`;
+    entries.push(entry.slice(0, PROMPT_CUT_LIMITS.entryLengthMax));
+  }
+  return entries;
+}
+
 // Cut a string to at most maxUnits UTF-16 units without splitting a surrogate
 // pair. The result is never longer than maxUnits.
 export function truncateUtf16Units(value: string, maxUnits: number): string {
@@ -86,7 +191,7 @@ export interface PromptFitStep<T> {
 export interface FitPromptByStepsInput<T> {
   state: T;
   render: (state: T) => PromptMessage[];
-  maxCharacters: number;
+  maxTokens: number;
   steps: readonly PromptFitStep<T>[];
 }
 
@@ -97,29 +202,32 @@ export function fitPromptBySteps<T>(input: FitPromptByStepsInput<T>): PromptFitR
   const cuts: string[] = [];
   const build = () => input.render(state);
   let messages = build();
+  let tokens = estimatePromptTokens(messages);
   let characters = promptCharactersOf(messages);
-  while (characters > input.maxCharacters) {
+  while (tokens > input.maxTokens) {
     let advanced = false;
     for (const step of input.steps) {
       if (!step.apply(state)) continue;
       cuts.push(step.code);
       messages = build();
+      tokens = estimatePromptTokens(messages);
       characters = promptCharactersOf(messages);
       advanced = true;
       break;
     }
     if (!advanced) break;
   }
-  if (characters > input.maxCharacters) {
+  if (tokens > input.maxTokens) {
     return {
       ok: false,
       code: "prompt_capacity",
+      tokens,
+      maxTokens: input.maxTokens,
       characters,
-      maxCharacters: input.maxCharacters,
       cuts,
     };
   }
-  return { ok: true, messages, characters, cuts };
+  return { ok: true, messages, tokens, maxTokens: input.maxTokens, characters, cuts };
 }
 
 export interface RepairPacketInput {

@@ -538,6 +538,14 @@ export function HistoryView({
           <dd data-testid={`${testId}-characters`}>{model.charactersText}</dd>
         </div>
         <div>
+          <dt>Prompt token budget</dt>
+          <dd data-testid={`${testId}-token-budget`}>{model.tokenBudgetText}</dd>
+        </div>
+        <div>
+          <dt>Prompt cuts</dt>
+          <dd data-testid={`${testId}-cuts`}>{model.cutsText}</dd>
+        </div>
+        <div>
           <dt>Provider prompt tokens</dt>
           <dd data-testid={`${testId}-provider-tokens`}>{model.providerPromptTokensText}</dd>
         </div>

@@ -22,6 +22,7 @@ import {
   fitReplanMessages,
   fitSideMessages,
   CHAPTER_REPLAN_SYSTEM_TEXT,
+  estimatePromptTokens,
   GUIDED_SYSTEM_TEXT,
   largestPromptCharacters,
   NARRATOR_SYSTEM_TEMPLATE,
@@ -38,7 +39,7 @@ import {
   REPLAN_SYSTEM_TEXT,
   repairTurn,
   truncateUtf16Units,
-  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  UNKNOWN_PROMPT_TOKEN_BUDGET,
 } from "../src/core/prompt.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
@@ -326,6 +327,7 @@ function plannerInputs() {
 function assertMeasured(fit) {
   assert.equal(fit.ok, true, JSON.stringify(fit));
   assert.equal(fit.characters, promptCharactersOf(fit.messages));
+  assert.equal(fit.tokens, estimatePromptTokens(fit.messages));
   assert.equal(
     fit.characters,
     fit.messages.reduce((total, message) => total + message.content.length, 0),
@@ -399,25 +401,31 @@ test("chapter Replan requires a different next problem from the closing decision
 
 test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4861);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
   assert.match(
     NARRATOR_SYSTEM_TEMPLATE,
-    /On a Say turn without a roll, the player character says the player's words as quoted dialogue/,
+    /On a Say turn, the player character says the player's words as quoted dialogue/,
   );
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /nearly verbatim with light grammar cleanup only/);
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /at most a short action beat/);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /max a short action beat/);
   assert.match(
     NARRATOR_SYSTEM_TEMPLATE,
-    /On a Do turn without a roll, narrate the declared action in one or two polished second-person sentences/,
+    /On a Do turn, narrate the declared action in one or two polished second-person sentences/,
   );
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Add nothing beyond the declared action\./);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Requested speech without exact words becomes a short quoted line/);
+  assert.match(
+    NARRATOR_SYSTEM_TEMPLATE,
+    /A RESULT is established\. After a PLAYER ACTION, narrate the attempt briefly, then the result; otherwise start from it\. On a Back off, open with withdrawal\./,
+  );
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("Add nothing beyond the declared action"), false);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("On a Say or Do turn"), false);
 });
 
 test("Narrator system text forbids stating the player's options and stays within its cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
   const rule =
-    '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters and in-world text such as signs or notes may state choices directly.';
+    '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters, signs, and notes may state choices directly.';
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(rule), true);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.split(CHILD_SAFETY_RULE).length - 1, 1);
@@ -427,6 +435,12 @@ test("Plan system text names the exact opening spot and schedules the pitch offe
   assert.ok(PLAN_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.plan);
   assert.equal(PLAN_SYSTEM_TEXT.includes("the concrete reason they are at that spot"), true);
   assert.equal(PLAN_SYSTEM_TEXT.includes("comes later, when the player approaches"), true);
+  assert.equal(
+    PLAN_SYSTEM_TEXT.includes(
+      "Keep every place name the Story pitch uses (town, region, landmarks) and set the opening there when the pitch names it; never rename a place the pitch already names.",
+    ),
+    true,
+  );
   assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
   assert.equal(PLAN_SYSTEM_TEXT.endsWith(CHILD_SAFETY_RULE), true);
 });
@@ -452,7 +466,7 @@ test("shared UTF-16 measurement uses actual JavaScript .length including non-BMP
       }),
       pitch: emoji.repeat(300),
     },
-    { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET },
+    { maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET },
   );
   assertMeasured(planFit);
   assert.ok(planFit.messages.some((message) => message.content.includes(emoji.repeat(100))));
@@ -689,8 +703,9 @@ test("fit table: every builder measures actual length, follows deterministic cut
       build: buildDecisionMessages,
       fit: (input, options) => fitSideMessages(input, options),
       input: inputs.decisionInput,
-      firstCut: "side:decision_drop_older_prose",
+      firstCut: "side:omit_style_text",
       fullCuts: [
+        "side:omit_style_text",
         "side:decision_drop_older_prose",
         "side:decision_drop_older_prose",
         "side:inactive_npc_stub",
@@ -700,18 +715,18 @@ test("fit table: every builder measures actual length, follows deterministic cut
         "side:pressure_minimal",
         "side:omit_active_fact",
         "side:compact_present_npcs",
-        "side:omit_writing_directions",
-        "side:cut_setup_1000",
         "side:cut_objectives_120",
         "side:drop_quest_links",
-        "side:cut_setup_300",
-        "side:omit_setup_fields",
         "side:omit_untied_quests",
       ],
       assertFirstFit: (fit) => {
         const text = fit.messages.map((message) => message.content).join("\n");
         assert.ok(text.includes("Newer prose."));
-        assert.equal(text.includes("Older prose."), false);
+        assert.ok(text.includes("Older prose."));
+        assert.equal(text.includes("Keep sentences short and concrete."), false);
+        assert.equal(text.includes("Tone: "), false);
+        assert.ok(text.includes("P".repeat(1000)));
+        assert.ok(text.includes("D".repeat(1000)));
       },
       assertFullCut: (text) => {
         assert.match(text, /PLAYER ACTION \(Say\): Ask about the tides\./);
@@ -721,47 +736,40 @@ test("fit table: every builder measures actual length, follows deterministic cut
         assert.ok(text.includes("B".repeat(1200)));
         assert.equal(text.includes("CLOSED_SCENE_FACT"), false);
         assert.equal(text.includes("W".repeat(20)), false);
-        assert.equal(text.includes("P".repeat(20)), false);
-        assert.equal(text.includes("D".repeat(20)), false);
+        assert.ok(text.includes("P".repeat(1000)));
+        assert.ok(text.includes("D".repeat(1000)));
       },
     },
     {
       name: "Narrator including ROLL NEEDED",
       build: buildNarratorMessages,
-      fit: (input, options) => fitNarratorMessages(input, options.maxCharacters),
+      fit: (input, options) => fitNarratorMessages(input, options.maxTokens),
       input: inputs.narratorInput,
-      firstCut: "narrator:turn_to_recap",
+      firstCut: "narrator:omit_closed",
       fullCuts: [
-        "narrator:turn_to_recap",
-        "narrator:drop_recap",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
-        "narrator:notes_cut",
+        "narrator:omit_closed",
+        "narrator:plan_sides_floor",
+        "narrator:plan_main_floor",
+        "narrator:pressure_minimal",
+        "narrator:omit_scene_fact",
+        "narrator:quest_omit_offered",
       ],
       assertFullCut: (text) => {
         assert.match(text, /PLAYER ACTION \(Say\): Ask about the tides\./);
         assert.ok(text.includes("ROLL NEEDED: Cross the gate"));
         assert.ok(text.includes("Hook: Hidden hook text."));
-        for (const id of ["thread:1", "thread:2"]) {
-          assert.ok(text.includes(`${id}: Thread ${id} title | lead: Thread ${id} lead`), id);
-        }
+        assert.ok(text.includes("- thread:1: Thread thread:1 title | lead: Thread thread:1 lead"));
+        assert.ok(text.includes("- thread:2: Thread thread:2 title"));
         assert.equal(text.includes("Thread thread:3"), false);
         assert.ok(text.includes("Scene: River dock"));
-        assert.equal(text.includes("The door opens."), false);
-        assert.equal(text.includes("Door."), false);
+        assert.ok(text.includes("The door opens."));
+        assert.ok(text.includes("PLAYER ACTION (Do): Open the door."));
         assert.equal(text.includes("Thread thread:1 secret"), false);
-        assert.equal(text.includes("W".repeat(20)), false);
-        assert.equal(text.includes("P".repeat(2000)), false);
+        assert.ok(text.includes("W".repeat(1500)));
+        assert.ok(text.includes("P".repeat(2000)));
         assert.equal(text.includes("ACTIVE_SCENE_FACT"), false);
         assert.equal(text.includes("CLOSED_SCENE_FACT"), false);
+        assert.ok(text.includes("Lock Guild (active, progress 1/4): wants SECRET_PRESSURE_GOAL"));
       },
     },
     {
@@ -769,8 +777,9 @@ test("fit table: every builder measures actual length, follows deterministic cut
       build: buildRecordsMessages,
       fit: (input, options) => fitRecordsMessages(input, options),
       input: inputs.recordsInput,
-      firstCut: "side:inactive_npc_stub",
+      firstCut: "side:omit_style_text",
       fullCuts: [
+        "side:omit_style_text",
         "side:inactive_npc_stub",
         "side:inactive_npc_omit",
         "side:omit_closed",
@@ -778,12 +787,8 @@ test("fit table: every builder measures actual length, follows deterministic cut
         "side:pressure_minimal",
         "side:omit_active_fact",
         "side:compact_present_npcs",
-        "side:omit_writing_directions",
-        "side:cut_setup_1000",
         "side:cut_objectives_120",
         "side:drop_quest_links",
-        "side:cut_setup_300",
-        "side:omit_setup_fields",
         "side:omit_untied_quests",
       ],
       assertFullCut: (text) => {
@@ -802,28 +807,29 @@ test("fit table: every builder measures actual length, follows deterministic cut
         assert.equal(text.includes("CLOSED_CLUE_FACT"), false);
         assert.equal(text.includes("ACTIVE_SCENE_FACT"), false);
         assert.equal(text.includes("W".repeat(20)), false);
-        assert.equal(text.includes("P".repeat(20)), false);
-        assert.equal(text.includes("D".repeat(20)), false);
+        assert.ok(text.includes("P".repeat(1000)));
+        assert.ok(text.includes("D".repeat(1000)));
       },
     },
   ];
   for (const row of rows) {
     const initialMessages = row.build(row.input);
     const initialCharacters = promptCharactersOf(initialMessages);
-    const defaultFit = row.fit(row.input, { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET });
+    const initialTokens = estimatePromptTokens(initialMessages);
+    const defaultFit = row.fit(row.input, { maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET });
     assertMeasured(defaultFit);
-    const firstFit = row.fit(row.input, { maxCharacters: initialCharacters - 1 });
+    const firstFit = row.fit(row.input, { maxTokens: initialTokens - 1 });
     assertMeasured(firstFit);
-    assert.ok(firstFit.characters < initialCharacters, row.name);
+    assert.ok(firstFit.tokens < initialTokens, row.name);
     assert.equal(firstFit.cuts[0], row.firstCut, `${row.name} first cut`);
     if (row.assertFirstFit) row.assertFirstFit(firstFit);
-    const impossible = row.fit(row.input, { maxCharacters: 1 });
+    const impossible = row.fit(row.input, { maxTokens: 1 });
     assert.equal(impossible.ok, false, row.name);
     assert.equal(impossible.code, "prompt_capacity", row.name);
-    assert.equal(impossible.characters > 1, true, row.name);
+    assert.equal(impossible.tokens > 1, true, row.name);
     assert.ok(impossible.cuts.length > 0, row.name);
     assert.deepEqual(impossible.cuts, row.fullCuts, row.name);
-    const tight = row.fit(row.input, { maxCharacters: impossible.characters });
+    const tight = row.fit(row.input, { maxTokens: impossible.tokens });
     assertMeasured(tight);
     assert.deepEqual(tight.cuts, row.fullCuts.slice(0, tight.cuts.length), `${row.name} tight cuts`);
     const rendered = tight.messages.map((message) => message.content).join("\n");
@@ -839,10 +845,10 @@ test("fit table: every builder measures actual length, follows deterministic cut
     openingPlan: "Saved pitch from campaign.",
     plan: plan(),
   };
-  const openingImpossible = fitRecordsMessages(openingRecordsInput, { maxCharacters: 1 });
+  const openingImpossible = fitRecordsMessages(openingRecordsInput, { maxTokens: 1 });
   assert.equal(openingImpossible.ok, false);
   const openingTight = fitRecordsMessages(openingRecordsInput, {
-    maxCharacters: openingImpossible.characters,
+    maxTokens: openingImpossible.tokens,
   });
   assertMeasured(openingTight);
   const openingRendered = openingTight.messages.map((message) => message.content).join("\n");
@@ -967,17 +973,18 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   }
   assert.match(
     NARRATOR_SYSTEM_TEMPLATE,
-    /At most one new foreground person who speaks or acts per turn, named or unnamed/,
+    /Max one new foreground person who speaks or acts per turn, named or unnamed/,
   );
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /Background crowds stay unnamed and brief/);
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Opening: 150 to 300 words/);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("Opening: 150 to 300 words"), false);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Requested speech without exact words becomes a short quoted line/);
   assert.match(
     NARRATOR_SYSTEM_TEMPLATE,
     /Ordinary turn: 40 to 200 words, more for a requested description, several speakers, or a major scene change\./,
   );
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("show the pitch as a scene"), false);
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /one or two polished second-person sentences/);
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Touch at most one plan thread/);
+  assert.match(NARRATOR_SYSTEM_TEMPLATE, /Touch max one plan thread/);
 
   const records = buildRecordsMessages({
     kind: "records",
@@ -1008,9 +1015,14 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(recordsText, /ACTIVE_SCENE_FACT/);
   assert.match(recordsText, /CLOSED_CLUE_FACT/);
   assert.equal(recordsText.includes("Thread thread:2 secret"), false);
-  assert.match(records[0].content, /suggestions holds 2 to 3 Ideas/);
-  assert.match(records[0].content, /known records, Leads, Quests, the player description, Carrying items/);
-  assert.match(records[0].content, /A Say Idea is exact first-person dialogue of 30 words or less/);
+  assert.match(records[0].content, /suggestions: 2-3 Ideas, kind say\/do, unless a roll is pending/);
+  assert.match(records[0].content, /known records, Leads, Quests, player description, Carrying items/);
+  assert.match(records[0].content, /Say Idea: exact first-person dialogue, max 30 words/);
+  assert.match(records[0].content, /Do Idea: short first-person action starting with I/);
+  assert.match(
+    records[0].content,
+    /Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key/,
+  );
   assert.match(records[0].content, /lookup labels, not public knowledge/);
   assert.match(
     records[0].content,
@@ -1111,6 +1123,7 @@ test("opening Narrator message uses one structured user message and the exact jo
     "",
     "OPENING",
     "- Write the first scene of the story",
+    "- Length: 150 to 300 words.",
     "- Facts above have NOT been established yet, do NOT take them for granted",
     "- Describe from the player character's point of view. They are NOT omniscient, they can ONLY see from their own eyes. Describe things they can actually see *right now*, and describe HOW they can see it.",
     "- Establish the place, establish the player character, and describe why the player character is there",
@@ -1235,10 +1248,10 @@ test("opening-area scenery renders after Scene in GM notes and is the first GM-n
     .map((message) => message.content)
     .join("\n");
   assert.equal(without.includes(OPENING_SCENERY_HEADER), false);
-  const initial = promptCharactersOf(buildNarratorMessages(input));
+  const initial = estimatePromptTokens(buildNarratorMessages(input));
   const fit = fitNarratorMessages(input, initial - 1);
   assert.equal(fit.ok, true);
-  assert.equal(fit.cuts[0], "narrator:notes_cut");
+  assert.equal(fit.cuts[0], "narrator:scenery");
   const fitted = fit.messages.map((message) => message.content).join("\n");
   assert.equal(fitted.includes(OPENING_SCENERY_HEADER), false);
   assert.equal(fitted.includes("Dusk on the breakwater."), false);
@@ -1537,10 +1550,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     plan: basePlan({ stage: "turned", stageAct: 4 }),
     direction: { kind: "main_beat", threadId: "thread:1", beat: "turn" },
   };
-  const initial = buildNarratorMessages(fitInput).reduce(
-    (total, message) => total + message.content.length,
-    0,
-  );
+  const initial = estimatePromptTokens(buildNarratorMessages(fitInput));
   const fitted = fitNarratorMessages(fitInput, initial - 1);
   assert.equal(fitted.ok, true, JSON.stringify(fitted));
   const fittedText = fitted.messages.map((message) => message.content).join("\n");
@@ -1551,10 +1561,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     plan: basePlan({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 }),
     direction: { kind: "world_resolves", threadId: "thread:1" },
   };
-  const initialWorld = buildNarratorMessages(worldFitInput).reduce(
-    (total, message) => total + message.content.length,
-    0,
-  );
+  const initialWorld = estimatePromptTokens(buildNarratorMessages(worldFitInput));
   const fittedWorld = fitNarratorMessages(worldFitInput, initialWorld - 1);
   assert.equal(fittedWorld.ok, true, JSON.stringify(fittedWorld));
   const fittedWorldText = fittedWorld.messages.map((message) => message.content).join("\n");
@@ -1596,7 +1603,7 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
     ["Guided Refine", fitGuidedRefineMessages, inputs.refineInput],
   ]) {
     const fitResult = fit(input, {
-      maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+      maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
       repair: { previousOutput: "bad output ".repeat(600), formatErrors: errors },
     });
     assertMeasured(fitResult);
@@ -1628,8 +1635,18 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 
 test("Records system text names Carrying and time and stays under the 4200 cap", () => {
   assert.equal(PROMPT_SYSTEM_CAPS.records, 4200);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4195);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
+  assert.match(RECORDS_SYSTEM_TEXT, /Do Idea: short first-person action starting with I/);
+  assert.match(
+    RECORDS_SYSTEM_TEXT,
+    /Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key/,
+  );
+  assert.match(RECORDS_SYSTEM_TEXT, /unless a roll is pending/);
   assert.match(RECORDS_SYSTEM_TEXT, /Carrying items/);
   assert.match(RECORDS_SYSTEM_TEXT, /time \{part:morning\|afternoon\|evening\|night,days\?\}/);
   assert.match(RECORDS_SYSTEM_TEXT, /dice\/pressure clocks/);
+  assert.match(RECORDS_SYSTEM_TEXT, /Max one new offered quest per turn/);
+  assert.match(RECORDS_SYSTEM_TEXT, /Add max two lasting facts per turn/);
+  assert.match(RECORDS_SYSTEM_TEXT, /scene: the default, used for most details/);
 });

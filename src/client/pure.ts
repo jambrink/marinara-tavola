@@ -3481,6 +3481,8 @@ export interface GmModelSource {
   repairAttempted?: unknown;
   repairSucceeded?: unknown;
   promptCharacters?: unknown;
+  promptTokenBudget?: unknown;
+  promptCuts?: unknown;
 }
 
 export interface GmModelDisplay {
@@ -3488,6 +3490,8 @@ export interface GmModelDisplay {
   providerImplementation: string | null;
   latencyText: string;
   charactersText: string;
+  tokenBudgetText: string;
+  cutsText: string;
   providerPromptTokensText: string;
   outputTokensText: string;
   tokensText: string;
@@ -3504,6 +3508,26 @@ export function formatPromptCharacters(value: unknown): string {
   const characters = gmNonNegativeInteger(value);
   if (characters === null) return "not reported";
   return `${characters} characters (UTF-16 units; about ${Math.ceil(characters / 4)} tokens)`;
+}
+
+export function formatPromptTokenBudget(value: unknown): string {
+  const budget = gmNonNegativeInteger(value);
+  if (budget === null) return "not reported";
+  return `${budget} tokens`;
+}
+
+const GM_PROMPT_CUTS_MAX = 24;
+const GM_PROMPT_CUT_LENGTH_MAX = 60;
+
+export function formatPromptCuts(value: unknown): string {
+  if (!Array.isArray(value)) return "not reported";
+  const cuts: string[] = [];
+  for (const entry of value) {
+    if (cuts.length >= GM_PROMPT_CUTS_MAX) break;
+    if (typeof entry !== "string" || entry.length === 0) continue;
+    cuts.push(entry.slice(0, GM_PROMPT_CUT_LENGTH_MAX));
+  }
+  return cuts.length > 0 ? cuts.join(", ") : "none";
 }
 
 // Explicit allow-list for the GM model metrics. Unknown fields are ignored.
@@ -3540,6 +3564,8 @@ export function gmModelDisplay(model: GmModelSource | null | undefined): GmModel
     providerImplementation: provider,
     latencyText: latency === null ? "Not reported" : `${latency} ms`,
     charactersText: formatPromptCharacters(model.promptCharacters),
+    tokenBudgetText: formatPromptTokenBudget(model.promptTokenBudget),
+    cutsText: formatPromptCuts(model.promptCuts),
     providerPromptTokensText: tokenText(usage?.promptTokens),
     outputTokensText: `Output ${tokenText(usage?.outputTokens)}, reasoning ${tokenText(usage?.reasoningTokens)}`,
     tokensText: `Prompt ${tokenText(usage?.promptTokens)}, output ${tokenText(usage?.outputTokens)}, reasoning ${tokenText(usage?.reasoningTokens)}`,

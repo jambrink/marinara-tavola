@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
+import { estimatePromptTokens, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
-import { promptCharacterBudget } from "../src/server/model-resolve.ts";
 import { waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
 import {
   commitAct,
@@ -833,8 +833,8 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   assert.equal(replanInput.maxTokens, PLAN_MAX_OUTPUT_TOKENS);
   assert.equal(fitMaxTokens[fitCountBeforeReplan], PLAN_MAX_OUTPUT_TOKENS);
   assert.ok(
-    messagesCharacters(replanInput.messages) <=
-      promptCharacterBudget({ maxContext: 32768, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
+    estimatePromptTokens(replanInput.messages) <=
+      promptTokenBudget({ maxContext: 32768, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
   );
   for (const call of calls) {
     const kind = kindForSystem(call.messages[0].content);
@@ -913,13 +913,10 @@ test("Opening Plan uses the larger Plan-only output allowance and its matching p
   assert.equal(computeMaxTokens(null), 8192);
   assert.equal(computeMaxTokens(null, PLAN_MAX_OUTPUT_TOKENS), 16384);
   assert.equal(computeMaxTokens(8192, PLAN_MAX_OUTPUT_TOKENS), 8192);
-  assert.equal(promptCharacterBudget(model), (32768 - 8192) * 3);
-  assert.equal(promptCharacterBudget(model, PLAN_MAX_OUTPUT_TOKENS), (32768 - 16384) * 3);
-  assert.equal(
-    promptCharacterBudget({ maxContext: null, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
-    24000,
-  );
-  assert.ok(messagesCharacters(planCall.messages) <= promptCharacterBudget(model, PLAN_MAX_OUTPUT_TOKENS));
+  assert.equal(promptTokenBudget(model), 23592);
+  assert.equal(promptTokenBudget(model, PLAN_MAX_OUTPUT_TOKENS), 15400);
+  assert.equal(promptTokenBudget({ maxContext: null, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS), 8000);
+  assert.ok(estimatePromptTokens(planCall.messages) <= promptTokenBudget(model, PLAN_MAX_OUTPUT_TOKENS));
   assert.equal(turn.planCall.trigger, "opening");
   assert.equal(turn.planCall.model.promptCharacters, messagesCharacters(planCall.messages));
 });
@@ -1264,8 +1261,8 @@ test("main cold is absorbed and cold Replan keeps the main while restoring an om
   assert.equal(coldReplanCall.maxTokens, PLAN_MAX_OUTPUT_TOKENS);
   assert.equal(fitMaxTokens[fitBeforeColdReplan], PLAN_MAX_OUTPUT_TOKENS);
   assert.ok(
-    messagesCharacters(coldReplanCall.messages) <=
-      promptCharacterBudget({ maxContext: 32768, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
+    estimatePromptTokens(coldReplanCall.messages) <=
+      promptTokenBudget({ maxContext: 32768, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
   );
   const replanText = replanInputs[0].map((message) => message.content).join("\n");
   assert.match(replanText, /Eligibility reason: a cold thread\./u);

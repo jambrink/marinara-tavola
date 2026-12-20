@@ -1,6 +1,4 @@
 import { RESERVED_CONNECTION_IDS, type Campaign } from "../core/campaign.ts";
-import { UNKNOWN_PROMPT_CHARACTER_BUDGET } from "../core/prompt-base.ts";
-import { computeMaxTokens } from "./generator.ts";
 import type {
   CapabilityLanguageModelHost,
   CapabilityResolvedLanguageModel,
@@ -8,24 +6,9 @@ import type {
 } from "./host-types.ts";
 import type { RouteResult } from "./http.ts";
 
-// Conservative characters per prompt token. The host fitContext call remains
-// the final gate; fitting before it keeps host trimming off the normal path.
-export const PROMPT_CHARACTERS_PER_TOKEN = 3;
-
-// Number of UTF-16 units allowed for a prompt before the host fitContext call.
-// Pass the same per-call output cap used for the generator so the prompt fit
-// budget matches the reserved output tokens.
-export function promptCharacterBudget(
-  model: CapabilityResolvedLanguageModel,
-  outputTokenCap?: number,
-): number {
-  if (model.maxContext === null) return UNKNOWN_PROMPT_CHARACTER_BUDGET;
-  const promptTokens = Math.max(
-    0,
-    model.maxContext - computeMaxTokens(model.maxOutputTokens, outputTokenCap),
-  );
-  return promptTokens * PROMPT_CHARACTERS_PER_TOKEN;
-}
+// The host fitContext call remains the final gate; fitting before it keeps
+// host trimming off the normal path. Prompt token budgets live in core
+// prompt-base.ts so the generator and every fitter use the same estimator.
 
 export async function resolveNarratorConnection(
   languageModels: CapabilityLanguageModelHost,

@@ -1910,6 +1910,8 @@ test("chapter-end move drops leave a valid Turn for deferred and missing stored 
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 0,
+    promptTokenBudget: null,
+    promptCuts: [],
     rawOutputs: [],
   };
   const validateReduced = (reduced, expectedOutcome) => {
@@ -2027,6 +2029,8 @@ test("world_resolves direction and new plan state survive validation, regenerati
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 0,
+    promptTokenBudget: null,
+    promptCuts: [],
     rawOutputs: [],
   };
   const request = {

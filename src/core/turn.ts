@@ -42,6 +42,7 @@ import {
 } from "./limits.ts";
 export type { TurnSuggestion };
 import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
+import { PROMPT_CUT_LIMITS } from "./prompt-base.ts";
 import type { ValidatedChanges } from "./response.ts";
 import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
 import { canonicalJson, canonicalJsonLength, codePointLength, codePointsAtMost } from "./canonical.ts";
@@ -179,6 +180,8 @@ export interface TurnModelInfo {
   repairAttempted: boolean;
   repairSucceeded: boolean;
   promptCharacters: number;
+  promptTokenBudget: number | null;
+  promptCuts: string[];
   rawOutputs: TurnRawOutput[];
 }
 
@@ -303,6 +306,8 @@ const MODEL_KEYS = [
   "repairAttempted",
   "repairSucceeded",
   "promptCharacters",
+  "promptTokenBudget",
+  "promptCuts",
   "rawOutputs",
 ] as const;
 const RAW_OUTPUT_KEYS = ["attempt", "text", "truncated"] as const;
@@ -1382,6 +1387,45 @@ function parseModelInfo(
       ),
     );
   }
+  if (input.promptTokenBudget !== null && !isIntegerInRange(input.promptTokenBudget, 0, 1_000_000_000)) {
+    recordErrors.push(
+      issue(
+        `${path}.promptTokenBudget`,
+        "model.promptTokenBudget",
+        "Prompt token budget must be null or a non-negative integer.",
+      ),
+    );
+  }
+  const promptCuts: string[] = [];
+  if (!Array.isArray(input.promptCuts)) {
+    recordErrors.push(issue(`${path}.promptCuts`, "model.promptCuts", "Prompt cuts must be an array."));
+  } else {
+    const tooMany = input.promptCuts.length > PROMPT_CUT_LIMITS.entriesMax;
+    if (tooMany) {
+      recordErrors.push(
+        issue(`${path}.promptCuts`, "model.promptCuts.count", "A call can store at most 24 prompt cuts."),
+      );
+    }
+    const scanLength = tooMany ? 0 : input.promptCuts.length;
+    for (let index = 0; index < scanLength; index += 1) {
+      const entry = input.promptCuts[index];
+      if (
+        typeof entry !== "string" ||
+        entry.length === 0 ||
+        entry.length > PROMPT_CUT_LIMITS.entryLengthMax
+      ) {
+        recordErrors.push(
+          issue(
+            `${path}.promptCuts[${index}]`,
+            "model.promptCuts.entry",
+            "A prompt cut must be a non-empty string of at most 60 characters.",
+          ),
+        );
+        continue;
+      }
+      promptCuts.push(entry);
+    }
+  }
   const rawOutputs = parseRawOutputs(input.rawOutputs, `${path}.rawOutputs`, recordErrors, options);
   pushValidationIssues(errors, recordErrors, errorLimit);
   if (recordErrors.length > 0 || rawOutputs === null) return null;
@@ -1394,6 +1438,8 @@ function parseModelInfo(
     repairAttempted: input.repairAttempted as boolean,
     repairSucceeded: input.repairSucceeded as boolean,
     promptCharacters: input.promptCharacters as number,
+    promptTokenBudget: input.promptTokenBudget as number | null,
+    promptCuts,
     rawOutputs,
   };
 }

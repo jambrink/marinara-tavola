@@ -23,16 +23,23 @@ import {
   buildRecordsMessages,
   CHILD_SAFETY_RULE,
   DECISION_SYSTEM_TEXT,
+  estimatePromptTextTokens,
+  estimatePromptTokens,
   fitNarratorMessages,
   fitSideMessages,
+  NARRATOR_PROMPT_CAPACITY_MESSAGE,
+  NARRATOR_RECAP_FLOOR,
+  NARRATOR_RECAP_MAX,
   NARRATOR_SYSTEM_TEMPLATE,
   normalizeNarratorProse,
+  OPENING_LOCATION_HEADING,
   promptCharactersOf,
+  promptTokenBudget,
   PROMPT_SYSTEM_CAPS,
   recapFromProse,
   RECORDS_SYSTEM_TEXT,
   repairTurn,
-  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  UNKNOWN_PROMPT_TOKEN_BUDGET,
 } from "../src/core/prompt.ts";
 import { createEmptyWorldSnapshot, carryingLine, WORLD_SCHEMA_VERSION } from "../src/core/world.ts";
 import { PROGRESS_SCHEMA_VERSION } from "../src/core/progress.ts";
@@ -495,7 +502,7 @@ test("every system message ends with CHILD_SAFETY_RULE and stays under its cap",
   assert.match(narrator, /one concrete finding to act on/);
   assert.match(narrator, /state the exact amounts/);
   assert.match(narrator, /ROLL NEEDED/);
-  assert.match(narrator, /Never quote them or name a hidden pressure/);
+  assert.match(narrator, /Never quote them or use a hidden name until it becomes public/);
   assert.match(RECORDS_SYSTEM_TEXT, /Always include every top-level key/);
   assert.match(
     RECORDS_SYSTEM_TEXT,
@@ -528,10 +535,10 @@ test("every system message ends with CHILD_SAFETY_RULE and stays under its cap",
     /A new person, object, place, event, or name without later use is scene even if linked/,
   );
   assert.equal(/\bat most \w+ clues?\b/iu.test(RECORDS_SYSTEM_TEXT), false);
-  assert.match(RECORDS_SYSTEM_TEXT, /scene: the default kind, and most details are scene facts/);
+  assert.match(RECORDS_SYSTEM_TEXT, /scene: the default, used for most details/);
   assert.match(
     RECORDS_SYSTEM_TEXT,
-    /Add at most two lasting facts per turn, including the opening, only for later-turn consequences/,
+    /Add max two lasting facts per turn, including the opening, only for later-turn consequences/,
   );
   assert.equal(/\b(?:revelation|other)\b/u.test(RECORDS_SYSTEM_TEXT), false);
   assert.match(DECISION_SYSTEM_TEXT, /Buying or paying at a posted price/);
@@ -587,12 +594,14 @@ test("Records prompt and example match validator operation keys, op values, and 
   assert.equal(validation.value.changes.facts[0].op, "add");
 });
 
-test("Narrator hidden GM notes keep GM-only pressure and faction names unused until public", () => {
-  assert.match(
-    NARRATOR_SYSTEM_TEMPLATE,
-    /GM-only pressure\/faction names stay unused until the exact name becomes public in the story, including after a move or trigger/u,
+test("Narrator hidden GM notes keep hidden names unused until public", () => {
+  assert.equal(
+    NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(
+      "- GM notes are hidden. Never quote them or use a hidden name until it becomes public in the story.",
+    ),
+    true,
   );
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /names in setup, pitch, or public prose stay allowed/u);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("GM-only pressure/faction names stay unused"), false);
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /Show only what the player perceives/u);
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
@@ -816,7 +825,7 @@ test("Narrator notes label fact links without raw record ids", () => {
   assert.match(text, /about Find a boat/u);
   assert.match(text, /about Lock Guild/u);
   assert.match(text, /about The key is under the third stair\./u);
-  assert.match(narrator[0].content, /Never quote them or name a hidden pressure/u);
+  assert.match(narrator[0].content, /Never quote them or use a hidden name until it becomes public/u);
 });
 
 function capsCampaign() {
@@ -869,15 +878,14 @@ test("caps fixture renders within the shared prompt budget", () => {
     action,
   };
   const decision = buildDecisionMessages(decisionInput);
-  const decisionChars = decision.reduce((total, message) => total + message.content.length, 0);
-  assert.ok(decisionChars <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  assert.ok(estimatePromptTokens(decision) <= UNKNOWN_PROMPT_TOKEN_BUDGET);
   const decisionFit = fitSideMessages(decisionInput, {
-    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
   });
   assert.equal(decisionFit.ok, true);
-  assert.ok(decisionFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  assert.ok(decisionFit.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET);
   const decisionRepairFit = fitSideMessages(decisionInput, {
-    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     repair: {
       previousOutput: "z".repeat(2000),
       formatErrors: Array.from({ length: 20 }, (_, i) => ({
@@ -888,7 +896,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     },
   });
   assert.equal(decisionRepairFit.ok, true);
-  assert.ok(decisionRepairFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  assert.ok(decisionRepairFit.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET);
 
   const recordsInput = {
     kind: "records",
@@ -900,35 +908,35 @@ test("caps fixture renders within the shared prompt budget", () => {
     moveText: "m".repeat(300),
   };
   const records = buildRecordsMessages(recordsInput);
-  const recordsChars = records.reduce((total, message) => total + message.content.length, 0);
-  assert.ok(recordsChars <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  assert.ok(estimatePromptTokens(records) <= UNKNOWN_PROMPT_TOKEN_BUDGET);
   const recordsFit = fitSideMessages(recordsInput, {
-    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
   });
   assert.equal(recordsFit.ok, true);
-  assert.ok(recordsFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  assert.ok(recordsFit.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET);
+  const capErrors = Array.from({ length: 20 }, (_, i) => ({
+    path: `f${i}`,
+    code: "bad",
+    message: "Bad.",
+  }));
+  const minimalRecords = fitSideMessages(recordsInput, { maxTokens: 1 });
+  assert.equal(minimalRecords.ok, false);
+  const cappedRepairTokens =
+    minimalRecords.tokens + estimatePromptTokens([repairTurn("records", "z".repeat(4000), capErrors)]);
   const cappedRepair = fitSideMessages(recordsInput, {
-    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    maxTokens: cappedRepairTokens - 1,
     repair: {
       previousOutput: "z".repeat(4000),
-      formatErrors: Array.from({ length: 20 }, (_, i) => ({
-        path: `f${i}`,
-        code: "bad",
-        message: "Bad.",
-      })),
+      formatErrors: capErrors,
     },
   });
   assert.equal(cappedRepair.ok, false, "a caps-case Records repair takes the fallback");
 
   const recordsRepairFit = fitSideMessages(recordsInput, {
-    maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+    maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     repair: {
       previousOutput: "z".repeat(400),
-      formatErrors: Array.from({ length: 20 }, (_, i) => ({
-        path: `f${i}`,
-        code: "bad",
-        message: "Bad.",
-      })),
+      formatErrors: capErrors,
     },
   });
   assert.equal(recordsRepairFit.ok, true, "a small Records repair still fits");
@@ -954,10 +962,17 @@ test("caps fixture renders within the shared prompt budget", () => {
   const longProse = fitSideMessages(
     { ...recordsInput, prose: "w".repeat(11900) },
     {
-      maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+      maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
   );
-  assert.equal(longProse.ok, false, "near-max prose takes the Records fallback");
+  assert.equal(longProse.ok, true, "near-max prose fits the token budget");
+  assert.ok(longProse.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET);
+  assert.ok(
+    longProse.messages
+      .map((m) => m.content)
+      .join("\n")
+      .includes("w".repeat(11900)),
+  );
 
   const objectiveBoundaryState = structuredClone(state);
   objectiveBoundaryState.quests = objectiveBoundaryState.quests.map((quest) => ({
@@ -969,10 +984,10 @@ test("caps fixture renders within the shared prompt budget", () => {
     { ...recordsInput, snapshot: objectiveBoundaryState },
   ]) {
     const boundaryFit = fitSideMessages(boundaryInput, {
-      maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+      maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     });
     assert.equal(boundaryFit.ok, true, `${boundaryInput.kind} objective boundary`);
-    assert.ok(boundaryFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+    assert.ok(boundaryFit.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET);
     assert.equal(boundaryFit.messages[0].content.endsWith(CHILD_SAFETY_RULE), true);
   }
 });
@@ -1013,10 +1028,14 @@ test("realistic large campaign fits Narrator, decision, and Records prompts with
     state.quests.every((quest) => quest.objective.length === 300),
     true,
   );
-  const narratorFit = fitNarratorMessages(narratorInput, UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET);
+  const narratorFit = fitNarratorMessages(narratorInput, UNKNOWN_PROMPT_TOKEN_BUDGET);
   assert.equal(narratorFit.ok, true);
-  assert.equal(narratorFit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET, true);
-  assert.equal(narratorFit.cuts.includes("narrator:notes_cut"), true);
+  assert.equal(narratorFit.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET, true);
+  assert.equal(
+    narratorFit.cuts.every((cut) => cut.startsWith("narrator:")),
+    true,
+    "the Narrator fit uses only Narrator cut codes",
+  );
   assert.equal(narratorFit.messages[0].content, NARRATOR_SYSTEM_TEMPLATE);
   assert.equal(narratorFit.messages[0].content.endsWith(CHILD_SAFETY_RULE), true);
   assert.equal(
@@ -1031,9 +1050,9 @@ test("realistic large campaign fits Narrator, decision, and Records prompts with
   assert.match(narratorText, /PLAYER ACTION \(Do\): Cross the yard\./);
   assert.match(narratorText, /Scene: /);
   assert.equal(
-    narratorText.includes("o".repeat(300)),
+    narratorText.includes("o".repeat(120)),
     true,
-    "tied 300-code-point quest objectives stay read",
+    "tied quest objectives keep at least the 120-code-point floor",
   );
   const decisionFit = fitSideMessages(
     {
@@ -1043,7 +1062,7 @@ test("realistic large campaign fits Narrator, decision, and Records prompts with
       recentTurns: history.slice(-2).map((turn) => ({ storyPoint: turn.storyPoint, prose: turn.prose })),
       action: { kind: "say", text: "Ask." },
     },
-    { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET },
+    { maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET },
   );
   const recordsFit = fitSideMessages(
     {
@@ -1054,17 +1073,27 @@ test("realistic large campaign fits Narrator, decision, and Records prompts with
       prose: realisticProse,
       action: { kind: "say", text: "Ask." },
     },
-    { maxCharacters: UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET },
+    { maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET },
   );
   for (const [name, fit] of [
     ["decision", decisionFit],
     ["records", recordsFit],
   ]) {
     assert.equal(fit.ok, true, `${name}: ${JSON.stringify(fit)}`);
-    assert.equal(fit.characters <= UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET, true, name);
-    for (const cut of ["side:cut_setup_300", "side:omit_setup_fields", "side:omit_untied_quests"]) {
+    assert.equal(fit.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET, true, name);
+    for (const cut of [
+      "side:omit_writing_directions",
+      "side:cut_setup_1000",
+      "side:cut_setup_300",
+      "side:omit_setup_fields",
+    ]) {
       assert.equal(fit.cuts.includes(cut), false, `${name} must not use ${cut}`);
     }
+    assert.equal(
+      fit.messages.some((message) => message.content.includes(`Player description: ${"D".repeat(1000)}`)),
+      true,
+      `${name} keeps the full player description`,
+    );
     assert.equal(
       fit.messages.some((message) => message.content.includes("o".repeat(300))),
       true,
@@ -1073,7 +1102,7 @@ test("realistic large campaign fits Narrator, decision, and Records prompts with
   }
 });
 
-test("Narrator cut order moves turns to recaps then cuts notes while protecting never-cut parts", () => {
+test("Narrator cut order protects the core and uses the ordered ladder", () => {
   const state = snapshot({ npcs: 30, quests: 8, facts: 40, pressures: 3, present: 5 });
   const input = {
     campaign: campaign({ premise: "P".repeat(4000), playerDescription: "D".repeat(2000) }),
@@ -1087,13 +1116,22 @@ test("Narrator cut order moves turns to recaps then cuts notes while protecting 
     })),
     action: { kind: "say", text: "FINAL ACTION" },
   };
-  const small = fitNarratorMessages(input, 12000);
-  assert.equal(small.ok, true);
-  assert.equal(small.cuts.includes("narrator:turn_to_recap"), true);
+  const initialTokens = estimatePromptTokens(buildNarratorMessages(input));
+  const small = fitNarratorMessages(input, Math.floor(initialTokens * 0.6));
+  assert.equal(small.ok, true, JSON.stringify(small));
+  assert.equal(small.tokens <= Math.floor(initialTokens * 0.6), true);
   const text = small.messages.map((m) => m.content).join("\n");
   assert.match(text, /FINAL ACTION/);
   assert.match(text, /Title: Flooded City/);
   assert.match(text, /Content ratings \/ boundaries:/);
+  assert.match(text, /Player description: /);
+  assert.match(text, /Writing directions: /);
+  assert.match(text, /Scene: /);
+  assert.match(text, /People:/);
+  assert.ok(text.includes("r".repeat(120)), "present person role survives");
+  assert.ok(text.includes("a".repeat(600)), "present person look survives");
+  assert.ok(text.includes("p".repeat(200)), "present person speech survives");
+  assert.ok(text.includes("A".repeat(1800)), "newest protected turn prose survives");
   const recapInput = {
     campaign: campaign({ premise: "P".repeat(1000), playerDescription: "D".repeat(400) }),
     snapshot: snapshot({ npcs: 2, quests: 1, facts: 1, pressures: 1, present: 1 }),
@@ -1101,18 +1139,548 @@ test("Narrator cut order moves turns to recaps then cuts notes while protecting 
     recentTurns: Array.from({ length: 4 }, (_, index) => ({
       storyPoint: index + 1,
       action: { kind: "say", text: "Action." },
-      prose: "A".repeat(1800),
+      prose: `Turn prose ${index + 1}.`,
       recap: `Recap ${index + 1}.`,
     })),
     action: { kind: "say", text: "FINAL ACTION" },
   };
-  const withRecap = fitNarratorMessages(recapInput, 15000);
-  assert.equal(withRecap.ok, true);
+  const threeTurnCore = fitNarratorMessages(
+    { ...recapInput, recentTurns: recapInput.recentTurns.slice(1) },
+    1,
+  );
+  assert.equal(threeTurnCore.ok, false);
+  const recapLineTokens = estimatePromptTokens([
+    { role: "user", content: "Earlier story recaps:\n- 1: Recap 1." },
+  ]);
+  const withRecap = fitNarratorMessages(recapInput, threeTurnCore.tokens + recapLineTokens);
+  assert.equal(withRecap.ok, true, JSON.stringify(withRecap));
   assert.equal(withRecap.cuts.includes("narrator:turn_to_recap"), true);
   assert.match(withRecap.messages.map((m) => m.content).join("\n"), /Earlier story recaps:/);
   const impossible = fitNarratorMessages(input, 100);
   assert.equal(impossible.ok, false);
   assert.equal(impossible.code, "prompt_capacity");
+  assert.equal(impossible.maxTokens, 100);
+  assert.equal(impossible.tokens > 100, true);
+});
+
+function estimatorSafetyFloor(text) {
+  let ascii = 0;
+  let otherBmp = 0;
+  let high = 0;
+  for (const character of text) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (codePoint <= 0x7f) ascii += 1;
+    else if (codePoint < 0x2e80) otherBmp += 1;
+    else high += 1;
+  }
+  return Math.ceil(ascii / 4 + otherBmp / 2 + high);
+}
+
+test("token estimator stays above the stated safety bound across scripts and promptTokenBudget matches worked numbers", () => {
+  const samples = [
+    "Rain falls on the river city and turns the stone quay dark while the ferryman waits.",
+    "Été à Montréal, où les rivières débordent et les quais disparaissent sous l'eau brune.",
+    "Река выходит из берегов, и лодочник ждёт у причала, пока туман не рассеется.",
+    "川の街が洪水で沈み、渡し守が暗い波止場で待っている。夜の鐘が二度鳴る。",
+    "강 도시가 홍수로 잠기고 뱃사공이 어두운 부두에서 기다린다. 밤 종이 두 번 울린다.",
+    "河城被洪水淹没，船夫在黑暗的码头等待。夜里的钟声敲了两次，雾还没有散。",
+    "A lantern 🌊🚣🏻‍♀️ on the quay and a rare Han character 𠀀 beside the boat.",
+  ];
+  for (const text of samples) {
+    const estimate = estimatePromptTextTokens(text);
+    assert.ok(
+      estimate >= estimatorSafetyFloor(text),
+      `${JSON.stringify(text.slice(0, 12))}: ${estimate} >= ${estimatorSafetyFloor(text)}`,
+    );
+  }
+  assert.ok(
+    estimatePromptTextTokens(samples[3]) > estimatePromptTextTokens(samples[0]),
+    "a Japanese sample of similar length costs more than English",
+  );
+  const content = "Rain falls.";
+  assert.equal(
+    estimatePromptTokens([
+      { role: "system", content },
+      { role: "user", content: "" },
+    ]),
+    10 + estimatePromptTextTokens(content) + 10,
+  );
+  assert.equal(promptTokenBudget({ maxContext: 16384, maxOutputTokens: 8192 }), 7592);
+  assert.equal(promptTokenBudget({ maxContext: 32768, maxOutputTokens: 8192 }), 23592);
+  assert.equal(promptTokenBudget({ maxContext: null, maxOutputTokens: null }), 8000);
+  assert.equal(promptTokenBudget({ maxContext: null, maxOutputTokens: 8192 }, 16384), 8000);
+  assert.equal(promptTokenBudget({ maxContext: 32768, maxOutputTokens: null }, 16384), 15400);
+  assert.equal(promptTokenBudget({ maxContext: 32768, maxOutputTokens: 8192 }, 16384), 23592);
+});
+
+function narratorCoreFixture() {
+  const base = snapshot({ npcs: 1, quests: 1, facts: 1, pressures: 1, present: 1 });
+  const thread = (id, overrides = {}) => ({
+    id,
+    title: `Thread ${id} title`,
+    objective: `Thread ${id} objective`,
+    lead: `Thread ${id} lead`,
+    contact: `Thread ${id} contact`,
+    secret: `Thread ${id} secret`,
+    turn: `Thread ${id} turn`,
+    conclusion: `Thread ${id} conclusion`,
+    stage: "open",
+    stageAct: 0,
+    lastPushAct: 0,
+    conclusionDeliveredAct: 0,
+    lastProgressStoryPoint: 0,
+    lastProgressAct: 0,
+    addedAct: 10,
+    pushes: 0,
+    inPlay: false,
+    ...overrides,
+  });
+  const pressure = (id, overrides = {}) => ({
+    id,
+    name: `Pressure ${id}`,
+    goal: `Goal ${id}`,
+    sign: `SIGN_${id}`,
+    consequence: `CONSEQUENCE_${id}`,
+    status: "active",
+    clock: { segments: 4, filled: 1 },
+    cadence: 4,
+    lastMoveStoryPoint: 1,
+    nudgedStoryPoint: null,
+    moves: ["M0", "M1", "M2", "M3"],
+    triggerShown: false,
+    recordsDormantAct: null,
+    ...overrides,
+  });
+  return {
+    ...base,
+    time: { day: 2, part: "evening" },
+    scene: { location: "River dock", presentIds: ["player", "npc:1"] },
+    npcs: [
+      {
+        id: "npc:1",
+        name: "The ferryman",
+        knownToPlayer: true,
+        status: "active",
+        role: "ROLE_PRESENT",
+        summary: "SUMMARY_PRESENT",
+        appearance: "LOOK_PRESENT",
+        speech: "SPEECH_PRESENT",
+        want: "WANT_PRESENT",
+        nextAction: "NEXT_PRESENT",
+      },
+      {
+        id: "npc:2",
+        name: "Old sailor",
+        knownToPlayer: false,
+        status: "active",
+        role: "ROLE_ABSENT",
+        summary: "SUMMARY_ABSENT",
+        appearance: "LOOK_ABSENT",
+        speech: "SPEECH_ABSENT",
+        want: "WANT_ABSENT",
+        nextAction: "NEXT_ABSENT",
+      },
+      {
+        id: "npc:3",
+        name: "Gone merchant",
+        knownToPlayer: true,
+        status: "gone",
+        role: "ROLE_INACTIVE",
+        appearance: "LOOK_INACTIVE",
+        speech: "SPEECH_INACTIVE",
+      },
+    ],
+    plan: {
+      hook: "HOOK_TEXT",
+      opening: "DUSK_ON_BREAKWATER",
+      threads: [
+        thread("thread:1", {
+          inPlay: true,
+          stage: "turned",
+          stageAct: 8,
+          conclusionDeliveredAct: 2,
+        }),
+        thread("thread:2", { inPlay: true }),
+        thread("thread:3"),
+      ],
+      idleActs: 0,
+      actCount: 10,
+      lastReplanAttemptStoryPoint: null,
+      chapter: 1,
+      chapterStartAct: 0,
+      mainVacant: false,
+      pendingChapterEnd: null,
+      closingDirectionAct: 0,
+      closingOpportunities: 0,
+      mainConclusionDue: false,
+    },
+    quests: [
+      {
+        id: "quest:1",
+        title: "Tied active",
+        kind: "side",
+        status: "active",
+        objective: "O".repeat(300),
+        stakes: "STAKES_TIED",
+        giverId: "npc:1",
+        involvedIds: ["npc:1"],
+      },
+      {
+        id: "quest:2",
+        title: "Untied active",
+        kind: "side",
+        status: "active",
+        objective: "U".repeat(300),
+        giverId: "npc:2",
+        involvedIds: ["npc:2"],
+      },
+      {
+        id: "quest:3",
+        title: "Offered soon",
+        kind: "side",
+        status: "offered",
+        objective: "Offered objective.",
+        giverId: "npc:1",
+        involvedIds: ["npc:1"],
+      },
+      {
+        id: "quest:4",
+        title: "Closed quest",
+        kind: "side",
+        status: "resolved",
+        objective: "Closed objective.",
+        involvedIds: [],
+      },
+    ],
+    facts: [
+      { id: "fact:1", text: "SCENE_FACT_ONE", kind: "scene", status: "active" },
+      { id: "fact:2", text: "LASTING_FACT_OTHER", kind: "condition", status: "active" },
+      { id: "fact:3", text: "LASTING_FACT_PLAYER", kind: "condition", aboutId: "player", status: "active" },
+      { id: "fact:4", text: "CLOSED_FACT", kind: "clue", status: "closed" },
+    ],
+    pressures: [
+      pressure("pressure:1"),
+      pressure("pressure:2", {
+        status: "triggered",
+        clock: { segments: 4, filled: 4 },
+        consequence: "TRIGGERED_CONSEQUENCE",
+      }),
+    ],
+  };
+}
+
+test("Narrator fit order, core survival, opening core, recap cap, and prompt_capacity", () => {
+  const state = narratorCoreFixture();
+  const input = {
+    campaign: campaign({
+      premise: `PREMISE ${"P".repeat(400)}`,
+      tone: "TONE_TEXT",
+      writingDirections: "WRITING_DIRECTIONS_TEXT",
+      playerDescription: `PLAYER_DESCRIPTION ${"D".repeat(400)}`,
+      contentBoundaries: "BOUNDARIES_TEXT",
+    }),
+    snapshot: state,
+    opening: false,
+    recentTurns: [
+      {
+        storyPoint: 10,
+        action: { kind: "say", text: "OLDEST_ACTION" },
+        prose: "Oldest prose.",
+        recap: "RECAP_ONE.",
+      },
+      {
+        storyPoint: 11,
+        action: { kind: "do", text: "ACTION_ELEVEN" },
+        prose: "T".repeat(4500),
+        recap: "RECAP_ELEVEN.",
+      },
+      {
+        storyPoint: 12,
+        action: { kind: "do", text: "ACTION_TWELVE" },
+        prose: "U".repeat(4500),
+        recap: "RECAP_TWELVE.",
+      },
+      {
+        storyPoint: 13,
+        action: { kind: "do", text: "NEWEST_ACTION" },
+        prose: "NEWEST_PROSE",
+        recap: "RECAP_THIRTEEN.",
+      },
+    ],
+    olderRecaps: Array.from({ length: 14 }, (_, index) => ({
+      storyPoint: index + 1,
+      recap: `Recap ${index + 1}.`,
+    })),
+    openingScenery: true,
+    roll: {
+      offer: {
+        count: 3,
+        sides: 6,
+        successAt: 11,
+        costAt: 7,
+        stake: "STAKE_TEXT",
+        onCost: "COST_TEXT",
+        onMiss: "MISS_TEXT",
+        pressureId: "pressure:1",
+      },
+      result: { dice: [1, 1, 1], total: 3, band: "miss" },
+    },
+    plan: state.plan,
+    direction: { kind: "pressure_trigger", pressureId: "pressure:2" },
+    moveText: "COMPLICATION_TEXT",
+    carriedEvents: [
+      {
+        kind: "move_offscreen",
+        pressureId: "pressure:1",
+        text: "OFFSCREEN_TEXT",
+        storyPoint: 9,
+        ref: "move:9:pressure:1",
+      },
+    ],
+  };
+  const expectedCuts = [
+    "narrator:scenery",
+    "narrator:inactive_npc_stub",
+    "narrator:inactive_npc_omit",
+    "narrator:omit_closed",
+    "narrator:npc_drop_plans",
+    "narrator:npc_drop_summary",
+    "narrator:plan_sides_floor",
+    "narrator:plan_main_floor",
+    "narrator:pressure_minimal",
+    "narrator:omit_scene_fact",
+    "narrator:turn_to_recap",
+    "narrator:drop_recap",
+    "narrator:drop_recap",
+    "narrator:drop_recap",
+    "narrator:quest_drop_stakes",
+    "narrator:quest_objectives_120",
+    "narrator:quest_omit_offered",
+    "narrator:quest_omit_untied",
+    "narrator:absent_npc_compact",
+    "narrator:absent_npc_omit",
+    "narrator:omit_lasting_fact",
+    "narrator:omit_lasting_fact",
+    ...Array.from({ length: NARRATOR_RECAP_FLOOR }, () => "narrator:drop_recap"),
+    "narrator:turn_prose_cap",
+    "narrator:turn_prose_cap",
+  ];
+  const impossible = fitNarratorMessages(input, 1);
+  assert.equal(impossible.ok, false);
+  assert.equal(impossible.code, "prompt_capacity");
+  assert.deepEqual(impossible.cuts, expectedCuts);
+  const tight = fitNarratorMessages(input, impossible.tokens);
+  assert.equal(tight.ok, true, JSON.stringify(tight));
+  assert.deepEqual(tight.cuts, expectedCuts);
+  assert.equal(tight.tokens, impossible.tokens);
+  const text = tight.messages.map((message) => message.content).join("\n");
+  assert.equal(tight.messages[0].content, NARRATOR_SYSTEM_TEMPLATE);
+  for (const core of [
+    "Title: Flooded City",
+    "PREMISE ",
+    "TONE_TEXT",
+    "WRITING_DIRECTIONS_TEXT",
+    "Player: Mira",
+    "PLAYER_DESCRIPTION ",
+    "BOUNDARIES_TEXT",
+    "Scene: River dock. Present: the player, The ferryman. Now: day 2, evening.",
+    "Carrying (complete list):",
+    "ROLE_PRESENT",
+    "LOOK_PRESENT",
+    "SPEECH_PRESENT",
+    "HOOK_TEXT",
+    "- thread:1: Thread thread:1 title | lead: Thread thread:1 lead",
+    "- thread:2: Thread thread:2 title",
+    "Pressure pressure:1 (active, progress 1/4): wants Goal pressure:1",
+    "Pressure pressure:2 (triggered, progress 4/4): wants Goal pressure:2; established consequence TRIGGERED_CONSEQUENCE",
+    "Tied active (active): ",
+    "O".repeat(120),
+    "NEWEST_ACTION",
+    "NEWEST_PROSE",
+    "RESULT (established): Miss: MISS_TEXT",
+    "Hidden Miss effect: the clock for pressure Pressure pressure:1 moves to 2/4.",
+    "Optional complication (use it only if the scene has room): COMPLICATION_TEXT",
+    "Established offscreen event: This happened offscreen and is established: OFFSCREEN_TEXT.",
+    "DIRECTION (pressure pressure:2 — Pressure pressure:2): TRIGGERED_CONSEQUENCE.",
+  ]) {
+    assert.ok(text.includes(core), `core survives: ${core}`);
+  }
+  for (const cut of [
+    "OPENING_SCENERY_HEADER",
+    "DUSK_ON_BREAKWATER",
+    "WANT_PRESENT",
+    "NEXT_PRESENT",
+    "SUMMARY_PRESENT",
+    "Old sailor",
+    "Gone merchant",
+    "Thread thread:1 secret",
+    "Thread thread:1 contact",
+    "Thread thread:1 turn",
+    "Thread thread:1 conclusion",
+    "Thread thread:1 lead |",
+    "Thread thread:2 lead",
+    "SIGN_pressure:1",
+    "SCENE_FACT_ONE",
+    "LASTING_FACT",
+    "STAKES_TIED",
+    "Untied active",
+    "Offered soon",
+    "Closed quest",
+    "Earlier story recaps:",
+    "RECAP_ONE.",
+    "T".repeat(4000),
+    "U".repeat(4000),
+    "…",
+  ]) {
+    if (cut === "…") continue;
+    assert.equal(text.includes(cut), false, `cut removed: ${cut}`);
+  }
+  assert.ok(text.includes(`${"T".repeat(3999)}…`), "older protected turn capped with marker");
+  assert.ok(text.includes(`${"U".repeat(3999)}…`), "older protected turn capped with marker");
+
+  // Opening core keeps the opening location block and plan.opening.
+  const openingInput = {
+    campaign: input.campaign,
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
+    opening: true,
+    recentTurns: [],
+    plan: state.plan,
+  };
+  const openingImpossible = fitNarratorMessages(openingInput, 1);
+  assert.equal(openingImpossible.ok, false);
+  const openingTight = fitNarratorMessages(openingInput, openingImpossible.tokens);
+  assert.equal(openingTight.ok, true, JSON.stringify(openingTight));
+  const openingText = openingTight.messages.map((message) => message.content).join("\n");
+  assert.ok(openingText.includes(`${OPENING_LOCATION_HEADING}\nDUSK_ON_BREAKWATER`));
+  assert.ok(openingText.includes("Hook: HOOK_TEXT"));
+  assert.ok(openingText.includes("- thread:1: Thread thread:1 title | lead: Thread thread:1 lead"));
+  assert.ok(openingText.includes("- thread:2: Thread thread:2 title"));
+  assert.ok(openingText.includes("- Length: 150 to 300 words."));
+  assert.equal(openingText.includes("Thread thread:1 secret"), false);
+  assert.equal(openingText.includes("Thread thread:2 secret"), false);
+
+  // Recap cap: newest 50 lines even with a huge budget, one recap_cap cut.
+  const capInput = {
+    campaign: input.campaign,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    olderRecaps: Array.from({ length: 60 }, (_, index) => ({
+      storyPoint: index + 1,
+      recap: `Cap recap ${index + 1}.`,
+    })),
+    action: { kind: "do", text: "Listen." },
+  };
+  const capFit = fitNarratorMessages(capInput, 1_000_000);
+  assert.equal(capFit.ok, true);
+  assert.deepEqual(capFit.cuts, ["narrator:recap_cap"]);
+  const recapMessage = capFit.messages.find((message) => message.content.startsWith("Earlier story recaps:"));
+  assert.ok(recapMessage);
+  const recapLines = recapMessage.content.split("\n").slice(1);
+  assert.equal(recapLines.length, NARRATOR_RECAP_MAX);
+  assert.equal(recapLines[0], "- 11: Cap recap 11.");
+  assert.equal(recapLines.at(-1), "- 60: Cap recap 60.");
+});
+
+test("side fit keeps full setup fields, puts style text first, and protects Records facts", () => {
+  const campaignDoc = campaign({
+    premise: `PREMISE ${"P".repeat(2500)}`,
+    tone: "TONE_TEXT",
+    writingDirections: "WRITING_DIRECTIONS_TEXT",
+    playerDescription: `PLAYER_DESCRIPTION ${"D".repeat(1800)}`,
+    contentBoundaries: "BOUNDARIES_TEXT",
+  });
+  const state = narratorCoreFixture();
+  const decisionInput = {
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [
+      { storyPoint: 11, prose: "OLDER_PROSE" },
+      { storyPoint: 12, prose: "NEWER_PROSE" },
+    ],
+    action: { kind: "say", text: "DECISION_ACTION" },
+  };
+  const recordsInput = {
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "RECORDS_PROSE",
+    action: { kind: "do", text: "RECORDS_ACTION" },
+    roll: {
+      offer: {
+        count: 3,
+        sides: 6,
+        successAt: 11,
+        costAt: 7,
+        stake: "RECORDS_STAKE",
+        onCost: "COST",
+        onMiss: "MISS",
+      },
+      result: { dice: [1, 1, 1], total: 3, band: "miss" },
+    },
+    moveText: "RECORDS_COMPLICATION",
+  };
+  for (const [name, input] of [
+    ["decision", decisionInput],
+    ["records", recordsInput],
+  ]) {
+    const initialTokens = estimatePromptTokens(
+      name === "decision" ? buildDecisionMessages(input) : buildRecordsMessages(input),
+    );
+    const firstFit = fitSideMessages(input, { maxTokens: initialTokens - 1 });
+    assert.equal(firstFit.ok, true, name);
+    assert.equal(firstFit.cuts[0], "side:omit_style_text", name);
+    const firstText = firstFit.messages.map((message) => message.content).join("\n");
+    assert.equal(firstText.includes("WRITING_DIRECTIONS_TEXT"), false, name);
+    assert.equal(firstText.includes("TONE_TEXT"), false, name);
+    assert.ok(firstText.includes(`Premise: PREMISE ${"P".repeat(2500)}`), `${name} premise first fit`);
+    assert.ok(
+      firstText.includes(`Player description: PLAYER_DESCRIPTION ${"D".repeat(1800)}`),
+      `${name} description first fit`,
+    );
+    const impossible = fitSideMessages(input, { maxTokens: 1 });
+    assert.equal(impossible.ok, false, name);
+    assert.deepEqual(
+      impossible.cuts.filter((cut) =>
+        [
+          "side:omit_writing_directions",
+          "side:cut_setup_1000",
+          "side:cut_setup_300",
+          "side:omit_setup_fields",
+        ].includes(cut),
+      ),
+      [],
+      `${name} never uses setup cuts`,
+    );
+    const tight = fitSideMessages(input, { maxTokens: impossible.tokens });
+    assert.equal(tight.ok, true, name);
+    const tightText = tight.messages.map((message) => message.content).join("\n");
+    for (const kept of [
+      "Title: Flooded City",
+      `Premise: PREMISE ${"P".repeat(2500)}`,
+      "Player: Mira",
+      `Player description: PLAYER_DESCRIPTION ${"D".repeat(1800)}`,
+      "Content ratings / boundaries: BOUNDARIES_TEXT",
+      "Scene: River dock; Present: player, npc:1; Now: day 2, evening.",
+      "Carrying (complete list):",
+    ]) {
+      assert.ok(tightText.includes(kept), `${name} keeps ${kept.slice(0, 30)}`);
+    }
+    if (name === "decision") {
+      assert.ok(tightText.includes("PLAYER ACTION (Say): DECISION_ACTION"));
+    } else {
+      for (const kept of [
+        "RECORDS_PROSE",
+        "Player action (Do): RECORDS_ACTION",
+        "Resolved check: Miss: MISS. Stake: RECORDS_STAKE",
+        "Optional complication: RECORDS_COMPLICATION",
+      ]) {
+        assert.ok(tightText.includes(kept), `records keeps ${kept.slice(0, 30)}`);
+      }
+    }
+  }
 });
 
 test("prose normalization strips a stray table or fence, trims, and enforces bounds", () => {
@@ -1211,7 +1779,7 @@ test("Carrying line is closed, code-built, and kept by Narrator, Records, and de
     assert.equal(text.includes("a glass marble"), false, "closed possession left out");
     assert.ok(text.includes("The ferryman watches."), "other facts stay listed");
   }
-  const narratorInitial = promptCharactersOf(buildNarratorMessages(narratorInput));
+  const narratorInitial = estimatePromptTokens(buildNarratorMessages(narratorInput));
   const narratorFit = fitNarratorMessages(narratorInput, narratorInitial - 1);
   assert.equal(narratorFit.ok, true, JSON.stringify(narratorFit));
   const narratorFitted = narratorFit.messages.map((message) => message.content).join("\n");
@@ -1222,14 +1790,14 @@ test("Carrying line is closed, code-built, and kept by Narrator, Records, and de
       "decision",
       decisionInput,
       fitSideMessages(decisionInput, {
-        maxCharacters: promptCharactersOf(buildDecisionMessages(decisionInput)) - 1,
+        maxTokens: estimatePromptTokens(buildDecisionMessages(decisionInput)) - 1,
       }),
     ],
     [
       "records",
       recordsInput,
       fitSideMessages(recordsInput, {
-        maxCharacters: promptCharactersOf(buildRecordsMessages(recordsInput)) - 1,
+        maxTokens: estimatePromptTokens(buildRecordsMessages(recordsInput)) - 1,
       }),
     ],
   ]) {

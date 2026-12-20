@@ -10,10 +10,8 @@ import {
 
 export {
   CHILD_SAFETY_RULE,
-  DEFAULT_PROMPT_CHARACTER_BUDGET,
   PROMPT_SYSTEM_CAPS,
-  UNKNOWN_PROMPT_CHARACTER_BUDGET,
-  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  UNKNOWN_PROMPT_TOKEN_BUDGET,
   type PromptMessage,
 } from "./prompt-base.ts";
 
@@ -41,6 +39,7 @@ export function truncatePreservingChosenLines(text: string, maxCodePoints: numbe
 
 export interface SetupView {
   omitWritingDirections?: boolean;
+  omitTone?: boolean;
   premiseLimit?: number | null;
   toneLimit?: number | null;
   playerDescriptionLimit?: number | null;
@@ -62,7 +61,7 @@ export function campaignSection(campaign: Campaign, view?: SetupView): string {
       : campaign.tone;
   const lines = ["Campaign setup:", `Title: ${campaign.title}`];
   if (view?.omitPremiseAndDescription !== true) lines.push(`Premise: ${premise}`);
-  lines.push(`Tone: ${tone}`);
+  if (view?.omitTone !== true) lines.push(`Tone: ${tone}`);
   if (view?.omitWritingDirections !== true) {
     lines.push(`Writing directions: ${campaign.writingDirections || "(none)"}`);
   }

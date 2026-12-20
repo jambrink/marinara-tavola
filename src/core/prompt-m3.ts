@@ -4,7 +4,7 @@ import type { ValidationIssue } from "./issues.ts";
 import type { QuestStatus, TurnActActionKind } from "./limits.ts";
 import {
   CHILD_SAFETY_RULE,
-  DEFAULT_PROMPT_CHARACTER_BUDGET,
+  UNKNOWN_PROMPT_TOKEN_BUDGET,
   fitPromptBySteps,
   type PromptFitResult,
   type PromptFitStep,
@@ -24,7 +24,7 @@ export const PLAN_SYSTEM_TEXT = [
   "",
   'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
   "",
-  "- hook and opening are at most 400 characters. hook is hidden GM truth. opening is exactly one situation: the exact spot where the player character is when play starts, somewhere they would plausibly be (lodging, a queue, a stall, their own work, a meal), the concrete reason they are at that spot, taken from the setup or pitch and not only why they came to the town, and the first sign of the main thread that they can see or hear from there. The sign is at a distance or passing by. Any offer or item the pitch promises comes later, when the player approaches; nobody makes it or hands it over in the opening. Do not add other hooks.",
+  "- hook and opening are at most 400 characters. hook is hidden GM truth. opening is exactly one situation: the exact spot where the player character is when play starts, somewhere they would plausibly be (lodging, a queue, a stall, their own work, a meal), the concrete reason they are at that spot, taken from the setup or pitch and not only why they came to the town, and the first sign of the main thread that they can see or hear from there. The sign is at a distance or passing by. Any offer or item the pitch promises comes later, when the player approaches; nobody makes it or hands it over in the opening. Do not add other hooks. Keep every place name the Story pitch uses (town, region, landmarks) and set the opening there when the pitch names it; never rename a place the pitch already names.",
   "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
   "- Titles and objectives are player-safe plain descriptions or names already in setup or pitch. Put new names only in the hidden lead and contact fields.",
   "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
@@ -184,7 +184,7 @@ function setupCutSteps<T extends { cut: SetupCutState }>(
 }
 
 export interface PromptBuildOptions {
-  maxCharacters?: number;
+  maxTokens?: number;
   repair?: { previousOutput: string; formatErrors: ValidationIssue[] };
 }
 
@@ -226,7 +226,7 @@ export function fitPlanMessages(input: PlanPromptInput, options: PromptBuildOpti
   const result = fitPromptBySteps({
     state,
     render: (current) => renderPlanMessages(input, current),
-    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
     steps,
   });
   return result;
@@ -465,7 +465,7 @@ export function fitReplanMessages(
   return fitPromptBySteps({
     state,
     render: (current) => renderReplanMessages(input, current),
-    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
     steps,
   });
 }
@@ -683,7 +683,7 @@ export function fitChapterReplanMessages(
   return fitPromptBySteps({
     state,
     render: (current) => renderChapterReplanMessages(input, current),
-    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
     steps,
   });
 }
@@ -788,7 +788,7 @@ export function fitPitchMessages(input: PitchPromptInput, options: PromptBuildOp
   return fitPromptBySteps({
     state,
     render: (current) => renderPitchMessages(input, current),
-    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
     steps,
   });
 }
@@ -859,7 +859,7 @@ export function fitGuidedProposeMessages(
   return fitPromptBySteps({
     state,
     render: (current) => renderGuidedProposeMessages(input, current),
-    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
     steps,
   });
 }
@@ -1092,7 +1092,7 @@ export function fitGuidedRefineMessages(
   return fitPromptBySteps({
     state,
     render: (current) => renderGuidedRefineMessages(input, current),
-    maxCharacters: options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET,
+    maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
     steps,
   });
 }

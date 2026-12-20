@@ -269,8 +269,14 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   assert.equal(gm.model.promptCharacters > 0, true);
   assert.equal(gm.checkDecision.model.promptCharacters > 0, true);
   assert.equal(gm.records.model.promptCharacters > 0, true);
+  assert.equal(gm.model.promptTokenBudget, 6392);
+  assert.ok(Array.isArray(gm.model.promptCuts));
+  assert.ok(Array.isArray(gm.checkDecision.model.promptCuts));
+  assert.ok(Array.isArray(gm.records.model.promptCuts));
   assert.equal(gm.planCall.status, "replanned");
   assert.equal(gm.planCall.model.promptCharacters > 0, true);
+  assert.equal(typeof gm.planCall.model.promptTokenBudget, "number");
+  assert.ok(Array.isArray(gm.planCall.model.promptCuts));
   assert.equal(gm.model.rawOutputs[0].text, "HIDDEN_RAW_OUTPUT");
   assert.equal(gm.records.model.rawOutputs[0].text, "HIDDEN_RAW_RECORDS");
   assert.equal(gm.planCall.model.rawOutputs[0].text, "HIDDEN_RAW_OUTPUT");

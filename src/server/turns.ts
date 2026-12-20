@@ -56,6 +56,7 @@ import {
   fitNarratorMessages,
   fitSideMessages,
   normalizeNarratorProse,
+  NARRATOR_PROMPT_CAPACITY_MESSAGE,
   openingSceneryIncluded,
   openingSceneryWindowOpen,
   recapFromProse,
@@ -66,6 +67,7 @@ import {
   type PromptMessage,
   type RecordsPromptInput,
 } from "../core/prompt.ts";
+import { promptTokenBudget, summarizePromptCuts } from "../core/prompt-base.ts";
 import {
   deriveReplanEligibility,
   isReplanGapSkip,
@@ -144,7 +146,7 @@ import {
   type TurnJobLookup,
   type TurnJobPhase,
 } from "./jobs.ts";
-import { promptCharacterBudget, resolveNarratorModel, resolveRoleModel } from "./model-resolve.ts";
+import { resolveNarratorModel, resolveRoleModel } from "./model-resolve.ts";
 import { CampaignQueue } from "./queue.ts";
 import { clearInflightForRequest, recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
 import {
@@ -191,7 +193,6 @@ export const UNVERIFIED_PUBLICATION_MESSAGE =
 export const ACT_RECENT_TURN_WINDOW = 4;
 export const REPLAN_RECENT_RECAPS = 4;
 export const REPLAN_PREVIOUS_ACTIONS = 2;
-export { PROMPT_CHARACTERS_PER_TOKEN } from "./model-resolve.ts";
 
 export interface TurnPipelineDeps {
   store: TavolaDocumentStore;
@@ -581,6 +582,13 @@ function modelInfoFromMetrics(metrics: GenerationMetrics, includeRawOutput: bool
       metrics.promptCharacters >= 0
         ? Math.floor(metrics.promptCharacters)
         : 0,
+    promptTokenBudget:
+      typeof metrics.promptTokenBudget === "number" &&
+      Number.isFinite(metrics.promptTokenBudget) &&
+      metrics.promptTokenBudget >= 0
+        ? Math.floor(metrics.promptTokenBudget)
+        : null,
+    promptCuts: summarizePromptCuts(Array.isArray(metrics.promptCuts) ? metrics.promptCuts : []),
     rawOutputs: includeRawOutput ? metrics.rawOutputs.map((entry) => ({ ...entry })) : [],
   };
 }
@@ -608,6 +616,9 @@ function mapGenerationError(error: unknown, kind: TurnJobKind): JobError {
         code: "cancelled",
         message: kind === "opening" ? "The opening was cancelled." : `The ${kindLabel(kind)} was cancelled.`,
       };
+    }
+    if (error.code === "prompt_capacity") {
+      return { code: "prompt_capacity", message: error.message };
     }
     if (error.code === "semantic_invalid") {
       const base =
@@ -2495,19 +2506,21 @@ export class TurnPipeline {
     timing: TimingState,
   ): Promise<PlanStepResult> {
     const planModel = this.requirePlanModel(ctx);
-    const maxCharacters = promptCharacterBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
+    const maxTokens = promptTokenBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
     const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
-    const fitted = fitPlanMessages(input, { maxCharacters });
+    const fitted = fitPlanMessages(input, { maxTokens });
     if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
     if (timing.startedAt === null) timing.startedAt = this.now();
     const outcome = await generateWithRepair<PlanCallValue>({
       model: planModel,
       signal,
       outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
+      promptTokenBudget: maxTokens,
+      promptCuts: fitted.cuts,
       buildFirstMessages: () => this.hostMessages(fitted.messages),
       buildRepairMessages: ({ previousOutput, formatErrors }) => {
         const repair = fitPlanMessages(input, {
-          maxCharacters,
+          maxTokens,
           repair: { previousOutput, formatErrors },
         });
         if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
@@ -2624,8 +2637,8 @@ export class TurnPipeline {
       chapterReplanCopy: null,
     });
     const planModel = this.requirePlanModel(ctx);
-    const maxCharacters = promptCharacterBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
-    const fitted = fitReplanMessages(input, { maxCharacters });
+    const maxTokens = promptTokenBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
+    const fitted = fitReplanMessages(input, { maxTokens });
     if (!fitted.ok) return failed("capacity", null);
     if (timing.startedAt === null) timing.startedAt = this.now();
     try {
@@ -2633,10 +2646,12 @@ export class TurnPipeline {
         model: planModel,
         signal,
         outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
+        promptTokenBudget: maxTokens,
+        promptCuts: fitted.cuts,
         buildFirstMessages: () => this.hostMessages(fitted.messages),
         buildRepairMessages: ({ previousOutput, formatErrors }) => {
           const repair = fitReplanMessages(input, {
-            maxCharacters,
+            maxTokens,
             repair: { previousOutput, formatErrors },
           });
           if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
@@ -2764,8 +2779,8 @@ export class TurnPipeline {
       };
     };
     const planModel = this.requirePlanModel(ctx);
-    const maxCharacters = promptCharacterBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
-    const fitted = fitChapterReplanMessages(input, { maxCharacters });
+    const maxTokens = promptTokenBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
+    const fitted = fitChapterReplanMessages(input, { maxTokens });
     if (!fitted.ok) return failed("capacity", null);
     if (timing.startedAt === null) timing.startedAt = this.now();
     try {
@@ -2773,10 +2788,12 @@ export class TurnPipeline {
         model: planModel,
         signal,
         outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
+        promptTokenBudget: maxTokens,
+        promptCuts: fitted.cuts,
         buildFirstMessages: () => this.hostMessages(fitted.messages),
         buildRepairMessages: ({ previousOutput, formatErrors }) => {
           const repair = fitChapterReplanMessages(input, {
-            maxCharacters,
+            maxTokens,
             repair: { previousOutput, formatErrors },
           });
           if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
@@ -3259,8 +3276,8 @@ export class TurnPipeline {
     snapshot: WorldSnapshot,
     timing: TimingState,
   ): Promise<DecisionStepResult> {
-    const maxCharacters = promptCharacterBudget(ctx.recordsModel);
-    const fitted = fitSideMessages(input, { maxCharacters });
+    const maxTokens = promptTokenBudget(ctx.recordsModel);
+    const fitted = fitSideMessages(input, { maxTokens });
     if (!fitted.ok) {
       return {
         info: { status: "failed", model: null, failureCode: "capacity" },
@@ -3273,10 +3290,12 @@ export class TurnPipeline {
       const outcome = await generateWithRepair<DecisionCallValue>({
         model: ctx.recordsModel,
         signal,
+        promptTokenBudget: maxTokens,
+        promptCuts: fitted.cuts,
         buildFirstMessages: () => this.hostMessages(fitted.messages),
         buildRepairMessages: ({ previousOutput, formatErrors }) => {
           const repair = fitSideMessages(input, {
-            maxCharacters,
+            maxTokens,
             repair: { previousOutput, formatErrors },
           });
           if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
@@ -3372,13 +3391,17 @@ export class TurnPipeline {
     input: NarratorPromptInput,
     timing: TimingState,
   ): Promise<NarratorStepResult> {
-    const maxCharacters = promptCharacterBudget(ctx.model);
-    const fitted = fitNarratorMessages(input, maxCharacters);
-    if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+    const maxTokens = promptTokenBudget(ctx.model);
+    const fitted = fitNarratorMessages(input, maxTokens);
+    if (!fitted.ok) {
+      throw new GenerationError("prompt_capacity", NARRATOR_PROMPT_CAPACITY_MESSAGE);
+    }
     if (timing.startedAt === null) timing.startedAt = this.now();
     const outcome = await generateText({
       model: ctx.model,
       signal,
+      promptTokenBudget: maxTokens,
+      promptCuts: fitted.cuts,
       buildMessages: () => this.hostMessages(fitted.messages),
       captureRawOutput: ctx.campaign.storeRawModelOutput,
     });
@@ -3446,8 +3469,8 @@ export class TurnPipeline {
       direction: TurnDirection | null;
     },
   ): Promise<RecordsStepResult> {
-    const maxCharacters = promptCharacterBudget(ctx.recordsModel);
-    const fitted = fitSideMessages(input, { maxCharacters });
+    const maxTokens = promptTokenBudget(ctx.recordsModel);
+    const fitted = fitSideMessages(input, { maxTokens });
     if (!fitted.ok) {
       return this.recordsFailure(ctx, context, {
         failureCode: "capacity",
@@ -3460,10 +3483,12 @@ export class TurnPipeline {
       const outcome = await generateWithRepair<RecordsCallValue>({
         model: ctx.recordsModel,
         signal,
+        promptTokenBudget: maxTokens,
+        promptCuts: fitted.cuts,
         buildFirstMessages: () => this.hostMessages(fitted.messages),
         buildRepairMessages: ({ previousOutput, formatErrors }) => {
           const repair = fitSideMessages(input, {
-            maxCharacters,
+            maxTokens,
             repair: { previousOutput, formatErrors },
           });
           if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);

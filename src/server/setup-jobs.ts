@@ -25,7 +25,8 @@ import {
   type PitchParts,
 } from "../core/setup.ts";
 import { fitGuidedProposeMessages, fitGuidedRefineMessages, fitPitchMessages } from "../core/prompt-m3.ts";
-import { promptCharacterBudget, resolveNarratorConnection, resolveRoleModel } from "./model-resolve.ts";
+import { promptTokenBudget } from "../core/prompt-base.ts";
+import { resolveNarratorConnection, resolveRoleModel } from "./model-resolve.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
@@ -562,10 +563,10 @@ export class SetupJobService {
       kind: "guided",
       mode,
       execute: async (signal) => {
-        const maxCharacters = promptCharacterBudget(resolved.model);
+        const maxTokens = promptTokenBudget(resolved.model);
         if (mode === "propose") {
           const input = { campaign, request };
-          const fitted = fitGuidedProposeMessages(input, { maxCharacters });
+          const fitted = fitGuidedProposeMessages(input, { maxTokens });
           if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
           const outcome = await generateWithRepair<{ proposal: GuidedProposal; warnings: string[] }>({
             model: resolved.model,
@@ -573,7 +574,7 @@ export class SetupJobService {
             buildFirstMessages: () => hostMessages(fitted.messages),
             buildRepairMessages: ({ previousOutput, formatErrors }) => {
               const repair = fitGuidedProposeMessages(input, {
-                maxCharacters,
+                maxTokens,
                 repair: { previousOutput, formatErrors },
               });
               if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
@@ -615,7 +616,7 @@ export class SetupJobService {
           answers,
           feedback,
         };
-        const fitted = fitGuidedRefineMessages(input, { maxCharacters });
+        const fitted = fitGuidedRefineMessages(input, { maxTokens });
         if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
         const outcome = await generateWithRepair<{ proposal: GuidedProposal; warnings: string[] }>({
           model: resolved.model,
@@ -623,7 +624,7 @@ export class SetupJobService {
           buildFirstMessages: () => hostMessages(fitted.messages),
           buildRepairMessages: ({ previousOutput, formatErrors }) => {
             const repair = fitGuidedRefineMessages(input, {
-              maxCharacters,
+              maxTokens,
               repair: { previousOutput, formatErrors },
             });
             if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
@@ -757,8 +758,8 @@ export class SetupJobService {
       kind: "pitch",
       mode: "pitch",
       execute: async (signal) => {
-        const maxCharacters = promptCharacterBudget(planned.model);
-        const fitted = fitPitchMessages(input, { maxCharacters });
+        const maxTokens = promptTokenBudget(planned.model);
+        const fitted = fitPitchMessages(input, { maxTokens });
         if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
         const outcome = await generateWithRepair<{ pitch: PitchParts; rendered: string; warnings: string[] }>(
           {
@@ -767,7 +768,7 @@ export class SetupJobService {
             buildFirstMessages: () => hostMessages(fitted.messages),
             buildRepairMessages: ({ previousOutput, formatErrors }) => {
               const repair = fitPitchMessages(input, {
-                maxCharacters,
+                maxTokens,
                 repair: { previousOutput, formatErrors },
               });
               if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);

@@ -11,27 +11,25 @@ import { carryingLine, isSceneScopedFact } from "./world.ts";
 export { carryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
-  DEFAULT_PROMPT_CHARACTER_BUDGET,
   PROMPT_SYSTEM_CAPS,
-  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  UNKNOWN_PROMPT_TOKEN_BUDGET,
+  estimatePromptTokens,
+  fitPromptBySteps,
   promptCharactersOf,
   type PromptFitResult,
   type PromptMessage,
 } from "./prompt-base.ts";
-import {
-  campaignSection,
-  messagesCharacters,
-  repairTurn,
-  type RepairKind,
-  type SetupView,
-} from "./prompt-shared.ts";
+import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
 
 export {
   CHILD_SAFETY_RULE,
-  DEFAULT_PROMPT_CHARACTER_BUDGET,
+  PROMPT_CUT_LIMITS,
   PROMPT_SYSTEM_CAPS,
-  UNKNOWN_PROMPT_CHARACTER_BUDGET,
-  UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
+  UNKNOWN_PROMPT_TOKEN_BUDGET,
+  estimatePromptTextTokens,
+  estimatePromptTokens,
+  promptTokenBudget,
+  summarizePromptCuts,
   promptCharactersOf,
   largestPromptCharacters,
   estimatedTokensForCharacters,
@@ -39,6 +37,7 @@ export {
   type PromptCharacterMetrics,
   type PromptFitResult,
   type PromptMessage,
+  type PromptTokenBudgetModel,
 } from "./prompt-base.ts";
 export { campaignSection, repairTurn, REPAIR_INSTRUCTION, REPAIR_PACKET_LIMITS } from "./prompt-shared.ts";
 export {
@@ -69,6 +68,15 @@ export {
 
 export const PROSE_LIMIT = PROBE_LIMITS.proseMax;
 
+// Narrator prompt memory and trimming constants.
+export const NARRATOR_RECAP_MAX = 50;
+export const NARRATOR_RECAP_FLOOR = 12;
+export const NARRATOR_PROTECTED_RECENT_TURNS = 3;
+export const NARRATOR_TURN_PROSE_CAP = 4000;
+
+export const NARRATOR_PROMPT_CAPACITY_MESSAGE =
+  "This campaign's setup and current scene are too long for the Narrator model's context. Shorten the writing directions or player description, or choose a model with a larger context.";
+
 export const NARRATOR_SYSTEM_TEMPLATE = [
   "You are the narrator and game master of a solo tabletop role-playing game. You describe the world and play everyone else; the player controls the player character.",
   "",
@@ -81,24 +89,22 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   "INTRODUCE BEFORE YOU REFERENCE",
   "- When a person, place, group, object, or magic first appears, say plainly what it is in the same or next sentence.",
-  "- Use a name after someone says it or a sign shows it; until then, describe the person (for example, a halfling clerk). Never treat it as known from GM notes.",
+  "- Use a name after someone says it or a sign shows it; until then, describe the person (e.g. a halfling clerk). Never treat it as known from GM notes.",
   "",
   "ONE THING AT A TIME",
-  "- At most one new foreground person who speaks or acts per turn, named or unnamed, and one new complication, not while the last is unclear. Background crowds stay unnamed and brief.",
+  "- Max one new foreground person who speaks or acts per turn, named or unnamed, and one new complication, not while the last is unclear. Background crowds stay unnamed and brief.",
   "- Quiet turns are fine. Do not force a job, deadline, chase, or omen into a scene. Keep other hooks passive: a notice, sign, rumor, or place to visit.",
   "",
   "ANSWER THE PLAYER FIRST",
   "- Start with the result of the player's action. Answer a question plainly as far as they know and choose; then let the world respond once and stop.",
   "- Do not add the player's words, decisions, or feelings beyond their text. Small physical details are fine.",
-  "- On a Say turn without a roll, the player character says the player's words as quoted dialogue, nearly verbatim with light grammar cleanup only and at most a short action beat, then result and world response.",
-  "- On a Do turn without a roll, narrate the declared action in one or two polished second-person sentences, then result and world response.",
-  "- Add nothing beyond the declared action.",
-  "- On a Roll result, start from the established result. On a Back off, open with withdrawal.",
-  "",
+  "- On a Say turn, the player character says the player's words as quoted dialogue, nearly verbatim with light grammar cleanup only and max a short action beat, then result and world response.",
+  "- On a Do turn, narrate the declared action in one or two polished second-person sentences, then result and world response. Requested speech without exact words becomes a short quoted line in the player character's voice, saying only what was asked.",
+  "- A RESULT is established. After a PLAYER ACTION, narrate the attempt briefly, then the result; otherwise start from it. On a Back off, open with withdrawal.",
   "",
   "AGENCY AND PLAYER CONTROL",
   "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments. Stop where the player must decide. Answer questions without setting objectives.",
-  '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters and in-world text such as signs or notes may state choices directly.',
+  '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters, signs, and notes may state choices directly.',
   "",
   "GROUNDING AND DIALOGUE",
   "- Keep one place unless the player moves. Keep time, positions, and facts consistent. People who leave stay gone until they return.",
@@ -112,13 +118,13 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "- Resolve the player's action unless the final message says ROLL NEEDED. Then stop at the moment of uncertainty before any outcome. Never decide a roll or mention dice or rules.",
   "",
   "LENGTH AND ENDING",
-  "- Opening: 150 to 300 words. Ordinary turn: 40 to 200 words, more for a requested description, several speakers, or a major scene change.",
+  "- Ordinary turn: 40 to 200 words, more for a requested description, several speakers, or a major scene change.",
   '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. Do not end with "What do you do?"',
   "",
   "HIDDEN GM NOTES",
-  "- GM notes are hidden. Never quote them or name a hidden pressure; GM-only pressure/faction names stay unused until the exact name becomes public in the story, including after a move or trigger; names in setup, pitch, or public prose stay allowed.",
+  "- GM notes are hidden. Never quote them or use a hidden name until it becomes public in the story.",
   "- A pressure is a world force. Show only what the player perceives, without forcing it when there is no room. Most turns show none. It never brings a new foreground person.",
-  "- The story plan is hidden. Follow the player's aims. Touch at most one plan thread per turn, do not reveal a secret early, and keep the new-person limit.",
+  "- The story plan is hidden. Follow the player's aims. Touch max one plan thread per turn, do not reveal a secret early, and keep the new-person limit.",
   "- Use an optional complication only if the scene allows. A carried event happened offscreen and is established; reveal it when it fits.",
   "",
   "CRAFT",
@@ -133,6 +139,7 @@ export const OPENING_LOCATION_HEADING = "## Opening location (the whole area; mo
 const OPENING_JOB_HEAD = [
   "OPENING",
   "- Write the first scene of the story",
+  "- Length: 150 to 300 words.",
   "- Facts above have NOT been established yet, do NOT take them for granted",
   "- Describe from the player character's point of view. They are NOT omniscient, they can ONLY see from their own eyes. Describe things they can actually see *right now*, and describe HOW they can see it.",
   "- Establish the place, establish the player character, and describe why the player character is there",
@@ -188,9 +195,9 @@ export const RECORDS_SYSTEM_TEXT = [
   "- Current records are lookup labels, not public knowledge. Thread/pressure labels are GM-only.",
   "- Use exact ids for existing records; new people/quests use unique response-local new:npc:N/new:quest:N refs; code assigns ids.",
   "- knownToPlayer true when story names them; else false, name is short description. If an existing unknown person is named, set name and knownToPlayer true.",
-  "- Quest status defaults to offered; main never auto-activates. Create a quest only for a concrete request, job, reward, opportunity, or commitment. At most one new offered quest per turn; prefer a Lead update; threadId optional.",
-  "- Fact kinds: promise: commitment; debt: favor owed; injury: lasting harm; condition: lasting state; possession: item PC holds; clue: a name, rule, or secret the player character learned that changes what they can do or believe (needs a concrete later consequence, not an about link alone); scene: the default kind, and most details are scene facts.",
-  "- A clue linked to npc/quest lasts; else scene-scoped, closed on new scene/cap. A new person, object, place, event, or name without later use is scene even if linked. Add at most two lasting facts per turn, including the opening, only for later-turn consequences. Unknown kind is scene.",
+  "- Quest status defaults to offered; main never auto-activates. Create a quest only for a concrete request, job, reward, opportunity, or commitment. Max one new offered quest per turn; prefer a Lead update; threadId optional.",
+  "- Fact kinds: promise: commitment; debt: favor owed; injury: lasting harm; condition: lasting state; possession: item PC holds; clue: a name, rule, or secret the player character learned that changes what they can do or believe (needs a concrete later consequence, not an about link alone); scene: the default, used for most details.",
+  "- A clue linked to npc/quest lasts; else scene-scoped, closed on new scene/cap. A new person, object, place, event, or name without later use is scene even if linked. Add max two lasting facts per turn, including the opening, only for later-turn consequences. Unknown kind is scene.",
   "- In the opening, record carried items from the player description as possession facts.",
   "- Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away, never for a different or untouched item. If some remain, close it and add a new possession fact for the exact remaining items and count.",
   "- If a single-use item is spent, add a condition fact that it is spent and close its possession fact, even unnamed.",
@@ -198,7 +205,7 @@ export const RECORDS_SYSTEM_TEXT = [
   "- scene {location,present,newScene?,time?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for a different place/time/encounter; time {part:morning|afternoon|evening|night,days?} only if prose shows time passing: part at turn end, days: total days passed.",
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
   "- Recap: 1-2 plain sentences on what changed, max 300 chars; usedComplication true only if shown.",
-  "- suggestions holds 2 to 3 Ideas each turn except check offers, kind say/do. A Say Idea is exact first-person dialogue of 30 words or less. Do Idea: short imperative. Use only prose, recaps, known records, Leads, Quests, the player description, Carrying items; never thread labels, pressures, secrets, unknown names. Move forward, fit PC, stay distinct.",
+  "- suggestions: 2-3 Ideas, kind say/do, unless a roll is pending. Say Idea: exact first-person dialogue, max 30 words. Do Idea: short first-person action starting with I. Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key. Use only prose, recaps, known records, Leads, Quests, player description, Carrying items; never thread labels, pressures, secrets, unknown names. Fit PC, stay distinct.",
   "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads optional, live ids only; omit empty; no origins/reasons.",
   '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
   "- Limits: 4 ops/kind, 12 total, 3 Ideas of 240 chars. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
@@ -262,9 +269,53 @@ export function normalizeNarratorProse(raw: string): NormalizedProseResult {
 // ---------------------------------------------------------------------------
 // Shared note rendering and fit state
 
-interface CutState {
+interface NarratorCutState {
   omitOpeningScenery: boolean;
+  inactiveNpcMode: "full" | "stub" | "omit";
+  omitClosed: boolean;
+  dropNpcPlans: boolean;
+  dropNpcSummary: boolean;
+  planSidesFloor: boolean;
+  planMainFloor: boolean;
+  pressureMinimal: boolean;
+  omittedFactIds: Set<string>;
+  convertedTurns: number;
+  droppedRecapCount: number;
+  dropQuestStakes: boolean;
+  questObjectiveLimit: number | null;
+  omittedQuestIds: Set<string>;
+  omitUntiedOpenQuests: boolean;
+  compactedAbsentNpcIds: Set<string>;
+  omittedAbsentNpcIds: Set<string>;
+  cappedTurnStoryPoints: Set<number>;
+}
+
+function initialNarratorCutState(): NarratorCutState {
+  return {
+    omitOpeningScenery: false,
+    inactiveNpcMode: "full",
+    omitClosed: false,
+    dropNpcPlans: false,
+    dropNpcSummary: false,
+    planSidesFloor: false,
+    planMainFloor: false,
+    pressureMinimal: false,
+    omittedFactIds: new Set<string>(),
+    convertedTurns: 0,
+    droppedRecapCount: 0,
+    dropQuestStakes: false,
+    questObjectiveLimit: null,
+    omittedQuestIds: new Set<string>(),
+    omitUntiedOpenQuests: false,
+    compactedAbsentNpcIds: new Set<string>(),
+    omittedAbsentNpcIds: new Set<string>(),
+    cappedTurnStoryPoints: new Set<number>(),
+  };
+}
+
+interface SideCutState {
   decisionTurnsKept: number;
+  omitStyleText: boolean;
   inactiveNpcMode: "full" | "stub" | "omit";
   omitClosed: boolean;
   dropActiveDetail: boolean;
@@ -272,20 +323,16 @@ interface CutState {
   factsOmittedActive: number;
   omittedNpcIds: Set<string>;
   presentNpcsCompact: boolean;
-  omitWritingDirections: boolean;
-  premiseLimit: number | null;
-  playerDescriptionLimit: number | null;
-  omitPremiseAndDescription: boolean;
   questObjectiveLimit: number | null;
   dropQuestLinks: boolean;
   omitUntiedOpenQuests: boolean;
   omittedUntiedQuestIds: Set<string>;
 }
 
-function initialCutState(): CutState {
+function initialSideCutState(): SideCutState {
   return {
-    omitOpeningScenery: false,
     decisionTurnsKept: 2,
+    omitStyleText: false,
     inactiveNpcMode: "full",
     omitClosed: false,
     dropActiveDetail: false,
@@ -293,10 +340,6 @@ function initialCutState(): CutState {
     factsOmittedActive: 0,
     omittedNpcIds: new Set<string>(),
     presentNpcsCompact: false,
-    omitWritingDirections: false,
-    premiseLimit: null,
-    playerDescriptionLimit: null,
-    omitPremiseAndDescription: false,
     questObjectiveLimit: null,
     dropQuestLinks: false,
     omitUntiedOpenQuests: false,
@@ -304,12 +347,10 @@ function initialCutState(): CutState {
   };
 }
 
-function setupViewFor(state: CutState): SetupView {
+function sideSetupView(state: SideCutState): SetupView {
   return {
-    omitWritingDirections: state.omitWritingDirections,
-    premiseLimit: state.omitPremiseAndDescription ? 0 : state.premiseLimit,
-    playerDescriptionLimit: state.omitPremiseAndDescription ? 0 : state.playerDescriptionLimit,
-    omitPremiseAndDescription: state.omitPremiseAndDescription,
+    omitWritingDirections: state.omitStyleText,
+    omitTone: state.omitStyleText,
   };
 }
 
@@ -358,7 +399,7 @@ function isInactiveNpcStatus(status: string): boolean {
 function shouldOmitNpc(
   npc: WorldNpc,
   present: ReadonlySet<string>,
-  state: CutState,
+  state: SideCutState,
 ): { omit: boolean; compact: boolean } {
   const isPresent = present.has(npc.id);
   if (state.omittedNpcIds.has(npc.id) && !isPresent) return { omit: true, compact: false };
@@ -402,7 +443,7 @@ function renderThreadLabels(plan: WorldPlan | null | undefined): string[] {
 
 function renderSideNotes(
   snapshot: WorldSnapshot,
-  state: CutState,
+  state: SideCutState,
   options: { mode: "decision" | "records"; plan?: WorldPlan | null } = { mode: "decision" },
 ): string {
   const present = new Set(snapshot.scene.presentIds);
@@ -500,7 +541,7 @@ function pressureMoveText(pressure: WorldSnapshot["pressures"][number]): string 
 
 function renderNarratorPlanLines(
   plan: WorldPlan | null | undefined,
-  state: CutState,
+  state: NarratorCutState,
   pushThreadId: string | null | undefined,
 ): string[] {
   if (!plan) return [];
@@ -512,15 +553,27 @@ function renderNarratorPlanLines(
     visibleThreads.forEach((thread) => {
       const isMain = mainId !== null && thread.id === mainId;
       const inPlayForPrompt = thread.inPlay || thread.id === pushThreadId;
-      const parts = [`- ${thread.id}: ${thread.title} | lead: ${thread.lead}`];
-      if (!state.dropActiveDetail && (isMain || inPlayForPrompt)) {
-        if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
-        parts.push(`secret: ${thread.secret}`);
-        if (isMain && (thread.stage === "turned" || thread.stage === "finale")) {
-          parts.push(`turn: ${thread.turn}`);
+      if (isMain) {
+        const parts = [`- ${thread.id}: ${thread.title} | lead: ${thread.lead}`];
+        if (!state.planMainFloor) {
+          if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
+          parts.push(`secret: ${thread.secret}`);
+          if (thread.stage === "turned" || thread.stage === "finale") {
+            parts.push(`turn: ${thread.turn}`);
+          }
+          if (thread.conclusionDeliveredAct > 0) {
+            parts.push(`conclusion: ${thread.conclusion}`);
+          }
         }
-        if (isMain && thread.conclusionDeliveredAct > 0) {
-          parts.push(`conclusion: ${thread.conclusion}`);
+        lines.push(parts.join(" | "));
+        return;
+      }
+      const parts = [`- ${thread.id}: ${thread.title}`];
+      if (!state.planSidesFloor) {
+        parts.push(`lead: ${thread.lead}`);
+        if (inPlayForPrompt) {
+          if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
+          parts.push(`secret: ${thread.secret}`);
         }
       }
       lines.push(parts.join(" | "));
@@ -529,12 +582,59 @@ function renderNarratorPlanLines(
   return lines;
 }
 
+function narratorNpcMode(
+  npc: WorldNpc,
+  present: ReadonlySet<string>,
+  state: NarratorCutState,
+): "full" | "compact" | "omit" {
+  if (present.has(npc.id)) return "full";
+  if (isInactiveNpcStatus(npc.status)) {
+    if (state.inactiveNpcMode === "omit") return "omit";
+    if (state.inactiveNpcMode === "stub") return "compact";
+    return "full";
+  }
+  if (state.omittedAbsentNpcIds.has(npc.id)) return "omit";
+  if (state.compactedAbsentNpcIds.has(npc.id)) return "compact";
+  return "full";
+}
+
+function narratorNpcLine(npc: WorldNpc, state: NarratorCutState): string {
+  const parts: string[] = [
+    `- ${npc.name} (${npc.knownToPlayer ? "known" : "not known"} to the player, status ${npc.status})`,
+  ];
+  if (npc.role !== undefined) parts.push(`role: ${npc.role}`);
+  if (!state.dropNpcSummary && npc.summary !== undefined) parts.push(`summary: ${npc.summary}`);
+  if (npc.appearance !== undefined) parts.push(`looks: ${npc.appearance}`);
+  if (npc.speech !== undefined) parts.push(`speaks: ${npc.speech}`);
+  if (!state.dropNpcPlans) {
+    if (npc.want !== undefined) parts.push(`wants: ${npc.want}`);
+    if (npc.nextAction !== undefined) parts.push(`next: ${npc.nextAction}`);
+  }
+  return parts.join("; ");
+}
+
+function narratorActiveFacts(snapshot: WorldSnapshot): WorldSnapshot["facts"] {
+  return snapshot.facts.filter((fact) => fact.status === "active" && fact.kind !== "possession");
+}
+
+function narratorSceneFacts(snapshot: WorldSnapshot): WorldSnapshot["facts"] {
+  return narratorActiveFacts(snapshot).filter((fact) => isSceneScopedFact(fact, snapshot));
+}
+
+function narratorLastingFacts(snapshot: WorldSnapshot): WorldSnapshot["facts"] {
+  return narratorActiveFacts(snapshot).filter((fact) => !isSceneScopedFact(fact, snapshot));
+}
+
+function factAboutPlayerOrPresentNpc(
+  fact: WorldSnapshot["facts"][number],
+  present: ReadonlySet<string>,
+): boolean {
+  return fact.aboutId === PLAYER_REF || (fact.aboutId !== undefined && present.has(fact.aboutId));
+}
+
 function renderNarratorNotes(
   snapshot: WorldSnapshot,
-  state: CutState,
-  carriedEvents: readonly WorldCarriedEvent[],
-  moveText: string | null | undefined,
-  rollMissPressure: { offer: CheckOffer; result: CheckResult } | null,
+  state: NarratorCutState,
   plan: WorldPlan | null | undefined,
   pushThreadId: string | null | undefined,
   openingScenery: boolean,
@@ -548,7 +648,7 @@ function renderNarratorNotes(
       continue;
     }
     const npc = snapshot.npcs.find((entry) => entry.id === id);
-    if (npc) presentLabels.push(npc.knownToPlayer ? npc.name : npc.name);
+    if (npc) presentLabels.push(npc.name);
   }
   lines.push(
     `Scene: ${snapshot.scene.location}. Present: ${presentLabels.join(", ") || "(none)"}. Now: day ${snapshot.time.day}, ${snapshot.time.part}.`,
@@ -560,60 +660,44 @@ function renderNarratorNotes(
     lines.push(activePlan.opening);
     lines.push(OPENING_SCENERY_RULE);
   }
-  const people = snapshot.npcs.filter((npc) => !shouldOmitNpc(npc, present, state).omit);
-  if (people.length > 0) {
-    lines.push("People:");
-    for (const npc of people) {
-      const view = shouldOmitNpc(npc, present, state);
-      if (view.compact) {
-        lines.push(`- ${npc.knownToPlayer ? npc.name : npc.name}`);
-        continue;
-      }
-      const parts: string[] = [
-        `- ${npc.knownToPlayer ? npc.name : npc.name} (${npc.knownToPlayer ? "known" : "not known"} to the player, status ${npc.status})`,
-      ];
-      if (!state.dropActiveDetail) {
-        if (npc.role !== undefined) parts.push(`role: ${npc.role}`);
-        if (npc.summary !== undefined) parts.push(`summary: ${npc.summary}`);
-        if (npc.appearance !== undefined) parts.push(`looks: ${npc.appearance}`);
-        if (npc.speech !== undefined) parts.push(`speaks: ${npc.speech}`);
-        if (npc.want !== undefined) parts.push(`wants: ${npc.want}`);
-        if (npc.nextAction !== undefined) parts.push(`next: ${npc.nextAction}`);
-      }
-      lines.push(parts.join("; "));
-    }
-  }
-  const openQuests = snapshot.quests.filter((quest) => isOpenQuest(quest.status));
-  if (openQuests.length > 0) {
-    lines.push("Open quests:");
-    for (const quest of openQuests) {
-      if (
-        (state.omitUntiedOpenQuests || state.omittedUntiedQuestIds.has(quest.id)) &&
-        questUntied(quest, present)
-      ) {
-        continue;
-      }
-      const objective =
-        state.questObjectiveLimit !== null
-          ? truncateCodePoints(quest.objective, state.questObjectiveLimit)
-          : quest.objective;
-      const parts: string[] = [`- ${quest.title} (${quest.status}): ${objective}`];
-      if (!state.dropActiveDetail && quest.stakes !== undefined) parts.push(`stakes: ${quest.stakes}`);
-      if (!state.dropQuestLinks && quest.giverId !== undefined) {
-        const giver = npcNameById(snapshot, quest.giverId);
-        if (giver) parts.push(`giver: ${giver}`);
-      }
-      lines.push(parts.join("; "));
-    }
-  }
-  const activeFacts = snapshot.facts.filter((fact) => fact.status === "active" && fact.kind !== "possession");
-  let activeFactsSkipped = 0;
-  const keptFacts: string[] = [];
-  for (const fact of activeFacts) {
-    if (activeFactsSkipped < state.factsOmittedActive) {
-      activeFactsSkipped += 1;
+  const peopleLines: string[] = [];
+  for (const npc of snapshot.npcs) {
+    const mode = narratorNpcMode(npc, present, state);
+    if (mode === "omit") continue;
+    if (mode === "compact") {
+      peopleLines.push(`- ${npc.name}`);
       continue;
     }
+    peopleLines.push(narratorNpcLine(npc, state));
+  }
+  if (peopleLines.length > 0) {
+    lines.push("People:");
+    lines.push(...peopleLines);
+  }
+  const openQuests = snapshot.quests.filter((quest) => isOpenQuest(quest.status));
+  const questLines: string[] = [];
+  for (const quest of openQuests) {
+    if (state.omittedQuestIds.has(quest.id)) continue;
+    if (state.omitUntiedOpenQuests && questUntied(quest, present)) continue;
+    const objective =
+      state.questObjectiveLimit !== null
+        ? truncateCodePoints(quest.objective, state.questObjectiveLimit)
+        : quest.objective;
+    const parts: string[] = [`- ${quest.title} (${quest.status}): ${objective}`];
+    if (!state.dropQuestStakes && quest.stakes !== undefined) parts.push(`stakes: ${quest.stakes}`);
+    if (quest.giverId !== undefined) {
+      const giver = npcNameById(snapshot, quest.giverId);
+      if (giver) parts.push(`giver: ${giver}`);
+    }
+    questLines.push(parts.join("; "));
+  }
+  if (questLines.length > 0) {
+    lines.push("Open quests:");
+    lines.push(...questLines);
+  }
+  const keptFacts: string[] = [];
+  for (const fact of narratorActiveFacts(snapshot)) {
+    if (state.omittedFactIds.has(fact.id)) continue;
     const details: string[] = [];
     if (fact.kind !== undefined) details.push(fact.kind);
     if (fact.aboutId !== undefined) {
@@ -631,7 +715,11 @@ function renderNarratorNotes(
     lines.push("Pressures:");
     for (const pressure of livePressures) {
       if (state.pressureMinimal) {
-        lines.push(`- ${pressure.name}: wants ${pressure.goal}`);
+        const coreConsequence =
+          pressure.status === "triggered" ? `; established consequence ${pressure.consequence}` : "";
+        lines.push(
+          `- ${pressure.name} (${pressure.status}, progress ${pressure.clock.filled}/${pressure.clock.segments}): wants ${pressure.goal}${coreConsequence}`,
+        );
         continue;
       }
       const parts = [
@@ -644,28 +732,8 @@ function renderNarratorNotes(
       lines.push(parts.join("; "));
     }
   }
-  const planLines = renderNarratorPlanLines(plan ?? snapshot.plan, state, pushThreadId);
+  const planLines = renderNarratorPlanLines(activePlan, state, pushThreadId);
   if (planLines.length > 0) lines.push(...planLines);
-  if (rollMissPressure !== null && rollMissPressure.offer.pressureId !== undefined) {
-    const pressure = snapshot.pressures.find((entry) => entry.id === rollMissPressure.offer.pressureId);
-    if (pressure && (pressure.status === "active" || pressure.status === "dormant")) {
-      const segments = pressure.clock.segments;
-      const filled = Math.min(segments, pressure.clock.filled + 1);
-      lines.push(
-        `Hidden Miss effect: the clock for pressure ${pressure.name} moves to ${filled}/${segments}.`,
-      );
-      if (filled === segments) lines.push(`That pressure triggers with consequence: ${pressure.consequence}`);
-    }
-  }
-  if (moveText) {
-    lines.push(`Optional complication (use it only if the scene has room): ${moveText}`);
-  }
-  for (const event of carriedEvents) {
-    const text = event.kind === "pressure_triggered" ? event.consequence : event.text;
-    lines.push(
-      `Established offscreen event: This happened offscreen and is established: ${text}. Reveal it or its effects when it fits the scene; do not force it in.`,
-    );
-  }
   return lines.join("\n");
 }
 
@@ -823,15 +891,43 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
   return appendDirection(actionLine);
 }
 
-interface NarratorRenderState {
-  convertedTurns: number;
-  droppedRecapCount: number;
-  cut: CutState;
+function capNarratorTurnProse(prose: string): string {
+  if (codePointLength(prose) <= NARRATOR_TURN_PROSE_CAP) return prose;
+  return `${truncateCodePoints(prose, NARRATOR_TURN_PROSE_CAP - 1)}…`;
 }
 
-function openingNarratorUserContent(input: NarratorPromptInput, state: NarratorRenderState): string {
-  const campaignLines = campaignSection(input.campaign, setupViewFor(state.cut)).split("\n");
-  const planLines = renderNarratorPlanLines(input.plan ?? null, state.cut, input.pushThreadId);
+function narratorSortedTurns(input: NarratorPromptInput): NarratorHistoryTurn[] {
+  return [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
+}
+
+function narratorRecapEntries(
+  input: NarratorPromptInput,
+  sortedTurns: readonly NarratorHistoryTurn[],
+  convertedTurns: number,
+): { storyPoint: number; recap: string }[] {
+  const entries: { storyPoint: number; recap: string }[] = (input.olderRecaps ?? []).map((entry) => ({
+    ...entry,
+  }));
+  const protectedStart = Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS);
+  const convertible = sortedTurns.slice(0, protectedStart);
+  const count = Math.min(Math.max(0, convertedTurns), convertible.length);
+  for (const turn of convertible.slice(0, count)) {
+    if (turn.recap.trim().length > 0) entries.push({ storyPoint: turn.storyPoint, recap: turn.recap });
+  }
+  entries.sort((a, b) => a.storyPoint - b.storyPoint);
+  return entries;
+}
+
+function narratorCappedRecaps(
+  entries: readonly { storyPoint: number; recap: string }[],
+): { storyPoint: number; recap: string }[] {
+  if (entries.length <= NARRATOR_RECAP_MAX) return [...entries];
+  return entries.slice(entries.length - NARRATOR_RECAP_MAX);
+}
+
+function openingNarratorUserContent(input: NarratorPromptInput, state: NarratorCutState): string {
+  const campaignLines = campaignSection(input.campaign).split("\n");
+  const planLines = renderNarratorPlanLines(input.plan ?? null, state, input.pushThreadId);
   const planBody = planLines.slice(1).join("\n");
   const openingText = input.plan?.opening ?? "";
   const hasOpeningLocation = openingText.trim().length > 0;
@@ -848,7 +944,7 @@ function openingNarratorUserContent(input: NarratorPromptInput, state: NarratorR
   return sections.join("\n\n");
 }
 
-function renderNarratorMessages(input: NarratorPromptInput, state: NarratorRenderState): PromptMessage[] {
+function renderNarratorMessages(input: NarratorPromptInput, state: NarratorCutState): PromptMessage[] {
   if (input.opening) {
     return [
       systemMessage(narratorSystemText(input.campaign)),
@@ -857,20 +953,14 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorRende
   }
   const messages: PromptMessage[] = [
     systemMessage(narratorSystemText(input.campaign)),
-    { role: "user", content: campaignSection(input.campaign, setupViewFor(state.cut)) },
+    { role: "user", content: campaignSection(input.campaign) },
   ];
-  const recapEntries: { storyPoint: number; recap: string }[] = [
-    ...(input.olderRecaps ?? []).map((entry) => ({ ...entry })),
-  ];
-  const sortedTurns = [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
-  const converted = sortedTurns.slice(0, Math.min(state.convertedTurns, sortedTurns.length));
-  const fullTurns = sortedTurns.slice(Math.min(state.convertedTurns, sortedTurns.length));
-  for (const turn of converted) {
-    if (turn.recap.trim().length > 0) recapEntries.push({ storyPoint: turn.storyPoint, recap: turn.recap });
-  }
-  const keptRecaps = recapEntries
-    .sort((a, b) => a.storyPoint - b.storyPoint)
-    .slice(Math.min(state.droppedRecapCount, recapEntries.length));
+  const sortedTurns = narratorSortedTurns(input);
+  const protectedStart = Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS);
+  const protectedTurns = sortedTurns.slice(protectedStart);
+  const allRecaps = narratorRecapEntries(input, sortedTurns, state.convertedTurns);
+  const cappedRecaps = narratorCappedRecaps(allRecaps);
+  const keptRecaps = cappedRecaps.slice(Math.min(state.droppedRecapCount, cappedRecaps.length));
   if (keptRecaps.length > 0) {
     messages.push({
       role: "user",
@@ -879,7 +969,7 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorRende
       ),
     });
   }
-  for (const turn of fullTurns) {
+  for (const turn of protectedTurns) {
     if (turn.action) {
       messages.push({
         role: "user",
@@ -894,161 +984,324 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorRende
       messages.push({ role: "user", content: "The player pulled back from the attempt." });
     }
     if (turn.prose.trim().length > 0) {
-      messages.push({ role: "assistant", content: turn.prose });
+      const prose = state.cappedTurnStoryPoints.has(turn.storyPoint)
+        ? capNarratorTurnProse(turn.prose)
+        : turn.prose;
+      messages.push({ role: "assistant", content: prose });
     }
   }
+  const notes = renderNarratorNotes(
+    input.snapshot,
+    state,
+    input.plan,
+    input.pushThreadId,
+    input.openingScenery === true,
+  );
   const carried = input.carriedEvents ?? input.snapshot.carriedEvents;
   const rollMissPressure =
     input.roll && input.roll.result.band === "miss"
       ? { offer: input.roll.offer, result: input.roll.result }
       : null;
-  const notes = renderNarratorNotes(
-    input.snapshot,
-    state.cut,
-    carried,
-    input.moveText,
-    rollMissPressure,
-    input.plan,
-    input.pushThreadId,
-    input.openingScenery === true,
-  );
-  messages.push({ role: "user", content: `${notes}\n\n${narratorResolutionBlock(input)}` });
+  const tailLines: string[] = [];
+  if (rollMissPressure !== null && rollMissPressure.offer.pressureId !== undefined) {
+    const pressure = input.snapshot.pressures.find((entry) => entry.id === rollMissPressure.offer.pressureId);
+    if (pressure && (pressure.status === "active" || pressure.status === "dormant")) {
+      const segments = pressure.clock.segments;
+      const filled = Math.min(segments, pressure.clock.filled + 1);
+      tailLines.push(
+        `Hidden Miss effect: the clock for pressure ${pressure.name} moves to ${filled}/${segments}.`,
+      );
+      if (filled === segments)
+        tailLines.push(`That pressure triggers with consequence: ${pressure.consequence}`);
+    }
+  }
+  if (input.moveText) {
+    tailLines.push(`Optional complication (use it only if the scene has room): ${input.moveText}`);
+  }
+  for (const event of carried) {
+    const text = event.kind === "pressure_triggered" ? event.consequence : event.text;
+    tailLines.push(
+      `Established offscreen event: This happened offscreen and is established: ${text}. Reveal it or its effects when it fits the scene; do not force it in.`,
+    );
+  }
+  tailLines.push(narratorResolutionBlock(input));
+  messages.push({ role: "user", content: `${notes}\n\n${tailLines.join("\n")}` });
   return messages;
 }
 
 export function buildNarratorMessages(input: NarratorPromptInput): PromptMessage[] {
-  return renderNarratorMessages(input, {
-    convertedTurns: 0,
-    droppedRecapCount: 0,
-    cut: initialCutState(),
-  });
+  return renderNarratorMessages(input, initialNarratorCutState());
 }
 
-function advanceNarratorNotesCut(
-  cut: CutState,
-  snapshot: WorldSnapshot,
-  present: Set<string>,
-  openingScenery: boolean,
-): boolean {
-  if (openingScenery && !cut.omitOpeningScenery) {
-    cut.omitOpeningScenery = true;
-    return true;
-  }
-  if (cut.inactiveNpcMode === "full") {
-    cut.inactiveNpcMode = "stub";
-    return true;
-  }
-  if (cut.inactiveNpcMode === "stub") {
-    cut.inactiveNpcMode = "omit";
-    return true;
-  }
-  if (!cut.omitClosed) {
-    const hasClosed =
-      snapshot.quests.some((quest) => isClosedQuest(quest.status)) ||
-      snapshot.facts.some((fact) => fact.status === "closed");
-    if (hasClosed) {
-      cut.omitClosed = true;
-      return true;
-    }
-  }
-  if (!cut.dropActiveDetail) {
-    cut.dropActiveDetail = true;
-    return true;
-  }
-  if (!cut.pressureMinimal) {
-    cut.pressureMinimal = true;
-    return true;
-  }
-  const activeFacts = snapshot.facts.filter((fact) => fact.status === "active" && fact.kind !== "possession");
-  if (cut.factsOmittedActive < activeFacts.length) {
-    cut.factsOmittedActive += 1;
-    return true;
-  }
-  const absentNpc = snapshot.npcs.find((npc) => !present.has(npc.id) && !cut.omittedNpcIds.has(npc.id));
-  if (absentNpc) {
-    cut.omittedNpcIds.add(absentNpc.id);
-    return true;
-  }
-  if (!cut.presentNpcsCompact) {
-    cut.presentNpcsCompact = true;
-    return true;
-  }
-  if (!cut.omitWritingDirections && cut.premiseLimit === null) {
-    cut.omitWritingDirections = true;
-    return true;
-  }
-  if (cut.premiseLimit === null) {
-    cut.premiseLimit = 1000;
-    cut.playerDescriptionLimit = 1000;
-    return true;
-  }
-  if (cut.questObjectiveLimit === null) {
-    cut.questObjectiveLimit = 120;
-    return true;
-  }
-  if (!cut.dropQuestLinks) {
-    cut.dropQuestLinks = true;
-    return true;
-  }
-  return false;
+function narratorFitSteps(
+  input: NarratorPromptInput,
+  sortedTurns: readonly NarratorHistoryTurn[],
+  present: ReadonlySet<string>,
+): { code: string; apply: (state: NarratorCutState) => boolean }[] {
+  const snapshot = input.snapshot;
+  const activePlan = input.plan ?? snapshot.plan;
+  const mainId = mainThreadOf(activePlan)?.id ?? null;
+  const visibleThreads = () => narratorVisiblePlanThreads(activePlan, input.pushThreadId);
+  const inactiveAbsentNpcs = snapshot.npcs.filter(
+    (npc) => !present.has(npc.id) && isInactiveNpcStatus(npc.status),
+  );
+  const absentActiveNpcs = snapshot.npcs.filter(
+    (npc) => !present.has(npc.id) && !isInactiveNpcStatus(npc.status),
+  );
+  const openQuests = snapshot.quests.filter((quest) => isOpenQuest(quest.status));
+  const hasClosedRecords =
+    snapshot.quests.some((quest) => isClosedQuest(quest.status)) ||
+    snapshot.facts.some((fact) => fact.status === "closed");
+  const convertibleTurns = Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS);
+  const protectedTurns = sortedTurns.slice(Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS));
+  const olderProtectedTurns = protectedTurns.slice(0, Math.max(0, protectedTurns.length - 1));
+  const recapState = (state: NarratorCutState) => {
+    const capped = narratorCappedRecaps(narratorRecapEntries(input, sortedTurns, state.convertedTurns));
+    const remaining = Math.max(0, capped.length - Math.min(state.droppedRecapCount, capped.length));
+    return { capped, remaining };
+  };
+  const fullNpcs = (state: NarratorCutState) =>
+    snapshot.npcs.filter((npc) => narratorNpcMode(npc, present, state) === "full");
+  const renderedQuests = (state: NarratorCutState) =>
+    openQuests.filter(
+      (quest) =>
+        !state.omittedQuestIds.has(quest.id) && !(state.omitUntiedOpenQuests && questUntied(quest, present)),
+    );
+  return [
+    {
+      code: "narrator:scenery",
+      apply: (state) => {
+        if (input.opening || input.openingScenery !== true) return false;
+        if (state.omitOpeningScenery) return false;
+        if (activePlan.opening.trim().length === 0) return false;
+        state.omitOpeningScenery = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:inactive_npc_stub",
+      apply: (state) => {
+        if (inactiveAbsentNpcs.length === 0 || state.inactiveNpcMode !== "full") return false;
+        state.inactiveNpcMode = "stub";
+        return true;
+      },
+    },
+    {
+      code: "narrator:inactive_npc_omit",
+      apply: (state) => {
+        if (inactiveAbsentNpcs.length === 0 || state.inactiveNpcMode !== "stub") return false;
+        state.inactiveNpcMode = "omit";
+        return true;
+      },
+    },
+    {
+      code: "narrator:omit_closed",
+      apply: (state) => {
+        if (state.omitClosed || !hasClosedRecords) return false;
+        state.omitClosed = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:npc_drop_plans",
+      apply: (state) => {
+        if (state.dropNpcPlans) return false;
+        if (!fullNpcs(state).some((npc) => npc.want !== undefined || npc.nextAction !== undefined)) {
+          return false;
+        }
+        state.dropNpcPlans = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:npc_drop_summary",
+      apply: (state) => {
+        if (state.dropNpcSummary) return false;
+        if (!fullNpcs(state).some((npc) => npc.summary !== undefined)) return false;
+        state.dropNpcSummary = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:plan_sides_floor",
+      apply: (state) => {
+        if (state.planSidesFloor) return false;
+        const hasSide = visibleThreads().some((thread) => !(mainId !== null && thread.id === mainId));
+        if (!hasSide) return false;
+        state.planSidesFloor = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:plan_main_floor",
+      apply: (state) => {
+        if (state.planMainFloor) return false;
+        const main = visibleThreads().find((thread) => mainId !== null && thread.id === mainId);
+        if (!main) return false;
+        const hasDetail =
+          main.contact !== undefined ||
+          main.secret.length > 0 ||
+          main.stage === "turned" ||
+          main.stage === "finale" ||
+          main.conclusionDeliveredAct > 0;
+        if (!hasDetail) return false;
+        state.planMainFloor = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:pressure_minimal",
+      apply: (state) => {
+        if (state.pressureMinimal) return false;
+        if (!snapshot.pressures.some((pressure) => pressure.status !== "resolved")) return false;
+        state.pressureMinimal = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:omit_scene_fact",
+      apply: (state) => {
+        const next = narratorSceneFacts(snapshot).find((fact) => !state.omittedFactIds.has(fact.id));
+        if (!next) return false;
+        state.omittedFactIds.add(next.id);
+        return true;
+      },
+    },
+    {
+      code: "narrator:turn_to_recap",
+      apply: (state) => {
+        if (state.convertedTurns >= convertibleTurns) return false;
+        state.convertedTurns += 1;
+        return true;
+      },
+    },
+    {
+      code: "narrator:drop_recap",
+      apply: (state) => {
+        if (recapState(state).remaining <= NARRATOR_RECAP_FLOOR) return false;
+        state.droppedRecapCount += 1;
+        return true;
+      },
+    },
+    {
+      code: "narrator:quest_drop_stakes",
+      apply: (state) => {
+        if (state.dropQuestStakes) return false;
+        if (!renderedQuests(state).some((quest) => quest.stakes !== undefined)) return false;
+        state.dropQuestStakes = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:quest_objectives_120",
+      apply: (state) => {
+        if (state.questObjectiveLimit !== null) return false;
+        if (!renderedQuests(state).some((quest) => codePointLength(quest.objective) > 120)) return false;
+        state.questObjectiveLimit = 120;
+        return true;
+      },
+    },
+    {
+      code: "narrator:quest_omit_offered",
+      apply: (state) => {
+        const next = renderedQuests(state).find((quest) => quest.status === "offered");
+        if (!next) return false;
+        state.omittedQuestIds.add(next.id);
+        return true;
+      },
+    },
+    {
+      code: "narrator:quest_omit_untied",
+      apply: (state) => {
+        if (state.omitUntiedOpenQuests) return false;
+        if (!renderedQuests(state).some((quest) => questUntied(quest, present))) return false;
+        state.omitUntiedOpenQuests = true;
+        return true;
+      },
+    },
+    {
+      code: "narrator:absent_npc_compact",
+      apply: (state) => {
+        const next = absentActiveNpcs.find(
+          (npc) => !state.omittedAbsentNpcIds.has(npc.id) && !state.compactedAbsentNpcIds.has(npc.id),
+        );
+        if (!next) return false;
+        state.compactedAbsentNpcIds.add(next.id);
+        return true;
+      },
+    },
+    {
+      code: "narrator:absent_npc_omit",
+      apply: (state) => {
+        const next = absentActiveNpcs.find(
+          (npc) => state.compactedAbsentNpcIds.has(npc.id) && !state.omittedAbsentNpcIds.has(npc.id),
+        );
+        if (!next) return false;
+        state.omittedAbsentNpcIds.add(next.id);
+        return true;
+      },
+    },
+    {
+      code: "narrator:omit_lasting_fact",
+      apply: (state) => {
+        const remaining = narratorLastingFacts(snapshot).filter((fact) => !state.omittedFactIds.has(fact.id));
+        if (remaining.length === 0) return false;
+        const next = remaining.find((fact) => !factAboutPlayerOrPresentNpc(fact, present)) ?? remaining[0];
+        if (!next) return false;
+        state.omittedFactIds.add(next.id);
+        return true;
+      },
+    },
+    {
+      code: "narrator:drop_recap",
+      apply: (state) => {
+        if (recapState(state).remaining <= 0) return false;
+        state.droppedRecapCount += 1;
+        return true;
+      },
+    },
+    {
+      code: "narrator:turn_prose_cap",
+      apply: (state) => {
+        for (const turn of olderProtectedTurns) {
+          if (state.cappedTurnStoryPoints.has(turn.storyPoint)) continue;
+          if (codePointLength(turn.prose) <= NARRATOR_TURN_PROSE_CAP) continue;
+          state.cappedTurnStoryPoints.add(turn.storyPoint);
+          return true;
+        }
+        return false;
+      },
+    },
+  ];
 }
 
-// Narrator fit order. Every step runs only while the prompt is over the model's
-// character budget:
-// 1. Move the oldest recent story Turn to a recap line, oldest first, then drop
-//    old recap lines, oldest first.
-// 2. Cut the GM notes with the side-prompt order steps 2 to 8. The optional
-//    opening-area scenery block is cut first among the GM-note cuts.
-// Never cut: the system message (unit-tested cap 5000 characters), title, tone,
-// player name, content boundaries, scene and present people, and the action or
-// resolution block. If the prompt still does not fit, the job fails with the
-// existing capacity error before any model call.
+// Narrator fit. Every step runs only while the prompt is over the model's
+// token budget, one bounded step per pass, in the documented order:
+// scenery, inactive absent NPCs, closed records, NPC plans and summary, plan
+// detail, pressures, scene facts, the 4th recent turn, recaps down to the
+// floor, quests, absent active NPCs, lasting facts, remaining recaps, and the
+// older protected turn prose cap. Never cut: the system message, every setup
+// field, the scene line and present people (role, look, speech), the Carrying
+// line after the opening, the newest turn (and the older protected turns until
+// the last step), the plan floor, live pressures in core form, and the final
+// block. On the opening, the opening location block and plan.opening stay.
 export function fitNarratorMessages(
   input: NarratorPromptInput,
-  maxCharacters: number = DEFAULT_PROMPT_CHARACTER_BUDGET,
+  maxTokens: number = UNKNOWN_PROMPT_TOKEN_BUDGET,
 ): PromptFitResult {
-  const state: NarratorRenderState = {
-    convertedTurns: 0,
-    droppedRecapCount: 0,
-    cut: initialCutState(),
-  };
-  const cuts: string[] = [];
-  const sortedTurns = [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
+  const state = initialNarratorCutState();
+  const sortedTurns = narratorSortedTurns(input);
   const present = new Set(input.snapshot.scene.presentIds);
-  const activePlan = input.plan ?? input.snapshot.plan;
-  const hasScenery = !input.opening && input.openingScenery === true && activePlan.opening.trim().length > 0;
-  const build = () => renderNarratorMessages(input, state);
-  let messages = build();
-  let characters = messagesCharacters(messages);
-  while (characters > maxCharacters && state.convertedTurns < sortedTurns.length) {
-    state.convertedTurns += 1;
-    cuts.push("narrator:turn_to_recap");
-    messages = build();
-    characters = messagesCharacters(messages);
-  }
-  const recapCount = (input.olderRecaps?.length ?? 0) + Math.min(state.convertedTurns, sortedTurns.length);
-  while (characters > maxCharacters && state.droppedRecapCount < recapCount) {
-    state.droppedRecapCount += 1;
-    cuts.push("narrator:drop_recap");
-    messages = build();
-    characters = messagesCharacters(messages);
-  }
-  while (characters > maxCharacters) {
-    if (!advanceNarratorNotesCut(state.cut, input.snapshot, present, hasScenery)) break;
-    cuts.push("narrator:notes_cut");
-    messages = build();
-    characters = messagesCharacters(messages);
-  }
-  if (characters > maxCharacters) {
-    return {
-      ok: false,
-      code: "prompt_capacity",
-      characters,
-      maxCharacters,
-      cuts,
-    };
-  }
-  return { ok: true, messages, characters, cuts };
+  const steps = narratorFitSteps(input, sortedTurns, present);
+  const result = fitPromptBySteps({
+    state,
+    render: (current) => renderNarratorMessages(input, current),
+    maxTokens,
+    steps,
+  });
+  const recapTotal = narratorRecapEntries(input, sortedTurns, state.convertedTurns).length;
+  if (recapTotal > NARRATOR_RECAP_MAX) result.cuts.unshift("narrator:recap_cap");
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1079,7 +1332,7 @@ export interface RecordsPromptInput {
 
 export type SidePromptInput = DecisionPromptInput | RecordsPromptInput;
 
-function renderDecisionMessages(input: DecisionPromptInput, state: CutState): PromptMessage[] {
+function renderDecisionMessages(input: DecisionPromptInput, state: SideCutState): PromptMessage[] {
   const sortedTurns = [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
   const keptTurns = sortedTurns.slice(Math.max(0, sortedTurns.length - state.decisionTurnsKept));
   const records = renderSideNotes(input.snapshot, state, { mode: "decision" });
@@ -1094,12 +1347,12 @@ function renderDecisionMessages(input: DecisionPromptInput, state: CutState): Pr
   ];
   return [
     systemMessage(DECISION_SYSTEM_TEXT),
-    { role: "user", content: campaignSection(input.campaign, setupViewFor(state)) },
+    { role: "user", content: campaignSection(input.campaign, sideSetupView(state)) },
     { role: "user", content: finalSections.join("\n\n") },
   ];
 }
 
-function renderRecordsMessages(input: RecordsPromptInput, state: CutState): PromptMessage[] {
+function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): PromptMessage[] {
   const sections: string[] = [];
   if (input.opening) {
     const threadLines = renderThreadLabels(input.plan ?? null);
@@ -1144,35 +1397,39 @@ function renderRecordsMessages(input: RecordsPromptInput, state: CutState): Prom
   sections.push(facts.join("\n"));
   return [
     systemMessage(RECORDS_SYSTEM_TEXT),
-    { role: "user", content: campaignSection(input.campaign, setupViewFor(state)) },
+    { role: "user", content: campaignSection(input.campaign, sideSetupView(state)) },
     { role: "user", content: sections.join("\n\n") },
   ];
 }
 
-function renderSideMessages(input: SidePromptInput, state: CutState): PromptMessage[] {
+function renderSideMessages(input: SidePromptInput, state: SideCutState): PromptMessage[] {
   return input.kind === "decision"
     ? renderDecisionMessages(input, state)
     : renderRecordsMessages(input, state);
 }
 
 export function buildDecisionMessages(input: DecisionPromptInput): PromptMessage[] {
-  return renderDecisionMessages(input, initialCutState());
+  return renderDecisionMessages(input, initialSideCutState());
 }
 
 export function buildRecordsMessages(input: RecordsPromptInput): PromptMessage[] {
-  return renderRecordsMessages(input, initialCutState());
+  return renderRecordsMessages(input, initialSideCutState());
 }
 
 export interface SideFitOptions {
-  maxCharacters?: number;
+  maxTokens?: number;
   repair?: { previousOutput: string; formatErrors: ValidationIssue[] };
 }
 
 function advanceSideCut(
   input: SidePromptInput,
-  state: CutState,
+  state: SideCutState,
   present: ReadonlySet<string>,
 ): string | null {
+  if (!state.omitStyleText) {
+    state.omitStyleText = true;
+    return "side:omit_style_text";
+  }
   if (input.kind === "decision" && state.decisionTurnsKept > 0) {
     state.decisionTurnsKept -= 1;
     return "side:decision_drop_older_prose";
@@ -1220,15 +1477,6 @@ function advanceSideCut(
     state.presentNpcsCompact = true;
     return "side:compact_present_npcs";
   }
-  if (!state.omitWritingDirections && state.premiseLimit === null) {
-    state.omitWritingDirections = true;
-    return "side:omit_writing_directions";
-  }
-  if (state.premiseLimit === null) {
-    state.premiseLimit = 1000;
-    state.playerDescriptionLimit = 1000;
-    return "side:cut_setup_1000";
-  }
   if (state.questObjectiveLimit === null) {
     state.questObjectiveLimit = 120;
     return "side:cut_objectives_120";
@@ -1236,15 +1484,6 @@ function advanceSideCut(
   if (!state.dropQuestLinks) {
     state.dropQuestLinks = true;
     return "side:drop_quest_links";
-  }
-  if (state.premiseLimit !== 300) {
-    state.premiseLimit = 300;
-    state.playerDescriptionLimit = 300;
-    return "side:cut_setup_300";
-  }
-  if (!state.omitPremiseAndDescription) {
-    state.omitPremiseAndDescription = true;
-    return "side:omit_setup_fields";
   }
   if (!state.omitUntiedOpenQuests) {
     state.omitUntiedOpenQuests = true;
@@ -1254,33 +1493,32 @@ function advanceSideCut(
 }
 
 // Side-prompt fit order for the Check decision and Records calls, including
-// their one repair turn. Every step runs only while the prompt is still over
-// the Records model's character budget:
-// 1. Decision only: drop the older of the 2 prose Turns, then the newer.
-// 2. Inactive NPCs: stub, then omit (present NPCs keep at least ID and name).
-// 3. Omit closed quests and closed facts.
-// 4. Drop active-record detail: NPC summary, look, speech, want, next action;
+// their one repair turn. Every step runs only while the prompt is over the
+// records model's token budget:
+// 1. Omit the style fields: writing directions and tone.
+// 2. Decision only: drop the older of the 2 prose Turns, then the newer.
+// 3. Inactive NPCs: stub, then omit (present NPCs keep at least ID and name).
+// 4. Omit closed quests and closed facts.
+// 5. Drop active-record detail: NPC summary, look, speech, want, next action;
 //    quest stakes.
-// 5. Pressures keep only ID, name, and goal.
-// 6. Omit active facts oldest first, then omit NPCs not present; present NPCs
+// 6. Pressures keep ID, name, and goal.
+// 7. Omit active facts oldest first, then omit NPCs not present; present NPCs
 //    keep only ID and name.
-// 7. Omit writing directions; cut premise and player description to 1000 code
-//    points.
 // 8. Cut open-quest objectives to 120 code points; drop their giver and
 //    involved lists.
-// 9. Cut premise and player description to 300 code points, then omit them.
-// 10. Omit open quests whose giver or involved NPCs are not present.
-// Never cut: system message (unit-tested caps: Records 4000, decision 2500),
-// title, tone, player name, content boundaries, scene and present NPCs as ID
-// and name, pressures as ID/name/goal, tied quests as ID/title/status/120-code
-// point objective, the action or Roll and Back off facts, and for Records the
-// prose, complication, and opening plan. Repairs include the previous output cut
-// to 4000 characters (Records) or 1000 (decision) and at most 20 error lines.
-// If a side prompt still does not fit, the decision plays without a roll with
-// its notice, and Records takes the prose-only fallback. Prose is never lost.
+// 9. Omit open quests whose giver or involved NPCs are not present.
+// Never cut: system message (unit-tested caps: Records 4200, decision 2500),
+// title, premise, player name, full player description, content boundaries,
+// the scene line with time and present IDs, the Carrying line, pressures as
+// ID/name/goal, tied quests as ID/title/status/120-code-point objective, the
+// action or Roll and Back off facts, and for Records the prose, complication,
+// and opening plan. Repairs include the previous output cut to 4000 characters
+// (Records) or 1000 (decision) and at most 20 error lines. If a side prompt
+// still does not fit, the decision plays without a roll with its notice, and
+// Records takes the prose-only fallback. Prose is never lost.
 export function fitSideMessages(input: SidePromptInput, options: SideFitOptions): PromptFitResult {
-  const maxCharacters = options.maxCharacters ?? DEFAULT_PROMPT_CHARACTER_BUDGET;
-  const state = initialCutState();
+  const maxTokens = options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET;
+  const state = initialSideCutState();
   const cuts: string[] = [];
   if (input.kind === "decision") {
     state.decisionTurnsKept = Math.min(2, input.recentTurns.length);
@@ -1292,24 +1530,26 @@ export function fitSideMessages(input: SidePromptInput, options: SideFitOptions)
     return [...base, repairTurn(input.kind, options.repair.previousOutput, options.repair.formatErrors)];
   };
   let messages = build();
-  let characters = messagesCharacters(messages);
-  while (characters > maxCharacters) {
+  let tokens = estimatePromptTokens(messages);
+  while (tokens > maxTokens) {
     const step = advanceSideCut(input, state, present);
     if (step === null) break;
     cuts.push(step);
     messages = build();
-    characters = messagesCharacters(messages);
+    tokens = estimatePromptTokens(messages);
   }
-  if (characters > maxCharacters) {
+  const characters = promptCharactersOf(messages);
+  if (tokens > maxTokens) {
     return {
       ok: false,
       code: "prompt_capacity",
+      tokens,
+      maxTokens,
       characters,
-      maxCharacters,
       cuts,
     };
   }
-  return { ok: true, messages, characters, cuts };
+  return { ok: true, messages, tokens, maxTokens, characters, cuts };
 }
 
 // Convenience aliases used by the server pipeline.

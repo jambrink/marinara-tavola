@@ -216,6 +216,8 @@ import {
   buildPitchSetupInput,
   decideSetupJobResume,
   formatPromptCharacters,
+  formatPromptCuts,
+  formatPromptTokenBudget,
   groupQuestsByStatus,
   initialSetupScratch,
   isSetupJobActive,
@@ -3704,24 +3706,46 @@ test("GM prompt size text keeps character and provider token counts separate", (
   assert.equal(formatPromptCharacters(null), "not reported");
   assert.equal(formatPromptCharacters(Number.NaN), "not reported");
   assert.equal(formatPromptCharacters(-1), "not reported");
+  assert.equal(formatPromptTokenBudget(7592), "7592 tokens");
+  assert.equal(formatPromptTokenBudget(null), "not reported");
+  assert.equal(formatPromptTokenBudget(-1), "not reported");
+  assert.equal(formatPromptCuts([]), "none");
+  assert.equal(
+    formatPromptCuts(["narrator:drop_recap×3", "narrator:scenery×1"]),
+    "narrator:drop_recap×3, narrator:scenery×1",
+  );
+  assert.equal(formatPromptCuts(null), "not reported");
+  assert.equal(formatPromptCuts([`${"x".repeat(70)}`]).length, 60);
+  assert.equal(
+    formatPromptCuts(Array.from({ length: 30 }, (_, index) => `cut${index}`)).split(", ").length,
+    24,
+  );
 
   const model = gmModelDisplay({
     modelName: "Kestrel 3",
     usage: { promptTokens: 128, outputTokens: 40, reasoningTokens: null },
     latencyMs: 1200,
     promptCharacters: 1001,
+    promptTokenBudget: 7592,
+    promptCuts: ["narrator:drop_recap×2"],
     finishReason: "stop",
     repairAttempted: false,
   });
   assert.equal(model?.charactersText, "1001 characters (UTF-16 units; about 251 tokens)");
+  assert.equal(model?.tokenBudgetText, "7592 tokens");
+  assert.equal(model?.cutsText, "narrator:drop_recap×2");
   assert.equal(model?.providerPromptTokensText, "128");
   assert.equal(model?.outputTokensText, "Output 40, reasoning not reported");
   const noTokens = gmModelDisplay({ modelName: "Model", promptCharacters: 10 });
   assert.equal(noTokens?.charactersText, "10 characters (UTF-16 units; about 3 tokens)");
+  assert.equal(noTokens?.tokenBudgetText, "not reported");
+  assert.equal(noTokens?.cutsText, "not reported");
   assert.equal(noTokens?.providerPromptTokensText, "not reported");
   assert.equal(noTokens?.outputTokensText, "Output not reported, reasoning not reported");
   const missingSize = gmModelDisplay({ modelName: "Model" });
   assert.equal(missingSize?.charactersText, "not reported");
+  assert.equal(missingSize?.tokenBudgetText, "not reported");
+  assert.equal(missingSize?.cutsText, "not reported");
   assert.equal(missingSize?.providerPromptTokensText, "not reported");
 
   assert.equal(planCallStatusLabel("created"), "Plan created");

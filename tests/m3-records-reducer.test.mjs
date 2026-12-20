@@ -2870,6 +2870,8 @@ test("a Turn with a fact_cap close validates", () => {
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 0,
+    promptTokenBudget: null,
+    promptCuts: [],
     rawOutputs: [],
   };
   const now = "2026-12-17T00:00:00.000Z";

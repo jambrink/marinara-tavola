@@ -8,7 +8,14 @@ import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
-import { buildDecisionMessages, fitSideMessages, repairTurn } from "../src/core/prompt.ts";
+import {
+  buildDecisionMessages,
+  estimatePromptTokens,
+  fitSideMessages,
+  NARRATOR_PROMPT_CAPACITY_MESSAGE,
+  repairTurn,
+} from "../src/core/prompt.ts";
+import { promptTokenBudget } from "../src/core/prompt-base.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
@@ -364,20 +371,18 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
           recentTurns: [{ storyPoint: openingTurn.storyPoint, prose: openingTurn.response.prose }],
           action: { kind: "do", text: "Try the lock." },
         };
-        const baseChars = buildDecisionMessages(input).reduce(
-          (total, message) => total + message.content.length,
-          0,
-        );
-        const minimal = fitSideMessages(input, { maxCharacters: 0 });
+        const baseTokens = estimatePromptTokens(buildDecisionMessages(input));
+        const minimal = fitSideMessages(input, { maxTokens: 0 });
         assert.equal(minimal.ok, false);
-        const repairChars =
-          minimal.characters +
+        const repairTokens = estimatePromptTokens([
           repairTurn("decision", "{}", [
             { path: "check", code: "decision.check.missing", message: "Missing check." },
-          ]).content.length;
-        assert.ok(minimal.characters <= baseChars, "all cuts shrink the first decision prompt");
-        const targetBudget = Math.floor((minimal.characters + repairChars) / 2);
-        definitions["conn-records"].maxContext = 1200 + Math.ceil(targetBudget / 3);
+          ]),
+        ]);
+        assert.ok(minimal.tokens <= baseTokens, "all cuts shrink the first decision prompt");
+        const targetBudget = Math.floor((minimal.tokens + minimal.tokens + repairTokens) / 2);
+        assert.ok(targetBudget < minimal.tokens + repairTokens, "repair prompt stays over the tuned budget");
+        definitions["conn-records"].maxContext = 1200 + 600 + targetBudget;
       },
       status: "failed",
       offers: false,
@@ -824,6 +829,8 @@ test("a Records reducer failure takes the prose fallback with the parent records
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 100,
+    promptTokenBudget: null,
+    promptCuts: [],
     rawOutputs: [],
   };
   const openingTurn = {
@@ -1255,6 +1262,243 @@ function twoThreadPlanReply() {
     pressures: [],
   };
 }
+
+test("a long campaign fitted at the full 16K budget passes the fake host fitContext gate", async (t) => {
+  // Local fake gate written from the Capability API behavior: about four
+  // characters per token, a small per-message overhead, and a context reserve
+  // for the requested output. It trims and lowers output when the estimate is
+  // over the context.
+  const gateReserve = 500;
+  const gateEstimate = (messages) =>
+    messages.reduce((sum, message) => sum + 6 + Math.ceil(message.content.length / 4), 0);
+  const makeGate =
+    (maxContext, state) =>
+    (messages, options = {}) => {
+      const estimate = gateEstimate(messages);
+      const requested = typeof options.maxTokens === "number" ? options.maxTokens : 8192;
+      const available = maxContext - requested - gateReserve;
+      if (estimate <= available) {
+        state.checks += 1;
+        return {
+          messages,
+          maxTokens: options.maxTokens,
+          estimatedTokensBefore: estimate,
+          estimatedTokensAfter: estimate,
+          trimmed: false,
+        };
+      }
+      state.rejections += 1;
+      const trimmed = messages.slice(1);
+      return {
+        messages: trimmed,
+        maxTokens: Math.max(1, requested - (estimate - available)),
+        estimatedTokensBefore: estimate,
+        estimatedTokensAfter: gateEstimate(trimmed),
+        trimmed: true,
+      };
+    };
+  const narratorGate = { checks: 0, rejections: 0 };
+  const planningGate = { checks: 0, rejections: 0 };
+  let recordsCalls = 0;
+  const longProse = "The river city holds its breath as the lamps come on over the wet stone quay. "
+    .repeat(13)
+    .slice(0, 1200);
+  const { chat } = queueChat({
+    narrator: [proseReply(longProse)],
+    records: [
+      (messages) => {
+        const user = [...messages].reverse().find((message) => message.role === "user")?.content ?? "";
+        if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+        recordsCalls += 1;
+        return recordsReply({
+          recap: `Recap ${recordsCalls}. ${"R".repeat(280)}`.slice(0, 300),
+          facts: [
+            {
+              op: "add",
+              text: `${String(recordsCalls).padStart(2, "0")} ${"F".repeat(297)}`.slice(0, 300),
+              kind: "condition",
+            },
+            {
+              op: "add",
+              text: `${String(recordsCalls).padStart(2, "0")}B ${"G".repeat(296)}`.slice(0, 300),
+              kind: "condition",
+            },
+          ],
+        });
+      },
+    ],
+  });
+  const host = await createHost(t, {
+    "conn-narrator": {
+      chat,
+      maxContext: 16384,
+      maxOutputTokens: null,
+      fit: makeGate(16384, narratorGate),
+    },
+    "conn-planning": {
+      chat,
+      maxContext: 32768,
+      maxOutputTokens: null,
+      fit: makeGate(32768, planningGate),
+    },
+  });
+  const created = await createCampaign(host, {
+    narratorConnectionId: "conn-narrator",
+    planConnectionId: "conn-planning",
+    title: "Long Campaign",
+    premise: "P".repeat(2000),
+    tone: "T".repeat(500),
+    writingDirections: "W".repeat(2000),
+    playerName: "Mira",
+    playerDescription: "D".repeat(1500),
+    contentBoundaries: "B".repeat(1200),
+  });
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  let headRequestId = opened.requestId;
+  let lastTurnId = opened.turnId;
+  for (let index = 0; index < 14; index += 1) {
+    const turn = await commitAct(host, campaignId, `req-long-${index}`, headRequestId, {
+      kind: "do",
+      text: `Action ${index}.`,
+    });
+    headRequestId = turn.requestId;
+    lastTurnId = turn.turnId;
+  }
+  const lastTurn = host.documents.peek(lastTurnId).data;
+  assert.equal(lastTurn.model.promptTokenBudget, 7592);
+  assert.ok(Array.isArray(lastTurn.model.promptCuts));
+  assert.ok(lastTurn.model.promptCuts.length > 0, "the long prompt needed cuts");
+  assert.equal(lastTurn.model.promptCuts.length <= 24, true);
+  assert.equal(narratorGate.rejections, 0, "the fake host gate did not trim a fitted Narrator prompt");
+  assert.ok(narratorGate.checks > 0);
+  assert.equal(planningGate.rejections, 0, "the fake host gate did not trim a fitted Plan prompt");
+  const narratorCalls = host.models.calls.chatInputs.filter((call) =>
+    call.messages[0].content.startsWith("You are the narrator and game master"),
+  );
+  assert.ok(narratorCalls.length > 14);
+  assert.ok(gateEstimate(narratorCalls.at(-1).messages) <= 16384 - 8192 - gateReserve);
+});
+
+test("Narrator core over budget fails with prompt_capacity and the fixed message before any Narrator call", async (t) => {
+  const host = await createHost(t, {
+    "conn-1": {},
+    "conn-small": { maxContext: 6000, maxOutputTokens: null },
+  });
+  const created = await createCampaign(host, {
+    narratorConnectionId: "conn-small",
+    planConnectionId: "conn-1",
+  });
+  const campaignId = created.campaign.id;
+  const started = await host.invoke("POST", `/campaigns/${campaignId}/opening`, {
+    requestId: "req-prompt-capacity",
+    expectedHeadRequestId: null,
+  });
+  assert.equal(started.status, 202);
+  await waitForCondition(
+    () =>
+      host.service.jobs.getJob(started.body.jobId)?.status === "failed" &&
+      host.documents.peek(progressIdFor(campaignId)).data.inflight === null,
+    "prompt capacity failure",
+  );
+  const job = host.service.jobs.getJob(started.body.jobId);
+  assert.equal(job.error.code, "prompt_capacity");
+  assert.equal(job.error.message, NARRATOR_PROMPT_CAPACITY_MESSAGE);
+  const planCalls = host.models.calls.chatInputs.filter((call) =>
+    call.messages[0].content.startsWith("You create a hidden story plan"),
+  );
+  assert.equal(planCalls.length, 1, "earlier calls in the job may already have run");
+  assert.equal(
+    host.models.calls.chatInputs.some((call) =>
+      call.messages[0].content.startsWith("You are the narrator and game master"),
+    ),
+    false,
+    "no Narrator model call runs when the core is over budget",
+  );
+  assert.equal([...host.documents.records.values()].filter((record) => record.kind === "turn").length, 0);
+});
+
+test("Turn schema bounds promptTokenBudget and promptCuts", async (t) => {
+  const { chat } = queueChat({});
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const opened = await openCampaign(host, created.campaign.id);
+  const base = host.documents.peek(opened.turnId).data;
+  assert.equal(typeof base.model.promptTokenBudget, "number");
+  assert.ok(Array.isArray(base.model.promptCuts));
+  const check = (mutate) => {
+    const candidate = structuredClone(base);
+    mutate(candidate);
+    return validateTurnDocument(candidate);
+  };
+  assert.equal(check(() => {}).ok, true);
+  assert.equal(
+    check((turn) => {
+      turn.model.promptTokenBudget = null;
+    }).ok,
+    true,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptTokenBudget = -1;
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptTokenBudget = 1.5;
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check((turn) => {
+      delete turn.model.promptTokenBudget;
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check((turn) => {
+      delete turn.model.promptCuts;
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptCuts = Array.from({ length: 24 }, (_, index) => `c${index}`);
+    }).ok,
+    true,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptCuts = Array.from({ length: 25 }, (_, index) => `c${index}`);
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptCuts = ["x".repeat(60)];
+    }).ok,
+    true,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptCuts = ["x".repeat(61)];
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptCuts = [""];
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check((turn) => {
+      turn.model.promptCuts = [123];
+    }).ok,
+    false,
+  );
+});
 
 test("Planning connection runs opening, cold Replan, no-thread Replan, and chapter Replan calls", async (t) => {
   const chat = scriptedChat({

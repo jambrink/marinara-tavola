@@ -162,6 +162,8 @@ export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "planCall",
   "push",
   "promptCharacters",
+  "promptTokenBudget",
+  "promptCuts",
 ]);
 
 export const RECORD_ID_PATTERN = /^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u;

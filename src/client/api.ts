@@ -333,6 +333,8 @@ export interface TurnModelView {
   repairAttempted: boolean;
   repairSucceeded: boolean;
   promptCharacters: number;
+  promptTokenBudget: number | null;
+  promptCuts: string[];
   rawOutputs: TurnRawOutputView[];
 }
 

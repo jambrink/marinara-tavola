@@ -51,6 +51,8 @@ function modelInfo() {
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 0,
+    promptTokenBudget: null,
+    promptCuts: [],
     rawOutputs: [],
   };
 }

@@ -50,6 +50,8 @@ export interface TurnModelView {
   repairAttempted: boolean;
   repairSucceeded: boolean;
   promptCharacters: number;
+  promptTokenBudget: number | null;
+  promptCuts: string[];
   rawOutputs: TurnRawOutput[];
 }
 
@@ -287,6 +289,8 @@ function modelView(info: TurnModelInfo): TurnModelView {
     repairAttempted: info.repairAttempted,
     repairSucceeded: info.repairSucceeded,
     promptCharacters: info.promptCharacters,
+    promptTokenBudget: info.promptTokenBudget,
+    promptCuts: [...info.promptCuts],
     rawOutputs: rawOutputsCopy(info.rawOutputs),
   };
 }

@@ -1,4 +1,5 @@
 import type { ValidationIssue } from "../core/issues.ts";
+import { MAX_OUTPUT_TOKENS, UNKNOWN_PROMPT_TOKEN_BUDGET, computeMaxTokens } from "../core/prompt-base.ts";
 import { extractJsonObject, isCapacityFinishReason, isProviderDeclineFinishReason } from "../core/result.ts";
 import { boundRawOutputText } from "../core/text.ts";
 import type { TurnRawOutput } from "../core/turn.ts";
@@ -9,10 +10,7 @@ import type {
   CapabilityResolvedLanguageModel,
 } from "./host-types.ts";
 
-// Output token cap for one model call. Reasoning models count their thinking tokens
-// against the output budget. The cap leaves room for thinking plus the JSON reply.
-// computeMaxTokens still clamps the value to the model's maxOutputTokens when known.
-export const MAX_OUTPUT_TOKENS = 8192;
+export { MAX_OUTPUT_TOKENS, computeMaxTokens } from "../core/prompt-base.ts";
 
 // Plan-family calls only: opening Plan, Replan, and Chapter Replan. The arc JSON
 // is larger than other replies and reasoning models spend most of the output
@@ -21,7 +19,8 @@ export const MAX_OUTPUT_TOKENS = 8192;
 export const PLAN_MAX_OUTPUT_TOKENS = 16384;
 
 // Conservative prompt budget used when a model does not report a context limit.
-export const UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS = 8000;
+// The number comes from one constant in prompt-base.ts.
+export const UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS = UNKNOWN_PROMPT_TOKEN_BUDGET;
 
 // Total token budget (prompt plus output) used when a model does not report a context limit.
 export const UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS = UNKNOWN_CONTEXT_PROMPT_BUDGET_TOKENS + MAX_OUTPUT_TOKENS;
@@ -41,6 +40,7 @@ export const STATE_OVER_BUDGET_ERROR_MESSAGE =
 export type GenerationErrorCode =
   | "cancelled"
   | "capacity"
+  | "prompt_capacity"
   | "format_invalid"
   | "provider_error"
   | "provider_declined"
@@ -59,6 +59,10 @@ export interface GenerationMetrics {
   repairSucceeded: boolean;
   // Largest request measured in JavaScript UTF-16 units across all attempts.
   promptCharacters: number;
+  // Prompt token budget used to fit the request, and the cut codes applied to
+  // the first fitted request. TurnModelInfo stores the summarized form.
+  promptTokenBudget: number | null;
+  promptCuts: string[];
   // Bounded raw response text per attempt when the caller requests capture.
   rawOutputs: TurnRawOutput[];
 }
@@ -83,19 +87,11 @@ function promptCharactersOf(messages: readonly CapabilityLanguageModelMessage[])
   return total;
 }
 
-export function computeMaxTokens(maxOutputTokens: number | null, outputTokenCap?: number): number {
-  const cap =
-    typeof outputTokenCap === "number" && Number.isFinite(outputTokenCap) && outputTokenCap >= 1
-      ? Math.floor(outputTokenCap)
-      : MAX_OUTPUT_TOKENS;
-  // Zero and negative values mean the model does not report a usable output limit.
-  if (typeof maxOutputTokens === "number" && Number.isFinite(maxOutputTokens) && maxOutputTokens >= 1) {
-    return Math.max(1, Math.min(cap, Math.floor(maxOutputTokens)));
-  }
-  return cap;
-}
-
-function createInitialMetrics(model: CapabilityResolvedLanguageModel): GenerationMetrics {
+function createInitialMetrics(
+  model: CapabilityResolvedLanguageModel,
+  promptTokenBudget?: number | null,
+  promptCuts?: readonly string[],
+): GenerationMetrics {
   return {
     latencyMs: 0,
     finishReason: null,
@@ -107,6 +103,11 @@ function createInitialMetrics(model: CapabilityResolvedLanguageModel): Generatio
     repairAttempted: false,
     repairSucceeded: false,
     promptCharacters: 0,
+    promptTokenBudget:
+      typeof promptTokenBudget === "number" && Number.isFinite(promptTokenBudget) && promptTokenBudget >= 0
+        ? Math.floor(promptTokenBudget)
+        : null,
+    promptCuts: Array.isArray(promptCuts) ? promptCuts.filter((code) => typeof code === "string") : [],
     rawOutputs: [],
   };
 }
@@ -146,6 +147,10 @@ export interface GeneratorRequest<T> {
   // Capture bounded raw response text in metrics. Durable Turn storage
   // requests this only when the campaign setting is on.
   captureRawOutput?: boolean;
+  // Prompt fit metadata for the first request: the token budget and the cut
+  // codes returned by the fitter.
+  promptTokenBudget?: number | null;
+  promptCuts?: readonly string[];
 }
 
 export interface GeneratorOutcome<T> {
@@ -176,7 +181,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   const { model, signal } = request;
   const now = request.now ?? (() => Date.now());
   const startedAt = now();
-  const metrics = createInitialMetrics(model);
+  const metrics = createInitialMetrics(model, request.promptTokenBudget, request.promptCuts);
   const captureRawOutput = request.captureRawOutput === true;
   const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens, request.outputTokenCap);
   const unknownContextTotalBudgetTokens =
@@ -344,6 +349,8 @@ export interface TextGenerationRequest {
   now?: () => number;
   buildMessages: () => CapabilityLanguageModelMessage[];
   captureRawOutput?: boolean;
+  promptTokenBudget?: number | null;
+  promptCuts?: readonly string[];
 }
 
 export interface TextGenerationOutcome {
@@ -358,7 +365,7 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
   const { model, signal } = request;
   const now = request.now ?? (() => Date.now());
   const startedAt = now();
-  const metrics = createInitialMetrics(model);
+  const metrics = createInitialMetrics(model, request.promptTokenBudget, request.promptCuts);
   const captureRawOutput = request.captureRawOutput === true;
   const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens);
   let promptTokens: number | null = null;
