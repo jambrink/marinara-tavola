@@ -4,6 +4,8 @@ import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { openingOutcome, actOutcome } from "./core-helpers.mjs";
 import { pressureFromDraft } from "../src/core/plan.ts";
+import { canonicalJsonLength } from "../src/core/canonical.ts";
+import { fitSnapshotToBudget } from "../src/core/budget.ts";
 import { createEmptyWorldSnapshot, isSceneScopedFact, validateWorldSnapshot } from "../src/core/world.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { validateProgressDocument } from "../src/core/progress.ts";
@@ -444,4 +446,45 @@ test("world snapshot threads require addedAct from zero to the plan act count", 
     ),
     JSON.stringify(futureResult.errors),
   );
+});
+
+test("world snapshot time is required, validated, and survives budget cloning", () => {
+  const snapshot = createEmptyWorldSnapshot({
+    rngKey: RNG,
+    storyPoint: 1,
+    rulesVersion: SAVE_VERSION,
+    location: "River dock",
+    time: { day: 3, part: "evening" },
+  });
+  assert.equal(validateWorldSnapshot(snapshot).ok, true);
+  const missing = structuredClone(snapshot);
+  delete missing.time;
+  const missingResult = validateWorldSnapshot(missing);
+  assert.equal(missingResult.ok, false);
+  assert.ok(missingResult.errors.some((entry) => entry.path === "time"));
+  for (const bad of [
+    { day: 0, part: "morning" },
+    { day: 10000, part: "morning" },
+    { day: 1, part: "noon" },
+    { day: 1, part: "morning", extra: true },
+  ]) {
+    const candidate = structuredClone(snapshot);
+    candidate.time = bad;
+    assert.equal(validateWorldSnapshot(candidate).ok, false, JSON.stringify(bad));
+  }
+  const trimmable = structuredClone(snapshot);
+  trimmable.facts = [
+    {
+      id: "fact:1",
+      text: "A closed scene fact with text to trim. ".repeat(5),
+      kind: "scene",
+      status: "closed",
+    },
+  ];
+  trimmable.counters.fact = 1;
+  const initialLength = canonicalJsonLength(trimmable);
+  const fitted = fitSnapshotToBudget(trimmable, initialLength - 1);
+  assert.equal(fitted.ok, true, JSON.stringify(fitted));
+  assert.equal(fitted.trimmed, true);
+  assert.deepEqual(fitted.snapshot.time, { day: 3, part: "evening" });
 });

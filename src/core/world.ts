@@ -176,6 +176,61 @@ export interface WorldScene {
   presentIds: string[];
 }
 
+export const TIME_PARTS = ["morning", "afternoon", "evening", "night"] as const;
+export type TimePart = (typeof TIME_PARTS)[number];
+
+export const TIME_DAY_MIN = 1;
+export const TIME_DAY_MAX = 9999;
+export const TIME_DAYS_MAX = 30;
+
+export interface WorldTime {
+  day: number;
+  part: TimePart;
+}
+
+export function formatWorldTime(time: WorldTime): string {
+  return `Day ${time.day}, ${time.part}`;
+}
+
+// Advances the scene clock from a Records proposal. A positive day count
+// replaces the inferred midnight wrap. Returns null when the day passes 9999.
+export function advanceWorldTime(
+  current: WorldTime,
+  proposal: { part: TimePart; days?: number },
+): WorldTime | null {
+  const oldIndex = TIME_PARTS.indexOf(current.part);
+  const newIndex = TIME_PARTS.indexOf(proposal.part);
+  if (oldIndex < 0 || newIndex < 0) return null;
+  const days = proposal.days !== undefined && proposal.days > 0 ? proposal.days : 0;
+  const day = days > 0 ? current.day + days : current.day + (newIndex < oldIndex ? 1 : 0);
+  if (!Number.isInteger(day) || day < TIME_DAY_MIN || day > TIME_DAY_MAX) return null;
+  return { day, part: proposal.part };
+}
+
+export interface CarryingFactLike {
+  text: string;
+  kind?: FactKind;
+  status: string;
+}
+
+// Active possession facts, in fact order, with their text as written.
+export function carryingItems(facts: readonly CarryingFactLike[]): string[] {
+  return facts
+    .filter((fact) => fact.kind === "possession" && fact.status === "active")
+    .map((fact) => fact.text.trim())
+    .filter((text) => text.length > 0);
+}
+
+export function carryingLine(snapshot: { facts: readonly CarryingFactLike[] }): string {
+  const items = carryingItems(snapshot.facts);
+  if (items.length === 0) {
+    return "Carrying (complete list): nothing. Anything not listed, including money, is not carried.";
+  }
+  const list = items.join("; ");
+  const end = /[.!?]$/u.test(list) ? "" : ".";
+  return `Carrying (complete list): ${list}${end} Nothing else; anything not listed, including money, is not carried.`;
+}
+
 export const CAUSE_LOG_CAUSES = ["check_miss", "move_shown", "move_offscreen"] as const;
 export type WorldCauseLogCause = (typeof CAUSE_LOG_CAUSES)[number];
 
@@ -241,6 +296,7 @@ export interface WorldSnapshot {
   pressures: WorldPressure[];
   facts: WorldFact[];
   scene: WorldScene;
+  time: WorldTime;
   pendingCheck: PendingCheck | null;
   pendingMove: PendingMove | null;
   carriedEvents: WorldCarriedEvent[];
@@ -283,6 +339,7 @@ const SNAPSHOT_KEYS = [
   "pressures",
   "facts",
   "scene",
+  "time",
   "pendingCheck",
   "pendingMove",
   "carriedEvents",
@@ -365,6 +422,7 @@ const PRESSURE_KEYS = [
 ] as const;
 const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
 const SCENE_KEYS = ["location", "presentIds"] as const;
+const TIME_KEYS = ["day", "part"] as const;
 const PENDING_MOVE_KEYS = ["id", "pressureId", "text", "selectedStoryPoint", "deliveries"] as const;
 const CAUSE_LOG_ENTRY_KEYS = ["storyPoint", "pressureId", "ref", "cause", "filled", "segments"] as const;
 const TRIGGERED_EVENT_KEYS = ["kind", "pressureId", "consequence", "storyPoint", "ref"] as const;
@@ -1476,6 +1534,31 @@ export function validateWorldSnapshot(
     }
   }
 
+  let time: WorldTime = { day: TIME_DAY_MIN, part: "morning" };
+  if (!isPlainObject(input.time)) {
+    pushError(issue("time", "time.type", "Time must be an object."));
+  } else {
+    const remaining = Math.max(0, errorLimit - errors.length);
+    if (remaining > 0) {
+      pushIssues(unknownKeys(input.time, TIME_KEYS, "time", remaining));
+    }
+    const dayOk = isIntegerInRange(input.time.day, TIME_DAY_MIN, TIME_DAY_MAX);
+    if (!dayOk) {
+      pushError(issue("time.day", "time.day.invalid", "Day must be an integer from 1 to 9999."));
+    }
+    const partOk =
+      typeof input.time.part === "string" && (TIME_PARTS as readonly string[]).includes(input.time.part);
+    if (!partOk) {
+      pushError(issue("time.part", "time.part.invalid", "Time part is not valid."));
+    }
+    if (dayOk && partOk) {
+      time = {
+        day: input.time.day as number,
+        part: input.time.part as TimePart,
+      };
+    }
+  }
+
   const carriedEvents: WorldCarriedEvent[] = [];
   if (!Array.isArray(input.carriedEvents)) {
     pushError(issue("carriedEvents", "carriedEvents.type", "Carried events must be an array."));
@@ -1673,6 +1756,7 @@ export function validateWorldSnapshot(
     pressures,
     facts,
     scene,
+    time,
     pendingCheck,
     pendingMove,
     carriedEvents,
@@ -1813,6 +1897,7 @@ export function createEmptyWorldSnapshot(input: {
   rulesVersion?: number;
   location?: string;
   plan?: WorldPlan;
+  time?: WorldTime;
 }): WorldSnapshot {
   return {
     schemaVersion: WORLD_SCHEMA_VERSION,
@@ -1826,6 +1911,9 @@ export function createEmptyWorldSnapshot(input: {
     pressures: [],
     facts: [],
     scene: { location: input.location ?? "", presentIds: [] },
+    time: input.time
+      ? { day: input.time.day, part: input.time.part }
+      : { day: TIME_DAY_MIN, part: "morning" },
     pendingCheck: null,
     pendingMove: null,
     carriedEvents: [],

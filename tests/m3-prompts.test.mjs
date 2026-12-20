@@ -1009,7 +1009,7 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(recordsText, /CLOSED_CLUE_FACT/);
   assert.equal(recordsText.includes("Thread thread:2 secret"), false);
   assert.match(records[0].content, /suggestions holds 2 to 3 Ideas/);
-  assert.match(records[0].content, /known records, Leads, Quests, and the player description/);
+  assert.match(records[0].content, /known records, Leads, Quests, the player description, Carrying items/);
   assert.match(records[0].content, /A Say Idea is exact first-person dialogue of 30 words or less/);
   assert.match(records[0].content, /lookup labels, not public knowledge/);
   assert.match(
@@ -1227,9 +1227,10 @@ test("opening-area scenery renders after Scene in GM notes and is the first GM-n
   const lines = buildNarratorMessages(input).at(-1).content.split("\n");
   const sceneIndex = lines.findIndex((line) => line.startsWith("Scene: River dock."));
   assert.equal(sceneIndex > 0, true);
-  assert.equal(lines[sceneIndex + 1], OPENING_SCENERY_HEADER);
-  assert.equal(lines[sceneIndex + 2], "Dusk on the breakwater.");
-  assert.equal(lines[sceneIndex + 3], OPENING_SCENERY_RULE);
+  assert.equal(lines[sceneIndex + 1].startsWith("Carrying (complete list):"), true);
+  assert.equal(lines[sceneIndex + 2], OPENING_SCENERY_HEADER);
+  assert.equal(lines[sceneIndex + 3], "Dusk on the breakwater.");
+  assert.equal(lines[sceneIndex + 4], OPENING_SCENERY_RULE);
   const without = buildNarratorMessages({ ...input, openingScenery: false })
     .map((message) => message.content)
     .join("\n");
@@ -1623,4 +1624,12 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
     largestPromptCharacters([[{ role: "user", content: "short" }], [{ role: "user", content: "longer" }]]),
     6,
   );
+});
+
+test("Records system text names Carrying and time and stays under the 4200 cap", () => {
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 4200);
+  assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
+  assert.match(RECORDS_SYSTEM_TEXT, /Carrying items/);
+  assert.match(RECORDS_SYSTEM_TEXT, /time \{part:morning\|afternoon\|evening\|night,days\?\}/);
+  assert.match(RECORDS_SYSTEM_TEXT, /dice\/pressure clocks/);
 });

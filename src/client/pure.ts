@@ -6,6 +6,13 @@ import { isValidTurnId } from "../core/ids.ts";
 import { FACT_KINDS, PROBE_LIMITS, RAW_OUTPUT_LIMITS, type ActActionKind } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
 import {
+  TIME_PARTS,
+  carryingItems,
+  formatWorldTime,
+  type CarryingFactLike,
+  type WorldTime,
+} from "../core/world.ts";
+import {
   GUIDED_LIMITS,
   PITCH_LIMITS,
   parseGuidedProposal,
@@ -2824,7 +2831,34 @@ export type CorrectionRecordKind = (typeof CORRECTION_RECORD_KINDS)[number];
 
 export type CorrectionControl = "text" | "textarea" | "select" | "list";
 export type CorrectionOptionSource =
-  "questStatus" | "pressureStatus" | "factStatus" | "factKind" | "giver" | "pressureId" | "yesNo";
+  | "questStatus"
+  | "pressureStatus"
+  | "factStatus"
+  | "factKind"
+  | "giver"
+  | "pressureId"
+  | "yesNo"
+  | "timePart";
+
+export function sceneTimeLabel(time: WorldTime): string {
+  return formatWorldTime(time);
+}
+
+export function carryingSummary(facts: readonly CarryingFactLike[]): string {
+  const items = carryingItems(facts);
+  return items.length > 0 ? items.join("; ") : "nothing";
+}
+
+export function playerCarryingLine(facts: readonly CarryingFactLike[]): string {
+  return `Carrying: ${carryingSummary(facts)}`;
+}
+
+export function correctionTimePartOptions(): Array<{ value: string; label: string }> {
+  return TIME_PARTS.map((part) => ({
+    value: part,
+    label: part.charAt(0).toUpperCase() + part.slice(1),
+  }));
+}
 
 export interface CorrectionFieldDescriptor {
   field: string;
@@ -2981,6 +3015,13 @@ const SCENE_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     field: "presentIds",
     label: "Present IDs (comma separated, include player for the player)",
     control: "list",
+  },
+  { field: "day", label: "Day", control: "text", maxLength: 4 },
+  {
+    field: "part",
+    label: "Part",
+    control: "select",
+    optionSource: "timePart",
   },
 ];
 
@@ -3264,6 +3305,11 @@ export function buildCorrectionEdit(
         continue;
       }
       changes[field] = draft;
+      continue;
+    }
+    if (kind === "scene" && field === "day") {
+      const trimmed = draft.trim();
+      changes[field] = /^\d+$/u.test(trimmed) ? Number(trimmed) : draft;
       continue;
     }
     changes[field] = draft;

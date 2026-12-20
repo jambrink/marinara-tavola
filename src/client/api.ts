@@ -1,6 +1,7 @@
 import type { CheckBand, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
+import type { WorldTime } from "../core/world.ts";
 import type {
   ActActionKind,
   FactKind,
@@ -267,6 +268,7 @@ export interface PublicFactView {
 export interface PublicSceneView {
   location: string;
   presentIds: string[];
+  time: WorldTime;
 }
 
 export interface PublicWorldSnapshot {

@@ -7,7 +7,8 @@ import { PLAYER_REF, PROBE_LIMITS } from "./limits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
 import { mainThreadOf, type TurnDirection } from "./arcs.ts";
 import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
-import { isSceneScopedFact } from "./world.ts";
+import { carryingLine, isSceneScopedFact } from "./world.ts";
+export { carryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
   DEFAULT_PROMPT_CHARACTER_BUDGET,
@@ -194,13 +195,13 @@ export const RECORDS_SYSTEM_TEXT = [
   "- Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away, never for a different or untouched item. If some remain, close it and add a new possession fact for the exact remaining items and count.",
   "- If a single-use item is spent, add a condition fact that it is spent and close its possession fact, even unnamed.",
   "- Items need op. npcs create {op:create,ref:new:npc:N,name,knownToPlayer,role/summary/appearance/speech/want/nextAction/status?}; update {op:update,id:npc:N,changes:{same fields}}. quests create {op:create,ref:new:quest:N,title,kind:main|side,objective,status/stakes/giver/involved/pressureId/threadId?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId}}. facts add {op:add,text,kind,about?}; close {op:close,id:fact:N}.",
-  "- scene {location,present,newScene?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for a different place/time/encounter.",
+  "- scene {location,present,newScene?,time?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for a different place/time/encounter; time {part:morning|afternoon|evening|night,days?} only if prose shows time passing: part at turn end, days: total days passed.",
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
   "- Recap: 1-2 plain sentences on what changed, max 300 chars; usedComplication true only if shown.",
-  "- suggestions holds 2 to 3 Ideas each turn except check offers, kind say/do. A Say Idea is exact first-person dialogue of 30 words or less. Do Idea: short imperative. Use only prose, recaps, known records, Leads, Quests, and the player description; never thread labels, pressures, secrets, unknown names. Move forward, fit PC, stay distinct.",
+  "- suggestions holds 2 to 3 Ideas each turn except check offers, kind say/do. A Say Idea is exact first-person dialogue of 30 words or less. Do Idea: short imperative. Use only prose, recaps, known records, Leads, Quests, the player description, Carrying items; never thread labels, pressures, secrets, unknown names. Move forward, fit PC, stay distinct.",
   "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads optional, live ids only; omit empty; no origins/reasons.",
   '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
-  "- Limits: 4 ops/kind, 12 total, 3 Ideas of 240 chars. Never send dice/clocks/cadences/seeds/origins/reasons.",
+  "- Limits: 4 ops/kind, 12 total, 3 Ideas of 240 chars. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -407,8 +408,9 @@ function renderSideNotes(
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["Current records (use these exact ids in updates and references):"];
   lines.push(
-    `Scene: ${snapshot.scene.location}; Present: ${snapshot.scene.presentIds.join(", ") || "(none)"}`,
+    `Scene: ${snapshot.scene.location}; Present: ${snapshot.scene.presentIds.join(", ") || "(none)"}; Now: day ${snapshot.time.day}, ${snapshot.time.part}.`,
   );
+  lines.push(carryingLine(snapshot));
   if (options.mode === "records") {
     const plan = options.plan ?? snapshot.plan;
     const threadLines = renderThreadLabels(plan);
@@ -476,6 +478,7 @@ function renderSideNotes(
     lines.push(parts.join(" | "));
   }
   for (const fact of snapshot.facts) {
+    if (fact.kind === "possession") continue;
     if (fact.status === "closed") {
       if (state.omitClosed || isSceneScopedFact(fact, snapshot)) continue;
     } else if (activeFactsSkipped < state.factsOmittedActive) {
@@ -547,7 +550,10 @@ function renderNarratorNotes(
     const npc = snapshot.npcs.find((entry) => entry.id === id);
     if (npc) presentLabels.push(npc.knownToPlayer ? npc.name : npc.name);
   }
-  lines.push(`Scene: ${snapshot.scene.location}. Present: ${presentLabels.join(", ") || "(none)"}.`);
+  lines.push(
+    `Scene: ${snapshot.scene.location}. Present: ${presentLabels.join(", ") || "(none)"}. Now: day ${snapshot.time.day}, ${snapshot.time.part}.`,
+  );
+  lines.push(carryingLine(snapshot));
   const activePlan = plan ?? snapshot.plan;
   if (openingScenery && !state.omitOpeningScenery && activePlan.opening.trim().length > 0) {
     lines.push(OPENING_SCENERY_HEADER);
@@ -600,7 +606,7 @@ function renderNarratorNotes(
       lines.push(parts.join("; "));
     }
   }
-  const activeFacts = snapshot.facts.filter((fact) => fact.status === "active");
+  const activeFacts = snapshot.facts.filter((fact) => fact.status === "active" && fact.kind !== "possession");
   let activeFactsSkipped = 0;
   const keptFacts: string[] = [];
   for (const fact of activeFacts) {
@@ -953,7 +959,7 @@ function advanceNarratorNotesCut(
     cut.pressureMinimal = true;
     return true;
   }
-  const activeFacts = snapshot.facts.filter((fact) => fact.status === "active");
+  const activeFacts = snapshot.facts.filter((fact) => fact.status === "active" && fact.kind !== "possession");
   if (cut.factsOmittedActive < activeFacts.length) {
     cut.factsOmittedActive += 1;
     return true;
@@ -1196,7 +1202,9 @@ function advanceSideCut(
     state.pressureMinimal = true;
     return "side:pressure_minimal";
   }
-  const activeFacts = input.snapshot.facts.filter((fact) => fact.status === "active");
+  const activeFacts = input.snapshot.facts.filter(
+    (fact) => fact.status === "active" && fact.kind !== "possession",
+  );
   if (state.factsOmittedActive < activeFacts.length) {
     state.factsOmittedActive += 1;
     return "side:omit_active_fact";

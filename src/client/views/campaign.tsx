@@ -24,8 +24,11 @@ import {
   correctionRecordKey,
   correctionRecordTestId,
   correctionSaveBlockReason,
+  carryingSummary,
   correctionStatusOptions,
+  correctionTimePartOptions,
   formatPressureClock,
+  sceneTimeLabel,
   generateRequestId,
   getCorrectionDraft,
   groupQuestsByStatus,
@@ -428,6 +431,7 @@ export function CampaignView({
       }));
     }
     if (descriptor.optionSource === "factKind") return correctionFactKindOptions();
+    if (descriptor.optionSource === "timePart") return correctionTimePartOptions();
     if (descriptor.optionSource === "yesNo") {
       return [
         { value: "true", label: "Yes" },
@@ -803,6 +807,9 @@ export function CampaignView({
           <ul className="tavola-card-list" data-testid="world-list">
             <li className="tavola-card" data-testid="scene-record">
               <h4>Scene</h4>
+              <p data-testid="scene-time">
+                <span className="tavola-label">Time:</span> {sceneTimeLabel(snapshot.scene.time)}
+              </p>
               <p>
                 <span className="tavola-label">Location:</span> {snapshot.scene.location}
               </p>
@@ -812,9 +819,14 @@ export function CampaignView({
                   ? snapshot.scene.presentIds.map(npcLabel).join(", ")
                   : "Nobody"}
               </p>
+              <p data-testid="carrying-line">
+                <span className="tavola-label">Carrying:</span> {carryingSummary(snapshot.facts)}
+              </p>
               {renderCorrection("scene", "", {
                 location: snapshot.scene.location,
                 presentIds: snapshot.scene.presentIds.join(", "),
+                day: String(snapshot.scene.time.day),
+                part: snapshot.scene.time.part,
               })}
             </li>
             {!gmNotesOn && gating.worldHint ? (

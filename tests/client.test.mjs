@@ -20,6 +20,10 @@ import {
   branchAvailable,
   buildCorrectionEdit,
   buildSettingsConnectionPatch,
+  carryingSummary,
+  correctionTimePartOptions,
+  playerCarryingLine,
+  sceneTimeLabel,
   buildSettingsFieldPatch,
   buildSettingsPlanConnectionPatch,
   buildSettingsRecordsConnectionPatch,
@@ -3736,4 +3740,34 @@ test("GM prompt size text keeps character and provider token counts separate", (
     waitingDisplay(0, null, true, { phase: "planning", status: "running" }).phaseLabel,
     "Planning the story",
   );
+});
+
+test("scene card shows in-world time and Carrying, and scene corrections include Day and Part", () => {
+  assert.equal(sceneTimeLabel({ day: 2, part: "evening" }), "Day 2, evening");
+  const facts = [
+    { id: "fact:1", text: "a lockpick roll", kind: "possession", status: "active" },
+    { id: "fact:2", text: "a dark cloak", kind: "possession", status: "active" },
+    { id: "fact:3", text: "a glass marble", kind: "possession", status: "closed" },
+    { id: "fact:4", text: "The ferryman watches.", kind: "scene", status: "active" },
+  ];
+  assert.equal(carryingSummary(facts), "a lockpick roll; a dark cloak");
+  assert.equal(playerCarryingLine(facts), "Carrying: a lockpick roll; a dark cloak");
+  assert.equal(carryingSummary([facts[2]]), "nothing");
+  assert.equal(playerCarryingLine([facts[2]]), "Carrying: nothing");
+  const fields = correctionFields("scene");
+  assert.equal(fields.find((field) => field.field === "day")?.label, "Day");
+  const partField = fields.find((field) => field.field === "part");
+  assert.equal(partField?.label, "Part");
+  assert.equal(partField?.control, "select");
+  assert.equal(partField?.optionSource, "timePart");
+  assert.deepEqual(
+    correctionTimePartOptions().map((option) => option.value),
+    ["morning", "afternoon", "evening", "night"],
+  );
+  const base = { location: "Dock", presentIds: "player", day: "2", part: "evening" };
+  assert.deepEqual(buildCorrectionEdit("scene", "", base, { ...base, day: "3", part: "morning" }), {
+    kind: "scene",
+    changes: { day: 3, part: "morning" },
+  });
+  assert.equal(buildCorrectionEdit("scene", "", base, { ...base }), null);
 });

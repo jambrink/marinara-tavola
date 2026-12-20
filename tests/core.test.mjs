@@ -27,13 +27,14 @@ import {
   fitSideMessages,
   NARRATOR_SYSTEM_TEMPLATE,
   normalizeNarratorProse,
+  promptCharactersOf,
   PROMPT_SYSTEM_CAPS,
   recapFromProse,
   RECORDS_SYSTEM_TEXT,
   repairTurn,
   UNKNOWN_SIDE_PROMPT_CHARACTER_BUDGET,
 } from "../src/core/prompt.ts";
-import { createEmptyWorldSnapshot, WORLD_SCHEMA_VERSION } from "../src/core/world.ts";
+import { createEmptyWorldSnapshot, carryingLine, WORLD_SCHEMA_VERSION } from "../src/core/world.ts";
 import { PROGRESS_SCHEMA_VERSION } from "../src/core/progress.ts";
 import { TURN_SCHEMA_VERSION } from "../src/core/turn.ts";
 import { RULES_VERSION } from "../src/core/rules.ts";
@@ -796,7 +797,7 @@ test("Narrator notes label fact links without raw record ids", () => {
       {
         id: "fact:3",
         text: "The ferryman holds the key.",
-        kind: "possession",
+        kind: "condition",
         aboutId: "fact:1",
         status: "active",
       },
@@ -1138,4 +1139,122 @@ test("JSON extraction and fence stripping stay strict", () => {
   assert.equal(classifyCompletion("{}", "stop").kind, "ok");
   assert.equal(classifyCompletion("not json", "stop").kind, "format");
   assert.equal(classifyCompletion("{}", "length").kind, "capacity");
+});
+
+test("save and backup versions are 12 only", () => {
+  assert.equal(SAVE_VERSION, 12);
+  assert.equal(BACKUP_FORMAT_VERSION, 12);
+  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [12]);
+});
+
+test("Carrying line is closed, code-built, and kept by Narrator, Records, and decision fits", () => {
+  const empty = createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 3, rulesVersion: SAVE_VERSION });
+  const state = {
+    ...empty,
+    scene: { location: "River dock", presentIds: ["player"] },
+    time: { day: 2, part: "evening" },
+    facts: [
+      { id: "fact:1", text: "Lily carries a lockpick roll", kind: "possession", status: "active" },
+      { id: "fact:2", text: "a dark cloak", kind: "possession", status: "active" },
+      { id: "fact:3", text: "a glass marble", kind: "possession", status: "closed" },
+      { id: "fact:4", text: "The ferryman watches.", kind: "scene", status: "active" },
+    ],
+  };
+  assert.equal(
+    carryingLine(state),
+    "Carrying (complete list): Lily carries a lockpick roll; a dark cloak. Nothing else; anything not listed, including money, is not carried.",
+  );
+  assert.equal(
+    carryingLine({ facts: [state.facts[2], state.facts[3]] }),
+    "Carrying (complete list): nothing. Anything not listed, including money, is not carried.",
+  );
+  const campaignDoc = campaign();
+  const narratorInput = {
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: Array.from({ length: 6 }, (_, index) => ({
+      storyPoint: index + 1,
+      prose: `Earlier prose ${index + 1}.`,
+      recap: `Earlier recap ${index + 1}.`,
+    })),
+    action: { kind: "do", text: "Check the purse." },
+  };
+  const decisionInput = {
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [{ storyPoint: 2, prose: "Prior prose." }],
+    action: { kind: "do", text: "Check the purse." },
+  };
+  const recordsInput = {
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "You check the purse.",
+    action: { kind: "do", text: "Check the purse." },
+  };
+  const narratorText = buildNarratorMessages(narratorInput)
+    .map((message) => message.content)
+    .join("\n");
+  const decisionText = buildDecisionMessages(decisionInput)
+    .map((message) => message.content)
+    .join("\n");
+  const recordsText = buildRecordsMessages(recordsInput)
+    .map((message) => message.content)
+    .join("\n");
+  for (const text of [narratorText, decisionText, recordsText]) {
+    assert.ok(text.includes(carryingLine(state)), "carrying line present");
+    assert.ok(text.includes("Now: day 2, evening."), "time present");
+    assert.equal((text.match(/Lily carries a lockpick roll/gu) ?? []).length, 1, "possession once");
+    assert.equal(text.includes("a glass marble"), false, "closed possession left out");
+    assert.ok(text.includes("The ferryman watches."), "other facts stay listed");
+  }
+  const narratorInitial = promptCharactersOf(buildNarratorMessages(narratorInput));
+  const narratorFit = fitNarratorMessages(narratorInput, narratorInitial - 1);
+  assert.equal(narratorFit.ok, true, JSON.stringify(narratorFit));
+  const narratorFitted = narratorFit.messages.map((message) => message.content).join("\n");
+  assert.ok(narratorFitted.includes(carryingLine(state)));
+  assert.ok(narratorFitted.includes("Now: day 2, evening."));
+  for (const [name, input, fit] of [
+    [
+      "decision",
+      decisionInput,
+      fitSideMessages(decisionInput, {
+        maxCharacters: promptCharactersOf(buildDecisionMessages(decisionInput)) - 1,
+      }),
+    ],
+    [
+      "records",
+      recordsInput,
+      fitSideMessages(recordsInput, {
+        maxCharacters: promptCharactersOf(buildRecordsMessages(recordsInput)) - 1,
+      }),
+    ],
+  ]) {
+    assert.equal(fit.ok, true, name);
+    const fittedText = fit.messages.map((message) => message.content).join("\n");
+    assert.ok(fittedText.includes(carryingLine(state)), `${name} carrying`);
+    assert.ok(fittedText.includes("Now: day 2, evening."), `${name} time`);
+  }
+  const openingNarrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: empty,
+    opening: true,
+    recentTurns: [],
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(openingNarrator.includes("Carrying (complete list)"), false);
+  const openingRecords = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: empty,
+    opening: true,
+    prose: "The dock wakes.",
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(openingRecords.includes("Carrying (complete list)"), false);
 });

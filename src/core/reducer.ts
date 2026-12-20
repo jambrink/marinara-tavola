@@ -39,6 +39,7 @@ import {
 import type { RegenerationPolicy } from "./regenerate.ts";
 import {
   WORLD_SCHEMA_VERSION,
+  advanceWorldTime,
   clonePendingMove,
   isSceneScopedFact,
   pressureMoveFor,
@@ -53,6 +54,7 @@ import {
   type WorldPressure,
   type WorldQuest,
   type WorldSnapshot,
+  type WorldTime,
 } from "./world.ts";
 import {
   openingPlanFromDraft,
@@ -416,6 +418,10 @@ export function reduceSnapshotResponse(
   const facts: WorldFact[] = parent.facts.map((entry) => ({ ...entry }));
   const parentFactIds = new Set(parent.facts.map((entry) => entry.id));
   let scene = { location: parent.scene.location, presentIds: [...parent.scene.presentIds] };
+  let time: WorldTime =
+    options.kind === "opening"
+      ? { day: 1, part: "morning" }
+      : { day: parent.time.day, part: parent.time.part };
 
   const idMap = new Map<string, string>();
   const operations: ValidatedChanges = {
@@ -1063,6 +1069,24 @@ export function reduceSnapshotResponse(
         location: response.changes.scene.location,
         presentIds: present ?? [...parent.scene.presentIds],
       };
+      if (response.changes.scene.time) {
+        if (options.kind === "opening") {
+          time = { day: 1, part: response.changes.scene.time.part };
+        } else {
+          const next = advanceWorldTime(time, response.changes.scene.time);
+          if (next === null) {
+            notices.push(
+              makeNotice(
+                "time_invalid",
+                "changes.scene.time",
+                "The time change passed Day 9999 and was dropped.",
+              ),
+            );
+          } else {
+            time = next;
+          }
+        }
+      }
     }
   }
 
@@ -1567,6 +1591,7 @@ export function reduceSnapshotResponse(
     pressures,
     facts,
     scene,
+    time,
     pendingCheck,
     pendingMove: effectState.pendingMove,
     carriedEvents: effectState.carriedEvents,

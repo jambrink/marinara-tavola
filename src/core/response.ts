@@ -1,5 +1,5 @@
 import { codePointLength, codePointsAtMost } from "./canonical.ts";
-import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
+import { isIntegerInRange, isPlainObject, issue, type ValidationIssue } from "./issues.ts";
 import {
   FACT_ID_PATTERN,
   FACT_KINDS,
@@ -33,6 +33,7 @@ import {
   stripOneWrappingQuotePair,
   truncateModelText,
 } from "./text.ts";
+import { TIME_DAYS_MAX, TIME_PARTS, type TimePart } from "./world.ts";
 
 export interface ValidatedNpcCreate {
   op: "create";
@@ -132,10 +133,16 @@ export interface ValidatedPressureUpdate {
   };
 }
 
+export interface ValidatedSceneTime {
+  part: TimePart;
+  days?: number;
+}
+
 export interface ValidatedSceneChange {
   location: string;
   present?: string[];
   newScene?: boolean;
+  time?: ValidatedSceneTime;
 }
 
 export interface ValidatedThreadChanges {
@@ -268,7 +275,8 @@ const QUEST_UPDATE_KEYS = ["op", "id", "changes"] as const;
 const FACT_ADD_KEYS = ["op", "text", "kind", "about"] as const;
 const FACT_CLOSE_KEYS = ["op", "id"] as const;
 const PRESSURE_CHANGE_KEYS = ["status"] as const;
-const SCENE_KEYS = ["location", "present", "newScene"] as const;
+const SCENE_KEYS = ["location", "present", "newScene", "time"] as const;
+const SCENE_TIME_KEYS = ["part", "days"] as const;
 
 interface StoredRecord {
   status?: string;
@@ -1137,6 +1145,10 @@ function parseScene(
   let location = fallbackLocation;
   let present: string[] | undefined;
   let newScene: boolean | undefined;
+  let time: ValidatedSceneTime | undefined;
+  const rejectTime = (path: string, message: string) => {
+    norm.notices.push(makeNotice("time_invalid", path, message));
+  };
   if (isPlainObject(raw)) {
     if (hasProtectedKey(raw, SCENE_KEYS)) {
       norm.dropped("records.scene", "A scene with a protected field was removed.");
@@ -1195,6 +1207,36 @@ function parseScene(
       } else if (raw.newScene === null) {
         norm.normalized("records.scene.newScene", "An optional null field was omitted.");
       }
+      if (Object.prototype.hasOwnProperty.call(raw, "time") && raw.time !== undefined && raw.time !== null) {
+        const timePath = "records.scene.time";
+        if (!isPlainObject(raw.time)) {
+          rejectTime(timePath, "The scene time is not valid and the time change was dropped.");
+        } else {
+          const extraKey = Object.keys(raw.time).find(
+            (key) => !(SCENE_TIME_KEYS as readonly string[]).includes(key),
+          );
+          if (extraKey !== undefined) {
+            rejectTime(timePath, "The scene time has an extra field and the time change was dropped.");
+          } else {
+            const rawPart = raw.time.part;
+            const partOk = typeof rawPart === "string" && (TIME_PARTS as readonly string[]).includes(rawPart);
+            if (!partOk) {
+              rejectTime(`${timePath}.part`, "The time part is not valid and the time change was dropped.");
+            } else if (context.opening) {
+              time = { part: rawPart as TimePart };
+            } else if (raw.time.days === undefined || raw.time.days === null) {
+              time = { part: rawPart as TimePart };
+            } else if (!isIntegerInRange(raw.time.days, 0, TIME_DAYS_MAX)) {
+              rejectTime(
+                `${timePath}.days`,
+                "Days must be an integer from 0 to 30 and the time change was dropped.",
+              );
+            } else {
+              time = { part: rawPart as TimePart, days: raw.time.days as number };
+            }
+          }
+        }
+      }
     }
   } else {
     norm.dropped("records.scene.location", "The scene was not valid, so the previous location was kept.");
@@ -1203,6 +1245,7 @@ function parseScene(
     location,
     ...(present !== undefined ? { present } : {}),
     ...(newScene === true ? { newScene: true } : {}),
+    ...(time !== undefined ? { time } : {}),
   };
 }
 

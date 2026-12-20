@@ -3108,3 +3108,114 @@ test("Records progress or linked quest activity wakes an idle side thread into t
     ["thread:1", "thread:2"],
   );
 });
+
+test("in-world time advances from Records only when prose shows time passing", () => {
+  const advance = (time, proposal) => {
+    const parent = baseParent({ time });
+    const { reduced } = reduceActRaw(
+      parent,
+      records({ scene: { location: "Dock", present: [], time: proposal } }),
+    );
+    return reduced.snapshot.time;
+  };
+  assert.deepEqual(advance({ day: 3, part: "evening" }, { part: "morning" }), {
+    day: 4,
+    part: "morning",
+  });
+  assert.deepEqual(advance({ day: 3, part: "evening" }, { part: "evening", days: 1 }), {
+    day: 4,
+    part: "evening",
+  });
+  assert.deepEqual(advance({ day: 3, part: "night" }, { part: "afternoon", days: 5 }), {
+    day: 8,
+    part: "afternoon",
+  });
+  assert.deepEqual(advance({ day: 3, part: "morning" }, { part: "afternoon" }), {
+    day: 3,
+    part: "afternoon",
+  });
+  assert.deepEqual(advance({ day: 3, part: "morning" }, { part: "morning" }), {
+    day: 3,
+    part: "morning",
+  });
+  const unchanged = reduceActRaw(baseParent({ time: { day: 3, part: "evening" } }), records());
+  assert.deepEqual(unchanged.reduced.snapshot.time, { day: 3, part: "evening" });
+
+  const pastMaxParent = baseParent({ time: { day: 9999, part: "evening" } });
+  const pastMax = reduceActRaw(
+    pastMaxParent,
+    records({ scene: { location: "Dock", present: [], time: { part: "morning" } } }),
+  );
+  assert.deepEqual(pastMax.reduced.snapshot.time, { day: 9999, part: "evening" });
+  assert.ok(pastMax.reduced.notices.some((notice) => notice.code === "time_invalid"));
+
+  const badPartParent = baseParent({ time: { day: 3, part: "evening" } });
+  const badPartValidation = validateFor(
+    badPartParent,
+    records({ scene: { location: "Dock", present: [], time: { part: "noon" } } }),
+  );
+  assert.equal(badPartValidation.value.changes.scene.time, undefined);
+  assert.ok(badPartValidation.notices.some((notice) => notice.code === "time_invalid"));
+  const extraKeyValidation = validateFor(
+    badPartParent,
+    records({ scene: { location: "Dock", present: [], time: { part: "morning", extra: true } } }),
+  );
+  assert.equal(extraKeyValidation.value.changes.scene.time, undefined);
+  assert.ok(extraKeyValidation.notices.some((notice) => notice.code === "time_invalid"));
+  const tooManyDays = validateFor(
+    badPartParent,
+    records({ scene: { location: "Dock", present: [], time: { part: "morning", days: 31 } } }),
+  );
+  assert.equal(tooManyDays.value.changes.scene.time, undefined);
+  assert.ok(tooManyDays.notices.some((notice) => notice.code === "time_invalid"));
+  const acceptedTime = validateFor(
+    badPartParent,
+    records({ scene: { location: "Dock", present: [], time: { part: "morning", days: 2 } } }),
+  );
+  assert.deepEqual(acceptedTime.value.changes.scene.time, { part: "morning", days: 2 });
+
+  const failedParent = baseParent({ time: { day: 3, part: "evening" } });
+  const failed = reduceActRaw(
+    failedParent,
+    records({ scene: { location: "Dock", present: [], time: { part: "morning" } } }),
+    { recordsFailed: true },
+  );
+  assert.deepEqual(failed.reduced.snapshot.time, { day: 3, part: "evening" });
+
+  const openingParent = createEmptyWorldSnapshot({
+    rngKey: RNG,
+    storyPoint: 1,
+    rulesVersion: SAVE_VERSION,
+  });
+  const openingDefault = openingOutcome({
+    raw: records(),
+    probeId: "req-open-default",
+    rngKey: RNG,
+    parent: openingParent,
+    storyPoint: 1,
+    rulesVersion: SAVE_VERSION,
+  });
+  assert.equal(openingDefault.ok, true, JSON.stringify(openingDefault));
+  assert.deepEqual(openingDefault.snapshot.time, { day: 1, part: "morning" });
+  const openingPart = openingOutcome({
+    raw: records({ scene: { location: "Dock", present: [], time: { part: "evening", days: 5 } } }),
+    probeId: "req-open-part",
+    rngKey: RNG,
+    parent: openingParent,
+    storyPoint: 1,
+    rulesVersion: SAVE_VERSION,
+  });
+  assert.equal(openingPart.ok, true, JSON.stringify(openingPart));
+  assert.deepEqual(openingPart.snapshot.time, { day: 1, part: "evening" });
+});
+
+test("scene correction edits day and part within bounds", () => {
+  const parent = baseParent({ time: { day: 3, part: "evening" } });
+  const changed = applyCorrection(parent, [{ kind: "scene", changes: { day: 4, part: "morning" } }]);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.deepEqual(changed.snapshot.time, { day: 4, part: "morning" });
+  for (const changes of [{ day: 0 }, { day: 10000 }, { day: 1.5 }, { part: "noon" }]) {
+    const bad = applyCorrection(parent, [{ kind: "scene", changes }]);
+    assert.equal(bad.ok, false, JSON.stringify(changes));
+  }
+});

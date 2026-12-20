@@ -83,6 +83,7 @@ function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
     })),
     facts: snapshot.facts.map((entry) => ({ ...entry })),
     scene: { location: snapshot.scene.location, presentIds: [...snapshot.scene.presentIds] },
+    time: { day: snapshot.time.day, part: snapshot.time.part },
     pendingCheck: snapshot.pendingCheck === null ? null : clonePendingCheck(snapshot.pendingCheck),
     pendingMove: snapshot.pendingMove === null ? null : clonePendingMove(snapshot.pendingMove),
     carriedEvents: snapshot.carriedEvents.map((entry) => ({ ...entry })),

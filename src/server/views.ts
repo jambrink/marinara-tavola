@@ -37,6 +37,7 @@ import type {
   WorldQuest,
   WorldScene,
   WorldSnapshot,
+  WorldTime,
 } from "../core/world.ts";
 import { isSceneScopedFact } from "../core/world.ts";
 
@@ -88,6 +89,7 @@ export interface PublicFactView {
 export interface PublicSceneView {
   location: string;
   presentIds: string[];
+  time: WorldTime;
 }
 
 export interface PublicWorldSnapshot {
@@ -514,10 +516,11 @@ function publicFactView(fact: WorldFact): PublicFactView {
   };
 }
 
-function publicSceneView(scene: WorldScene): PublicSceneView {
+function publicSceneView(scene: WorldScene, time: WorldTime): PublicSceneView {
   return {
     location: scene.location,
     presentIds: [...scene.presentIds],
+    time: { day: time.day, part: time.part },
   };
 }
 
@@ -566,7 +569,7 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
     npcs: snapshot.npcs.map(publicNpcView),
     quests: snapshot.quests.map(publicQuestView),
     facts: snapshot.facts.filter((fact) => isPublicFact(fact, snapshot)).map(publicFactView),
-    scene: publicSceneView(snapshot.scene),
+    scene: publicSceneView(snapshot.scene, snapshot.time),
     pendingCheck: snapshot.pendingCheck === null ? null : publicCheckView(snapshot.pendingCheck),
   };
 }

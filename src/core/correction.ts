@@ -24,7 +24,16 @@ import {
 import { clonePendingCheck } from "./check.ts";
 import { pendingPressureIds } from "./reducer.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
-import { clonePendingMove, validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
+import {
+  TIME_DAY_MAX,
+  TIME_DAY_MIN,
+  TIME_PARTS,
+  clonePendingMove,
+  validateWorldSnapshot,
+  type TimePart,
+  type WorldSnapshot,
+  type WorldTime,
+} from "./world.ts";
 
 // Player corrections use one typed edit per record:
 //   { kind: "npc" | "quest" | "pressure" | "fact", id, changes: { field: value } }
@@ -97,6 +106,8 @@ export interface FactCorrectionChanges {
 export interface SceneCorrectionChanges {
   location?: string;
   presentIds?: string[];
+  day?: number;
+  part?: TimePart;
 }
 
 export interface NpcCorrectionEdit {
@@ -157,7 +168,7 @@ const NPC_FIELDS = [
 const QUEST_FIELDS = ["giver", "involved", "objective", "pressureId", "stakes", "status", "title"] as const;
 const PRESSURE_FIELDS = ["consequence", "goal", "name", "sign", "status"] as const;
 const FACT_FIELDS = ["kind", "status", "text"] as const;
-const SCENE_FIELDS = ["location", "presentIds"] as const;
+const SCENE_FIELDS = ["day", "location", "part", "presentIds"] as const;
 
 const KIND_FIELDS: Record<CorrectionRecordKind, readonly string[]> = {
   npc: NPC_FIELDS,
@@ -493,6 +504,25 @@ function validateFields(
         if (valid) built.presentIds = list;
       }
     }
+    if ("day" in rawChanges) {
+      fieldCount += 1;
+      const value = rawChanges.day;
+      if (
+        typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < TIME_DAY_MIN ||
+        value > TIME_DAY_MAX
+      ) {
+        errors.push(issue(`${recordPath}.day`, "range", "Day must be an integer from 1 to 9999."));
+      } else {
+        built.day = value;
+      }
+    }
+    if ("part" in rawChanges) {
+      fieldCount += 1;
+      const value = checkEnum(rawChanges.part, `${recordPath}.part`, TIME_PARTS, errors);
+      if (value !== undefined) built.part = value;
+    }
   }
 
   if (fieldCount === 0) {
@@ -668,6 +698,7 @@ export function applyValidatedCorrection(
   }));
   const facts = parent.facts.map((entry) => ({ ...entry }));
   const scene = { location: parent.scene.location, presentIds: [...parent.scene.presentIds] };
+  const time: WorldTime = { day: parent.time.day, part: parent.time.part };
   for (const edit of edits) {
     if (edit.kind === "npc") {
       const record = npcs.find((entry) => entry.id === edit.id);
@@ -724,6 +755,8 @@ export function applyValidatedCorrection(
     } else if (edit.kind === "scene") {
       if (edit.changes.location !== undefined) scene.location = edit.changes.location;
       if (edit.changes.presentIds !== undefined) scene.presentIds = [...edit.changes.presentIds];
+      if (edit.changes.day !== undefined) time.day = edit.changes.day;
+      if (edit.changes.part !== undefined) time.part = edit.changes.part;
     }
   }
   return {
@@ -738,6 +771,7 @@ export function applyValidatedCorrection(
     pressures,
     facts,
     scene,
+    time,
     pendingCheck: parent.pendingCheck === null ? null : clonePendingCheck(parent.pendingCheck),
     pendingMove: parent.pendingMove === null ? null : clonePendingMove(parent.pendingMove),
     carriedEvents: parent.carriedEvents.map((entry) => ({ ...entry })),
