@@ -1031,11 +1031,11 @@ export class TurnPipeline {
       guardHeadTurnId = parentId;
       rewindHeadId = parentId;
       parentSnapshot = parentRead.turn.stateAfter;
+      pathNodes = pathNodesFromHead(progress, parentId);
       parentChapterReplanPressureId =
         targetNode.kind === "roll" || targetNode.kind === "back_off"
-          ? (parentRead.turn.chapterReplanCopy?.pressureCreate?.id ?? null)
+          ? await this.chapterReplanPressureIdForAncestor(campaignId, pathNodes, parentId, parentRead.turn)
           : null;
-      pathNodes = pathNodesFromHead(progress, parentId);
       storyPoint = targetNode.storyPoint;
       rulesVersion = targetTurn.rulesVersion;
       action =
@@ -1687,6 +1687,32 @@ export class TurnPipeline {
     };
   }
 
+  // Roll and Back off read the chapter-Replan-created pressure id from the
+  // nearest non-correction ancestor. A correction keeps the pending check and
+  // clears its own chapter Replan copy, so skipping corrections keeps the guard
+  // through any correction chain. A direct parent resolves to the same Turn.
+  private async chapterReplanPressureIdForAncestor(
+    campaignId: string,
+    pathNodes: readonly ProgressNode[],
+    parentId: string,
+    knownParent: TurnDocument,
+  ): Promise<string | null> {
+    const ancestor = skipAncestor(pathNodes, parentId);
+    if (ancestor === null) return null;
+    let ancestorTurn: TurnDocument | null = null;
+    if (ancestor.turnId === knownParent.id && knownParent.campaignId === campaignId) {
+      ancestorTurn = knownParent;
+    } else {
+      try {
+        const read = await this.store.readTurn(ancestor.turnId);
+        if (read.ok && read.turn.campaignId === campaignId) ancestorTurn = read.turn;
+      } catch {
+        ancestorTurn = null;
+      }
+    }
+    return ancestorTurn?.chapterReplanCopy?.pressureCreate?.id ?? null;
+  }
+
   private async loadHeadTurn(
     campaignId: string,
     headNode: ProgressNode,
@@ -1765,6 +1791,11 @@ export class TurnPipeline {
     const storyPoint = headTurn.stateAfter.storyPoint + 1;
     const rulesVersion = headTurn.stateAfter.rulesVersion;
     const initialPhase = this.initialPhaseFor(kind, headTurn.stateAfter, storyPoint, rulesVersion);
+    const pathNodes = pathNodesFromHead(progress, headNode.turnId);
+    const parentChapterReplanPressureId =
+      kind === "roll" || kind === "back_off"
+        ? await this.chapterReplanPressureIdForAncestor(campaignId, pathNodes, headNode.turnId, headTurn)
+        : null;
 
     const resolved = await resolveNarratorModel(this.languageModels, this.logger, campaign);
     if (!resolved.ok) return resolved.result;
@@ -1848,12 +1879,9 @@ export class TurnPipeline {
       requestedAt: startedAt,
       kind,
       parentSnapshot: headTurn.stateAfter,
-      parentChapterReplanPressureId:
-        kind === "roll" || kind === "back_off"
-          ? (headTurn.chapterReplanCopy?.pressureCreate?.id ?? null)
-          : null,
+      parentChapterReplanPressureId,
       action: requestTuple.kind === "act" ? requestTuple.action : null,
-      pathNodes: pathNodesFromHead(progress, headNode.turnId),
+      pathNodes,
     };
 
     const created = this.jobs.createTurnJob({

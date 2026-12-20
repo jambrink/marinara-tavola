@@ -1750,6 +1750,174 @@ test("host Roll on a chapter Replan act gets the parent chapter pressure id into
   );
 });
 
+async function setupChapterReplanCheck(t, resolvingRecords) {
+  const replanCalls = [];
+  const records = (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+    if (/Turn type:\s*(roll|back off)/u.test(user)) return resolvingRecords();
+    if (/- thread:1: Main thread \(finale\)/u.test(user)) {
+      return recordsReply({ recap: "Chapter ends.", closedThreads: ["thread:1"], usedComplication: false });
+    }
+    return recordsReply({ recap: "The ferryman answers." });
+  };
+  const decision = (messages) => {
+    const text = messages.map((message) => message.content).join("\n");
+    return text.includes("PLAYER ACTION (Do): Begin chapter 2.")
+      ? decisionCheckReply({ tier: "easy" })
+      : decisionReply(null);
+  };
+  const replan = (messages) => {
+    replanCalls.push(messages);
+    const text = messages.map((message) => message.content).join("\n");
+    if (!/Chapter Replan:/u.test(text)) return { content: "not json", finishReason: "stop" };
+    return responseOk({
+      threads: [
+        {
+          title: "Next chapter main",
+          objective: "Follow the storm.",
+          lead: "A harbor bell",
+          secret: "HIDDEN_NEXT_SECRET",
+          turn: "HIDDEN_NEXT_TURN",
+          conclusion: "HIDDEN_NEXT_CONCLUSION",
+        },
+      ],
+      pressures: [
+        {
+          name: "Harbor Storm",
+          goal: "Break the harbor wall.",
+          sign: "The sky turns green.",
+          consequence: "The harbor floods.",
+          moves: ["Rain falls.", "The wall cracks.", "The quay floods.", "The harbor floods."],
+        },
+      ],
+    });
+  };
+  const { chat, counts } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decision],
+    records: [records],
+    replan: [replan],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const openingRecord = host.documents.peek(opening.turnId);
+  const openingData = structuredClone(openingRecord.data);
+  openingData.stateAfter.plan.threads[0].stage = "finale";
+  const updatedOpening = await host.documents.store.update({
+    id: opening.turnId,
+    packageId: "tavola",
+    expectedRevision: openingRecord.revision,
+    name: openingRecord.name,
+    description: openingRecord.description,
+    data: openingData,
+    updatedAt: openingRecord.updatedAt,
+  });
+  assert.notEqual(updatedOpening, null);
+  const closing = await commitAct(host, campaignId, "req-close-chapter", opening.requestId, {
+    kind: "do",
+    text: "Close the main thread.",
+  });
+  assert.equal(host.documents.peek(closing.turnId).data.chapterEnd, 1);
+  const chapterAct = await commitAct(host, campaignId, "req-chapter-act", closing.requestId, {
+    kind: "do",
+    text: "Begin chapter 2.",
+  });
+  const chapterTurn = host.documents.peek(chapterAct.turnId).data;
+  assert.equal(chapterTurn.chapterReplanCopy?.mode, "replan");
+  assert.equal(chapterTurn.chapterReplanCopy?.pressureCreate?.id, "pressure:1");
+  const pending = chapterTurn.stateAfter.pendingCheck;
+  assert.notEqual(pending, null);
+  assert.equal(pending.offer.pressureId ?? null, null);
+  assert.equal(replanCalls.length, 1);
+  return { host, campaignId, chapterAct, pending, counts, replanCalls };
+}
+
+test("chapter Replan pressure guard survives a correction before Roll, Back off, and a regenerated Roll", async (t) => {
+  const replanBlocked = "A pressure created by the current chapter Replan cannot change status yet.";
+  const resolvingRecords = () => recordsReply({ pressures: [{ id: "pressure:1", status: "dormant" }] });
+  for (const kind of ["roll", "back_off"]) {
+    const { host, campaignId, chapterAct, pending, counts, replanCalls } = await setupChapterReplanCheck(
+      t,
+      resolvingRecords,
+    );
+    const firstCorrectionId = `req-corr-${kind}`;
+    const firstCorrected = await commitCorrection(host, campaignId, firstCorrectionId, chapterAct.requestId, [
+      { kind: "scene", changes: { location: "Dock office" } },
+    ]);
+    assert.equal(firstCorrected.status, "committed", kind);
+    const firstCorrectionTurn = host.documents.peek(firstCorrected.turnId).data;
+    assert.equal(firstCorrectionTurn.kind, "correction", kind);
+    assert.equal(firstCorrectionTurn.chapterReplanCopy, null, kind);
+    assert.equal(firstCorrectionTurn.stateAfter.pendingCheck?.id, pending.id, kind);
+    const correctionId = `req-corr-chain-${kind}`;
+    const corrected = await commitCorrection(host, campaignId, correctionId, firstCorrectionId, [
+      { kind: "scene", changes: { location: "The lock office" } },
+    ]);
+    assert.equal(corrected.status, "committed", kind);
+    const correctionTurn = host.documents.peek(corrected.turnId).data;
+    assert.equal(correctionTurn.kind, "correction", kind);
+    assert.equal(correctionTurn.parentId, firstCorrected.turnId, kind);
+    assert.equal(correctionTurn.chapterReplanCopy, null, kind);
+    assert.equal(correctionTurn.stateAfter.pendingCheck?.id, pending.id, kind);
+    const replanBefore = counts.replan;
+    const decisionBefore = counts.decision;
+    const resolving =
+      kind === "roll"
+        ? await commitRoll(host, campaignId, "req-resolve-roll", correctionId, pending.id)
+        : await commitBackOff(host, campaignId, "req-resolve-back-off", correctionId, pending.id);
+    const resolvingTurn = host.documents.peek(resolving.turnId).data;
+    assert.equal(resolvingTurn.kind, kind, kind);
+    assert.equal(resolvingTurn.parentId, corrected.turnId, kind);
+    assert.equal(resolvingTurn.stateAfter.pendingCheck, null, kind);
+    assert.equal(counts.replan, replanBefore, `${kind} makes no new Planning call`);
+    assert.equal(counts.decision, decisionBefore, `${kind} makes no new decision call`);
+    assert.equal(replanCalls.length, 1, kind);
+    const resolvingRejections = resolvingTurn.notices.filter(
+      (notice) => notice.code === "operation_rejected",
+    );
+    assert.equal(resolvingRejections.length, 1, `${kind} blocks only the chapter Replan pressure`);
+    assert.ok(
+      resolvingRejections.some(
+        (notice) => notice.path === "changes.pressures[0].changes.status" && notice.message === replanBlocked,
+      ),
+      `${kind} rejects the chapter Replan pressure dormancy: ${JSON.stringify(resolvingTurn.notices)}`,
+    );
+    assert.deepEqual(resolvingTurn.operations.pressures, [], kind);
+    const chapterPressure = resolvingTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+    assert.equal(chapterPressure?.status, "active", kind);
+    assert.equal(chapterPressure?.recordsDormantAct, null, kind);
+    if (kind !== "roll") continue;
+    const regen = await commitRegenerate(
+      host,
+      campaignId,
+      "req-regen-corrected-roll",
+      resolving.turnId,
+      resolving.requestId,
+    );
+    const regenTurn = host.documents.peek(regen.turnId).data;
+    assert.equal(regenTurn.request.regenerateTargetRequestId, resolving.requestId);
+    assert.equal(regenTurn.planCall, null);
+    assert.equal(regenTurn.chapterReplanCopy, null);
+    assert.equal(counts.replan, replanBefore, "regenerated Roll makes no Planning call");
+    assert.equal(counts.decision, decisionBefore, "regenerated Roll makes no decision call");
+    const regenRejections = regenTurn.notices.filter((notice) => notice.code === "operation_rejected");
+    assert.equal(regenRejections.length, 1, "regenerated Roll blocks only the chapter Replan pressure");
+    assert.ok(
+      regenRejections.some(
+        (notice) => notice.path === "changes.pressures[0].changes.status" && notice.message === replanBlocked,
+      ),
+      `regenerated Roll rejects the chapter Replan pressure dormancy: ${JSON.stringify(regenTurn.notices)}`,
+    );
+    assert.deepEqual(regenTurn.operations.pressures, []);
+    const regenPressure = regenTurn.stateAfter.pressures.find((entry) => entry.id === "pressure:1");
+    assert.equal(regenPressure?.status, "active");
+    assert.equal(regenPressure?.recordsDormantAct, null);
+  }
+});
+
 test("an unreadable active-branch ancestor suppresses opening-area scenery while history loading continues", async (t) => {
   const { chat } = makeChat({
     records: [openingRecordsReply(), recordsReply({ recap: "One." }), recordsReply({ recap: "Two." })],

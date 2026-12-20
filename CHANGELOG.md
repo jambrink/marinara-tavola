@@ -24,7 +24,7 @@ This beta adds a Planning Connection, changes fact retention and side-thread han
 
 - Records cannot close a side thread directly with `closedThreads`. Tavola ignores a non-main ID that no terminal linked quest closes and shows **Records closed a side thread. The close was ignored.** A side thread closes through its linked quests when the last linked quest becomes terminal, or at a Replan.
 - The per-turn Records line asks Records to put only the main thread in `closedThreads` when the turn prose settles it. It forbids activation of the main quest. It says to activate a side quest when the player pursues it, and to resolve, fail, or abandon a side quest only when the turn prose ends its objective or the player drops it.
-- Each plan thread has `addedAct`. A side thread leaves the Narrator `STORY PLAN` after 8 acts without progress, a push, its creation, or a new chapter. It stays in the plan unchanged. Records still receives all live thread labels, and a later progress record returns the thread to the Narrator. A pushed thread stays visible. The main thread never leaves the Narrator prompt because of idleness.
+- Each plan thread has `addedAct`. A side thread leaves the Narrator `STORY PLAN` after 8 acts without progress, a push, its creation, or a new chapter. It stays in the plan unchanged. Records receives only the main thread label (marked `(finale)` at that stage) and in-play side thread labels. Records cannot name a non-in-play thread. Records progress on an in-play side thread, or a push, returns a hidden idle thread to the Narrator. A pushed thread stays visible. The main thread never leaves the Narrator prompt because of idleness.
 
 ### Prompts
 
@@ -138,7 +138,7 @@ This beta release sharpens story direction and narration, and adds a Records mod
 
 - The Narrator never receives the Story pitch. Plan uses the saved Story pitch. Records receives it only on the opening. Replan uses the existing plan and recent context, not the raw pitch.
 - The Plan `opening` field is one situation only. It states the place, the moment, why the player character is there, and the first perceivable sign of the main thread. It does not add other hooks. The field keeps its 400-code-point limit.
-- The Narrator STORY PLAN shows only the main thread, threads already in play, and the currently pushed thread. A side thread unlocks when the main thread is in play and at least 5 acts have passed, or when the main thread is cold. Records still gets all live thread labels.
+- The Narrator STORY PLAN shows only the main thread, threads already in play, and the currently pushed thread. A side thread unlocks when the main thread is in play and at least 5 acts have passed, or when the main thread is cold. Records still receives only the main thread label and in-play side thread labels.
 - The Narrator opening instructions now ask for a real first scene for a reader who knows nothing. The scene establishes the place, the player character, and why the player character is there before any hook. It gives one sign of the main hook and no player-character dialogue or decision that the player did not declare. An opening is 150 to 300 words. Ordinary turn length does not change.
 - The new-person limit counts each foreground person who speaks or acts, named or unnamed. Background crowds stay unnamed and brief. The limit applies to the opening and to ordinary turns.
 
