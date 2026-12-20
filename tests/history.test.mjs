@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { isNodeInVersionGroup, skipAncestor, versionGroupForNode } from "../src/core/history.ts";
-import { copiedCheckForTarget, copiedMoveForTarget } from "../src/core/regenerate.ts";
+import { copiedActRollForTarget, copiedCheckForTarget, copiedMoveForTarget } from "../src/core/regenerate.ts";
 import { applyStoredMoveOutcome, moveIdFor } from "../src/core/moves.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { RULES } from "../src/core/rules.ts";
+import { checkTierFields } from "./core-helpers.mjs";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
@@ -29,7 +30,7 @@ test("version groups exclude corrections and include same-parent siblings", () =
 });
 
 test("copied regeneration facts reuse the target check and stored move outcome", () => {
-  const offer = { ...CHECK_TIER_TABLE.easy, stake: "S", onCost: "C", onMiss: "M" };
+  const offer = checkTierFields("risky", { stake: "S", onCost: "C", onMiss: "M" });
   const pending = {
     id: checkIdFor(2, RNG),
     rulesVersion: SAVE_VERSION,
@@ -90,4 +91,29 @@ test("copied regeneration facts reuse the target check and stored move outcome",
   assert.equal(copied.outcome, "shown");
   assert.equal(state.pressures[0].clock.filled, 1);
   assert.equal(state.pendingMove, null);
+});
+
+test("copied regeneration facts include an instant act offer and roll", () => {
+  const offer = checkTierFields("easy", { stake: "Lift the purse", onCost: "C", onMiss: "M" });
+  const roll = {
+    checkId: checkIdFor(2, RNG),
+    dice: [3, 1, 1],
+    total: 5,
+    band: "miss",
+  };
+  const target = {
+    kind: "act",
+    response: { prose: "P", recap: "R", suggestions: [], check: offer },
+    stateAfter: { pendingCheck: null },
+    roll,
+    move: null,
+  };
+  assert.deepEqual(copiedActRollForTarget(target), { offer, roll });
+  assert.equal(copiedCheckForTarget(target), null);
+  assert.equal(copiedActRollForTarget({ ...target, roll: null }), null);
+  assert.equal(copiedActRollForTarget({ ...target, kind: "roll" }), null);
+  assert.equal(
+    copiedActRollForTarget({ ...target, response: { prose: "P", recap: "R", suggestions: [] } }),
+    null,
+  );
 });

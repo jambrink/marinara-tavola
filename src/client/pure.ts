@@ -1543,6 +1543,7 @@ export type MappedErrorKind =
   | "no_opening"
   | "check_pending"
   | "check_not_pending"
+  | "back_off_not_allowed"
   | "unsupported_action"
   | "not_draft"
   | "not_ready"
@@ -1829,8 +1830,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
     return {
       ...base,
       kind: "check_pending",
-      message:
-        serverMessage ?? "Resolve the pending check with Roll or Back off before playing another action.",
+      message: serverMessage ?? "Resolve the pending check before playing another action.",
     };
   }
   if (status === 409 && code === "check_not_pending") {
@@ -1838,6 +1838,13 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       ...base,
       kind: "check_not_pending",
       message: serverMessage ?? "The requested check is not pending on the current head.",
+    };
+  }
+  if (status === 409 && code === "back_off_not_allowed") {
+    return {
+      ...base,
+      kind: "back_off_not_allowed",
+      message: serverMessage ?? "This check cannot be avoided. Roll to resolve it.",
     };
   }
   if (status === 409 && code === "not_draft") {
@@ -2116,6 +2123,14 @@ export function decideActStartError(error: MappedError): ActStartDecision {
       freshRequestId: true,
     };
   }
+  if (error.kind === "back_off_not_allowed") {
+    return {
+      action: "head_conflict",
+      message: error.message,
+      clearStored: true,
+      freshRequestId: true,
+    };
+  }
   if (error.kind === "unsupported") {
     return { action: "error", error, clearStored: true, freshRequestId: false };
   }
@@ -2240,13 +2255,40 @@ export function checkBandLabel(band: CheckBand | string): string {
 }
 
 export const CHECK_TIER_LABELS: Readonly<Record<CheckTier, string>> = Object.freeze({
+  routine: "Routine",
   easy: "Easy",
   risky: "Risky",
   hard: "Hard",
+  desperate: "Desperate",
 });
 
 export function checkTierLabel(tier: CheckTier | string | null | undefined): string | null {
-  if (tier === "easy" || tier === "risky" || tier === "hard") return CHECK_TIER_LABELS[tier];
+  return typeof tier === "string" && Object.prototype.hasOwnProperty.call(CHECK_TIER_LABELS, tier)
+    ? CHECK_TIER_LABELS[tier as CheckTier]
+    : null;
+}
+
+export function rollLineText(roll: {
+  tier?: CheckTier | string | null;
+  dice: readonly number[];
+  total: number;
+  band: CheckBand | string;
+}): string {
+  const tierLabel = checkTierLabel(roll.tier ?? null);
+  const diceText = roll.dice.join(" + ");
+  const bandLabel = checkBandLabel(roll.band);
+  return `${tierLabel ? `${tierLabel} roll` : "Roll"}: ${diceText} = ${roll.total} — ${bandLabel}`;
+}
+
+export function pendingCheckBackOffAllowed(check: { backOff?: unknown } | null | undefined): boolean {
+  return check?.backOff !== "none";
+}
+
+export function pendingCheckBackOffNotice(check: { backOff?: unknown; onBackOff?: unknown }): string | null {
+  if (check.backOff === "none") return "No backing off: this is already happening.";
+  if (typeof check.onBackOff === "string" && check.onBackOff.trim().length > 0) {
+    return `Backing off: ${check.onBackOff}`;
+  }
   return null;
 }
 
@@ -2330,7 +2372,7 @@ export function turnResolutionDisplay(turn: {
   roll?: { dice?: unknown; total?: unknown; band?: unknown } | null;
   backOff?: { checkId?: unknown } | null;
 }): TurnResolutionDisplay {
-  if (turn.kind === "roll") {
+  if (turn.kind === "roll" || (turn.kind === "act" && turn.roll != null)) {
     const roll = turn.roll;
     if (!roll || !Array.isArray(roll.dice) || typeof roll.total !== "number") return null;
     if (typeof roll.band !== "string") return null;

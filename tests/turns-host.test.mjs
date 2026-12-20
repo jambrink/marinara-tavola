@@ -83,7 +83,7 @@ function queueChat(queues = {}) {
 }
 
 test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, correction, and timing", async (t) => {
-  const checkReply = decisionCheckReply({ tier: "easy", pressureId: "pressure:1" });
+  const checkReply = decisionCheckReply({ tier: "risky", pressureId: "pressure:1" });
   const { chat } = queueChat({
     decision: [decisionReply(null), checkReply, decisionCheckReply({ tier: "risky" })],
     narrator: [
@@ -254,7 +254,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     {
       name: "check",
       decision: [
-        decisionReply({ tier: "easy", stake: "Ask The Guard a question", onCost: "C", onMiss: "M" }),
+        decisionReply({ tier: "risky", stake: "Ask The Guard a question", onCost: "C", onMiss: "M" }),
       ],
       status: "check",
       offers: true,
@@ -273,7 +273,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     },
     {
       name: "empty text",
-      decision: [decisionReply({ tier: "easy", stake: "", onCost: "C", onMiss: "M" })],
+      decision: [decisionReply({ tier: "risky", stake: "", onCost: "C", onMiss: "M" })],
       status: "failed",
       offers: false,
       notice: "check_decision_failed",
@@ -282,7 +282,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     },
     {
       name: "pressure id in text",
-      decision: [decisionReply({ tier: "easy", stake: "Use pressure:1", onCost: "C", onMiss: "M" })],
+      decision: [decisionReply({ tier: "risky", stake: "Use pressure:1", onCost: "C", onMiss: "M" })],
       status: "failed",
       offers: false,
       notice: "check_decision_failed",
@@ -292,7 +292,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     {
       name: "inactive pressure link",
       decision: [
-        decisionReply({ tier: "easy", stake: "Force", onCost: "C", onMiss: "M", pressureId: "pressure:99" }),
+        decisionReply({ tier: "risky", stake: "Force", onCost: "C", onMiss: "M", pressureId: "pressure:99" }),
       ],
       status: "check",
       offers: true,
@@ -474,7 +474,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
 
 test("a fresh act with a decision check commits the pending check when Records fails", async (t) => {
   const { chat, counters } = queueChat({
-    decision: [decisionCheckReply({ tier: "easy" })],
+    decision: [decisionCheckReply({ tier: "risky" })],
     narrator: [proseReply("Rain falls."), proseReply("Exact prose. Second sentence.")],
     records: [
       openingRecordsReply(),
@@ -518,7 +518,7 @@ test("a fresh act with a decision check commits the pending check when Records f
 
 test("a Roll Records failure still reveals the result and applies a linked Miss", async (t) => {
   const { chat } = queueChat({
-    decision: [decisionCheckReply({ tier: "easy", pressureId: "pressure:1" })],
+    decision: [decisionCheckReply({ tier: "risky", pressureId: "pressure:1" })],
     narrator: [proseReply("Rain falls."), proseReply("You reach."), proseReply("The miss lands.")],
     records: [
       openingRecordsReply(),
@@ -576,7 +576,7 @@ test("Records failure during regeneration keeps copied move, Roll or Back off fa
         decisionReply(null),
         decisionReply(null),
         decisionReply(null),
-        decisionCheckReply({ tier: "easy", pressureId: "pressure:1" }),
+        decisionCheckReply({ tier: "risky", pressureId: "pressure:1" }),
       ],
       narrator: [
         proseReply("Rain falls on the river city."),
@@ -1706,8 +1706,8 @@ test("Planning unavailability blocks Plan-family admission without writes and sk
   const optionalChat = scriptedChat({
     decision: take([
       decisionReply(null),
-      decisionCheckReply({ tier: "easy" }),
-      decisionCheckReply({ tier: "easy" }),
+      decisionCheckReply({ tier: "risky" }),
+      decisionCheckReply({ tier: "risky" }),
     ]),
     narrator: take([
       proseReply("Rain falls."),
@@ -1900,4 +1900,420 @@ test("Planning unavailability blocks Plan-family admission without writes and sk
     chapterHost.models.calls.chatInputs.map((call) => chatKindOf(call.messages)),
     ["narrator", "records"],
   );
+});
+
+test("an instant easy act rolls once, shows the job roll before the Narrator call, and keeps Ideas and response.check", async (t) => {
+  let releaseNarrator;
+  const narratorGate = new Promise((resolve) => {
+    releaseNarrator = resolve;
+  });
+  let narratorStarted = false;
+  const { chat, counters } = queueChat({
+    decision: [
+      decisionCheckReply({
+        tier: "easy",
+        stake: "Lift the purse",
+        onCost: "Lose the coin",
+        onMiss: "A cry goes up",
+        pressureId: "pressure:1",
+      }),
+    ],
+    narrator: [
+      proseReply("Rain falls on the river city."),
+      () => {
+        narratorStarted = true;
+        return narratorGate;
+      },
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({
+        recap: "You lift the purse.",
+        suggestions: [{ kind: "do", text: "Slip into the crowd." }],
+      }),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const started = await startAct(host, campaignId, "req-instant-easy", opened.requestId, {
+    kind: "do",
+    text: "Lift the purse.",
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(
+    () => narratorStarted && host.service.jobs.getJob(started.body.jobId)?.roll !== undefined,
+    "instant job roll before narrator",
+  );
+  const jobBefore = host.service.jobs.getJob(started.body.jobId);
+  assert.equal(jobBefore.roll.tier, "easy");
+  assert.equal(jobBefore.roll.flow, "instant");
+  assert.equal(jobBefore.roll.stake, "Lift the purse");
+  assert.match(jobBefore.roll.checkId, /^check:2:[0-9a-f]{12}:0$/);
+  releaseNarrator(proseReply("You lift the purse."));
+  await waitForCondition(
+    () => host.service.jobs.getJob(started.body.jobId)?.status === "committed",
+    "instant act commit",
+  );
+  const turn = host.documents.peek(started.body.turnId).data;
+  assert.equal(counters.decision, 1, "one decision call for the instant act");
+  assert.equal(turn.checkDecision.status, "check");
+  assert.equal(turn.stateAfter.pendingCheck, null);
+  assert.ok(turn.roll, "instant act stores its roll");
+  assert.equal(turn.roll.checkId, checkIdFor(2, turn.stateAfter.rngKey));
+  assert.deepEqual(jobBefore.roll.dice, turn.roll.dice, "the job roll matches the stored roll");
+  assert.equal(turn.response.check.stake, "Lift the purse");
+  assert.equal(turn.response.check.backOff, "allowed");
+  assert.deepEqual(turn.response.suggestions, [{ kind: "do", text: "Slip into the crowd." }]);
+  assert.equal(turn.direction, null);
+  assert.equal(turn.push, null);
+  const narratorPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(narratorPrompt, /PLAYER ACTION \(Do\): Lift the purse\./);
+  assert.match(narratorPrompt, /RESULT \(established\): /);
+  assert.match(narratorPrompt, /Stake: Lift the purse/);
+  assert.match(narratorPrompt, /The check was already rolled\./);
+  assert.equal(narratorPrompt.includes("ROLL NEEDED:"), false);
+  const recordsPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You read one finished turn"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(recordsPrompt, /Turn type: act/);
+  assert.match(recordsPrompt, /Resolved check: /);
+  assert.match(recordsPrompt, /Stake: Lift the purse/);
+  assert.match(recordsPrompt, /Suggest Ideas for what happens next as usual\./);
+  assert.equal(recordsPrompt.includes("A roll is pending"), false);
+  assert.equal(recordsPrompt.includes("Roll: "), false);
+});
+
+test("an instant act Records failure keeps roll and response.check with no Ideas", async (t) => {
+  const { chat } = queueChat({
+    decision: [decisionCheckReply({ tier: "routine", stake: "Lift the purse", onCost: "C", onMiss: "M" })],
+    narrator: [proseReply("Rain falls."), proseReply("You lift the purse.")],
+    records: [
+      openingRecordsReply(),
+      { content: "not json", finishReason: "stop" },
+      { content: "not json", finishReason: "stop" },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-instant-records-fail", opened.requestId, {
+    kind: "do",
+    text: "Lift the purse.",
+  });
+  const turn = host.documents.peek(act.turnId).data;
+  assert.equal(turn.records.status, "failed");
+  assert.equal(turn.stateAfter.pendingCheck, null);
+  assert.ok(turn.roll);
+  assert.equal(turn.roll.checkId, checkIdFor(2, turn.stateAfter.rngKey));
+  assert.ok(turn.response.check);
+  assert.equal(turn.response.check.stake, "Lift the purse");
+  assert.equal(turn.response.check.backOff, "allowed");
+  assert.deepEqual(turn.response.suggestions, []);
+  assert.equal(turn.checkDecision.status, "check");
+  assert.ok(turn.notices.some((notice) => notice.code === "records_failed"));
+});
+
+test("a Roll job shows its roll at start", async (t) => {
+  const { chat } = queueChat({
+    decision: [decisionCheckReply({ tier: "risky" })],
+    narrator: [
+      proseReply("Rain falls."),
+      proseReply("You stop at the gate."),
+      proseReply("The gate swings open."),
+    ],
+    records: [openingRecordsReply(), recordsReply(), recordsReply({ recap: "It opens." })],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-roll-job-act", opened.requestId, {
+    kind: "do",
+    text: "Force the gate.",
+  });
+  const pending = host.documents.peek(act.turnId).data.stateAfter.pendingCheck;
+  assert.ok(pending);
+  const started = await host.invoke("POST", `/campaigns/${campaignId}/roll`, {
+    requestId: "req-roll-job-view",
+    expectedHeadRequestId: act.requestId,
+    checkId: pending.id,
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const job = await host.invoke("GET", `/jobs/${started.body.jobId}`);
+  assert.equal(job.status, 200);
+  assert.equal(job.body.roll.checkId, pending.id);
+  assert.equal(job.body.roll.flow, "paused");
+  assert.equal(job.body.roll.tier, "risky");
+  assert.equal(job.body.roll.stake, pending.offer.stake);
+  assert.deepEqual(job.body.roll.dice, pending.result.dice);
+  await waitForCondition(
+    () => host.service.jobs.getJob(started.body.jobId)?.status === "committed",
+    "roll job commit",
+  );
+});
+
+test("regenerating an instant act copies the roll, makes no decision call, and applies the same linked Miss", async (t) => {
+  const { chat, counters } = queueChat({
+    decision: [
+      decisionCheckReply({
+        tier: "easy",
+        stake: "Lift the purse",
+        onCost: "Lose the coin",
+        onMiss: "A cry goes up",
+        pressureId: "pressure:1",
+      }),
+    ],
+    narrator: [
+      proseReply("Rain falls on the river city."),
+      proseReply("The purse slips away."),
+      proseReply("Regenerated purse prose."),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "The miss is recorded.", suggestions: [{ kind: "do", text: "Run." }] }),
+      recordsReply({ recap: "Regenerated recap.", suggestions: [{ kind: "do", text: "Hide." }] }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    {
+      randomSeed: () => "00000000000000000000000000000003",
+      randomUUID: fixedUuidSequence(),
+    },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-instant-target", opened.requestId, {
+    kind: "do",
+    text: "Lift the purse.",
+  });
+  const target = host.documents.peek(act.turnId).data;
+  assert.equal(target.roll.band, "miss");
+  assert.equal(target.stateAfter.pressures[0].clock.filled, 1);
+  const decisionsBefore = counters.decision;
+  const started = await host.invoke("POST", `/campaigns/${campaignId}/regenerate`, {
+    requestId: "req-instant-regen",
+    targetTurnId: act.turnId,
+    expectedHeadRequestId: act.requestId,
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const job = await host.invoke("GET", `/jobs/${started.body.jobId}`);
+  assert.equal(job.status, 200);
+  assert.ok(job.body.roll, "regeneration shows the copied roll at start");
+  assert.equal(job.body.roll.flow, "instant");
+  assert.equal(job.body.roll.checkId, target.roll.checkId);
+  assert.deepEqual(job.body.roll.dice, target.roll.dice);
+  await waitForCondition(
+    () => host.service.jobs.getJob(started.body.jobId)?.status === "committed",
+    "instant regeneration commit",
+  );
+  const regen = host.documents.peek(started.body.turnId).data;
+  assert.equal(counters.decision, decisionsBefore, "instant regeneration skips the decision call");
+  assert.equal(regen.checkDecision.status, "copied");
+  assert.equal(regen.checkDecision.model, null);
+  assert.equal(regen.stateAfter.pendingCheck, null);
+  assert.deepEqual(regen.roll, target.roll);
+  assert.equal(regen.response.check.stake, target.response.check.stake);
+  assert.equal(regen.response.check.backOff, "allowed");
+  assert.equal(regen.stateAfter.pressures[0].clock.filled, 1);
+  assert.equal(regen.stateAfter.causeLog.at(-1).ref, target.roll.checkId);
+  assert.equal(regen.stateAfter.causeLog.at(-1).cause, "check_miss");
+  assert.deepEqual(regen.response.suggestions, [{ kind: "do", text: "Hide." }]);
+  const narratorPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(narratorPrompt, /RESULT \(established\): /);
+  assert.match(narratorPrompt, /The check was already rolled\./);
+  assert.equal(narratorPrompt.includes("ROLL NEEDED:"), false);
+  const recordsPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You read one finished turn"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(recordsPrompt, /Turn type: act/);
+  assert.match(recordsPrompt, /Resolved check: /);
+  assert.equal(recordsPrompt.includes("A roll is pending"), false);
+});
+
+test("a forced check shows Roll only, rejects Back off with 409, and exposes public pending fields", async (t) => {
+  const { chat } = queueChat({
+    decision: [
+      decisionReply({
+        tier: "desperate",
+        stake: "Outrun the guard",
+        onCost: "Cost",
+        onMiss: "Miss",
+        backOff: "none",
+      }),
+    ],
+    narrator: [proseReply("Rain falls."), proseReply("The guard spots you.")],
+    records: [openingRecordsReply(), recordsReply()],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-forced", opened.requestId, {
+    kind: "do",
+    text: "Run past the guard.",
+  });
+  const turn = host.documents.peek(act.turnId).data;
+  const pending = turn.stateAfter.pendingCheck;
+  assert.ok(pending);
+  assert.equal(pending.offer.backOff, "none");
+  const narratorPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(narratorPrompt, /ROLL NEEDED: Outrun the guard\./);
+  assert.match(narratorPrompt, /The danger is already in motion; the player cannot back away from it\./);
+  const writesBefore = {
+    create: host.documents.calls.create,
+    update: host.documents.calls.update,
+    remove: host.documents.calls.remove,
+  };
+  const refused = await host.invoke("POST", `/campaigns/${campaignId}/back-off`, {
+    requestId: "req-forced-back-off",
+    expectedHeadRequestId: act.requestId,
+    checkId: pending.id,
+  });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.error, "back_off_not_allowed");
+  assert.equal(refused.body.message, "This check cannot be avoided. Roll to resolve it.");
+  assert.deepEqual(
+    {
+      create: host.documents.calls.create,
+      update: host.documents.calls.update,
+      remove: host.documents.calls.remove,
+    },
+    writesBefore,
+    "a forced Back off writes nothing",
+  );
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.status, 200);
+  const publicPending = detail.body.headTurn.stateAfter.pendingCheck;
+  assert.equal(publicPending.backOff, "none");
+  assert.equal(publicPending.onBackOff, undefined);
+  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plans.status, 200, JSON.stringify(plans.body));
+  assert.equal(plans.body.pendingCheck.backOff, "none");
+  assert.equal(plans.body.pendingCheck.onBackOff, null);
+  const actRefused = await startAct(host, campaignId, "req-after-forced", act.requestId, {
+    kind: "do",
+    text: "Try another action.",
+  });
+  assert.equal(actRefused.status, 409, JSON.stringify(actRefused.body));
+  assert.equal(actRefused.body.error, "check_pending");
+  assert.equal(actRefused.body.message, "Resolve the pending check before playing another action.");
+  assert.deepEqual(
+    {
+      create: host.documents.calls.create,
+      update: host.documents.calls.update,
+      remove: host.documents.calls.remove,
+    },
+    writesBefore,
+    "a refused act on a pending check writes nothing",
+  );
+});
+
+test("Back off prompts and Records facts include onBackOff when present and omit it when absent", async (t) => {
+  const { chat } = queueChat({
+    decision: [
+      decisionCheckReply({
+        tier: "risky",
+        stake: "Slip past the keeper",
+        onCost: "Cost",
+        onMiss: "Miss",
+        backOff: "allowed",
+        onBackOff: "The fence keeps your deposit.",
+      }),
+      decisionCheckReply({ tier: "risky", stake: "Try the door", onCost: "Cost", onMiss: "Miss" }),
+    ],
+    narrator: [
+      proseReply("Rain falls."),
+      proseReply("You reach the stair."),
+      proseReply("You step back."),
+      proseReply("You reach the door."),
+      proseReply("You step back again."),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply(),
+      recordsReply({ recap: "You stepped back." }),
+      recordsReply(),
+      recordsReply({ recap: "You stepped back again." }),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const first = await commitAct(host, campaignId, "req-backoff-one", opened.requestId, {
+    kind: "do",
+    text: "Slip past.",
+  });
+  const firstPending = host.documents.peek(first.turnId).data.stateAfter.pendingCheck;
+  assert.equal(firstPending.offer.onBackOff, "The fence keeps your deposit.");
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.body.headTurn.stateAfter.pendingCheck.backOff, "allowed");
+  assert.equal(detail.body.headTurn.stateAfter.pendingCheck.onBackOff, "The fence keeps your deposit.");
+  const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
+  assert.equal(plans.body.pendingCheck.backOff, "allowed");
+  assert.equal(plans.body.pendingCheck.onBackOff, "The fence keeps your deposit.");
+  const backOne = await commitBackOff(
+    host,
+    campaignId,
+    "req-backoff-one-resolve",
+    first.requestId,
+    firstPending.id,
+  );
+  const narratorOne = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(
+    narratorOne,
+    /Cost of pulling back \(established\): The fence keeps your deposit\. Include it\./,
+  );
+  const recordsOne = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You read one finished turn"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(recordsOne, /Cost of pulling back \(established\): The fence keeps your deposit\./);
+
+  const second = await commitAct(host, campaignId, "req-backoff-two", backOne.requestId, {
+    kind: "do",
+    text: "Try the door.",
+  });
+  const secondPending = host.documents.peek(second.turnId).data.stateAfter.pendingCheck;
+  assert.equal(secondPending.offer.onBackOff, undefined);
+  await commitBackOff(host, campaignId, "req-backoff-two-resolve", second.requestId, secondPending.id);
+  const narratorTwo = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.equal(narratorTwo.includes("Cost of pulling back"), false);
+  const recordsTwo = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You read one finished turn"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.equal(recordsTwo.includes("Cost of pulling back"), false);
 });

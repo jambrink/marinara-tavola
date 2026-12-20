@@ -63,6 +63,9 @@ import {
   DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
   checkTierLabel,
   choiceKindLabel,
+  pendingCheckBackOffAllowed,
+  pendingCheckBackOffNotice,
+  rollLineText,
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
   clearPendingPlanConnectionEdits,
@@ -2328,7 +2331,7 @@ const HEAD_REQUEST_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 test("check errors map to pending and stale-check decisions", () => {
   const pending = mapApiError(409, { error: "check_pending" });
   assert.equal(pending.kind, "check_pending");
-  assert.match(pending.message, /Roll or Back off/);
+  assert.match(pending.message, /Resolve the pending check before playing another action\./);
   const pendingDecision = decideActStartError(pending);
   assert.equal(pendingDecision.action, "error");
   assert.equal(pendingDecision.clearStored, true);
@@ -2344,6 +2347,15 @@ test("check errors map to pending and stale-check decisions", () => {
 
   const unsupported = mapApiError(400, { error: "unsupported_action" });
   assert.doesNotMatch(unsupported.message, /not available yet/i);
+
+  const backOffBlocked = mapApiError(409, { error: "back_off_not_allowed" });
+  assert.equal(backOffBlocked.kind, "back_off_not_allowed");
+  assert.equal(backOffBlocked.message, "This check cannot be avoided. Roll to resolve it.");
+  const blockedDecision = decideActStartError(backOffBlocked);
+  assert.equal(blockedDecision.action, "head_conflict");
+  assert.equal(blockedDecision.message, "This check cannot be avoided. Roll to resolve it.");
+  assert.equal(blockedDecision.clearStored, true);
+  assert.equal(blockedDecision.freshRequestId, true);
 });
 
 test("pending check blocks ordinary actions and exposes only resolution availability", () => {
@@ -2415,10 +2427,38 @@ test("the check panel shows band labels, whole percentages, and cost and miss te
   assert.equal(checkBandLabel("success"), "Success");
   assert.equal(checkBandLabel("cost"), "Partial success");
   assert.equal(checkBandLabel("miss"), "Miss");
+  assert.equal(checkTierLabel("routine"), "Routine");
   assert.equal(checkTierLabel("easy"), "Easy");
   assert.equal(checkTierLabel("risky"), "Risky");
   assert.equal(checkTierLabel("hard"), "Hard");
+  assert.equal(checkTierLabel("desperate"), "Desperate");
+  assert.equal(checkTierLabel("legendary"), null);
   assert.equal(checkTierLabel(null), null);
+  assert.equal(
+    rollLineText({ tier: "easy", dice: [4, 3, 5], total: 12, band: "success" }),
+    "Easy roll: 4 + 3 + 5 = 12 — Success",
+  );
+  assert.equal(
+    rollLineText({ tier: "desperate", dice: [1, 1, 1], total: 3, band: "miss" }),
+    "Desperate roll: 1 + 1 + 1 = 3 — Miss",
+  );
+  assert.equal(
+    rollLineText({ tier: null, dice: [2, 2, 2], total: 6, band: "cost" }),
+    "Roll: 2 + 2 + 2 = 6 — Partial success",
+  );
+  assert.equal(pendingCheckBackOffAllowed({ backOff: "allowed" }), true);
+  assert.equal(pendingCheckBackOffAllowed({ backOff: "none" }), false);
+  assert.equal(pendingCheckBackOffAllowed(null), true);
+  assert.equal(
+    pendingCheckBackOffNotice({ backOff: "none", onBackOff: "Ignored." }),
+    "No backing off: this is already happening.",
+  );
+  assert.equal(
+    pendingCheckBackOffNotice({ backOff: "allowed", onBackOff: "The fence keeps your deposit." }),
+    "Backing off: The fence keeps your deposit.",
+  );
+  assert.equal(pendingCheckBackOffNotice({ backOff: "allowed" }), null);
+  assert.equal(pendingCheckBackOffNotice({ backOff: "allowed", onBackOff: "   " }), null);
   assert.equal(
     publicCheckActionText({ action: { kind: "do", text: "Try the river gate." } }),
     "Try the river gate.",
@@ -2554,6 +2594,21 @@ test("Roll turns reveal dice while Back off turns never expose die or outcome fi
 
   assert.equal(turnResolutionDisplay({ kind: "back_off", roll: null, backOff: { checkId: "" } }), null);
   assert.equal(turnResolutionDisplay({ kind: "act", roll: null, backOff: null }), null);
+  const instantAct = turnResolutionDisplay({
+    kind: "act",
+    roll: { dice: [4, 3, 5], total: 12, band: "success" },
+    backOff: null,
+  });
+  assert.deepEqual(instantAct, {
+    kind: "roll",
+    roll: {
+      dice: [4, 3, 5],
+      diceText: "4, 3, 5",
+      total: 12,
+      band: "success",
+      bandLabel: "Success",
+    },
+  });
 });
 
 const HISTORY_HEAD_TURN_ID = "tavola:turn:00000000-0000-4000-8000-00000000000a";

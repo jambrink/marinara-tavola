@@ -38,6 +38,7 @@ import {
   planCallStatusLabel,
   planCallTriggerLabel,
   publicCheckRows,
+  rollLineText,
   RECORDS_FAILURE_NOTICE_CODE,
   recordsFailureNotice,
   recordsStatusLabel,
@@ -651,6 +652,12 @@ export function HistoryView({
                 <dd>{selectedTurn.check.stake}</dd>
               </div>
             </dl>
+            <p data-testid="history-check-back-off">
+              Back off: {selectedTurn.check.backOff === "none" ? "not allowed" : "allowed"}
+            </p>
+            {selectedTurn.check.onBackOff ? (
+              <p data-testid="history-check-on-back-off">Backing off: {selectedTurn.check.onBackOff}</p>
+            ) : null}
             <ul className="tavola-notice-list" data-testid="history-check-bands">
               {publicCheckRows(selectedTurn.check).map((row) => (
                 <li key={row.key}>
@@ -664,6 +671,14 @@ export function HistoryView({
         {resolution?.kind === "roll" ? (
           <section aria-labelledby="tavola-history-roll-heading" data-testid="history-turn-roll">
             <h5 id="tavola-history-roll-heading">Roll</h5>
+            <p data-testid="history-roll-line">
+              {rollLineText({
+                tier: selectedTurn.check?.tier ?? null,
+                dice: resolution.roll.dice,
+                total: resolution.roll.total,
+                band: resolution.roll.band,
+              })}
+            </p>
             <dl className="tavola-dl">
               <div>
                 <dt>Dice</dt>

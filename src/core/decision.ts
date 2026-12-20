@@ -1,5 +1,11 @@
 import { codePointsAtMost } from "./canonical.ts";
-import { CHECK_TIER_TABLE, CHECK_TIERS, type CheckOffer, type CheckTier } from "./check.ts";
+import {
+  CHECK_TIER_TABLE,
+  CHECK_TIERS,
+  type CheckBackOff,
+  type CheckOffer,
+  type CheckTier,
+} from "./check.ts";
 import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
 import { PRESSURE_ID_PATTERN, PROBE_LIMITS } from "./limits.ts";
 
@@ -42,9 +48,16 @@ export function offerForCheckTier(input: {
   stake: string;
   onCost: string;
   onMiss: string;
+  backOff?: CheckBackOff;
+  onBackOff?: string;
   pressureId?: string;
 }): CheckOffer {
   const thresholds = CHECK_TIER_TABLE[input.tier];
+  const backOff: CheckBackOff = thresholds.instant ? "allowed" : (input.backOff ?? "allowed");
+  const onBackOff =
+    !thresholds.instant && backOff === "allowed" && input.onBackOff !== undefined
+      ? input.onBackOff
+      : undefined;
   return {
     count: thresholds.count,
     sides: thresholds.sides,
@@ -53,6 +66,8 @@ export function offerForCheckTier(input: {
     stake: input.stake,
     onCost: input.onCost,
     onMiss: input.onMiss,
+    backOff,
+    ...(onBackOff !== undefined ? { onBackOff } : {}),
     ...(input.pressureId !== undefined ? { pressureId: input.pressureId } : {}),
   };
 }
@@ -104,15 +119,23 @@ export function validateCheckDecision(
     pressureLinkDropped(context, rawCheck.pressureId);
   const pressureId =
     !linkDropped && typeof rawCheck.pressureId === "string" ? rawCheck.pressureId : undefined;
+  const checkTier = tier as CheckTier;
+  const instant = CHECK_TIER_TABLE[checkTier].instant;
+  const backOff: CheckBackOff = instant || rawCheck.backOff !== "none" ? "allowed" : "none";
+  const rawOnBackOff = backOff === "none" ? null : failedText(rawCheck.onBackOff);
+  const onBackOff =
+    !instant && rawOnBackOff !== null && !PRESSURE_ID_IN_TEXT.test(rawOnBackOff) ? rawOnBackOff : undefined;
   return {
     ok: true,
     status: "check",
     linkDropped,
     offer: offerForCheckTier({
-      tier: tier as CheckTier,
+      tier: checkTier,
       stake,
       onCost,
       onMiss,
+      backOff,
+      ...(onBackOff !== undefined ? { onBackOff } : {}),
       ...(pressureId !== undefined ? { pressureId } : {}),
     }),
   };

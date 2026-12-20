@@ -387,7 +387,7 @@ test(`format ${SAVE_VERSION} imports stored mechanics that do not match the seed
   const sourceChat = scriptedChat({
     decision: () => {
       counters.decision += 1;
-      return decisionCheckReply({ tier: "easy", pressureId: "pressure:1" });
+      return decisionCheckReply({ tier: "risky", pressureId: "pressure:1" });
     },
     narrator: () => {
       counters.narrator += 1;

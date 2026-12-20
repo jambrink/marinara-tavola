@@ -43,6 +43,7 @@ import {
 } from "../src/core/prompt.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { checkTierFields } from "./core-helpers.mjs";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 
@@ -860,7 +861,8 @@ test("fit table: every builder measures actual length, follows deterministic cut
   // The decision and Records side prompts include the second-person / check contract.
   const decisionMessages = buildDecisionMessages(inputs.decisionInput);
   assert.match(decisionMessages[0].content, /address the player character as you or your/);
-  assert.match(decisionMessages[0].content, /what your action tries to get/);
+  assert.match(decisionMessages[0].content, /"tier": "routine\|easy\|risky\|hard\|desperate"/);
+  assert.match(decisionMessages[0].content, /"backOff": "allowed\|none"/);
   const narratorText = buildNarratorMessages(inputs.narratorInput)
     .map((message) => message.content)
     .join("\n");
@@ -1076,9 +1078,9 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.equal(decisionText.includes("Closed fact."), false);
   assert.match(
     decision[0].content,
-    /Stake, cost, and miss text must address the player character as you or your/,
+    /Stake, cost, miss, and back-off text must address the player character as you or your/,
   );
-  assert.match(decision[0].content, /what happens to you if it misses/);
+  assert.match(decision[0].content, /"backOff": "allowed\|none"/);
   assert.equal(decision[0].content.endsWith(CHILD_SAFETY_RULE), true);
 });
 
@@ -1649,4 +1651,120 @@ test("Records system text names Carrying and time and stays under the 4200 cap",
   assert.match(RECORDS_SYSTEM_TEXT, /Max one new offered quest per turn/);
   assert.match(RECORDS_SYSTEM_TEXT, /Add max two lasting facts per turn/);
   assert.match(RECORDS_SYSTEM_TEXT, /scene: the default, used for most details/);
+});
+
+test("dice flow prompt blocks cover instant results, forced checks, back off cost, and Records facts", () => {
+  const campaignDoc = campaign();
+  const state = snapshot();
+  const easyOffer = checkTierFields("easy", {
+    stake: "Lift the purse",
+    onCost: "Lose the coin",
+    onMiss: "A cry goes up",
+  });
+  const result = { dice: [3, 1, 1], total: 5, band: "miss" };
+
+  const instant = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask the keeper what two coppers buy." },
+    roll: { offer: easyOffer, result },
+    checkOffer: easyOffer,
+  }).at(-1).content;
+  assert.match(instant, /PLAYER ACTION \(Say\): Ask the keeper what two coppers buy\./);
+  assert.match(instant, /RESULT \(established\): Miss: A cry goes up/);
+  assert.match(instant, /Stake: Lift the purse/);
+  assert.match(
+    instant,
+    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. Include the stated cost or miss\. Do not mention dice\./,
+  );
+  assert.equal(instant.includes("ROLL NEEDED"), false);
+
+  const forcedOffer = checkTierFields("desperate", {
+    stake: "Outrun the guard",
+    onCost: "Cost",
+    onMiss: "Miss",
+    backOff: "none",
+  });
+  const forced = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Run." },
+    checkOffer: forcedOffer,
+  }).at(-1).content;
+  assert.match(forced, /ROLL NEEDED: Outrun the guard\./);
+  assert.match(forced, /The danger is already in motion; the player cannot back away from it\./);
+
+  const backOffer = checkTierFields("risky", {
+    stake: "Slip past",
+    onCost: "Cost",
+    onMiss: "Miss",
+    backOff: "allowed",
+    onBackOff: "The fence keeps your deposit.",
+  });
+  const backOff = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    backOff: { offer: backOffer },
+  }).at(-1).content;
+  assert.match(backOff, /Cost of pulling back \(established\): The fence keeps your deposit\. Include it\./);
+  const backOfferFree = checkTierFields("risky", {
+    stake: "Slip past",
+    onCost: "Cost",
+    onMiss: "Miss",
+  });
+  const backOffFree = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    backOff: { offer: backOfferFree },
+  }).at(-1).content;
+  assert.equal(backOffFree.includes("Cost of pulling back"), false);
+
+  const recordsInstant = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "You lift the purse.",
+    action: { kind: "do", text: "Lift the purse." },
+    roll: { offer: easyOffer, result },
+    rollInAct: true,
+    checkPending: false,
+    plan: state.plan,
+  }).at(-1).content;
+  assert.match(recordsInstant, /Turn type: act/);
+  assert.match(recordsInstant, /Resolved check: Miss: A cry goes up\. Stake: Lift the purse/);
+  assert.match(recordsInstant, /Suggest Ideas for what happens next as usual\./);
+  assert.equal(recordsInstant.includes("A roll is pending"), false);
+
+  const recordsBackOff = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "You step back.",
+    backOff: { offer: backOffer },
+    checkPending: false,
+    plan: state.plan,
+  }).at(-1).content;
+  assert.match(recordsBackOff, /The player backed off from the check\. Stake: Slip past/);
+  assert.match(recordsBackOff, /Cost of pulling back \(established\): The fence keeps your deposit\./);
+  const recordsBackOffFree = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "You step back.",
+    backOff: { offer: backOfferFree },
+    checkPending: false,
+    plan: state.plan,
+  }).at(-1).content;
+  assert.equal(recordsBackOffFree.includes("Cost of pulling back"), false);
 });

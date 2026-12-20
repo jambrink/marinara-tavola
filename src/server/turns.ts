@@ -16,7 +16,10 @@ import {
 import { boundNotices, makeNotice, type Notice } from "../core/notices.ts";
 import {
   CHECK_ID_PATTERN,
+  checkTierFor,
   cloneCheckOffer,
+  isInstantOffer,
+  rollActCheck,
   type CheckOffer,
   type CheckResult,
   type PendingCheck,
@@ -25,6 +28,7 @@ import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } fro
 import { skipAncestor, targetCheckWasRevealed } from "../core/history.ts";
 import { deliveredMoveForTurn, type MoveSkipFrom, type MoveTurnKind, type TurnMove } from "../core/moves.ts";
 import {
+  copiedActRollForTarget,
   copiedChapterReplanForTarget,
   copiedCheckForTarget,
   copiedMoveForTarget,
@@ -142,6 +146,7 @@ import {
 import {
   JobManager,
   type JobError,
+  type JobRollView,
   type TurnJobKind,
   type TurnJobLookup,
   type TurnJobPhase,
@@ -268,6 +273,29 @@ interface RecordsStepResult {
   operations: ValidatedChanges;
   move: TurnMove | null;
   chapterEnd: number | null;
+  roll: TurnRoll | null;
+}
+
+function pathRoll(roll: TurnRoll): TurnRoll {
+  return { checkId: roll.checkId, dice: [...roll.dice], total: roll.total, band: roll.band };
+}
+
+function jobRollView(offer: CheckOffer, roll: TurnRoll, flow: "instant" | "paused"): JobRollView {
+  return {
+    checkId: roll.checkId,
+    tier: checkTierFor(offer),
+    flow,
+    dice: [...roll.dice],
+    total: roll.total,
+    band: roll.band,
+    stake: offer.stake,
+  };
+}
+
+// One predicate decides whether an act pauses on a pending check. Instant
+// offers roll and resolve in the same act and never pause.
+function isPausedCheckAct(kind: TurnJobKind, offer: CheckOffer | null): boolean {
+  return kind === "act" && offer !== null && !isInstantOffer(offer);
 }
 
 interface DecisionCallValue {
@@ -1122,7 +1150,12 @@ export class TurnPipeline {
     if (inflightFailure) return inflightFailure;
 
     const regeneration: RegenerationPolicy = {
-      ...(kind === "act" ? { copiedCheck: copiedCheckForTarget(targetTurn) } : {}),
+      ...(kind === "act"
+        ? {
+            copiedCheck: copiedCheckForTarget(targetTurn),
+            copiedActRoll: copiedActRollForTarget(targetTurn),
+          }
+        : {}),
       storedMove: copiedMoveForTarget(targetTurn),
       ...(kind === "act" ? { copiedChapterReplan: copiedChapterReplanForTarget(targetTurn) } : {}),
     };
@@ -1159,6 +1192,10 @@ export class TurnPipeline {
       ...(openingCopy !== undefined ? { openingCopy } : {}),
     };
 
+    const initialRoll =
+      regeneration.copiedActRoll != null
+        ? jobRollView(regeneration.copiedActRoll.offer, regeneration.copiedActRoll.roll, "instant")
+        : undefined;
     const created = this.jobs.createTurnJob({
       jobId,
       campaignId,
@@ -1167,6 +1204,7 @@ export class TurnPipeline {
       turnId,
       kind,
       initialPhase: "writing",
+      ...(initialRoll !== undefined ? { initialRoll } : {}),
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -1827,7 +1865,7 @@ export class TurnPipeline {
           status: 409,
           body: {
             error: "check_pending",
-            message: "Resolve the pending check with Roll or Back off before playing another action.",
+            message: "Resolve the pending check before playing another action.",
             checkId: pendingCheck.id,
           },
         };
@@ -1838,6 +1876,14 @@ export class TurnPipeline {
         body: {
           error: "check_not_pending",
           message: "The requested check is not pending on the current head.",
+        },
+      };
+    } else if (requestTuple.kind === "back_off" && pendingCheck.offer.backOff === "none") {
+      return {
+        status: 409,
+        body: {
+          error: "back_off_not_allowed",
+          message: "This check cannot be avoided. Roll to resolve it.",
         },
       };
     }
@@ -1946,6 +1992,19 @@ export class TurnPipeline {
       pathNodes,
     };
 
+    const initialRoll =
+      kind === "roll" && pendingCheck !== null
+        ? jobRollView(
+            pendingCheck.offer,
+            {
+              checkId: pendingCheck.id,
+              dice: [...pendingCheck.result.dice],
+              total: pendingCheck.result.total,
+              band: pendingCheck.result.band,
+            },
+            "paused",
+          )
+        : undefined;
     const created = this.jobs.createTurnJob({
       jobId,
       campaignId,
@@ -1954,6 +2013,7 @@ export class TurnPipeline {
       turnId,
       kind,
       initialPhase,
+      ...(initialRoll !== undefined ? { initialRoll } : {}),
       execute: (signal) => this.runModelJob(context, signal),
     });
     if (!created.ok) {
@@ -2288,7 +2348,8 @@ export class TurnPipeline {
       if (ctx.kind === "act") {
         if (ctx.regeneration !== undefined) {
           decisionInfo = { status: "copied", model: null, failureCode: null };
-          decisionOffer = ctx.regeneration.copiedCheck?.offer ?? null;
+          decisionOffer =
+            ctx.regeneration.copiedActRoll?.offer ?? ctx.regeneration.copiedCheck?.offer ?? null;
           const copiedChapter = ctx.regeneration.copiedChapterReplan ?? null;
           if (copiedChapter !== null) {
             chapterReplanCopy = copiedChapter;
@@ -2322,6 +2383,7 @@ export class TurnPipeline {
       let rollFacts: TurnRoll | null = null;
       let backOffFacts: TurnDocument["backOff"] = null;
       let checkOfferForTurn: CheckOffer | null = null;
+      let rollInAct = false;
       if (ctx.kind === "roll") {
         if (!pendingCheck) throw new Error("A roll job needs a pending check.");
         rollPrompt = { offer: pendingCheck.offer, result: pendingCheck.result };
@@ -2338,6 +2400,37 @@ export class TurnPipeline {
         backOffFacts = { checkId: this.resolvingCheckId(ctx) };
       } else if (ctx.kind === "act") {
         checkOfferForTurn = decisionOffer;
+        if (decisionOffer !== null && isInstantOffer(decisionOffer)) {
+          let instantRoll: TurnRoll;
+          if (ctx.regeneration?.copiedActRoll != null) {
+            instantRoll = pathRoll(ctx.regeneration.copiedActRoll.roll);
+          } else {
+            const rolled = rollActCheck({
+              seed: ctx.campaign.seed as string,
+              storyPoint: ctx.storyPoint,
+              rngKey: ctx.rngKey,
+              offer: decisionOffer,
+              sha256: sha256Hex,
+            });
+            instantRoll = {
+              checkId: rolled.checkId,
+              dice: [...rolled.result.dice],
+              total: rolled.result.total,
+              band: rolled.result.band,
+            };
+          }
+          rollFacts = instantRoll;
+          rollPrompt = {
+            offer: decisionOffer,
+            result: {
+              dice: [...instantRoll.dice],
+              total: instantRoll.total,
+              band: instantRoll.band,
+            },
+          };
+          rollInAct = true;
+          this.jobs.setRoll(ctx.jobId, jobRollView(decisionOffer, instantRoll, "instant"));
+        }
       }
 
       let moveText: string | null = null;
@@ -2417,7 +2510,8 @@ export class TurnPipeline {
         moveText,
         ...(opening ? { openingPlan: ctx.campaign.openingPlan } : {}),
         plan: promptPlan,
-        checkPending: ctx.kind === "act" && checkOfferForTurn !== null,
+        checkPending: isPausedCheckAct(ctx.kind, checkOfferForTurn),
+        ...(rollInAct ? { rollInAct: true } : {}),
       };
       const existing = existingFromSnapshot(promptSnapshot);
       if (opening && openingRecordsPressureId !== null) {
@@ -2451,7 +2545,7 @@ export class TurnPipeline {
       };
       const result: ModelJobResult = {
         response,
-        roll: rollFacts,
+        roll: records.roll ?? rollFacts,
         backOff: backOffFacts,
         move: records.move,
         operations: records.operations,
@@ -3478,7 +3572,7 @@ export class TurnPipeline {
         baseNotices: [],
       });
     }
-    const checkPending = ctx.kind === "act" && context.checkOffer !== null;
+    const checkPending = isPausedCheckAct(ctx.kind, context.checkOffer);
     try {
       const outcome = await generateWithRepair<RecordsCallValue>({
         model: ctx.recordsModel,
@@ -3542,13 +3636,12 @@ export class TurnPipeline {
           baseNotices: [],
         });
       }
-      const responsePendingOffer =
-        reduced.snapshot.pendingCheck !== null ? reduced.snapshot.pendingCheck.offer : undefined;
       const responseCheck =
-        responsePendingOffer ??
-        (ctx.kind === "roll" && context.checkOffer !== null
-          ? cloneCheckOffer(context.checkOffer)
-          : undefined);
+        reduced.resolvedOffer !== null
+          ? cloneCheckOffer(reduced.resolvedOffer)
+          : ctx.kind === "roll" && context.checkOffer !== null
+            ? cloneCheckOffer(context.checkOffer)
+            : undefined;
       const response: ProbeResponse = {
         ...responseWithCheck,
         ...(responseCheck !== undefined ? { check: cloneCheckOffer(responseCheck) } : {}),
@@ -3563,6 +3656,7 @@ export class TurnPipeline {
         operations: reduced.operations,
         move: reduced.move,
         chapterEnd: reduced.chapterEnd,
+        roll: reduced.roll,
       };
     } catch (error) {
       if (error instanceof GenerationError && error.code === "cancelled") throw error;
@@ -3615,11 +3709,9 @@ export class TurnPipeline {
     if (!reduced.ok) {
       throw new GenerationError("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
     }
-    const pendingOffer =
-      reduced.snapshot.pendingCheck !== null ? reduced.snapshot.pendingCheck.offer : undefined;
     const responseCheck =
-      ctx.kind === "act" && pendingOffer !== undefined
-        ? pendingOffer
+      reduced.resolvedOffer !== null
+        ? cloneCheckOffer(reduced.resolvedOffer)
         : ctx.kind === "roll" && context.checkOffer !== null
           ? cloneCheckOffer(context.checkOffer)
           : undefined;
@@ -3644,6 +3736,7 @@ export class TurnPipeline {
       operations: reduced.operations,
       move: reduced.move,
       chapterEnd: reduced.chapterEnd,
+      roll: reduced.roll,
     };
   }
 

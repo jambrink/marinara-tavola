@@ -845,6 +845,12 @@ export function validateBackupEnvelope(
           "backup.check_parent",
           "A back off must resolve the parent pending check.",
         );
+      } else if (parentPending.offer.backOff === "none") {
+        add(
+          `turns[${index}].request.checkId`,
+          "backup.back_off_not_allowed",
+          "A back off cannot follow a check that does not allow it.",
+        );
       }
       if (node.revealedCheckId !== null) {
         add(

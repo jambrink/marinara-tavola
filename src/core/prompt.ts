@@ -173,17 +173,27 @@ function openingJobBlock(hasOpeningLocation: boolean): string {
 export const DECISION_SYSTEM_TEXT = [
   "You decide one thing only: whether the player's current action, exactly as written, needs a dice roll in this tabletop role-playing story. Return one JSON object only. Do not write story.",
   "",
-  "A roll needs all three: the result is uncertain, failure would be interesting, and something is at stake.",
+  "A roll fits when the result is uncertain and either outcome would color the story. Rolls can be common: a quick, likely roll adds flavor.",
   "- Talking, asking, looking, and ordinary movement need no roll.",
   "- Buying or paying at a posted price, and counting exact change, need no roll unless the seller is hostile, the goods are contested, or the player tries to deceive or rush someone.",
   "- A Say action can need a roll, for example a lie or a threat under pressure.",
   "- Never decide for a suggestion, a later step, or an NPC's action. Decide only the action on the final line.",
-  "- Stake, cost, and miss text must address the player character as you or your, in present tense. Never use the player character's name or he, she, or they for the player character.",
-  "- Stake, cost, and miss text must mention only people and things the player already knows. Never mention a hidden pressure or a GM plan. If a linked pressure exists, put only its id in pressureId and never its name in the text.",
+  "- Stake, cost, miss, and back-off text must address the player character as you or your, in present tense. Never use the player character's name or he, she, or they for the player character.",
+  "- Stake, cost, miss, and back-off text must mention only people and things the player already knows. Never mention a hidden pressure or a GM plan. If a linked pressure exists, put only its id in pressureId and never its name in the text.",
+  "",
+  "Pick the tier from what the player description and story show about the player character's skills, gear, help, and preparation, against the opposition and conditions:",
+  "- routine: well within their skills or gear and little pushes back (a veteran thief lifting a careless purse).",
+  "- easy: within their skills, or the odds favor them.",
+  "- risky: a fair contest, or a skill they have under real pressure.",
+  "- hard: outside their skills, strong opposition, or bad conditions.",
+  "- desperate: long odds that almost anyone would fail.",
+  "Do not default to risky. For routine and easy, keep the cost and miss small and local.",
+  "",
+  'Back off (risky, hard, desperate): allowed by default; onBackOff may say what pulling back costs. Use "none" only when the danger is already in motion and the player cannot avoid it, as when a guard has spotted you and the stake is getting away.',
   "",
   "Return exactly one of these shapes:",
   '{"check": null}',
-  '{"check": {"tier": "easy|risky|hard", "stake": "what your action tries to get, at most 300 characters", "onCost": "the cost you face if it partly succeeds, at most 300 characters", "onMiss": "what happens to you if it misses, at most 300 characters", "pressureId": "pressure id, optional"}}',
+  '{"check": {"tier": "routine|easy|risky|hard|desperate", "stake": "…", "onCost": "…", "onMiss": "…", "backOff": "allowed|none", "onBackOff": "what backing off costs you, optional, at most 300 characters", "pressureId": "pressure id, optional"}}',
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -864,6 +874,17 @@ function directionBlock(input: NarratorPromptInput): string {
 function narratorResolutionBlock(input: NarratorPromptInput): string {
   const direction = directionBlock(input);
   const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
+  if (input.roll && input.action) {
+    const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
+    return appendDirection(
+      [
+        actionLine,
+        `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
+        `Stake: ${input.roll.offer.stake}`,
+        "The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. Include the stated cost or miss. Do not mention dice.",
+      ].join("\n"),
+    );
+  }
   if (input.roll) {
     return appendDirection(
       [
@@ -874,19 +895,27 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
     );
   }
   if (input.backOff) {
-    return appendDirection(
-      [
-        "The player pulls back. Do not resolve the attempt. Show the moment passing and what it changes.",
-        `Attempt: ${input.backOff.offer.stake}`,
-      ].join("\n"),
-    );
+    const lines = [
+      "The player pulls back. Do not resolve the attempt. Show the moment passing and what it changes.",
+      `Attempt: ${input.backOff.offer.stake}`,
+    ];
+    if (input.backOff.offer.onBackOff !== undefined) {
+      const cost = input.backOff.offer.onBackOff;
+      const sentence = /[.!?]$/u.test(cost) ? cost : `${cost}.`;
+      lines.push(`Cost of pulling back (established): ${sentence} Include it.`);
+    }
+    return appendDirection(lines.join("\n"));
   }
   if (!input.action) return appendDirection("Continue the story.");
   const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
   if (input.checkOffer) {
-    return appendDirection(
+    const lines = [
       `${actionLine}\n\nROLL NEEDED: ${input.checkOffer.stake}. Narrate up to the moment it could go either way and stop. Do not say whether it works.`,
-    );
+    ];
+    if (input.checkOffer.backOff === "none") {
+      lines.push("The danger is already in motion; the player cannot back away from it.");
+    }
+    return appendDirection(lines.join("\n"));
   }
   return appendDirection(actionLine);
 }
@@ -1328,6 +1357,7 @@ export interface RecordsPromptInput {
   openingPlan?: string;
   plan?: WorldPlan | null;
   checkPending?: boolean;
+  rollInAct?: boolean;
 }
 
 export type SidePromptInput = DecisionPromptInput | RecordsPromptInput;
@@ -1372,7 +1402,9 @@ function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): 
   if (input.opening) {
     facts.push("Turn type: opening");
   } else {
-    facts.push(`Turn type: ${input.roll ? "roll" : input.backOff ? "back off" : "act"}`);
+    facts.push(
+      `Turn type: ${input.rollInAct === true ? "act" : input.roll ? "roll" : input.backOff ? "back off" : "act"}`,
+    );
   }
   if (input.action) {
     facts.push(`Player action (${actionLabel(input.action.kind)}): ${input.action.text}`);
@@ -1384,6 +1416,9 @@ function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): 
     facts.push("Suggest Ideas for what happens next as usual.");
   } else if (input.backOff) {
     facts.push(`The player backed off from the check. Stake: ${input.backOff.offer.stake}`);
+    if (input.backOff.offer.onBackOff !== undefined) {
+      facts.push(`Cost of pulling back (established): ${input.backOff.offer.onBackOff}`);
+    }
     facts.push("Suggest Ideas for what happens next as usual.");
   }
   if (input.checkPending === true) {
@@ -1507,7 +1542,7 @@ function advanceSideCut(
 // 8. Cut open-quest objectives to 120 code points; drop their giver and
 //    involved lists.
 // 9. Omit open quests whose giver or involved NPCs are not present.
-// Never cut: system message (unit-tested caps: Records 4200, decision 2500),
+// Never cut: system message (unit-tested caps: Records 4200, decision 3000),
 // title, premise, player name, full player description, content boundaries,
 // the scene line with time and present IDs, the Carrying line, pressures as
 // ID/name/goal, tied quests as ID/title/status/120-code-point objective, the

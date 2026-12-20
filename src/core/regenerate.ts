@@ -1,7 +1,7 @@
-import { clonePendingCheck, type PendingCheck } from "./check.ts";
+import { cloneCheckOffer, clonePendingCheck, type CheckOffer, type PendingCheck } from "./check.ts";
 import { cloneTurnMove, type TurnMove } from "./moves.ts";
 import type { ValidatedPressureCreate } from "./response.ts";
-import type { TurnDocument } from "./turn.ts";
+import type { TurnDocument, TurnRoll } from "./turn.ts";
 import type { WorldPlan } from "./world.ts";
 import type { ChapterReplanCopy } from "./arcs.ts";
 
@@ -10,10 +10,17 @@ import type { ChapterReplanCopy } from "./arcs.ts";
 // callers (including import validation) can reuse the same stored-outcome
 // policy.
 
+export interface CopiedActRoll {
+  offer: CheckOffer;
+  roll: TurnRoll;
+}
+
 export interface RegenerationPolicy {
   // Present only for regenerated offering act Turns. null means the target had
   // no check, so the sibling cannot add one.
   copiedCheck?: PendingCheck | null;
+  // Present only for a regenerated instant act Turn.
+  copiedActRoll?: CopiedActRoll | null;
   // The target's stored world-move outcome, or null when the target had no move.
   storedMove: TurnMove | null;
   // Present only when the target act applied a chapter Replan or its fallback.
@@ -25,6 +32,21 @@ export function copiedCheckForTarget(target: TurnDocument): PendingCheck | null 
   if (target.response.check === undefined) return null;
   if (target.stateAfter.pendingCheck === null) return null;
   return clonePendingCheck(target.stateAfter.pendingCheck);
+}
+
+export function copiedActRollForTarget(target: TurnDocument): CopiedActRoll | null {
+  if (target.kind !== "act") return null;
+  if (target.response.check === undefined) return null;
+  if (target.roll === null) return null;
+  return {
+    offer: cloneCheckOffer(target.response.check),
+    roll: {
+      checkId: target.roll.checkId,
+      dice: [...target.roll.dice],
+      total: target.roll.total,
+      band: target.roll.band,
+    },
+  };
 }
 
 export function copiedMoveForTarget(target: TurnDocument): TurnMove | null {

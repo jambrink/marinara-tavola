@@ -22,10 +22,15 @@ import {
   checkIdFor,
   cloneCheckOffer,
   cloneCheckResult,
+  isInstantOffer,
+  rollActCheck,
   rollCheck,
+  type CheckOffer,
+  type CheckResult,
   type CheckSha256,
   type PendingCheck,
 } from "./check.ts";
+import type { TurnRoll } from "./turn.ts";
 import {
   advancePressureClock,
   applyStoredMoveOutcome,
@@ -117,6 +122,9 @@ export interface ReduceSnapshotSuccess {
   move: TurnMove | null;
   // The chapter number when this Turn ends a chapter, or null.
   chapterEnd: number | null;
+  // The instant act roll and the resolved check offer after any dropped link.
+  roll: TurnRoll | null;
+  resolvedOffer: CheckOffer | null;
 }
 
 export interface ReduceSnapshotFailure {
@@ -164,17 +172,18 @@ export function storedMoveDelivery(
 export function applyLinkedMissEffect(
   state: PressureEffectState,
   input: {
-    pendingCheck: PendingCheck | null;
+    checkId: string;
+    offer: CheckOffer;
+    result: CheckResult;
     storyPoint: number;
     rules: RulesTable;
   },
 ): void {
-  const pending = input.pendingCheck;
-  if (pending === null || pending.result.band !== "miss" || pending.offer.pressureId === undefined) return;
+  if (input.result.band !== "miss" || input.offer.pressureId === undefined) return;
   advancePressureClock(state, {
-    pressureId: pending.offer.pressureId,
+    pressureId: input.offer.pressureId,
     storyPoint: input.storyPoint,
-    ref: pending.id,
+    ref: input.checkId,
     cause: "check_miss",
     rules: input.rules,
   });
@@ -349,9 +358,20 @@ export function reduceSnapshotResponse(
       inputIssues.push(
         issue("checkId", "check.not_pending", "The check id does not match the pending check."),
       );
+    } else if (options.kind === "back_off" && parent.pendingCheck.offer.backOff === "none") {
+      inputIssues.push(
+        issue(
+          "checkId",
+          "check.back_off_not_allowed",
+          "A check that does not allow backing off cannot be backed off.",
+        ),
+      );
     }
   }
-  if (options.kind === "act" && response.check && !options.regeneration) {
+  if (
+    options.kind === "act" &&
+    ((response.check && !options.regeneration) || options.regeneration?.copiedActRoll != null)
+  ) {
     if (typeof options.seed !== "string" || !RNG_KEY_PATTERN.test(options.seed)) {
       inputIssues.push(issue("seed", "check.seed", "A campaign seed is needed to roll a check."));
     }
@@ -438,7 +458,10 @@ export function reduceSnapshotResponse(
   const pendingPressures = pendingPressureIds(parent);
   if (deliveredMovePressureId !== null) pendingPressures.add(deliveredMovePressureId);
   const copiedCheckPressureId =
-    options.kind === "act" ? options.regeneration?.copiedCheck?.offer.pressureId : undefined;
+    options.kind === "act"
+      ? (options.regeneration?.copiedCheck?.offer.pressureId ??
+        options.regeneration?.copiedActRoll?.offer.pressureId)
+      : undefined;
   if (copiedCheckPressureId !== undefined) pendingPressures.add(copiedCheckPressureId);
   // A chapter-Replan pressure is created in its act. That act has no parent
   // copy of the record, so the Roll or Back off reads the creating pressure
@@ -461,6 +484,23 @@ export function reduceSnapshotResponse(
   };
   const dropModelItem = (path: string, message: string) => {
     notices.push(makeNotice("records_item_dropped", path, message));
+  };
+  const resolveOfferPressureLink = (source: CheckOffer): CheckOffer => {
+    if (source.pressureId === undefined) return source;
+    const linked = pressures.find((entry) => entry.id === source.pressureId);
+    if (linked && (linked.status === "active" || linked.status === "dormant")) return source;
+    const { pressureId: _dropped, ...rest } = source;
+    notices.push(
+      makeNotice("check_link_dropped", "checkDecision.pressureId", "An inactive pressure link was removed."),
+    );
+    reducerIssues.push(
+      issue(
+        "checkDecision.pressureId",
+        "optional_ref_inactive",
+        "An optional pressure link did not point to an active or dormant pressure.",
+      ),
+    );
+    return rest;
   };
   const openQuestCount = () =>
     quests.filter((entry) => entry.status === "offered" || entry.status === "active").length;
@@ -671,8 +711,76 @@ export function reduceSnapshotResponse(
 
   // A linked Miss is an established fact resolved before model record
   // operations apply.
-  if (options.kind === "roll") {
-    applyLinkedMissEffect(effectState, { pendingCheck: parent.pendingCheck, storyPoint, rules });
+  if (options.kind === "roll" && parent.pendingCheck !== null) {
+    applyLinkedMissEffect(effectState, {
+      checkId: parent.pendingCheck.id,
+      offer: parent.pendingCheck.offer,
+      result: parent.pendingCheck.result,
+      storyPoint,
+      rules,
+    });
+  }
+
+  // Instant offering acts roll and apply any linked Miss at the Roll point,
+  // after chapter Replan pressures exist and before model record operations.
+  let instantActRoll: TurnRoll | null = null;
+  let resolvedOffer: CheckOffer | null = null;
+  let instantOfferResolved = false;
+  if (
+    options.kind === "act" &&
+    (response.check !== undefined || options.regeneration?.copiedActRoll != null)
+  ) {
+    let candidateOffer: CheckOffer | null = null;
+    let copiedExpectedRoll: TurnRoll | null = null;
+    if (options.regeneration?.copiedActRoll != null) {
+      candidateOffer = cloneCheckOffer(options.regeneration.copiedActRoll.offer);
+      copiedExpectedRoll = options.regeneration.copiedActRoll.roll;
+    } else if (options.regeneration === undefined && response.check !== undefined) {
+      candidateOffer = cloneCheckOffer(response.check);
+    }
+    if (candidateOffer !== null && isInstantOffer(candidateOffer)) {
+      const offer = resolveOfferPressureLink(candidateOffer);
+      const rolled = rollActCheck({
+        seed: options.seed as string,
+        storyPoint,
+        rngKey: options.rngKey,
+        offer,
+        sha256: options.sha256 as CheckSha256,
+      });
+      const roll: TurnRoll = {
+        checkId: rolled.checkId,
+        dice: [...rolled.result.dice],
+        total: rolled.result.total,
+        band: rolled.result.band,
+      };
+      if (
+        copiedExpectedRoll !== null &&
+        (roll.checkId !== copiedExpectedRoll.checkId ||
+          roll.total !== copiedExpectedRoll.total ||
+          roll.band !== copiedExpectedRoll.band ||
+          roll.dice.length !== copiedExpectedRoll.dice.length ||
+          roll.dice.some((die, index) => die !== copiedExpectedRoll.dice[index]))
+      ) {
+        return {
+          ok: false,
+          code: "invalid_input",
+          failureCodes: ["roll.copy_mismatch"],
+          notices: boundNotices(notices),
+          issues: [issue("roll", "roll.copy_mismatch", "A regenerated act roll must match its copied roll.")],
+          reducerIssues,
+        };
+      }
+      applyLinkedMissEffect(effectState, {
+        checkId: roll.checkId,
+        offer,
+        result: rolled.result,
+        storyPoint,
+        rules,
+      });
+      instantActRoll = roll;
+      resolvedOffer = offer;
+      instantOfferResolved = true;
+    }
   }
 
   const direction: TurnDirection | null =
@@ -1435,30 +1543,10 @@ export function reduceSnapshotResponse(
         offer: cloneCheckOffer(copied.offer),
         result: cloneCheckResult(copied.result),
       };
+      resolvedOffer = cloneCheckOffer(pendingCheck.offer);
     }
-  } else if (options.kind === "act" && response.check) {
-    let offer = cloneCheckOffer(response.check);
-    if (offer.pressureId !== undefined) {
-      const linked = pressures.find((entry) => entry.id === offer.pressureId);
-      if (!linked || (linked.status !== "active" && linked.status !== "dormant")) {
-        const { pressureId: _dropped, ...rest } = offer;
-        offer = rest;
-        notices.push(
-          makeNotice(
-            "check_link_dropped",
-            "checkDecision.pressureId",
-            "An inactive pressure link was removed.",
-          ),
-        );
-        reducerIssues.push(
-          issue(
-            "checkDecision.pressureId",
-            "optional_ref_inactive",
-            "An optional pressure link did not point to an active or dormant pressure.",
-          ),
-        );
-      }
-    }
+  } else if (options.kind === "act" && response.check && !instantOfferResolved) {
+    const offer = resolveOfferPressureLink(cloneCheckOffer(response.check));
     const checkId = checkIdFor(storyPoint, options.rngKey);
     const result = rollCheck({
       seed: options.seed as string,
@@ -1467,6 +1555,7 @@ export function reduceSnapshotResponse(
       sha256: options.sha256 as CheckSha256,
     });
     pendingCheck = { id: checkId, rulesVersion, storyPoint, offer, result };
+    resolvedOffer = offer;
   }
 
   let chapterEndValue: number | null = null;
@@ -1634,5 +1723,7 @@ export function reduceSnapshotResponse(
     reducerIssues,
     move: moveResolution,
     chapterEnd: chapterEndValue,
+    roll: instantActRoll,
+    resolvedOffer,
   };
 }

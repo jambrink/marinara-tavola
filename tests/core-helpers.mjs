@@ -1,11 +1,23 @@
 // Test helpers that drive the production Records validator and the pure
 // reduction APIs. They mirror the server's validation-then-reduction order.
-import { cloneCheckOffer } from "../src/core/check.ts";
+import { CHECK_TIER_TABLE, cloneCheckOffer, isInstantOffer } from "../src/core/check.ts";
 import { existingFromSnapshot, isStateCapacityFailure } from "../src/core/reducer.ts";
 import { reduceOpening } from "../src/core/opening.ts";
 import { reduceAct } from "../src/core/act.ts";
 import { reduceRollResponse, reduceBackOffResponse } from "../src/core/check-turns.ts";
 import { validateRecordsResponse } from "../src/core/response.ts";
+
+export function checkTierFields(tier, overrides = {}) {
+  const row = CHECK_TIER_TABLE[tier];
+  return {
+    count: row.count,
+    sides: row.sides,
+    successAt: row.successAt,
+    costAt: row.costAt,
+    backOff: "allowed",
+    ...overrides,
+  };
+}
 
 const DEFAULT_OPENING_PLAN = {
   mode: "opening",
@@ -89,7 +101,8 @@ export { DEFAULT_OPENING_PLAN };
 export function actOutcome(options) {
   const regeneration = options.regeneration;
   const copiedCheck = regeneration ? (regeneration.copiedCheck ?? null) : null;
-  const checkPending = Boolean(options.decidedCheck || copiedCheck);
+  const checkPending =
+    Boolean(copiedCheck) || Boolean(options.decidedCheck && !isInstantOffer(options.decidedCheck));
   const validation = validate(
     options.raw,
     { ...options, checkPending: options.checkPending ?? checkPending },
@@ -100,6 +113,8 @@ export function actOutcome(options) {
   if (regeneration !== undefined) {
     if (copiedCheck !== null) {
       responseValue = { ...responseValue, check: cloneCheckOffer(copiedCheck.offer) };
+    } else if (regeneration.copiedActRoll != null) {
+      responseValue = { ...responseValue, check: cloneCheckOffer(regeneration.copiedActRoll.offer) };
     }
   } else if (options.decidedCheck) {
     responseValue = { ...responseValue, check: cloneCheckOffer(options.decidedCheck) };
@@ -124,7 +139,9 @@ export function actOutcome(options) {
   if (!reduced.ok) return reduceFailure(reduced);
   const response = reduced.snapshot.pendingCheck
     ? { ...responseValue, check: reduced.snapshot.pendingCheck.offer, suggestions: [] }
-    : responseValue;
+    : reduced.resolvedOffer !== null
+      ? { ...responseValue, check: reduced.resolvedOffer }
+      : responseValue;
   return {
     ok: true,
     response,
@@ -134,6 +151,8 @@ export function actOutcome(options) {
     semanticErrors: validation.semanticErrors,
     move: reduced.move,
     chapterEnd: reduced.chapterEnd,
+    roll: reduced.roll,
+    resolvedOffer: reduced.resolvedOffer,
   };
 }
 

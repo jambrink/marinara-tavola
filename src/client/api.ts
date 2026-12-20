@@ -400,6 +400,8 @@ export interface TurnPlansPendingCheck {
   count: number;
   sides: number;
   thresholds: { successAt: number; costAt: number };
+  backOff: "allowed" | "none";
+  onBackOff: string | null;
   pressureId: string | null;
 }
 
@@ -579,6 +581,16 @@ export interface OpeningJobError {
   message: string;
 }
 
+export interface TurnJobRollView {
+  checkId: string;
+  tier: CheckTier | null;
+  flow: "instant" | "paused";
+  dice: number[];
+  total: number;
+  band: CheckBand;
+  stake: string;
+}
+
 export interface OpeningJobView {
   jobId: string;
   campaignId: string;
@@ -589,6 +601,7 @@ export interface OpeningJobView {
   startedAt: string;
   elapsedMs: number;
   turnId?: string;
+  roll?: TurnJobRollView;
   error?: OpeningJobError;
 }
 

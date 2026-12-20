@@ -16,7 +16,7 @@ import { fitSnapshotToBudget } from "../src/core/budget.ts";
 import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { applyCorrection } from "../src/core/correction.ts";
-import { actOutcome, openingOutcome } from "./core-helpers.mjs";
+import { actOutcome, checkTierFields, openingOutcome } from "./core-helpers.mjs";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
@@ -116,6 +116,7 @@ function reduceActRaw(parent, raw, options = {}) {
       : {}),
     ...(options.direction !== undefined ? { direction: options.direction } : {}),
     ...(options.recordsFailed !== undefined ? { recordsFailed: options.recordsFailed } : {}),
+    ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
   });
   assert.equal(reduced.ok, true, JSON.stringify(reduced));
   return { reduced, validation };
@@ -1638,11 +1639,11 @@ test("Roll and Back off keep actCount while accepted progress resets idle and us
     id: checkIdFor(parent.storyPoint, parent.rngKey),
     rulesVersion: SAVE_VERSION,
     storyPoint: parent.storyPoint,
-    offer: { ...CHECK_TIER_TABLE.easy, stake: "Cross", onCost: "Cost", onMiss: "Miss" },
+    offer: checkTierFields("risky", { stake: "Cross", onCost: "Cost", onMiss: "Miss" }),
     result: rollCheck({
       seed: SEED,
       checkId: checkIdFor(parent.storyPoint, parent.rngKey),
-      offer: { ...CHECK_TIER_TABLE.easy, stake: "Cross", onCost: "Cost", onMiss: "Miss" },
+      offer: checkTierFields("risky", { stake: "Cross", onCost: "Cost", onMiss: "Miss" }),
       sha256,
     }),
   };
@@ -1713,13 +1714,12 @@ test("Records pressure guards cover chapter Replan creation, Roll pending-check 
     chapterStartAct: 11,
     mainVacant: false,
   };
-  const offer = {
-    ...CHECK_TIER_TABLE.easy,
+  const offer = checkTierFields("risky", {
     stake: "Sign the seal",
     onCost: "Cost.",
     onMiss: "Miss.",
     pressureId: "pressure:1",
-  };
+  });
   const replanAct = actOutcome({
     raw: records({ pressures: [{ id: "pressure:1", status: "dormant" }] }),
     probeId: "req-act",
@@ -1865,7 +1865,7 @@ test("Records dormant pressures wake on a scene change or after six fresh acts, 
     { op: "update", id: "pressure:1", changes: { status: "active" } },
   ]);
 
-  const offer = { ...CHECK_TIER_TABLE.easy, stake: "Sign", onCost: "Cost", onMiss: "Miss" };
+  const offer = checkTierFields("risky", { stake: "Sign", onCost: "Cost", onMiss: "Miss" });
   const dormantWithCheck = actOutcome({
     raw: records({ pressures: [{ id: "pressure:1", status: "dormant" }] }),
     probeId: "req-act",
@@ -2052,7 +2052,7 @@ test("a Roll or Back off on the chapter's first act allows an older pressure and
   parent.plan.chapterStartAct = 10;
   parent.plan.chapter = 2;
   parent.counters = { ...parent.counters, pressure: 1 };
-  const offer = { ...CHECK_TIER_TABLE.easy, stake: "Cross", onCost: "Cost", onMiss: "Miss" };
+  const offer = checkTierFields("risky", { stake: "Cross", onCost: "Cost", onMiss: "Miss" });
   const checkId = checkIdFor(parent.storyPoint, parent.rngKey);
   parent.pendingCheck = {
     id: checkId,
@@ -2935,12 +2935,11 @@ test("direct side closes stay ignored at every main stage and on a Roll, while q
   }
 
   const rollParent = baseParent();
-  const offer = {
-    ...CHECK_TIER_TABLE.easy,
+  const offer = checkTierFields("risky", {
     stake: "Cross",
     onCost: "Cost",
     onMiss: "Miss",
-  };
+  });
   const checkId = checkIdFor(rollParent.storyPoint, rollParent.rngKey);
   rollParent.pendingCheck = {
     id: checkId,
@@ -3220,4 +3219,242 @@ test("scene correction edits day and part within bounds", () => {
     const bad = applyCorrection(parent, [{ kind: "scene", changes }]);
     assert.equal(bad.ok, false, JSON.stringify(changes));
   }
+});
+
+function testPressure(id = "pressure:1", overrides = {}) {
+  return {
+    ...pressureFromDraft(
+      {
+        name: "Lock Guild",
+        goal: "Seal the river.",
+        sign: "Chains rattle.",
+        consequence: "Flood.",
+        moves: ["One.", "Two.", "Three.", "Four."],
+      },
+      { id, storyPoint: 5 },
+    ),
+    ...overrides,
+  };
+}
+
+test("instant act returns roll and resolvedOffer, keeps Ideas, and applies its linked Miss with the check id", () => {
+  const parent = baseParent({
+    counters: { npc: 0, quest: 10, pressure: 1, fact: 20, thread: 3 },
+    pressures: [testPressure("pressure:1", { clock: { segments: 4, filled: 0 } })],
+  });
+  const offer = checkTierFields("easy", {
+    stake: "Lift the purse",
+    onCost: "Cost",
+    onMiss: "Miss",
+    pressureId: "pressure:1",
+  });
+  const missSeed = "00000000000000000000000000000037";
+  const outcome = actOutcome({
+    raw: records({
+      suggestions: [{ kind: "do", text: "Slip away." }],
+      facts: [{ op: "add", text: "A coin on the dock.", kind: "scene" }],
+    }),
+    probeId: "req-instant",
+    rngKey: RNG2,
+    parent,
+    storyPoint: 6,
+    rulesVersion: SAVE_VERSION,
+    seed: missSeed,
+    sha256,
+    decidedCheck: offer,
+  });
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  const expectedRoll = rollCheck({
+    seed: missSeed,
+    checkId: checkIdFor(6, RNG2),
+    offer,
+    sha256,
+  });
+  assert.deepEqual(outcome.roll, {
+    checkId: checkIdFor(6, RNG2),
+    dice: expectedRoll.dice,
+    total: expectedRoll.total,
+    band: "miss",
+  });
+  assert.equal(outcome.snapshot.pendingCheck, null);
+  assert.deepEqual(outcome.resolvedOffer, offer);
+  assert.deepEqual(outcome.response.check, offer);
+  assert.deepEqual(outcome.response.suggestions, [{ kind: "do", text: "Slip away." }]);
+  assert.equal(outcome.snapshot.pressures[0].clock.filled, 1);
+  assert.deepEqual(outcome.snapshot.causeLog.at(-1), {
+    storyPoint: 6,
+    pressureId: "pressure:1",
+    ref: checkIdFor(6, RNG2),
+    cause: "check_miss",
+    filled: 1,
+    segments: 4,
+  });
+  assert.equal(
+    outcome.snapshot.facts.some((fact) => fact.text === "A coin on the dock."),
+    true,
+  );
+});
+
+test("an instant act's chapter Replan pressure takes the linked Miss and an inactive link drops with notice", () => {
+  const parent = baseParent();
+  parent.plan.mainVacant = true;
+  const created = pressureFromDraft(
+    {
+      name: "Chapter pressure",
+      goal: "Goal.",
+      sign: "Sign.",
+      consequence: "Consequence.",
+      moves: ["One.", "Two.", "Three.", "Four."],
+    },
+    { id: "pressure:1", storyPoint: 6 },
+  );
+  const offer = checkTierFields("easy", {
+    stake: "Cross",
+    onCost: "Cost",
+    onMiss: "Miss",
+    pressureId: "pressure:1",
+  });
+  const missSeed = "00000000000000000000000000000037";
+  const replanned = actOutcome({
+    raw: records(),
+    probeId: "req-instant-replan",
+    rngKey: RNG2,
+    parent,
+    storyPoint: 6,
+    rulesVersion: SAVE_VERSION,
+    seed: missSeed,
+    sha256,
+    decidedCheck: offer,
+    plan: {
+      mode: "chapter_replan",
+      copy: {
+        mode: "replan",
+        plan: { ...parent.plan, mainVacant: false },
+        nextThreadCounter: 3,
+        closedIds: [],
+        pressureCreate: { op: "create", ...created },
+        pressureNotice: null,
+      },
+    },
+  });
+  assert.equal(replanned.ok, true, JSON.stringify(replanned));
+  assert.equal(replanned.snapshot.pendingCheck, null);
+  assert.equal(replanned.snapshot.pressures.find((entry) => entry.id === "pressure:1").clock.filled, 1);
+  assert.equal(replanned.snapshot.causeLog.at(-1).ref, checkIdFor(6, RNG2));
+
+  const dropped = actOutcome({
+    raw: records(),
+    probeId: "req-instant-drop",
+    rngKey: RNG2,
+    parent: baseParent(),
+    storyPoint: 6,
+    rulesVersion: SAVE_VERSION,
+    seed: missSeed,
+    sha256,
+    decidedCheck: checkTierFields("easy", {
+      stake: "Cross",
+      onCost: "Cost",
+      onMiss: "Miss",
+      pressureId: "pressure:99",
+    }),
+  });
+  assert.equal(dropped.ok, true, JSON.stringify(dropped));
+  assert.equal(dropped.snapshot.pendingCheck, null);
+  assert.equal(dropped.resolvedOffer.pressureId, undefined);
+  assert.equal(dropped.response.check.pressureId, undefined);
+  assert.ok(dropped.notices.some((notice) => notice.code === "check_link_dropped"));
+  assert.equal(dropped.roll.band, "miss");
+});
+
+test("an instant act ends the chapter in the same act while a paused offer defers it", () => {
+  const chapterParent = baseParent();
+  chapterParent.plan.threads[0] = planThread("thread:1", {
+    stage: "finale",
+    stageAct: 2,
+    conclusionDeliveredAct: 2,
+  });
+  const instant = actOutcome({
+    raw: records({ closedThreads: ["thread:1"] }),
+    probeId: "req-instant-end",
+    rngKey: RNG2,
+    parent: chapterParent,
+    storyPoint: 6,
+    rulesVersion: SAVE_VERSION,
+    seed: SEED,
+    sha256,
+    decidedCheck: checkTierFields("easy", { stake: "Finish", onCost: "Cost", onMiss: "Miss" }),
+  });
+  assert.equal(instant.ok, true, JSON.stringify(instant));
+  assert.equal(instant.snapshot.pendingCheck, null);
+  assert.equal(instant.chapterEnd, 1);
+  assert.equal(instant.snapshot.plan.chapter, 2);
+  assert.equal(instant.snapshot.plan.pendingChapterEnd, null);
+
+  const paused = actOutcome({
+    raw: records({ closedThreads: ["thread:1"] }),
+    probeId: "req-paused-end",
+    rngKey: RNG2,
+    parent: chapterParent,
+    storyPoint: 6,
+    rulesVersion: SAVE_VERSION,
+    seed: SEED,
+    sha256,
+    decidedCheck: checkTierFields("risky", { stake: "Finish", onCost: "Cost", onMiss: "Miss" }),
+  });
+  assert.equal(paused.ok, true, JSON.stringify(paused));
+  assert.equal(paused.chapterEnd, null);
+  assert.equal(paused.snapshot.plan.chapter, 1);
+  assert.equal(paused.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(paused.snapshot.pendingCheck !== null, true);
+  assert.equal(paused.roll, null);
+});
+
+test("paused offers stay pending with no roll and Ideas dropped", () => {
+  const offer = checkTierFields("risky", { stake: "Force", onCost: "Cost", onMiss: "Miss" });
+  const outcome = actOutcome({
+    raw: records({ suggestions: [{ kind: "say", text: "Keep quiet." }] }),
+    probeId: "req-paused",
+    rngKey: RNG2,
+    parent: baseParent(),
+    storyPoint: 6,
+    rulesVersion: SAVE_VERSION,
+    seed: SEED,
+    sha256,
+    decidedCheck: offer,
+  });
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  assert.equal(outcome.roll, null);
+  assert.deepEqual(outcome.resolvedOffer, offer);
+  assert.equal(outcome.snapshot.pendingCheck.offer.backOff, "allowed");
+  assert.deepEqual(outcome.response.suggestions, []);
+  assert.deepEqual(outcome.response.check, offer);
+});
+
+test("a back off input under a forced none check fails reducer input validation", () => {
+  const parent = baseParent();
+  const offer = checkTierFields("risky", {
+    stake: "Force",
+    onCost: "Cost",
+    onMiss: "Miss",
+    backOff: "none",
+  });
+  const checkId = checkIdFor(parent.storyPoint, parent.rngKey);
+  parent.pendingCheck = {
+    id: checkId,
+    rulesVersion: SAVE_VERSION,
+    storyPoint: parent.storyPoint,
+    offer,
+    result: rollCheck({ seed: SEED, checkId, offer, sha256 }),
+  };
+  const validation = validateFor(parent, records());
+  const reduced = reduceSnapshotResponse(validation.value, {
+    kind: "back_off",
+    rngKey: "dddddddddddd7777eeeeeeeeeeee8888",
+    parent,
+    storyPoint: parent.storyPoint + 1,
+    rulesVersion: SAVE_VERSION,
+    checkId,
+  });
+  assert.equal(reduced.ok, false);
+  assert.equal(reduced.failureCodes.includes("check.back_off_not_allowed"), true);
 });

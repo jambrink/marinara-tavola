@@ -11,7 +11,7 @@ import {
 } from "../src/core/backup.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
-import { openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
+import { checkTierFields, openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { fitTurnDocumentToBudget } from "../src/core/budget.ts";
 import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
@@ -180,13 +180,12 @@ function buildFixture() {
   });
   assert.equal(openingTurn.ok, true, JSON.stringify(openingTurn));
 
-  const offer = {
-    ...CHECK_TIER_TABLE.risky,
+  const offer = checkTierFields("risky", {
     stake: "Force the gate",
     onCost: "Lose the map",
     onMiss: "The guard sees you",
     pressureId: "pressure:1",
-  };
+  });
   const actResult = actOutcome({
     raw: records({ recap: "You reach for the gate." }),
     probeId: "req-act",
@@ -1249,6 +1248,140 @@ test("Turn validation still rejects an unknown fact close reason", () => {
   assert.equal(result.ok, false);
   assert.ok(
     result.errors.some((entry) => entry.path === "operations.facts[0].reason" && entry.code === "enum"),
+    JSON.stringify(result.errors),
+  );
+});
+
+test("Turn validator rows cover the instant act contract and Ideas", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const rngInstant = "12121212121234345656565656567878";
+  const seedInstant = "00000000000000000000000000000008";
+  const offer = checkTierFields("easy", {
+    stake: "Lift the purse",
+    onCost: "Lose the coin",
+    onMiss: "A cry goes up",
+  });
+  const outcome = actOutcome({
+    raw: records({ suggestions: [{ kind: "do", text: "Slip into the crowd." }] }),
+    probeId: "req-instant",
+    rngKey: rngInstant,
+    parent: openingTurn.stateAfter,
+    storyPoint: 2,
+    rulesVersion: SAVE_VERSION,
+    seed: seedInstant,
+    sha256,
+    decidedCheck: offer,
+  });
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  assert.equal(outcome.roll.band, "cost");
+  const request = {
+    kind: "act",
+    parentRequestId: "req-open",
+    expectedHeadRequestId: "req-open",
+    regenerateTargetRequestId: null,
+    action: { kind: "do", text: "Lift the purse." },
+  };
+  const model = modelInfo();
+  const turn = {
+    schemaVersion: SAVE_VERSION,
+    id: TURN_IDS[1],
+    campaignId: CAMPAIGN_ID,
+    parentId: TURN_IDS[0],
+    kind: "act",
+    requestId: "req-instant",
+    requestHash: hashTuple(request),
+    request,
+    storyPoint: 2,
+    rulesVersion: SAVE_VERSION,
+    response: {
+      prose: "You lift the purse.",
+      recap: outcome.response.recap,
+      suggestions: outcome.response.suggestions,
+      check: outcome.response.check,
+    },
+    roll: outcome.roll,
+    backOff: null,
+    move: null,
+    operations: outcome.operations,
+    notices: outcome.notices,
+    model,
+    records: { status: "applied", model, failureCode: null },
+    checkDecision: { status: "check", model, failureCode: null },
+    planCall: null,
+    push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
+    timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
+    stateAfter: outcome.snapshot,
+    createdAt: NOW,
+  };
+  const valid = validateTurnDocument(turn);
+  assert.equal(valid.ok, true, JSON.stringify(valid.errors));
+  assert.equal(valid.value.stateAfter.pendingCheck, null);
+  assert.deepEqual(valid.value.response.suggestions, [{ kind: "do", text: "Slip into the crowd." }]);
+
+  const wrongId = structuredClone(turn);
+  wrongId.roll.checkId = checkIdFor(2, "abababababababababababababababab");
+  assert.equal(validateTurnDocument(wrongId).ok, false);
+
+  const pausedWithRoll = structuredClone(actTurn);
+  pausedWithRoll.roll = structuredClone(turn.roll);
+  assert.equal(validateTurnDocument(pausedWithRoll).ok, false);
+
+  const instantWithoutRoll = structuredClone(turn);
+  instantWithoutRoll.roll = null;
+  const missing = validateTurnDocument(instantWithoutRoll);
+  assert.equal(missing.ok, false);
+  assert.ok(missing.errors.some((entry) => entry.path === "roll" && entry.code === "roll.required"));
+
+  const changedOffer = structuredClone(turn);
+  changedOffer.response.check = checkTierFields("routine", {
+    stake: offer.stake,
+    onCost: offer.onCost,
+    onMiss: offer.onMiss,
+  });
+  const changed = validateTurnDocument(changedOffer);
+  assert.equal(changed.ok, false);
+  assert.ok(
+    changed.errors.some((entry) => entry.path === "roll.band" && entry.code === "roll.band.mismatch"),
+    JSON.stringify(changed.errors),
+  );
+});
+
+test("backup Rule 10 refuses a back off child under a forced none check", () => {
+  const { openingTurn, actTurn, rollTurn } = buildFixture();
+  const forced = structuredClone(actTurn);
+  const pending = forced.stateAfter.pendingCheck;
+  forced.response.check.backOff = "none";
+  pending.offer.backOff = "none";
+  assert.equal(validateTurnDocument(forced).ok, true);
+  const backOffTurn = structuredClone(rollTurn);
+  backOffTurn.kind = "back_off";
+  backOffTurn.requestId = "req-backoff-forced";
+  backOffTurn.request = {
+    kind: "back_off",
+    parentRequestId: "req-act",
+    expectedHeadRequestId: "req-act",
+    regenerateTargetRequestId: null,
+    checkId: pending.id,
+  };
+  backOffTurn.requestHash = hashTuple(backOffTurn.request);
+  backOffTurn.response = { prose: "You step back.", recap: "You step back.", suggestions: [] };
+  backOffTurn.roll = null;
+  backOffTurn.backOff = { checkId: pending.id };
+  backOffTurn.checkDecision = null;
+  assert.equal(
+    validateTurnDocument(backOffTurn).ok,
+    true,
+    JSON.stringify(validateTurnDocument(backOffTurn).errors),
+  );
+  const envelope = backupFor([openingTurn, forced, backOffTurn]);
+  const result = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((entry) => entry.code === "backup.back_off_not_allowed"),
     JSON.stringify(result.errors),
   );
 });

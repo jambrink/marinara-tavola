@@ -1209,6 +1209,7 @@ const ARC_OFFER = {
   stake: "Cross the gate",
   onCost: "Lose the map",
   onMiss: "The guard sees you",
+  backOff: "allowed",
 };
 
 test("direction table priority, eligibility, boundaries, and push rotation", () => {

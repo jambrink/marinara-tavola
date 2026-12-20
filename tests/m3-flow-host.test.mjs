@@ -1375,7 +1375,7 @@ test("push follows progress selection and is spaced from moves and check offers"
   const { chat: checkChat } = makeChat({
     plan: [responseOk(withPlanPressure(defaultPlan()))],
     records: [openingRecordsReply(), recordsReply(), recordsReply(), recordsReply()],
-    decision: [decisionReply(null), decisionReply(null), decisionCheckReply({ tier: "easy" })],
+    decision: [decisionReply(null), decisionReply(null), decisionCheckReply({ tier: "risky" })],
   });
   const checkHost = await createHost(t, { "conn-1": { chat: checkChat } });
   const checkCreated = await createCampaign(checkHost);
@@ -1462,7 +1462,7 @@ test("ROLL and Back off suppress push, and cancelling during deciding leaves no 
   const { chat } = makeChat({
     plan: [responseOk(defaultPlan())],
     records: [openingRecordsReply(), recordsReply(), recordsReply()],
-    decision: [decisionCheckReply({ tier: "easy" }), () => pendingDecision],
+    decision: [decisionCheckReply({ tier: "risky" }), () => pendingDecision],
   });
   const host = await createHost(t, { "conn-1": { chat } });
   const created = await createCampaign(host);
@@ -1515,7 +1515,7 @@ test("opening-area scenery follows the active branch: acts 1 to 10, Rolls, and B
   const decision = () => {
     decisionCount += 1;
     return decisionCount === 9 || decisionCount === 10
-      ? decisionCheckReply({ tier: "easy" })
+      ? decisionCheckReply({ tier: "risky" })
       : decisionReply(null);
   };
   const narrator = () => proseReply("The ferryman looks up.");
@@ -1671,7 +1671,7 @@ test("host Roll on a chapter Replan act gets the parent chapter pressure id into
   const decision = (messages) => {
     const text = messages.map((message) => message.content).join("\n");
     return text.includes("PLAYER ACTION (Do): Begin chapter 2.")
-      ? decisionCheckReply({ tier: "easy" })
+      ? decisionCheckReply({ tier: "risky" })
       : decisionReply(null);
   };
   const replan = (messages) => {
@@ -1762,7 +1762,7 @@ async function setupChapterReplanCheck(t, resolvingRecords) {
   const decision = (messages) => {
     const text = messages.map((message) => message.content).join("\n");
     return text.includes("PLAYER ACTION (Do): Begin chapter 2.")
-      ? decisionCheckReply({ tier: "easy" })
+      ? decisionCheckReply({ tier: "risky" })
       : decisionReply(null);
   };
   const replan = (messages) => {

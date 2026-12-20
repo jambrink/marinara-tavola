@@ -50,6 +50,8 @@ import {
   CHECK_BANDS,
   CHECK_ID_PATTERN,
   bandForTotal,
+  checkIdFor,
+  isInstantOffer,
   validateCheckOffer,
   type CheckBand,
   type CheckOffer,
@@ -2767,15 +2769,29 @@ export function validateTurnDocument(
 
   let roll: TurnRoll | null = null;
   let backOff: TurnBackOff | null = null;
-  if (kind === "roll") {
-    if (input.backOff !== undefined && input.backOff !== null) {
+  const instantActOffer =
+    kind === "act" && response?.check !== undefined && isInstantOffer(response.check) ? response.check : null;
+  if (kind === "roll" || instantActOffer !== null) {
+    if (kind === "roll") {
+      if (input.backOff !== undefined && input.backOff !== null) {
+        if (errors.length < errorLimit) {
+          errors.push(issue("backOff", "backOff.invalid", "A roll turn cannot carry back off data."));
+        }
+      }
+    } else if (input.backOff !== undefined && input.backOff !== null) {
       if (errors.length < errorLimit) {
-        errors.push(issue("backOff", "backOff.invalid", "A roll turn cannot carry back off data."));
+        errors.push(issue("backOff", "backOff.invalid", "This turn kind cannot carry back off data."));
       }
     }
     if (!isPlainObject(input.roll)) {
       if (errors.length < errorLimit) {
-        errors.push(issue("roll", "roll.type", "A roll turn needs a roll object."));
+        errors.push(
+          issue(
+            "roll",
+            "roll.type",
+            kind === "roll" ? "A roll turn needs a roll object." : "An instant check offer needs a roll.",
+          ),
+        );
       }
     } else {
       const rollErrors: ValidationIssue[] = [];
@@ -2786,6 +2802,19 @@ export function validateTurnDocument(
       } else if (request && request.kind === "roll" && rollCheckId !== request.checkId) {
         rollErrors.push(
           issue("roll.checkId", "roll.checkId.mismatch", "Roll check id must match the request."),
+        );
+      } else if (
+        instantActOffer !== null &&
+        snapshot !== null &&
+        isIntegerInRange(input.storyPoint, 1, 1_000_000_000) &&
+        rollCheckId !== checkIdFor(input.storyPoint, snapshot.rngKey)
+      ) {
+        rollErrors.push(
+          issue(
+            "roll.checkId",
+            "roll.checkId.mismatch",
+            "Instant act roll check id must derive from the turn key.",
+          ),
         );
       }
       const dice: number[] = [];
@@ -2998,7 +3027,23 @@ export function validateTurnDocument(
       }
     }
     if (kind === "act" && request && request.kind === "act") {
-      if (offer) {
+      if (offer && isInstantOffer(offer)) {
+        if (roll === null) {
+          errors.push(issue("roll", "roll.required", "An instant check offer needs a stored roll."));
+        }
+        if (snapshot.pendingCheck) {
+          errors.push(
+            issue(
+              "stateAfter.pendingCheck",
+              "pendingCheck.unexpected",
+              "An instant offering act clears the pending check.",
+            ),
+          );
+        }
+      } else if (offer) {
+        if (roll !== null) {
+          errors.push(issue("roll", "roll.invalid", "A paused check offer carries no roll."));
+        }
         if (!snapshot.pendingCheck) {
           errors.push(
             issue(
@@ -3012,21 +3057,21 @@ export function validateTurnDocument(
             issue("response.check", "check.mismatch", "The stored check offer must match the response."),
           );
         }
+        if (snapshot.pendingCheck !== null && response.suggestions.length > 0) {
+          errors.push(
+            issue(
+              "response.suggestions",
+              "suggestions.check_offer",
+              "An act that offers a check cannot offer ideas.",
+            ),
+          );
+        }
       } else if (snapshot.pendingCheck) {
         errors.push(
           issue(
             "stateAfter.pendingCheck",
             "pendingCheck.unexpected",
             "An act without an offered check cannot hold a pending check.",
-          ),
-        );
-      }
-      if (snapshot.pendingCheck !== null && response.suggestions.length > 0) {
-        errors.push(
-          issue(
-            "response.suggestions",
-            "suggestions.check_offer",
-            "An act that offers a check cannot offer ideas.",
           ),
         );
       }
@@ -3051,14 +3096,24 @@ export function validateTurnDocument(
             ),
           );
         }
-        if (checkDecision.status === "check" && (!offer || snapshot.pendingCheck === null)) {
-          errors.push(
-            issue(
-              "checkDecision.status",
-              "checkDecision.check_missing",
-              "A check decision needs the offered check.",
-            ),
-          );
+        if (checkDecision.status === "check") {
+          if (!offer) {
+            errors.push(
+              issue(
+                "checkDecision.status",
+                "checkDecision.check_missing",
+                "A check decision needs the offered check.",
+              ),
+            );
+          } else if (!isInstantOffer(offer) && snapshot.pendingCheck === null) {
+            errors.push(
+              issue(
+                "checkDecision.status",
+                "checkDecision.check_missing",
+                "A check decision needs the offered check.",
+              ),
+            );
+          }
         }
         if (
           (checkDecision.status === "none" || checkDecision.status === "failed") &&

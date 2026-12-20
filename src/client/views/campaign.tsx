@@ -890,6 +890,15 @@ export function CampaignView({
                       <span className="tavola-label">{checkBandLabel("cost")} at:</span>{" "}
                       {currentPlans.pendingCheck.thresholds.costAt} or higher
                     </p>
+                    <p data-testid="gm-check-back-off">
+                      Back off: {currentPlans.pendingCheck.backOff === "none" ? "not allowed" : "allowed"}
+                    </p>
+                    {currentPlans.pendingCheck.onBackOff ? (
+                      <p data-testid="gm-check-on-back-off">
+                        <span className="tavola-label">Backing off:</span>{" "}
+                        {currentPlans.pendingCheck.onBackOff}
+                      </p>
+                    ) : null}
                     {currentPlans.pendingCheck.pressureId ? (
                       <p data-testid="gm-check-pressure">
                         <span className="tavola-label">Linked pressure:</span>{" "}

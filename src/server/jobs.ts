@@ -1,3 +1,4 @@
+import type { CheckBand, CheckTier } from "../core/check.ts";
 import { GenerationError } from "./generator.ts";
 
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
@@ -19,6 +20,16 @@ export function phaseLabelFor(phase: TurnJobPhase): string {
   return "Finishing";
 }
 
+export interface JobRollView {
+  checkId: string;
+  tier: CheckTier | null;
+  flow: "instant" | "paused";
+  dice: number[];
+  total: number;
+  band: CheckBand;
+  stake: string;
+}
+
 export interface JobView {
   jobId: string;
   campaignId: string;
@@ -30,6 +41,7 @@ export interface JobView {
   startedAt: string;
   elapsedMs: number;
   turnId?: string;
+  roll?: JobRollView;
   error?: JobError;
 }
 
@@ -41,6 +53,7 @@ export interface CreateTurnJobInput {
   turnId: string;
   kind: TurnJobKind;
   initialPhase?: TurnJobPhase;
+  initialRoll?: JobRollView;
   execute: (signal: AbortSignal) => Promise<void>;
 }
 
@@ -97,6 +110,7 @@ interface InternalJob {
   controller: AbortController;
   plannedTurnId: string | null;
   committedTurnId: string | null;
+  roll?: JobRollView;
   error?: JobError;
   promise: Promise<void>;
 }
@@ -222,6 +236,9 @@ export class JobManager {
       controller,
       plannedTurnId: input.turnId,
       committedTurnId: null,
+      ...(input.initialRoll !== undefined
+        ? { roll: { ...input.initialRoll, dice: [...input.initialRoll.dice] } }
+        : {}),
       promise: Promise.resolve(),
     };
     this.jobs.set(input.jobId, job);
@@ -253,6 +270,13 @@ export class JobManager {
     const job = this.jobs.get(jobId);
     if (!job || job.status !== "running") return false;
     job.phase = phase;
+    return true;
+  }
+
+  setRoll(jobId: string, roll: JobRollView): boolean {
+    const job = this.jobs.get(jobId);
+    if (!job || (job.status !== "running" && job.status !== "committing")) return false;
+    job.roll = { ...roll, dice: [...roll.dice] };
     return true;
   }
 
@@ -297,6 +321,7 @@ export class JobManager {
       startedAt: job.startedAt,
       elapsedMs: Math.max(0, end - job.startedMs),
       ...(job.committedTurnId !== null ? { turnId: job.committedTurnId } : {}),
+      ...(job.roll !== undefined ? { roll: { ...job.roll, dice: [...job.roll.dice] } } : {}),
       ...(bounded ? { error: bounded } : {}),
     };
   }

@@ -46,6 +46,7 @@ import { PROGRESS_SCHEMA_VERSION } from "../src/core/progress.ts";
 import { TURN_SCHEMA_VERSION } from "../src/core/turn.ts";
 import { RULES_VERSION } from "../src/core/rules.ts";
 import { BACKUP_FORMAT_VERSION, BACKUP_FORMAT_VERSIONS } from "../src/core/backup.ts";
+import { checkTierFields } from "./core-helpers.mjs";
 
 const NOW = "2026-12-17T00:00:00.000Z";
 const SEED = "0123456789abcdef0123456789abcdef";
@@ -449,12 +450,14 @@ test("Check decision validation covers check, none, failed rules, and shape repa
   });
   assert.equal(valid.ok, true);
   assert.equal(valid.status, "check");
-  assert.deepEqual(valid.offer, {
-    ...CHECK_TIER_TABLE.risky,
-    stake: "Cross the gate",
-    onCost: "Lose the map",
-    onMiss: "The guard sees you",
-  });
+  assert.deepEqual(
+    valid.offer,
+    checkTierFields("risky", {
+      stake: "Cross the gate",
+      onCost: "Lose the map",
+      onMiss: "The guard sees you",
+    }),
+  );
   assert.deepEqual(validateCheckDecision({ check: null }), { ok: true, status: "none" });
   for (const bad of [
     { check: { tier: "legendary", stake: "a", onCost: "b", onMiss: "c" } },
@@ -488,6 +491,52 @@ test("Check decision validation covers check, none, failed rules, and shape repa
   assert.equal(linkDropped.status, "check");
   assert.equal(linkDropped.linkDropped, true);
   assert.equal(linkDropped.offer.pressureId, undefined);
+});
+
+test("Check decision validation defaults and drops back off values without losing the check", () => {
+  const base = { stake: "Cross", onCost: "Cost", onMiss: "Miss" };
+  const missing = validateCheckDecision({ check: { tier: "risky", ...base } });
+  assert.equal(missing.status, "check");
+  assert.equal(missing.offer.backOff, "allowed");
+  assert.equal(missing.offer.onBackOff, undefined);
+
+  const forced = validateCheckDecision({
+    check: { tier: "risky", ...base, backOff: "none", onBackOff: "Drop the lantern." },
+  });
+  assert.equal(forced.status, "check");
+  assert.equal(forced.offer.backOff, "none");
+  assert.equal(forced.offer.onBackOff, undefined);
+
+  const easyNone = validateCheckDecision({ check: { tier: "easy", ...base, backOff: "none" } });
+  assert.equal(easyNone.status, "check");
+  assert.equal(easyNone.offer.backOff, "allowed");
+  const easyCost = validateCheckDecision({
+    check: { tier: "easy", ...base, backOff: "allowed", onBackOff: "Cost." },
+  });
+  assert.equal(easyCost.status, "check");
+  assert.equal(easyCost.offer.onBackOff, undefined);
+
+  for (const badOnBackOff of ["", "x".repeat(301), "The pressure:1 closes in."]) {
+    const dropped = validateCheckDecision({
+      check: { tier: "risky", ...base, backOff: "allowed", onBackOff: badOnBackOff },
+    });
+    assert.equal(dropped.status, "check");
+    assert.equal(dropped.offer.backOff, "allowed");
+    assert.equal(dropped.offer.onBackOff, undefined);
+  }
+  const kept = validateCheckDecision({
+    check: { tier: "risky", ...base, backOff: "allowed", onBackOff: "Lose the deposit." },
+  });
+  assert.equal(kept.status, "check");
+  assert.equal(kept.offer.onBackOff, "Lose the deposit.");
+
+  assert.ok(DECISION_SYSTEM_TEXT.length <= 3000);
+  assert.equal(DECISION_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.decision, true);
+  assert.match(DECISION_SYSTEM_TEXT, /"tier": "routine\|easy\|risky\|hard\|desperate"/);
+  assert.match(DECISION_SYSTEM_TEXT, /"backOff": "allowed\|none"/);
+  assert.match(DECISION_SYSTEM_TEXT, /"onBackOff"/);
+  assert.match(DECISION_SYSTEM_TEXT, /Do not default to risky/);
+  assert.equal(DECISION_SYSTEM_TEXT.endsWith(CHILD_SAFETY_RULE), true);
 });
 
 test("every system message ends with CHILD_SAFETY_RULE and stays under its cap", () => {
@@ -632,7 +681,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
   );
 
   const action = { kind: "say", text: "Ask about the tides." };
-  const checkOffer = { ...CHECK_TIER_TABLE.easy, stake: "Learn the truth", onCost: "Cost", onMiss: "Miss" };
+  const checkOffer = checkTierFields("risky", { stake: "Learn the truth", onCost: "Cost", onMiss: "Miss" });
   const narrator = buildNarratorMessages({
     campaign: campaignDoc,
     snapshot: state,

@@ -29,8 +29,13 @@ export const CHECK_OFFER_KEYS = [
   "stake",
   "onCost",
   "onMiss",
+  "backOff",
+  "onBackOff",
   "pressureId",
 ] as const;
+
+export const CHECK_BACK_OFF_VALUES = ["allowed", "none"] as const;
+export type CheckBackOff = (typeof CHECK_BACK_OFF_VALUES)[number];
 
 // Text fields use Unicode code points. The bound matches the existing check
 // text limit of 300.
@@ -55,6 +60,8 @@ export interface CheckOffer {
   stake: string;
   onCost: string;
   onMiss: string;
+  backOff: CheckBackOff;
+  onBackOff?: string;
   pressureId?: string;
 }
 
@@ -108,18 +115,26 @@ export interface CheckProbabilities {
   miss: bigint;
 }
 
-export const CHECK_TIERS = ["easy", "risky", "hard"] as const;
+export const CHECK_TIERS = ["routine", "easy", "risky", "hard", "desperate"] as const;
 export type CheckTier = (typeof CHECK_TIERS)[number];
 
 export const CHECK_TIER_TABLE: Readonly<
   Record<
     CheckTier,
-    { readonly count: number; readonly sides: number; readonly successAt: number; readonly costAt: number }
+    {
+      readonly count: number;
+      readonly sides: number;
+      readonly successAt: number;
+      readonly costAt: number;
+      readonly instant: boolean;
+    }
   >
 > = Object.freeze({
-  easy: Object.freeze({ count: 3, sides: 6, successAt: 9, costAt: 6 }),
-  risky: Object.freeze({ count: 3, sides: 6, successAt: 11, costAt: 7 }),
-  hard: Object.freeze({ count: 3, sides: 6, successAt: 13, costAt: 9 }),
+  routine: Object.freeze({ count: 3, sides: 6, successAt: 7, costAt: 5, instant: true }),
+  easy: Object.freeze({ count: 3, sides: 6, successAt: 9, costAt: 6, instant: true }),
+  risky: Object.freeze({ count: 3, sides: 6, successAt: 11, costAt: 7, instant: false }),
+  hard: Object.freeze({ count: 3, sides: 6, successAt: 13, costAt: 9, instant: false }),
+  desperate: Object.freeze({ count: 3, sides: 6, successAt: 15, costAt: 11, instant: false }),
 });
 
 export const CHECK_BAND_LABELS: Readonly<Record<CheckBand, string>> = Object.freeze({
@@ -140,6 +155,8 @@ export interface PublicCheckView {
   stake: string;
   onCost: string;
   onMiss: string;
+  backOff: CheckBackOff;
+  onBackOff?: string;
   percent: PublicCheckPercent;
 }
 
@@ -152,6 +169,8 @@ export function cloneCheckOffer(offer: CheckOffer): CheckOffer {
     stake: offer.stake,
     onCost: offer.onCost,
     onMiss: offer.onMiss,
+    backOff: offer.backOff,
+    ...(offer.onBackOff !== undefined ? { onBackOff: offer.onBackOff } : {}),
     ...(offer.pressureId !== undefined ? { pressureId: offer.pressureId } : {}),
   };
 }
@@ -193,7 +212,7 @@ export function bandForTotal(offer: Pick<CheckOffer, "successAt" | "costAt">, to
 
 function checkText(
   value: unknown,
-  key: "stake" | "onCost" | "onMiss",
+  key: "stake" | "onCost" | "onMiss" | "onBackOff",
   path: string,
   errors: ValidationIssue[],
 ): string | undefined {
@@ -271,6 +290,55 @@ export function validateCheckOffer(
   const onMiss = checkText(input.onMiss, "onMiss", path, errors);
   if (stake === undefined || onCost === undefined || onMiss === undefined) valid = false;
 
+  let backOff: CheckBackOff | undefined;
+  if (input.backOff === "allowed" || input.backOff === "none") {
+    backOff = input.backOff;
+  } else {
+    errors.push(issue(`${path}.backOff`, "check.backOff", "Back off must be allowed or none."));
+    valid = false;
+  }
+  const hasOnBackOff =
+    Object.prototype.hasOwnProperty.call(input, "onBackOff") && input.onBackOff !== undefined;
+  let onBackOff: string | undefined;
+  if (hasOnBackOff) {
+    if (backOff === "none") {
+      errors.push(
+        issue(
+          `${path}.onBackOff`,
+          "check.onBackOff",
+          "A back off cost is allowed only when backing off is allowed.",
+        ),
+      );
+      valid = false;
+    } else {
+      onBackOff = checkText(input.onBackOff, "onBackOff", path, errors);
+      if (onBackOff === undefined) valid = false;
+    }
+  }
+  const matchedTier =
+    valid && thresholdsValid
+      ? checkTierFor({
+          count: input.count as number,
+          sides: input.sides as number,
+          successAt: input.successAt as number,
+          costAt: input.costAt as number,
+        })
+      : null;
+  if (matchedTier !== null && CHECK_TIER_TABLE[matchedTier].instant) {
+    if (backOff === "none") {
+      errors.push(
+        issue(`${path}.backOff`, "check.backOff", "An instant check offer cannot disallow backing off."),
+      );
+      valid = false;
+    }
+    if (hasOnBackOff) {
+      errors.push(
+        issue(`${path}.onBackOff`, "check.onBackOff", "An instant check offer cannot carry a back off cost."),
+      );
+      valid = false;
+    }
+  }
+
   let pressureId: string | undefined;
   if (Object.prototype.hasOwnProperty.call(input, "pressureId") && input.pressureId !== undefined) {
     const raw = input.pressureId;
@@ -306,6 +374,8 @@ export function validateCheckOffer(
       stake: stake as string,
       onCost: onCost as string,
       onMiss: onMiss as string,
+      backOff: backOff as CheckBackOff,
+      ...(onBackOff !== undefined ? { onBackOff } : {}),
       ...(pressureId !== undefined ? { pressureId } : {}),
     },
     errors: [],
@@ -598,6 +668,30 @@ export function rollCheck(input: {
   return { dice, total, band: bandForTotal(input.offer, total) };
 }
 
+export function rollActCheck(input: {
+  seed: string;
+  storyPoint: number;
+  rngKey: string;
+  offer: CheckOffer;
+  sha256: CheckSha256;
+}): { checkId: string; result: CheckResult } {
+  const checkId = checkIdFor(input.storyPoint, input.rngKey);
+  return {
+    checkId,
+    result: rollCheck({
+      seed: input.seed,
+      checkId,
+      offer: input.offer,
+      sha256: input.sha256,
+    }),
+  };
+}
+
+export function isInstantOffer(offer: Pick<CheckOffer, "count" | "sides" | "successAt" | "costAt">): boolean {
+  const tier = checkTierFor(offer);
+  return tier !== null && CHECK_TIER_TABLE[tier].instant;
+}
+
 // Exact BigInt convolution of uniform 1..sides dice.
 export function exactCheckDistribution(
   offer: Pick<CheckOffer, "count" | "sides" | "costAt" | "successAt">,
@@ -731,6 +825,8 @@ export function publicCheckView(
     stake: offer.stake,
     onCost: offer.onCost,
     onMiss: offer.onMiss,
+    backOff: offer.backOff,
+    ...(offer.onBackOff !== undefined ? { onBackOff: offer.onBackOff } : {}),
     percent: wholeCheckPercents(exactCheckDistribution(offer)),
   };
 }

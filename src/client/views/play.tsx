@@ -85,6 +85,8 @@ import {
   parseStoredComposer,
   parseStoredOpeningState,
   parseStoredRegenerateState,
+  pendingCheckBackOffAllowed,
+  pendingCheckBackOffNotice,
   publicCheckActionText,
   publicCheckRows,
   RECORDS_FAILURE_NOTICE_CODE,
@@ -97,6 +99,7 @@ import {
   releasePendingLock,
   resolutionActionAvailable,
   retryRegenerateState,
+  rollLineText,
   serializeActState,
   serializeComposerDraft,
   serializeGmNotesFlag,
@@ -129,6 +132,7 @@ function WaitingDetails({
   phase = null,
   status = "running",
   cancelBlocked = null,
+  roll = null,
 }: {
   elapsedMs: number;
   narratorLabel: string | null;
@@ -137,6 +141,7 @@ function WaitingDetails({
   phase?: string | null;
   status?: string | null;
   cancelBlocked?: string | null;
+  roll?: OpeningJobView["roll"] | null;
 }) {
   const waiting = waitingDisplay(elapsedMs, narratorLabel, canCancel, { phase, status });
   const jobPhase = phase ?? (status === "committing" ? "finishing" : "writing");
@@ -145,6 +150,16 @@ function WaitingDetails({
       <p className="tavola-label" data-testid={`${testIdPrefix}-phase`} data-phase={jobPhase}>
         {waiting.phaseLabel}
       </p>
+      {roll ? (
+        <p data-testid="job-roll">
+          {rollLineText({
+            tier: roll.tier,
+            dice: roll.dice,
+            total: roll.total,
+            band: roll.band,
+          })}
+        </p>
+      ) : null}
       <p>
         Elapsed time: <span data-testid={`${testIdPrefix}-elapsed`}>{waiting.elapsedText}</span>
       </p>
@@ -676,13 +691,18 @@ export function PlayView({
         setJob(null);
         setPollError(null);
         setRetryResolution(null);
+        const backOffBlocked = decision.message === "This check cannot be avoided. Roll to resolve it.";
         setActOutcome({
           reason: "head_conflict",
-          title: "The story moved",
+          title: backOffBlocked ? "This check cannot be avoided" : "The story moved",
           error: clientError(decision.message),
         });
         setHistoryEpoch((value) => value + 1);
-        onAnnounce("The story moved. Your draft is kept.");
+        onAnnounce(
+          backOffBlocked
+            ? "This check cannot be avoided. Roll to resolve it."
+            : "The story moved. Your draft is kept.",
+        );
         await refreshDetail();
         return;
       }
@@ -1817,9 +1837,9 @@ export function PlayView({
       setActOutcome({
         reason: "check_pending",
         title: "Resolve the pending check first",
-        error: clientError("Roll or back off before taking another action."),
+        error: clientError("Resolve the pending check before playing another action."),
       });
-      onAnnounce("Resolve the pending check with Roll or Back off before taking another action.");
+      onAnnounce("Resolve the pending check before playing another action.");
       return;
     }
     const text = composer.text.trim();
@@ -2012,6 +2032,8 @@ export function PlayView({
     const rows = publicCheckRows(pendingCheck);
     const actionText = publicCheckActionText(turn);
     const tierLabel = checkTierLabel(pendingCheck.tier);
+    const backOffAllowed = pendingCheckBackOffAllowed(pendingCheck);
+    const backOffNotice = pendingCheckBackOffNotice(pendingCheck);
     return (
       <section
         className="tavola-notice"
@@ -2057,6 +2079,7 @@ export function PlayView({
                 phase={job.phase}
                 status={job.status}
                 cancelBlocked={cancelBlocked}
+                roll={job.roll ?? null}
               />
             ) : (
               <p data-testid="check-starting">Starting the check resolution.</p>
@@ -2101,15 +2124,22 @@ export function PlayView({
           >
             Roll
           </button>
-          <button
-            type="button"
-            data-testid="check-back-off"
-            disabled={!canResolve}
-            onClick={() => void startResolutionRequest("back_off", pendingCheck.id)}
-          >
-            Back off
-          </button>
+          {backOffAllowed ? (
+            <button
+              type="button"
+              data-testid="check-back-off"
+              disabled={!canResolve}
+              onClick={() => void startResolutionRequest("back_off", pendingCheck.id)}
+            >
+              Back off
+            </button>
+          ) : null}
         </div>
+        {backOffNotice ? (
+          <p className="tavola-muted" data-testid="check-back-off-notice">
+            {backOffNotice}
+          </p>
+        ) : null}
       </section>
     );
   };
@@ -2137,6 +2167,7 @@ export function PlayView({
             phase={job.phase}
             status={job.status}
             cancelBlocked={cancelBlocked}
+            roll={job.roll ?? null}
           />
         ) : (
           <p data-testid="history-regenerate-starting">Starting the regenerate.</p>
@@ -2192,6 +2223,7 @@ export function PlayView({
               phase={job.phase}
               status={job.status}
               cancelBlocked={cancelBlocked}
+              roll={job.roll ?? null}
             />
           ) : (
             <p data-testid="act-starting">Starting the turn.</p>
@@ -2228,7 +2260,7 @@ export function PlayView({
       ) : null}
       {pendingCheck && !turnJobActive ? (
         <p className="tavola-muted" data-testid="composer-blocked">
-          Resolve the pending check with Roll or Back off before sending another action.
+          Resolve the pending check before sending another action.
         </p>
       ) : null}
       <fieldset className="tavola-fieldset">
@@ -2567,6 +2599,14 @@ export function PlayView({
                   {resolutionDisplay?.kind === "roll" ? (
                     <section aria-labelledby="tavola-roll-heading" data-testid="roll-result">
                       <h3 id="tavola-roll-heading">Roll</h3>
+                      <p data-testid="roll-line">
+                        {rollLineText({
+                          tier: turn.check?.tier ?? null,
+                          dice: resolutionDisplay.roll.dice,
+                          total: resolutionDisplay.roll.total,
+                          band: resolutionDisplay.roll.band,
+                        })}
+                      </p>
                       <dl className="tavola-dl">
                         <div>
                           <dt>Dice</dt>

@@ -2,7 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
-import { DEFAULT_OPENING_PLAN, openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
+import {
+  DEFAULT_OPENING_PLAN,
+  checkTierFields,
+  openingOutcome,
+  actOutcome,
+  rollOutcome,
+} from "./core-helpers.mjs";
 import { applyCorrection, canonicalizeCorrectionEdits } from "../src/core/correction.ts";
 import { reduceSnapshotResponse } from "../src/core/reducer.ts";
 import { reduceBackOffResponse } from "../src/core/check-turns.ts";
@@ -185,7 +191,7 @@ test("optional refs drop while required refs and protected fields reject the ite
 
 test("empty reduction succeeds for every Turn kind and advances code-owned effects", () => {
   const open = opening();
-  const offer = { ...CHECK_TIER_TABLE.easy, stake: "Try", onCost: "Cost", onMiss: "Miss" };
+  const offer = checkTierFields("risky", { stake: "Try", onCost: "Cost", onMiss: "Miss" });
   const pendingCheck = {
     id: checkIdFor(2, RNG2),
     rulesVersion: SAVE_VERSION,
@@ -269,7 +275,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
 
 test("roll and backoff response checks are code-owned and copied", () => {
   const open = opening();
-  const offer = { ...CHECK_TIER_TABLE.risky, stake: "Force", onCost: "Cost", onMiss: "Miss" };
+  const offer = checkTierFields("risky", { stake: "Force", onCost: "Cost", onMiss: "Miss" });
   const act = actOutcome({
     raw: records(),
     probeId: "req-act",
