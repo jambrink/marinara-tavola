@@ -1022,7 +1022,7 @@ export function reduceSnapshotResponse(
         makeNotice(
           "fact_cap_recycled",
           "facts",
-          `Closed ${factCapClosedIds.length} old fact${factCapClosedIds.length === 1 ? "" : "s"} to make room for new ones.`,
+          `Closed ${factCapClosedIds.length} old facts to make room for new ones.`,
         ),
       );
     }
@@ -1499,7 +1499,7 @@ export function reduceSnapshotResponse(
           makeNotice(
             "chapter_facts_closed",
             "facts",
-            `Closed ${closedClues} clue fact${closedClues === 1 ? "" : "s"} at the chapter end.`,
+            `Closed ${closedClues} clue facts at the chapter end.`,
           ),
         );
       }

@@ -2473,7 +2473,7 @@ test("active fact cap recycler closes the oldest scene fact, then the oldest las
     const recycled = reduced.notices.filter((notice) => notice.code === "fact_cap_recycled");
     assert.equal(recycled.length, 1);
     assert.equal(recycled[0].path, "facts");
-    assert.equal(recycled[0].message, "Closed 1 old fact to make room for new ones.");
+    assert.equal(recycled[0].message, "Closed 1 old facts to make room for new ones.");
     assert.equal(
       reduced.notices.some((notice) => notice.code === "operation_rejected"),
       false,
