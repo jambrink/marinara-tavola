@@ -417,7 +417,7 @@ test("Narrator Say dialogue and Do narration stay separate within the system cap
 test("Narrator system text forbids stating the player's options and stays within its cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
   const rule =
-    '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town".';
+    '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". NPC dialogue may still offer terms in-world.';
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(rule), true);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.split(CHILD_SAFETY_RULE).length - 1, 1);
@@ -1451,7 +1451,10 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .map((message) => message.content)
     .join("\n");
   assert.match(closingDirection, /HIDDEN_CONCLUSION_TEXT/);
-  assert.match(closingDirection, /end the prose on the choice/);
+  assert.match(
+    closingDirection,
+    /Bring the decision to a clear point now and end on that moment, shown in the scene\./,
+  );
 
   const worldResolvesDirection = buildNarratorMessages({
     campaign: campaignDoc,
@@ -1485,6 +1488,37 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .map((message) => message.content)
     .join("\n");
   assert.match(beatDirection, /DIRECTION \(thread thread:1 — turn\): HIDDEN_TURN_TEXT/);
+
+  const allDirectionText = [
+    { kind: "pressure_trigger", pressureId: "pressure:2" },
+    { kind: "pressure_trigger", pressureId: "pressure:missing" },
+    { kind: "closing", threadId: "thread:1" },
+    { kind: "closing", threadId: "thread:missing" },
+    { kind: "world_resolves", threadId: "thread:1" },
+    { kind: "world_resolves", threadId: "thread:missing" },
+    { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+    { kind: "main_beat", threadId: "thread:1", beat: "conclusion" },
+    { kind: "main_beat", threadId: "thread:missing", beat: "turn" },
+    { kind: "main_beat", threadId: "thread:missing", beat: "conclusion" },
+    { kind: "push", threadId: "thread:1" },
+    { kind: "push", threadId: "thread:missing" },
+  ]
+    .map((direction) =>
+      buildNarratorMessages({
+        campaign: campaignDoc,
+        snapshot: finaleState,
+        opening: false,
+        recentTurns: [],
+        action: { kind: "do", text: "Listen." },
+        plan: basePlan({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 }),
+        direction,
+      })
+        .map((message) => message.content)
+        .join("\n"),
+    )
+    .join("\n");
+  assert.equal(allDirectionText.includes("options open"), false);
+  assert.equal(allDirectionText.includes("end the prose on the choice"), false);
 
   const fitInput = {
     campaign: campaignDoc,

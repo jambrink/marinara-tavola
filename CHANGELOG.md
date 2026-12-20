@@ -33,6 +33,7 @@ This beta adds a Planning Connection, changes fact retention and side-thread han
 - The Plan `opening` instruction asks for the exact spot where the player character starts. It asks for the concrete reason they are at that spot, taken from the setup or pitch. It asks for the first sign of the main thread that they can see or hear from there, at a distance or passing by. Any offer or item that the Story pitch promises comes later, when the player approaches. No validation changes.
 - The Narrator opening job line starts with the player character already at that spot, doing what brought them. The main lead's place or sign may be visible from there, at a distance. The lead's objects and people wait for later turns.
 - The Narrator system message forbids stating the player's options in prose, such as **You can go up the hill or down the hill**. It tells the Narrator to show possibilities in the scene instead, such as a fork in the road.
+- The finale and conclusion DIRECTION lines ask the Narrator to bring the decision to a clear point and end on that moment, shown in the scene, without listing the player character's options. NPC dialogue may still offer terms in-world.
 - The fixed safety line stays last in every system message.
 
 ### Versions and backups

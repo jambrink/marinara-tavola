@@ -97,7 +97,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   "AGENCY AND PLAYER CONTROL",
   "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments. Stop where the player must decide. Answer questions without setting objectives.",
-  '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town".',
+  '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". NPC dialogue may still offer terms in-world.',
   "",
   "GROUNDING AND DIALOGUE",
   "- Keep one place unless the player moves. Keep time, positions, and facts consistent. People who leave stay gone until they return.",
@@ -755,9 +755,9 @@ function directionBlock(input: NarratorPromptInput): string {
   const thread = plan.threads.find((entry) => entry.id === direction.threadId);
   if (direction.kind === "closing") {
     if (!thread) {
-      return "DIRECTION: Bring the finale to a clear decision now. Do not choose for the player character. End the prose on the choice.";
+      return "DIRECTION: Bring the finale to a clear decision now and end on that moment, shown in the scene. Do not list the player character's options and do not choose for them.";
     }
-    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. Bring the decision to a clear point now. Make the choice immediate, do not choose for the player character, and end the prose on the choice.`;
+    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. Bring the decision to a clear point now and end on that moment, shown in the scene. Do not list the player character's options and do not choose for them.`;
   }
   if (direction.kind === "world_resolves") {
     if (!thread) {
@@ -774,7 +774,7 @@ function directionBlock(input: NarratorPromptInput): string {
     if (direction.beat === "turn") {
       return `DIRECTION (thread ${thread.id} — turn): ${thread.turn}. Show this change of meaning now through events the player character perceives. Do not decide the player character's actions.`;
     }
-    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. Present this decisive situation now, with the player character's options open. Do not decide the player character's actions.`;
+    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. Present this decisive situation now and end on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.`;
   }
   if (!thread) {
     return "DIRECTION: Follow the delivered story thread this turn and show one concrete, perceivable opportunity or sign without deciding the player character's actions.";
