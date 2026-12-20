@@ -266,6 +266,7 @@ export function parsePlanResponse(input: unknown, _options: { pitch: string }): 
 const STARTING_PROGRESS = Object.freeze({
   lastProgressStoryPoint: 0,
   lastProgressAct: 0,
+  addedAct: 0,
   pushes: 0 as const,
   inPlay: false,
   stage: "open" as const,
@@ -436,6 +437,7 @@ export function parseReplanResponse(
     plan: WorldPlan;
     quests: readonly Pick<WorldQuest, "status" | "threadId">[];
     counters: WorldCounters;
+    actCount: number;
     trigger: ReplanTrigger;
     rules?: RulesTable;
   },
@@ -703,6 +705,7 @@ export function parseReplanResponse(
         conclusionDeliveredAct: old.conclusionDeliveredAct,
         lastProgressStoryPoint: old.lastProgressStoryPoint,
         lastProgressAct: old.lastProgressAct,
+        addedAct: old.addedAct,
         pushes: 0,
         inPlay: old.inPlay,
       });
@@ -722,6 +725,7 @@ export function parseReplanResponse(
         turn: entry.turn as string,
         conclusion: entry.conclusion as string,
         ...STARTING_PROGRESS,
+        addedAct: context.actCount,
       });
     }
   }
@@ -997,6 +1001,7 @@ export function parseChapterReplanResponse(
       conclusionDeliveredAct: 0,
       lastProgressStoryPoint: old.lastProgressStoryPoint,
       lastProgressAct: old.lastProgressAct,
+      addedAct: old.addedAct,
       pushes: 0,
       inPlay: old.inPlay,
     };
@@ -1015,6 +1020,7 @@ export function parseChapterReplanResponse(
       conclusion: mainConclusionText,
       ...STARTING_PROGRESS,
       stageAct: context.actCount,
+      addedAct: context.actCount,
     };
   }
 
@@ -1090,6 +1096,7 @@ export function parseChapterReplanResponse(
         conclusionDeliveredAct: old.conclusionDeliveredAct,
         lastProgressStoryPoint: old.lastProgressStoryPoint,
         lastProgressAct: old.lastProgressAct,
+        addedAct: old.addedAct,
         pushes: 0,
         inPlay: old.inPlay,
       });
@@ -1139,6 +1146,7 @@ export function parseChapterReplanResponse(
         turn,
         conclusion,
         ...STARTING_PROGRESS,
+        addedAct: context.actCount,
       });
     }
   }
@@ -1249,10 +1257,15 @@ export function promoteSideToMain(
 // Acts after the opening before side threads unlock to the Narrator.
 export const NARRATOR_SIDE_THREAD_UNLOCK_ACTS = 5;
 
+// Acts without progress, push, creation, or a new chapter before an idle side
+// thread leaves the Narrator STORY PLAN. It stays in the plan unchanged.
+export const NARRATOR_SIDE_IDLE_ACTS = 8;
+
 // The Narrator STORY PLAN shows the main thread, threads already inPlay, and
 // the pushed thread. A side thread is unlocked after five acts with the main
 // thread in play. A cold main resets its pushes to zero, so pushes alone never
-// unlock sides. While the main is vacant no thread counts as main. Pure and
+// unlock sides. While the main is vacant no thread counts as main. A side
+// thread idle for eight acts is hidden unless it is the pushed thread. Pure and
 // deterministic.
 export function narratorVisiblePlanThreads(
   plan: WorldPlan | null | undefined,
@@ -1263,9 +1276,18 @@ export function narratorVisiblePlanThreads(
   const sideUnlocked = main !== null && main.inPlay && plan.actCount >= NARRATOR_SIDE_THREAD_UNLOCK_ACTS;
   const visible: PlanThread[] = [];
   plan.threads.forEach((thread, index) => {
-    if ((index === 0 && main !== null) || thread.inPlay || thread.id === pushThreadId || sideUnlocked) {
-      visible.push(thread);
+    const isMain = index === 0 && main !== null;
+    if (!(isMain || thread.inPlay || thread.id === pushThreadId || sideUnlocked)) return;
+    if (!isMain && thread.id !== pushThreadId) {
+      const lastTouch = Math.max(
+        thread.addedAct,
+        thread.lastProgressAct,
+        thread.lastPushAct,
+        plan.chapterStartAct,
+      );
+      if (plan.actCount - lastTouch >= NARRATOR_SIDE_IDLE_ACTS) return;
     }
+    visible.push(thread);
   });
   return visible;
 }

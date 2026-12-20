@@ -135,6 +135,7 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 0,
         inPlay: false,
       },

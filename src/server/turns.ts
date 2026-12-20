@@ -2566,6 +2566,7 @@ export class TurnPipeline {
             plan: parentPlan,
             quests: ctx.parentSnapshot.quests,
             counters: ctx.parentSnapshot.counters,
+            actCount: parentPlan.actCount + 1,
             trigger,
             rules,
           });

@@ -624,7 +624,24 @@ test("closing a side thread does not trigger Replan while a non-cold thread rema
     plan: [responseOk(twoThreadPlan())],
     records: [
       openingRecordsReply(),
-      recordsReply({ recap: "Side closed.", closedThreads: ["thread:2"] }),
+      recordsReply({
+        recap: "A side lead appears.",
+        quests: [
+          {
+            op: "create",
+            ref: "new:quest:0",
+            title: "Watch the tide",
+            kind: "side",
+            status: "offered",
+            objective: "Watch the tide.",
+            threadId: "thread:2",
+          },
+        ],
+      }),
+      recordsReply({
+        recap: "Side closed.",
+        quests: [{ op: "update", id: "quest:2", changes: { status: "abandoned" } }],
+      }),
       recordsReply({ recap: "Next act." }),
     ],
   });
@@ -632,7 +649,13 @@ test("closing a side thread does not trigger Replan while a non-cold thread rema
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   const opening = await openCampaign(host, campaignId);
-  const closeAct = await commitAct(host, campaignId, "req-close-side", opening.requestId, {
+  const leadAct = await commitAct(host, campaignId, "req-side-lead", opening.requestId, {
+    kind: "do",
+    text: "Pick up the side lead.",
+  });
+  const leadTurn = host.documents.peek(leadAct.turnId).data;
+  assert.equal(leadTurn.stateAfter.quests.find((quest) => quest.id === "quest:2").threadId, "thread:2");
+  const closeAct = await commitAct(host, campaignId, "req-close-side", leadAct.requestId, {
     kind: "do",
     text: "Close the side thread.",
   });
@@ -641,8 +664,13 @@ test("closing a side thread does not trigger Replan while a non-cold thread rema
     closedTurn.stateAfter.plan.threads.map((thread) => thread.id),
     ["thread:1"],
   );
+  assert.equal(closedTurn.stateAfter.quests.find((quest) => quest.id === "quest:2").status, "abandoned");
   assert.equal(
     closedTurn.stateAfter.quests.some((quest) => quest.threadId === "thread:2"),
+    false,
+  );
+  assert.equal(
+    closedTurn.notices.some((notice) => notice.code === "side_close_ignored"),
     false,
   );
   const next = await commitAct(host, campaignId, "req-after-side", closeAct.requestId, {

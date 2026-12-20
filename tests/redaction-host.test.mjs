@@ -170,6 +170,8 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
     status: "closed",
   });
   crafted.stateAfter.counters.fact = 102;
+  crafted.operations.facts.push({ op: "close", id: "fact:99", reason: "fact_cap" });
+  crafted.operations.facts.push({ op: "close", id: "fact:102", reason: "chapter_end" });
   const validated = validateTurnDocument(crafted);
   assert.equal(validated.ok, true, JSON.stringify(validated.errors));
   const turn = validated.value;
@@ -219,8 +221,21 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
     [],
   );
   assert.equal(
+    turn.operations.facts.some(
+      (entry) => entry.op === "close" && entry.id === "fact:99" && entry.reason === "fact_cap",
+    ),
+    true,
+  );
+  assert.equal(
+    turn.operations.facts.some(
+      (entry) => entry.op === "close" && entry.id === "fact:102" && entry.reason === "chapter_end",
+    ),
+    true,
+  );
+  assert.equal(
     view.stateAfter.facts.some((fact) => fact.id === "fact:99"),
     false,
+    "a scene fact closed by fact_cap is hidden",
   );
   assert.equal(
     view.stateAfter.facts.some((fact) => fact.id === "fact:100"),
@@ -233,7 +248,7 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   );
   const publicLinkedClue = view.stateAfter.facts.find((fact) => fact.id === "fact:102");
   assert.equal(publicLinkedClue.kind, "clue");
-  assert.equal(publicLinkedClue.status, "closed");
+  assert.equal(publicLinkedClue.status, "closed", "a lasting clue closed by the chapter trim stays public");
   assert.equal("threadId" in view.stateAfter.quests[0], false);
 
   const gmPlanFacts = plansView(turn).facts;

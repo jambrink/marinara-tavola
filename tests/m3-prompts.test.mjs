@@ -88,6 +88,7 @@ function planThread(id, overrides = {}) {
     conclusionDeliveredAct: 0,
     lastProgressStoryPoint: 0,
     lastProgressAct: 0,
+    addedAct: 0,
     pushes: 0,
     inPlay: false,
     ...overrides,
@@ -411,6 +412,23 @@ test("Narrator Say dialogue and Do narration stay separate within the system cap
   );
   assert.match(NARRATOR_SYSTEM_TEMPLATE, /Add nothing beyond the declared action\./);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("On a Say or Do turn"), false);
+});
+
+test("Narrator system text forbids stating the player's options and stays within its cap", () => {
+  assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
+  const rule =
+    '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town".';
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(rule), true);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.split(CHILD_SAFETY_RULE).length - 1, 1);
+});
+
+test("Plan system text names the exact opening spot and schedules the pitch offer later within its cap", () => {
+  assert.ok(PLAN_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.plan);
+  assert.equal(PLAN_SYSTEM_TEXT.includes("the concrete reason they are at that spot"), true);
+  assert.equal(PLAN_SYSTEM_TEXT.includes("comes later, when the player approaches"), true);
+  assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
+  assert.equal(PLAN_SYSTEM_TEXT.endsWith(CHILD_SAFETY_RULE), true);
 });
 
 test("shared UTF-16 measurement uses actual JavaScript .length including non-BMP characters", () => {
@@ -869,6 +887,38 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(narratorText, /Thread thread:3 secret/);
   assert.match(narratorText, /DIRECTION \(thread thread:3\): Lead: Thread thread:3 lead/);
   assert.match(narratorText, /without deciding the player character's actions/);
+
+  const idlePlan = plan({
+    actCount: 10,
+    chapterStartAct: 0,
+    threads: [
+      planThread("thread:1"),
+      planThread("thread:2", { inPlay: true, lastProgressAct: 0, lastPushAct: 0, addedAct: 0 }),
+    ],
+  });
+  const idleSnapshot = { ...state, plan: idlePlan };
+  const idleNarrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: idleSnapshot,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(idleNarrator.includes("Thread thread:2"), false);
+  const idleRecords = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: idleSnapshot,
+    opening: false,
+    prose: "The ferryman looks up.",
+    action: { kind: "do", text: "Listen." },
+    plan: idlePlan,
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(idleRecords, /- thread:2: Thread thread:2 title/);
   assert.equal(narratorText.includes("CLOSED_SCENE_FACT"), false);
   assert.equal(narratorText.includes("CLOSED_UNLINKED_CLUE_FACT"), false);
   assert.equal(narratorText.includes("Closed fact."), false);
@@ -1064,7 +1114,7 @@ test("opening Narrator message uses one structured user message and the exact jo
     "- Facts above have NOT been established yet, do NOT take them for granted",
     "- Describe from the player character's point of view. They are NOT omniscient, they can ONLY see from their own eyes. Describe things they can actually see *right now*, and describe HOW they can see it.",
     "- Establish the place, establish the player character, and describe why the player character is there",
-    "- The Opening location describes the whole area, not what the player sees first. Show the player character arriving and the place where the main lead waits, seen from a distance. Do NOT show the lead's objects or people yet; they wait for later turns, when the player goes closer or looks. End before the player character reaches them.",
+    "- The Opening location names the spot where the player character is and why they are there. Start with them already there, doing what brought them. The main lead's place or sign may be visible from there, at a distance. Do NOT show the lead's objects or people up close yet; they wait for later turns, when the player goes closer or looks.",
     "- That distant place is the only hint of the main lead. No one in the scene mentions it, points to it, or warns about it.",
     "- A new foreground person is optional, at most one. If one appears, they speak or act about their own business, not the main lead.",
     "- Do not include all elements of the plan on this turn, leave breathing room. You will have future turns to add more.",
@@ -1087,7 +1137,7 @@ test("opening Narrator message uses one structured user message and the exact jo
   });
   const emptyContent = emptyOpening[1].content;
   assert.equal(emptyContent.includes(OPENING_LOCATION_HEADING), false);
-  assert.equal(emptyContent.includes("The Opening location describes"), false);
+  assert.equal(emptyContent.includes("The Opening location names"), false);
   assert.equal(emptyContent.includes("That distant place is the only hint"), false);
   assert.match(emptyContent, /# Your job\n\nOPENING\n- Write the first scene of the story\n/);
 });
@@ -1349,7 +1399,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.equal(recordsText.includes("thread:3"), false);
   assert.match(
     recordsText,
-    /Put a thread in closedThreads only when its decision is made in this turn's prose\./,
+    /Put only the main thread in closedThreads, and only when this turn's prose settles it\. Never activate the main quest\. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it\./,
   );
   assert.match(recordsText, /pressure:3: Resolved Guild \| resolved/);
   for (const hidden of [

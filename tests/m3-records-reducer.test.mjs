@@ -5,7 +5,12 @@ import { createHash } from "node:crypto";
 import { validateRecordsResponse } from "../src/core/response.ts";
 import { existingFromSnapshot, reduceSnapshotResponse } from "../src/core/reducer.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
-import { deriveReplanEligibility, parseReplanResponse, pressureFromDraft } from "../src/core/plan.ts";
+import {
+  deriveReplanEligibility,
+  narratorVisiblePlanThreads,
+  parseReplanResponse,
+  pressureFromDraft,
+} from "../src/core/plan.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { fitSnapshotToBudget } from "../src/core/budget.ts";
 import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
@@ -48,6 +53,7 @@ function planThread(id, overrides = {}) {
     conclusionDeliveredAct: 0,
     lastProgressStoryPoint: 0,
     lastProgressAct: 0,
+    addedAct: 0,
     pushes: 0,
     inPlay: false,
     ...overrides,
@@ -996,8 +1002,22 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
     },
     {
       name: "push does not update a closed thread",
-      build: () => baseParent(),
-      raw: records({ closedThreads: ["thread:2"] }),
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Side job",
+            kind: "side",
+            status: "active",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:2",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ quests: [{ op: "update", id: "quest:1", changes: { status: "abandoned" } }] }),
       reduce: { deliveredPushThreadId: "thread:2" },
       check: (result) => {
         assert.equal(
@@ -1005,6 +1025,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           false,
         );
         assert.equal(result.operations.threads.closed.includes("thread:2"), true);
+        assert.equal(result.snapshot.quests[0].status, "abandoned");
+        assert.equal(result.snapshot.quests[0].threadId, undefined);
       },
     },
     {
@@ -1074,6 +1096,7 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             plan: parent.plan,
             quests: parent.quests,
             counters: parent.counters,
+            actCount: parent.plan.actCount + 1,
             trigger: "no_thread",
           },
         ),
@@ -1442,9 +1465,23 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
       },
     },
     {
-      name: "explicit side closure leaves non-cold threads and derives no Replan or fallback",
-      build: () => baseParent(),
-      raw: records({ closedThreads: ["thread:2"] }),
+      name: "terminal side closure leaves non-cold threads and derives no Replan or fallback",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Side job",
+            kind: "side",
+            status: "active",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:2",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ quests: [{ op: "update", id: "quest:1", changes: { status: "abandoned" } }] }),
       reduce: {},
       check: (result) => {
         const snapshot = result.snapshot;
@@ -1453,8 +1490,42 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           ["thread:1", "thread:3"],
         );
         assert.deepEqual(deriveReplanEligibility(snapshot.plan), { eligible: false, trigger: null });
-        assert.equal(snapshot.quests.length, 0);
+        assert.equal(snapshot.quests.length, 1);
+        assert.equal(snapshot.quests[0].status, "abandoned");
+        assert.equal("threadId" in snapshot.quests[0], false);
         assert.deepEqual(result.operations.threads, { advanced: [], closed: ["thread:2"] });
+      },
+    },
+    {
+      name: "direct side closure is ignored with one notice and the thread stays",
+      build: () => {
+        const parent = baseParent();
+        parent.quests = [
+          {
+            id: "quest:1",
+            title: "Side job",
+            kind: "side",
+            status: "active",
+            objective: "Try.",
+            involvedIds: [],
+            threadId: "thread:2",
+          },
+        ];
+        return parent;
+      },
+      raw: records({ closedThreads: ["thread:2"] }),
+      reduce: {},
+      check: (result) => {
+        const snapshot = result.snapshot;
+        assert.deepEqual(
+          snapshot.plan.threads.map((thread) => thread.id),
+          ["thread:1", "thread:2", "thread:3"],
+        );
+        assert.equal(snapshot.quests[0].threadId, "thread:2");
+        assert.deepEqual(result.operations.threads, { advanced: [], closed: [] });
+        const ignored = result.notices.filter((notice) => notice.code === "side_close_ignored");
+        assert.equal(ignored.length, 1);
+        assert.equal(ignored[0].message, "Records closed a side thread. The close was ignored.");
       },
     },
     {
@@ -1985,6 +2056,7 @@ test("Opening carve-out applies the Plan, creates 0-1 pressure, drops closedThre
     conclusionDeliveredAct: 0,
     lastProgressStoryPoint: 0,
     lastProgressAct: 0,
+    addedAct: 0,
     pushes: 0,
     inPlay: false,
   });
@@ -2340,4 +2412,496 @@ test("closed fact stubs stay valid through the reducer and a Turn document", () 
   };
   const validated = validateTurnDocument(turn);
   assert.equal(validated.ok, true, JSON.stringify(validated));
+});
+
+function cappedFactParent({ scene = 0, clues = 0, debts = 0 } = {}) {
+  const parent = baseParent();
+  parent.counters = { ...parent.counters, npc: 1, fact: 120 };
+  parent.npcs = [{ id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" }];
+  const facts = [];
+  let factNumber = 0;
+  for (let index = 0; index < scene; index += 1) {
+    factNumber += 1;
+    facts.push({
+      id: `fact:${factNumber}`,
+      text: `Scene ${factNumber}.`,
+      kind: "scene",
+      status: "active",
+    });
+  }
+  for (let index = 0; index < clues; index += 1) {
+    factNumber += 1;
+    facts.push({
+      id: `fact:${factNumber}`,
+      text: `Clue ${factNumber}.`,
+      kind: "clue",
+      aboutId: "npc:1",
+      status: "active",
+    });
+  }
+  for (let index = 0; index < debts; index += 1) {
+    factNumber += 1;
+    facts.push({
+      id: `fact:${factNumber}`,
+      text: `Debt ${factNumber}.`,
+      kind: "debt",
+      status: "active",
+    });
+  }
+  parent.facts = facts;
+  return parent;
+}
+
+test("active fact cap recycler closes the oldest scene fact, then the oldest lasting clue, orders closes first, and rejects safely", () => {
+  const lastingAdd = { op: "add", text: "New lasting clue.", kind: "clue", about: "npc:1" };
+
+  {
+    const { reduced } = reduceActRaw(
+      cappedFactParent({ scene: 1, clues: 119 }),
+      records({ facts: [lastingAdd] }),
+    );
+    const snapshot = reduced.snapshot;
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:1").status, "closed");
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:2").status, "active");
+    const created = snapshot.facts.find((fact) => fact.id === "fact:121");
+    assert.equal(created.status, "active");
+    assert.equal(created.aboutId, "npc:1");
+    assert.deepEqual(
+      reduced.operations.facts.filter((entry) => entry.reason === "fact_cap"),
+      [{ op: "close", id: "fact:1", reason: "fact_cap" }],
+    );
+    const recycled = reduced.notices.filter((notice) => notice.code === "fact_cap_recycled");
+    assert.equal(recycled.length, 1);
+    assert.equal(recycled[0].path, "facts");
+    assert.equal(recycled[0].message, "Closed 1 old fact to make room for new ones.");
+    assert.equal(
+      reduced.notices.some((notice) => notice.code === "operation_rejected"),
+      false,
+    );
+  }
+
+  {
+    const { reduced } = reduceActRaw(cappedFactParent({ clues: 120 }), records({ facts: [lastingAdd] }));
+    const snapshot = reduced.snapshot;
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:1").status, "closed");
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:2").status, "active");
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:121").status, "active");
+    assert.deepEqual(
+      reduced.operations.facts.filter((entry) => entry.reason === "fact_cap"),
+      [{ op: "close", id: "fact:1", reason: "fact_cap" }],
+    );
+    assert.equal(reduced.notices.filter((notice) => notice.code === "fact_cap_recycled").length, 1);
+  }
+
+  {
+    const { reduced } = reduceActRaw(
+      cappedFactParent({ clues: 120 }),
+      records({ facts: [{ op: "add", text: "New scene detail.", kind: "scene" }] }),
+    );
+    const snapshot = reduced.snapshot;
+    assert.equal(snapshot.facts.length, 120);
+    assert.equal(
+      snapshot.facts.every((fact) => fact.status === "active"),
+      true,
+    );
+    assert.equal(
+      reduced.operations.facts.some((entry) => entry.op === "close"),
+      false,
+    );
+    const rejected = reduced.notices.filter((notice) => notice.code === "operation_rejected");
+    assert.equal(rejected.length, 1);
+    assert.equal(rejected[0].path, "changes.facts[0]");
+    assert.equal(
+      reduced.notices.some((notice) => notice.code === "fact_cap_recycled"),
+      false,
+    );
+  }
+
+  {
+    const { reduced } = reduceActRaw(
+      cappedFactParent({ scene: 5, clues: 115 }),
+      records({
+        scene: { location: "New dock", present: [], newScene: true },
+        facts: [lastingAdd],
+      }),
+    );
+    const snapshot = reduced.snapshot;
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:1").status, "closed");
+    for (let id = 2; id <= 5; id += 1) {
+      assert.equal(snapshot.facts.find((fact) => fact.id === `fact:${id}`).status, "closed");
+    }
+    const created = snapshot.facts.find((fact) => fact.id === "fact:121");
+    assert.equal(created.status, "active");
+    assert.deepEqual(
+      reduced.operations.facts
+        .filter((entry) => entry.op === "close" && entry.reason)
+        .map((entry) => [entry.id, entry.reason]),
+      [
+        ["fact:1", "fact_cap"],
+        ["fact:2", "scene_change"],
+        ["fact:3", "scene_change"],
+        ["fact:4", "scene_change"],
+        ["fact:5", "scene_change"],
+      ],
+    );
+    assert.equal(reduced.notices.filter((notice) => notice.code === "fact_cap_recycled").length, 1);
+    assert.equal(reduced.notices.filter((notice) => notice.code === "scene_facts_closed").length, 1);
+  }
+
+  {
+    const { reduced } = reduceActRaw(cappedFactParent({ debts: 120 }), records({ facts: [lastingAdd] }));
+    const snapshot = reduced.snapshot;
+    assert.equal(snapshot.facts.length, 120);
+    assert.equal(
+      snapshot.facts.every((fact) => fact.status === "active" && fact.kind === "debt"),
+      true,
+    );
+    assert.equal(
+      reduced.operations.facts.some((entry) => entry.op === "close"),
+      false,
+    );
+    assert.equal(reduced.notices.filter((notice) => notice.code === "operation_rejected").length, 1);
+    assert.equal(
+      reduced.notices.some((notice) => notice.code === "fact_cap_recycled"),
+      false,
+    );
+  }
+
+  {
+    const { reduced } = reduceActRaw(
+      cappedFactParent({ clues: 120 }),
+      records({
+        facts: [lastingAdd, { op: "close", id: "fact:1" }],
+      }),
+    );
+    const snapshot = reduced.snapshot;
+    const closed = snapshot.facts.find((fact) => fact.id === "fact:1");
+    assert.equal(closed.status, "closed");
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:121").status, "active");
+    assert.deepEqual(reduced.operations.facts, [
+      { op: "close", id: "fact:1" },
+      { op: "add", id: "fact:121", text: "New lasting clue.", kind: "clue", about: "npc:1" },
+    ]);
+    assert.equal(
+      reduced.notices.some((notice) => notice.code === "fact_cap_recycled"),
+      false,
+    );
+  }
+
+  {
+    const { reduced } = reduceActRaw(
+      cappedFactParent({ scene: 2, clues: 118 }),
+      records({ facts: [lastingAdd, lastingAdd] }),
+    );
+    const snapshot = reduced.snapshot;
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:1").status, "closed");
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:2").status, "closed");
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:121").status, "active");
+    assert.equal(snapshot.facts.find((fact) => fact.id === "fact:122").status, "active");
+    const recycled = reduced.notices.filter((notice) => notice.code === "fact_cap_recycled");
+    assert.equal(recycled.length, 1);
+    assert.equal(recycled[0].message, "Closed 2 old facts to make room for new ones.");
+    assert.deepEqual(
+      reduced.operations.facts.filter((entry) => entry.reason === "fact_cap").map((entry) => entry.id),
+      ["fact:1", "fact:2"],
+    );
+  }
+
+  {
+    const parent = cappedFactParent({ debts: 120 });
+    const reduced = reduceSnapshotResponse(
+      {
+        recap: "Recap.",
+        suggestions: [],
+        usedComplication: false,
+        changes: {
+          npcs: [],
+          pressures: [],
+          quests: [],
+          facts: [{ op: "add", id: "fact:new", text: "Bad link.", kind: "clue", about: "npc:999" }],
+          threads: { advanced: [], closed: [] },
+          scene: { location: "Dock" },
+        },
+      },
+      {
+        kind: "act",
+        rngKey: RNG2,
+        parent,
+        storyPoint: parent.storyPoint + 1,
+        rulesVersion: SAVE_VERSION,
+        seed: SEED,
+        sha256,
+      },
+    );
+    assert.equal(reduced.ok, true, JSON.stringify(reduced));
+    const rejected = reduced.notices.filter((notice) => notice.code === "operation_rejected");
+    assert.equal(rejected.length, 1);
+    assert.equal(rejected[0].path, "changes.facts[0]");
+    assert.equal(
+      reduced.notices.some((notice) => notice.code === "optional_ref_dropped"),
+      false,
+    );
+    assert.equal(
+      reduced.notices.some((notice) => notice.code === "fact_cap_recycled"),
+      false,
+    );
+  }
+});
+
+test("a Turn with a fact_cap close validates", () => {
+  const parent = cappedFactParent({ scene: 1, clues: 119 });
+  const { reduced } = reduceActRaw(
+    parent,
+    records({ facts: [{ op: "add", text: "New lasting clue.", kind: "clue", about: "npc:1" }] }),
+  );
+  assert.equal(
+    reduced.operations.facts.some((entry) => entry.op === "close" && entry.reason === "fact_cap"),
+    true,
+  );
+  const model = {
+    modelName: "fixture",
+    providerImplementation: "fixture",
+    usage: { promptTokens: null, outputTokens: null, reasoningTokens: null },
+    latencyMs: 0,
+    finishReason: "stop",
+    repairAttempted: false,
+    repairSucceeded: false,
+    promptCharacters: 0,
+    rawOutputs: [],
+  };
+  const now = "2026-12-17T00:00:00.000Z";
+  const request = {
+    kind: "act",
+    parentRequestId: "req-parent",
+    expectedHeadRequestId: "req-parent",
+    regenerateTargetRequestId: null,
+    action: { kind: "do", text: "Add a clue." },
+  };
+  const turn = {
+    schemaVersion: SAVE_VERSION,
+    id: "tavola:turn:00000000-0000-4000-8000-000000000002",
+    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
+    parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
+    kind: "act",
+    requestId: "req-act",
+    requestHash: sha256(canonicalJson(request)),
+    request,
+    storyPoint: reduced.snapshot.storyPoint,
+    rulesVersion: SAVE_VERSION,
+    response: { prose: "Prose.", recap: "Recap.", suggestions: [] },
+    roll: null,
+    backOff: null,
+    move: null,
+    operations: reduced.operations,
+    notices: reduced.notices,
+    model,
+    records: { status: "applied", model, failureCode: null },
+    checkDecision: { status: "none", model, failureCode: null },
+    planCall: null,
+    push: null,
+    direction: null,
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: null,
+    timing: { requestedAt: now, startedAt: now, proseReadyAt: now },
+    stateAfter: reduced.snapshot,
+    createdAt: now,
+  };
+  const validated = validateTurnDocument(turn);
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+});
+
+test("direct side closes stay ignored at every main stage and on a Roll, while quest-mediated and main closes work", () => {
+  for (const stage of ["open", "turned", "finale"]) {
+    const parent = baseParent();
+    parent.plan.threads[0] = planThread("thread:1", {
+      stage,
+      stageAct: stage === "open" ? 0 : 2,
+      conclusionDeliveredAct: stage === "finale" ? 2 : 0,
+    });
+    const { reduced } = reduceActRaw(parent, records({ closedThreads: ["thread:2"] }));
+    assert.equal(
+      reduced.snapshot.plan.threads.some((thread) => thread.id === "thread:2"),
+      true,
+      stage,
+    );
+    assert.equal(reduced.notices.filter((notice) => notice.code === "side_close_ignored").length, 1, stage);
+    assert.deepEqual(reduced.operations.threads.closed, [], stage);
+  }
+
+  const rollParent = baseParent();
+  const offer = {
+    ...CHECK_TIER_TABLE.easy,
+    stake: "Cross",
+    onCost: "Cost",
+    onMiss: "Miss",
+  };
+  const checkId = checkIdFor(rollParent.storyPoint, rollParent.rngKey);
+  rollParent.pendingCheck = {
+    id: checkId,
+    rulesVersion: SAVE_VERSION,
+    storyPoint: rollParent.storyPoint,
+    offer,
+    result: rollCheck({ seed: SEED, checkId, offer, sha256 }),
+  };
+  const rolled = reduceActRaw(rollParent, records({ closedThreads: ["thread:2"] }), {
+    kind: "roll",
+    checkId,
+  });
+  assert.equal(
+    rolled.reduced.snapshot.plan.threads.some((thread) => thread.id === "thread:2"),
+    true,
+  );
+  assert.equal(rolled.reduced.notices.filter((notice) => notice.code === "side_close_ignored").length, 1);
+  assert.deepEqual(rolled.reduced.operations.threads.closed, []);
+
+  const combinedParent = baseParent();
+  combinedParent.quests = [
+    {
+      id: "quest:1",
+      title: "Side job",
+      kind: "side",
+      status: "active",
+      objective: "Try.",
+      involvedIds: [],
+      threadId: "thread:2",
+    },
+  ];
+  const combined = reduceActRaw(
+    combinedParent,
+    records({
+      closedThreads: ["thread:2"],
+      quests: [{ op: "update", id: "quest:1", changes: { status: "abandoned" } }],
+    }),
+  );
+  assert.equal(
+    combined.reduced.snapshot.plan.threads.some((thread) => thread.id === "thread:2"),
+    false,
+  );
+  assert.deepEqual(combined.reduced.operations.threads.closed, ["thread:2"]);
+  assert.equal(
+    combined.reduced.notices.some((notice) => notice.code === "side_close_ignored"),
+    false,
+  );
+  const closedQuest = combined.reduced.snapshot.quests.find((quest) => quest.id === "quest:1");
+  assert.equal(closedQuest.status, "abandoned");
+  assert.equal("threadId" in closedQuest, false);
+
+  for (const stage of ["open", "turned", "finale"]) {
+    const parent = baseParent();
+    parent.plan.threads[0] = planThread("thread:1", {
+      stage,
+      stageAct: stage === "open" ? 0 : 2,
+      conclusionDeliveredAct: stage === "finale" ? 2 : 0,
+    });
+    const { reduced } = reduceActRaw(parent, records({ closedThreads: ["thread:1"] }));
+    if (stage === "open") {
+      assert.equal(
+        reduced.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+        true,
+      );
+      assert.equal(
+        reduced.notices.some((notice) => notice.code === "main_close_ignored"),
+        true,
+      );
+    } else if (stage === "turned") {
+      assert.equal(
+        reduced.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+        true,
+      );
+      assert.equal(reduced.snapshot.plan.mainConclusionDue, true);
+      assert.equal(
+        reduced.notices.some((notice) => notice.code === "main_conclusion_due"),
+        true,
+      );
+    } else {
+      assert.equal(
+        reduced.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+        false,
+      );
+      assert.equal(reduced.chapterEnd, 1);
+    }
+  }
+
+  const transitionCases = [
+    { from: "offered", to: "resolved", applies: false },
+    { from: "offered", to: "abandoned", applies: true },
+    { from: "active", to: "resolved", applies: true },
+  ];
+  for (const row of transitionCases) {
+    const parent = baseParent();
+    parent.quests = [
+      {
+        id: "quest:1",
+        title: "Side job",
+        kind: "side",
+        status: row.from,
+        objective: "Try.",
+        involvedIds: [],
+      },
+    ];
+    const { reduced, validation } = reduceActRaw(
+      parent,
+      records({ quests: [{ op: "update", id: "quest:1", changes: { status: row.to } }] }),
+    );
+    const quest = reduced.snapshot.quests.find((entry) => entry.id === "quest:1");
+    if (row.applies) {
+      assert.equal(quest.status, row.to, `${row.from} to ${row.to}`);
+      assert.equal(validation.value.changes.quests.length, 1);
+    } else {
+      assert.equal(quest.status, row.from, `${row.from} to ${row.to}`);
+      assert.equal(validation.value.changes.quests.length, 0);
+      assert.ok(
+        validation.notices.some(
+          (notice) => notice.code === "records_item_dropped" && notice.path === "records.quests[0]",
+        ),
+      );
+    }
+  }
+});
+
+test("Records progress or linked quest activity wakes an idle side thread into the Narrator plan again", () => {
+  const parent = baseParent();
+  parent.plan = {
+    ...parent.plan,
+    actCount: 20,
+    chapterStartAct: 0,
+    threads: [
+      planThread("thread:1", { inPlay: true }),
+      planThread("thread:2", { inPlay: true }),
+      planThread("thread:3"),
+    ],
+  };
+  parent.quests = [
+    {
+      id: "quest:1",
+      title: "Side job",
+      kind: "side",
+      status: "offered",
+      objective: "Try.",
+      involvedIds: [],
+      threadId: "thread:2",
+    },
+  ];
+  assert.deepEqual(
+    narratorVisiblePlanThreads(parent.plan, null).map((thread) => thread.id),
+    ["thread:1"],
+  );
+  const progressed = reduceActRaw(parent, records({ advanced: ["thread:2"] }));
+  const visibleAfterProgress = narratorVisiblePlanThreads(progressed.reduced.snapshot.plan, null);
+  assert.equal(progressed.reduced.snapshot.plan.threads[1].lastProgressAct, 21);
+  assert.deepEqual(
+    visibleAfterProgress.map((thread) => thread.id),
+    ["thread:1", "thread:2"],
+  );
+  const questProgress = reduceActRaw(
+    parent,
+    records({ quests: [{ op: "update", id: "quest:1", changes: { status: "active" } }] }),
+  );
+  const visibleAfterQuest = narratorVisiblePlanThreads(questProgress.reduced.snapshot.plan, null);
+  assert.equal(questProgress.reduced.snapshot.plan.threads[1].lastProgressAct, 21);
+  assert.deepEqual(
+    visibleAfterQuest.map((thread) => thread.id),
+    ["thread:1", "thread:2"],
+  );
 });

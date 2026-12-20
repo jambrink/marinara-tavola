@@ -97,6 +97,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   "AGENCY AND PLAYER CONTROL",
   "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments. Stop where the player must decide. Answer questions without setting objectives.",
+  '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill" or "You can turn back toward town, or keep leading the mule". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town".',
   "",
   "GROUNDING AND DIALOGUE",
   "- Keep one place unless the player moves. Keep time, positions, and facts consistent. People who leave stay gone until they return.",
@@ -137,7 +138,7 @@ const OPENING_JOB_HEAD = [
 ];
 
 const OPENING_LOCATION_JOB_LINES = [
-  "- The Opening location describes the whole area, not what the player sees first. Show the player character arriving and the place where the main lead waits, seen from a distance. Do NOT show the lead's objects or people yet; they wait for later turns, when the player goes closer or looks. End before the player character reaches them.",
+  "- The Opening location names the spot where the player character is and why they are there. Start with them already there, doing what brought them. The main lead's place or sign may be visible from there, at a distance. Do NOT show the lead's objects or people up close yet; they wait for later turns, when the player goes closer or looks.",
   "- That distant place is the only hint of the main lead. No one in the scene mentions it, points to it, or warns about it.",
 ];
 
@@ -377,7 +378,7 @@ function questUntied(quest: WorldSnapshot["quests"][number], present: ReadonlySe
 }
 
 export const RECORDS_CLOSED_THREAD_LINE =
-  "Put a thread in closedThreads only when its decision is made in this turn's prose.";
+  "Put only the main thread in closedThreads, and only when this turn's prose settles it. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
 
 // Records gets only the main thread (marked at the finale) and in-play
 // threads. Arc text, stage metadata, and other hidden plan fields stay out.

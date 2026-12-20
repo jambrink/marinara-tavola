@@ -138,6 +138,7 @@ export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "inPlay",
   "lastProgressStoryPoint",
   "lastProgressAct",
+  "addedAct",
   "turn",
   "conclusion",
   "stage",

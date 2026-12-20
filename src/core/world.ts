@@ -70,6 +70,7 @@ export interface PlanThread {
   conclusionDeliveredAct: number;
   lastProgressStoryPoint: number;
   lastProgressAct: number;
+  addedAct: number;
   pushes: 0 | 1 | 2;
   inPlay: boolean;
 }
@@ -319,6 +320,7 @@ const PLAN_THREAD_KEYS = [
   "conclusionDeliveredAct",
   "lastProgressStoryPoint",
   "lastProgressAct",
+  "addedAct",
   "pushes",
   "inPlay",
 ] as const;
@@ -687,7 +689,7 @@ export function validateWorldSnapshot(
             issue(`${path}.stage`, "thread.stage", "Thread stage must be open, turned, or finale."),
           );
         }
-        for (const key of ["stageAct", "lastPushAct", "conclusionDeliveredAct"] as const) {
+        for (const key of ["stageAct", "lastPushAct", "conclusionDeliveredAct", "addedAct"] as const) {
           if (!isIntegerInRange(raw[key], 0, 1_000_000_000)) {
             recordErrors.push(
               issue(`${path}.${key}`, `thread.${key}`, `Thread ${key} must be a non-negative integer.`),
@@ -757,6 +759,7 @@ export function validateWorldSnapshot(
             conclusionDeliveredAct: raw.conclusionDeliveredAct as number,
             lastProgressStoryPoint: raw.lastProgressStoryPoint as number,
             lastProgressAct: raw.lastProgressAct as number,
+            addedAct: raw.addedAct as number,
             pushes: raw.pushes as 0 | 1 | 2,
             inPlay: raw.inPlay as boolean,
           });

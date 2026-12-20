@@ -756,6 +756,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 0,
         inPlay: false,
       },

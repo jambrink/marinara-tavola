@@ -253,6 +253,7 @@ test("Replan keeps and revises existing ids, preserves omitted optional text, in
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 2,
         inPlay: false,
       },
@@ -286,6 +287,7 @@ test("Replan keeps and revises existing ids, preserves omitted optional text, in
       plan: parent,
       quests: [],
       counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 2 },
+      actCount: 4,
       trigger: "cold",
     },
   );
@@ -335,6 +337,7 @@ test("cold Replan protection retains open-quest and recently progressed threads"
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 2,
         inPlay: false,
       },
@@ -369,6 +372,7 @@ test("cold Replan protection retains open-quest and recently progressed threads"
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 0,
         inPlay: false,
       },
@@ -394,6 +398,7 @@ test("cold Replan protection retains open-quest and recently progressed threads"
     plan,
     quests: [{ status: "offered", threadId: "thread:1" }],
     counters: { npc: 0, quest: 1, pressure: 0, fact: 0, thread: 3 },
+    actCount: 11,
     trigger: "cold",
   };
   const omitted = parseReplanResponse(
@@ -434,6 +439,7 @@ test("Replan rejects unknown or duplicate ids and new threads without secrets", 
     plan,
     quests: [],
     counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 1 },
+    actCount: 1,
     trigger: "no_thread",
   };
   for (const raw of [
@@ -461,6 +467,7 @@ test("Replan treats empty optional text as omitted and still requires a new secr
     plan,
     quests: [],
     counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 1 },
+    actCount: 1,
     trigger: "no_thread",
   };
   const base = {
@@ -645,7 +652,7 @@ test("push selection honors idle threshold, cold exclusion, progress ties, and s
 });
 
 test("Narrator STORY PLAN thread visibility follows the drip-feed transition table", () => {
-  const makePlan = ({ actCount = 0, main = {}, side1 = {}, side2 = {} } = {}) => ({
+  const makePlan = ({ actCount = 0, chapterStartAct = 0, main = {}, side1 = {}, side2 = {} } = {}) => ({
     hook: "Hook",
     opening: "Opening",
     threads: [
@@ -664,6 +671,7 @@ test("Narrator STORY PLAN thread visibility follows the drip-feed transition tab
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 0,
         inPlay: false,
         ...main,
@@ -683,6 +691,7 @@ test("Narrator STORY PLAN thread visibility follows the drip-feed transition tab
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 0,
         inPlay: false,
         ...side1,
@@ -702,6 +711,7 @@ test("Narrator STORY PLAN thread visibility follows the drip-feed transition tab
         conclusionDeliveredAct: 0,
         lastProgressStoryPoint: 0,
         lastProgressAct: 0,
+        addedAct: 0,
         pushes: 0,
         inPlay: false,
         ...side2,
@@ -711,7 +721,7 @@ test("Narrator STORY PLAN thread visibility follows the drip-feed transition tab
     actCount,
     lastReplanAttemptStoryPoint: null,
     chapter: 1,
-    chapterStartAct: 0,
+    chapterStartAct,
     mainVacant: false,
     pendingChapterEnd: null,
     closingDirectionAct: 0,
@@ -742,6 +752,62 @@ test("Narrator STORY PLAN thread visibility follows the drip-feed transition tab
       plan: makePlan(),
       pushThreadId: "thread:2",
       expected: ["thread:1", "thread:2"],
+    },
+    {
+      name: "in-play side idle for 8 acts is hidden",
+      plan: makePlan({ actCount: 10, side1: { inPlay: true, lastProgressAct: 2 } }),
+      expected: ["thread:1"],
+    },
+    {
+      name: "in-play side with progress 7 acts back is visible",
+      plan: makePlan({ actCount: 10, side1: { inPlay: true, lastProgressAct: 3 } }),
+      expected: ["thread:1", "thread:2"],
+    },
+    {
+      name: "the pushed idle side thread stays visible",
+      plan: makePlan({ actCount: 10, side1: { inPlay: true, lastProgressAct: 2 } }),
+      pushThreadId: "thread:2",
+      expected: ["thread:1", "thread:2"],
+    },
+    {
+      name: "a recent push keeps an idle side thread visible",
+      plan: makePlan({ actCount: 10, side1: { inPlay: true, lastPushAct: 5 } }),
+      expected: ["thread:1", "thread:2"],
+    },
+    {
+      name: "a side kept at chapter start stays visible for 7 acts",
+      plan: makePlan({ actCount: 12, chapterStartAct: 5, side1: { inPlay: true } }),
+      expected: ["thread:1", "thread:2"],
+    },
+    {
+      name: "a side kept at chapter start hides after 8 acts",
+      plan: makePlan({ actCount: 13, chapterStartAct: 5, side1: { inPlay: true } }),
+      expected: ["thread:1"],
+    },
+    {
+      name: "a cold Replan side added mid-chapter stays visible for 7 acts",
+      plan: makePlan({
+        actCount: 19,
+        chapterStartAct: 2,
+        main: { inPlay: true },
+        side1: { addedAct: 12 },
+      }),
+      expected: ["thread:1", "thread:2"],
+    },
+    {
+      name: "a cold Replan side added mid-chapter hides after 8 acts",
+      plan: makePlan({
+        actCount: 20,
+        chapterStartAct: 2,
+        main: { inPlay: true },
+        side1: { addedAct: 12 },
+      }),
+      expected: ["thread:1"],
+    },
+    {
+      name: "the main thread is never hidden by idleness",
+      plan: makePlan({ actCount: 50, main: { inPlay: true } }),
+      expected: ["thread:1"],
     },
   ];
   for (const row of rows) {
@@ -1038,6 +1104,7 @@ function fullThread(overrides = {}) {
     conclusionDeliveredAct: 0,
     lastProgressStoryPoint: 0,
     lastProgressAct: 0,
+    addedAct: 0,
     pushes: 0,
     inPlay: false,
     ...overrides,
@@ -2068,6 +2135,7 @@ test("Replan reinsertion drops new threads first and keeps the main and in-play 
       plan: parentPlan,
       quests: [],
       counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 3 },
+      actCount: 11,
       trigger: "cold",
       rules: RULES,
     },
@@ -2111,6 +2179,7 @@ test("Replan enforcement keeps the main at index 0, locks its title and arcs, an
       plan: parentPlan,
       quests: [],
       counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 3 },
+      actCount: 11,
       trigger: "cold",
       rules: RULES,
     },
@@ -2540,4 +2609,324 @@ test("chapter card recaps take at most four public recaps and skip missing or du
     ]),
     ["First act.", "Turn act.", "Conclusion act.", "Closing act."],
   );
+});
+
+test("plan builders set addedAct for opening, kept, cold Replan, and chapter Replan threads, and snapshots validate its range", () => {
+  const opening = openingPlanFromDraft(
+    { hook: "Hook", opening: "Opening", threads: [thread(), thread({ title: "Side" })], pressures: [] },
+    1,
+  ).plan;
+  assert.deepEqual(
+    opening.threads.map((entry) => entry.addedAct),
+    [0, 0],
+  );
+
+  const coldParent = structuredClone(opening);
+  coldParent.actCount = 8;
+  coldParent.threads[0].addedAct = 2;
+  coldParent.threads[1].addedAct = 3;
+  const cold = parseReplanResponse(
+    {
+      threads: [
+        { id: "thread:1", title: "Open the river", objective: "Find who closed the locks.", lead: "Lead" },
+        {
+          title: "New side",
+          objective: "New objective",
+          lead: "New lead",
+          secret: "New secret",
+          turn: "New turn",
+          conclusion: "New conclusion",
+        },
+      ],
+    },
+    {
+      plan: coldParent,
+      quests: [],
+      counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 2 },
+      actCount: 9,
+      trigger: "cold",
+      rules: RULES,
+    },
+  );
+  assert.equal(cold.ok, true, JSON.stringify(cold));
+  assert.equal(cold.application.plan.threads[0].id, "thread:1");
+  assert.equal(cold.application.plan.threads[0].addedAct, 2);
+  assert.equal(cold.application.plan.threads[1].addedAct, 9);
+
+  const chapterParent = arcPlan({
+    actCount: 11,
+    mainVacant: true,
+    threads: [
+      fullThread({ id: "thread:2", title: "Side two", inPlay: true, addedAct: 2 }),
+      fullThread({ id: "thread:3", title: "Side three", inPlay: true, addedAct: 3 }),
+    ],
+  });
+  const chapterContext = {
+    plan: chapterParent,
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 3 },
+    actCount: 12,
+    rules: RULES,
+  };
+  const reused = parseChapterReplanResponse(
+    {
+      threads: [
+        {
+          id: "thread:2",
+          title: "Next main",
+          objective: "Next objective",
+          lead: "Next lead",
+          secret: "Next secret",
+          turn: "Next turn",
+          conclusion: "Next conclusion",
+        },
+        { id: "thread:3" },
+      ],
+    },
+    chapterContext,
+  );
+  assert.equal(reused.ok, true, JSON.stringify(reused));
+  assert.equal(reused.application.plan.threads[0].id, "thread:2");
+  assert.equal(reused.application.plan.threads[0].addedAct, 2);
+  assert.equal(reused.application.plan.threads[1].id, "thread:3");
+  assert.equal(reused.application.plan.threads[1].addedAct, 3);
+
+  const fresh = parseChapterReplanResponse(
+    {
+      threads: [
+        {
+          title: "New main",
+          objective: "Next objective",
+          lead: "Next lead",
+          secret: "Next secret",
+          turn: "Next turn",
+          conclusion: "Next conclusion",
+        },
+        { id: "thread:3" },
+        {
+          title: "New side",
+          objective: "Side objective",
+          lead: "Side lead",
+          secret: "Side secret",
+          turn: "Side turn",
+          conclusion: "Side conclusion",
+        },
+      ],
+    },
+    chapterContext,
+  );
+  assert.equal(fresh.ok, true, JSON.stringify(fresh));
+  assert.deepEqual(
+    fresh.application.plan.threads.map((entry) => [entry.id, entry.addedAct]),
+    [
+      ["thread:4", 12],
+      ["thread:3", 3],
+      ["thread:5", 12],
+    ],
+  );
+  assert.equal(promoteSideToMain(chapterParent, "thread:3", 12).plan.threads[0].addedAct, 3);
+
+  const snapshot = arcSnapshot(opening);
+  assert.equal(validateWorldSnapshot(snapshot).ok, true);
+  const missing = structuredClone(snapshot);
+  delete missing.plan.threads[0].addedAct;
+  const missingResult = validateWorldSnapshot(missing);
+  assert.equal(missingResult.ok, false);
+  assert.ok(
+    missingResult.errors.some(
+      (entry) => entry.path === "plan.threads[0].addedAct" && entry.code === "thread.addedAct",
+    ),
+    JSON.stringify(missingResult.errors),
+  );
+  const negative = structuredClone(snapshot);
+  negative.plan.threads[0].addedAct = -1;
+  const negativeResult = validateWorldSnapshot(negative);
+  assert.equal(negativeResult.ok, false);
+  assert.ok(
+    negativeResult.errors.some(
+      (entry) => entry.path === "plan.threads[0].addedAct" && entry.code === "thread.addedAct",
+    ),
+    JSON.stringify(negativeResult.errors),
+  );
+  const future = structuredClone(snapshot);
+  future.plan.actCount = 1;
+  future.plan.threads[0].addedAct = 2;
+  const futureResult = validateWorldSnapshot(future);
+  assert.equal(futureResult.ok, false);
+  assert.ok(
+    futureResult.errors.some(
+      (entry) => entry.path === "plan.threads[0].addedAct" && entry.code === "thread.addedAct",
+    ),
+    JSON.stringify(futureResult.errors),
+  );
+});
+
+test("chapter end trims lasting clues to the newest 40, closes linked old clues once, and leaves scene clues and other kinds", () => {
+  const facts = [
+    ...Array.from({ length: 60 }, (_, index) => ({
+      id: `fact:${index + 1}`,
+      text: `Lasting clue ${index + 1}.`,
+      kind: "clue",
+      aboutId: index === 0 ? "quest:1" : "quest:2",
+      status: "active",
+    })),
+    { id: "fact:61", text: "Scene clue.", kind: "clue", status: "active" },
+    { id: "fact:62", text: "Player clue.", kind: "clue", aboutId: "player", status: "active" },
+    { id: "fact:63", text: "Scene detail.", kind: "scene", status: "active" },
+    { id: "fact:64", text: "Debt.", kind: "debt", status: "active" },
+    { id: "fact:65", text: "Promise.", kind: "promise", status: "active" },
+    { id: "fact:66", text: "Possession.", kind: "possession", status: "active" },
+    { id: "fact:67", text: "Injury.", kind: "injury", status: "active" },
+    { id: "fact:68", text: "Condition.", kind: "condition", status: "active" },
+  ];
+  const parent = arcSnapshot(
+    arcPlan({
+      actCount: 5,
+      threads: [fullThread({ stage: "finale", stageAct: 2, conclusionDeliveredAct: 4 })],
+    }),
+    {
+      storyPoint: 5,
+      counters: { quest: 2, fact: 68 },
+      quests: [
+        {
+          id: "quest:1",
+          title: "Linked",
+          kind: "side",
+          status: "active",
+          objective: "Try.",
+          involvedIds: [],
+          threadId: "thread:1",
+        },
+        {
+          id: "quest:2",
+          title: "Unlinked",
+          kind: "side",
+          status: "active",
+          objective: "Try.",
+          involvedIds: [],
+        },
+      ],
+      facts,
+    },
+  );
+  const reduced = reduceArc(
+    parent,
+    arcResponse({ usedComplication: false, changes: { threads: { advanced: [], closed: ["thread:1"] } } }),
+  );
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  assert.equal(reduced.chapterEnd, 1);
+  const snapshot = reduced.snapshot;
+  const activeLasting = snapshot.facts.filter(
+    (fact) =>
+      fact.status === "active" &&
+      fact.kind === "clue" &&
+      (fact.aboutId === "npc:1" || fact.aboutId === "quest:1" || fact.aboutId === "quest:2"),
+  );
+  assert.equal(activeLasting.length, 40);
+  assert.deepEqual(
+    activeLasting.map((fact) => fact.id),
+    Array.from({ length: 40 }, (_, index) => `fact:${index + 21}`),
+  );
+  for (let index = 1; index <= 20; index += 1) {
+    assert.equal(snapshot.facts.find((fact) => fact.id === `fact:${index}`).status, "closed");
+  }
+  for (const id of ["fact:61", "fact:62", "fact:63", "fact:64", "fact:65", "fact:66", "fact:67", "fact:68"]) {
+    assert.equal(snapshot.facts.find((fact) => fact.id === id).status, "active", id);
+  }
+  const chapterCloses = reduced.operations.facts.filter(
+    (entry) => entry.op === "close" && entry.reason === "chapter_end",
+  );
+  assert.equal(chapterCloses.length, 20);
+  assert.equal(new Set(chapterCloses.map((entry) => entry.id)).size, 20);
+  assert.equal(chapterCloses.filter((entry) => entry.id === "fact:1").length, 1);
+  const notices = reduced.notices.filter((notice) => notice.code === "chapter_facts_closed");
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].message, "Closed 20 clue facts at the chapter end.");
+  assert.equal(snapshot.quests.find((quest) => quest.id === "quest:1").threadId, undefined);
+
+  const unlinkedParent = arcSnapshot(
+    arcPlan({
+      actCount: 5,
+      threads: [fullThread({ stage: "finale", stageAct: 2, conclusionDeliveredAct: 4 })],
+    }),
+    {
+      storyPoint: 5,
+      counters: { npc: 1, fact: 45 },
+      npcs: [{ id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" }],
+      facts: Array.from({ length: 45 }, (_, index) => ({
+        id: `fact:${index + 1}`,
+        text: `Lasting clue ${index + 1}.`,
+        kind: "clue",
+        aboutId: "npc:1",
+        status: "active",
+      })),
+    },
+  );
+  const trimmed = reduceArc(
+    unlinkedParent,
+    arcResponse({ usedComplication: false, changes: { threads: { advanced: [], closed: ["thread:1"] } } }),
+  );
+  assert.equal(trimmed.ok, true, JSON.stringify(trimmed));
+  assert.equal(trimmed.chapterEnd, 1);
+  assert.equal(trimmed.snapshot.quests.length, 0);
+  assert.equal(
+    trimmed.snapshot.facts.filter((fact) => fact.status === "active" && fact.kind === "clue").length,
+    40,
+  );
+  for (let index = 1; index <= 5; index += 1) {
+    assert.equal(trimmed.snapshot.facts.find((fact) => fact.id === `fact:${index}`).status, "closed");
+  }
+  const unlinkedNotice = trimmed.notices.filter((notice) => notice.code === "chapter_facts_closed");
+  assert.equal(unlinkedNotice.length, 1);
+  assert.equal(unlinkedNotice[0].message, "Closed 5 clue facts at the chapter end.");
+});
+
+test("chapter-end clue trim waits for a deferred chapter end until the Roll", () => {
+  const parent = arcSnapshot(
+    arcPlan({
+      actCount: 5,
+      threads: [fullThread({ stage: "finale", stageAct: 2, conclusionDeliveredAct: 4 })],
+    }),
+    {
+      storyPoint: 5,
+      counters: { npc: 1, fact: 45 },
+      npcs: [{ id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" }],
+      facts: Array.from({ length: 45 }, (_, index) => ({
+        id: `fact:${index + 1}`,
+        text: `Lasting clue ${index + 1}.`,
+        kind: "clue",
+        aboutId: "npc:1",
+        status: "active",
+      })),
+    },
+  );
+  const pending = reduceArc(
+    parent,
+    arcResponse({ check: { ...ARC_OFFER }, changes: { threads: { advanced: [], closed: ["thread:1"] } } }),
+  );
+  assert.equal(pending.ok, true, JSON.stringify(pending));
+  assert.equal(pending.chapterEnd, null);
+  assert.equal(pending.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(pending.snapshot.facts.filter((fact) => fact.status === "active").length, 45);
+  assert.equal(
+    pending.operations.facts.some((entry) => entry.op === "close"),
+    false,
+  );
+  assert.equal(
+    pending.notices.some((notice) => notice.code === "chapter_facts_closed"),
+    false,
+  );
+  const roll = reduceArc(pending.snapshot, arcResponse(), {
+    kind: "roll",
+    checkId: pending.snapshot.pendingCheck.id,
+  });
+  assert.equal(roll.ok, true, JSON.stringify(roll));
+  assert.equal(roll.chapterEnd, 1);
+  assert.equal(roll.snapshot.facts.filter((fact) => fact.status === "active").length, 40);
+  assert.equal(
+    roll.operations.facts.filter((entry) => entry.op === "close" && entry.reason === "chapter_end").length,
+    5,
+  );
+  const notices = roll.notices.filter((notice) => notice.code === "chapter_facts_closed");
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].message, "Closed 5 clue facts at the chapter end.");
 });

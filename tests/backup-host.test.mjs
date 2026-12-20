@@ -878,14 +878,28 @@ test(`format ${SAVE_VERSION} round-trips historical thread operations while term
           usedComplication: false,
           scene: { location: "River dock" },
           npcs: [],
-          quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+          quests: [
+            { op: "update", id: "quest:1", changes: { status: "resolved" } },
+            {
+              op: "create",
+              ref: "new:quest:0",
+              title: "Close the other side job",
+              kind: "side",
+              status: "offered",
+              objective: "Close the other side job.",
+              threadId: "thread:3",
+            },
+          ],
           facts: [],
           pressures: [],
           suggestions: [],
           advanced: ["thread:1"],
         });
       }
-      return recordsReply({ recap: "Act two.", closedThreads: ["thread:3"] });
+      return recordsReply({
+        recap: "Act two.",
+        quests: [{ op: "update", id: "quest:2", changes: { status: "abandoned" } }],
+      });
     },
   });
   const host = await createHost(t, { "conn-1": { chat } });

@@ -18,6 +18,7 @@ export interface RulesCaps {
   readonly activeFacts: number;
   readonly causeLog: number;
   readonly carriedEvents: number;
+  readonly carriedClues: number;
   readonly sceneFacts: number;
   readonly planThreads: number;
 }
@@ -65,6 +66,7 @@ export const RULES: RulesTable = Object.freeze({
     activeFacts: 120,
     causeLog: 200,
     carriedEvents: 8,
+    carriedClues: 40,
     sceneFacts: 8,
     planThreads: 3,
   }),

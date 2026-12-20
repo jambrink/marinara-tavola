@@ -1236,3 +1236,17 @@ test("campaign pitch helpers lock committed pitch and require non-empty pitch fo
   assert.equal(committedPitchIssue({ openingPlan: "" }, true)?.code, "pitch.required");
   assert.equal(committedPitchIssue({ openingPlan: "" }, false), null);
 });
+
+test("Turn validation still rejects an unknown fact close reason", () => {
+  const { actTurn } = buildFixture();
+  const turn = structuredClone(actTurn);
+  turn.stateAfter.facts.push({ id: "fact:1", text: "Closed detail.", kind: "scene", status: "closed" });
+  turn.stateAfter.counters.fact = Math.max(turn.stateAfter.counters.fact, 1);
+  turn.operations.facts = [{ op: "close", id: "fact:1", reason: "not_a_reason" }];
+  const result = validateTurnDocument(turn);
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((entry) => entry.path === "operations.facts[0].reason" && entry.code === "enum"),
+    JSON.stringify(result.errors),
+  );
+});

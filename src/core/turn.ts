@@ -1058,7 +1058,8 @@ function checkOps(
         raw.reason !== undefined &&
         raw.reason !== "scene_change" &&
         raw.reason !== "scene_cap" &&
-        raw.reason !== "chapter_end"
+        raw.reason !== "chapter_end" &&
+        raw.reason !== "fact_cap"
       ) {
         recordErrors.push(issue(`${path}.reason`, "enum", "Fact close reason is not valid."));
       }
@@ -1067,7 +1068,7 @@ function checkOps(
           op: "close",
           id: raw.id as string,
           ...(raw.reason !== undefined
-            ? { reason: raw.reason as "scene_change" | "scene_cap" | "chapter_end" }
+            ? { reason: raw.reason as "scene_change" | "scene_cap" | "chapter_end" | "fact_cap" }
             : {}),
         });
       }

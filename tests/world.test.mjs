@@ -386,3 +386,62 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
   };
   assert.equal(validateProgressDocument(progress).ok, true);
 });
+
+test("world snapshot threads require addedAct from zero to the plan act count", () => {
+  const snapshot = emptySnapshot();
+  snapshot.plan.hook = "Hook";
+  snapshot.plan.opening = "Opening";
+  snapshot.plan.actCount = 1;
+  snapshot.counters.thread = 1;
+  snapshot.plan.threads = [
+    {
+      id: "thread:1",
+      title: "Main",
+      objective: "Objective",
+      lead: "Lead",
+      secret: "Secret",
+      turn: "Turn",
+      conclusion: "Conclusion",
+      stage: "open",
+      stageAct: 0,
+      lastPushAct: 0,
+      conclusionDeliveredAct: 0,
+      lastProgressStoryPoint: 0,
+      lastProgressAct: 0,
+      addedAct: 0,
+      pushes: 0,
+      inPlay: false,
+    },
+  ];
+  assert.equal(validateWorldSnapshot(snapshot).ok, true);
+  const missing = structuredClone(snapshot);
+  delete missing.plan.threads[0].addedAct;
+  const missingResult = validateWorldSnapshot(missing);
+  assert.equal(missingResult.ok, false);
+  assert.ok(
+    missingResult.errors.some(
+      (entry) => entry.path === "plan.threads[0].addedAct" && entry.code === "thread.addedAct",
+    ),
+    JSON.stringify(missingResult.errors),
+  );
+  const negative = structuredClone(snapshot);
+  negative.plan.threads[0].addedAct = -1;
+  const negativeResult = validateWorldSnapshot(negative);
+  assert.equal(negativeResult.ok, false);
+  assert.ok(
+    negativeResult.errors.some(
+      (entry) => entry.path === "plan.threads[0].addedAct" && entry.code === "thread.addedAct",
+    ),
+    JSON.stringify(negativeResult.errors),
+  );
+  const future = structuredClone(snapshot);
+  future.plan.threads[0].addedAct = 2;
+  const futureResult = validateWorldSnapshot(future);
+  assert.equal(futureResult.ok, false);
+  assert.ok(
+    futureResult.errors.some(
+      (entry) => entry.path === "plan.threads[0].addedAct" && entry.code === "thread.addedAct",
+    ),
+    JSON.stringify(futureResult.errors),
+  );
+});

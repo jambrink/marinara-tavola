@@ -936,32 +936,31 @@ export function reduceSnapshotResponse(
       }
     }
 
-    // Facts fourth.
+    // Facts fourth. Every close applies before every add, so a close in the
+    // same reply frees room before the active fact cap is checked.
     for (const [index, op] of response.changes.facts.entries()) {
+      if (op.op !== "close") continue;
       const path = `changes.facts[${index}]`;
-      if (op.op === "close") {
-        const target = remap(idMap, op.id) ?? op.id;
-        const record = facts.find((entry) => entry.id === target);
-        if (!record) {
-          reject(path, "operation_rejected", "A fact close target was not found.");
-          continue;
-        }
-        if (record.status !== "active") {
-          reject(`${path}.id`, "invalid_transition", "Only an active fact can be closed.");
-          continue;
-        }
-        record.status = "closed";
-        operations.facts.push({ op: "close", id: target });
+      const target = remap(idMap, op.id) ?? op.id;
+      const record = facts.find((entry) => entry.id === target);
+      if (!record) {
+        reject(path, "operation_rejected", "A fact close target was not found.");
         continue;
       }
-      if (activeFactCount() >= rules.caps.activeFacts) {
-        reject(path, "operation_rejected", "The active fact cap was reached.");
+      if (record.status !== "active") {
+        reject(`${path}.id`, "invalid_transition", "Only an active fact can be closed.");
         continue;
       }
-      counters.fact += 1;
-      const id = `fact:${counters.fact}`;
-      idMap.set(op.id, id);
+      record.status = "closed";
+      operations.facts.push({ op: "close", id: target });
+    }
+    const factCapClosedIds: string[] = [];
+    for (const [index, op] of response.changes.facts.entries()) {
+      if (op.op !== "add") continue;
+      const path = `changes.facts[${index}]`;
+      // Classify the new fact before the cap check, without side effects.
       let about = remap(idMap, op.about);
+      let droppedAbout = false;
       if (op.about !== undefined && about !== PLAYER_REF) {
         const exists =
           about !== undefined &&
@@ -970,11 +969,37 @@ export function reduceSnapshotResponse(
             pressures.some((entry) => entry.id === about) ||
             facts.some((entry) => entry.id === about));
         if (!exists) {
-          dropOptionalLink(`${path}.about`);
+          droppedAbout = true;
           about = undefined;
         }
       }
       const kind = op.kind;
+      const candidateIsScene = isSceneScopedFact(
+        { kind, ...(about !== undefined ? { aboutId: about } : {}) },
+        { npcs, quests },
+      );
+      if (activeFactCount() >= rules.caps.activeFacts) {
+        const oldestActiveScene = facts
+          .filter((fact) => fact.status === "active" && sceneScoped(fact))
+          .sort((left, right) => numericFactId(left.id) - numericFactId(right.id))[0];
+        let victim = oldestActiveScene;
+        if (victim === undefined && !candidateIsScene) {
+          victim = facts
+            .filter((fact) => fact.status === "active" && fact.kind === "clue" && !sceneScoped(fact))
+            .sort((left, right) => numericFactId(left.id) - numericFactId(right.id))[0];
+        }
+        if (victim === undefined) {
+          reject(path, "operation_rejected", "The active fact cap was reached.");
+          continue;
+        }
+        victim.status = "closed";
+        operations.facts.push({ op: "close", id: victim.id, reason: "fact_cap" });
+        factCapClosedIds.push(victim.id);
+      }
+      if (droppedAbout) dropOptionalLink(`${path}.about`);
+      counters.fact += 1;
+      const id = `fact:${counters.fact}`;
+      idMap.set(op.id, id);
       const created: ValidatedFactAdd = {
         op: "add",
         id,
@@ -991,6 +1016,15 @@ export function reduceSnapshotResponse(
         status: "active",
       });
       newFactIds.add(id);
+    }
+    if (factCapClosedIds.length > 0) {
+      notices.push(
+        makeNotice(
+          "fact_cap_recycled",
+          "facts",
+          `Closed ${factCapClosedIds.length} old fact${factCapClosedIds.length === 1 ? "" : "s"} to make room for new ones.`,
+        ),
+      );
     }
 
     // Scene last.
@@ -1167,6 +1201,19 @@ export function reduceSnapshotResponse(
         return true;
       })
       .map((thread) => thread.id);
+    // Records may not close side threads directly. A side thread closes only
+    // through its terminal linked quests, the opening carve-out, or a Replan.
+    const ignoredSides = closedRaw.filter((id) => id !== currentMainId && !terminalClosed.includes(id));
+    closedRaw = closedRaw.filter((id) => id === currentMainId);
+    if (ignoredSides.length > 0) {
+      notices.push(
+        makeNotice(
+          "side_close_ignored",
+          "records.closedThreads",
+          "Records closed a side thread. The close was ignored.",
+        ),
+      );
+    }
     const worldResolvesClosed =
       direction?.kind === "world_resolves" && currentMainId !== null && direction.threadId === currentMainId
         ? [currentMainId]
@@ -1413,12 +1460,12 @@ export function reduceSnapshotResponse(
       plan.pendingChapterEnd = null;
       plan.mainVacant = true;
       plan.lastReplanAttemptStoryPoint = null;
+      let closedClues = 0;
       if (closingMainId !== null) {
         const linkedQuestIds = new Set(
           quests.filter((quest) => quest.threadId === closingMainId).map((quest) => quest.id),
         );
         if (linkedQuestIds.size > 0) {
-          let closedClues = 0;
           for (const fact of facts) {
             if (
               fact.status === "active" &&
@@ -1431,17 +1478,30 @@ export function reduceSnapshotResponse(
               closedClues += 1;
             }
           }
-          if (closedClues > 0) {
-            notices.push(
-              makeNotice(
-                "chapter_facts_closed",
-                "facts",
-                `Closed ${closedClues} clue fact${closedClues === 1 ? "" : "s"} for the closed main thread.`,
-              ),
-            );
-          }
           unlinkQuestsFromThread(closingMainId, "A quest link to a closed thread was removed.");
         }
+      }
+      // Keep the newest lasting clues when the chapter ends, even when no quest
+      // links to the closed main thread. Scene-scoped clues are not counted.
+      const lastingClues = facts
+        .filter((fact) => fact.status === "active" && fact.kind === "clue" && !sceneScoped(fact))
+        .sort((left, right) => numericFactId(left.id) - numericFactId(right.id));
+      const excessClues = lastingClues.length - rules.caps.carriedClues;
+      for (let index = 0; index < excessClues; index += 1) {
+        const fact = lastingClues[index];
+        if (fact === undefined) continue;
+        fact.status = "closed";
+        operations.facts.push({ op: "close", id: fact.id, reason: "chapter_end" });
+        closedClues += 1;
+      }
+      if (closedClues > 0) {
+        notices.push(
+          makeNotice(
+            "chapter_facts_closed",
+            "facts",
+            `Closed ${closedClues} clue fact${closedClues === 1 ? "" : "s"} at the chapter end.`,
+          ),
+        );
       }
       for (const pressure of pressures) {
         const recordsDormant = pressure.status === "dormant" && pressure.recordsDormantAct !== null;
