@@ -32,6 +32,12 @@ This beta adds a five-tier dice flow with instant rolls and back-off choices. It
 - The Records system text describes Ideas that move the scene, first-person Do Ideas, the `time` scene field, pressure clocks, and Carrying items.
 - The fixed safety line stays last in every system message.
 
+### Plan output cap and refresh pause
+
+- Every Plan-family call (opening Plan, Replan, and chapter Replan) uses one output-cap rule. When the Planning model reports a context window, Tavola computes `promptTokenBudget(model, 32768)` with the shared budget rule: `max(0, maxContext - computeMaxTokens(maxOutputTokens, 32768) - max(600, ceil(0.03 * maxContext)))`. If that value is at least 16,384, Tavola uses an output cap of 32,768 tokens. Otherwise it uses 16,384 tokens. When the model does not report a context window, Tavola uses 16,384 tokens and keeps the 8,000-token prompt budget. `computeMaxTokens` still clamps the chosen cap to a known `maxOutputTokens`.
+- A Plan or chapter Replan failure that returns only empty or whitespace replies sets a durable flag. Play shows one line while the flag is set: **The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.** Tavola detects empty replies without Debug raw output storage. Other Plan failures do not set or clear this line.
+- After that failure, Tavola skips cold Replan calls for the next 8 committed acts. Chapter Replan and no-thread Replan still run. Tavola stores the failure act count on the world snapshot plan. Any Plan success clears both the line and the pause. Save version stays 12 in this unreleased beta, with no migration.
+
 ### Setup and pitch history
 
 - Setup has a **Debugging** card with **Store raw model output**. The checkbox is on by default in setup during the beta. The setting saves with the draft and campaign. The help text on Setup and Settings reads: **Store raw model text from each call for History GM notes, and every Story pitch with your rewrite notes. Tavola never stores prompt text. Each stored output is at most 8000 Unicode code points, including the truncation marker.**
@@ -54,7 +60,7 @@ This beta adds a five-tier dice flow with instant rolls and back-off choices. It
 ### Versions and backups
 
 - Package version is 0.3.0-beta.8.
-- Save version 12 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 12 only. Campaign adds `pitchHistory`. World snapshot adds `time`. Turns add the instant act `roll`, `promptTokenBudget`, `promptCuts`, and scene correction `day` and `part`. Check offers add `backOff` and `onBackOff`. Backup format 12 carries these fields. There is no compatibility code.
+- Save version 12 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 12 only. Campaign adds `pitchHistory`. World snapshot adds `time` and the nullable plan field `planOutputExhaustedAct`. Turns add the instant act `roll`, `promptTokenBudget`, `promptCuts`, and scene correction `day` and `part`. Check offers add `backOff` and `onBackOff`. Backup format 12 carries these fields. There is no compatibility code.
 
 ## 0.3.0-beta.7
 

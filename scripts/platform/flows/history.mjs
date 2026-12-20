@@ -9,6 +9,7 @@ import {
 } from "../scripted-provider.mjs";
 import { CHECK_RULES_VERSION, checkIdFor, publicCheckView } from "../../../src/core/check.ts";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
+import { planOutputTokenCap, promptTokenBudget } from "../../../src/core/prompt-base.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { sha256Hex } from "../support.mjs";
 import {
@@ -578,6 +579,15 @@ export async function runHistoryStep(ctx) {
   assert.ok(
     openingGm.gm.planCall.model.promptTokenBudget <= openingGm.gm.model.promptTokenBudget,
     "opening Plan keeps its bounded prompt token budget",
+  );
+  const scriptedModel = {
+    maxContext: ctx.scriptedConnection?.maxContext ?? 32768,
+    maxOutputTokens: null,
+  };
+  assert.equal(
+    openingGm.gm.planCall.model.promptTokenBudget,
+    promptTokenBudget(scriptedModel, planOutputTokenCap(scriptedModel)),
+    "opening Plan uses the shared Plan output-cap budget",
   );
   assert.equal(
     await ui.textOf("history-gm-records-status"),

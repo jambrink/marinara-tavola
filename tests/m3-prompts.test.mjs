@@ -106,6 +106,7 @@ function plan(overrides = {}) {
     idleActs: 2,
     actCount: 4,
     lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
     mainVacant: false,

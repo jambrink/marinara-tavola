@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import { openingOutcome, actOutcome } from "./core-helpers.mjs";
+import { cloneWorldPlan } from "../src/core/arcs.ts";
 import { pressureFromDraft } from "../src/core/plan.ts";
 import { canonicalJsonLength } from "../src/core/canonical.ts";
 import { fitSnapshotToBudget } from "../src/core/budget.ts";
@@ -299,6 +300,7 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
     idleActs: 1,
     actCount: 1,
     lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
     mainVacant: false,
@@ -388,6 +390,28 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
     turnLost: null,
   };
   assert.equal(validateProgressDocument(progress).ok, true);
+});
+
+test("world snapshot validates planOutputExhaustedAct and cloneWorldPlan keeps it", () => {
+  const snapshot = emptySnapshot();
+  snapshot.plan.hook = "Hook";
+  snapshot.plan.opening = "Opening";
+  snapshot.plan.actCount = 3;
+  assert.equal(snapshot.plan.planOutputExhaustedAct, null);
+  snapshot.plan.planOutputExhaustedAct = 3;
+  const validated = validateWorldSnapshot(snapshot);
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  assert.equal(validated.value.plan.planOutputExhaustedAct, 3);
+  assert.equal(cloneWorldPlan(validated.value.plan).planOutputExhaustedAct, 3);
+
+  for (const bad of [-1, 4, 1.5, "1", undefined]) {
+    const invalid = structuredClone(snapshot);
+    if (bad === undefined) delete invalid.plan.planOutputExhaustedAct;
+    else invalid.plan.planOutputExhaustedAct = bad;
+    const result = validateWorldSnapshot(invalid);
+    assert.equal(result.ok, false, `rejects ${String(bad)}`);
+    assert.ok(result.errors.some((entry) => entry.path.startsWith("plan.planOutputExhaustedAct")));
+  }
 });
 
 test("world snapshot threads require addedAct from zero to the plan act count", () => {

@@ -1,6 +1,7 @@
 import type { ValidationIssue } from "../core/issues.ts";
 import {
   MAX_OUTPUT_TOKENS,
+  PLAN_MAX_OUTPUT_TOKENS,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
   computeMaxTokens,
   summarizePromptCuts,
@@ -15,13 +16,7 @@ import type {
   CapabilityResolvedLanguageModel,
 } from "./host-types.ts";
 
-export { MAX_OUTPUT_TOKENS, computeMaxTokens } from "../core/prompt-base.ts";
-
-// Plan-family calls only: opening Plan, Replan, and Chapter Replan. The arc JSON
-// is larger than other replies and reasoning models spend most of the output
-// budget on thinking before the JSON. Narrator, Decision, and Records keep
-// MAX_OUTPUT_TOKENS.
-export const PLAN_MAX_OUTPUT_TOKENS = 16384;
+export { MAX_OUTPUT_TOKENS, PLAN_MAX_OUTPUT_TOKENS, computeMaxTokens } from "../core/prompt-base.ts";
 
 // Conservative prompt budget used when a model does not report a context limit.
 // The number comes from one constant in prompt-base.ts.
@@ -70,6 +65,8 @@ export interface GenerationMetrics {
   promptCuts: string[];
   // Bounded raw response text per attempt when the caller requests capture.
   rawOutputs: TurnRawOutput[];
+  // True when a failed structured call got only empty or whitespace replies.
+  noUsableText: boolean;
 }
 
 function usageNumber(value: number | null): number | null {
@@ -157,6 +154,7 @@ function createInitialMetrics(
         : null,
     promptCuts: Array.isArray(promptCuts) ? promptCuts.filter((code) => typeof code === "string") : [],
     rawOutputs: [],
+    noUsableText: false,
   };
 }
 
@@ -238,6 +236,8 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   let promptTokens: number | null = null;
   let outputTokens: number | null = null;
   let reasoningTokens: number | null = null;
+  let receivedCompletion = false;
+  let receivedText = false;
 
   const snapshot = (): GenerationMetrics => {
     metrics.latencyMs = Math.max(0, now() - startedAt);
@@ -248,6 +248,8 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   };
 
   const fail = (code: GenerationErrorCode, message: string): never => {
+    metrics.noUsableText =
+      (code === "format_invalid" || code === "capacity") && receivedCompletion && !receivedText;
     throw new GenerationError(code, message, snapshot());
   };
 
@@ -315,6 +317,10 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
       fail("provider_error", PROVIDER_ERROR_MESSAGE);
       throw new Error("unreachable");
+    }
+    receivedCompletion = true;
+    if (typeof completion.content === "string" && completion.content.trim().length > 0) {
+      receivedText = true;
     }
     if (captureRawOutput) {
       recordRawOutput(metrics.rawOutputs, attempt, completion.content ?? null);

@@ -12,6 +12,7 @@ import { applyCorrection, correctionOnlyClosesRecords } from "./correction.ts";
 import { targetCheckIdFor } from "./history.ts";
 import { isValidTurnId } from "./ids.ts";
 import { isPlainObject, issue, pushValidationIssues, unknownKeys, type ValidationIssue } from "./issues.ts";
+import { PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE } from "./plan.ts";
 import {
   PROGRESS_SCHEMA_VERSION,
   progressNodeFromTurn,
@@ -657,6 +658,27 @@ export function validateBackupEnvelope(
         `turns[${index}].stateAfter.plan.lastReplanAttemptStoryPoint`,
         "backup.plan_failure",
         "A successful Replan clears the failure timestamp.",
+      );
+    }
+    if (
+      (turn.planCall?.status === "created" || turn.planCall?.status === "replanned") &&
+      turn.stateAfter.plan.planOutputExhaustedAct !== null
+    ) {
+      add(
+        `turns[${index}].stateAfter.plan.planOutputExhaustedAct`,
+        "backup.plan_failure",
+        "A successful Plan call clears the output exhaustion marker.",
+      );
+    }
+    if (
+      turn.planCall?.status === "failed" &&
+      turn.planCall.failureCode === PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE &&
+      turn.stateAfter.plan.planOutputExhaustedAct !== turn.stateAfter.plan.actCount
+    ) {
+      add(
+        `turns[${index}].stateAfter.plan.planOutputExhaustedAct`,
+        "backup.plan_failure",
+        "A Plan failure with no usable text stamps this Turn's act count.",
       );
     }
     if (turn.planCall?.status === "failed") {

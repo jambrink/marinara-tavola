@@ -25,6 +25,8 @@ export interface RegenerationPolicy {
   storedMove: TurnMove | null;
   // Present only when the target act applied a chapter Replan or its fallback.
   copiedChapterReplan?: ChapterReplanCopy | null;
+  // True when the target act recorded a Plan failure with no usable text.
+  copiedPlanOutputExhausted?: boolean;
 }
 
 export function copiedCheckForTarget(target: TurnDocument): PendingCheck | null {

@@ -169,6 +169,8 @@ Tavola publishes one Turn after the final step. If the Records step fails, the s
 
 The opening, Roll, and Back off Turns do not run the Check decision step. A regenerated act copies the stored check, roll, move, and chapter Replan application from its target and does not run a new Plan, Replan, or Check decision call. It never resolves the Planning connection. Regenerating an instant act shows the copied roll at job start and applies the same dice and linked Miss. Regenerating a closing act recomputes closure as usual. A Replan failure keeps the old plan and the act continues. A chapter Replan failure promotes the most recently pushed side thread. With no side thread, play continues and the chapter Replan retries after the normal gap.
 
+If a Plan or chapter Replan call returns only empty or whitespace replies, Play shows **The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.** The line stays across later acts, reloads, and history moves until a Plan call succeeds. Tavola skips cold Replan calls for the next 8 acts so a failing model does not keep spending money. Chapter Replan calls still run. Other Plan failures do not set or clear the line.
+
 Tavola resolves the Planning connection only when a turn makes a Plan-family call. It resolves the connection before the first write. When the Planning connection is not available, the turn stops with **The selected Planning connection is not available. Choose another saved Connection.** and writes nothing. Ordinary acts, Rolls, and Back off succeed and never resolve Planning. A regenerated act or opening reuses its stored plan and succeeds without the Planning connection.
 
 ### Prompt context and memory
@@ -176,6 +178,8 @@ Tavola resolves the Planning connection only when a turn makes a Plan-family cal
 On each later turn, the Narrator sees the newest three story nodes as full turns, up to 50 one-line recaps, every setup field, the scene line with time, the Carrying line, the current action and result, the plan floor, and live pressures. The Narrator core is never cut.
 
 Tavola measures each prompt with its own token estimator and a prompt token budget. Unknown context uses 8,000 prompt tokens. For a known context, Tavola subtracts the output allowance and a small context margin from the model context. A 32,768-token context with an 8,192-token output cap leaves 23,592 prompt tokens.
+
+Plan-family calls use one output-cap rule. With a known context, Tavola chooses a 32,768-token output cap only when `promptTokenBudget(model, 32768)` is at least 16,384 tokens. Otherwise it uses 16,384 tokens. Unknown context uses 16,384 tokens and the 8,000-token prompt budget. The model's own output limit still caps the chosen value.
 
 When the Narrator prompt is over budget, Tavola cuts optional material in a fixed order and measures again after each step. The first cuts remove opening-area scenery, inactive absent NPCs, closed records, and optional plan detail. Later cuts trim quests, absent active NPCs, and lasting facts. The last cuts remove recaps and cap the two older protected turns to 4,000 code points. The newest turn is never cut. If the core is still too long, the Narrator call stops with a capacity error. The message asks you to shorten the writing directions or player description, or to choose a model with a larger context.
 

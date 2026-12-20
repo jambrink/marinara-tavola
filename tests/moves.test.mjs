@@ -66,6 +66,7 @@ function snapshot(overrides = {}) {
     idleActs: 0,
     actCount: 0,
     lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
     mainVacant: false,

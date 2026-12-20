@@ -175,6 +175,9 @@ import {
   pollDelayMs,
   PLANNING_MODEL_HELP,
   PLANNING_MODEL_LABEL,
+  PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE,
+  PLAN_OUTPUT_EXHAUSTED_NOTICE_MESSAGE,
+  planOutputExhaustedNotice,
   RECORDS_FAILURE_NOTICE_CODE,
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
@@ -1479,6 +1482,19 @@ test("records failure notices identify the record and point Correct at a populat
   assert.equal(recordsCorrectionTarget({ npcs: [], quests: [], facts: [{}] }), "facts");
   assert.equal(recordsCorrectionTarget({ npcs: [], quests: [], facts: [] }), "people");
   assert.equal(recordsCorrectionTarget(null), "people");
+});
+
+test("Play plan output exhaustion line shows only for an active durable flag", () => {
+  const notice = planOutputExhaustedNotice({ planOutputExhausted: true });
+  assert.deepEqual(notice, {
+    code: PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE,
+    message:
+      "The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.",
+  });
+  assert.equal(notice.message, PLAN_OUTPUT_EXHAUSTED_NOTICE_MESSAGE);
+  assert.equal(planOutputExhaustedNotice({ planOutputExhausted: false }), null);
+  assert.equal(planOutputExhaustedNotice({}), null);
+  assert.equal(planOutputExhaustedNotice(null), null);
 });
 
 test("composer drafts serialize, clamp, and parse invalid input", () => {

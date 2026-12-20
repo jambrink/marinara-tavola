@@ -103,6 +103,9 @@ export interface PublicWorldSnapshot {
   facts: PublicFactView[];
   scene: PublicSceneView;
   pendingCheck: PublicCheckView | null;
+  // True while the latest no-usable-text Plan failure notice stays active.
+  // Exposes no plan text or act count.
+  planOutputExhausted: boolean;
 }
 
 export interface PublicNoticeView {
@@ -216,6 +219,7 @@ export interface TurnPlansPlan {
   idleActs: WorldPlan["idleActs"];
   actCount: number;
   lastReplanAttemptStoryPoint: number | null;
+  planOutputExhaustedAct: number | null;
   chapter: number;
   chapterStartAct: number;
   mainVacant: boolean;
@@ -313,6 +317,7 @@ function planCopy(plan: WorldPlan): TurnPlansPlan {
     idleActs: plan.idleActs,
     actCount: plan.actCount,
     lastReplanAttemptStoryPoint: plan.lastReplanAttemptStoryPoint,
+    planOutputExhaustedAct: plan.planOutputExhaustedAct,
     chapter: plan.chapter,
     chapterStartAct: plan.chapterStartAct,
     mainVacant: plan.mainVacant,
@@ -579,6 +584,7 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
     facts: snapshot.facts.filter((fact) => isPublicFact(fact, snapshot)).map(publicFactView),
     scene: publicSceneView(snapshot.scene, snapshot.time),
     pendingCheck: snapshot.pendingCheck === null ? null : publicCheckView(snapshot.pendingCheck),
+    planOutputExhausted: snapshot.plan.planOutputExhaustedAct !== null,
   };
 }
 

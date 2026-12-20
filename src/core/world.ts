@@ -82,6 +82,9 @@ export interface WorldPlan {
   idleActs: 0 | 1 | 2 | 3;
   actCount: number;
   lastReplanAttemptStoryPoint: number | null;
+  // Act count of the latest Plan failure that returned no usable text. Null
+  // when no notice is active. Drives the Play notice and the cold-Replan pause.
+  planOutputExhaustedAct: number | null;
   chapter: number;
   chapterStartAct: number;
   mainVacant: boolean;
@@ -99,6 +102,7 @@ export function emptyWorldPlan(): WorldPlan {
     idleActs: 0,
     actCount: 0,
     lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
     mainVacant: false,
@@ -354,6 +358,7 @@ const PLAN_KEYS = [
   "idleActs",
   "actCount",
   "lastReplanAttemptStoryPoint",
+  "planOutputExhaustedAct",
   "chapter",
   "chapterStartAct",
   "mainVacant",
@@ -555,6 +560,7 @@ export function validateWorldSnapshot(
       rawPlan.actCount === 0 &&
       rawPlan.idleActs === 0 &&
       rawPlan.lastReplanAttemptStoryPoint === null &&
+      rawPlan.planOutputExhaustedAct === null &&
       rawPlan.chapter === 1 &&
       rawPlan.chapterStartAct === 0 &&
       rawPlan.mainVacant === false &&
@@ -602,6 +608,30 @@ export function validateWorldSnapshot(
           "plan.lastReplanAttemptStoryPoint",
           "plan.lastReplanAttemptStoryPoint",
           "Last Replan story point is in the future.",
+        ),
+      );
+    }
+    if (
+      rawPlan.planOutputExhaustedAct !== null &&
+      !isIntegerInRange(rawPlan.planOutputExhaustedAct, 0, 1_000_000_000)
+    ) {
+      pushError(
+        issue(
+          "plan.planOutputExhaustedAct",
+          "plan.planOutputExhaustedAct",
+          "Plan output exhaustion act must be null or a non-negative integer.",
+        ),
+      );
+    } else if (
+      isIntegerInRange(rawPlan.planOutputExhaustedAct, 0, 1_000_000_000) &&
+      isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
+      rawPlan.planOutputExhaustedAct > rawPlan.actCount
+    ) {
+      pushError(
+        issue(
+          "plan.planOutputExhaustedAct",
+          "plan.planOutputExhaustedAct",
+          "Plan output exhaustion act is in the future.",
         ),
       );
     }
@@ -836,6 +866,8 @@ export function validateWorldSnapshot(
       isIntegerInRange(rawPlan.actCount, 0, 1_000_000_000) &&
       (rawPlan.lastReplanAttemptStoryPoint === null ||
         isIntegerInRange(rawPlan.lastReplanAttemptStoryPoint, 1, 1_000_000_000)) &&
+      (rawPlan.planOutputExhaustedAct === null ||
+        isIntegerInRange(rawPlan.planOutputExhaustedAct, 0, 1_000_000_000)) &&
       isIntegerInRange(rawPlan.chapter, 1, 1_000_000_000) &&
       isIntegerInRange(rawPlan.chapterStartAct, 0, 1_000_000_000) &&
       typeof rawPlan.mainVacant === "boolean" &&
@@ -855,6 +887,7 @@ export function validateWorldSnapshot(
         idleActs: rawPlan.idleActs,
         actCount: rawPlan.actCount,
         lastReplanAttemptStoryPoint: rawPlan.lastReplanAttemptStoryPoint as number | null,
+        planOutputExhaustedAct: rawPlan.planOutputExhaustedAct as number | null,
         chapter: rawPlan.chapter as number,
         chapterStartAct: rawPlan.chapterStartAct as number,
         mainVacant: rawPlan.mainVacant as boolean,

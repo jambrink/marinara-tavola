@@ -1009,6 +1009,63 @@ test("backup checks Replan planCall timestamps and push parent-live or new-Repla
   );
 });
 
+test("backup checks the Plan output exhaustion marker against the Turn plan call", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const envelopeWithAct = (mutate) => {
+    const act = structuredClone(actTurn);
+    delete act.response.check;
+    act.stateAfter.pendingCheck = null;
+    act.checkDecision = { status: "none", model: modelInfo(), failureCode: null };
+    mutate(act);
+    return backupFor([structuredClone(openingTurn), act]);
+  };
+  const exhausted = validateBackupEnvelope(
+    envelopeWithAct((act) => {
+      act.planCall = {
+        status: "failed",
+        trigger: "cold",
+        model: modelInfo(),
+        failureCode: "output_exhausted",
+      };
+      act.stateAfter.plan.lastReplanAttemptStoryPoint = act.storyPoint;
+      act.stateAfter.plan.planOutputExhaustedAct = act.stateAfter.plan.actCount;
+    }),
+    { sha256 },
+  );
+  assert.equal(exhausted.ok, true, JSON.stringify(exhausted));
+
+  const missingStamp = validateBackupEnvelope(
+    envelopeWithAct((act) => {
+      act.planCall = {
+        status: "failed",
+        trigger: "cold",
+        model: modelInfo(),
+        failureCode: "output_exhausted",
+      };
+      act.stateAfter.plan.lastReplanAttemptStoryPoint = act.storyPoint;
+    }),
+    { sha256 },
+  );
+  assert.equal(missingStamp.ok, false);
+  assert.ok(
+    missingStamp.errors.some((entry) => entry.path === "turns[1].stateAfter.plan.planOutputExhaustedAct"),
+    JSON.stringify(missingStamp.errors),
+  );
+
+  const uncleared = validateBackupEnvelope(
+    envelopeWithAct((act) => {
+      act.planCall = { status: "replanned", trigger: "cold", model: modelInfo(), failureCode: null };
+      act.stateAfter.plan.planOutputExhaustedAct = 1;
+    }),
+    { sha256 },
+  );
+  assert.equal(uncleared.ok, false);
+  assert.ok(
+    uncleared.errors.some((entry) => entry.path === "turns[1].stateAfter.plan.planOutputExhaustedAct"),
+    JSON.stringify(uncleared.errors),
+  );
+});
+
 test("opening regeneration copy helpers clone plan and pressure data and reject non-openings", () => {
   const { openingTurn, actTurn } = buildFixture();
   const copiedPlan = copiedOpeningPlanForTarget(openingTurn);

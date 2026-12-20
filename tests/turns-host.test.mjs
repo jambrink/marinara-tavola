@@ -15,7 +15,7 @@ import {
   NARRATOR_PROMPT_CAPACITY_MESSAGE,
   repairTurn,
 } from "../src/core/prompt.ts";
-import { promptTokenBudget } from "../src/core/prompt-base.ts";
+import { planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
@@ -769,6 +769,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
     idleActs: 0,
     actCount: 0,
     lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
     mainVacant: false,
@@ -1194,6 +1195,91 @@ test("per-call output cap raises only that call's limit and unknown-context budg
     run(undefined, 8001),
     (error) => error instanceof GenerationError && error.code === "capacity",
   );
+});
+
+test("planOutputTokenCap picks 32768 only when the 16384 prompt floor holds", () => {
+  const large = { maxContext: 131072, maxOutputTokens: null };
+  assert.equal(planOutputTokenCap(large), 32768);
+  assert.equal(promptTokenBudget(large, planOutputTokenCap(large)), 94371);
+
+  const small = { maxContext: 32000, maxOutputTokens: null };
+  assert.equal(planOutputTokenCap(small), 16384);
+  assert.equal(promptTokenBudget(small, planOutputTokenCap(small)), 14656);
+  assert.equal(promptTokenBudget(small, planOutputTokenCap(small)), promptTokenBudget(small, 16384));
+
+  const unknown = { maxContext: null, maxOutputTokens: null };
+  assert.equal(planOutputTokenCap(unknown), 16384);
+  assert.equal(promptTokenBudget(unknown, planOutputTokenCap(unknown)), 8000);
+
+  // 50672 leaves 16383 prompt tokens; 50673 leaves 16384.
+  assert.equal(promptTokenBudget({ maxContext: 50672, maxOutputTokens: null }, 32768), 16383);
+  assert.equal(planOutputTokenCap({ maxContext: 50672, maxOutputTokens: null }), 16384);
+  assert.equal(promptTokenBudget({ maxContext: 50673, maxOutputTokens: null }, 32768), 16384);
+  assert.equal(planOutputTokenCap({ maxContext: 50673, maxOutputTokens: null }), 32768);
+
+  // A smaller known output limit keeps the 32768 selection and clamps to it.
+  const clamped = { maxContext: 32768, maxOutputTokens: 8192 };
+  assert.equal(planOutputTokenCap(clamped), 32768);
+  assert.equal(computeMaxTokens(clamped.maxOutputTokens, planOutputTokenCap(clamped)), 8192);
+  assert.equal(promptTokenBudget(clamped, planOutputTokenCap(clamped)), 23592);
+});
+
+test("generateWithRepair detects empty or whitespace replies with raw output capture off", async () => {
+  const runFailure = async (replies, captureRawOutput = false) => {
+    let call = 0;
+    const model = {
+      name: "FakeProvider",
+      connectionId: "conn-1",
+      model: "fake-model",
+      maxContext: 131072,
+      maxOutputTokens: null,
+      fitContext: (messages, options) => ({
+        messages,
+        maxTokens: options.maxTokens,
+        estimatedTokensBefore: 100,
+        estimatedTokensAfter: 100,
+        trimmed: false,
+      }),
+      chatComplete: async () => {
+        const reply = replies[Math.min(call, replies.length - 1)];
+        call += 1;
+        if (reply instanceof Error) throw reply;
+        return reply;
+      },
+    };
+    try {
+      await generateWithRepair({
+        model,
+        signal: new AbortController().signal,
+        outputTokenCap: 32768,
+        captureRawOutput,
+        buildFirstMessages: () => [{ role: "user", content: "first prompt" }],
+        buildRepairMessages: () => [{ role: "user", content: "repair prompt" }],
+        evaluate: () => ({ ok: true, value: "ok", semanticErrors: [] }),
+      });
+    } catch (error) {
+      return error;
+    }
+    throw new Error("Expected generateWithRepair to fail.");
+  };
+
+  for (const first of ["", "   \n\t "]) {
+    const error = await runFailure([{ content: first, finishReason: "stop" }]);
+    assert.equal(error.code, "format_invalid");
+    assert.equal(error.metrics.repairAttempted, true);
+    assert.equal(error.metrics.noUsableText, true);
+    assert.deepEqual(error.metrics.rawOutputs, []);
+  }
+  const capped = await runFailure([{ content: "", finishReason: "length" }]);
+  assert.equal(capped.code, "capacity");
+  assert.equal(capped.metrics.noUsableText, true);
+
+  const invalidJson = await runFailure([{ content: "not json", finishReason: "stop" }]);
+  assert.equal(invalidJson.code, "format_invalid");
+  assert.equal(invalidJson.metrics.noUsableText, false);
+  const providerFailure = await runFailure([new Error("offline")]);
+  assert.equal(providerFailure.code, "provider_error");
+  assert.equal(providerFailure.metrics.noUsableText, false);
 });
 
 function chatKindOf(messages) {

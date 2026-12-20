@@ -280,6 +280,7 @@ export interface PublicWorldSnapshot {
   facts: PublicFactView[];
   scene: PublicSceneView;
   pendingCheck: PublicCheckView | null;
+  planOutputExhausted: boolean;
 }
 
 export interface PublicNoticeView {
@@ -437,6 +438,7 @@ export interface TurnPlansPlan {
   idleActs: number;
   actCount: number;
   lastReplanAttemptStoryPoint: number | null;
+  planOutputExhaustedAct?: number | null;
   chapter?: number;
   chapterStartAct?: number;
   mainVacant?: boolean;

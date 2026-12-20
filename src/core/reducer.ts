@@ -80,7 +80,7 @@ export type ReducePlanInput =
       pressureCreate?: ValidatedPressureCreate | null;
     }
   | { mode: "replan"; application: ReplanApplication }
-  | { mode: "replan_failed" }
+  | { mode: "replan_failed"; outputExhausted?: boolean }
   | { mode: "chapter_replan"; copy: ChapterReplanCopy };
 
 export interface ReduceSnapshotOptions {
@@ -642,6 +642,7 @@ export function reduceSnapshotResponse(
     }
   } else if (options.kind === "act" && options.plan?.mode === "replan_failed") {
     plan.lastReplanAttemptStoryPoint = storyPoint;
+    if (options.plan.outputExhausted === true) plan.planOutputExhaustedAct = plan.actCount + 1;
   } else if (options.kind === "act" && options.plan?.mode === "chapter_replan") {
     const copy = options.plan.copy;
     plan = clonePlan(copy.plan);
@@ -685,6 +686,9 @@ export function reduceSnapshotResponse(
 
   const currentActCount = options.kind === "act" ? plan.actCount + 1 : plan.actCount;
   if (options.kind === "act") plan.actCount = currentActCount;
+  if (options.kind === "act" && options.regeneration?.copiedPlanOutputExhausted === true) {
+    plan.planOutputExhaustedAct = currentActCount;
+  }
 
   const newSceneApplied = !recordsFailed && response.changes.scene?.newScene === true;
   for (const pressure of pressures) {

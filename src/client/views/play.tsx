@@ -87,6 +87,7 @@ import {
   parseStoredRegenerateState,
   pendingCheckBackOffAllowed,
   pendingCheckBackOffNotice,
+  planOutputExhaustedNotice,
   publicCheckActionText,
   publicCheckRows,
   RECORDS_FAILURE_NOTICE_CODE,
@@ -1928,6 +1929,7 @@ export function PlayView({
     : false;
   const turnIdeas = turn ? ideaChips(turn.suggestions) : [];
   const recordsFailure = turn ? recordsFailureNotice(turn.notices) : null;
+  const planOutputExhausted = turn ? planOutputExhaustedNotice(turn.stateAfter) : null;
   const recordsCorrectionTab = recordsCorrectionTarget(turn?.stateAfter);
   const turnLost = detail?.progress?.turnLost ?? null;
   const headMissingActive = detail?.state === "active" && detail.headTurn === null;
@@ -2655,6 +2657,11 @@ export function PlayView({
                     <h3 id="tavola-recap-heading">Recap</h3>
                     <p data-testid="play-recap">{turn.recap}</p>
                   </section>
+                  {planOutputExhausted ? (
+                    <p className="tavola-muted" data-testid="plan-output-exhausted-notice">
+                      {planOutputExhausted.message}
+                    </p>
+                  ) : null}
                   {turn.chapterCard ? (
                     <section
                       className="tavola-notice"

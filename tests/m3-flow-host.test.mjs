@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
-import { estimatePromptTokens, promptTokenBudget } from "../src/core/prompt-base.ts";
+import { estimatePromptTokens, planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
 import { waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
 import {
@@ -181,6 +181,22 @@ function withPlanPressure(plan) {
 
 function turnDocuments(host) {
   return [...host.documents.records.values()].filter((record) => record.kind === "turn");
+}
+
+async function updateStoredTurn(host, turnId, mutate) {
+  const record = host.documents.peek(turnId);
+  const data = structuredClone(record.data);
+  mutate(data);
+  const updated = await host.documents.store.update({
+    id: turnId,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data,
+    updatedAt: record.updatedAt,
+  });
+  assert.notEqual(updated, null, "stored turn fixture updated");
 }
 
 function messagesCharacters(messages) {
@@ -919,6 +935,281 @@ test("Opening Plan uses the larger Plan-only output allowance and its matching p
   assert.ok(estimatePromptTokens(planCall.messages) <= promptTokenBudget(model, PLAN_MAX_OUTPUT_TOKENS));
   assert.equal(turn.planCall.trigger, "opening");
   assert.equal(turn.planCall.model.promptCharacters, messagesCharacters(planCall.messages));
+});
+
+test("opening Plan, cold Replan, and chapter Replan share the large-context output cap", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    records: [autoFinaleRecords({ closeRecap: "Chapter one ends." })],
+    replan: [
+      (messages) => {
+        const text = messages.map((message) => message.content).join("\n");
+        if (/Chapter Replan:/u.test(text)) {
+          return responseOk({
+            threads: [
+              {
+                title: "Chapter two main",
+                objective: "Follow the tide bell.",
+                lead: "A harbor keeper",
+                secret: "HIDDEN_NEXT_SECRET",
+                turn: "HIDDEN_NEXT_TURN",
+                conclusion: "HIDDEN_NEXT_CONCLUSION",
+              },
+            ],
+          });
+        }
+        return responseOk({
+          threads: [
+            {
+              id: "thread:1",
+              title: "Main thread",
+              objective: "Find who closed the locks.",
+              lead: "The lock keeper's ledger",
+            },
+            {
+              id: "thread:2",
+              title: "Side thread",
+              objective: "Watch the tide.",
+              lead: "A marked post",
+            },
+          ],
+        });
+      },
+    ],
+  });
+  const host = await createHost(t, {
+    "conn-1": { chat, maxContext: 131072, maxOutputTokens: null },
+  });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const openingTurn = host.documents.peek(opening.turnId).data;
+  const expectedCap = planOutputTokenCap({ maxContext: 131072, maxOutputTokens: null });
+  const expectedBudget = promptTokenBudget({ maxContext: 131072, maxOutputTokens: null }, expectedCap);
+  assert.equal(expectedCap, 32768);
+  assert.equal(expectedBudget, 94371);
+
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.threads[1].pushes = 2;
+  });
+  const coldAct = await commitAct(host, campaignId, "req-cap-cold", opening.requestId, {
+    kind: "do",
+    text: "Trigger a cold Replan.",
+  });
+  await updateStoredTurn(host, coldAct.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+  });
+  const closed = await commitAct(host, campaignId, "req-cap-close", coldAct.requestId, {
+    kind: "do",
+    text: "Close chapter one.",
+  });
+  assert.equal(closed.turnId.startsWith("tavola:turn:"), true);
+  const chapterAct = await commitAct(host, campaignId, "req-cap-chapter", closed.requestId, {
+    kind: "do",
+    text: "Start chapter two.",
+  });
+  const chapterTurn = host.documents.peek(chapterAct.turnId).data;
+  assert.equal(chapterTurn.planCall.trigger, "chapter");
+
+  const planCalls = host.models.calls.chatInputs.filter(
+    (call) => kindForSystem(call.messages[0].content) === "plan",
+  );
+  const replanCalls = host.models.calls.chatInputs.filter(
+    (call) => kindForSystem(call.messages[0].content) === "replan",
+  );
+  assert.equal(planCalls.length, 1);
+  assert.equal(replanCalls.length, 2);
+  for (const call of [...planCalls, ...replanCalls]) {
+    assert.equal(call.maxTokens, 32768);
+  }
+  assert.equal(openingTurn.planCall.model.promptTokenBudget, expectedBudget);
+  assert.equal(chapterTurn.planCall.model.promptTokenBudget, expectedBudget);
+});
+
+test("cold Replan with no usable text pauses 8 acts, persists the notice, and chapter success clears both", async (t) => {
+  let coldReplies = 0;
+  const { chat } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    records: [autoFinaleRecords({ closeRecap: "Chapter one ends." })],
+    replan: [
+      (messages) => {
+        const text = messages.map((message) => message.content).join("\n");
+        if (/Chapter Replan:/u.test(text)) {
+          return responseOk({
+            threads: [
+              {
+                title: "Chapter two main",
+                objective: "Follow the tide bell.",
+                lead: "A harbor keeper",
+                secret: "HIDDEN_NEXT_SECRET",
+                turn: "HIDDEN_NEXT_TURN",
+                conclusion: "HIDDEN_NEXT_CONCLUSION",
+              },
+            ],
+          });
+        }
+        coldReplies += 1;
+        if (coldReplies <= 2) return { content: "  \n ", finishReason: "stop" };
+        if (coldReplies <= 4) return { content: "not json", finishReason: "stop" };
+        return responseOk({ threads: [{ id: "thread:1" }] });
+      },
+    ],
+  });
+  const host = await createHost(t, {
+    "conn-1": { chat, maxContext: 32768, maxOutputTokens: null },
+    "conn-planning": { chat, maxContext: 32768, maxOutputTokens: null },
+  });
+  const created = await createCampaign(host, {
+    storeRawModelOutput: false,
+    planConnectionId: "conn-planning",
+  });
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  assert.equal(host.documents.peek(opening.turnId).data.stateAfter.planOutputExhausted, undefined);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.threads[1].pushes = 2;
+  });
+
+  const failedAct = await commitAct(host, campaignId, "req-empty-cold", opening.requestId, {
+    kind: "do",
+    text: "Trigger a failing cold Replan.",
+  });
+  const failedTurn = host.documents.peek(failedAct.turnId).data;
+  assert.equal(coldReplies, 2, "empty cold Replan used one repair call");
+  assert.equal(failedTurn.planCall.status, "failed");
+  assert.equal(failedTurn.planCall.trigger, "cold");
+  assert.equal(failedTurn.planCall.failureCode, "output_exhausted");
+  assert.deepEqual(failedTurn.planCall.model.rawOutputs, [], "Debug off stores no raw output");
+  assert.equal(failedTurn.stateAfter.plan.planOutputExhaustedAct, failedTurn.stateAfter.plan.actCount);
+  const publicFailed = await host.invoke("GET", `/campaigns/${campaignId}/turns/${failedAct.turnId}`);
+  assert.equal(publicFailed.body.turn.stateAfter.planOutputExhausted, true);
+  assert.equal(JSON.stringify(publicFailed.body.turn).includes("HIDDEN_MAIN_SECRET"), false);
+  const planningResolvesAfterFailure = host.models.calls.resolveRequests.filter(
+    (entry) => entry.connectionId === "conn-planning",
+  ).length;
+  assert.equal(planningResolvesAfterFailure, 2);
+
+  let head = failedAct;
+  for (let index = 1; index <= 8; index += 1) {
+    head = await commitAct(host, campaignId, `req-pause-${index}`, head.requestId, {
+      kind: "do",
+      text: `Paused act ${index}.`,
+    });
+    const turn = host.documents.peek(head.turnId).data;
+    assert.equal(turn.planCall, null, `cold Replan skipped on following act ${index}`);
+    assert.equal(turn.stateAfter.plan.planOutputExhaustedAct, failedTurn.stateAfter.plan.actCount);
+  }
+  assert.equal(coldReplies, 2, "no cold Replan call during the 8 paused acts");
+  assert.equal(
+    host.models.calls.resolveRequests.filter((entry) => entry.connectionId === "conn-planning").length,
+    planningResolvesAfterFailure,
+    "paused acts never resolve the Planning connection",
+  );
+  const detailDuringPause = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detailDuringPause.body.headTurn.stateAfter.planOutputExhausted, true);
+
+  // Regenerating the failed act and branching before it keep their own snapshots.
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-regen-empty-cold",
+    failedAct.turnId,
+    head.requestId,
+  );
+  const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(regeneratedTurn.planCall, null);
+  assert.equal(regeneratedTurn.stateAfter.plan.planOutputExhaustedAct, failedTurn.stateAfter.plan.actCount);
+  const detailAfterRegen = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detailAfterRegen.body.headTurn.stateAfter.planOutputExhausted, true);
+  const branched = await host.invoke("POST", `/campaigns/${campaignId}/head`, {
+    expectedHeadRequestId: regenerated.requestId,
+    mode: "branch",
+    turnId: opening.turnId,
+  });
+  assert.equal(branched.status, 200);
+  assert.equal(branched.body.headTurn.stateAfter.planOutputExhausted, false);
+  const restored = await host.invoke("POST", `/campaigns/${campaignId}/head`, {
+    expectedHeadRequestId: branched.body.headRequestId,
+    mode: "branch",
+    turnId: head.turnId,
+  });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.headTurn.stateAfter.planOutputExhausted, true);
+
+  // Act 9 after the failure retries the cold Replan with a non-empty format failure.
+  const retryAct = await commitAct(host, campaignId, "req-pause-retry", restored.body.headRequestId, {
+    kind: "do",
+    text: "Retry cold Replan after 8 acts.",
+  });
+  const retryTurn = host.documents.peek(retryAct.turnId).data;
+  assert.equal(retryTurn.planCall.status, "failed");
+  assert.equal(retryTurn.planCall.trigger, "cold");
+  assert.equal(retryTurn.planCall.failureCode, "format_invalid");
+  assert.equal(coldReplies, 4);
+  assert.equal(retryTurn.stateAfter.plan.planOutputExhaustedAct, failedTurn.stateAfter.plan.actCount);
+  const detailAfterOtherFailure = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detailAfterOtherFailure.body.headTurn.stateAfter.planOutputExhausted, true);
+
+  // Closing the main thread during the pause still runs the chapter Replan, and
+  // that success clears the notice and the cold pause.
+  await updateStoredTurn(host, retryAct.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+  });
+  const closed = await commitAct(host, campaignId, "req-pause-close", retryAct.requestId, {
+    kind: "do",
+    text: "Close chapter one.",
+  });
+  const chapterAct = await commitAct(host, campaignId, "req-pause-chapter", closed.requestId, {
+    kind: "do",
+    text: "Start chapter two.",
+  });
+  const chapterTurn = host.documents.peek(chapterAct.turnId).data;
+  assert.equal(chapterTurn.planCall.status, "replanned");
+  assert.equal(chapterTurn.planCall.trigger, "chapter");
+  assert.equal(chapterTurn.stateAfter.plan.planOutputExhaustedAct, null);
+  const detailAfterSuccess = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detailAfterSuccess.body.headTurn.stateAfter.planOutputExhausted, false);
+  assert.equal(
+    host.models.calls.resolveRequests.filter((entry) => entry.connectionId === "conn-planning").length,
+    planningResolvesAfterFailure + 2,
+    "the post-pause retry and the chapter Replan resolve Planning",
+  );
+});
+
+test("chapter Replan with no usable text stamps the notice through promotion and regeneration", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    records: [autoFinaleRecords({ closeRecap: "Chapter one ends." })],
+    replan: [{ content: "", finishReason: "length" }],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host, { storeRawModelOutput: false });
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const closed = await commitUntilChapterEnd(host, campaignId, opening, "req-empty-chapter-close");
+  const failedAct = await commitAct(host, campaignId, "req-empty-chapter", closed.act.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const failedTurn = host.documents.peek(failedAct.turnId).data;
+  assert.equal(failedTurn.planCall.status, "failed");
+  assert.equal(failedTurn.planCall.trigger, "chapter");
+  assert.equal(failedTurn.planCall.failureCode, "output_exhausted");
+  assert.equal(failedTurn.chapterReplanCopy.mode, "promote");
+  assert.equal(failedTurn.stateAfter.plan.planOutputExhaustedAct, failedTurn.stateAfter.plan.actCount);
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.body.headTurn.stateAfter.planOutputExhausted, true);
+
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-regen-empty-chapter",
+    failedAct.turnId,
+    failedAct.requestId,
+  );
+  const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(regeneratedTurn.chapterReplanCopy.mode, "promote");
+  assert.equal(regeneratedTurn.stateAfter.plan.planOutputExhaustedAct, failedTurn.stateAfter.plan.actCount);
 });
 
 test("Replan failure keeps the old plan, stamps the gap, and skips within three points", async (t) => {

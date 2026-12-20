@@ -32,6 +32,12 @@ export const PROMPT_SYSTEM_CAPS = Object.freeze({
 // when known.
 export const MAX_OUTPUT_TOKENS = 8192;
 
+// Plan-family calls use 16,384 output tokens by default. Models with enough
+// context for a 32,768-token reply while keeping at least 16,384 prompt tokens
+// use the larger cap so reasoning plus the arc JSON fit in one reply.
+export const PLAN_MAX_OUTPUT_TOKENS = 16384;
+export const PLAN_LARGE_MAX_OUTPUT_TOKENS = 32768;
+
 export function computeMaxTokens(maxOutputTokens: number | null, outputTokenCap?: number): number {
   const cap =
     typeof outputTokenCap === "number" && Number.isFinite(outputTokenCap) && outputTokenCap >= 1
@@ -61,6 +67,16 @@ export function promptTokenBudget(model: PromptTokenBudgetModel, outputTokenCap?
   const output = computeMaxTokens(model.maxOutputTokens, outputTokenCap);
   const margin = Math.max(600, Math.ceil(0.03 * model.maxContext));
   return Math.max(0, model.maxContext - output - margin);
+}
+
+// Selects the Plan output cap from the same budget rule used by the prompt
+// fitter. Unknown context keeps the 16,384 cap and the 8,000 prompt budget.
+// computeMaxTokens still clamps the selected cap to a known maxOutputTokens.
+export function planOutputTokenCap(model: PromptTokenBudgetModel): number {
+  if (model.maxContext === null) return PLAN_MAX_OUTPUT_TOKENS;
+  return promptTokenBudget(model, PLAN_LARGE_MAX_OUTPUT_TOKENS) >= PLAN_MAX_OUTPUT_TOKENS
+    ? PLAN_LARGE_MAX_OUTPUT_TOKENS
+    : PLAN_MAX_OUTPUT_TOKENS;
 }
 
 // Token upper-bound estimate. Classes are code-point ranges in hundredths of a

@@ -71,9 +71,11 @@ import {
   type PromptMessage,
   type RecordsPromptInput,
 } from "../core/prompt.ts";
-import { promptTokenBudget } from "../core/prompt-base.ts";
+import { planOutputTokenCap, promptTokenBudget } from "../core/prompt-base.ts";
 import {
+  PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE,
   deriveReplanEligibility,
+  isColdReplanPaused,
   isReplanGapSkip,
   openingPlanFromDraft,
   parseChapterReplanResponse,
@@ -122,7 +124,6 @@ import {
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
-  PLAN_MAX_OUTPUT_TOKENS,
   STATE_OVER_BUDGET_ERROR_MESSAGE,
   generateText,
   generateWithRepair,
@@ -595,6 +596,14 @@ function withOpeningRetry(message: string, kind: TurnJobKind): string {
   const bounded = message.slice(0, 260);
   if (bounded.includes("Retry plans the story again")) return bounded;
   return `${bounded} ${OPENING_RETRY_TEXT}`.slice(0, 300);
+}
+
+function planFailureCode(error: unknown): string {
+  if (error instanceof GenerationError) {
+    if (error.metrics?.noUsableText === true) return PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE;
+    return error.code;
+  }
+  return "internal";
 }
 
 function mapGenerationError(error: unknown, kind: TurnJobKind): JobError {
@@ -1118,6 +1127,9 @@ export class TurnPipeline {
         : {}),
       storedMove: copiedMoveForTarget(targetTurn),
       ...(kind === "act" ? { copiedChapterReplan: copiedChapterReplanForTarget(targetTurn) } : {}),
+      ...(targetTurn.planCall?.failureCode === PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE
+        ? { copiedPlanOutputExhausted: true }
+        : {}),
     };
     const openingCopy: OpeningCopiedPlan | undefined =
       kind === "opening"
@@ -1517,11 +1529,14 @@ export class TurnPipeline {
     if (kind === "opening") return "planning";
     if (kind === "act") {
       const rules = rulesForVersion(rulesVersion);
-      const eligibility = deriveReplanEligibility(parentSnapshot.plan);
+      const plan = parentSnapshot.plan;
+      const eligibility = deriveReplanEligibility(plan);
+      const coldPaused = eligibility.trigger === "cold" && isColdReplanPaused(plan);
       if (
         rules &&
         eligibility.eligible &&
-        !isReplanGapSkip(parentSnapshot.plan.lastReplanAttemptStoryPoint, storyPoint, rules)
+        !coldPaused &&
+        !isReplanGapSkip(plan.lastReplanAttemptStoryPoint, storyPoint, rules)
       ) {
         return "planning";
       }
@@ -2560,7 +2575,8 @@ export class TurnPipeline {
     timing: TimingState,
   ): Promise<PlanStepResult> {
     const planModel = this.requirePlanModel(ctx);
-    const maxTokens = promptTokenBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
+    const outputTokenCap = planOutputTokenCap(planModel);
+    const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
     const fitted = fitPlanMessages(input, { maxTokens });
     if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
@@ -2568,7 +2584,7 @@ export class TurnPipeline {
     const outcome = await generateWithRepair<PlanCallValue>({
       model: planModel,
       signal,
-      outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
+      outputTokenCap,
       promptTokenBudget: maxTokens,
       promptCuts: fitted.cuts,
       buildFirstMessages: () => this.hostMessages(fitted.messages),
@@ -2633,7 +2649,8 @@ export class TurnPipeline {
   ): Promise<ReplanStepResult> {
     const parentPlan = ctx.parentSnapshot.plan;
     const eligibility = deriveReplanEligibility(parentPlan);
-    if (!eligibility.eligible) {
+    const coldPaused = eligibility.trigger === "cold" && isColdReplanPaused(parentPlan);
+    if (!eligibility.eligible || coldPaused) {
       return {
         planCall: null,
         planOption: null,
@@ -2683,7 +2700,10 @@ export class TurnPipeline {
     };
     const failed = (failureCode: string, model: TurnModelInfo | null): ReplanStepResult => ({
       planCall: { status: "failed", trigger, model, failureCode },
-      planOption: { mode: "replan_failed" },
+      planOption: {
+        mode: "replan_failed",
+        outputExhausted: failureCode === PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE,
+      },
       effectivePlan: parentPlan,
       notices: [
         makeNotice("plan_failed", "planCall", "The story plan was not revised. The current plan continues."),
@@ -2691,7 +2711,8 @@ export class TurnPipeline {
       chapterReplanCopy: null,
     });
     const planModel = this.requirePlanModel(ctx);
-    const maxTokens = promptTokenBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
+    const outputTokenCap = planOutputTokenCap(planModel);
+    const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const fitted = fitReplanMessages(input, { maxTokens });
     if (!fitted.ok) return failed("capacity", null);
     if (timing.startedAt === null) timing.startedAt = this.now();
@@ -2699,7 +2720,7 @@ export class TurnPipeline {
       const outcome = await generateWithRepair<ReplanCallValue>({
         model: planModel,
         signal,
-        outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
+        outputTokenCap,
         promptTokenBudget: maxTokens,
         promptCuts: fitted.cuts,
         buildFirstMessages: () => this.hostMessages(fitted.messages),
@@ -2753,7 +2774,7 @@ export class TurnPipeline {
       };
     } catch (error) {
       if (error instanceof GenerationError && error.code === "cancelled") throw error;
-      const failureCode = error instanceof GenerationError ? error.code : "internal";
+      const failureCode = planFailureCode(error);
       const model =
         error instanceof GenerationError && error.metrics
           ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)
@@ -2797,12 +2818,16 @@ export class TurnPipeline {
       action: ctx.action,
     };
     const failed = (failureCode: string, model: TurnModelInfo | null): ReplanStepResult => {
+      const outputExhausted = failureCode === PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE;
       const promotion = selectPromotionThread(parentPlan);
       if (promotion !== null) {
         const promoted = promoteSideToMain(parentPlan, promotion.id, currentActCount);
+        const failedPlan = outputExhausted
+          ? { ...promoted.plan, planOutputExhaustedAct: currentActCount }
+          : promoted.plan;
         const copy: ChapterReplanCopy = {
           mode: "promote",
-          plan: promoted.plan,
+          plan: failedPlan,
           nextThreadCounter: ctx.parentSnapshot.counters.thread,
           closedIds: [],
           pressureCreate: null,
@@ -2811,14 +2836,17 @@ export class TurnPipeline {
         return {
           planCall: { status: "failed", trigger: "chapter", model, failureCode },
           planOption: { mode: "chapter_replan", copy },
-          effectivePlan: copy.plan,
+          effectivePlan: failedPlan,
           notices: [],
           chapterReplanCopy: copy,
         };
       }
+      const failedPlan = outputExhausted
+        ? { ...cloneWorldPlan(parentPlan), planOutputExhaustedAct: currentActCount }
+        : cloneWorldPlan(parentPlan);
       const copy: ChapterReplanCopy = {
         mode: "failed",
-        plan: cloneWorldPlan(parentPlan),
+        plan: failedPlan,
         nextThreadCounter: ctx.parentSnapshot.counters.thread,
         closedIds: [],
         pressureCreate: null,
@@ -2827,13 +2855,14 @@ export class TurnPipeline {
       return {
         planCall: { status: "failed", trigger: "chapter", model, failureCode },
         planOption: { mode: "chapter_replan", copy },
-        effectivePlan: parentPlan,
+        effectivePlan: failedPlan,
         notices: [],
         chapterReplanCopy: copy,
       };
     };
     const planModel = this.requirePlanModel(ctx);
-    const maxTokens = promptTokenBudget(planModel, PLAN_MAX_OUTPUT_TOKENS);
+    const outputTokenCap = planOutputTokenCap(planModel);
+    const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const fitted = fitChapterReplanMessages(input, { maxTokens });
     if (!fitted.ok) return failed("capacity", null);
     if (timing.startedAt === null) timing.startedAt = this.now();
@@ -2841,7 +2870,7 @@ export class TurnPipeline {
       const outcome = await generateWithRepair<ChapterReplanCallValue>({
         model: planModel,
         signal,
-        outputTokenCap: PLAN_MAX_OUTPUT_TOKENS,
+        outputTokenCap,
         promptTokenBudget: maxTokens,
         promptCuts: fitted.cuts,
         buildFirstMessages: () => this.hostMessages(fitted.messages),
@@ -2936,7 +2965,7 @@ export class TurnPipeline {
       };
     } catch (error) {
       if (error instanceof GenerationError && error.code === "cancelled") throw error;
-      const failureCode = error instanceof GenerationError ? error.code : "internal";
+      const failureCode = planFailureCode(error);
       const model =
         error instanceof GenerationError && error.metrics
           ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)

@@ -303,6 +303,7 @@ export function openingPlanFromDraft(
       idleActs: 0,
       actCount: 0,
       lastReplanAttemptStoryPoint: null,
+      planOutputExhaustedAct: null,
       chapter: 1,
       chapterStartAct: 0,
       mainVacant: false,
@@ -341,6 +342,9 @@ export function pressureFromDraft(
 
 export type ReplanTrigger = "no_thread" | "cold" | "chapter";
 
+export const PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE = "output_exhausted";
+export const COLD_REPLAN_PAUSE_ACTS = 8;
+
 export type ReplanEligibility =
   { eligible: true; trigger: ReplanTrigger } | { eligible: false; trigger: null };
 
@@ -353,6 +357,14 @@ export function deriveReplanEligibility(plan: WorldPlan): ReplanEligibility {
     return { eligible: true, trigger: "cold" };
   }
   return { eligible: false, trigger: null };
+}
+
+// After a Plan call returns no usable text, cold Replan waits 8 committed acts
+// so a failing Planning model is not called again on every turn. Chapter and
+// no-thread Replan triggers still run, and any Plan success clears the marker.
+export function isColdReplanPaused(plan: Pick<WorldPlan, "actCount" | "planOutputExhaustedAct">): boolean {
+  if (plan.planOutputExhaustedAct === null) return false;
+  return plan.actCount - plan.planOutputExhaustedAct < COLD_REPLAN_PAUSE_ACTS;
 }
 
 export function isReplanGapSkip(
@@ -740,6 +752,7 @@ export function parseReplanResponse(
         ...context.plan,
         threads,
         lastReplanAttemptStoryPoint: null,
+        planOutputExhaustedAct: null,
       },
       nextThreadCounter,
       keptIds,
@@ -1189,6 +1202,7 @@ export function parseChapterReplanResponse(
     closingOpportunities: 0,
     mainConclusionDue: false,
     lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
   };
   const parts: string[] = [];
   if (notes.length > 0) parts.push(notes.slice(0, 8).join(", "));

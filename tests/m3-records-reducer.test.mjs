@@ -70,6 +70,7 @@ function baseParent(overrides = {}) {
     idleActs: 1,
     actCount: 2,
     lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
     mainVacant: false,

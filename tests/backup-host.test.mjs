@@ -1100,6 +1100,85 @@ test("backup round-trips chapter end state, card, chapter Replan copy, and Progr
   assert.equal(importedProgress.data.nodes.filter((node) => node.chapterEnd !== null).length, 1);
 });
 
+test("backup export and import preserve a Plan output-exhaustion notice and pause", async (t) => {
+  let coldCalls = 0;
+  const chat = scriptedChat({
+    plan: () =>
+      responseOk({
+        hook: "Hidden hook.",
+        opening: "Opening scene.",
+        threads: [
+          {
+            title: "Main thread",
+            objective: "Find the key.",
+            lead: "A clue",
+            secret: "HIDDEN_MAIN_SECRET",
+            turn: "HIDDEN_MAIN_TURN",
+            conclusion: "HIDDEN_MAIN_CONCLUSION",
+          },
+          {
+            title: "Side thread",
+            objective: "Watch the tide.",
+            lead: "A post",
+            secret: "HIDDEN_SIDE_SECRET",
+            turn: "HIDDEN_SIDE_TURN",
+            conclusion: "HIDDEN_SIDE_CONCLUSION",
+          },
+        ],
+      }),
+    decision: () => decisionReply(null),
+    narrator: () => proseReply("The ferryman looks up."),
+    records: () => openingRecordsReply(),
+    replan: () => {
+      coldCalls += 1;
+      return { content: "", finishReason: "length" };
+    },
+  });
+  const source = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(source, { storeRawModelOutput: false });
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(source, campaignId);
+  const openingRecord = source.documents.peek(opening.turnId);
+  const openingData = structuredClone(openingRecord.data);
+  openingData.stateAfter.plan.threads[1].pushes = 2;
+  await source.documents.store.update({
+    id: opening.turnId,
+    packageId: "tavola",
+    expectedRevision: openingRecord.revision,
+    name: openingRecord.name,
+    description: openingRecord.description,
+    data: openingData,
+    updatedAt: openingRecord.updatedAt,
+  });
+  const failed = await commitAct(source, campaignId, "req-backup-empty-cold", opening.requestId, {
+    kind: "do",
+    text: "Fail a cold Replan.",
+  });
+  const exported = await source.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200);
+  const exportedFailed = exported.body.turns.find((turn) => turn.requestId === failed.requestId);
+  assert.equal(exportedFailed.planCall.failureCode, "output_exhausted");
+  assert.equal(exportedFailed.stateAfter.plan.planOutputExhaustedAct, 1);
+
+  const target = await createHost(t, { "conn-1": { chat } });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(exported.body));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedId = imported.body.campaign.id;
+  const patched = await target.invoke("PATCH", `/campaigns/${importedId}`, {
+    expectedRevision: imported.body.revision,
+    narratorConnectionId: "conn-1",
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  const detail = await target.invoke("GET", `/campaigns/${importedId}`);
+  assert.equal(detail.body.headTurn.stateAfter.planOutputExhausted, true);
+  const next = await commitAct(target, importedId, "req-import-pause", detail.body.progress.headRequestId, {
+    kind: "do",
+    text: "Continue without a cold refresh.",
+  });
+  assert.equal(coldCalls, 1, "imported pause skips the cold Replan");
+  assert.equal(target.documents.peek(next.turnId).data.planCall, null);
+});
+
 test("backup exports and imports a failed chapter Replan Turn that promoted an in-play side", async (t) => {
   const plan = {
     hook: "Hidden hook.",

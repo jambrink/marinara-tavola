@@ -1141,6 +1141,22 @@ export function recordsFailureNotice<T extends { code: string }>(notices: readon
   return notices.find((notice) => notice.code === RECORDS_FAILURE_NOTICE_CODE) ?? null;
 }
 
+export const PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE = "plan_output_exhausted";
+export const PLAN_OUTPUT_EXHAUSTED_NOTICE_MESSAGE =
+  "The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.";
+
+// Play reads the flag from the current head snapshot so the line stays across
+// later acts, reloads, and history moves until a Plan call succeeds.
+export function planOutputExhaustedNotice(
+  snapshot: { planOutputExhausted?: unknown } | null | undefined,
+): { code: string; message: string } | null {
+  if (snapshot?.planOutputExhausted !== true) return null;
+  return {
+    code: PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE,
+    message: PLAN_OUTPUT_EXHAUSTED_NOTICE_MESSAGE,
+  };
+}
+
 export type RecordsCorrectionTab = "people" | "quests" | "facts";
 
 // The Correct action opens a correction surface that has at least one record.

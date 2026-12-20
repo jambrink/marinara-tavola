@@ -176,6 +176,7 @@ export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "idleActs",
   "actCount",
   "lastReplanAttemptStoryPoint",
+  "planOutputExhaustedAct",
   "planCall",
   "push",
   "promptCharacters",
