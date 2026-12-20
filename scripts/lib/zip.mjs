@@ -1,7 +1,9 @@
-// Deterministic ZIP writer. Every entry uses the STORED method (no compression), so the
-// archive holds the exact entry bytes and needs no compression library. Entries are sorted
-// by their UTF-8 path bytes and use a fixed timestamp, so the same files always produce
-// byte-identical archives regardless of the order the caller passes them in.
+import { deflateRawSync } from "node:zlib";
+
+// Deterministic ZIP writer. Each entry uses DEFLATE at a fixed level (9) when the
+// compressed bytes are smaller than the raw bytes, and STORED (no compression) otherwise.
+// Entries are sorted by their UTF-8 path bytes and use a fixed timestamp, so the same files
+// always produce byte-identical archives regardless of the order the caller passes them in.
 
 const CRC32_POLYNOMIAL = 0xedb88320;
 
@@ -31,6 +33,8 @@ const VERSION_MADE_BY = 20;
 const VERSION_NEEDED = 20;
 const UTF8_FLAG = 0x0800;
 const STORED_METHOD = 0;
+const DEFLATE_METHOD = 8;
+const COMPRESSION_LEVEL = 9;
 const DOS_TIME = 0;
 const DOS_DATE = 0x0021; // 1980-01-01 00:00:00
 const FILE_ATTRIBUTES = (0o100644 << 16) >>> 0;
@@ -80,11 +84,11 @@ function localHeader(entry) {
     [4, LOCAL_HEADER_SIGNATURE],
     [2, VERSION_NEEDED],
     [2, UTF8_FLAG],
-    [2, STORED_METHOD],
+    [2, entry.method],
     [2, DOS_TIME],
     [2, DOS_DATE],
     [4, entry.crc],
-    [4, entry.size],
+    [4, entry.payload.length],
     [4, entry.size],
     [2, entry.name.length],
     [2, 0],
@@ -97,11 +101,11 @@ function centralHeader(entry, localOffset) {
     [2, VERSION_MADE_BY],
     [2, VERSION_NEEDED],
     [2, UTF8_FLAG],
-    [2, STORED_METHOD],
+    [2, entry.method],
     [2, DOS_TIME],
     [2, DOS_DATE],
     [4, entry.crc],
-    [4, entry.size],
+    [4, entry.payload.length],
     [4, entry.size],
     [2, entry.name.length],
     [2, 0], // extra field length
@@ -132,11 +136,16 @@ function prepareEntry(entry) {
   if (name.length > 0xffff) throw new Error(`Zip entry path is too long: ${path}`);
   const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data);
   if (data.length > MAX_UINT32) throw new Error("Zip entry or archive is too large");
-  return { path, name, data, size: data.length, crc: crc32(data) };
+  const deflated = deflateRawSync(data, { level: COMPRESSION_LEVEL });
+  const useDeflate = deflated.length < data.length;
+  const method = useDeflate ? DEFLATE_METHOD : STORED_METHOD;
+  const payload = useDeflate ? deflated : data;
+  return { path, name, payload, method, size: data.length, crc: crc32(data) };
 }
 
 /**
- * Writes a deterministic ZIP archive with stored (uncompressed) entries sorted by UTF-8 path.
+ * Writes a deterministic ZIP archive with entries sorted by UTF-8 path, using DEFLATE when
+ * that is smaller than the raw bytes and STORED otherwise.
  */
 export function createDeterministicZip(entries) {
   const prepared = entries.map(prepareEntry);
@@ -156,9 +165,9 @@ export function createDeterministicZip(entries) {
     if (writeOffset > MAX_UINT32) throw new Error("Zip entry or archive is too large");
     const header = localHeader(entry);
     const directoryEntry = centralHeader(entry, writeOffset);
-    fileParts.push(header, entry.name, entry.data);
+    fileParts.push(header, entry.name, entry.payload);
     directoryParts.push(directoryEntry, entry.name);
-    writeOffset += header.length + entry.name.length + entry.data.length;
+    writeOffset += header.length + entry.name.length + entry.payload.length;
     directorySize += directoryEntry.length + entry.name.length;
   }
   if (writeOffset > MAX_UINT32 || directorySize > MAX_UINT32) {
