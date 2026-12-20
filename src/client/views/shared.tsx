@@ -192,19 +192,26 @@ export function StoryProse({ prose, testId }: { prose: string; testId?: string }
   );
 }
 
-function downloadBackup(text: string, fileName: string): void {
-  const blob = new Blob([text], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.rel = "noopener";
-  anchor.style.display = "none";
-  document.body.appendChild(anchor);
+function clickAttachedAnchor(anchor: HTMLAnchorElement): void {
+  document.body.append(anchor);
   try {
     anchor.click();
   } finally {
     anchor.remove();
+  }
+}
+
+function downloadBackup(text: string, fileName: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const anchor = Object.assign(document.createElement("a"), {
+    href: url,
+    download: fileName,
+    rel: "noopener",
+  });
+  anchor.style.display = "none";
+  try {
+    clickAttachedAnchor(anchor);
+  } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }

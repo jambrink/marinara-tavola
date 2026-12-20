@@ -1287,33 +1287,55 @@ export function PlayView({
 
   useEffect(() => {
     if (!activeJobId || !activeJobKind) return;
-    let cancelled = false;
-    let inFlight = false;
-    let timer: number | null = null;
-    let controller: AbortController | null = null;
-    let consecutiveErrors = 0;
-    let lastStatus: string | null = null;
-
-    const clearTimer = () => {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    };
-
-    const schedule = () => {
-      if (cancelled || timer !== null) return;
-      const delay = nextPollDelayMs(document.visibilityState === "visible", lastStatus, consecutiveErrors);
-      if (delay === null) return;
-      timer = window.setTimeout(() => {
-        timer = null;
-        void poll();
-      }, delay);
+    const poller = {
+      stopped: false,
+      inFlight: false,
+      timerId: null as number | null,
+      controller: null as AbortController | null,
+      consecutiveErrors: 0,
+      lastStatus: null as string | null,
+      clearTimer() {
+        if (this.timerId === null) return;
+        window.clearTimeout(this.timerId);
+        this.timerId = null;
+      },
+      arm() {
+        if (this.stopped || this.timerId !== null) return;
+        const delay = nextPollDelayMs(
+          document.visibilityState === "visible",
+          this.lastStatus,
+          this.consecutiveErrors,
+        );
+        if (delay === null) return;
+        this.timerId = window.setTimeout(() => {
+          this.timerId = null;
+          void poll();
+        }, delay);
+      },
+      handleVisibility() {
+        if (this.stopped) return;
+        this.clearTimer();
+        if (document.visibilityState === "visible") void poll();
+      },
+      beginRequest(): AbortController | null {
+        if (this.stopped || this.inFlight || document.visibilityState === "hidden") return null;
+        this.inFlight = true;
+        this.controller = new AbortController();
+        return this.controller;
+      },
+      endRequest() {
+        this.inFlight = false;
+      },
+      dispose() {
+        this.stopped = true;
+        this.clearTimer();
+        this.controller?.abort();
+      },
     };
 
     const handleJobGone = async () => {
       const fresh = await refreshDetail();
-      if (cancelled || !fresh) return;
+      if (poller.stopped || !fresh) return;
       if (activeJobKind === "opening") {
         const gone = decideJobGone({
           headTurnId: fresh.progress?.headTurnId ?? null,
@@ -1489,14 +1511,13 @@ export function PlayView({
     };
 
     const poll = async () => {
-      if (cancelled || inFlight || document.visibilityState === "hidden") return;
-      inFlight = true;
-      controller = new AbortController();
+      const controller = poller.beginRequest();
+      if (controller === null) return;
       try {
         const view = await getJob(activeJobId, controller.signal);
-        if (cancelled) return;
-        consecutiveErrors = 0;
-        lastStatus = view.status;
+        if (poller.stopped) return;
+        poller.consecutiveErrors = 0;
+        poller.lastStatus = view.status;
         setPollError(null);
         setJob(view);
         const synced = Date.now();
@@ -1611,9 +1632,9 @@ export function PlayView({
           handleOtherJob();
           return;
         }
-        schedule();
+        poller.arm();
       } catch (error: unknown) {
-        if (cancelled || controller.signal.aborted) return;
+        if (poller.stopped || controller.signal.aborted) return;
         const mapped = toMappedError(error);
         if (mapped.kind === "not_found") {
           await handleJobGone();
@@ -1624,30 +1645,19 @@ export function PlayView({
           onAnnounce(`Could not get the job status. ${clipText(mapped.message)}`);
           return;
         }
-        consecutiveErrors += 1;
+        poller.consecutiveErrors += 1;
         onAnnounce(`Could not get the job status. ${clipText(mapped.message)}`);
-        schedule();
+        poller.arm();
       } finally {
-        inFlight = false;
+        poller.endRequest();
       }
     };
 
-    const onVisibility = () => {
-      if (cancelled) return;
-      if (document.visibilityState === "visible") {
-        clearTimer();
-        void poll();
-      } else {
-        clearTimer();
-      }
-    };
-
+    const onVisibility = () => poller.handleVisibility();
     document.addEventListener("visibilitychange", onVisibility);
     void poll();
     return () => {
-      cancelled = true;
-      clearTimer();
-      controller?.abort();
+      poller.dispose();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [

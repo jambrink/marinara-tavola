@@ -8,13 +8,34 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WIDTH = 64;
 const HEIGHT = 64;
 
-function chunk(type, data) {
-  const typeBytes = Buffer.from(type, "ascii");
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length, 0);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])), 0);
-  return Buffer.concat([length, typeBytes, data, crc]);
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function encodeChunk(typeName, payload) {
+  const chunk = Buffer.alloc(12 + payload.length);
+  chunk.writeUInt32BE(payload.length, 0);
+  chunk.write(typeName, 4, 4, "ascii");
+  payload.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + payload.length)), 8 + payload.length);
+  return chunk;
+}
+
+function encodeHeader(width, height) {
+  const fields = [
+    [4, width],
+    [4, height],
+    [1, 8], // bit depth
+    [1, 6], // color type: truecolor with alpha
+    [1, 0], // compression method
+    [1, 0], // filter method
+    [1, 0], // interlace method
+  ];
+  return Buffer.concat(
+    fields.map(([widthInBytes, value]) => {
+      const bytes = Buffer.alloc(widthInBytes);
+      bytes.writeUIntBE(value, 0, widthInBytes);
+      return bytes;
+    }),
+  );
 }
 
 function createIconPng() {
@@ -48,20 +69,12 @@ function createIconPng() {
     raw[rowStart] = 0;
     pixels.copy(raw, rowStart + 1, y * WIDTH * 4, (y + 1) * WIDTH * 4);
   }
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(WIDTH, 0);
-  header.writeUInt32BE(HEIGHT, 4);
-  header[8] = 8;
-  header[9] = 6;
-  header[10] = 0;
-  header[11] = 0;
-  header[12] = 0;
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", header),
-    chunk("IDAT", deflateSync(raw, { level: 9 })),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
+  const chunks = [
+    encodeChunk("IHDR", encodeHeader(WIDTH, HEIGHT)),
+    encodeChunk("IDAT", deflateSync(raw, { level: 9 })),
+    encodeChunk("IEND", Buffer.alloc(0)),
+  ];
+  return Buffer.concat([PNG_SIGNATURE, ...chunks]);
 }
 
 const outputDir = path.join(ROOT, "assets");

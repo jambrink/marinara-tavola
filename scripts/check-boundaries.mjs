@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(ROOT, "src");
+const TOOL_DIRS = ["scripts", "tests"];
 
 const IMPORT_PATTERNS = [
   /\bimport\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gu,
@@ -46,6 +47,11 @@ function areaOf(relative) {
   return parts[0];
 }
 
+function isEngineSourceImport(specifier) {
+  if (specifier.startsWith("@marinara-engine/")) return true;
+  return /(?:^|[\\/])packages[\\/](?:server|client|shared)(?:[\\/]|$)/u.test(specifier);
+}
+
 function specifiersIn(source) {
   const found = [];
   for (const pattern of IMPORT_PATTERNS) {
@@ -77,10 +83,7 @@ for (const file of files) {
   }
   const source = await readFile(file, "utf8");
   for (const specifier of specifiersIn(source)) {
-    if (
-      specifier.startsWith("@marinara-engine/") ||
-      /(?:^|\/)(?:packages\/(?:server|client|shared))(?:\/|$)/u.test(specifier)
-    ) {
+    if (isEngineSourceImport(specifier)) {
       failures.push(`${relative}: imports Engine source "${specifier}"`);
       continue;
     }
@@ -123,9 +126,25 @@ for (const file of files) {
   }
 }
 
+const toolFiles = [];
+for (const directory of TOOL_DIRS) {
+  toolFiles.push(...(await walk(path.join(ROOT, directory))));
+}
+for (const file of toolFiles) {
+  const relative = path.relative(ROOT, file).split(path.sep).join("/");
+  const source = await readFile(file, "utf8");
+  for (const specifier of specifiersIn(source)) {
+    if (isEngineSourceImport(specifier)) {
+      failures.push(`${relative}: imports Engine source "${specifier}"`);
+    }
+  }
+}
+
 if (failures.length > 0) {
   console.error("Boundary check failed:");
   for (const failure of failures) console.error(`- ${failure}`);
   process.exit(1);
 }
-console.log(`Boundary check passed for ${files.length} source files.`);
+console.log(
+  `Boundary check passed for ${files.length} source files and ${toolFiles.length} script and test files.`,
+);

@@ -1,125 +1,169 @@
-import { deflateRawSync } from "node:zlib";
+// Deterministic ZIP writer. Every entry uses the STORED method (no compression), so the
+// archive holds the exact entry bytes and needs no compression library. Entries are sorted
+// by their UTF-8 path bytes and use a fixed timestamp, so the same files always produce
+// byte-identical archives regardless of the order the caller passes them in.
 
-const CRC_TABLE = new Uint32Array(256);
-for (let index = 0; index < 256; index += 1) {
-  let value = index;
-  for (let bit = 0; bit < 8; bit += 1) {
-    value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+const CRC32_POLYNOMIAL = 0xedb88320;
+
+function crcTableEntry(byte) {
+  let remainder = byte;
+  for (let round = 0; round < 8; round += 1) {
+    remainder = (remainder >>> 1) ^ (remainder & 1 ? CRC32_POLYNOMIAL : 0);
   }
-  CRC_TABLE[index] = value >>> 0;
+  return remainder >>> 0;
 }
+
+const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, byte) => crcTableEntry(byte));
 
 export function crc32(buffer) {
-  let crc = 0xffffffff;
+  let state = 0xffffffff;
   for (const byte of buffer) {
-    crc = (CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8)) >>> 0;
+    state = (CRC32_TABLE[(state ^ byte) & 0xff] ^ (state >>> 8)) >>> 0;
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  return (state ^ 0xffffffff) >>> 0;
 }
 
-// DOS date for 1980-01-01 and time 00:00:00. A fixed timestamp keeps archives byte-identical.
-const DOS_TIME = 0;
-const DOS_DATE = 0x0021;
+const LOCAL_HEADER_SIGNATURE = 0x04034b50;
+const CENTRAL_HEADER_SIGNATURE = 0x02014b50;
+const END_RECORD_SIGNATURE = 0x06054b50;
+
+const VERSION_MADE_BY = 20;
+const VERSION_NEEDED = 20;
 const UTF8_FLAG = 0x0800;
-const EXTERNAL_ATTRIBUTES = (0o100644 << 16) >>> 0;
+const STORED_METHOD = 0;
+const DOS_TIME = 0;
+const DOS_DATE = 0x0021; // 1980-01-01 00:00:00
+const FILE_ATTRIBUTES = (0o100644 << 16) >>> 0;
+
+const MAX_ENTRIES = 0xffff;
+const MAX_UINT32 = 0xffffffff;
+const SLASH_CODE = 0x2f;
+
+const FORBIDDEN_PATH_PATTERN = /^\/|[\\\u0000]/u;
+
+function unsafePathError(entryPath) {
+  return new Error(`Unsafe zip entry path: ${String(entryPath)}`);
+}
+
+function isValidSegment(segment) {
+  return segment.length > 0 && segment !== "." && segment !== ".." && !segment.includes(":");
+}
 
 function validateEntryPath(entryPath) {
-  if (
-    typeof entryPath !== "string" ||
-    entryPath.length === 0 ||
-    entryPath.includes("\\") ||
-    entryPath.startsWith("/") ||
-    entryPath.includes("\0")
-  ) {
-    throw new Error(`Unsafe zip entry path: ${String(entryPath)}`);
+  if (typeof entryPath !== "string" || entryPath.length === 0 || FORBIDDEN_PATH_PATTERN.test(entryPath)) {
+    throw unsafePathError(entryPath);
   }
-  const parts = entryPath.split("/");
-  if (parts.some((part) => !part || part === "." || part === ".." || part.includes(":"))) {
-    throw new Error(`Unsafe zip entry path: ${entryPath}`);
+  const segments = [];
+  let segmentStart = 0;
+  for (let index = 0; index <= entryPath.length; index += 1) {
+    if (index < entryPath.length && entryPath.charCodeAt(index) !== SLASH_CODE) continue;
+    const segment = entryPath.slice(segmentStart, index);
+    if (!isValidSegment(segment)) throw unsafePathError(entryPath);
+    segments.push(segment);
+    segmentStart = index + 1;
   }
-  return parts.join("/");
+  return segments.join("/");
+}
+
+function writeFields(fields) {
+  return Buffer.concat(
+    fields.map(([width, value]) => {
+      const bytes = Buffer.alloc(width);
+      bytes.writeUIntLE(value, 0, width);
+      return bytes;
+    }),
+  );
+}
+
+function localHeader(entry) {
+  return writeFields([
+    [4, LOCAL_HEADER_SIGNATURE],
+    [2, VERSION_NEEDED],
+    [2, UTF8_FLAG],
+    [2, STORED_METHOD],
+    [2, DOS_TIME],
+    [2, DOS_DATE],
+    [4, entry.crc],
+    [4, entry.size],
+    [4, entry.size],
+    [2, entry.name.length],
+    [2, 0],
+  ]);
+}
+
+function centralHeader(entry, localOffset) {
+  return writeFields([
+    [4, CENTRAL_HEADER_SIGNATURE],
+    [2, VERSION_MADE_BY],
+    [2, VERSION_NEEDED],
+    [2, UTF8_FLAG],
+    [2, STORED_METHOD],
+    [2, DOS_TIME],
+    [2, DOS_DATE],
+    [4, entry.crc],
+    [4, entry.size],
+    [4, entry.size],
+    [2, entry.name.length],
+    [2, 0], // extra field length
+    [2, 0], // comment length
+    [2, 0], // start disk number
+    [2, 0], // internal attributes
+    [4, FILE_ATTRIBUTES],
+    [4, localOffset],
+  ]);
+}
+
+function endRecord(entryCount, directorySize, directoryOffset) {
+  return writeFields([
+    [4, END_RECORD_SIGNATURE],
+    [2, 0], // this disk number
+    [2, 0], // central directory start disk
+    [2, entryCount],
+    [2, entryCount],
+    [4, directorySize],
+    [4, directoryOffset],
+    [2, 0], // comment length
+  ]);
+}
+
+function prepareEntry(entry) {
+  const path = validateEntryPath(entry.path);
+  const name = Buffer.from(path, "utf8");
+  if (name.length > 0xffff) throw new Error(`Zip entry path is too long: ${path}`);
+  const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data);
+  if (data.length > MAX_UINT32) throw new Error("Zip entry or archive is too large");
+  return { path, name, data, size: data.length, crc: crc32(data) };
 }
 
 /**
- * Writes a deterministic ZIP archive. Entries are sorted by UTF-8 path, timestamps are fixed,
- * and each entry uses deflate when that is smaller than stored bytes.
+ * Writes a deterministic ZIP archive with stored (uncompressed) entries sorted by UTF-8 path.
  */
 export function createDeterministicZip(entries) {
-  const normalized = entries.map((entry) => ({
-    path: validateEntryPath(entry.path),
-    data: Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data),
-  }));
-  normalized.sort((left, right) =>
-    Buffer.compare(Buffer.from(left.path, "utf8"), Buffer.from(right.path, "utf8")),
-  );
-  for (let index = 1; index < normalized.length; index += 1) {
-    if (normalized[index - 1].path === normalized[index].path) {
-      throw new Error(`Duplicate zip entry path: ${normalized[index].path}`);
+  const prepared = entries.map(prepareEntry);
+  prepared.sort((left, right) => Buffer.compare(left.name, right.name));
+  if (prepared.length > MAX_ENTRIES) throw new Error("Too many zip entries");
+  for (let index = 1; index < prepared.length; index += 1) {
+    if (Buffer.compare(prepared[index - 1].name, prepared[index].name) === 0) {
+      throw new Error(`Duplicate zip entry path: ${prepared[index].path}`);
     }
   }
-  if (normalized.length > 0xffff) throw new Error("Too many zip entries");
 
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-  for (const entry of normalized) {
-    const name = Buffer.from(entry.path, "utf8");
-    const raw = entry.data;
-    const compressed = deflateRawSync(raw, { level: 9 });
-    const useDeflate = compressed.length < raw.length;
-    const payload = useDeflate ? compressed : raw;
-    const method = useDeflate ? 8 : 0;
-    const checksum = crc32(raw);
-    if (raw.length > 0xffffffff || payload.length > 0xffffffff || offset > 0xffffffff) {
-      throw new Error("Zip entry or archive is too large");
-    }
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(UTF8_FLAG, 6);
-    local.writeUInt16LE(method, 8);
-    local.writeUInt16LE(DOS_TIME, 10);
-    local.writeUInt16LE(DOS_DATE, 12);
-    local.writeUInt32LE(checksum, 14);
-    local.writeUInt32LE(payload.length, 18);
-    local.writeUInt32LE(raw.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    local.writeUInt16LE(0, 28);
-    localParts.push(local, name, payload);
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(UTF8_FLAG, 8);
-    central.writeUInt16LE(method, 10);
-    central.writeUInt16LE(DOS_TIME, 12);
-    central.writeUInt16LE(DOS_DATE, 14);
-    central.writeUInt32LE(checksum, 16);
-    central.writeUInt32LE(payload.length, 20);
-    central.writeUInt32LE(raw.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt16LE(0, 30);
-    central.writeUInt16LE(0, 32);
-    central.writeUInt16LE(0, 34);
-    central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(EXTERNAL_ATTRIBUTES, 38);
-    central.writeUInt32LE(offset, 42);
-    centralParts.push(central, name);
-
-    offset += local.length + name.length + payload.length;
+  const fileParts = [];
+  const directoryParts = [];
+  let directorySize = 0;
+  let writeOffset = 0;
+  for (const entry of prepared) {
+    if (writeOffset > MAX_UINT32) throw new Error("Zip entry or archive is too large");
+    const header = localHeader(entry);
+    const directoryEntry = centralHeader(entry, writeOffset);
+    fileParts.push(header, entry.name, entry.data);
+    directoryParts.push(directoryEntry, entry.name);
+    writeOffset += header.length + entry.name.length + entry.data.length;
+    directorySize += directoryEntry.length + entry.name.length;
   }
-
-  const centralSize = centralParts.reduce((total, part) => total + part.length, 0);
-  if (offset > 0xffffffff || centralSize > 0xffffffff) throw new Error("Zip archive is too large");
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(0, 4);
-  end.writeUInt16LE(0, 6);
-  end.writeUInt16LE(normalized.length, 8);
-  end.writeUInt16LE(normalized.length, 10);
-  end.writeUInt32LE(centralSize, 12);
-  end.writeUInt32LE(offset, 16);
-  end.writeUInt16LE(0, 20);
-  return Buffer.concat([...localParts, ...centralParts, end]);
+  if (writeOffset > MAX_UINT32 || directorySize > MAX_UINT32) {
+    throw new Error("Zip archive is too large");
+  }
+  const trailer = endRecord(prepared.length, directorySize, writeOffset);
+  return Buffer.concat([...fileParts, ...directoryParts, trailer]);
 }
