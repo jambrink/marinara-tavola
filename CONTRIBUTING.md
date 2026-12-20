@@ -22,7 +22,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.3.0-beta.6
+npm run release:prepare -- --tag v0.3.0-beta.7
 ```
 
 - `npm run check` runs Prettier check, TypeScript strict check, and the source boundary check.
@@ -51,7 +51,7 @@ npm run build -- --base-url https://example.com/tavola --mirror official-catalog
 
 The mirror build copies each other entry without changes to its URL, hash, or size. It adds the Tavola entry or replaces the Tavola entry in place.
 
-The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.3.0-beta.6 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
+The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.3.0-beta.7 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
 
 Set the build output directory with `--out <dir>` or `TAVOLA_BUILD_OUT`. The default is `dist`. The build tests use this option with temporary directories. The build refuses a non-empty output directory that has no staging marker from an earlier build. The default `dist` directory is the only output directory inside the repository that the build accepts.
 
@@ -62,7 +62,7 @@ npm run build -- --out C:\temp\tavola-build
 Set the catalog provenance URL with `--catalog-url`. It accepts an `https://` URL only. When omitted, the provenance URL is `<base-url>/catalog.json`.
 
 ```powershell
-npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.3.0-beta.6 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
+npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.3.0-beta.7 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
 ```
 
 The build output is deterministic. The same source and options give byte-identical files and hashes.
@@ -72,7 +72,7 @@ The build output is deterministic. The same source and options give byte-identic
 `npm run release:prepare` builds the release assets for a public GitHub Release and a raw GitHub catalog branch.
 
 ```powershell
-npm run release:prepare -- --tag v0.3.0-beta.6
+npm run release:prepare -- --tag v0.3.0-beta.7
 ```
 
 The command builds in a temporary directory and writes these files to `release`:
@@ -152,10 +152,10 @@ The proof has eight steps:
 
 1. `catalog`: the local HTTPS catalog lists Tavola with the built artifact URL, hash, and byte length.
 2. `install`: Tavola installs through the Engine install API, becomes active and ready, serves its bundles and routes, and keeps its documents across uninstall and reinstall.
-3. `setup`: the browser runs Guided Propose, character selection, question answers, Refine, and Confirm into Edit setup. Confirm saves no campaign and makes no model call. It checks the pre-opening Records model default, selects a separate Records Connection, and checks that create, save, and reload keep it. Continue to pitch saves a draft and shows the exact rendered pitch with its warning. A field edit marks the proposal stale; New pitch with feedback replaces it; Save without starting saves the exact pitch and edited fields as a ready draft. The flow also checks the default content boundaries, a stale save conflict, Reload latest, and one page reload with the saved fields and Story pitch.
-4. `story`: a scripted provider answers Pitch, Plan, Guided, Decision, Narrator, and Records calls by marker. Manual Start with an empty Story pitch saves a draft, runs Pitch, and approves the exact pitch before the opening. The browser checks **Planning the story** with Cancel shown, then the delayed **Writing the story** phase, then reloads and replays the opening after an Engine restart. It also runs Say and Do turns, phase labels, collapsed fill-only Ideas, Leads and Quests, closed scene fact visibility in public and GM Facts, the collapsed Story plan spoiler, the Records Connection picker and clear state, one Records failure with working links, a decided check with Roll by keyboard, a second check with Back off, a no-model correction, and GM notes with the unknown NPC known-name control.
+3. `setup`: the browser runs Guided Propose, character selection, question answers, Refine, and Confirm into Edit setup. Confirm saves no campaign and makes no model call. It checks the pre-opening Planning and Records model defaults, selects a separate Records Connection, and checks that create, save, and reload keep it. Continue to pitch saves a draft and shows the exact rendered pitch with its warning. A field edit marks the proposal stale; New pitch with feedback replaces it; Save without starting saves the exact pitch and edited fields as a ready draft. The flow also checks the default content boundaries, a stale save conflict, Reload latest, and one page reload with the saved fields and Story pitch.
+4. `story`: a scripted provider answers Pitch, Plan, Guided, Decision, Narrator, and Records calls by marker. Manual Start with an empty Story pitch saves a draft, runs Pitch, and approves the exact pitch before the opening. The browser checks **Planning the story** with Cancel shown, then the delayed **Writing the story** phase, then reloads and replays the opening after an Engine restart. It also runs Say and Do turns, phase labels, collapsed fill-only Ideas, Leads and Quests, closed scene fact visibility in public and GM Facts, the collapsed Story plan spoiler, the Planning default in Settings, the Records Connection picker and clear state, one Records failure with working links, a decided check with Roll by keyboard, a second check with Back off, a no-model correction, GM notes with the unknown NPC known-name control, and an expected call kind for every scripted provider call.
 5. `history`: the browser starts a campaign with a typed Story pitch and checks that no Pitch call runs. History regenerates an act with a check. The new version has new prose and makes no Plan, Replan, or Check decision call. The browser moves to a previous version, loads a save point, and checks the History GM data block while GM notes are on. The block shows timing, the Story plan call, Narrator, Check decision, and Records status, with prompt characters and provider prompt tokens shown separately for each available model. Each call shows raw model output in a collapsed section. The block never shows pre-rolled dice.
-6. `backup`: the browser exports a format 10 backup, refuses a format 9 backup and a format 4 backup from 0.3.0-beta.2 with the older-version message, imports the valid backup through Campaigns, checks the remapped campaign and missing connection state, and plays one Act with Check decision, Narrator, and Records calls.
+6. `backup`: the browser exports a format 11 backup, refuses a format 10 backup and a format 4 backup from 0.3.0-beta.2 with the older-version message, imports the valid backup through Campaigns, checks the remapped campaign, the cleared Planning connection, and the missing connection state, and plays one Act with Check decision, Narrator, and Records calls.
 7. `responsive`: one Play screen runs at 390 CSS px and at 200% host text size. It checks overflow, labels, removed Try controls, keyboard fill from collapsed Ideas, and keyboard operation.
 8. `secrets_scan`: the final scan checks the platform evidence directory and repository files for the per-run credentials and the scripted provider key.
 
@@ -193,7 +193,7 @@ The proxy and test certificate exist only for the proof. For a real installation
 ## Package baseline
 
 - Package id: `tavola`
-- Package version: `0.3.0-beta.6`
+- Package version: `0.3.0-beta.7`
 - Manifest schema version: 2
 - Capability API: 1.341
 - Engine range: `2.5.3` to below `4.0.0`

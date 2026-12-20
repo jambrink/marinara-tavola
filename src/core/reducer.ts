@@ -1496,11 +1496,7 @@ export function reduceSnapshotResponse(
       }
       if (closedClues > 0) {
         notices.push(
-          makeNotice(
-            "chapter_facts_closed",
-            "facts",
-            `Closed ${closedClues} clue facts at the chapter end.`,
-          ),
+          makeNotice("chapter_facts_closed", "facts", `Closed ${closedClues} clue facts at the chapter end.`),
         );
       }
       for (const pressure of pressures) {

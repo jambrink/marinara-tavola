@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.0-beta.7
+
+This beta adds a Planning Connection, changes fact retention and side-thread handling, and updates the opening and Records prompts.
+
+**Save compatibility:** Tavola 0.3.0-beta.7 uses save version 11 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.6 or any older saves and backups, including version 10 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 10 with an older-version message and writes nothing. There is no migration.
+
+### Model connections
+
+- Campaign setup and Settings have a **Planning model (optional)** row between Narrator and Records. The default is **Same as Narrator**. The help text is **Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.**
+- The Story pitch, the opening Plan, the cold Replan, and the chapter Replan use the Planning Connection. Guided Propose and Refine and narration use the Narrator Connection. The Check decision, Records, and Ideas use the Records Connection. Tavola does not send a reasoning effort for a role. To use a different reasoning level, make a separate Engine Connection with that level.
+- Tavola resolves the Planning Connection only when the turn makes a Plan-family call. It resolves the connection before the first write. When the Planning Connection is not available, a Plan-family turn stops with **The selected Planning connection is not available. Choose another saved Connection.** and writes nothing. Ordinary acts, Rolls, and Back off succeed and never resolve Planning. Regenerated acts and openings reuse their stored plan and never resolve Planning.
+- Backup export clears `planConnectionId`. Backup import refuses a non-null value.
+
+### Facts
+
+- At chapter end, active lasting clue facts above 40 close the oldest clues down to 40 with close reason `chapter_end`. Scene-scoped clues and other fact kinds do not close in this trim. The chapter end notice counts linked clues and trimmed clues together.
+- At the active fact cap of 120, a new scene-scoped fact closes the oldest active scene-scoped fact. When no scene-scoped fact exists, the new fact is rejected. A new lasting fact closes the oldest active scene-scoped fact first, then the oldest active lasting clue. When neither exists, the new fact is rejected. These closes use close reason `fact_cap`.
+- Tavola applies every fact close before every fact add in one Records reply. A close in the reply frees room before the cap check. One notice per turn reports the capped facts: **Closed N old facts to make room for new ones.** A rejected add produces one rejection notice and no separate notice for an invalid `about` link.
+- Lasting facts of other kinds, such as possessions, promises, debts, injuries, and conditions, do not close at the chapter trim or the cap. They remain subject to the active fact cap.
+
+### Side threads
+
+- Records cannot close a side thread directly with `closedThreads`. Tavola ignores a non-main ID that no terminal linked quest closes and shows **Records closed a side thread. The close was ignored.** A side thread closes through its linked quests when the last linked quest becomes terminal, or at a Replan.
+- The per-turn Records line asks Records to put only the main thread in `closedThreads` when the turn prose settles it. It forbids activation of the main quest. It says to activate a side quest when the player pursues it, and to resolve, fail, or abandon a side quest only when the turn prose ends its objective or the player drops it.
+- Each plan thread has `addedAct`. A side thread leaves the Narrator `STORY PLAN` after 8 acts without progress, a push, its creation, or a new chapter. It stays in the plan unchanged. Records still receives all live thread labels, and a later progress record returns the thread to the Narrator. A pushed thread stays visible. The main thread never leaves the Narrator prompt because of idleness.
+
+### Prompts
+
+- The Plan `opening` instruction asks for the exact spot where the player character starts. It asks for the concrete reason they are at that spot, taken from the setup or pitch. It asks for the first sign of the main thread that they can see or hear from there, at a distance or passing by. Any offer or item that the Story pitch promises comes later, when the player approaches. No validation changes.
+- The Narrator opening job line starts with the player character already at that spot, doing what brought them. The main lead's place or sign may be visible from there, at a distance. The lead's objects and people wait for later turns.
+- The Narrator system message forbids stating the player's options in prose, such as **You can go up the hill or down the hill**. It tells the Narrator to show possibilities in the scene instead, such as a fork in the road.
+- The fixed safety line stays last in every system message.
+
+### Versions and backups
+
+- Package version is 0.3.0-beta.7.
+- Save version 11 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 11 only. Campaign adds the nullable `planConnectionId` field. World snapshot plan threads add `addedAct`. Stored Turns accept `fact_cap` as a fact close reason. There is no compatibility code.
+
 ## 0.3.0-beta.6
 
 This beta changes the opening, scenery, and Story pitch prompts, adds a pressure pause rule, and prepares version 0.3.0-beta.6.
