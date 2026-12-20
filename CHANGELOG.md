@@ -6,6 +6,8 @@ This beta adds a Planning Connection, changes fact retention and side-thread han
 
 **Save compatibility:** Tavola 0.3.0-beta.7 uses save version 11 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.6 or any older saves and backups, including version 10 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 10 with an older-version message and writes nothing. There is no migration.
 
+**License:** Tavola now uses the GNU Affero General Public License v3.0 (`AGPL-3.0-only`), the same license as Marinara Engine. Earlier releases used the Apache License 2.0.
+
 ### Model connections
 
 - Campaign setup and Settings have a **Planning model (optional)** row between Narrator and Records. The default is **Same as Narrator**. The help text is **Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.**

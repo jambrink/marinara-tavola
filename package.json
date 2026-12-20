@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Tavola package for Marinara Engine Home.",
+  "license": "AGPL-3.0-only",
   "engines": {
     "node": ">=24"
   },

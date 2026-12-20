@@ -273,4 +273,4 @@ Tavola does not yet provide maps, travel systems, tactical combat, or generated 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for source setup, builds, tests, platform verification, and releases.
 
-Tavola is available under the [Apache License 2.0](LICENSE).
+Tavola is available under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0`).
