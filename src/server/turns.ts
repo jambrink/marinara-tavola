@@ -328,7 +328,11 @@ interface TimingState {
 interface PromptHistory {
   recentTurns: NarratorHistoryTurn[];
   olderRecaps: { storyPoint: number; recap: string }[];
-  decisionTurns: { storyPoint: number; prose: string }[];
+  decisionTurns: {
+    storyPoint: number;
+    action: { kind: TurnActActionKind; text: string } | null;
+    prose: string;
+  }[];
   replanRecaps: { storyPoint: number; recap: string }[];
   replanPreviousActions: { kind: TurnActActionKind; text: string }[];
   skipFrom: MoveSkipFrom | null;
@@ -3305,7 +3309,7 @@ export class TurnPipeline {
     const decisionTurns = recentTurns
       .filter((turn) => turn.prose.trim().length > 0)
       .slice(-2)
-      .map((turn) => ({ storyPoint: turn.storyPoint, prose: turn.prose }));
+      .map((turn) => ({ storyPoint: turn.storyPoint, action: turn.action ?? null, prose: turn.prose }));
     const replanRecaps = storyNodes.slice(-REPLAN_RECENT_RECAPS).map((node) => ({
       storyPoint: node.storyPoint,
       recap: node.recap,

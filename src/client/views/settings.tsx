@@ -28,7 +28,9 @@ import {
   parseSettingsTraitsInput,
   recordsModelDisplayLabel,
   settingsDisplayValues,
-  traitsToSettingsInput,
+  settingsTraitsFormEdit,
+  settingsTraitsFormFromStored,
+  settingsTraitsFormSync,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
   settingsHasPlanConnectionChange,
@@ -167,25 +169,22 @@ export function SettingsView({
   const [rawOutputSaveError, setRawOutputSaveError] = useState<MappedError | null>(null);
   const [rawOutputConflict, setRawOutputConflict] = useState<string | null>(null);
   const [rawOutputNotice, setRawOutputNotice] = useState<string | null>(null);
-  const [traitsStrengths, setTraitsStrengths] = useState(
-    () => traitsToSettingsInput(campaign.traits ?? null).strengths,
-  );
-  const [traitsWeakness, setTraitsWeakness] = useState(
-    () => traitsToSettingsInput(campaign.traits ?? null).weakness,
-  );
+  const [traitsForm, setTraitsForm] = useState(() => settingsTraitsFormFromStored(campaign.traits ?? null));
   const [savingTraits, setSavingTraits] = useState(false);
   const [traitsError, setTraitsError] = useState<MappedError | null>(null);
   const [traitsConflict, setTraitsConflict] = useState<string | null>(null);
   const [traitsNotice, setTraitsNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    const storedTraits = traitsToSettingsInput(campaign.traits ?? null);
-    setTraitsStrengths(storedTraits.strengths);
-    setTraitsWeakness(storedTraits.weakness);
+    setTraitsForm(settingsTraitsFormFromStored(campaign.traits ?? null));
     setTraitsError(null);
     setTraitsConflict(null);
     setTraitsNotice(null);
   }, [campaign.id]);
+
+  useEffect(() => {
+    setTraitsForm((previous) => settingsTraitsFormSync(previous, campaign.traits ?? null));
+  }, [campaign.traits]);
 
   const pickConnection = capabilityProps.ui?.pickConnection;
   const busy =
@@ -607,9 +606,7 @@ export function SettingsView({
 
   const discardTraits = () => {
     if (busy) return;
-    const storedTraits = traitsToSettingsInput(campaign.traits ?? null);
-    setTraitsStrengths(storedTraits.strengths);
-    setTraitsWeakness(storedTraits.weakness);
+    setTraitsForm(settingsTraitsFormFromStored(campaign.traits ?? null));
     setTraitsError(null);
     setTraitsConflict(null);
     setTraitsNotice(null);
@@ -621,7 +618,7 @@ export function SettingsView({
     setTraitsError(null);
     setTraitsConflict(null);
     setTraitsNotice(null);
-    const patch = buildSettingsTraitsPatch(campaign, traitsStrengths, traitsWeakness, revision);
+    const patch = buildSettingsTraitsPatch(campaign, traitsForm.strengths, traitsForm.weakness, revision);
     if (!patch) {
       setTraitsNotice("No changes to save.");
       onAnnounce("No changes to save.");
@@ -631,9 +628,9 @@ export function SettingsView({
     try {
       const response = await patchCampaign(campaign.id, patch);
       onCampaignUpdated(response);
-      const saved = traitsToSettingsInput(parseSettingsTraitsInput(traitsStrengths, traitsWeakness));
-      setTraitsStrengths(saved.strengths);
-      setTraitsWeakness(saved.weakness);
+      setTraitsForm(
+        settingsTraitsFormFromStored(parseSettingsTraitsInput(traitsForm.strengths, traitsForm.weakness)),
+      );
       setTraitsNotice("Character traits saved.");
       onAnnounce("Character traits saved.");
     } catch (error: unknown) {
@@ -775,10 +772,10 @@ export function SettingsView({
             id="tavola-settings-traits-strengths"
             data-testid="settings-traits-strengths"
             type="text"
-            value={traitsStrengths}
+            value={traitsForm.strengths}
             placeholder="charm, stealth, trickery"
             onChange={(event) => {
-              setTraitsStrengths(event.target.value);
+              setTraitsForm((previous) => settingsTraitsFormEdit(previous, "strengths", event.target.value));
               setTraitsError(null);
               setTraitsConflict(null);
               setTraitsNotice(null);
@@ -791,10 +788,10 @@ export function SettingsView({
             id="tavola-settings-traits-weakness"
             data-testid="settings-traits-weakness"
             type="text"
-            value={traitsWeakness}
+            value={traitsForm.weakness}
             placeholder="brawling"
             onChange={(event) => {
-              setTraitsWeakness(event.target.value);
+              setTraitsForm((previous) => settingsTraitsFormEdit(previous, "weakness", event.target.value));
               setTraitsError(null);
               setTraitsConflict(null);
               setTraitsNotice(null);

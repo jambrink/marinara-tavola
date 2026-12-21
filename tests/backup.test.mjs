@@ -530,6 +530,163 @@ test("backup round-trips finale idle acts, closeHow, conclusion due, and afterma
   assert.equal(validateBackupEnvelope(badCloseHow, { sha256 }).ok, false);
 });
 
+test("backup round-trips a side close while the main is vacant with a pending chapter end", () => {
+  const { openingTurn } = buildFixture();
+  const openingSnapshot = structuredClone(openingTurn.stateAfter);
+  const mainThread = openingSnapshot.plan.threads[0];
+  mainThread.stage = "finale";
+  mainThread.stageAct = 0;
+  mainThread.conclusionDeliveredAct = 0;
+  openingSnapshot.plan.threads = [
+    mainThread,
+    {
+      ...structuredClone(mainThread),
+      id: "thread:2",
+      title: "Side thread",
+      objective: "Side objective",
+      lead: "Side lead",
+      secret: "Side secret",
+      turn: "Side turn",
+      conclusion: "Side conclusion",
+    },
+  ];
+  openingSnapshot.counters.thread = 2;
+  openingTurn.stateAfter = openingSnapshot;
+
+  const mainClose = actOutcome({
+    raw: records({
+      recap: "You settle the main matter.",
+      closedThreads: ["thread:1"],
+      quests: [
+        {
+          op: "create",
+          ref: "new:quest:0",
+          title: "Side work",
+          kind: "side",
+          status: "active",
+          objective: "Finish the side work.",
+          threadId: "thread:2",
+        },
+      ],
+    }),
+    probeId: "req-main-close",
+    rngKey: RNG_ACT,
+    parent: openingSnapshot,
+    storyPoint: 2,
+    rulesVersion: SAVE_VERSION,
+    seed: SEED,
+    sha256,
+  });
+  assert.equal(mainClose.ok, true, JSON.stringify(mainClose));
+  assert.equal(mainClose.snapshot.plan.mainVacant, true);
+  assert.equal(mainClose.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.deepEqual(
+    mainClose.snapshot.plan.threads.map((entry) => entry.id),
+    ["thread:2"],
+  );
+  assert.equal(mainClose.snapshot.quests[0].threadId, "thread:2");
+
+  const sideClose = actOutcome({
+    raw: records({
+      recap: "The side work ends.",
+      quests: [{ op: "update", id: "quest:1", changes: { status: "failed" } }],
+    }),
+    probeId: "req-side-close",
+    rngKey: RNG_ACT,
+    parent: mainClose.snapshot,
+    storyPoint: 3,
+    rulesVersion: SAVE_VERSION,
+    seed: SEED,
+    sha256,
+  });
+  assert.equal(sideClose.ok, true, JSON.stringify(sideClose));
+  assert.equal(sideClose.snapshot.plan.mainVacant, true);
+  assert.equal(sideClose.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.deepEqual(sideClose.snapshot.plan.threads, []);
+  assert.deepEqual(sideClose.operations.threads.closed, ["thread:2"]);
+  assert.equal(sideClose.chapterEnd, null);
+
+  const model = modelInfo();
+  const makeActTurn = (input) => {
+    const request = {
+      kind: "act",
+      parentRequestId: input.parentRequestId,
+      expectedHeadRequestId: input.parentRequestId,
+      regenerateTargetRequestId: null,
+      action: input.action,
+    };
+    const turn = validateTurnDocument({
+      schemaVersion: SAVE_VERSION,
+      id: input.id,
+      campaignId: CAMPAIGN_ID,
+      parentId: input.parentId,
+      kind: "act",
+      requestId: input.requestId,
+      requestHash: hashTuple(request),
+      request,
+      storyPoint: input.storyPoint,
+      rulesVersion: SAVE_VERSION,
+      response: {
+        prose: input.prose,
+        recap: input.outcome.response.recap,
+        suggestions: input.outcome.response.suggestions,
+      },
+      roll: null,
+      backOff: null,
+      move: null,
+      operations: input.outcome.operations,
+      notices: input.outcome.notices,
+      model,
+      records: { status: "applied", model, failureCode: null },
+      checkDecision: { status: "none", model, failureCode: null },
+      planCall: null,
+      push: null,
+      direction: null,
+      chapterEnd: null,
+      chapterCard: null,
+      chapterReplanCopy: null,
+      timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
+      stateAfter: input.outcome.snapshot,
+      createdAt: NOW,
+    });
+    assert.equal(turn.ok, true, JSON.stringify(turn.errors));
+    return turn.value;
+  };
+  const mainCloseTurn = makeActTurn({
+    id: TURN_IDS[1],
+    parentId: TURN_IDS[0],
+    requestId: "req-main-close",
+    parentRequestId: "req-open",
+    storyPoint: 2,
+    action: { kind: "do", text: "Settle the main matter." },
+    prose: "You settle the main matter.",
+    outcome: mainClose,
+  });
+  const sideCloseTurn = makeActTurn({
+    id: TURN_IDS[2],
+    parentId: TURN_IDS[1],
+    requestId: "req-side-close",
+    parentRequestId: "req-main-close",
+    storyPoint: 3,
+    action: { kind: "do", text: "Finish the side work." },
+    prose: "The side work ends.",
+    outcome: sideClose,
+  });
+  const envelope = backupFor([openingTurn, mainCloseTurn, sideCloseTurn]);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(600 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  const imported = remapped.turns[2];
+  assert.equal(imported.stateAfter.plan.mainVacant, true);
+  assert.equal(imported.stateAfter.plan.pendingChapterEnd, "thread:1");
+  assert.deepEqual(imported.operations.threads.closed, ["thread:2"]);
+});
+
 test("backup validates and remaps chapter save point skip turn ids", () => {
   const { openingTurn, actTurn } = buildFixture();
   const envelope = backupFor([openingTurn, actTurn]);

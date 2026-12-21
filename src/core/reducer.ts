@@ -1354,10 +1354,7 @@ export function reduceSnapshotResponse(
     // the next eligible main push. At finale the close applies as usual,
     // except on a Back off or an act that leaves a paused check pending.
     if (currentMainId !== null && closedRaw.includes(currentMainId)) {
-      if (ignoreMainClose) {
-        closedRaw = closedRaw.filter((id) => id !== currentMainId);
-        mainCloseIgnored = true;
-      } else if (mainStageBeforeRecords === "open") {
+      if (mainStageBeforeRecords === "open") {
         closedRaw = closedRaw.filter((id) => id !== currentMainId);
         notices.push(
           makeNotice(
@@ -1376,6 +1373,9 @@ export function reduceSnapshotResponse(
             "Records closed the main thread at the turn. The conclusion is due on the next main beat.",
           ),
         );
+      } else if (ignoreMainClose) {
+        closedRaw = closedRaw.filter((id) => id !== currentMainId);
+        mainCloseIgnored = true;
       }
     }
     let terminalClosed = plan.threads

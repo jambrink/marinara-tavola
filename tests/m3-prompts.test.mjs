@@ -2148,3 +2148,33 @@ test("d20 result labels, outcome directions, Records text, history labels, and h
     .join("\n");
   assert.ok(noneText.includes("Character traits: none"));
 });
+
+test("Decision recent turns render each stored player action before its prose", () => {
+  const messages = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaign(),
+    snapshot: snapshot(),
+    recentTurns: [
+      {
+        storyPoint: 3,
+        action: { kind: "do", text: "Hide the ledger." },
+        prose: "The guard watches the harbor.",
+      },
+      {
+        storyPoint: 4,
+        action: { kind: "say", text: "I was at the harbor all night." },
+        prose: "The ferryman nods.",
+      },
+    ],
+    action: { kind: "say", text: "Ask about the tide." },
+  });
+  const text = messages.map((message) => message.content).join("\n");
+  const firstIndex = text.indexOf(
+    "Turn 3:\nPLAYER ACTION (Do): Hide the ledger.\nThe guard watches the harbor.",
+  );
+  const coverIndex = text.indexOf(
+    "Turn 4:\nPLAYER ACTION (Say): I was at the harbor all night.\nThe ferryman nods.",
+  );
+  assert.ok(firstIndex >= 0, text);
+  assert.ok(coverIndex > firstIndex, text);
+});

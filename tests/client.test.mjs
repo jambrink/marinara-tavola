@@ -70,6 +70,9 @@ import {
   buildSettingsTraitsPatch,
   parseSettingsTraitsInput,
   playerTraitsLine,
+  settingsTraitsFormEdit,
+  settingsTraitsFormFromStored,
+  settingsTraitsFormSync,
   traitsToSettingsInput,
   DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
   pendingCheckBackOffAllowed,
@@ -2487,7 +2490,29 @@ test("the check panel shows two d20 rows, whole percentages, target, and natural
     checkEdgeShiftLine("easy", { label: "brawling", kind: "weakness" }),
     "From Easy, hardened by brawling",
   );
+  assert.equal(checkEdgeShiftLine("routine", { label: "charm", kind: "strength" }), null);
+  assert.equal(checkEdgeShiftLine("desperate", { label: "brawling", kind: "weakness" }), null);
   assert.equal(checkEdgeShiftLine("risky", null), null);
+  assert.equal(
+    rollLineText({
+      tier: "routine",
+      edge: { label: "charm", kind: "strength" },
+      dice: [10],
+      total: 10,
+      band: "success",
+    }),
+    "Routine roll (charm): 10 on d20 (needs 3+) — Success",
+  );
+  assert.equal(
+    rollLineText({
+      tier: "desperate",
+      edge: { label: "brawling", kind: "weakness" },
+      dice: [10],
+      total: 10,
+      band: "miss",
+    }),
+    "Desperate roll (weak: brawling): 10 on d20 (needs 17+) — Miss",
+  );
   assert.equal(playerTraitsLine(null), "Strengths: not set");
   assert.equal(
     playerTraitsLine({ strengths: ["charm", "stealth", "trickery"], weakness: "brawling" }),
@@ -2507,6 +2532,36 @@ test("the check panel shows two d20 rows, whole percentages, target, and natural
     strengths: "charm",
     weakness: "",
   });
+  const syncedOpening = settingsTraitsFormSync(settingsTraitsFormFromStored(null), {
+    strengths: ["charm"],
+    weakness: null,
+  });
+  assert.equal(syncedOpening.strengths, "charm");
+  assert.equal(syncedOpening.weakness, "");
+  const weaknessEdit = settingsTraitsFormEdit(syncedOpening, "weakness", "brawling");
+  assert.deepEqual(
+    buildSettingsTraitsPatch(
+      { traits: { strengths: ["charm"], weakness: null } },
+      weaknessEdit.strengths,
+      weaknessEdit.weakness,
+      5,
+    ),
+    { expectedRevision: 5, traits: { strengths: ["charm"], weakness: "brawling" } },
+  );
+  const dirtyDraft = settingsTraitsFormEdit(settingsTraitsFormFromStored(null), "weakness", "brawling");
+  const syncedDirty = settingsTraitsFormSync(dirtyDraft, { strengths: ["charm"], weakness: null });
+  assert.equal(syncedDirty.strengths, "charm");
+  assert.equal(syncedDirty.weakness, "brawling");
+  const dirtyStrengthDraft = settingsTraitsFormSync(
+    settingsTraitsFormEdit(
+      settingsTraitsFormFromStored({ strengths: ["charm"], weakness: null }),
+      "strengths",
+      "swift",
+    ),
+    { strengths: ["charm", "stealth"], weakness: "brawling" },
+  );
+  assert.equal(dirtyStrengthDraft.strengths, "swift");
+  assert.equal(dirtyStrengthDraft.weakness, "brawling");
   assert.equal(
     rollLineText({
       tier: "risky",

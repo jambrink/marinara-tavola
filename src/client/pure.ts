@@ -5,6 +5,7 @@ import {
   CHECK_ID_PATTERN,
   CHECK_NATURAL_NOTE,
   CHECK_TIER_TABLE,
+  shiftedTier,
   type CheckBand,
   type CheckEdge,
   type CheckTier,
@@ -2428,6 +2429,8 @@ export function checkEdgeShiftLine(
 ): string | null {
   const baseLabel = checkTierLabel(baseTier);
   if (baseLabel === null || !edge) return null;
+  const base = baseTier as CheckTier;
+  if (shiftedTier(base, edge.kind) === base) return null;
   return edge.kind === "weakness"
     ? `From ${baseLabel}, hardened by ${edge.label}`
     : `From ${baseLabel}, eased by ${edge.label}`;
@@ -3051,12 +3054,60 @@ export interface SettingsTraitsPatch {
   traits: CampaignTraits | null;
 }
 
+export interface SettingsTraitsFormState {
+  strengths: string;
+  weakness: string;
+  syncedStrengths: string;
+  syncedWeakness: string;
+}
+
 export function traitsToSettingsInput(traits: CampaignTraits | null): {
   strengths: string;
   weakness: string;
 } {
   if (traits === null) return { strengths: "", weakness: "" };
   return { strengths: traits.strengths.join(", "), weakness: traits.weakness ?? "" };
+}
+
+export function settingsTraitsFormFromStored(traits: CampaignTraits | null): SettingsTraitsFormState {
+  const stored = traitsToSettingsInput(traits);
+  return {
+    strengths: stored.strengths,
+    weakness: stored.weakness,
+    syncedStrengths: stored.strengths,
+    syncedWeakness: stored.weakness,
+  };
+}
+
+export function settingsTraitsFormEdit(
+  state: SettingsTraitsFormState,
+  field: "strengths" | "weakness",
+  value: string,
+): SettingsTraitsFormState {
+  return field === "strengths" ? { ...state, strengths: value } : { ...state, weakness: value };
+}
+
+export function settingsTraitsFormSync(
+  state: SettingsTraitsFormState,
+  traits: CampaignTraits | null,
+): SettingsTraitsFormState {
+  const stored = traitsToSettingsInput(traits);
+  const strengths = state.strengths === state.syncedStrengths ? stored.strengths : state.strengths;
+  const weakness = state.weakness === state.syncedWeakness ? stored.weakness : state.weakness;
+  if (
+    strengths === state.strengths &&
+    weakness === state.weakness &&
+    stored.strengths === state.syncedStrengths &&
+    stored.weakness === state.syncedWeakness
+  ) {
+    return state;
+  }
+  return {
+    strengths,
+    weakness,
+    syncedStrengths: stored.strengths,
+    syncedWeakness: stored.weakness,
+  };
 }
 
 export function parseSettingsTraitsInput(strengthsText: string, weaknessText: string): CampaignTraits | null {

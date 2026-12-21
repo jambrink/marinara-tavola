@@ -150,6 +150,15 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
   assert.ok(doTurnData.stateAfter.pendingCheck);
   assert.equal(doTurnData.response.check.id, undefined);
   assert.deepEqual(doTurnData.response.suggestions, [], "Ideas are dropped on an act offering a check");
+  const doDecisionPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.match(
+    doDecisionPrompt,
+    /Turn 2:\nPLAYER ACTION \(Say\): Ask about the tide\.\nYou ask about the tide\./,
+  );
   const lastNarratorPrompt = host.models.calls.chatInputs
     .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
     .at(-1)

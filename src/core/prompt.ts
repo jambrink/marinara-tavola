@@ -1363,7 +1363,11 @@ export interface DecisionPromptInput {
   kind: "decision";
   campaign: Campaign;
   snapshot: WorldSnapshot;
-  recentTurns: readonly { storyPoint: number; prose: string }[];
+  recentTurns: readonly {
+    storyPoint: number;
+    action?: { kind: TurnActActionKind; text: string } | null;
+    prose: string;
+  }[];
   action: { kind: TurnActActionKind; text: string };
 }
 
@@ -1397,7 +1401,12 @@ function renderDecisionMessages(input: DecisionPromptInput, state: SideCutState)
   const records = renderSideNotes(input.snapshot, state, { mode: "decision" });
   const proseLines: string[] = [];
   for (const turn of keptTurns) {
-    proseLines.push(`Turn ${turn.storyPoint}:\n${turn.prose}`);
+    const lines = [`Turn ${turn.storyPoint}:`];
+    if (turn.action) {
+      lines.push(`PLAYER ACTION (${actionLabel(turn.action.kind)}): ${turn.action.text}`);
+    }
+    lines.push(turn.prose);
+    proseLines.push(lines.join("\n"));
   }
   const finalSections = [
     records,

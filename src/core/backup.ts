@@ -745,7 +745,7 @@ export function validateBackupEnvelope(
           "A chapter end clears the pending chapter end.",
         );
       }
-      if (node.kind !== "correction") {
+      if (node.kind !== "correction" && !parentSnapshot.plan.mainVacant) {
         const closedParentMain = parentSnapshot.plan.threads[0]?.id ?? null;
         if (
           closedParentMain !== null &&

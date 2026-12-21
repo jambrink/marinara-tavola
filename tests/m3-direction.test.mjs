@@ -1718,7 +1718,11 @@ test("finale idle acts count consecutive idle fresh acts, hold on failures and c
   assert.equal(recordsFailure.chapterEnd, null);
   const nextFresh = reduceArc(recordsFailure.snapshot, arcResponse());
   assert.equal(nextFresh.ok, true, JSON.stringify(nextFresh));
-  assert.equal(nextFresh.snapshot.plan.finaleIdleActs, 1, "SP60 is the first idle act, not world_resolves");
+  assert.equal(
+    nextFresh.snapshot.plan.finaleIdleActs,
+    1,
+    "the first idle act does not select world_resolves",
+  );
   assert.notEqual(
     selectTurnDirection({
       kind: "act",
@@ -2185,6 +2189,62 @@ test("closure table covers explicit Records close at each stage, terminal quests
     pendingRoll.snapshot.plan.threads.map((entry) => entry.id),
     ["thread:1", "thread:2"],
   );
+
+  const turnedRows = [
+    {
+      name: "paused check",
+      run: (parent) =>
+        reduceArc(
+          parent,
+          arcResponse({
+            check: { ...ARC_OFFER },
+            changes: { threads: { advanced: [], closed: ["thread:1"] } },
+          }),
+        ),
+    },
+    {
+      name: "Back off",
+      run: (parent) => {
+        const offer = reduceArc(parent, arcResponse({ check: { ...ARC_OFFER } }));
+        assert.equal(offer.ok, true, JSON.stringify(offer));
+        const backOffParent = {
+          ...arcSnapshot(structuredClone(parent.plan), { storyPoint: parent.storyPoint }),
+          pendingCheck: offer.snapshot.pendingCheck,
+        };
+        return reduceArc(
+          backOffParent,
+          arcResponse({ changes: { threads: { advanced: [], closed: ["thread:1"] } } }),
+          { kind: "back_off", checkId: offer.snapshot.pendingCheck.id },
+        );
+      },
+    },
+  ];
+  for (const row of turnedRows) {
+    const parent = arcSnapshot(
+      arcPlan({
+        threads: [fullThread({ stage: "turned", stageAct: 2 })],
+        actCount: 5,
+      }),
+      { storyPoint: 6 },
+    );
+    const reduced = row.run(parent);
+    assert.equal(reduced.ok, true, `${row.name}: ${JSON.stringify(reduced)}`);
+    assert.equal(reduced.chapterEnd, null, row.name);
+    assert.equal(reduced.snapshot.plan.chapter, 1, row.name);
+    assert.equal(reduced.snapshot.plan.mainVacant, false, row.name);
+    assert.equal(reduced.snapshot.plan.pendingChapterEnd, null, row.name);
+    assert.equal(reduced.snapshot.plan.closeHow, null, row.name);
+    assert.equal(reduced.snapshot.plan.mainConclusionDue, true, row.name);
+    assert.deepEqual(
+      reduced.snapshot.plan.threads.map((entry) => entry.id),
+      ["thread:1"],
+      row.name,
+    );
+    assert.ok(
+      reduced.notices.some((notice) => notice.code === "main_conclusion_due"),
+      row.name,
+    );
+  }
 
   const failureParent = arcSnapshot(
     arcPlan({
