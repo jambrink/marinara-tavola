@@ -22,7 +22,7 @@ import type { PlanThread, WorldPlan } from "./world.ts";
 export const PLAN_SYSTEM_TEXT = [
   "You create a hidden story plan for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences. Honor the saved Story pitch and campaign setup.",
   "",
-  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
+  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}],"traits"?:{"strengths":[string],"weakness"?:string}}',
   "",
   "- hook and opening are at most 400 characters. hook is hidden GM truth. opening is exactly one situation: the exact spot where the player character is when play starts, somewhere they would plausibly be (lodging, a queue, a stall, their own work, a meal), the concrete reason they are at that spot, taken from the setup or pitch and not only why they came to the town, and the first sign of the main thread that they can see or hear from there. The sign is at a distance or passing by. Any offer or item the pitch promises comes later, when the player approaches; nobody makes it or hands it over in the opening. Do not add other hooks. Keep every place name the Story pitch uses (town, region, landmarks) and set the opening there when the pitch names it; never rename a place the pitch already names.",
   "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
@@ -32,6 +32,7 @@ export const PLAN_SYSTEM_TEXT = [
   '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
   "- pressures has zero or one entry. Its name is at most 80 characters, goal and sign are at most 300, consequence is at most 400, and moves has four escalating strings of at most 300 characters each.",
   "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
+  "- traits (opening only): {strengths:[2-3 short labels], weakness?} from the player description only, such as charm, stealth, trickery. No numbers.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
   CHILD_SAFETY_RULE,

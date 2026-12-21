@@ -9,6 +9,18 @@ import {
 } from "../scripted-provider.mjs";
 import { CHECK_RULES_VERSION, checkIdFor, publicCheckView } from "../../../src/core/check.ts";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
+
+function offerForScriptedDecision(decision) {
+  return offerForCheckTier({
+    baseTier: decision.tier,
+    edge: null,
+    stake: decision.stake,
+    onMiss: decision.onMiss,
+    ...(decision.backOff !== undefined ? { backOff: decision.backOff } : {}),
+    ...(decision.onBackOff !== undefined ? { onBackOff: decision.onBackOff } : {}),
+    ...(decision.pressureId !== undefined ? { pressureId: decision.pressureId } : {}),
+  });
+}
 import { planOutputTokenCap, promptTokenBudget } from "../../../src/core/prompt-base.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { sha256Hex } from "../support.mjs";
@@ -295,7 +307,7 @@ export async function runHistoryStep(ctx) {
     ["historyCheck", "historyCheck", "historyCheck"],
     "history target provider scenarios",
   );
-  const targetOffer = offerForCheckTier(SCRIPTED_DECISIONS.historyCheck);
+  const targetOffer = offerForScriptedDecision(SCRIPTED_DECISIONS.historyCheck);
   const targetCheckId = checkIdFor(2, deriveRngKey(seed, targetTurnId));
   const expectedPublicCheck = publicCheckView({
     id: targetCheckId,
@@ -318,6 +330,11 @@ export async function runHistoryStep(ctx) {
   assertNoHiddenKeys(targetView, HIDDEN_CHECK_KEYS, "target turn view");
   assertNoHiddenKeys(targetView, HIDDEN_TURN_KEYS, "target turn view");
   assert.equal(await ui.textOf("check-tier"), "Hard", "target check tier");
+  assert.equal(
+    await ui.textOf("check-target"),
+    `d20, needs ${targetOffer.successAt}+`,
+    "target check d20 target",
+  );
   assert.equal(await ui.textOf("check-action"), `Your action: ${targetText}`, "target check action line");
 
   // A no-model correction at the target head. It copies the pending check.

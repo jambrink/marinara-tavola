@@ -182,7 +182,7 @@ export interface TurnPlansPendingCheck {
   tier: CheckTier | null;
   count: number;
   sides: number;
-  thresholds: { successAt: number; costAt: number };
+  thresholds: { successAt: number };
   backOff: CheckOffer["backOff"];
   onBackOff: string | null;
   pressureId: string | null;
@@ -439,7 +439,6 @@ export function plansView(turn: TurnDocument): TurnPlansView {
             sides: pendingCheck.offer.sides,
             thresholds: {
               successAt: pendingCheck.offer.successAt,
-              costAt: pendingCheck.offer.costAt,
             },
             backOff: pendingCheck.offer.backOff,
             onBackOff: pendingCheck.offer.onBackOff ?? null,

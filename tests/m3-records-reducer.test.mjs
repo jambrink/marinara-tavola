@@ -1766,11 +1766,11 @@ test("Roll and Back off keep actCount while accepted progress resets idle and us
     id: checkIdFor(parent.storyPoint, parent.rngKey),
     rulesVersion: SAVE_VERSION,
     storyPoint: parent.storyPoint,
-    offer: checkTierFields("risky", { stake: "Cross", onCost: "Cost", onMiss: "Miss" }),
+    offer: checkTierFields("risky", { stake: "Cross", onMiss: "Miss" }),
     result: rollCheck({
       seed: SEED,
       checkId: checkIdFor(parent.storyPoint, parent.rngKey),
-      offer: checkTierFields("risky", { stake: "Cross", onCost: "Cost", onMiss: "Miss" }),
+      offer: checkTierFields("risky", { stake: "Cross", onMiss: "Miss" }),
       sha256,
     }),
   };
@@ -1843,7 +1843,6 @@ test("Records pressure guards cover chapter Replan creation, Roll pending-check 
   };
   const offer = checkTierFields("risky", {
     stake: "Sign the seal",
-    onCost: "Cost.",
     onMiss: "Miss.",
     pressureId: "pressure:1",
   });
@@ -1992,7 +1991,7 @@ test("Records dormant pressures wake on a scene change or after six fresh acts, 
     { op: "update", id: "pressure:1", changes: { status: "active" } },
   ]);
 
-  const offer = checkTierFields("risky", { stake: "Sign", onCost: "Cost", onMiss: "Miss" });
+  const offer = checkTierFields("risky", { stake: "Sign", onMiss: "Miss" });
   const dormantWithCheck = actOutcome({
     raw: records({ pressures: [{ id: "pressure:1", status: "dormant" }] }),
     probeId: "req-act",
@@ -2179,7 +2178,7 @@ test("a Roll or Back off on the chapter's first act allows an older pressure and
   parent.plan.chapterStartAct = 10;
   parent.plan.chapter = 2;
   parent.counters = { ...parent.counters, pressure: 1 };
-  const offer = checkTierFields("risky", { stake: "Cross", onCost: "Cost", onMiss: "Miss" });
+  const offer = checkTierFields("risky", { stake: "Cross", onMiss: "Miss" });
   const checkId = checkIdFor(parent.storyPoint, parent.rngKey);
   parent.pendingCheck = {
     id: checkId,
@@ -3069,7 +3068,6 @@ test("direct side closes stay ignored at every main stage and on a Roll, while q
   const rollParent = baseParent();
   const offer = checkTierFields("risky", {
     stake: "Cross",
-    onCost: "Cost",
     onMiss: "Miss",
   });
   const checkId = checkIdFor(rollParent.storyPoint, rollParent.rngKey);
@@ -3377,7 +3375,6 @@ test("instant act returns roll and resolvedOffer, keeps Ideas, and applies its l
   });
   const offer = checkTierFields("easy", {
     stake: "Lift the purse",
-    onCost: "Cost",
     onMiss: "Miss",
     pressureId: "pressure:1",
   });
@@ -3407,8 +3404,9 @@ test("instant act returns roll and resolvedOffer, keeps Ideas, and applies its l
     checkId: checkIdFor(6, RNG2),
     dice: expectedRoll.dice,
     total: expectedRoll.total,
-    band: "miss",
+    band: expectedRoll.band,
   });
+  assert.equal(outcome.roll.band, "critical_miss");
   assert.equal(outcome.snapshot.pendingCheck, null);
   assert.deepEqual(outcome.resolvedOffer, offer);
   assert.deepEqual(outcome.response.check, offer);
@@ -3443,7 +3441,6 @@ test("an instant act's chapter Replan pressure takes the linked Miss and an inac
   );
   const offer = checkTierFields("easy", {
     stake: "Cross",
-    onCost: "Cost",
     onMiss: "Miss",
     pressureId: "pressure:1",
   });
@@ -3486,7 +3483,6 @@ test("an instant act's chapter Replan pressure takes the linked Miss and an inac
     sha256,
     decidedCheck: checkTierFields("easy", {
       stake: "Cross",
-      onCost: "Cost",
       onMiss: "Miss",
       pressureId: "pressure:99",
     }),
@@ -3496,7 +3492,7 @@ test("an instant act's chapter Replan pressure takes the linked Miss and an inac
   assert.equal(dropped.resolvedOffer.pressureId, undefined);
   assert.equal(dropped.response.check.pressureId, undefined);
   assert.ok(dropped.notices.some((notice) => notice.code === "check_link_dropped"));
-  assert.equal(dropped.roll.band, "miss");
+  assert.equal(dropped.roll.band, "critical_miss");
 });
 
 test("a player close on an instant act opens an aftermath turn while a paused offer ignores the close", () => {
@@ -3515,7 +3511,7 @@ test("a player close on an instant act opens an aftermath turn while a paused of
     rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
-    decidedCheck: checkTierFields("easy", { stake: "Finish", onCost: "Cost", onMiss: "Miss" }),
+    decidedCheck: checkTierFields("easy", { stake: "Finish", onMiss: "Miss" }),
   });
   assert.equal(instant.ok, true, JSON.stringify(instant));
   assert.equal(instant.snapshot.pendingCheck, null);
@@ -3541,7 +3537,7 @@ test("a player close on an instant act opens an aftermath turn while a paused of
     rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
-    decidedCheck: checkTierFields("risky", { stake: "Finish", onCost: "Cost", onMiss: "Miss" }),
+    decidedCheck: checkTierFields("risky", { stake: "Finish", onMiss: "Miss" }),
   });
   assert.equal(paused.ok, true, JSON.stringify(paused));
   assert.equal(paused.chapterEnd, null);
@@ -3558,7 +3554,7 @@ test("a player close on an instant act opens an aftermath turn while a paused of
 });
 
 test("paused offers stay pending with no roll and Ideas dropped", () => {
-  const offer = checkTierFields("risky", { stake: "Force", onCost: "Cost", onMiss: "Miss" });
+  const offer = checkTierFields("risky", { stake: "Force", onMiss: "Miss" });
   const outcome = actOutcome({
     raw: records({ suggestions: [{ kind: "say", text: "Keep quiet." }] }),
     probeId: "req-paused",
@@ -3582,7 +3578,6 @@ test("a back off input under a forced none check fails reducer input validation"
   const parent = baseParent();
   const offer = checkTierFields("risky", {
     stake: "Force",
-    onCost: "Cost",
     onMiss: "Miss",
     backOff: "none",
   });

@@ -2,12 +2,15 @@ import { codePointsAtMost } from "./canonical.ts";
 import {
   CHECK_TIER_TABLE,
   CHECK_TIERS,
+  shiftedTier,
   type CheckBackOff,
+  type CheckEdge,
   type CheckOffer,
   type CheckTier,
 } from "./check.ts";
 import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
-import { PRESSURE_ID_PATTERN, PROBE_LIMITS } from "./limits.ts";
+import { PRESSURE_ID_PATTERN, PROBE_LIMITS, type TurnActActionKind } from "./limits.ts";
+import { matchTraitEdge, type CampaignTraits } from "./traits.ts";
 
 // Pure validation for the Check decision call. Shape failures get the one
 // repair; semantic rule failures play the action without a roll and say so.
@@ -19,11 +22,13 @@ const PRESSURE_ID_IN_TEXT = /pressure:\d+/u;
 
 export interface CheckDecisionContext {
   pressures?: Readonly<Record<string, { status?: string }>>;
+  traits?: CampaignTraits | null;
+  actionKind?: TurnActActionKind;
 }
 
 export type CheckDecisionValidation =
-  | { ok: true; status: "none" }
-  | { ok: true; status: "check"; offer: CheckOffer; linkDropped: boolean }
+  | { ok: true; status: "none"; checkDropped: boolean }
+  | { ok: true; status: "check"; offer: CheckOffer; linkDropped: boolean; edgeDropped: boolean }
   | { ok: true; status: "failed"; failureCode: string }
   | { ok: false; formatErrors: ValidationIssue[] };
 
@@ -44,15 +49,16 @@ function pressureLinkDropped(context: CheckDecisionContext, raw: unknown): boole
 }
 
 export function offerForCheckTier(input: {
-  tier: CheckTier;
+  baseTier: CheckTier;
+  edge: CheckEdge | null;
   stake: string;
-  onCost: string;
   onMiss: string;
   backOff?: CheckBackOff;
   onBackOff?: string;
   pressureId?: string;
 }): CheckOffer {
-  const thresholds = CHECK_TIER_TABLE[input.tier];
+  const finalTier = shiftedTier(input.baseTier, input.edge?.kind ?? null);
+  const thresholds = CHECK_TIER_TABLE[finalTier];
   const backOff: CheckBackOff = thresholds.instant ? "allowed" : (input.backOff ?? "allowed");
   const onBackOff =
     !thresholds.instant && backOff === "allowed" && input.onBackOff !== undefined
@@ -62,9 +68,9 @@ export function offerForCheckTier(input: {
     count: thresholds.count,
     sides: thresholds.sides,
     successAt: thresholds.successAt,
-    costAt: thresholds.costAt,
+    baseTier: input.baseTier,
+    edge: input.edge === null ? null : { label: input.edge.label, kind: input.edge.kind },
     stake: input.stake,
-    onCost: input.onCost,
     onMiss: input.onMiss,
     backOff,
     ...(onBackOff !== undefined ? { onBackOff } : {}),
@@ -89,7 +95,7 @@ export function validateCheckDecision(
     };
   }
   const rawCheck = input.check;
-  if (rawCheck === null) return { ok: true, status: "none" };
+  if (rawCheck === null) return { ok: true, status: "none", checkDropped: false };
   if (!isPlainObject(rawCheck)) {
     return {
       ok: false,
@@ -101,26 +107,29 @@ export function validateCheckDecision(
     return { ok: true, status: "failed", failureCode: CHECK_DECISION_FAILED_FAILURE_CODE };
   }
   const stake = failedText(rawCheck.stake);
-  const onCost = failedText(rawCheck.onCost);
   const onMiss = failedText(rawCheck.onMiss);
-  if (stake === null || onCost === null || onMiss === null) {
+  if (stake === null || onMiss === null) {
     return { ok: true, status: "failed", failureCode: CHECK_DECISION_FAILED_FAILURE_CODE };
   }
-  if (
-    PRESSURE_ID_IN_TEXT.test(stake) ||
-    PRESSURE_ID_IN_TEXT.test(onCost) ||
-    PRESSURE_ID_IN_TEXT.test(onMiss)
-  ) {
+  if (PRESSURE_ID_IN_TEXT.test(stake) || PRESSURE_ID_IN_TEXT.test(onMiss)) {
     return { ok: true, status: "failed", failureCode: CHECK_DECISION_FAILED_FAILURE_CODE };
   }
+  const baseTier = tier as CheckTier;
+  // A Say action whose base tier is routine never rolls. The gate uses the
+  // model's base tier, before any strength or weakness shift.
+  if (context.actionKind === "say" && baseTier === "routine") {
+    return { ok: true, status: "none", checkDropped: true };
+  }
+  const match = matchTraitEdge(context.traits ?? null, rawCheck.edge);
+  const edge = match.edge;
+  const finalTier = shiftedTier(baseTier, edge?.kind ?? null);
+  const instant = CHECK_TIER_TABLE[finalTier].instant;
   const linkDropped =
     Object.prototype.hasOwnProperty.call(rawCheck, "pressureId") &&
     rawCheck.pressureId !== undefined &&
     pressureLinkDropped(context, rawCheck.pressureId);
   const pressureId =
     !linkDropped && typeof rawCheck.pressureId === "string" ? rawCheck.pressureId : undefined;
-  const checkTier = tier as CheckTier;
-  const instant = CHECK_TIER_TABLE[checkTier].instant;
   const backOff: CheckBackOff = instant || rawCheck.backOff !== "none" ? "allowed" : "none";
   const rawOnBackOff = backOff === "none" ? null : failedText(rawCheck.onBackOff);
   const onBackOff =
@@ -129,10 +138,11 @@ export function validateCheckDecision(
     ok: true,
     status: "check",
     linkDropped,
+    edgeDropped: match.dropped,
     offer: offerForCheckTier({
-      tier: checkTier,
+      baseTier,
+      edge,
       stake,
-      onCost,
       onMiss,
       backOff,
       ...(onBackOff !== undefined ? { onBackOff } : {}),

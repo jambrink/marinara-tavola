@@ -18,8 +18,8 @@ export const CHILD_SAFETY_RULE =
 export const PROMPT_SYSTEM_CAPS = Object.freeze({
   narrator: 5200,
   records: 4500,
-  decision: 3000,
-  plan: 3500,
+  decision: 3450,
+  plan: 3700,
   replan: 3500,
   chapterReplan: 3500,
   pitch: 2000,

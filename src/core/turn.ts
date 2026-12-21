@@ -2879,9 +2879,9 @@ export function validateTurnDocument(
       } else if (
         response?.check &&
         typeof total === "number" &&
-        band !== bandForTotal(response.check, total)
+        band !== bandForTotal(response.check, total, diceValid ? dice : undefined)
       ) {
-        rollErrors.push(issue("roll.band", "roll.band.mismatch", "Roll band must match the thresholds."));
+        rollErrors.push(issue("roll.band", "roll.band.mismatch", "Roll band must match the result."));
       }
       pushValidationIssues(errors, rollErrors, errorLimit);
       if (rollErrors.length === 0) {

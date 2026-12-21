@@ -1,8 +1,17 @@
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
 import { codePointLength, codePointsAtMost, truncateCodePoints } from "../core/canonical.ts";
-import { CHECK_BAND_LABELS, CHECK_ID_PATTERN, type CheckBand, type CheckTier } from "../core/check.ts";
+import {
+  CHECK_BAND_LABELS,
+  CHECK_ID_PATTERN,
+  CHECK_NATURAL_NOTE,
+  CHECK_TIER_TABLE,
+  type CheckBand,
+  type CheckEdge,
+  type CheckTier,
+} from "../core/check.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
+import { traitsLineText, type CampaignTraits } from "../core/traits.ts";
 import { FACT_KINDS, PROBE_LIMITS, RAW_OUTPUT_LIMITS, type ActActionKind } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
 import {
@@ -2355,9 +2364,13 @@ export function resolutionActionAvailable(input: {
 }
 
 export function checkBandLabel(band: CheckBand | string): string {
-  if (band === "success" || band === "cost" || band === "miss") return CHECK_BAND_LABELS[band];
+  if (band === "critical_success" || band === "success" || band === "miss" || band === "critical_miss") {
+    return CHECK_BAND_LABELS[band];
+  }
   return band;
 }
+
+export const CHECK_NATURAL_LINE = CHECK_NATURAL_NOTE;
 
 export const CHECK_TIER_LABELS: Readonly<Record<CheckTier, string>> = Object.freeze({
   routine: "Routine",
@@ -2375,14 +2388,49 @@ export function checkTierLabel(tier: CheckTier | string | null | undefined): str
 
 export function rollLineText(roll: {
   tier?: CheckTier | string | null;
+  edge?: CheckEdge | null;
   dice: readonly number[];
   total: number;
   band: CheckBand | string;
 }): string {
   const tierLabel = checkTierLabel(roll.tier ?? null);
-  const diceText = roll.dice.join(" + ");
+  const tier = typeof roll.tier === "string" && tierLabel !== null ? (roll.tier as CheckTier) : null;
+  const edge = tier !== null && roll.edge ? roll.edge : null;
+  const rollLabel =
+    tierLabel === null
+      ? "Roll"
+      : edge === null
+        ? `${tierLabel} roll`
+        : edge.kind === "weakness"
+          ? `${tierLabel} roll (weak: ${edge.label})`
+          : `${tierLabel} roll (${edge.label})`;
+  const die = roll.dice.length === 1 ? roll.dice[0] : null;
+  const dieText =
+    die === 1 || die === 20
+      ? `natural ${die} on d20`
+      : die !== null
+        ? `${die} on d20`
+        : `${roll.dice.join(" + ")} on d20`;
+  const needs = tier === null ? "" : ` (needs ${CHECK_TIER_TABLE[tier].successAt}+)`;
   const bandLabel = checkBandLabel(roll.band);
-  return `${tierLabel ? `${tierLabel} roll` : "Roll"}: ${diceText} = ${roll.total} — ${bandLabel}`;
+  return `${rollLabel}: ${dieText}${needs} — ${bandLabel}`;
+}
+
+export function checkTargetText(tier: CheckTier | string | null | undefined): string | null {
+  if (typeof tier !== "string" || checkTierLabel(tier) === null) return null;
+  return `d20, needs ${CHECK_TIER_TABLE[tier as CheckTier].successAt}+`;
+}
+
+// Pending panel line that explains a strength or weakness shift.
+export function checkEdgeShiftLine(
+  baseTier: CheckTier | string | null | undefined,
+  edge: CheckEdge | null | undefined,
+): string | null {
+  const baseLabel = checkTierLabel(baseTier);
+  if (baseLabel === null || !edge) return null;
+  return edge.kind === "weakness"
+    ? `From ${baseLabel}, hardened by ${edge.label}`
+    : `From ${baseLabel}, eased by ${edge.label}`;
 }
 
 export function pendingCheckBackOffAllowed(check: { backOff?: unknown } | null | undefined): boolean {
@@ -2403,7 +2451,7 @@ export function formatWholePercent(percent: number): string {
 }
 
 export interface PublicCheckRow {
-  key: "success" | "cost" | "miss";
+  key: "success" | "miss";
   label: string;
   percent: number;
   percentText: string;
@@ -2411,25 +2459,19 @@ export interface PublicCheckRow {
 }
 
 // Normal check panel rows. The labels come from the core band table and each
-// percentage is a whole number. The cost and miss text stay on their band rows.
+// percentage is a whole number. The miss text stays on the miss row.
 export function publicCheckRows(check: {
-  percent?: { success?: unknown; cost?: unknown; miss?: unknown };
-  onCost?: unknown;
+  percent?: { success?: unknown; miss?: unknown };
   onMiss?: unknown;
 }): PublicCheckRow[] {
   const percent = check.percent ?? {};
   const numberOrZero = (value: unknown): number => (typeof value === "number" ? value : 0);
   const entries: Array<{
-    key: "success" | "cost" | "miss";
+    key: "success" | "miss";
     value: unknown;
     detail: string;
   }> = [
     { key: "success", value: percent.success, detail: "" },
-    {
-      key: "cost",
-      value: percent.cost,
-      detail: typeof check.onCost === "string" ? check.onCost : "",
-    },
     {
       key: "miss",
       value: percent.miss,
@@ -2998,6 +3040,52 @@ export function carryingSummary(facts: readonly CarryingFactLike[]): string {
 
 export function playerCarryingLine(facts: readonly CarryingFactLike[]): string {
   return `Carrying: ${carryingSummary(facts)}`;
+}
+
+export function playerTraitsLine(traits: CampaignTraits | null): string {
+  return traitsLineText(traits);
+}
+
+export interface SettingsTraitsPatch {
+  expectedRevision: number;
+  traits: CampaignTraits | null;
+}
+
+export function traitsToSettingsInput(traits: CampaignTraits | null): {
+  strengths: string;
+  weakness: string;
+} {
+  if (traits === null) return { strengths: "", weakness: "" };
+  return { strengths: traits.strengths.join(", "), weakness: traits.weakness ?? "" };
+}
+
+export function parseSettingsTraitsInput(strengthsText: string, weaknessText: string): CampaignTraits | null {
+  const strengths = strengthsText
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const weakness = weaknessText.trim();
+  if (strengths.length === 0 && weakness.length === 0) return null;
+  return { strengths, weakness: weakness.length > 0 ? weakness : null };
+}
+
+export function buildSettingsTraitsPatch(
+  stored: { traits?: CampaignTraits | null },
+  strengthsText: string,
+  weaknessText: string,
+  expectedRevision: number,
+): SettingsTraitsPatch | null {
+  const current = stored.traits ?? null;
+  const next = parseSettingsTraitsInput(strengthsText, weaknessText);
+  const same =
+    current === next ||
+    (current !== null &&
+      next !== null &&
+      current.weakness === next.weakness &&
+      current.strengths.length === next.strengths.length &&
+      current.strengths.every((label, index) => label === next.strengths[index]));
+  if (same) return null;
+  return { expectedRevision, traits: next };
 }
 
 export function correctionTimePartOptions(): Array<{ value: string; label: string }> {

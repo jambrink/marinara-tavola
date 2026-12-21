@@ -29,6 +29,9 @@ import {
   applyPendingStoreRawOutputChange,
   campaignStateLabel,
   cancelBlockedError,
+  CHECK_NATURAL_LINE,
+  checkEdgeShiftLine,
+  checkTargetText,
   checkTierLabel,
   choiceKindLabel,
   clearPendingConnectionEdits,
@@ -156,6 +159,7 @@ function WaitingDetails({
         <p data-testid="job-roll">
           {rollLineText({
             tier: roll.tier,
+            edge: roll.edge ?? null,
             dice: roll.dice,
             total: roll.total,
             band: roll.band,
@@ -2035,6 +2039,8 @@ export function PlayView({
     const rows = publicCheckRows(pendingCheck);
     const actionText = publicCheckActionText(turn);
     const tierLabel = checkTierLabel(pendingCheck.tier);
+    const targetText = checkTargetText(pendingCheck.tier);
+    const edgeLine = checkEdgeShiftLine(pendingCheck.baseTier, pendingCheck.edge);
     const backOffAllowed = pendingCheckBackOffAllowed(pendingCheck);
     const backOffNotice = pendingCheckBackOffNotice(pendingCheck);
     return (
@@ -2052,11 +2058,22 @@ export function PlayView({
               <dd data-testid="check-tier">{tierLabel}</dd>
             </div>
           ) : null}
+          {targetText ? (
+            <div>
+              <dt>Roll</dt>
+              <dd data-testid="check-target">{targetText}</dd>
+            </div>
+          ) : null}
           <div>
             <dt>Stake</dt>
             <dd data-testid="check-stake">{pendingCheck.stake}</dd>
           </div>
         </dl>
+        {edgeLine ? (
+          <p className="tavola-muted" data-testid="check-edge">
+            {edgeLine}
+          </p>
+        ) : null}
         <ul className="tavola-notice-list" data-testid="check-bands">
           {rows.map((row) => (
             <li key={row.key} data-testid={`check-band-${row.key}`}>
@@ -2071,6 +2088,9 @@ export function PlayView({
             </li>
           ))}
         </ul>
+        <p className="tavola-muted" data-testid="check-natural-note">
+          {CHECK_NATURAL_LINE}
+        </p>
         {resolutionJobActive ? (
           <div className="tavola-notice" data-testid="check-running">
             {job ? (
@@ -2605,6 +2625,7 @@ export function PlayView({
                       <p data-testid="roll-line">
                         {rollLineText({
                           tier: turn.check?.tier ?? null,
+                          edge: turn.check?.edge ?? null,
                           dice: resolutionDisplay.roll.dice,
                           total: resolutionDisplay.roll.total,
                           band: resolutionDisplay.roll.band,
@@ -2764,6 +2785,7 @@ export function PlayView({
                   onGmNotesChange={setGmNotesOn}
                   openingPlan={detail.campaign?.openingPlan ?? null}
                   playerName={detail.campaign?.playerName ?? null}
+                  traits={detail.campaign?.traits ?? null}
                   locked={correctionFormsLocked({ turnJobActive, regeneratePending: regenerateWaiting })}
                   onRefreshHead={refreshDetail}
                   onAnnounce={onAnnounce}

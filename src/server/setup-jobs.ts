@@ -476,6 +476,7 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     planConnectionId: null,
     openingPlan: "",
     storeRawModelOutput: true,
+    traits: null,
     narratorConnectionId: connectionId,
     seed: "0".repeat(32),
     rulesVersion: CAMPAIGN_RULES_VERSION,

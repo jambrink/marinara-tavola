@@ -12,22 +12,39 @@ import {
 } from "./issues.ts";
 import { LOCAL_REF_PATTERN, PRESSURE_ID_PATTERN, PROBE_LIMITS, RNG_KEY_PATTERN } from "./limits.ts";
 import { SAVE_VERSION } from "./save-version.ts";
+import { normalizeTraitLabel, type TraitEdge, type TraitEdgeKind } from "./traits.ts";
 
 // Narrative checks are pure game rules. This module has no I/O and no Node
 // imports. Hashing is injected so tests and the server can share the same code.
 export const CHECK_RULES_VERSION = SAVE_VERSION;
 export const CHECK_ID_PATTERN = /^check:[1-9]\d{0,9}:[0-9a-f]{12}:0$/u;
 
-export const CHECK_BANDS = ["success", "cost", "miss"] as const;
+export const CHECK_BANDS = ["critical_success", "success", "miss", "critical_miss"] as const;
 export type CheckBand = (typeof CHECK_BANDS)[number];
+
+export function isMissBand(band: CheckBand | string): boolean {
+  return band === "miss" || band === "critical_miss";
+}
+
+export function isSuccessBand(band: CheckBand | string): boolean {
+  return band === "critical_success" || band === "success";
+}
+
+export const CHECK_EDGE_KINDS = ["strength", "weakness"] as const;
+export type CheckEdgeKind = (typeof CHECK_EDGE_KINDS)[number];
+
+export interface CheckEdge {
+  label: string;
+  kind: CheckEdgeKind;
+}
 
 export const CHECK_OFFER_KEYS = [
   "count",
   "sides",
   "successAt",
-  "costAt",
+  "baseTier",
+  "edge",
   "stake",
-  "onCost",
   "onMiss",
   "backOff",
   "onBackOff",
@@ -56,9 +73,9 @@ export interface CheckOffer {
   count: number;
   sides: number;
   successAt: number;
-  costAt: number;
+  baseTier: CheckTier;
+  edge: CheckEdge | null;
   stake: string;
-  onCost: string;
   onMiss: string;
   backOff: CheckBackOff;
   onBackOff?: string;
@@ -111,7 +128,6 @@ export interface CheckUint32Source {
 export interface CheckProbabilities {
   denominator: bigint;
   success: bigint;
-  cost: bigint;
   miss: bigint;
 }
 
@@ -125,39 +141,54 @@ export const CHECK_TIER_TABLE: Readonly<
       readonly count: number;
       readonly sides: number;
       readonly successAt: number;
-      readonly costAt: number;
       readonly instant: boolean;
     }
   >
 > = Object.freeze({
-  routine: Object.freeze({ count: 3, sides: 6, successAt: 7, costAt: 5, instant: true }),
-  easy: Object.freeze({ count: 3, sides: 6, successAt: 9, costAt: 6, instant: true }),
-  risky: Object.freeze({ count: 3, sides: 6, successAt: 11, costAt: 7, instant: false }),
-  hard: Object.freeze({ count: 3, sides: 6, successAt: 13, costAt: 9, instant: false }),
-  desperate: Object.freeze({ count: 3, sides: 6, successAt: 15, costAt: 11, instant: false }),
+  routine: Object.freeze({ count: 1, sides: 20, successAt: 3, instant: true }),
+  easy: Object.freeze({ count: 1, sides: 20, successAt: 6, instant: true }),
+  risky: Object.freeze({ count: 1, sides: 20, successAt: 11, instant: false }),
+  hard: Object.freeze({ count: 1, sides: 20, successAt: 14, instant: false }),
+  desperate: Object.freeze({ count: 1, sides: 20, successAt: 17, instant: false }),
 });
 
+// A strength eases one tier step, a weakness hardens one tier step. Routine
+// stays routine with a strength; desperate stays desperate with a weakness.
+export function shiftedTier(tier: CheckTier, kind: CheckEdgeKind | null | undefined): CheckTier {
+  const index = CHECK_TIERS.indexOf(tier);
+  if (kind === "strength") return CHECK_TIERS[Math.max(0, index - 1)] ?? tier;
+  if (kind === "weakness") return CHECK_TIERS[Math.min(CHECK_TIERS.length - 1, index + 1)] ?? tier;
+  return tier;
+}
+
 export const CHECK_BAND_LABELS: Readonly<Record<CheckBand, string>> = Object.freeze({
+  critical_success: "Critical success",
   success: "Success",
-  cost: "Partial success",
   miss: "Miss",
+  critical_miss: "Critical miss",
 });
+
+export const CHECK_NATURAL_NOTE = "A natural 20 is a critical success. A natural 1 is a critical miss.";
 
 export interface PublicCheckPercent {
   success: number;
-  cost: number;
   miss: number;
 }
 
 export interface PublicCheckView {
   id: string;
   tier: CheckTier | null;
+  baseTier: CheckTier;
+  edge: CheckEdge | null;
   stake: string;
-  onCost: string;
   onMiss: string;
   backOff: CheckBackOff;
   onBackOff?: string;
   percent: PublicCheckPercent;
+}
+
+function cloneCheckEdge(edge: CheckEdge | null): CheckEdge | null {
+  return edge === null ? null : { label: edge.label, kind: edge.kind };
 }
 
 export function cloneCheckOffer(offer: CheckOffer): CheckOffer {
@@ -165,9 +196,9 @@ export function cloneCheckOffer(offer: CheckOffer): CheckOffer {
     count: offer.count,
     sides: offer.sides,
     successAt: offer.successAt,
-    costAt: offer.costAt,
+    baseTier: offer.baseTier,
+    edge: cloneCheckEdge(offer.edge),
     stake: offer.stake,
-    onCost: offer.onCost,
     onMiss: offer.onMiss,
     backOff: offer.backOff,
     ...(offer.onBackOff !== undefined ? { onBackOff: offer.onBackOff } : {}),
@@ -204,15 +235,24 @@ export function checkFormula(offer: Pick<CheckOffer, "count" | "sides">): string
   return `${offer.count}d${offer.sides}`;
 }
 
-export function bandForTotal(offer: Pick<CheckOffer, "successAt" | "costAt">, total: number): CheckBand {
-  if (total >= offer.successAt) return "success";
-  if (total >= offer.costAt) return "cost";
-  return "miss";
+// Natural faces resolve first on a single d20. A natural 20 is always a
+// critical success and a natural 1 is always a critical miss.
+export function bandForTotal(
+  offer: Pick<CheckOffer, "count" | "sides" | "successAt">,
+  total: number,
+  dice?: readonly number[],
+): CheckBand {
+  if (offer.count === 1 && offer.sides === 20) {
+    const face = Array.isArray(dice) && dice.length > 0 ? dice[0] : total;
+    if (face === 20) return "critical_success";
+    if (face === 1) return "critical_miss";
+  }
+  return total >= offer.successAt ? "success" : "miss";
 }
 
 function checkText(
   value: unknown,
-  key: "stake" | "onCost" | "onMiss" | "onBackOff",
+  key: "stake" | "onMiss" | "onBackOff",
   path: string,
   errors: ValidationIssue[],
 ): string | undefined {
@@ -233,6 +273,38 @@ function checkText(
     return undefined;
   }
   return value;
+}
+
+function parseCheckEdge(
+  input: unknown,
+  path: string,
+  errors: ValidationIssue[],
+): { ok: boolean; edge: CheckEdge | null } {
+  if (input === null) return { ok: true, edge: null };
+  if (!isPlainObject(input)) {
+    errors.push(issue(path, "check.edge", "Edge must be null or an object."));
+    return { ok: false, edge: null };
+  }
+  let ok = true;
+  for (const key of Object.keys(input)) {
+    if (key !== "label" && key !== "kind") {
+      errors.push(issue(`${path}.${key}`, "check.edge", "This edge field is not accepted."));
+      ok = false;
+    }
+  }
+  const label = input.label;
+  const normalized = normalizeTraitLabel(label);
+  if (normalized === null || normalized !== label) {
+    errors.push(issue(`${path}.label`, "check.edge.label", "The edge label is not valid."));
+    ok = false;
+  }
+  const kind = input.kind;
+  if (kind !== "strength" && kind !== "weakness") {
+    errors.push(issue(`${path}.kind`, "check.edge.kind", "Edge kind must be strength or weakness."));
+    ok = false;
+  }
+  if (!ok) return { ok: false, edge: null };
+  return { ok: true, edge: { label: label as string, kind: kind as CheckEdgeKind } };
 }
 
 export function validateCheckOffer(
@@ -261,34 +333,22 @@ export function validateCheckOffer(
     errors.push(issue(`${path}.sides`, "check.sides", "Sides must be an integer from 2 to 100."));
     valid = false;
   }
-  let thresholdsValid = true;
-  for (const key of ["successAt", "costAt"] as const) {
-    if (!isIntegerInRange(input[key], 1, MAX_CHECK_TOTAL)) {
-      errors.push(issue(`${path}.${key}`, `check.${key}`, "The threshold must be a valid total."));
-      valid = false;
-      thresholdsValid = false;
-    }
+  if (!isIntegerInRange(input.successAt, 1, MAX_CHECK_TOTAL)) {
+    errors.push(issue(`${path}.successAt`, "check.successAt", "The threshold must be a valid total."));
+    valid = false;
   }
-  if (valid && thresholdsValid) {
-    const count = input.count as number;
-    const sides = input.sides as number;
-    const costAt = input.costAt as number;
-    const successAt = input.successAt as number;
-    if (!(count < costAt && costAt < successAt && successAt <= count * sides)) {
-      errors.push(
-        issue(
-          path,
-          "check.thresholds",
-          "Thresholds must satisfy count < costAt < successAt <= count * sides.",
-        ),
-      );
-      valid = false;
-    }
+  let baseTier: CheckTier | null = null;
+  if (typeof input.baseTier !== "string" || !CHECK_TIERS.includes(input.baseTier as CheckTier)) {
+    errors.push(issue(`${path}.baseTier`, "check.baseTier", "Base tier must be a valid tier."));
+    valid = false;
+  } else {
+    baseTier = input.baseTier as CheckTier;
   }
+  const edgeResult = parseCheckEdge(input.edge, `${path}.edge`, errors);
+  if (!edgeResult.ok) valid = false;
   const stake = checkText(input.stake, "stake", path, errors);
-  const onCost = checkText(input.onCost, "onCost", path, errors);
   const onMiss = checkText(input.onMiss, "onMiss", path, errors);
-  if (stake === undefined || onCost === undefined || onMiss === undefined) valid = false;
+  if (stake === undefined || onMiss === undefined) valid = false;
 
   let backOff: CheckBackOff | undefined;
   if (input.backOff === "allowed" || input.backOff === "none") {
@@ -315,15 +375,27 @@ export function validateCheckOffer(
       if (onBackOff === undefined) valid = false;
     }
   }
-  const matchedTier =
-    valid && thresholdsValid
-      ? checkTierFor({
-          count: input.count as number,
-          sides: input.sides as number,
-          successAt: input.successAt as number,
-          costAt: input.costAt as number,
-        })
-      : null;
+
+  let matchedTier: CheckTier | null = null;
+  if (valid) {
+    matchedTier = checkTierFor({
+      count: input.count as number,
+      sides: input.sides as number,
+      successAt: input.successAt as number,
+    });
+    if (matchedTier === null) {
+      errors.push(issue(path, "check.tier", "Check thresholds must match a tier row exactly."));
+      valid = false;
+    } else if (baseTier !== null && edgeResult.ok) {
+      const expectedTier = shiftedTier(baseTier, edgeResult.edge?.kind ?? null);
+      if (matchedTier !== expectedTier) {
+        errors.push(
+          issue(path, "check.tier", "The check tier must match the base tier shifted by the edge."),
+        );
+        valid = false;
+      }
+    }
+  }
   if (matchedTier !== null && CHECK_TIER_TABLE[matchedTier].instant) {
     if (backOff === "none") {
       errors.push(
@@ -370,9 +442,9 @@ export function validateCheckOffer(
       count: input.count as number,
       sides: input.sides as number,
       successAt: input.successAt as number,
-      costAt: input.costAt as number,
+      baseTier: baseTier as CheckTier,
+      edge: edgeResult.edge,
       stake: stake as string,
-      onCost: onCost as string,
       onMiss: onMiss as string,
       backOff: backOff as CheckBackOff,
       ...(onBackOff !== undefined ? { onBackOff } : {}),
@@ -433,8 +505,8 @@ function checkResultFor(
   if (typeof band !== "string" || !CHECK_BANDS.includes(band as CheckBand)) {
     errors.push(issue(`${path}.band`, "pendingCheck.result.band", "The band is not valid."));
     valid = false;
-  } else if (valid && typeof total === "number" && band !== bandForTotal(offer, total)) {
-    errors.push(issue(`${path}.band`, "pendingCheck.result.band", "The band does not match the thresholds."));
+  } else if (valid && typeof total === "number" && band !== bandForTotal(offer, total, dice)) {
+    errors.push(issue(`${path}.band`, "pendingCheck.result.band", "The band does not match the result."));
     valid = false;
   }
   if (!valid) return null;
@@ -665,7 +737,7 @@ export function rollCheck(input: {
     createHashUint32Source(input.seed, input.checkId, input.sha256),
   );
   const total = dice.reduce((sum, value) => sum + value, 0);
-  return { dice, total, band: bandForTotal(input.offer, total) };
+  return { dice, total, band: bandForTotal(input.offer, total, dice) };
 }
 
 export function rollActCheck(input: {
@@ -687,28 +759,24 @@ export function rollActCheck(input: {
   };
 }
 
-export function isInstantOffer(offer: Pick<CheckOffer, "count" | "sides" | "successAt" | "costAt">): boolean {
+export function isInstantOffer(offer: Pick<CheckOffer, "count" | "sides" | "successAt">): boolean {
   const tier = checkTierFor(offer);
   return tier !== null && CHECK_TIER_TABLE[tier].instant;
 }
 
-// Exact BigInt convolution of uniform 1..sides dice.
+// Exact BigInt distribution for one 1d20 check. Success includes critical
+// success and miss includes critical miss.
 export function exactCheckDistribution(
-  offer: Pick<CheckOffer, "count" | "sides" | "costAt" | "successAt">,
+  offer: Pick<CheckOffer, "count" | "sides" | "successAt">,
 ): CheckProbabilities {
-  const { count, sides, costAt, successAt } = offer;
+  const { count, sides, successAt } = offer;
   if (!isIntegerInRange(count, CHECK_LIMITS.countMin, CHECK_LIMITS.countMax)) {
     throw new RangeError("Dice count is outside the allowed range.");
   }
   if (!isIntegerInRange(sides, CHECK_LIMITS.sidesMin, CHECK_LIMITS.sidesMax)) {
     throw new RangeError("Dice sides are outside the allowed range.");
   }
-  if (
-    !isIntegerInRange(costAt, 1, MAX_CHECK_TOTAL) ||
-    !isIntegerInRange(successAt, 1, MAX_CHECK_TOTAL) ||
-    successAt < costAt ||
-    successAt > count * sides
-  ) {
+  if (!isIntegerInRange(successAt, 1, MAX_CHECK_TOTAL) || successAt > count * sides) {
     throw new RangeError("Check thresholds are outside the allowed range.");
   }
   let ways: bigint[] = [1n];
@@ -725,16 +793,14 @@ export function exactCheckDistribution(
     ways = next;
   }
   let success = 0n;
-  let cost = 0n;
   let miss = 0n;
   for (let total = 0; total < ways.length; total += 1) {
     const countForTotal = ways[total] ?? 0n;
-    if (total >= successAt) success += countForTotal;
-    else if (total >= costAt) cost += countForTotal;
+    if (isSuccessBand(bandForTotal({ count, sides, successAt }, total))) success += countForTotal;
     else miss += countForTotal;
   }
   const denominator = BigInt(sides) ** BigInt(count);
-  return { denominator, success, cost, miss };
+  return { denominator, success, miss };
 }
 
 // Approximate whole percent from a BigInt ratio, rounded half up.
@@ -754,16 +820,13 @@ export function roundedBasisPointsFromBigInt(numerator: bigint, denominator: big
   return Number((numerator * 20_000n + denominator) / (denominator * 2n));
 }
 
-export function checkTierFor(
-  offer: Pick<CheckOffer, "count" | "sides" | "successAt" | "costAt">,
-): CheckTier | null {
+export function checkTierFor(offer: Pick<CheckOffer, "count" | "sides" | "successAt">): CheckTier | null {
   for (const tier of CHECK_TIERS) {
     const thresholds = CHECK_TIER_TABLE[tier];
     if (
       offer.count === thresholds.count &&
       offer.sides === thresholds.sides &&
-      offer.successAt === thresholds.successAt &&
-      offer.costAt === thresholds.costAt
+      offer.successAt === thresholds.successAt
     ) {
       return tier;
     }
@@ -772,13 +835,13 @@ export function checkTierFor(
 }
 
 // Whole percentages that always sum to 100, using the largest-remainder
-// method with a fixed success, cost, miss tie order.
+// method with a fixed success, miss tie order.
 export function wholeCheckPercents(distribution: CheckProbabilities): PublicCheckPercent {
   const { denominator } = distribution;
   if (denominator <= 0n) {
     throw new RangeError("A positive denominator is required.");
   }
-  const bands = ["success", "cost", "miss"] as const;
+  const bands = ["success", "miss"] as const;
   const parts = bands.map((band, index) => {
     const scaled = distribution[band] * 100n;
     return {
@@ -801,16 +864,14 @@ export function wholeCheckPercents(distribution: CheckProbabilities): PublicChec
   const byBand = new Map(parts.map((part) => [part.band, part.floor]));
   return {
     success: byBand.get("success") ?? 0,
-    cost: byBand.get("cost") ?? 0,
     miss: byBand.get("miss") ?? 0,
   };
 }
 
-// Rules 2 is the only rules set. The parameter stays for callers that carry a
-// stored rules version.
+// The parameter stays for callers that carry a stored rules version.
 export function checkTierForRulesVersion(
   _rulesVersion: number,
-  offer: Pick<CheckOffer, "count" | "sides" | "successAt" | "costAt">,
+  offer: Pick<CheckOffer, "count" | "sides" | "successAt">,
 ): CheckTier | null {
   return checkTierFor(offer);
 }
@@ -822,8 +883,9 @@ export function publicCheckView(
   return {
     id: pending.id,
     tier: checkTierForRulesVersion(pending.rulesVersion, offer),
+    baseTier: offer.baseTier,
+    edge: cloneCheckEdge(offer.edge),
     stake: offer.stake,
-    onCost: offer.onCost,
     onMiss: offer.onMiss,
     backOff: offer.backOff,
     ...(offer.onBackOff !== undefined ? { onBackOff: offer.onBackOff } : {}),

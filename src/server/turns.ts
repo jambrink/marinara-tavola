@@ -24,6 +24,7 @@ import {
   type CheckResult,
   type PendingCheck,
 } from "../core/check.ts";
+import type { CampaignTraits } from "../core/traits.ts";
 import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } from "../core/correction.ts";
 import { skipAncestor, targetCheckWasRevealed } from "../core/history.ts";
 import { deliveredMoveForTurn, type MoveSkipFrom, type MoveTurnKind, type TurnMove } from "../core/moves.ts";
@@ -255,6 +256,8 @@ interface PlanStepResult {
   info: TurnPlanCallInfo;
   draft: PlanDraft | null;
   salvageSummary: string | null;
+  traits: CampaignTraits | null;
+  traitNotices: Notice[];
   planOption: ReducePlanInput | null;
   promptPlan: WorldPlan | null;
 }
@@ -287,6 +290,7 @@ function jobRollView(offer: CheckOffer, roll: TurnRoll, flow: "instant" | "pause
   return {
     checkId: roll.checkId,
     tier: checkTierFor(offer),
+    edge: offer.edge === null ? null : { label: offer.edge.label, kind: offer.edge.kind },
     flow,
     dice: [...roll.dice],
     total: roll.total,
@@ -305,6 +309,8 @@ interface DecisionCallValue {
   status: "check" | "none" | "failed";
   offer?: CheckOffer;
   linkDropped?: boolean;
+  edgeDropped?: boolean;
+  checkDropped?: boolean;
   failureCode?: string;
 }
 
@@ -350,12 +356,15 @@ interface ModelJobResult {
   direction: TurnDirection | null;
   chapterEnd: number | null;
   chapterReplanCopy: ChapterReplanCopy | null;
+  openingTraits: CampaignTraits | null;
   timing: TurnTiming;
 }
 
 interface PlanCallValue {
   draft: PlanDraft;
   salvageSummary: string | null;
+  traits: CampaignTraits | null;
+  traitNotices: Notice[];
 }
 
 interface ReplanCallValue {
@@ -2292,6 +2301,8 @@ export class TurnPipeline {
       let promptSnapshot: WorldSnapshot = ctx.parentSnapshot;
       let openingRecordsPressureId: string | null = null;
       let chapterReplanCopy: ChapterReplanCopy | null = null;
+      let openingTraits: CampaignTraits | null = null;
+      let openingTraitNotices: Notice[] = [];
 
       if (opening) {
         if (ctx.regeneration !== undefined) {
@@ -2309,6 +2320,8 @@ export class TurnPipeline {
           const planStep = await this.runPlanStep(ctx, signal, timing);
           planCall = planStep.info;
           planOption = planStep.planOption;
+          openingTraits = planStep.traits;
+          openingTraitNotices = planStep.traitNotices;
           if (planStep.draft === null) throw new Error("The opening plan did not return a draft.");
           const built = openingPlanFromDraft(planStep.draft, ctx.parentSnapshot.counters.thread + 1);
           effectivePlan = built.plan;
@@ -2527,7 +2540,7 @@ export class TurnPipeline {
         backOff: backOffFacts,
         move: records.move,
         operations: records.operations,
-        notices: [...decisionNotices, ...replanNotices, ...records.notices],
+        notices: [...openingTraitNotices, ...decisionNotices, ...replanNotices, ...records.notices],
         stateAfter: records.snapshot,
         modelMetrics: narrator.metrics,
         records: records.records,
@@ -2537,6 +2550,7 @@ export class TurnPipeline {
         direction,
         chapterEnd: records.chapterEnd,
         chapterReplanCopy,
+        openingTraits,
         timing: {
           requestedAt: timing.requestedAt,
           startedAt: timing.startedAt,
@@ -2623,7 +2637,12 @@ export class TurnPipeline {
         }
         return {
           ok: true,
-          value: { draft: parsed.draft, salvageSummary: parsed.salvageSummary },
+          value: {
+            draft: parsed.draft,
+            salvageSummary: parsed.salvageSummary,
+            traits: parsed.traits,
+            traitNotices: parsed.traitNotices,
+          },
           semanticErrors: [],
         };
       },
@@ -2634,6 +2653,8 @@ export class TurnPipeline {
       info: { status: "created", trigger: "opening", model: modelInfo, failureCode: null },
       draft,
       salvageSummary: outcome.result.salvageSummary,
+      traits: outcome.result.traits,
+      traitNotices: outcome.result.traitNotices,
       planOption: {
         mode: "opening",
         draft,
@@ -3393,6 +3414,8 @@ export class TurnPipeline {
         evaluate: (raw) => {
           const validation = validateCheckDecision(raw, {
             pressures: existingFromSnapshot(snapshot).pressures,
+            traits: ctx.campaign.traits,
+            ...(ctx.action !== null ? { actionKind: ctx.action.kind } : {}),
           });
           if (!validation.ok) {
             return {
@@ -3406,12 +3429,21 @@ export class TurnPipeline {
           if (validation.status === "check") {
             return {
               ok: true,
-              value: { status: "check", offer: validation.offer, linkDropped: validation.linkDropped },
+              value: {
+                status: "check",
+                offer: validation.offer,
+                linkDropped: validation.linkDropped,
+                edgeDropped: validation.edgeDropped,
+              },
               semanticErrors: [],
             };
           }
           if (validation.status === "none") {
-            return { ok: true, value: { status: "none" }, semanticErrors: [] };
+            return {
+              ok: true,
+              value: { status: "none", checkDropped: validation.checkDropped },
+              semanticErrors: [],
+            };
           }
           return {
             ok: true,
@@ -3423,15 +3455,25 @@ export class TurnPipeline {
       const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
       const value = outcome.result;
       if (value.status === "check" && value.offer) {
-        const notices = value.linkDropped
-          ? [
-              makeNotice(
-                "check_link_dropped",
-                "checkDecision.pressureId",
-                "An inactive pressure link was removed.",
-              ),
-            ]
-          : [];
+        const notices: Notice[] = [];
+        if (value.linkDropped) {
+          notices.push(
+            makeNotice(
+              "check_link_dropped",
+              "checkDecision.pressureId",
+              "An inactive pressure link was removed.",
+            ),
+          );
+        }
+        if (value.edgeDropped) {
+          notices.push(
+            makeNotice(
+              "check_edge_dropped",
+              "checkDecision.edge",
+              "An unknown character trait label was ignored.",
+            ),
+          );
+        }
         return {
           info: { status: "check", model: modelInfo, failureCode: null },
           offer: cloneCheckOffer(value.offer),
@@ -3442,7 +3484,9 @@ export class TurnPipeline {
         return {
           info: { status: "none", model: modelInfo, failureCode: null },
           offer: null,
-          notices: [],
+          notices: value.checkDropped
+            ? [makeNotice("check_dropped", "checkDecision.tier", "A routine Say check was dropped.")]
+            : [],
         };
       }
       return {
@@ -3471,6 +3515,28 @@ export class TurnPipeline {
 
   private checkDecisionFailedNotice(): Notice {
     return makeNotice("check_decision_failed", "checkDecision", CHECK_DECISION_FAILED_NOTICE_MESSAGE);
+  }
+
+  // Opening Plan traits are a best-effort queued write after the opening Turn
+  // commits. They are kept only while Campaign traits is still null; a failed
+  // or lost write leaves traits null with no recovery copy or retry.
+  private async writeOpeningTraits(campaignId: string, traits: CampaignTraits): Promise<void> {
+    try {
+      const read = await this.store.readCampaignRecord(campaignId);
+      if (!read.ok) return;
+      if (read.campaign.traits !== null) return;
+      const now = this.now();
+      const updated: Campaign = {
+        ...read.campaign,
+        traits: { strengths: [...traits.strengths], weakness: traits.weakness },
+        updatedAt: now,
+      };
+      const validation = validateCampaignDocument(updated);
+      if (!validation.ok) return;
+      await this.store.updateCampaign(validation.value, read.record.revision, now);
+    } catch {
+      // Traits stay null when this best-effort write fails.
+    }
   }
 
   private async runNarratorStep(
@@ -3905,6 +3971,9 @@ export class TurnPipeline {
       case "committed":
         if (!publication.headMoved) {
           this.logger.warn("Tavola %s indexed an alternative because the head changed.", ctx.kind);
+        }
+        if (ctx.kind === "opening" && result.openingTraits !== null) {
+          await this.writeOpeningTraits(ctx.campaignId, result.openingTraits);
         }
         try {
           await this.createChapterSavePoint(ctx.campaignId, turnValidation.value);

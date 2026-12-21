@@ -13,7 +13,8 @@ export function checkTierFields(tier, overrides = {}) {
     count: row.count,
     sides: row.sides,
     successAt: row.successAt,
-    costAt: row.costAt,
+    baseTier: tier,
+    edge: null,
     backOff: "allowed",
     ...overrides,
   };

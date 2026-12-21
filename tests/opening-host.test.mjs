@@ -8,11 +8,12 @@ import {
   decisionReply,
   openCampaign,
   proseReply,
+  responseOk,
   openingRecordsReply,
   recordsReply,
   scriptedChat,
 } from "./host-kit.mjs";
-import { waitForCondition } from "./fake-host.mjs";
+import { defaultPlanReply, waitForCondition } from "./fake-host.mjs";
 
 const RECORDS_FAILED_MESSAGE =
   "Story saved. Records were not updated for this turn. Use Correct in People, Quests, or Facts, or regenerate the turn in History.";
@@ -369,6 +370,154 @@ test("structural Records failure gets one repair and a repaired response commits
     { attempt: "first", text: rejectedContent, truncated: false },
     { attempt: "repair", text: acceptedContent, truncated: false },
   ]);
+});
+
+test("opening Plan traits are validated, stored best effort, edited in Settings, and invalid traits yield null without repair", async (t) => {
+  let planCalls = 0;
+  let planReply = defaultPlanReply({
+    traits: {
+      strengths: [" charm ", "Charm", "stealth", "trickery", "extra", "bad1"],
+      weakness: "brawling",
+    },
+  });
+  const host = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        plan: () => {
+          planCalls += 1;
+          return responseOk(planReply);
+        },
+      }),
+    },
+  });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  assert.equal(created.campaign.traits, null);
+  const opened = await openCampaign(host, campaignId);
+  assert.equal(planCalls, 1, "invalid and extra trait labels never trigger a Plan repair");
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.deepEqual(detail.body.campaign.traits, {
+    strengths: ["charm", "stealth", "trickery"],
+    weakness: "brawling",
+  });
+  const turn = host.documents.peek(opened.turnId).data;
+  assert.ok(turn.notices.some((notice) => notice.code === "traits_dropped"));
+  assert.equal(turn.planCall.model.repairAttempted, false);
+  assert.equal(
+    detail.body.headTurn.notices.some((notice) => notice.code === "traits_dropped"),
+    false,
+  );
+  const gmTurn = await host.invoke("GET", `/campaigns/${campaignId}/turns/${opened.turnId}?gm=1`);
+  assert.ok(gmTurn.body.gm.notices.some((notice) => notice.code === "traits_dropped"));
+
+  const patched = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: detail.body.revision,
+    traits: { strengths: ["charm", "stealth"], weakness: "brawling" },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  assert.deepEqual(patched.body.campaign.traits, { strengths: ["charm", "stealth"], weakness: "brawling" });
+  const stale = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: detail.body.revision,
+    traits: null,
+  });
+  assert.equal(stale.status, 409);
+  const invalidPatch = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: patched.body.revision,
+    traits: { strengths: ["charm", "charm"], weakness: null },
+  });
+  assert.equal(invalidPatch.status, 400);
+
+  planCalls = 0;
+  planReply = defaultPlanReply({ traits: { strengths: ["bad1"], weakness: null } });
+  const hostInvalid = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        plan: () => {
+          planCalls += 1;
+          return responseOk(planReply);
+        },
+      }),
+    },
+  });
+  const createdInvalid = await createCampaign(hostInvalid);
+  const openedInvalid = await openCampaign(hostInvalid, createdInvalid.campaign.id);
+  assert.equal(planCalls, 1, "invalid traits never trigger a Plan repair");
+  const invalidDetail = await hostInvalid.invoke("GET", `/campaigns/${createdInvalid.campaign.id}`);
+  assert.equal(invalidDetail.body.campaign.traits, null);
+  const invalidTurn = hostInvalid.documents.peek(openedInvalid.turnId).data;
+  assert.equal(invalidTurn.planCall.model.repairAttempted, false);
+  assert.ok(invalidTurn.notices.some((notice) => notice.code === "traits_dropped"));
+
+  let keptExisting = false;
+  const existingHost = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        plan: () => {
+          keptExisting = true;
+          return responseOk(defaultPlanReply({ traits: { strengths: ["charm"], weakness: null } }));
+        },
+      }),
+    },
+  });
+  const existingCreated = await createCampaign(existingHost);
+  const existingId = existingCreated.campaign.id;
+  const existingPatch = await existingHost.invoke("PATCH", `/campaigns/${existingId}`, {
+    expectedRevision: existingCreated.revision,
+    traits: { strengths: ["stealth"], weakness: "brawling" },
+  });
+  assert.equal(existingPatch.status, 200, JSON.stringify(existingPatch.body));
+  await openCampaign(existingHost, existingId);
+  assert.equal(keptExisting, true);
+  const existingDetail = await existingHost.invoke("GET", `/campaigns/${existingId}`);
+  assert.deepEqual(existingDetail.body.campaign.traits, { strengths: ["stealth"], weakness: "brawling" });
+
+  const failHost = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        plan: () => responseOk(defaultPlanReply({ traits: { strengths: ["charm"], weakness: null } })),
+      }),
+    },
+  });
+  const failCreated = await createCampaign(failHost);
+  const failId = failCreated.campaign.id;
+  failHost.documents.faults.add({
+    op: "update",
+    when: (input) => input.id === failId && input.data?.traits != null,
+    mode: "error",
+  });
+  const failOpened = await openCampaign(failHost, failId);
+  assert.equal(failHost.documents.peek(failOpened.turnId).kind, "turn");
+  const failDetail = await failHost.invoke("GET", `/campaigns/${failId}`);
+  assert.equal(failDetail.status, 200, JSON.stringify(failDetail.body));
+  assert.equal(failDetail.body.campaign.traits, null, "a failed traits write leaves traits null");
+
+  const abortedHost = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({
+        plan: () => responseOk(defaultPlanReply({ traits: { strengths: ["charm"], weakness: null } })),
+        narrator: () => {
+          throw new Error("narrator failed before opening commit");
+        },
+      }),
+    },
+  });
+  const abortedCreated = await createCampaign(abortedHost);
+  const abortedStarted = await abortedHost.invoke(
+    "POST",
+    `/campaigns/${abortedCreated.campaign.id}/opening`,
+    {
+      requestId: "req-traits-abort",
+      expectedHeadRequestId: null,
+    },
+  );
+  assert.equal(abortedStarted.status, 202);
+  await waitForCondition(
+    () => abortedHost.service.jobs.getJob(abortedStarted.body.jobId)?.status === "failed",
+    "aborted opening",
+  );
+  const abortedDetail = await abortedHost.invoke("GET", `/campaigns/${abortedCreated.campaign.id}`);
+  assert.equal(abortedDetail.body.campaign.traits, null, "traits are not written before commit");
 });
 
 test("Narrator prompt capacity fails the job before any model call and clears the marker", async (t) => {

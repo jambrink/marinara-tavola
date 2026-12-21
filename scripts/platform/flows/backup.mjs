@@ -122,6 +122,11 @@ export async function runBackupStep(ctx) {
     typeof envelope.campaign?.openingPlan === "string" && envelope.campaign.openingPlan.trim().length > 0,
     "backup campaign pitch is non-empty",
   );
+  assert.deepEqual(
+    envelope.campaign?.traits,
+    { strengths: ["charm", "stealth", "trickery"], weakness: "brawling" },
+    "backup keeps character traits",
+  );
   assert.equal(envelope.campaign?.narratorConnectionId, null, "backup narrator connection id is null");
   assert.equal(envelope.campaign?.recordsConnectionId, null, "backup records connection id is null");
   assert.equal(envelope.campaign?.planConnectionId, null, "backup planning connection id is null");

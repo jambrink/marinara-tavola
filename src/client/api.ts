@@ -1,4 +1,5 @@
-import type { CheckBand, CheckTier, PublicCheckView } from "../core/check.ts";
+import type { CheckBand, CheckEdge, CheckTier, PublicCheckView } from "../core/check.ts";
+import type { CampaignTraits } from "../core/traits.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
 import type { WorldTime } from "../core/world.ts";
@@ -112,6 +113,7 @@ export interface Campaign {
   planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
+  traits?: CampaignTraits | null;
   narratorConnectionId: string | null;
   rulesVersion: number;
   lifecycle: "ready" | "importing";
@@ -400,7 +402,7 @@ export interface TurnPlansPendingCheck {
   tier: CheckTier | null;
   count: number;
   sides: number;
-  thresholds: { successAt: number; costAt: number };
+  thresholds: { successAt: number };
   backOff: "allowed" | "none";
   onBackOff: string | null;
   pressureId: string | null;
@@ -595,6 +597,7 @@ export interface OpeningJobError {
 export interface TurnJobRollView {
   checkId: string;
   tier: CheckTier | null;
+  edge: CheckEdge | null;
   flow: "instant" | "paused";
   dice: number[];
   total: number;
@@ -631,6 +634,7 @@ export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
   planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
+  traits?: CampaignTraits | null;
 }
 
 export function listCampaigns(signal?: AbortSignal): Promise<CampaignListResponse> {

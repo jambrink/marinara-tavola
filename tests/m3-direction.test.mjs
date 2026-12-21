@@ -1311,12 +1311,12 @@ function reduceArc(parent, response = arcResponse(), options = {}) {
 }
 
 const ARC_OFFER = {
-  count: 3,
-  sides: 6,
+  count: 1,
+  sides: 20,
   successAt: 11,
-  costAt: 7,
+  baseTier: "risky",
+  edge: null,
   stake: "Cross the gate",
-  onCost: "Lose the map",
   onMiss: "The guard sees you",
   backOff: "allowed",
 };
@@ -1990,7 +1990,7 @@ test("a pending chapter end ends on a Roll, a Back off, or an instant check act 
   assert.equal(backOff.snapshot.plan.pendingChapterEnd, null);
   assert.equal(backOff.snapshot.plan.closeHow, null);
 
-  const instantOffer = checkTierFields("easy", { stake: "Finish", onCost: "Cost", onMiss: "Miss" });
+  const instantOffer = checkTierFields("easy", { stake: "Finish", onMiss: "Miss" });
   const instant = reduceArc(pendingParent(), arcResponse({ check: instantOffer }));
   assert.equal(instant.ok, true, JSON.stringify(instant));
   assert.equal(instant.chapterEnd, 1);
@@ -2372,7 +2372,7 @@ test("chapter-end move drops leave a valid Turn for deferred and missing stored 
     };
     return snapshot;
   };
-  const easy = checkTierFields("easy", { stake: "Finish", onCost: "Cost", onMiss: "Miss" });
+  const easy = checkTierFields("easy", { stake: "Finish", onMiss: "Miss" });
   const rawRecords = {
     recap: "Recap.",
     usedComplication: false,

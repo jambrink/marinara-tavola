@@ -3,18 +3,23 @@ import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createHash } from "node:crypto";
 import {
+  CHECK_BANDS,
   CHECK_TIERS,
   CHECK_TIER_TABLE,
   bandForTotal,
   checkIdFor,
   checkTierFor,
+  exactCheckDistribution,
   isInstantOffer,
+  isMissBand,
   publicCheckView,
   publicPendingCheck,
   rollActCheck,
   rollCheck,
+  shiftedTier,
   validateCheckOffer,
   validatePendingCheck,
+  wholeCheckPercents,
 } from "../src/core/check.ts";
 import { offerForCheckTier } from "../src/core/decision.ts";
 import { checkTierFields, openingOutcome, actOutcome, rollOutcome, backOffOutcome } from "./core-helpers.mjs";
@@ -87,34 +92,41 @@ function opening() {
   return outcome;
 }
 
-test("check tiers, offer validation, pending validation, and public view hide thresholds", () => {
+test("check tiers are 1d20 rows and offer validation matches a tier exactly", () => {
   assert.deepEqual(CHECK_TIER_TABLE, {
-    routine: { count: 3, sides: 6, successAt: 7, costAt: 5, instant: true },
-    easy: { count: 3, sides: 6, successAt: 9, costAt: 6, instant: true },
-    risky: { count: 3, sides: 6, successAt: 11, costAt: 7, instant: false },
-    hard: { count: 3, sides: 6, successAt: 13, costAt: 9, instant: false },
-    desperate: { count: 3, sides: 6, successAt: 15, costAt: 11, instant: false },
+    routine: { count: 1, sides: 20, successAt: 3, instant: true },
+    easy: { count: 1, sides: 20, successAt: 6, instant: true },
+    risky: { count: 1, sides: 20, successAt: 11, instant: false },
+    hard: { count: 1, sides: 20, successAt: 14, instant: false },
+    desperate: { count: 1, sides: 20, successAt: 17, instant: false },
   });
+  assert.deepEqual([...CHECK_BANDS], ["critical_success", "success", "miss", "critical_miss"]);
   const validOffer = validateCheckOffer({
-    count: 3,
-    sides: 6,
+    count: 1,
+    sides: 20,
     successAt: 11,
-    costAt: 7,
+    baseTier: "risky",
+    edge: null,
     stake: "Cross the gate",
-    onCost: "Lose the map",
     onMiss: "The guard sees you",
     backOff: "allowed",
     pressureId: "pressure:1",
   });
-  assert.equal(validOffer.ok, true);
+  assert.equal(validOffer.ok, true, JSON.stringify(validOffer.errors));
   assert.equal(checkTierFor(validOffer.value), "risky");
+  assert.equal(validOffer.value.baseTier, "risky");
+  assert.equal(validOffer.value.edge, null);
+  assert.equal("costAt" in validOffer.value, false);
+  assert.equal("onCost" in validOffer.value, false);
+  assert.equal(validateCheckOffer({ ...validOffer.value, costAt: 7 }).ok, false);
+  assert.equal(validateCheckOffer({ ...validOffer.value, onCost: "Lose the map" }).ok, false);
+  assert.equal(validateCheckOffer({ ...validOffer.value, successAt: 12 }).ok, false);
   assert.equal(
     validateCheckOffer({
       ...validOffer.value,
       count: 0,
       sides: 1,
       successAt: 1,
-      costAt: 0,
       stake: "x".repeat(301),
     }).ok,
     false,
@@ -125,7 +137,8 @@ test("check tiers, offer validation, pending validation, and public view hide th
     offer: validOffer.value,
     sha256,
   });
-  assert.equal(result.band, bandForTotal(validOffer.value, result.total));
+  assert.equal(result.dice.length, 1);
+  assert.equal(result.band, bandForTotal(validOffer.value, result.total, result.dice));
   const pending = {
     id: checkIdFor(2, RNG2),
     rulesVersion: SAVE_VERSION,
@@ -138,19 +151,117 @@ test("check tiers, offer validation, pending validation, and public view hide th
     true,
   );
   assert.equal(validatePendingCheck({ ...pending, rulesVersion: SAVE_VERSION - 1 }).ok, false);
+  assert.equal(
+    validatePendingCheck({
+      ...pending,
+      result: { ...result, band: result.total === 20 ? "success" : "critical_success" },
+    }).ok,
+    false,
+  );
   const publicView = publicCheckView(pending);
   assert.equal(publicView.tier, "risky");
+  assert.equal(publicView.baseTier, "risky");
+  assert.equal(publicView.edge, null);
   assert.equal(publicView.stake, "Cross the gate");
   assert.equal("successAt" in publicView, false);
   assert.equal("pressureId" in publicView, false);
-  assert.equal(publicView.percent.success + publicView.percent.cost + publicView.percent.miss, 100);
+  assert.equal("onCost" in publicView, false);
+  assert.equal(publicView.percent.success + publicView.percent.miss, 100);
+});
+
+test("d20 boundaries, natural faces, and deterministic single-die rolls hold for every tier", () => {
+  for (const tier of CHECK_TIERS) {
+    const row = CHECK_TIER_TABLE[tier];
+    const offer = checkTierFields(tier, { stake: "S", onMiss: "M" });
+    assert.equal(bandForTotal(row, 1, [1]), "critical_miss", tier);
+    assert.equal(bandForTotal(row, 20, [20]), "critical_success", tier);
+    assert.equal(bandForTotal(row, row.successAt, [row.successAt]), "success", tier);
+    assert.equal(bandForTotal(row, row.successAt - 1, [row.successAt - 1]), "miss", tier);
+    assert.equal(isMissBand("miss"), true);
+    assert.equal(isMissBand("critical_miss"), true);
+    assert.equal(isMissBand("success"), false);
+    assert.equal(isMissBand("critical_success"), false);
+    assert.equal(CHECK_BANDS.includes("cost"), false);
+    const rolled = rollActCheck({ seed: SEED, storyPoint: 2, rngKey: RNG2, offer, sha256 });
+    assert.equal(rolled.result.dice.length, 1, tier);
+    assert.ok(rolled.result.dice[0] >= 1 && rolled.result.dice[0] <= 20, tier);
+    assert.equal(rolled.result.total, rolled.result.dice[0], tier);
+    assert.equal(rolled.result.band, bandForTotal(row, rolled.result.dice[0], rolled.result.dice), tier);
+    assert.deepEqual(rolled, rollActCheck({ seed: SEED, storyPoint: 2, rngKey: RNG2, offer, sha256 }));
+  }
+});
+
+test("check offer validation and result validation reject mismatched tiers, edges, and natural bands", () => {
+  const risky = checkTierFields("risky", { stake: "S", onMiss: "M" });
+  assert.equal(validateCheckOffer({ ...risky, successAt: 12 }).ok, false);
+  assert.equal(validateCheckOffer({ ...risky, baseTier: "hard" }).ok, false);
+  assert.equal(
+    validateCheckOffer({
+      ...risky,
+      baseTier: "hard",
+      successAt: 11,
+      edge: { label: "charm", kind: "strength" },
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateCheckOffer({
+      ...risky,
+      baseTier: "easy",
+      edge: { label: "brawling", kind: "weakness" },
+    }).ok,
+    true,
+  );
+  assert.equal(validateCheckOffer({ ...risky, edge: { label: "charm", kind: "strength" } }).ok, false);
+  assert.equal(validateCheckOffer({ ...risky, edge: { label: "", kind: "strength" } }).ok, false);
+  assert.equal(validateCheckOffer({ ...risky, edge: { label: "bad1", kind: "strength" } }).ok, false);
+  assert.equal(validateCheckOffer({ ...risky, edge: { label: "charm", kind: "trait" } }).ok, false);
+  assert.equal(shiftedTier("routine", "strength"), "routine");
+  assert.equal(shiftedTier("desperate", "weakness"), "desperate");
+  assert.equal(shiftedTier("risky", "strength"), "easy");
+  assert.equal(shiftedTier("easy", "weakness"), "risky");
+  assert.equal(shiftedTier("risky", null), "risky");
+
+  const base = {
+    id: checkIdFor(2, RNG2),
+    rulesVersion: SAVE_VERSION,
+    storyPoint: 2,
+    offer: checkTierFields("easy", { stake: "S", onMiss: "M" }),
+  };
+  const validNatural = { dice: [20], total: 20, band: "critical_success" };
+  assert.equal(validatePendingCheck({ ...base, result: validNatural }).ok, true);
+  assert.equal(
+    validatePendingCheck({ ...base, result: { dice: [20], total: 20, band: "success" } }).ok,
+    false,
+  );
+  assert.equal(
+    validatePendingCheck({
+      ...base,
+      result: { dice: [1], total: 1, band: "miss" },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePendingCheck({
+      ...base,
+      result: { dice: [8], total: 8, band: "critical_success" },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePendingCheck({
+      ...base,
+      result: { dice: [8], total: 8, band: "critical_miss" },
+    }).ok,
+    false,
+  );
+  assert.equal(validatePendingCheck({ ...base, result: { dice: [8], total: 8, band: "miss" } }).ok, false);
 });
 
 test("a decided check offer pre-rolls from the tier and keeps an active pressure link", () => {
   const open = opening();
   const offer = checkTierFields("risky", {
     stake: "Force the lock",
-    onCost: "Lose the map",
     onMiss: "The Warden sees you",
     pressureId: "pressure:1",
   });
@@ -188,7 +299,6 @@ test("an inactive pressure link drops only the link with a non-public notice cod
   };
   const offer = checkTierFields("risky", {
     stake: "Force the lock",
-    onCost: "Cost",
     onMiss: "Miss",
     pressureId: "pressure:1",
   });
@@ -216,7 +326,6 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
   const open = opening();
   const offer = checkTierFields("risky", {
     stake: "Force the lock",
-    onCost: "Cost",
     onMiss: "Miss",
     pressureId: "pressure:1",
   });
@@ -247,7 +356,8 @@ test("Roll reveals the pending result and applies a linked Miss; Back off clears
     decidedCheck: offer,
   });
   assert.equal(actMiss.ok, true);
-  assert.equal(actMiss.snapshot.pendingCheck?.result.band, "miss");
+  assert.equal(isMissBand(actMiss.snapshot.pendingCheck?.result.band ?? ""), true);
+  assert.equal(actMiss.snapshot.pendingCheck?.result.band, "critical_miss");
 
   const roll = rollOutcome({
     raw: records({ usedComplication: false }),
@@ -300,7 +410,6 @@ test("a regenerated act copies the target check state and its offer, dice, and r
   const open = opening();
   const offer = checkTierFields("risky", {
     stake: "Force the lock",
-    onCost: "Cost",
     onMiss: "Miss",
   });
   const outcome = actOutcome({
@@ -360,7 +469,6 @@ test("a regenerated act keeps the copied pressure link and does not freeze unrel
   const open = opening();
   const offer = checkTierFields("risky", {
     stake: "Force the lock",
-    onCost: "Cost",
     onMiss: "Miss",
     pressureId: "pressure:1",
   });
@@ -418,7 +526,7 @@ test("corrections preserve a pending check byte-for-byte", () => {
     rulesVersion: SAVE_VERSION,
     seed: SEED,
     sha256,
-    decidedCheck: checkTierFields("risky", { stake: "S", onCost: "C", onMiss: "M" }),
+    decidedCheck: checkTierFields("risky", { stake: "S", onMiss: "M" }),
   });
   assert.equal(outcome.ok, true);
   const applied = applyCorrection(outcome.snapshot, [
@@ -428,19 +536,24 @@ test("corrections preserve a pending check byte-for-byte", () => {
   assert.deepEqual(applied.snapshot.pendingCheck, outcome.snapshot.pendingCheck);
 });
 
-test("five check tiers expose exact whole percents and instant flags", () => {
+test("five check tiers expose exact two-bucket percents and instant flags", () => {
   const expected = {
-    routine: { instant: true, percent: { success: 91, cost: 7, miss: 2 } },
-    easy: { instant: true, percent: { success: 74, cost: 21, miss: 5 } },
-    risky: { instant: false, percent: { success: 50, cost: 41, miss: 9 } },
-    hard: { instant: false, percent: { success: 26, cost: 48, miss: 26 } },
-    desperate: { instant: false, percent: { success: 9, cost: 41, miss: 50 } },
+    routine: { instant: true, percent: { success: 90, miss: 10 }, counts: [18, 2] },
+    easy: { instant: true, percent: { success: 75, miss: 25 }, counts: [15, 5] },
+    risky: { instant: false, percent: { success: 50, miss: 50 }, counts: [10, 10] },
+    hard: { instant: false, percent: { success: 35, miss: 65 }, counts: [7, 13] },
+    desperate: { instant: false, percent: { success: 20, miss: 80 }, counts: [4, 16] },
   };
   assert.deepEqual([...CHECK_TIERS], ["routine", "easy", "risky", "hard", "desperate"]);
   for (const tier of CHECK_TIERS) {
-    const offer = checkTierFields(tier, { stake: "S", onCost: "C", onMiss: "M" });
+    const offer = checkTierFields(tier, { stake: "S", onMiss: "M" });
     assert.equal(CHECK_TIER_TABLE[tier].instant, expected[tier].instant, tier);
     assert.equal(isInstantOffer(offer), expected[tier].instant, tier);
+    const distribution = exactCheckDistribution(offer);
+    assert.equal(distribution.denominator, 20n, tier);
+    assert.equal(distribution.success, BigInt(expected[tier].counts[0]), tier);
+    assert.equal(distribution.miss, BigInt(expected[tier].counts[1]), tier);
+    assert.deepEqual(wholeCheckPercents(distribution), expected[tier].percent, tier);
     const pending = {
       id: checkIdFor(2, RNG2),
       rulesVersion: SAVE_VERSION,
@@ -454,8 +567,8 @@ test("five check tiers expose exact whole percents and instant flags", () => {
 });
 
 test("check offer validation covers backOff and onBackOff for stored offers", () => {
-  const risky = checkTierFields("risky", { stake: "S", onCost: "C", onMiss: "M" });
-  const easy = checkTierFields("easy", { stake: "S", onCost: "C", onMiss: "M" });
+  const risky = checkTierFields("risky", { stake: "S", onMiss: "M" });
+  const easy = checkTierFields("easy", { stake: "S", onMiss: "M" });
   const accepted = validateCheckOffer({ ...risky, onBackOff: "Lose the lantern." });
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
   assert.equal(accepted.value.backOff, "allowed");
@@ -472,7 +585,7 @@ test("check offer validation covers backOff and onBackOff for stored offers", ()
 });
 
 test("rollActCheck derives the check id and rolls deterministically with the injected hash", () => {
-  const offer = checkTierFields("easy", { stake: "S", onCost: "C", onMiss: "M" });
+  const offer = checkTierFields("easy", { stake: "S", onMiss: "M" });
   let hashCalls = 0;
   const countingHash = (value) => {
     hashCalls += 1;
@@ -511,82 +624,138 @@ test("applyLinkedMissEffect advances the linked pressure once with the check id 
   };
   const offer = checkTierFields("easy", {
     stake: "S",
-    onCost: "C",
     onMiss: "M",
     pressureId: "pressure:1",
   });
   const checkId = checkIdFor(3, RNG2);
-  applyLinkedMissEffect(state, {
-    checkId,
-    offer,
-    result: { dice: [1, 1, 1], total: 3, band: "miss" },
-    storyPoint: 3,
-    rules: RULES,
-  });
-  assert.deepEqual(state.pressures[0].clock, { segments: 4, filled: 2 });
-  assert.equal(state.causeLog.length, 1);
-  assert.deepEqual(state.causeLog[0], {
-    storyPoint: 3,
-    pressureId: "pressure:1",
-    ref: checkId,
-    cause: "check_miss",
-    filled: 2,
-    segments: 4,
-  });
-  applyLinkedMissEffect(state, {
-    checkId,
-    offer,
-    result: { dice: [6, 6, 6], total: 18, band: "success" },
-    storyPoint: 3,
-    rules: RULES,
-  });
-  assert.deepEqual(state.pressures[0].clock, { segments: 4, filled: 2 });
+  for (const band of ["critical_success", "success"]) {
+    applyLinkedMissEffect(state, {
+      checkId,
+      offer,
+      result: { dice: [band === "success" ? 10 : 20], total: band === "success" ? 10 : 20, band },
+      storyPoint: 3,
+      rules: RULES,
+    });
+    assert.deepEqual(state.pressures[0].clock, { segments: 4, filled: 1 }, band);
+    assert.equal(state.causeLog.length, 0, band);
+  }
+  for (const result of [
+    { dice: [5], total: 5, band: "miss" },
+    { dice: [1], total: 1, band: "critical_miss" },
+  ]) {
+    const before = state.causeLog.length;
+    applyLinkedMissEffect(state, {
+      checkId,
+      offer,
+      result,
+      storyPoint: 3,
+      rules: RULES,
+    });
+    assert.equal(state.causeLog.length, before + 1, result.band);
+    const entry = state.causeLog.at(-1);
+    assert.deepEqual(entry, {
+      storyPoint: 3,
+      pressureId: "pressure:1",
+      ref: checkId,
+      cause: "check_miss",
+      filled: 1 + before + 1,
+      segments: 4,
+    });
+  }
+  assert.equal(state.pressures[0].clock.filled, 3);
 });
 
-test("offerForCheckTier omits onBackOff on instant offers and keeps paused values", () => {
+test("offerForCheckTier applies edge shifts, clamps, and forced instant rules", () => {
   const rows = [
     {
-      tier: "routine",
+      baseTier: "routine",
+      edge: null,
       backOff: undefined,
       onBackOff: "Drop the coin.",
+      wantTier: "routine",
       wantBackOff: "allowed",
       wantCost: undefined,
     },
     {
-      tier: "easy",
+      baseTier: "easy",
+      edge: null,
       backOff: "none",
       onBackOff: "Drop the coin.",
+      wantTier: "easy",
       wantBackOff: "allowed",
       wantCost: undefined,
     },
     {
-      tier: "risky",
+      baseTier: "risky",
+      edge: null,
       backOff: "allowed",
       onBackOff: "Lose the deposit.",
+      wantTier: "risky",
       wantBackOff: "allowed",
       wantCost: "Lose the deposit.",
     },
     {
-      tier: "desperate",
+      baseTier: "desperate",
+      edge: null,
       backOff: "none",
       onBackOff: "Drop the coin.",
+      wantTier: "desperate",
+      wantBackOff: "none",
+      wantCost: undefined,
+    },
+    {
+      baseTier: "routine",
+      edge: { label: "charm", kind: "strength" },
+      backOff: "none",
+      onBackOff: "Drop the coin.",
+      wantTier: "routine",
+      wantBackOff: "allowed",
+      wantCost: undefined,
+    },
+    {
+      baseTier: "desperate",
+      edge: { label: "brawling", kind: "weakness" },
+      backOff: "allowed",
+      onBackOff: "Drop the coin.",
+      wantTier: "desperate",
+      wantBackOff: "allowed",
+      wantCost: "Drop the coin.",
+    },
+    {
+      baseTier: "risky",
+      edge: { label: "charm", kind: "strength" },
+      backOff: "none",
+      onBackOff: "Drop the coin.",
+      wantTier: "easy",
+      wantBackOff: "allowed",
+      wantCost: undefined,
+    },
+    {
+      baseTier: "easy",
+      edge: { label: "brawling", kind: "weakness" },
+      backOff: "none",
+      onBackOff: "Drop the coin.",
+      wantTier: "risky",
       wantBackOff: "none",
       wantCost: undefined,
     },
   ];
   for (const row of rows) {
     const offer = offerForCheckTier({
-      tier: row.tier,
+      baseTier: row.baseTier,
+      edge: row.edge,
       stake: "S",
-      onCost: "C",
       onMiss: "M",
       ...(row.backOff !== undefined ? { backOff: row.backOff } : {}),
       onBackOff: row.onBackOff,
     });
-    assert.equal(offer.backOff, row.wantBackOff, row.tier);
-    assert.equal(offer.onBackOff, row.wantCost, row.tier);
-    assert.equal("onBackOff" in offer, row.wantCost !== undefined, row.tier);
+    assert.equal(checkTierFor(offer), row.wantTier, row.baseTier);
+    assert.equal(offer.baseTier, row.baseTier);
+    assert.deepEqual(offer.edge, row.edge);
+    assert.equal(offer.backOff, row.wantBackOff, row.baseTier);
+    assert.equal(offer.onBackOff, row.wantCost, row.baseTier);
+    assert.equal("onBackOff" in offer, row.wantCost !== undefined, row.baseTier);
     const validated = validateCheckOffer(offer);
-    assert.equal(validated.ok, true, `${row.tier}: ${JSON.stringify(validated.errors)}`);
+    assert.equal(validated.ok, true, `${row.baseTier}: ${JSON.stringify(validated.errors)}`);
   }
 });

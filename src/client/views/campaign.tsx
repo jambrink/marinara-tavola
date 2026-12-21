@@ -12,7 +12,6 @@ import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
   applyCorrectionFieldChange,
   buildCorrectionEdit,
-  checkBandLabel,
   checkTierLabel,
   clipText,
   clientError,
@@ -38,6 +37,7 @@ import {
   parseCorrectionDrafts,
   plansForHead,
   playerPresentLabel,
+  playerTraitsLine,
   pressureCorrectionBaseValues,
   pressureDisplayName,
   recentCauseEntries,
@@ -51,6 +51,7 @@ import {
   type MappedError,
   type PendingCorrectionSave,
 } from "../pure.ts";
+import type { CampaignTraits } from "../../core/traits.ts";
 import { ErrorBox, PitchHistorySection } from "./shared.tsx";
 
 export type CampaignTab = "people" | "quests" | "world" | "facts";
@@ -293,6 +294,7 @@ export function CampaignView({
   onGmNotesChange,
   openingPlan = null,
   playerName = null,
+  traits = null,
   locked = false,
   onRefreshHead,
   onAnnounce,
@@ -305,6 +307,7 @@ export function CampaignView({
   onGmNotesChange: (enabled: boolean) => void;
   openingPlan?: string | null;
   playerName?: string | null;
+  traits?: CampaignTraits | null;
   locked?: boolean;
   onRefreshHead: () => Promise<CampaignDetailResponse | null>;
   onAnnounce: (message: string) => void;
@@ -834,6 +837,7 @@ export function CampaignView({
               <p data-testid="carrying-line">
                 <span className="tavola-label">Carrying:</span> {carryingSummary(snapshot.facts)}
               </p>
+              <p data-testid="traits-line">{playerTraitsLine(traits)}</p>
               {renderCorrection("scene", "", {
                 location: snapshot.scene.location,
                 presentIds: snapshot.scene.presentIds.join(", "),
@@ -897,10 +901,6 @@ export function CampaignView({
                     <p data-testid="gm-check-threshold-success">
                       <span className="tavola-label">Success at:</span>{" "}
                       {currentPlans.pendingCheck.thresholds.successAt} or higher
-                    </p>
-                    <p data-testid="gm-check-threshold-cost">
-                      <span className="tavola-label">{checkBandLabel("cost")} at:</span>{" "}
-                      {currentPlans.pendingCheck.thresholds.costAt} or higher
                     </p>
                     <p data-testid="gm-check-back-off">
                       Back off: {currentPlans.pendingCheck.backOff === "none" ? "not allowed" : "allowed"}

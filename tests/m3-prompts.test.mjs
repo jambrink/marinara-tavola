@@ -12,6 +12,9 @@ import {
   buildReplanMessages,
   CHILD_SAFETY_RULE,
   DECISION_SYSTEM_TEXT,
+  outcomeDirection,
+  resultLabel,
+  resultText,
   fitDecisionMessages,
   fitGuidedProposeMessages,
   fitGuidedRefineMessages,
@@ -63,6 +66,7 @@ function campaign(overrides = {}) {
     planConnectionId: null,
     openingPlan: "A flooded quay where the lock guild holds the only key.",
     storeRawModelOutput: true,
+    traits: null,
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: SAVE_VERSION,
@@ -199,12 +203,12 @@ function snapshot(overrides = {}) {
 }
 
 const OFFER = {
-  count: 3,
-  sides: 6,
-  successAt: 9,
-  costAt: 6,
+  count: 1,
+  sides: 20,
+  successAt: 6,
+  baseTier: "easy",
+  edge: null,
   stake: "Cross the gate",
-  onCost: "You lose the map",
   onMiss: "The guard sees you",
 };
 
@@ -356,15 +360,37 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     assert.ok(text.length <= cap, `${name} ${text.length} <= ${cap}`);
     assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
   }
-  assert.equal(DECISION_SYSTEM_TEXT.length, 2753);
-  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3000);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 3381);
+  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5200);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
+  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3450);
+  assert.equal(PROMPT_SYSTEM_CAPS.plan, 3700);
+  assert.equal(PLAN_SYSTEM_TEXT.length, 3329);
   for (const description of [
     '"stake": "what your action tries to get, at most 300 characters"',
-    '"onCost": "the cost you face if it partly succeeds, at most 300 characters"',
-    '"onMiss": "what happens to you if it misses, at most 300 characters"',
+    '"onMiss": "what goes wrong and how the situation changes, at most 300 characters"',
+    '"edge": "listed strength or weakness, optional"',
   ]) {
     assert.ok(DECISION_SYSTEM_TEXT.includes(description), description);
   }
+  assert.equal(DECISION_SYSTEM_TEXT.includes("onCost"), false);
+  assert.equal(DECISION_SYSTEM_TEXT.includes("Rolls can be common"), false);
+  for (const line of [
+    "- Questions, small talk, compliments, looking, waiting, ordinary movement, routine preparation, and requests the person would grant anyway need no roll.",
+    "- A social roll needs a deliberate try to change a resisting mind (persuade, lie, bluff, threaten, bargain, charm), with an outcome that changes something, even trust, standing, a promise, information, or access. Treat an evident bluff or cover story as persuasion.",
+    "Pick the tier from what the player description and story show about the player character's skills, gear, help, and preparation, against the opposition and conditions, as if no listed strength or weakness applied:",
+    "edge: then name the one listed strength or weakness that clearly applies to this action, copied exactly, or omit it. Code shifts the tier.",
+    'onMiss: you do not get the stake, and the situation changes: you pay a price, lose time or position, or face a new problem. Never only "nothing happens" or "try again". There is no partial success. Never undo progress earned earlier unless it is the stake.',
+  ]) {
+    assert.equal(DECISION_SYSTEM_TEXT.includes(line), true, line);
+  }
+  assert.equal(
+    PLAN_SYSTEM_TEXT.includes(
+      "- traits (opening only): {strengths:[2-3 short labels], weakness?} from the player description only, such as charm, stealth, trickery. No numbers.",
+    ),
+    true,
+  );
+  assert.equal(PLAN_SYSTEM_TEXT.includes('"traits"?:{"strengths":[string],"weakness"?:string}'), true);
   const errors = Array.from({ length: 40 }, (_, index) => ({
     path: `field${index}`,
     code: "bad",
@@ -1091,7 +1117,7 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.equal(decisionText.includes("Closed fact."), false);
   assert.match(
     decision[0].content,
-    /Stake, cost, miss, and back-off text must address the player character as you or your/,
+    /Stake, miss, and back-off text must address the player character as you or your/,
   );
   assert.match(decision[0].content, /"backOff": "allowed\|none"/);
   assert.equal(decision[0].content.endsWith(CHILD_SAFETY_RULE), true);
@@ -1184,17 +1210,15 @@ test("Narrator second-person rule is protected core in every Narrator form and a
   const state = snapshot();
   const pausedOffer = checkTierFields("risky", {
     stake: "Cross the gate",
-    onCost: "You lose the map",
     onMiss: "The guard sees you",
     backOff: "allowed",
     onBackOff: "The gate stays shut",
   });
   const instantOffer = checkTierFields("easy", {
     stake: "Lift the purse",
-    onCost: "Lose the coin",
     onMiss: "A cry goes up",
   });
-  const result = { dice: [3, 1, 1], total: 5, band: "miss" };
+  const result = { dice: [5], total: 5, band: "miss" };
 
   const rows = [
     {
@@ -1893,10 +1917,9 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
   const state = snapshot();
   const easyOffer = checkTierFields("easy", {
     stake: "Lift the purse",
-    onCost: "Lose the coin",
     onMiss: "A cry goes up",
   });
-  const result = { dice: [3, 1, 1], total: 5, band: "miss" };
+  const result = { dice: [5], total: 5, band: "miss" };
 
   const instant = buildNarratorMessages({
     campaign: campaignDoc,
@@ -1912,13 +1935,12 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
   assert.match(instant, /Stake: Lift the purse/);
   assert.match(
     instant,
-    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. Include the stated cost or miss\. Do not mention dice\./,
+    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. The action does not achieve the stake\. Include the stated miss\. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach\. Do not take away what the player character earned before this action unless the stake names it\. Do not mention dice\./,
   );
   assert.equal(instant.includes("ROLL NEEDED"), false);
 
   const forcedOffer = checkTierFields("desperate", {
     stake: "Outrun the guard",
-    onCost: "Cost",
     onMiss: "Miss",
     backOff: "none",
   });
@@ -1935,7 +1957,6 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
 
   const backOffer = checkTierFields("risky", {
     stake: "Slip past",
-    onCost: "Cost",
     onMiss: "Miss",
     backOff: "allowed",
     onBackOff: "The fence keeps your deposit.",
@@ -1950,7 +1971,6 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
   assert.match(backOff, /Cost of pulling back \(established\): The fence keeps your deposit\. Include it\./);
   const backOfferFree = checkTierFields("risky", {
     stake: "Slip past",
-    onCost: "Cost",
     onMiss: "Miss",
   });
   const backOffFree = buildNarratorMessages({
@@ -2002,4 +2022,129 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
     plan: state.plan,
   }).at(-1).content;
   assert.equal(recordsBackOffFree.includes("Cost of pulling back"), false);
+});
+
+test("d20 result labels, outcome directions, Records text, history labels, and hidden miss tails are exact", () => {
+  const campaignDoc = campaign();
+  const state = snapshot();
+  const offer = checkTierFields("risky", {
+    stake: "Lift the purse",
+    onMiss: "A cry goes up",
+    pressureId: "pressure:1",
+  });
+  const directions = {
+    critical_success:
+      "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Do not reveal a secret, resolve a quest, skip a scene, invent gear, cancel an established danger, or choose for the player.",
+    success: "Achieve the stake cleanly.",
+    miss: "The action does not achieve the stake. Include the stated miss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach. Do not take away what the player character earned before this action unless the stake names it.",
+    critical_miss:
+      "The action does not achieve the stake. Include the stated miss and make that setback worse in one fitting, visible way, in proportion to the tier; for routine or easy, keep it small and local. Leave a new problem or a new way forward; do not add a second complication. Do not take away what the player character earned before this action unless the stake names it.",
+  };
+  const labels = {
+    critical_success: "Critical success",
+    success: "Success",
+    miss: "Miss",
+    critical_miss: "Critical miss",
+  };
+  const results = {
+    critical_success: "Critical success",
+    success: "Success",
+    miss: "Miss: A cry goes up",
+    critical_miss: "Critical miss: A cry goes up",
+  };
+  for (const band of ["critical_success", "success", "miss", "critical_miss"]) {
+    assert.equal(resultLabel(band), labels[band], band);
+    assert.equal(resultText(band, offer), results[band], band);
+    assert.equal(outcomeDirection(band), directions[band], band);
+    const result = { dice: [10], total: 10, band };
+    const instant = buildNarratorMessages({
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "do", text: "Lift the purse." },
+      roll: { offer, result },
+    }).at(-1).content;
+    assert.ok(
+      instant.includes(
+        `PLAYER ACTION (Do): Lift the purse.\nRESULT (established): ${results[band]}\nStake: Lift the purse\nThe check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. ${directions[band]} Do not mention dice.`,
+      ),
+      `instant ${band}`,
+    );
+    const roll = buildNarratorMessages({
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      roll: { offer, result },
+    }).at(-1).content;
+    assert.ok(
+      roll.includes(
+        `RESULT (established): ${results[band]}\nStake: Lift the purse\nNarrate the outcome. ${directions[band]} Do not mention dice.`,
+      ),
+      `roll ${band}`,
+    );
+    const records = buildRecordsMessages({
+      kind: "records",
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      prose: "You lift the purse.",
+      action: { kind: "do", text: "Lift the purse." },
+      roll: { offer, result },
+    }).at(-1).content;
+    assert.ok(records.includes(`Resolved check: ${results[band]}. Stake: Lift the purse`), `records ${band}`);
+    assert.equal(records.includes(directions[band]), false, `records no direction ${band}`);
+    const history = buildNarratorMessages({
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      recentTurns: [
+        {
+          storyPoint: 4,
+          prose: "Earlier prose.",
+          recap: "Earlier recap.",
+          rollBand: band,
+        },
+      ],
+      action: { kind: "do", text: "Continue." },
+    });
+    assert.ok(
+      history.some((message) => message.content === `RESULT (established): ${labels[band]}`),
+      `history label ${band}`,
+    );
+    const tail = buildNarratorMessages({
+      campaign: campaignDoc,
+      snapshot: { ...state, pressures: state.pressures.map((p) => ({ ...p, status: "active" })) },
+      opening: false,
+      recentTurns: [],
+      roll: { offer, result },
+    }).at(-1).content;
+    if (band === "miss" || band === "critical_miss") {
+      assert.ok(tail.includes("Hidden Miss effect:"), `miss tail ${band}`);
+    } else {
+      assert.equal(tail.includes("Hidden Miss effect:"), false, `no miss tail ${band}`);
+    }
+  }
+
+  const traitsDoc = campaign({
+    traits: { strengths: ["charm", "stealth", "trickery"], weakness: "brawling" },
+  });
+  const decisionInput = {
+    kind: "decision",
+    campaign: traitsDoc,
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "say", text: "Bluff the guard." },
+  };
+  const decisionText = buildDecisionMessages(decisionInput)
+    .map((message) => message.content)
+    .join("\n");
+  assert.ok(
+    decisionText.includes("Character traits: strengths: charm, stealth, trickery; weakness: brawling"),
+  );
+  const noneText = buildDecisionMessages({ ...decisionInput, campaign: campaign() })
+    .map((message) => message.content)
+    .join("\n");
+  assert.ok(noneText.includes("Character traits: none"));
 });

@@ -12,12 +12,30 @@ import {
 import { renderPitch } from "../../../src/core/setup.ts";
 import {
   CHECK_BAND_LABELS,
+  CHECK_NATURAL_NOTE,
   CHECK_RULES_VERSION,
+  CHECK_TIER_TABLE,
   checkIdFor,
   publicCheckView,
   rollCheck,
 } from "../../../src/core/check.ts";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
+
+function offerForScriptedDecision(decision) {
+  return offerForCheckTier({
+    baseTier: decision.tier,
+    edge: null,
+    stake: decision.stake,
+    onMiss: decision.onMiss,
+    ...(decision.backOff !== undefined ? { backOff: decision.backOff } : {}),
+    ...(decision.onBackOff !== undefined ? { onBackOff: decision.onBackOff } : {}),
+    ...(decision.pressureId !== undefined ? { pressureId: decision.pressureId } : {}),
+  });
+}
+
+function d20FaceText(die) {
+  return die === 1 || die === 20 ? `natural ${die} on d20` : `${die} on d20`;
+}
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { delay, restartEngine, sha256Hex } from "../support.mjs";
 import {
@@ -805,6 +823,11 @@ export async function runStoryStep(ctx) {
     "World shows the Carrying list",
   );
   assert.equal(
+    await ui.textOf("traits-line"),
+    "Strengths: charm, stealth, trickery. Weakness: brawling",
+    "World shows the character traits line",
+  );
+  assert.equal(
     ((await element.locator('[data-testid="world-gm-notes-hint"]').textContent()) ?? "").trim(),
     "Turn on GM notes to correct pressures.",
     "World shows the GM notes hint while GM notes is off",
@@ -1147,7 +1170,7 @@ export async function runStoryStep(ctx) {
     "check 1 provider scenarios",
   );
 
-  const check1Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkRoll);
+  const check1Offer = offerForScriptedDecision(SCRIPTED_DECISIONS.checkRoll);
   const check1CheckId = checkIdFor(check1StoryPoint, deriveRngKey(seed, check1TurnId));
   const expectedCheck1Result = rollCheck({
     seed,
@@ -1187,10 +1210,15 @@ export async function runStoryStep(ctx) {
   );
   assert.equal(await ui.textOf("check-action"), `Your action: ${check1Text}`, "check panel action line");
   assert.equal(await ui.textOf("check-tier"), "Risky", "check panel tier");
+  assert.equal(
+    await ui.textOf("check-target"),
+    `d20, needs ${CHECK_TIER_TABLE.risky.successAt}+`,
+    "check panel target line",
+  );
   assert.equal(await ui.textOf("check-stake"), check1Offer.stake, "UI stake");
+  assert.equal(await ui.textOf("check-natural-note"), CHECK_NATURAL_NOTE, "check panel natural note");
   const bandExpectations = [
     { key: "success", label: "Success", detail: null },
-    { key: "cost", label: "Partial success", detail: check1Offer.onCost },
     { key: "miss", label: "Miss", detail: check1Offer.onMiss },
   ];
   for (const entry of bandExpectations) {
@@ -1210,7 +1238,14 @@ export async function runStoryStep(ctx) {
       );
     }
   }
-  for (const removedTestId of ["check-formula", "check-success-at", "check-cost-at", "check-pressure"]) {
+  for (const removedTestId of [
+    "check-formula",
+    "check-success-at",
+    "check-cost-at",
+    "check-pressure",
+    "check-label-cost",
+    "check-detail-cost",
+  ]) {
     assert.equal(
       await element.locator(`[data-testid="${removedTestId}"]`).count(),
       0,
@@ -1218,6 +1253,7 @@ export async function runStoryStep(ctx) {
     );
   }
   const checkPanelText = await element.locator('[data-testid="pending-check"]').innerText();
+  assert.equal(checkPanelText.includes("Partial success"), false, "check panel has no partial band");
   assert.equal(/pressure:\d+/u.test(checkPanelText), false, "check panel hides pressure ids");
   for (const pressureName of ["The Rising Tide", "The Dark Tower", "The Missing Ferry"]) {
     assert.equal(checkPanelText.includes(pressureName), false, "check panel hides pressure names");
@@ -1267,8 +1303,8 @@ export async function runStoryStep(ctx) {
     mustBeVisible: [
       '[data-testid="check-action"]',
       '[data-testid="check-bands"]',
-      '[data-testid="check-label-cost"]',
-      '[data-testid="check-detail-cost"]',
+      '[data-testid="check-target"]',
+      '[data-testid="check-natural-note"]',
       '[data-testid="check-roll"]',
       '[data-testid="check-back-off"]',
     ],
@@ -1390,7 +1426,7 @@ export async function runStoryStep(ctx) {
     ["checkBackOff", "checkBackOff", "checkBackOff"],
     "check 2 provider scenarios",
   );
-  const check2Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkBackOff);
+  const check2Offer = offerForScriptedDecision(SCRIPTED_DECISIONS.checkBackOff);
   const check2CheckId = checkIdFor(check2StoryPoint, deriveRngKey(seed, check2TurnId));
   const expectedCheck2Public = publicCheckView({
     id: check2CheckId,
@@ -1416,7 +1452,16 @@ export async function runStoryStep(ctx) {
     `${expectedCheck2Public.percent.miss}%`,
     "second check miss percent",
   );
-  assert.equal(await ui.textOf("check-label-cost"), "Partial success", "second check cost label");
+  assert.equal(
+    await ui.textOf("check-target"),
+    `d20, needs ${CHECK_TIER_TABLE.desperate.successAt}+`,
+    "second check target line",
+  );
+  assert.equal(
+    await element.locator('[data-testid="check-label-cost"]').count(),
+    0,
+    "second check has no partial band",
+  );
   assert.equal(
     await element.locator('[data-testid="ideas"]').count(),
     0,
@@ -1535,7 +1580,7 @@ export async function runStoryStep(ctx) {
     ["checkForced", "checkForced", "checkForced"],
     "forced check provider scenarios",
   );
-  const check3Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkForced);
+  const check3Offer = offerForScriptedDecision(SCRIPTED_DECISIONS.checkForced);
   assert.equal(check3Offer.backOff, "none", "forced check offer disallows Back off");
   const check3CheckId = checkIdFor(check3StoryPoint, deriveRngKey(seed, check3TurnId));
   const expectedCheck3Result = rollCheck({
@@ -1566,6 +1611,11 @@ export async function runStoryStep(ctx) {
   assertNoHiddenKeys(check3View, HIDDEN_CHECK_KEYS, "check 3 turn view");
   assert.equal(await ui.textOf("check-action"), `Your action: ${check3Text}`, "forced check action line");
   assert.equal(await ui.textOf("check-tier"), "Hard", "forced check tier");
+  assert.equal(
+    await ui.textOf("check-target"),
+    `d20, needs ${CHECK_TIER_TABLE.hard.successAt}+`,
+    "forced check target line",
+  );
   assert.equal(
     await element.locator('[data-testid="check-back-off"]').count(),
     0,
@@ -1671,7 +1721,7 @@ export async function runStoryStep(ctx) {
   assert.deepEqual(check4Ui.requestBody?.action, { kind: "do", text: check4Text }, "check 4 payload");
   await element.locator('[data-testid="act-running"]').waitFor({ state: "visible", timeout: 10_000 });
   await element.locator('[data-testid="job-roll"]').waitFor({ state: "visible", timeout: 10_000 });
-  const check4Offer = offerForCheckTier(SCRIPTED_DECISIONS.checkInstant);
+  const check4Offer = offerForScriptedDecision(SCRIPTED_DECISIONS.checkInstant);
   assert.equal(check4Offer.backOff, "allowed", "instant check offer allows Back off");
   assert.equal("onBackOff" in check4Offer, false, "instant check offer carries no back off cost");
   const check4CheckId = checkIdFor(check4StoryPoint, deriveRngKey(seed, check4TurnId));
@@ -1682,7 +1732,7 @@ export async function runStoryStep(ctx) {
     sha256: sha256Hex,
   });
   const expectedCheck4BandLabel = CHECK_BAND_LABELS[expectedCheck4Result.band];
-  const expectedCheck4RollLine = `Easy roll: ${expectedCheck4Result.dice.join(" + ")} = ${expectedCheck4Result.total} — ${expectedCheck4BandLabel}`;
+  const expectedCheck4RollLine = `Easy roll: ${d20FaceText(expectedCheck4Result.dice[0])} (needs ${CHECK_TIER_TABLE.easy.successAt}+) — ${expectedCheck4BandLabel}`;
   assert.equal(
     ((await element.locator('[data-testid="job-roll"]').textContent()) ?? "").trim(),
     expectedCheck4RollLine,
@@ -1705,6 +1755,7 @@ export async function runStoryStep(ctx) {
   );
   assert.equal(check4JobRoll.flow, "instant", "instant job roll flow");
   assert.equal(check4JobRoll.tier, "easy", "instant job roll tier");
+  assert.equal(check4JobRoll.edge, null, "instant job roll has no edge");
   assert.equal(check4JobRoll.checkId, check4CheckId, "instant job roll check id");
   assert.deepEqual(check4JobRoll.dice, expectedCheck4Result.dice, "instant job roll dice");
   assert.equal(check4JobRoll.total, expectedCheck4Result.total, "instant job roll total");

@@ -60,11 +60,18 @@ import {
   campaignStateLabel,
   campaignToDraft,
   changedCampaignFields,
+  CHECK_NATURAL_LINE,
   checkBandLabel,
   checkDecisionStatusLabel,
-  DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
+  checkEdgeShiftLine,
+  checkTargetText,
   checkTierLabel,
   choiceKindLabel,
+  buildSettingsTraitsPatch,
+  parseSettingsTraitsInput,
+  playerTraitsLine,
+  traitsToSettingsInput,
+  DEFAULT_CAMPAIGN_CONTENT_BOUNDARIES,
   pendingCheckBackOffAllowed,
   pendingCheckBackOffNotice,
   rollLineText,
@@ -2428,10 +2435,9 @@ test("pending check blocks ordinary actions and exposes only resolution availabi
   assert.equal(resolutionActionAvailable({ ...resolution, hasHeadRequestId: false }), false);
 });
 
-test("the check panel shows band labels, whole percentages, and cost and miss text", () => {
+test("the check panel shows two d20 rows, whole percentages, target, and natural note", () => {
   const rows = publicCheckRows({
-    percent: { success: 50, cost: 41, miss: 9 },
-    onCost: "You drop the lantern.",
+    percent: { success: 50, miss: 50 },
     onMiss: "The guard hears you.",
   });
   assert.deepEqual(rows, [
@@ -2443,17 +2449,10 @@ test("the check panel shows band labels, whole percentages, and cost and miss te
       detail: "",
     },
     {
-      key: "cost",
-      label: "Partial success",
-      percent: 41,
-      percentText: "41%",
-      detail: "You drop the lantern.",
-    },
-    {
       key: "miss",
       label: "Miss",
-      percent: 9,
-      percentText: "9%",
+      percent: 50,
+      percentText: "50%",
       detail: "The guard hears you.",
     },
   ]);
@@ -2465,9 +2464,10 @@ test("the check panel shows band labels, whole percentages, and cost and miss te
   assert.equal(formatWholePercent(58), "58%");
   assert.equal(formatWholePercent(100), "100%");
   assert.equal(formatWholePercent(Number.NaN), "0%");
+  assert.equal(checkBandLabel("critical_success"), "Critical success");
   assert.equal(checkBandLabel("success"), "Success");
-  assert.equal(checkBandLabel("cost"), "Partial success");
   assert.equal(checkBandLabel("miss"), "Miss");
+  assert.equal(checkBandLabel("critical_miss"), "Critical miss");
   assert.equal(checkTierLabel("routine"), "Routine");
   assert.equal(checkTierLabel("easy"), "Easy");
   assert.equal(checkTierLabel("risky"), "Risky");
@@ -2475,17 +2475,91 @@ test("the check panel shows band labels, whole percentages, and cost and miss te
   assert.equal(checkTierLabel("desperate"), "Desperate");
   assert.equal(checkTierLabel("legendary"), null);
   assert.equal(checkTierLabel(null), null);
+  assert.equal(CHECK_NATURAL_LINE, "A natural 20 is a critical success. A natural 1 is a critical miss.");
+  assert.equal(CHECK_NATURAL_LINE.length, 67);
+  assert.equal(checkTargetText("risky"), "d20, needs 11+");
+  assert.equal(checkTargetText(null), null);
   assert.equal(
-    rollLineText({ tier: "easy", dice: [4, 3, 5], total: 12, band: "success" }),
-    "Easy roll: 4 + 3 + 5 = 12 — Success",
+    checkEdgeShiftLine("risky", { label: "charm", kind: "strength" }),
+    "From Risky, eased by charm",
   );
   assert.equal(
-    rollLineText({ tier: "desperate", dice: [1, 1, 1], total: 3, band: "miss" }),
-    "Desperate roll: 1 + 1 + 1 = 3 — Miss",
+    checkEdgeShiftLine("easy", { label: "brawling", kind: "weakness" }),
+    "From Easy, hardened by brawling",
+  );
+  assert.equal(checkEdgeShiftLine("risky", null), null);
+  assert.equal(playerTraitsLine(null), "Strengths: not set");
+  assert.equal(
+    playerTraitsLine({ strengths: ["charm", "stealth", "trickery"], weakness: "brawling" }),
+    "Strengths: charm, stealth, trickery. Weakness: brawling",
+  );
+  const traitPatch = buildSettingsTraitsPatch({ traits: null }, "charm, stealth, trickery", "brawling", 4);
+  assert.deepEqual(traitPatch, {
+    expectedRevision: 4,
+    traits: { strengths: ["charm", "stealth", "trickery"], weakness: "brawling" },
+  });
+  assert.equal(
+    buildSettingsTraitsPatch({ traits: traitPatch.traits }, "charm, stealth, trickery", "brawling", 4),
+    null,
+  );
+  assert.deepEqual(parseSettingsTraitsInput("", "  "), null);
+  assert.deepEqual(traitsToSettingsInput({ strengths: ["charm"], weakness: null }), {
+    strengths: "charm",
+    weakness: "",
+  });
+  assert.equal(
+    rollLineText({
+      tier: "risky",
+      edge: null,
+      dice: [17],
+      total: 17,
+      band: "success",
+    }),
+    "Risky roll: 17 on d20 (needs 11+) — Success",
   );
   assert.equal(
-    rollLineText({ tier: null, dice: [2, 2, 2], total: 6, band: "cost" }),
-    "Roll: 2 + 2 + 2 = 6 — Partial success",
+    rollLineText({
+      tier: "easy",
+      edge: null,
+      dice: [20],
+      total: 20,
+      band: "critical_success",
+    }),
+    "Easy roll: natural 20 on d20 (needs 6+) — Critical success",
+  );
+  assert.equal(
+    rollLineText({
+      tier: "easy",
+      edge: null,
+      dice: [1],
+      total: 1,
+      band: "critical_miss",
+    }),
+    "Easy roll: natural 1 on d20 (needs 6+) — Critical miss",
+  );
+  assert.equal(
+    rollLineText({ tier: null, edge: null, dice: [17], total: 17, band: "success" }),
+    "Roll: 17 on d20 — Success",
+  );
+  assert.equal(
+    rollLineText({
+      tier: "easy",
+      edge: { label: "charm", kind: "strength" },
+      dice: [14],
+      total: 14,
+      band: "success",
+    }),
+    "Easy roll (charm): 14 on d20 (needs 6+) — Success",
+  );
+  assert.equal(
+    rollLineText({
+      tier: "risky",
+      edge: { label: "brawling", kind: "weakness" },
+      dice: [12],
+      total: 12,
+      band: "success",
+    }),
+    "Risky roll (weak: brawling): 12 on d20 (needs 11+) — Success",
   );
   assert.equal(pendingCheckBackOffAllowed({ backOff: "allowed" }), true);
   assert.equal(pendingCheckBackOffAllowed({ backOff: "none" }), false);
@@ -2606,19 +2680,27 @@ test("resolution retry keeps fresh IDs after definite failures and same-ID check
 test("Roll turns reveal dice while Back off turns never expose die or outcome fields", () => {
   const revealed = turnResolutionDisplay({
     kind: "roll",
-    roll: { dice: [3, 5], total: 8, band: "cost" },
+    roll: { dice: [9], total: 9, band: "miss" },
     backOff: null,
   });
   assert.deepEqual(revealed, {
     kind: "roll",
     roll: {
-      dice: [3, 5],
-      diceText: "3, 5",
-      total: 8,
-      band: "cost",
-      bandLabel: "Partial success",
+      dice: [9],
+      diceText: "9",
+      total: 9,
+      band: "miss",
+      bandLabel: "Miss",
     },
   });
+  assert.equal(
+    turnResolutionDisplay({
+      kind: "roll",
+      roll: { dice: [20], total: 20, band: "critical_success" },
+      backOff: null,
+    })?.roll.bandLabel,
+    "Critical success",
+  );
   assert.equal(turnResolutionDisplay({ kind: "roll", roll: null, backOff: null }), null);
 
   const withdrawn = turnResolutionDisplay({

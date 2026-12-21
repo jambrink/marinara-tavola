@@ -13,6 +13,7 @@ import { canonicalJsonLength, codePointsAtMost } from "./canonical.ts";
 import { PITCH_HISTORY_LIMITS, PITCH_LIMITS, RNG_KEY_PATTERN } from "./limits.ts";
 import { isValidTurnId } from "./ids.ts";
 import { SAVE_VERSION } from "./save-version.ts";
+import { cloneCampaignTraits, validateCampaignTraits, type CampaignTraits } from "./traits.ts";
 import { parseModelInfo, type TurnModelInfo } from "./turn.ts";
 
 export const CAMPAIGN_SCHEMA_VERSION = SAVE_VERSION;
@@ -74,6 +75,7 @@ export interface Campaign {
   planConnectionId: string | null;
   openingPlan: string;
   storeRawModelOutput: boolean;
+  traits: CampaignTraits | null;
   narratorConnectionId: string | null;
   seed: string | null;
   rulesVersion: CampaignRulesVersion;
@@ -120,6 +122,7 @@ export interface CampaignPatchChange {
   planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
+  traits?: CampaignTraits | null;
 }
 
 export type CampaignValidationResult<T> = { ok: true; value: T } | { ok: false; errors: ValidationIssue[] };
@@ -150,6 +153,7 @@ const CAMPAIGN_KEYS = [
   "planConnectionId",
   "openingPlan",
   "storeRawModelOutput",
+  "traits",
   "narratorConnectionId",
   "seed",
   "rulesVersion",
@@ -190,6 +194,7 @@ const PATCH_KEYS = [
   "planConnectionId",
   "openingPlan",
   "storeRawModelOutput",
+  "traits",
 ] as const;
 
 const SAVE_POINT_KEYS = ["id", "name", "turnId", "createdAt"] as const;
@@ -582,6 +587,11 @@ export function validateCampaignDocument(
       ),
     );
   }
+  if (!Object.prototype.hasOwnProperty.call(input, "traits")) {
+    errors.push(issue("traits", "traits.required", "Campaign traits must be present."));
+  } else {
+    validateCampaignTraits(input.traits, "traits", errors);
+  }
   validateConnectionId(input.narratorConnectionId, "narratorConnectionId", errors);
   if (!isValidCampaignSeed(input.seed)) {
     errors.push(issue("seed", "seed.invalid", "Seed must be 32 lowercase hex characters."));
@@ -629,6 +639,7 @@ export function validateCampaignDocument(
       planConnectionId: input.planConnectionId as string | null,
       openingPlan: input.openingPlan as string,
       storeRawModelOutput: input.storeRawModelOutput as boolean,
+      traits: input.traits === null ? null : cloneCampaignTraits(input.traits as CampaignTraits),
       narratorConnectionId: input.narratorConnectionId as string | null,
       seed: input.seed as string,
       rulesVersion: CAMPAIGN_RULES_VERSION,
@@ -871,6 +882,12 @@ export function validateCampaignPatchInput(input: unknown): CampaignValidationRe
       changeCount += 1;
     }
   }
+  if (Object.prototype.hasOwnProperty.call(input, "traits")) {
+    if (validateCampaignTraits(input.traits, "traits", errors)) {
+      changes.traits = input.traits === null ? null : cloneCampaignTraits(input.traits);
+      changeCount += 1;
+    }
+  }
   if (changeCount === 0) {
     errors.push(issue("changes", "changes.empty", "The request must change at least one field."));
   }
@@ -907,6 +924,7 @@ export function createCampaignDocument(input: {
     planConnectionId: input.data.planConnectionId ?? null,
     openingPlan: input.data.openingPlan ?? "",
     storeRawModelOutput: input.data.storeRawModelOutput ?? true,
+    traits: null,
     narratorConnectionId: input.data.narratorConnectionId,
     seed: input.seed,
     rulesVersion: CAMPAIGN_RULES_VERSION,
@@ -940,6 +958,12 @@ export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChan
     openingPlan: changes.openingPlan ?? current.openingPlan,
     storeRawModelOutput:
       changes.storeRawModelOutput !== undefined ? changes.storeRawModelOutput : current.storeRawModelOutput,
+    traits:
+      changes.traits !== undefined
+        ? changes.traits === null
+          ? null
+          : cloneCampaignTraits(changes.traits)
+        : current.traits,
     updatedAt: now,
   };
 }

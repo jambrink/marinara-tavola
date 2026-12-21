@@ -86,6 +86,7 @@ function campaignDoc() {
     planConnectionId: null,
     openingPlan: "Begin at the river dock.",
     storeRawModelOutput: true,
+    traits: null,
     narratorConnectionId: null,
     seed: SEED,
     rulesVersion: SAVE_VERSION,
@@ -183,7 +184,6 @@ function buildFixture() {
 
   const offer = checkTierFields("risky", {
     stake: "Force the gate",
-    onCost: "Lose the map",
     onMiss: "The guard sees you",
     pressureId: "pressure:1",
   });
@@ -378,6 +378,64 @@ test(`backup format ${SAVE_VERSION} round-trips a valid story tree through valid
     now: NOW,
   });
   assert.equal(dormantRemapped.turns[1].stateAfter.pressures[0].recordsDormantAct, 1);
+});
+
+test(`backup format ${SAVE_VERSION} includes and validates traits and refuses 3d6 turns and bad bands`, () => {
+  const { openingTurn, actTurn, rollTurn } = buildFixture();
+  const traits = { strengths: ["charm", "stealth", "trickery"], weakness: "brawling" };
+  const envelope = backupFor([openingTurn, actTurn, rollTurn]);
+  envelope.campaign.traits = traits;
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  assert.deepEqual(validated.value.campaign.traits, traits);
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(900 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.deepEqual(remapped.campaign.traits, traits);
+
+  const invalidTraits = structuredClone(envelope);
+  invalidTraits.campaign.traits = { strengths: ["charm", "charm"], weakness: null };
+  const invalidResult = validateBackupEnvelope(invalidTraits, { sha256 });
+  assert.equal(invalidResult.ok, false);
+  assert.ok(
+    invalidResult.errors.some((entry) => entry.code.startsWith("traits.")),
+    JSON.stringify(invalidResult.errors),
+  );
+
+  const threeD6 = structuredClone(envelope);
+  threeD6.turns[2].roll = {
+    checkId: threeD6.turns[2].roll.checkId,
+    dice: [1, 1, 1],
+    total: 3,
+    band: "miss",
+  };
+  const legacyResult = validateBackupEnvelope(threeD6, { sha256 });
+  assert.equal(legacyResult.ok, false);
+  assert.ok(
+    legacyResult.errors.some((entry) => entry.path === "turns[2]" || entry.code === "roll.dice.count"),
+    JSON.stringify(legacyResult.errors),
+  );
+
+  for (const [band, dice, total] of [
+    ["critical_success", 20, 20],
+    ["success", 14, 14],
+    ["miss", 5, 5],
+    ["critical_miss", 1, 1],
+  ]) {
+    const variant = structuredClone(actTurn);
+    variant.stateAfter.pendingCheck.result = { dice: [dice], total, band };
+    assert.equal(validateTurnDocument(variant).ok, true, band);
+    const bandEnvelope = backupFor([openingTurn, variant]);
+    const bandValidated = validateBackupEnvelope(bandEnvelope, { sha256 });
+    assert.equal(bandValidated.ok, true, `${band}: ${JSON.stringify(bandValidated.errors)}`);
+    assert.equal(bandValidated.value.turns[1].stateAfter.pendingCheck.result.band, band);
+  }
+  const wrongNatural = structuredClone(actTurn);
+  wrongNatural.stateAfter.pendingCheck.result = { dice: [1], total: 1, band: "miss" };
+  assert.equal(validateBackupEnvelope(backupFor([openingTurn, wrongNatural]), { sha256 }).ok, false);
 });
 
 test(`backup format ${SAVE_VERSION} carries pitch history and rejects entry and size bound violations`, () => {
@@ -1415,7 +1473,6 @@ test("Turn validator rows cover the instant act contract and Ideas", () => {
   const seedInstant = "00000000000000000000000000000008";
   const offer = checkTierFields("easy", {
     stake: "Lift the purse",
-    onCost: "Lose the coin",
     onMiss: "A cry goes up",
   });
   const outcome = actOutcome({
@@ -1430,7 +1487,9 @@ test("Turn validator rows cover the instant act contract and Ideas", () => {
     decidedCheck: offer,
   });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
-  assert.equal(outcome.roll.band, "cost");
+  assert.equal(outcome.roll.band, "success");
+  assert.deepEqual(outcome.roll.dice, [10]);
+  assert.equal(outcome.roll.total, 10);
   const request = {
     kind: "act",
     parentRequestId: "req-open",
@@ -1496,9 +1555,9 @@ test("Turn validator rows cover the instant act contract and Ideas", () => {
   const changedOffer = structuredClone(turn);
   changedOffer.response.check = checkTierFields("routine", {
     stake: offer.stake,
-    onCost: offer.onCost,
     onMiss: offer.onMiss,
   });
+  changedOffer.roll.band = "miss";
   const changed = validateTurnDocument(changedOffer);
   assert.equal(changed.ok, false);
   assert.ok(

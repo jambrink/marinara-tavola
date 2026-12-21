@@ -30,7 +30,7 @@ test("version groups exclude corrections and include same-parent siblings", () =
 });
 
 test("copied regeneration facts reuse the target check and stored move outcome", () => {
-  const offer = checkTierFields("risky", { stake: "S", onCost: "C", onMiss: "M" });
+  const offer = checkTierFields("risky", { stake: "S", onMiss: "M" });
   const pending = {
     id: checkIdFor(2, RNG),
     rulesVersion: SAVE_VERSION,
@@ -94,10 +94,10 @@ test("copied regeneration facts reuse the target check and stored move outcome",
 });
 
 test("copied regeneration facts include an instant act offer and roll", () => {
-  const offer = checkTierFields("easy", { stake: "Lift the purse", onCost: "C", onMiss: "M" });
+  const offer = checkTierFields("easy", { stake: "Lift the purse", onMiss: "M" });
   const roll = {
     checkId: checkIdFor(2, RNG),
-    dice: [3, 1, 1],
+    dice: [5],
     total: 5,
     band: "miss",
   };

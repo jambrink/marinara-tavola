@@ -155,7 +155,6 @@ export function decisionCheckReply(overrides = {}) {
   return decisionReply({
     tier: "risky",
     stake: "Force the gate",
-    onCost: "Lose the map",
     onMiss: "The guard sees you",
     ...overrides,
   });

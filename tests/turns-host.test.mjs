@@ -253,9 +253,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     },
     {
       name: "check",
-      decision: [
-        decisionReply({ tier: "risky", stake: "Ask The Guard a question", onCost: "C", onMiss: "M" }),
-      ],
+      decision: [decisionReply({ tier: "risky", stake: "Ask The Guard a question", onMiss: "M" })],
       status: "check",
       offers: true,
       notice: null,
@@ -264,7 +262,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     },
     {
       name: "unknown tier",
-      decision: [decisionReply({ tier: "legendary", stake: "S", onCost: "C", onMiss: "M" })],
+      decision: [decisionReply({ tier: "legendary", stake: "S", onMiss: "M" })],
       status: "failed",
       offers: false,
       notice: "check_decision_failed",
@@ -273,7 +271,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     },
     {
       name: "empty text",
-      decision: [decisionReply({ tier: "risky", stake: "", onCost: "C", onMiss: "M" })],
+      decision: [decisionReply({ tier: "risky", stake: "", onMiss: "M" })],
       status: "failed",
       offers: false,
       notice: "check_decision_failed",
@@ -282,7 +280,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     },
     {
       name: "pressure id in text",
-      decision: [decisionReply({ tier: "risky", stake: "Use pressure:1", onCost: "C", onMiss: "M" })],
+      decision: [decisionReply({ tier: "risky", stake: "Use pressure:1", onMiss: "M" })],
       status: "failed",
       offers: false,
       notice: "check_decision_failed",
@@ -291,9 +289,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     },
     {
       name: "inactive pressure link",
-      decision: [
-        decisionReply({ tier: "risky", stake: "Force", onCost: "C", onMiss: "M", pressureId: "pressure:99" }),
-      ],
+      decision: [decisionReply({ tier: "risky", stake: "Force", onMiss: "M", pressureId: "pressure:99" })],
       status: "check",
       offers: true,
       notice: "check_link_dropped",
@@ -2012,7 +2008,6 @@ test("an instant easy act rolls once, shows the job roll before the Narrator cal
       decisionCheckReply({
         tier: "easy",
         stake: "Lift the purse",
-        onCost: "Lose the coin",
         onMiss: "A cry goes up",
         pressureId: "pressure:1",
       }),
@@ -2092,7 +2087,7 @@ test("an instant easy act rolls once, shows the job roll before the Narrator cal
 
 test("an instant act Records failure keeps roll and response.check with no Ideas", async (t) => {
   const { chat } = queueChat({
-    decision: [decisionCheckReply({ tier: "routine", stake: "Lift the purse", onCost: "C", onMiss: "M" })],
+    decision: [decisionCheckReply({ tier: "routine", stake: "Lift the purse", onMiss: "M" })],
     narrator: [proseReply("Rain falls."), proseReply("You lift the purse.")],
     records: [
       openingRecordsReply(),
@@ -2166,7 +2161,6 @@ test("regenerating an instant act copies the roll, makes no decision call, and a
       decisionCheckReply({
         tier: "easy",
         stake: "Lift the purse",
-        onCost: "Lose the coin",
         onMiss: "A cry goes up",
         pressureId: "pressure:1",
       }),
@@ -2186,7 +2180,7 @@ test("regenerating an instant act copies the roll, makes no decision call, and a
     t,
     { "conn-1": { chat } },
     {
-      randomSeed: () => "00000000000000000000000000000003",
+      randomSeed: () => "00000000000000000000000000000005",
       randomUUID: fixedUuidSequence(),
     },
   );
@@ -2253,7 +2247,6 @@ test("a forced check shows Roll only, rejects Back off with 409, and exposes pub
       decisionReply({
         tier: "desperate",
         stake: "Outrun the guard",
-        onCost: "Cost",
         onMiss: "Miss",
         backOff: "none",
       }),
@@ -2329,18 +2322,280 @@ test("a forced check shows Roll only, rejects Back off with 409, and exposes pub
   );
 });
 
+test("edge traits shift stored checks, routine Say offers drop with a debug notice, and turn views stay immutable", async (t) => {
+  const { chat } = queueChat({
+    decision: [
+      decisionReply({ tier: "routine", stake: "Ask the keeper", onMiss: "M" }),
+      decisionCheckReply({ tier: "risky", stake: "Bluff the keeper", onMiss: "M", edge: "CHARM" }),
+      decisionCheckReply({
+        tier: "risky",
+        stake: "Outrun the keeper",
+        onMiss: "M",
+        edge: "archery",
+        backOff: "none",
+      }),
+      decisionCheckReply({
+        tier: "risky",
+        stake: "Charm the keeper",
+        onMiss: "M",
+        edge: "Charm",
+        backOff: "none",
+        onBackOff: "Lose the coin.",
+      }),
+    ],
+    narrator: [
+      proseReply("Rain falls."),
+      proseReply("You ask."),
+      proseReply("You bluff."),
+      proseReply("You run."),
+      proseReply("The run ends."),
+      proseReply("You charm the keeper."),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply(),
+      recordsReply(),
+      recordsReply(),
+      recordsReply(),
+      recordsReply(),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const patched = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: created.revision,
+    traits: { strengths: ["charm", "stealth", "trickery"], weakness: "brawling" },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  const opened = await openCampaign(host, campaignId);
+
+  const say = await commitAct(host, campaignId, "req-say-gate", opened.requestId, {
+    kind: "say",
+    text: "Ask the keeper about the gate.",
+  });
+  const sayTurn = host.documents.peek(say.turnId).data;
+  assert.equal(sayTurn.checkDecision.status, "none");
+  assert.equal(sayTurn.response.check, undefined);
+  assert.equal(sayTurn.stateAfter.pendingCheck, null);
+  assert.ok(sayTurn.notices.some((notice) => notice.code === "check_dropped"));
+  const sayDetail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(
+    sayDetail.body.headTurn.notices.some((notice) => notice.code === "check_dropped"),
+    false,
+  );
+  assert.equal(sayDetail.body.headTurn.check, null);
+  const sayGm = await host.invoke("GET", `/campaigns/${campaignId}/turns/${say.turnId}?gm=1`);
+  assert.ok(sayGm.body.gm.notices.some((notice) => notice.code === "check_dropped"));
+  const decisionPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.ok(
+    decisionPrompt.includes("Character traits: strengths: charm, stealth, trickery; weakness: brawling"),
+  );
+
+  const doTurn = await commitAct(host, campaignId, "req-edge-strength", say.requestId, {
+    kind: "do",
+    text: "Bluff the keeper.",
+  });
+  const doData = host.documents.peek(doTurn.turnId).data;
+  assert.equal(doData.checkDecision.status, "check");
+  assert.equal(doData.response.check.baseTier, "risky");
+  assert.deepEqual(doData.response.check.edge, { label: "charm", kind: "strength" });
+  assert.equal(doData.response.check.successAt, CHECK_TIER_TABLE.easy.successAt);
+  assert.equal(doData.response.check.backOff, "allowed");
+  assert.equal(doData.stateAfter.pendingCheck, null);
+  assert.ok(doData.roll);
+  const detail2 = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail2.body.headTurn.check.tier, "easy");
+  assert.equal(detail2.body.headTurn.check.baseTier, "risky");
+  assert.deepEqual(detail2.body.headTurn.check.edge, { label: "charm", kind: "strength" });
+  assert.deepEqual(detail2.body.headTurn.check.percent, { success: 75, miss: 25 });
+  assert.equal("onCost" in detail2.body.headTurn.check, false);
+
+  const unknownTurn = await commitAct(host, campaignId, "req-edge-unknown", doTurn.requestId, {
+    kind: "do",
+    text: "Outrun the keeper.",
+  });
+  const unknownData = host.documents.peek(unknownTurn.turnId).data;
+  assert.equal(unknownData.response.check.baseTier, "risky");
+  assert.equal(unknownData.response.check.edge, null);
+  assert.equal(unknownData.response.check.backOff, "none");
+  assert.ok(unknownData.notices.some((notice) => notice.code === "check_edge_dropped"));
+  assert.equal(
+    unknownData.notices.some((notice) => notice.code === "check_decision_failed"),
+    false,
+  );
+  const unknownDetail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(
+    unknownDetail.body.headTurn.notices.some((notice) => notice.code === "check_edge_dropped"),
+    false,
+  );
+  const unknownGm = await host.invoke("GET", `/campaigns/${campaignId}/turns/${unknownTurn.turnId}?gm=1`);
+  assert.ok(unknownGm.body.gm.notices.some((notice) => notice.code === "check_edge_dropped"));
+
+  const edgeRoll = await commitRoll(
+    host,
+    campaignId,
+    "req-edge-roll",
+    unknownTurn.requestId,
+    unknownData.stateAfter.pendingCheck.id,
+  );
+  const forced = await commitAct(host, campaignId, "req-edge-forced", edgeRoll.requestId, {
+    kind: "do",
+    text: "Charm the keeper.",
+  });
+  const forcedData = host.documents.peek(forced.turnId).data;
+  assert.equal(forcedData.response.check.baseTier, "risky");
+  assert.deepEqual(forcedData.response.check.edge, { label: "charm", kind: "strength" });
+  assert.equal(forcedData.response.check.successAt, CHECK_TIER_TABLE.easy.successAt);
+  assert.equal(forcedData.response.check.backOff, "allowed");
+  assert.equal("onBackOff" in forcedData.response.check, false);
+  assert.equal(forcedData.stateAfter.pendingCheck, null);
+
+  const latest = await host.invoke("GET", `/campaigns/${campaignId}`);
+  const edit = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: latest.body.revision,
+    traits: { strengths: ["stealth"], weakness: "brawling" },
+  });
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  const turnAfterEdit = await host.invoke("GET", `/campaigns/${campaignId}/turns/${doTurn.turnId}`);
+  assert.equal(turnAfterEdit.status, 200);
+  assert.deepEqual(turnAfterEdit.body.turn.check.edge, { label: "charm", kind: "strength" });
+  assert.equal(turnAfterEdit.body.turn.check.baseTier, "risky");
+});
+
+test("chosen natural 20 sets the instant job roll before the Narrator call and regeneration keeps die and band", async (t) => {
+  let releaseNarrator;
+  const narratorGate = new Promise((resolve) => {
+    releaseNarrator = resolve;
+  });
+  let narratorStarted = false;
+  const { chat, counters } = queueChat({
+    decision: [
+      decisionCheckReply({
+        tier: "easy",
+        stake: "Lift the purse",
+        onMiss: "A cry goes up",
+        pressureId: "pressure:1",
+      }),
+    ],
+    narrator: [
+      proseReply("Rain falls."),
+      () => {
+        narratorStarted = true;
+        return narratorGate;
+      },
+      proseReply("Regenerated prose."),
+    ],
+    records: [openingRecordsReply(), recordsReply(), recordsReply({ recap: "Regenerated." })],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => "0000000000000000000000000000000a", randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const started = await startAct(host, campaignId, "req-natural-20", opened.requestId, {
+    kind: "do",
+    text: "Lift the purse.",
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(
+    () => narratorStarted && host.service.jobs.getJob(started.body.jobId)?.roll !== undefined,
+    "natural 20 job roll before narrator",
+  );
+  const jobBefore = host.service.jobs.getJob(started.body.jobId);
+  assert.deepEqual(jobBefore.roll.dice, [20]);
+  assert.equal(jobBefore.roll.total, 20);
+  assert.equal(jobBefore.roll.band, "critical_success");
+  releaseNarrator(proseReply("You lift the purse."));
+  await waitForCondition(
+    () => host.service.jobs.getJob(started.body.jobId)?.status === "committed",
+    "natural 20 commit",
+  );
+  const turn = host.documents.peek(started.body.turnId).data;
+  assert.deepEqual(turn.roll.dice, [20]);
+  assert.equal(turn.roll.total, 20);
+  assert.equal(turn.roll.band, "critical_success");
+  assert.equal(turn.response.check.baseTier, "easy");
+  assert.equal(turn.response.check.edge, null);
+  const narratorPrompt = host.models.calls.chatInputs
+    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+    .at(-1)
+    .messages.map((message) => message.content)
+    .join("\n");
+  assert.ok(narratorPrompt.includes("RESULT (established): Critical success"));
+  assert.ok(narratorPrompt.includes("Achieve the stake and add one small benefit"));
+  const decisionsBefore = counters.decision;
+  const regen = await commitRegenerate(
+    host,
+    campaignId,
+    "req-natural-20-regen",
+    started.body.turnId,
+    started.body.requestId,
+  );
+  const regenTurn = host.documents.peek(regen.turnId).data;
+  assert.equal(counters.decision, decisionsBefore, "regeneration makes no decision call");
+  assert.equal(regenTurn.checkDecision.status, "copied");
+  assert.deepEqual(regenTurn.roll, turn.roll);
+  assert.deepEqual(regenTurn.response.check.edge, null);
+  assert.equal(regenTurn.roll.band, "critical_success");
+});
+
+test("chosen natural 1 on a paused check stores critical_miss and advances a linked pressure once", async (t) => {
+  const { chat } = queueChat({
+    decision: [decisionCheckReply({ tier: "risky", pressureId: "pressure:1" })],
+    narrator: [proseReply("Rain falls."), proseReply("You stop at the gate."), proseReply("The gate holds.")],
+    records: [openingRecordsReply(), recordsReply(), recordsReply({ recap: "The gate holds." })],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => "0000000000000000000000000000000c", randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-natural-1", opened.requestId, {
+    kind: "do",
+    text: "Force the gate.",
+  });
+  const pending = host.documents.peek(act.turnId).data.stateAfter.pendingCheck;
+  assert.deepEqual(pending.result, { dice: [1], total: 1, band: "critical_miss" });
+  assert.equal(host.documents.peek(act.turnId).data.stateAfter.pressures[0].clock.filled, 0);
+  const rollTurn = await commitRoll(host, campaignId, "req-natural-1-roll", act.requestId, pending.id);
+  const roll = host.documents.peek(rollTurn.turnId).data;
+  assert.equal(roll.roll.band, "critical_miss");
+  assert.deepEqual(roll.roll.dice, [1]);
+  assert.equal(roll.roll.total, 1);
+  assert.equal(roll.stateAfter.pressures[0].clock.filled, 1);
+  assert.equal(roll.stateAfter.causeLog.length, 1);
+  assert.deepEqual(roll.stateAfter.causeLog[0], {
+    storyPoint: 3,
+    pressureId: "pressure:1",
+    ref: pending.id,
+    cause: "check_miss",
+    filled: 1,
+    segments: 4,
+  });
+});
+
 test("Back off prompts and Records facts include onBackOff when present and omit it when absent", async (t) => {
   const { chat } = queueChat({
     decision: [
       decisionCheckReply({
         tier: "risky",
         stake: "Slip past the keeper",
-        onCost: "Cost",
         onMiss: "Miss",
         backOff: "allowed",
         onBackOff: "The fence keeps your deposit.",
       }),
-      decisionCheckReply({ tier: "risky", stake: "Try the door", onCost: "Cost", onMiss: "Miss" }),
+      decisionCheckReply({ tier: "risky", stake: "Try the door", onMiss: "Miss" }),
     ],
     narrator: [
       proseReply("Rain falls."),

@@ -284,13 +284,11 @@ test(`format ${SAVE_VERSION} backup round-trips an instant act with Ideas and a 
       decisionCheckReply({
         tier: "easy",
         stake: "Lift the purse",
-        onCost: "Lose the coin",
         onMiss: "A cry goes up",
       }),
       decisionCheckReply({
         tier: "hard",
         stake: "Force the lock",
-        onCost: "Break the pick",
         onMiss: "The guard turns",
         backOff: "none",
       }),
@@ -511,9 +509,9 @@ test(`format ${SAVE_VERSION} imports stored mechanics that do not match the seed
   const offer = rollTurn.response.check;
   rollTurn.roll = {
     checkId: rollTurn.roll.checkId,
-    dice: [1, 1, 1],
-    total: 3,
-    band: 3 >= offer.successAt ? "success" : 3 >= offer.costAt ? "cost" : "miss",
+    dice: [17],
+    total: 17,
+    band: 17 >= offer.successAt ? "success" : "miss",
   };
   rollTurn.stateAfter.pressures[0].clock.filled = 2;
 
@@ -538,11 +536,11 @@ test(`format ${SAVE_VERSION} imports stored mechanics that do not match the seed
     (record) => record.kind === "turn" && record.data.requestId === "req-roll",
   ).id;
   const storedRoll = target.documents.peek(importedRollId).data;
-  assert.deepEqual(storedRoll.roll.dice, [1, 1, 1]);
+  assert.deepEqual(storedRoll.roll.dice, [17]);
   assert.equal(storedRoll.stateAfter.pressures[0].clock.filled, 2);
   const detail = await target.invoke("GET", `/campaigns/${importedId}`);
   assert.equal(detail.status, 200, JSON.stringify(detail.body));
-  assert.deepEqual(detail.body.headTurn.roll.dice, [1, 1, 1]);
+  assert.deepEqual(detail.body.headTurn.roll.dice, [17]);
   const played = await commitAct(target, importedId, "req-next", detail.body.progress.headRequestId, {
     kind: "say",
     text: "Ask about the gate.",

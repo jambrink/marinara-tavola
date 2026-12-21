@@ -1,4 +1,4 @@
-import type { CheckBand, CheckTier } from "../core/check.ts";
+import type { CheckBand, CheckEdge, CheckTier } from "../core/check.ts";
 import { GenerationError } from "./generator.ts";
 
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
@@ -23,6 +23,7 @@ export function phaseLabelFor(phase: TurnJobPhase): string {
 export interface JobRollView {
   checkId: string;
   tier: CheckTier | null;
+  edge: CheckEdge | null;
   flow: "instant" | "paused";
   dice: number[];
   total: number;

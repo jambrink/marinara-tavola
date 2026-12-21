@@ -191,7 +191,7 @@ test("optional refs drop while required refs and protected fields reject the ite
 
 test("empty reduction succeeds for every Turn kind and advances code-owned effects", () => {
   const open = opening();
-  const offer = checkTierFields("risky", { stake: "Try", onCost: "Cost", onMiss: "Miss" });
+  const offer = checkTierFields("risky", { stake: "Try", onMiss: "Miss" });
   const pendingCheck = {
     id: checkIdFor(2, RNG2),
     rulesVersion: SAVE_VERSION,
@@ -275,7 +275,7 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
 
 test("roll and backoff response checks are code-owned and copied", () => {
   const open = opening();
-  const offer = checkTierFields("risky", { stake: "Force", onCost: "Cost", onMiss: "Miss" });
+  const offer = checkTierFields("risky", { stake: "Force", onMiss: "Miss" });
   const act = actOutcome({
     raw: records(),
     probeId: "req-act",

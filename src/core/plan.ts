@@ -1,6 +1,8 @@
 import type { ValidationIssue } from "./issues.ts";
 import { issue, isPlainObject } from "./issues.ts";
 import { FACT_KINDS, PROBE_LIMITS, THREAD_ID_PATTERN, type FactKind, type QuestStatus } from "./limits.ts";
+import { parsePlanTraits, type CampaignTraits } from "./traits.ts";
+import type { Notice } from "./notices.ts";
 import { RULES, type RulesTable } from "./rules.ts";
 import { codePointLength } from "./canonical.ts";
 import { trimAndTruncateModelText } from "./text.ts";
@@ -47,6 +49,8 @@ export type PlanSalvageResult =
       ok: true;
       draft: PlanDraft;
       salvageSummary: string | null;
+      traits: CampaignTraits | null;
+      traitNotices: Notice[];
     }
   | { ok: false; errors: ValidationIssue[] };
 
@@ -260,7 +264,14 @@ export function parsePlanResponse(input: unknown, _options: { pitch: string }): 
     return { ok: false, errors };
   }
   const draft: PlanDraft = { hook, opening, threads, pressures };
-  return { ok: true, draft, salvageSummary: buildSalvageSummary(notes, droppedCount) };
+  const traitsResult = parsePlanTraits(input.traits);
+  return {
+    ok: true,
+    draft,
+    salvageSummary: buildSalvageSummary(notes, droppedCount),
+    traits: traitsResult.traits,
+    traitNotices: traitsResult.notices,
+  };
 }
 
 const STARTING_PROGRESS = Object.freeze({

@@ -1,9 +1,10 @@
 import { codePointLength, codePointsAtMost, truncateCodePoints } from "./canonical.ts";
 import type { Campaign } from "./campaign.ts";
-import type { CheckBand, CheckOffer, CheckResult } from "./check.ts";
+import { isMissBand, type CheckBand, type CheckOffer, type CheckResult } from "./check.ts";
 import type { ValidationIssue } from "./issues.ts";
 import type { TurnActActionKind } from "./limits.ts";
 import { PLAYER_REF, PROBE_LIMITS } from "./limits.ts";
+import type { CampaignTraits } from "./traits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
 import { mainThreadOf, type TurnDirection } from "./arcs.ts";
 import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
@@ -177,27 +178,29 @@ function openingJobBlock(hasOpeningLocation: boolean): string {
 export const DECISION_SYSTEM_TEXT = [
   "You decide one thing only: whether the player's current action, exactly as written, needs a dice roll in this tabletop role-playing story. Return one JSON object only. Do not write story.",
   "",
-  "A roll fits when the result is uncertain and either outcome would color the story. Rolls can be common: a quick, likely roll adds flavor.",
-  "- Talking, asking, looking, and ordinary movement need no roll.",
+  "A roll fits when the result is uncertain and either outcome would color the story.",
+  "- Questions, small talk, compliments, looking, waiting, ordinary movement, routine preparation, and requests the person would grant anyway need no roll.",
   "- Buying or paying at a posted price, and counting exact change, need no roll unless the seller is hostile, the goods are contested, or the player tries to deceive or rush someone.",
-  "- A Say action can need a roll, for example a lie or a threat under pressure.",
+  "- A social roll needs a deliberate try to change a resisting mind (persuade, lie, bluff, threaten, bargain, charm), with an outcome that changes something, even trust, standing, a promise, information, or access. Treat an evident bluff or cover story as persuasion.",
   "- Never decide for a suggestion, a later step, or an NPC's action. Decide only the action on the final line.",
-  "- Stake, cost, miss, and back-off text must address the player character as you or your, in present tense. Never use the player character's name or he, she, or they for the player character.",
-  "- Stake, cost, miss, and back-off text must mention only people and things the player already knows. Never mention a hidden pressure or a GM plan. If a linked pressure exists, put only its id in pressureId and never its name in the text.",
+  "- Stake, miss, and back-off text must address the player character as you or your, in present tense. Never use the player character's name or he, she, or they for the player character.",
+  "- Stake, miss, and back-off text must mention only people and things the player already knows. Never mention a hidden pressure or a GM plan. If a linked pressure exists, put only its id in pressureId and never its name in the text.",
   "",
-  "Pick the tier from what the player description and story show about the player character's skills, gear, help, and preparation, against the opposition and conditions:",
+  "Pick the tier from what the player description and story show about the player character's skills, gear, help, and preparation, against the opposition and conditions, as if no listed strength or weakness applied:",
   "- routine: well within their skills or gear and little pushes back (a veteran thief lifting a careless purse).",
   "- easy: within their skills, or the odds favor them.",
   "- risky: a fair contest, or a skill they have under real pressure.",
   "- hard: outside their skills, strong opposition, or bad conditions.",
   "- desperate: long odds that almost anyone would fail.",
-  "Do not default to risky. For routine and easy, keep the cost and miss small and local.",
+  "edge: then name the one listed strength or weakness that clearly applies to this action, copied exactly, or omit it. Code shifts the tier.",
+  "Do not default to risky. For routine and easy, keep the miss small and local.",
+  'onMiss: you do not get the stake, and the situation changes: you pay a price, lose time or position, or face a new problem. Never only "nothing happens" or "try again". There is no partial success. Never undo progress earned earlier unless it is the stake.',
   "",
   'Back off (risky, hard, desperate): allowed by default; onBackOff may say what pulling back costs. Use "none" only when the danger is already in motion and the player cannot avoid it, as when a guard has spotted you and the stake is getting away.',
   "",
   "Return exactly one of these shapes:",
   '{"check": null}',
-  '{"check": {"tier": "routine|easy|risky|hard|desperate", "stake": "what your action tries to get, at most 300 characters", "onCost": "the cost you face if it partly succeeds, at most 300 characters", "onMiss": "what happens to you if it misses, at most 300 characters", "backOff": "allowed|none", "onBackOff": "what backing off costs you, optional, at most 300 characters", "pressureId": "pressure id, optional"}}',
+  '{"check": {"tier": "routine|easy|risky|hard|desperate", "stake": "what your action tries to get, at most 300 characters", "onMiss": "what goes wrong and how the situation changes, at most 300 characters", "backOff": "allowed|none", "onBackOff": "what backing off costs you, optional, at most 300 characters", "edge": "listed strength or weakness, optional", "pressureId": "pressure id, optional"}}',
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -752,10 +755,31 @@ function renderNarratorNotes(
   return lines.join("\n");
 }
 
-function bandLabel(band: CheckBand, offer: CheckOffer): string {
-  if (band === "success") return "Success";
-  if (band === "cost") return `Partial success: ${offer.onCost}`;
-  return `Miss: ${offer.onMiss}`;
+const RESULT_LABELS: Readonly<Record<CheckBand, string>> = Object.freeze({
+  critical_success: "Critical success",
+  success: "Success",
+  miss: "Miss",
+  critical_miss: "Critical miss",
+});
+
+export function resultLabel(band: CheckBand): string {
+  return RESULT_LABELS[band];
+}
+
+export function resultText(band: CheckBand, offer: Pick<CheckOffer, "onMiss">): string {
+  const label = RESULT_LABELS[band];
+  return isMissBand(band) ? `${label}: ${offer.onMiss}` : label;
+}
+
+export function outcomeDirection(band: CheckBand): string {
+  if (band === "critical_success") {
+    return "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Do not reveal a secret, resolve a quest, skip a scene, invent gear, cancel an established danger, or choose for the player.";
+  }
+  if (band === "success") return "Achieve the stake cleanly.";
+  if (band === "miss") {
+    return "The action does not achieve the stake. Include the stated miss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach. Do not take away what the player character earned before this action unless the stake names it.";
+  }
+  return "The action does not achieve the stake. Include the stated miss and make that setback worse in one fitting, visible way, in proportion to the tier; for routine or easy, keep it small and local. Leave a new problem or a new way forward; do not add a second complication. Do not take away what the player character earned before this action unless the stake names it.";
 }
 
 function actionLabel(kind: TurnActActionKind): string {
@@ -892,16 +916,16 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
     const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
     return withRule([
       actionLine,
-      `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
+      `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
-      "The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. Include the stated cost or miss. Do not mention dice.",
+      `The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
     ]);
   }
   if (input.roll) {
     return withRule([
-      `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
+      `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
-      "Narrate the outcome. Include the stated cost or miss. Do not mention dice.",
+      `Narrate the outcome. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
     ]);
   }
   if (input.backOff) {
@@ -1017,7 +1041,7 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorCutSt
     } else if (turn.rollBand) {
       messages.push({
         role: "user",
-        content: `RESULT (established): ${turn.rollBand === "success" ? "Success" : turn.rollBand === "cost" ? "Partial success" : "Miss"}`,
+        content: `RESULT (established): ${resultLabel(turn.rollBand)}`,
       });
     } else if (turn.backOff) {
       messages.push({ role: "user", content: "The player pulled back from the attempt." });
@@ -1038,7 +1062,7 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorCutSt
   );
   const carried = input.carriedEvents ?? input.snapshot.carriedEvents;
   const rollMissPressure =
-    input.roll && input.roll.result.band === "miss"
+    input.roll && isMissBand(input.roll.result.band)
       ? { offer: input.roll.offer, result: input.roll.result }
       : null;
   const tailLines: string[] = [];
@@ -1361,6 +1385,12 @@ export interface RecordsPromptInput {
 
 export type SidePromptInput = DecisionPromptInput | RecordsPromptInput;
 
+function decisionTraitsLine(traits: CampaignTraits | null): string {
+  if (traits === null) return "Character traits: none";
+  const strengths = traits.strengths.length > 0 ? traits.strengths.join(", ") : "none";
+  return `Character traits: strengths: ${strengths}; weakness: ${traits.weakness ?? "none"}`;
+}
+
 function renderDecisionMessages(input: DecisionPromptInput, state: SideCutState): PromptMessage[] {
   const sortedTurns = [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
   const keptTurns = sortedTurns.slice(Math.max(0, sortedTurns.length - state.decisionTurnsKept));
@@ -1371,6 +1401,7 @@ function renderDecisionMessages(input: DecisionPromptInput, state: SideCutState)
   }
   const finalSections = [
     records,
+    decisionTraitsLine(input.campaign.traits),
     ...(proseLines.length > 0 ? [`Recent turns:\n${proseLines.join("\n\n")}`] : []),
     `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`,
   ];
@@ -1414,7 +1445,7 @@ function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): 
   }
   if (input.roll) {
     facts.push(
-      `Resolved check: ${bandLabel(input.roll.result.band, input.roll.offer)}. Stake: ${input.roll.offer.stake}`,
+      `Resolved check: ${resultText(input.roll.result.band, input.roll.offer)}. Stake: ${input.roll.offer.stake}`,
     );
     facts.push("Suggest Ideas for what happens next as usual.");
   } else if (input.backOff) {

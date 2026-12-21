@@ -82,6 +82,10 @@ export const SCRIPTED_PLAN = Object.freeze({
       ],
     },
   ],
+  traits: {
+    strengths: ["charm", "stealth", "trickery"],
+    weakness: "brawling",
+  },
 });
 
 export const SCRIPTED_PITCH = Object.freeze({
@@ -203,7 +207,6 @@ export const SCRIPTED_DECISIONS = Object.freeze({
     tier: "risky",
     backOff: "allowed",
     stake: "Cross the flooded stair to the lantern tower before the tide turns.",
-    onCost: "Reach the tower door, but drop the brass key into the surge.",
     onMiss: "The surge knocks Mara back to the quay and the tower stair stays out of reach.",
     pressureId: "pressure:1",
   }),
@@ -211,7 +214,6 @@ export const SCRIPTED_DECISIONS = Object.freeze({
     tier: "desperate",
     backOff: "allowed",
     stake: "Slip past the lock keeper along the dark stair.",
-    onCost: "Get past the keeper, but leave the lantern behind.",
     onMiss: "The lock keeper bars the stair and calls for the warden.",
     onBackOff: "The lock keeper keeps your lantern until dawn.",
     pressureId: "pressure:1",
@@ -220,7 +222,6 @@ export const SCRIPTED_DECISIONS = Object.freeze({
     tier: "hard",
     backOff: "none",
     stake: "Hold the tower door against the rising surge.",
-    onCost: "Hold the door, but lose the spare key to the water.",
     onMiss: "The surge forces you back from the tower door.",
     pressureId: "pressure:1",
   }),
@@ -228,13 +229,11 @@ export const SCRIPTED_DECISIONS = Object.freeze({
     tier: "easy",
     backOff: "allowed",
     stake: "Cross the flooded stair before the surge climbs higher.",
-    onCost: "Reach the tower door, but drop the brass key into the surge.",
     onMiss: "The surge knocks Mara back to the quay and the stair stays out of reach.",
   }),
   historyCheck: Object.freeze({
     tier: "hard",
     stake: "Search the tower stair for the spare key before the water climbs.",
-    onCost: "Find the spare key, but leave the tower door unlatched.",
     onMiss: "The loose stone slips and the key drops out of reach.",
     pressureId: "pressure:1",
   }),
@@ -251,8 +250,6 @@ export const SCRIPTED_PROSE = Object.freeze({
     "The dark stair rises beside the lock house while the fog thickens around the lantern light. Bram Ostrin stands at the foot of the steps, his back half turned as he checks the lock chain.\n\nThe first stair board creaks under your boot, and he begins to turn.",
   rollSuccess:
     "The flooded stair holds under your boot and the tower door opens at the top. The brass key turns in the lock, and the dark lantern room waits beyond.\n\nBehind you the tide keeps climbing, but the stair stays open.",
-  rollCost:
-    "The flooded stair holds long enough to reach the tower door. The brass key slips from your hand and drops into the surge as you catch the threshold.\n\nThe door opens, and the dark stair behind you disappears under the rising water.",
   rollMiss:
     "The flooded stair gives way under the surge. The brass key slips from your hand and drops into the dark water as the current pushes you back toward the quay.\n\nBack on the stones, the stair rises out of reach while the tide keeps climbing.",
   checkForced:
@@ -645,9 +642,10 @@ function markerForMessages(messages) {
 }
 
 const RESOLUTION_BAND = new Map([
+  ["Critical success", "critical_success"],
   ["Success", "success"],
-  ["Partial success", "cost"],
   ["Miss", "miss"],
+  ["Critical miss", "critical_miss"],
 ]);
 
 function detectResolution(messages) {
@@ -655,12 +653,12 @@ function detectResolution(messages) {
   if (final.includes("The player pulls back.") || final.includes("The player backed off from the check.")) {
     return { kind: "back_off", band: null };
   }
-  const roll =
-    final.includes("RESULT (established):") ||
-    final.includes("Narrate the outcome. Include the stated cost or miss.") ||
-    final.includes("Resolved check:");
+  const roll = final.includes("RESULT (established):") || final.includes("Resolved check:");
   if (!roll) return null;
-  const bandMatch = /(?:RESULT \(established\)|Resolved check): (Success|Partial success|Miss)/u.exec(final);
+  const bandMatch =
+    /(?:RESULT \(established\)|Resolved check): (Critical success|Critical miss|Success|Miss)(?::|\.|\n|$)/u.exec(
+      final,
+    );
   return { kind: "roll", band: bandMatch ? (RESOLUTION_BAND.get(bandMatch[1]) ?? null) : null };
 }
 
@@ -841,8 +839,9 @@ function responseContentFor({ callKind, scenario, kindIndex, resolution, message
   }
   if (scenario === "rollResolution") {
     if (callKind === "narrator") {
-      if (resolution?.band === "success") return SCRIPTED_PROSE.rollSuccess;
-      if (resolution?.band === "cost") return SCRIPTED_PROSE.rollCost;
+      if (resolution?.band === "success" || resolution?.band === "critical_success") {
+        return SCRIPTED_PROSE.rollSuccess;
+      }
       return SCRIPTED_PROSE.rollMiss;
     }
     if (callKind === "records") return JSON.stringify(ROLL_RECORDS);

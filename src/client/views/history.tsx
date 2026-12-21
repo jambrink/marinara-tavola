@@ -20,7 +20,10 @@ import {
 import {
   actActionVerb,
   branchAvailable,
+  CHECK_NATURAL_LINE,
   checkDecisionStatusLabel,
+  checkEdgeShiftLine,
+  checkTargetText,
   checkTierLabel,
   clipText,
   clientError,
@@ -653,11 +656,22 @@ export function HistoryView({
                   <dd>{checkTierLabel(selectedTurn.check.tier)}</dd>
                 </div>
               ) : null}
+              {checkTargetText(selectedTurn.check.tier) ? (
+                <div>
+                  <dt>Roll</dt>
+                  <dd data-testid="history-check-target">{checkTargetText(selectedTurn.check.tier)}</dd>
+                </div>
+              ) : null}
               <div>
                 <dt>Stake</dt>
                 <dd>{selectedTurn.check.stake}</dd>
               </div>
             </dl>
+            {checkEdgeShiftLine(selectedTurn.check.baseTier, selectedTurn.check.edge) ? (
+              <p className="tavola-muted" data-testid="history-check-edge">
+                {checkEdgeShiftLine(selectedTurn.check.baseTier, selectedTurn.check.edge)}
+              </p>
+            ) : null}
             <p data-testid="history-check-back-off">
               Back off: {selectedTurn.check.backOff === "none" ? "not allowed" : "allowed"}
             </p>
@@ -672,6 +686,9 @@ export function HistoryView({
                 </li>
               ))}
             </ul>
+            <p className="tavola-muted" data-testid="history-check-natural-note">
+              {CHECK_NATURAL_LINE}
+            </p>
           </section>
         ) : null}
         {resolution?.kind === "roll" ? (
@@ -680,6 +697,7 @@ export function HistoryView({
             <p data-testid="history-roll-line">
               {rollLineText({
                 tier: selectedTurn.check?.tier ?? null,
+                edge: selectedTurn.check?.edge ?? null,
                 dice: resolution.roll.dice,
                 total: resolution.roll.total,
                 band: resolution.roll.band,

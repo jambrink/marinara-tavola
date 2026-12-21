@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   patchCampaign,
   toMappedError,
@@ -20,12 +20,15 @@ import {
   buildSettingsPlanConnectionPatch,
   buildSettingsRecordsConnectionPatch,
   buildSettingsStoreRawOutputPatch,
+  buildSettingsTraitsPatch,
   campaignFieldsOverLimit,
   campaignToDraft,
   clipText,
   clientError,
+  parseSettingsTraitsInput,
   recordsModelDisplayLabel,
   settingsDisplayValues,
+  traitsToSettingsInput,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
   settingsHasPlanConnectionChange,
@@ -164,9 +167,34 @@ export function SettingsView({
   const [rawOutputSaveError, setRawOutputSaveError] = useState<MappedError | null>(null);
   const [rawOutputConflict, setRawOutputConflict] = useState<string | null>(null);
   const [rawOutputNotice, setRawOutputNotice] = useState<string | null>(null);
+  const [traitsStrengths, setTraitsStrengths] = useState(
+    () => traitsToSettingsInput(campaign.traits ?? null).strengths,
+  );
+  const [traitsWeakness, setTraitsWeakness] = useState(
+    () => traitsToSettingsInput(campaign.traits ?? null).weakness,
+  );
+  const [savingTraits, setSavingTraits] = useState(false);
+  const [traitsError, setTraitsError] = useState<MappedError | null>(null);
+  const [traitsConflict, setTraitsConflict] = useState<string | null>(null);
+  const [traitsNotice, setTraitsNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const storedTraits = traitsToSettingsInput(campaign.traits ?? null);
+    setTraitsStrengths(storedTraits.strengths);
+    setTraitsWeakness(storedTraits.weakness);
+    setTraitsError(null);
+    setTraitsConflict(null);
+    setTraitsNotice(null);
+  }, [campaign.id]);
 
   const pickConnection = capabilityProps.ui?.pickConnection;
-  const busy = savingFields || savingConnection || savingPlanning || savingRecords || savingStoreRawOutput;
+  const busy =
+    savingFields ||
+    savingConnection ||
+    savingPlanning ||
+    savingRecords ||
+    savingStoreRawOutput ||
+    savingTraits;
   const stored = campaignToDraft(campaign);
   const storedPlanningConnectionId = campaign.planConnectionId ?? null;
   const storedRecordsConnectionId = campaign.recordsConnectionId ?? null;
@@ -577,6 +605,65 @@ export function SettingsView({
     onAnnounce("Debug setting discarded.");
   };
 
+  const discardTraits = () => {
+    if (busy) return;
+    const storedTraits = traitsToSettingsInput(campaign.traits ?? null);
+    setTraitsStrengths(storedTraits.strengths);
+    setTraitsWeakness(storedTraits.weakness);
+    setTraitsError(null);
+    setTraitsConflict(null);
+    setTraitsNotice(null);
+    onAnnounce("Trait edits discarded.");
+  };
+
+  const saveTraits = async () => {
+    if (busy) return;
+    setTraitsError(null);
+    setTraitsConflict(null);
+    setTraitsNotice(null);
+    const patch = buildSettingsTraitsPatch(campaign, traitsStrengths, traitsWeakness, revision);
+    if (!patch) {
+      setTraitsNotice("No changes to save.");
+      onAnnounce("No changes to save.");
+      return;
+    }
+    setSavingTraits(true);
+    try {
+      const response = await patchCampaign(campaign.id, patch);
+      onCampaignUpdated(response);
+      const saved = traitsToSettingsInput(parseSettingsTraitsInput(traitsStrengths, traitsWeakness));
+      setTraitsStrengths(saved.strengths);
+      setTraitsWeakness(saved.weakness);
+      setTraitsNotice("Character traits saved.");
+      onAnnounce("Character traits saved.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        const refreshed = await onRefreshCampaign();
+        if (refreshed) {
+          onAnnounce(
+            "This campaign changed elsewhere. Reloaded the latest campaign. Your trait edits are kept and were not saved.",
+          );
+          setTraitsConflict(
+            "Your trait edits are kept and were not saved. The latest saved campaign is loaded. Select Save traits to try again.",
+          );
+        } else {
+          onAnnounce(
+            "This campaign changed elsewhere. The latest campaign could not be reloaded. Your trait edits are kept and were not saved.",
+          );
+          setTraitsConflict(
+            "Your trait edits are kept and were not saved. The latest campaign could not be reloaded.",
+          );
+        }
+        return;
+      }
+      setTraitsError(mapped);
+      onAnnounce(`Character traits were not saved. ${clipText(mapped.message)}`);
+    } finally {
+      setSavingTraits(false);
+    }
+  };
+
   return (
     <section
       className="tavola-section"
@@ -660,6 +747,79 @@ export function SettingsView({
             </p>
           ) : null}
         </form>
+      </section>
+
+      <section className="tavola-card" aria-labelledby="tavola-settings-traits-heading">
+        <h4 id="tavola-settings-traits-heading">Character traits</h4>
+        <p>
+          Strengths and weakness shift a check tier by one step. Separate strengths with commas. Each label
+          uses letters, spaces, hyphens, or apostrophes.
+        </p>
+        {traitsConflict ? (
+          <div className="tavola-notice tavola-conflict" data-testid="settings-traits-conflict">
+            <p className="tavola-error-title">This campaign changed elsewhere</p>
+            <p>{traitsConflict}</p>
+          </div>
+        ) : null}
+        {traitsError ? (
+          <ErrorBox
+            title="Could not save the character traits"
+            error={traitsError}
+            testId="settings-traits-error"
+            reason={traitsError.code ?? traitsError.kind}
+          />
+        ) : null}
+        <div className="tavola-field">
+          <label htmlFor="tavola-settings-traits-strengths">Strengths</label>
+          <input
+            id="tavola-settings-traits-strengths"
+            data-testid="settings-traits-strengths"
+            type="text"
+            value={traitsStrengths}
+            placeholder="charm, stealth, trickery"
+            onChange={(event) => {
+              setTraitsStrengths(event.target.value);
+              setTraitsError(null);
+              setTraitsConflict(null);
+              setTraitsNotice(null);
+            }}
+          />
+        </div>
+        <div className="tavola-field">
+          <label htmlFor="tavola-settings-traits-weakness">Weakness</label>
+          <input
+            id="tavola-settings-traits-weakness"
+            data-testid="settings-traits-weakness"
+            type="text"
+            value={traitsWeakness}
+            placeholder="brawling"
+            onChange={(event) => {
+              setTraitsWeakness(event.target.value);
+              setTraitsError(null);
+              setTraitsConflict(null);
+              setTraitsNotice(null);
+            }}
+          />
+        </div>
+        <div className="tavola-actions">
+          <button
+            type="button"
+            className="tavola-primary"
+            data-testid="settings-save-traits"
+            onClick={() => void saveTraits()}
+            disabled={busy}
+          >
+            {savingTraits ? "Saving..." : "Save traits"}
+          </button>
+          <button type="button" data-testid="settings-discard-traits" onClick={discardTraits} disabled={busy}>
+            Discard trait edits
+          </button>
+        </div>
+        {traitsNotice ? (
+          <p className="tavola-muted" data-testid="settings-traits-notice">
+            {traitsNotice}
+          </p>
+        ) : null}
       </section>
 
       <section className="tavola-card" aria-labelledby="tavola-settings-connection-heading">

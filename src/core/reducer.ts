@@ -24,6 +24,7 @@ import {
   cloneCheckOffer,
   cloneCheckResult,
   isInstantOffer,
+  isMissBand,
   rollActCheck,
   rollCheck,
   type CheckOffer,
@@ -180,7 +181,7 @@ export function applyLinkedMissEffect(
     rules: RulesTable;
   },
 ): void {
-  if (input.result.band !== "miss" || input.offer.pressureId === undefined) return;
+  if (!isMissBand(input.result.band) || input.offer.pressureId === undefined) return;
   advancePressureClock(state, {
     pressureId: input.offer.pressureId,
     storyPoint: input.storyPoint,

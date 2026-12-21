@@ -17,7 +17,14 @@ import { validateRecordsResponse } from "../src/core/response.ts";
 import { PITCH_HISTORY_LIMITS, RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { boundRawOutputText } from "../src/core/text.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
-import { CHECK_RULES_VERSION, CHECK_TIER_TABLE } from "../src/core/check.ts";
+import { CHECK_RULES_VERSION, CHECK_TIER_TABLE, shiftedTier } from "../src/core/check.ts";
+import { parsePlanResponse } from "../src/core/plan.ts";
+import {
+  matchTraitEdge,
+  parsePlanTraits,
+  traitsLineText,
+  validateCampaignTraits,
+} from "../src/core/traits.ts";
 import { classifyCompletion, extractJsonObject, stripJsonFence } from "../src/core/result.ts";
 import {
   buildDecisionMessages,
@@ -91,6 +98,7 @@ function campaign(overrides = {}) {
     planConnectionId: null,
     openingPlan: "Begin at the dock.",
     storeRawModelOutput: true,
+    traits: null,
     narratorConnectionId: "conn-1",
     seed: SEED,
     rulesVersion: SAVE_VERSION,
@@ -572,11 +580,15 @@ test("Check decision validation covers check, none, failed rules, and shape repa
     valid.offer,
     checkTierFields("risky", {
       stake: "Cross the gate",
-      onCost: "Lose the map",
       onMiss: "The guard sees you",
     }),
   );
-  assert.deepEqual(validateCheckDecision({ check: null }), { ok: true, status: "none" });
+  assert.equal("onCost" in valid.offer, false);
+  assert.deepEqual(validateCheckDecision({ check: null }), {
+    ok: true,
+    status: "none",
+    checkDropped: false,
+  });
   for (const bad of [
     { check: { tier: "legendary", stake: "a", onCost: "b", onMiss: "c" } },
     { check: { tier: "easy", stake: "", onCost: "b", onMiss: "c" } },
@@ -609,6 +621,195 @@ test("Check decision validation covers check, none, failed rules, and shape repa
   assert.equal(linkDropped.status, "check");
   assert.equal(linkDropped.linkDropped, true);
   assert.equal(linkDropped.offer.pressureId, undefined);
+});
+
+test("character traits validate, parse leniently from the opening Plan, and show one line", () => {
+  const errors = [];
+  assert.equal(validateCampaignTraits(null, "traits", errors), true);
+  assert.equal(
+    validateCampaignTraits(
+      { strengths: ["charm", "stealth", "trickery"], weakness: "brawling" },
+      "traits",
+      errors,
+    ),
+    true,
+  );
+  assert.deepEqual(errors, []);
+  for (const bad of [
+    { strengths: ["charm", "charm"], weakness: null },
+    { strengths: ["charm1"], weakness: null },
+    { strengths: ["x".repeat(25)], weakness: null },
+    { strengths: ["charm"], weakness: "charm" },
+    { strengths: ["a", "b", "c", "d"], weakness: null },
+    { strengths: ["charm"], weakness: null, extra: true },
+    { strengths: ["charm"] },
+  ]) {
+    const list = [];
+    assert.equal(validateCampaignTraits(bad, "traits", list), false, JSON.stringify(bad));
+    assert.ok(list.length > 0, JSON.stringify(bad));
+  }
+  assert.equal(validateCampaignTraits("charm", "traits", []), false);
+
+  assert.deepEqual(parsePlanTraits(undefined), { traits: null, notices: [] });
+  const parsed = parsePlanTraits({
+    strengths: [" charm ", "Charm", "charm1", "stealth", "trickery", "brawling", "extra"],
+    weakness: "Stealth",
+  });
+  assert.deepEqual(parsed.traits, { strengths: ["charm", "stealth", "trickery"], weakness: null });
+  assert.equal(parsed.notices.length, 5);
+  assert.ok(parsed.notices.every((entry) => entry.code === "traits_dropped"));
+  assert.deepEqual(parsePlanTraits({ strengths: "charm", weakness: "brawling" }).traits, {
+    strengths: [],
+    weakness: "brawling",
+  });
+  assert.equal(parsePlanTraits({ strengths: [], weakness: null }).traits, null);
+  const planWithBadTraits = parsePlanResponse(
+    {
+      hook: "Hook",
+      opening: "Opening",
+      threads: [
+        {
+          title: "Main",
+          objective: "Obj",
+          lead: "Lead",
+          secret: "Secret",
+          turn: "Turn",
+          conclusion: "Conclusion",
+        },
+      ],
+      pressures: [],
+      traits: { strengths: ["bad1"], weakness: null },
+    },
+    { pitch: "" },
+  );
+  assert.equal(planWithBadTraits.ok, true);
+  assert.equal(planWithBadTraits.traits, null);
+  assert.equal(planWithBadTraits.traitNotices.length, 1);
+  assert.equal(planWithBadTraits.traitNotices[0].code, "traits_dropped");
+
+  assert.deepEqual(matchTraitEdge(null, "charm"), { edge: null, dropped: true });
+  assert.deepEqual(matchTraitEdge(null, undefined), { edge: null, dropped: false });
+  const traits = { strengths: ["charm", "stealth"], weakness: "brawling" };
+  assert.deepEqual(matchTraitEdge(traits, "CHARM"), {
+    edge: { label: "charm", kind: "strength" },
+    dropped: false,
+  });
+  assert.deepEqual(matchTraitEdge(traits, "Brawling"), {
+    edge: { label: "brawling", kind: "weakness" },
+    dropped: false,
+  });
+  assert.deepEqual(matchTraitEdge(traits, "archery"), { edge: null, dropped: true });
+  assert.deepEqual(matchTraitEdge(traits, 7), { edge: null, dropped: true });
+  assert.equal(traitsLineText(null), "Strengths: not set");
+  assert.equal(
+    traitsLineText({ strengths: [], weakness: "brawling" }),
+    "Strengths: not set. Weakness: brawling",
+  );
+  assert.equal(
+    traitsLineText({ strengths: ["charm", "stealth", "trickery"], weakness: "brawling" }),
+    "Strengths: charm, stealth, trickery. Weakness: brawling",
+  );
+
+  const base = campaign();
+  const created = createCampaignDocument({ id: base.id, data: base, now: NOW, seed: SEED });
+  assert.equal(created.traits, null);
+  assert.equal(campaignView(created).traits, null);
+  const patch = validateCampaignPatchInput({
+    expectedRevision: 1,
+    traits: { strengths: ["charm", "stealth"], weakness: "brawling" },
+  });
+  assert.equal(patch.ok, true, JSON.stringify(patch.errors));
+  const patched = applyCampaignPatch(created, patch.value.changes, NOW);
+  assert.deepEqual(patched.traits, { strengths: ["charm", "stealth"], weakness: "brawling" });
+  const cleared = applyCampaignPatch(patched, { traits: null }, NOW);
+  assert.equal(cleared.traits, null);
+  assert.equal(
+    validateCampaignPatchInput({ expectedRevision: 1, traits: { strengths: ["bad1"] } }).ok,
+    false,
+  );
+  assert.equal(
+    validateCampaignDocument({ ...created, traits: { strengths: ["charm", "charm"], weakness: null } }).ok,
+    false,
+  );
+});
+
+test("Check decision edge matching shifts the tier and gates routine Say offers", () => {
+  const traits = { strengths: ["charm", "stealth"], weakness: "brawling" };
+  const baseCheck = {
+    tier: "risky",
+    stake: "Talk the guard around",
+    onMiss: "The guard turns you away",
+  };
+  const strength = validateCheckDecision({ check: { ...baseCheck, edge: "CHARM" } }, { traits });
+  assert.equal(strength.ok, true);
+  assert.equal(strength.status, "check");
+  assert.equal(strength.edgeDropped, false);
+  assert.equal(strength.offer.baseTier, "risky");
+  assert.deepEqual(strength.offer.edge, { label: "charm", kind: "strength" });
+  assert.equal(strength.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
+  assert.equal(strength.offer.baseTier, "risky");
+  assert.equal(shiftedTier(strength.offer.baseTier, strength.offer.edge.kind), "easy");
+
+  const weakness = validateCheckDecision(
+    { check: { ...baseCheck, tier: "easy", edge: "brawling" } },
+    { traits },
+  );
+  assert.equal(weakness.status, "check");
+  assert.equal(weakness.offer.successAt, CHECK_TIER_TABLE.risky.successAt);
+  assert.equal(weakness.offer.edge.kind, "weakness");
+
+  const unknown = validateCheckDecision({ check: { ...baseCheck, edge: "archery" } }, { traits });
+  assert.equal(unknown.status, "check");
+  assert.equal(unknown.edgeDropped, true);
+  assert.equal(unknown.offer.edge, null);
+  assert.equal(unknown.offer.successAt, CHECK_TIER_TABLE.risky.successAt);
+
+  const clamped = validateCheckDecision(
+    { check: { ...baseCheck, tier: "routine", edge: "charm" } },
+    { traits, actionKind: "do" },
+  );
+  assert.equal(clamped.offer.baseTier, "routine");
+  assert.equal(clamped.offer.successAt, CHECK_TIER_TABLE.routine.successAt);
+  const desperateWeak = validateCheckDecision(
+    { check: { ...baseCheck, tier: "desperate", edge: "brawling" } },
+    { traits },
+  );
+  assert.equal(desperateWeak.offer.baseTier, "desperate");
+  assert.equal(desperateWeak.offer.successAt, CHECK_TIER_TABLE.desperate.successAt);
+
+  const droppedSay = validateCheckDecision(
+    { check: { ...baseCheck, tier: "routine" } },
+    { traits, actionKind: "say" },
+  );
+  assert.deepEqual(droppedSay, { ok: true, status: "none", checkDropped: true });
+  const routineDo = validateCheckDecision(
+    { check: { ...baseCheck, tier: "routine" } },
+    { traits, actionKind: "do" },
+  );
+  assert.equal(routineDo.status, "check");
+  const shiftedSay = validateCheckDecision(
+    { check: { ...baseCheck, tier: "routine", edge: "brawling" } },
+    { traits, actionKind: "say" },
+  );
+  assert.deepEqual(shiftedSay, { ok: true, status: "none", checkDropped: true });
+
+  const forcedToInstant = validateCheckDecision(
+    { check: { ...baseCheck, tier: "risky", edge: "charm", backOff: "none", onBackOff: "Drop it." } },
+    { traits },
+  );
+  assert.equal(forcedToInstant.offer.backOff, "allowed");
+  assert.equal("onBackOff" in forcedToInstant.offer, false);
+  assert.equal(forcedToInstant.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
+
+  for (const onMiss of [undefined, "", "x".repeat(301), "The pressure:1 moves."]) {
+    const failed = validateCheckDecision({ check: { ...baseCheck, onMiss } });
+    assert.equal(failed.status, "failed", String(onMiss));
+  }
+  const strayOnCost = validateCheckDecision({
+    check: { ...baseCheck, onCost: "Ignored stray key" },
+  });
+  assert.equal(strayOnCost.status, "check");
+  assert.equal("onCost" in strayOnCost.offer, false);
 });
 
 test("Check decision validation defaults and drops back off values without losing the check", () => {
@@ -648,7 +849,7 @@ test("Check decision validation defaults and drops back off values without losin
   assert.equal(kept.status, "check");
   assert.equal(kept.offer.onBackOff, "Lose the deposit.");
 
-  assert.ok(DECISION_SYSTEM_TEXT.length <= 3000);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 3381);
   assert.equal(DECISION_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.decision, true);
   assert.match(DECISION_SYSTEM_TEXT, /"tier": "routine\|easy\|risky\|hard\|desperate"/);
   assert.match(DECISION_SYSTEM_TEXT, /"backOff": "allowed\|none"/);
@@ -799,7 +1000,7 @@ test("prompt builders keep setup and safety placement, prompts, and repairs", ()
   );
 
   const action = { kind: "say", text: "Ask about the tides." };
-  const checkOffer = checkTierFields("risky", { stake: "Learn the truth", onCost: "Cost", onMiss: "Miss" });
+  const checkOffer = checkTierFields("risky", { stake: "Learn the truth", onMiss: "Miss" });
   const narrator = buildNarratorMessages({
     campaign: campaignDoc,
     snapshot: state,
@@ -1583,16 +1784,16 @@ test("Narrator fit order, core survival, opening core, recap cap, and prompt_cap
     openingScenery: true,
     roll: {
       offer: {
-        count: 3,
-        sides: 6,
+        count: 1,
+        sides: 20,
         successAt: 11,
-        costAt: 7,
+        baseTier: "risky",
+        edge: null,
         stake: "STAKE_TEXT",
-        onCost: "COST_TEXT",
         onMiss: "MISS_TEXT",
         pressureId: "pressure:1",
       },
-      result: { dice: [1, 1, 1], total: 3, band: "miss" },
+      result: { dice: [5], total: 5, band: "miss" },
     },
     plan: state.plan,
     direction: { kind: "pressure_trigger", pressureId: "pressure:2" },
@@ -1780,15 +1981,15 @@ test("side fit keeps full setup fields, puts style text first, and protects Reco
     action: { kind: "do", text: "RECORDS_ACTION" },
     roll: {
       offer: {
-        count: 3,
-        sides: 6,
+        count: 1,
+        sides: 20,
         successAt: 11,
-        costAt: 7,
+        baseTier: "risky",
+        edge: null,
         stake: "RECORDS_STAKE",
-        onCost: "COST",
         onMiss: "MISS",
       },
-      result: { dice: [1, 1, 1], total: 3, band: "miss" },
+      result: { dice: [5], total: 5, band: "miss" },
     },
     moveText: "RECORDS_COMPLICATION",
   };
