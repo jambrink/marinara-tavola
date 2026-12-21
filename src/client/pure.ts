@@ -93,7 +93,7 @@ export const CAMPAIGN_FIELD_HELP: Readonly<Record<CampaignTextField, string>> = 
   premise: "The world and where the story starts; the kind of game you want is enough.",
   tone: "How the story should feel.",
   writingDirections:
-    "Point of view, tense, pacing, things to avoid; default is second person, present tense.",
+    "Tense, pacing, things to avoid. Default is second person, present tense. Tavola still adds a fixed second-person reminder before the action, even if directions ask for another point of view.",
   playerName: "The name the narrator uses for your character.",
   playerDescription: "Look, skills, personality, and pronouns.",
   contentBoundaries:

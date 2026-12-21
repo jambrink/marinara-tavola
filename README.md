@@ -100,6 +100,8 @@ Tavola 0.3.0-beta.8 uses save version 12 for Campaign, Progress, Turn, world sna
 
 Each field has one line of help. Most fields have a collapsed **Example**. **Content ratings / boundaries** starts with an editable default value. If you clear the field, it shows its example as placeholder text. When a field is above 80% of its limit, Tavola shows a character count. When a field is over its limit, Tavola shows an error and blocks Save and Start. Tavola does not truncate the text.
 
+**Writing directions (optional)** sets tense, pacing, and things to avoid. The default is second person, present tense. Even when the directions ask for another point of view, Tavola still adds a fixed second-person reminder before the action.
+
 The Story pitch process uses a separate setup job. Reload rejoins a live job or offers Retry with your retained input. Setup jobs never lock Turn admission. The only durable setup write is the Debug pitch-history append to the campaign before the opening. Tavola saves the draft before each pitch. The Pitch prompt asks for two or three disparate, choosable directions. It does not restate the content boundaries or the safety rule in the pitch.
 
 Tavola saves setup drafts and bounded setup state in browser session storage. Committed campaign progress stays in Engine document storage.
@@ -292,7 +294,7 @@ Loading a save point does not call the model or apply world effects again.
 
 Open the **Settings** tab to edit the campaign fields, change the Narrator connection, choose Planning and Records models, change the debugging setting, or export a backup.
 
-- **Campaign title**, **Premise**, **Tone**, **Writing directions (optional)**, **Character name**, **Character description**, and **Content ratings / boundaries** use the same labels, help, examples, and limits as campaign setup.
+- **Campaign title**, **Premise**, **Tone**, **Writing directions (optional)**, **Character name**, **Character description**, and **Content ratings / boundaries** use the same labels, help, examples, and limits as campaign setup. **Writing directions (optional)** still gets the fixed second-person reminder before the action when its directions ask for another point of view.
 - **Save fields** sends only the fields that changed. If another session changed the campaign, Tavola loads the latest campaign, keeps your text, shows the current saved values, and shows a conflict notice. Select **Save fields** again to save with the new revision. Select **Discard field edits** to drop your local text.
 - Select **Choose connection**, select a saved Connection, then select **Save connection**. If the campaign changed elsewhere, Tavola keeps your selection and loads the latest campaign. Select **Save connection** again to save it. Select **Discard selection** to drop your selection.
 - **Planning model (optional)** shows the help text **Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.** The default is **Same as Narrator**. Select **Choose connection** to use another Connection, or select **Use Same as Narrator** to clear the separate selection. Select **Save planning connection** to keep it.
