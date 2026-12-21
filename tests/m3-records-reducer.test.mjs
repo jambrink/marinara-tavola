@@ -713,6 +713,120 @@ test("Records normalization applies bounded deterministic changes with GM-only n
       },
     },
     {
+      name: "Idea labels strip from object and plain-text forms with normalized notices",
+      raw: records({
+        suggestions: [
+          { kind: "say", text: 'Say Idea: "The tide turns."' },
+          { kind: "do", text: "do: Cross the quay." },
+          "Do Idea: Stride up the steps.",
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, [
+          { kind: "say", text: "The tide turns." },
+          { kind: "do", text: "Cross the quay." },
+          { kind: "do", text: "Stride up the steps." },
+        ]);
+        for (const index of [0, 1, 2]) {
+          assert.ok(
+            notices.some(
+              (n) =>
+                n.code === "records_item_normalized" &&
+                n.path === `records.suggestions[${index}].text` &&
+                n.message === "An Idea label was removed from the text.",
+            ),
+            `label notice ${index}`,
+          );
+        }
+      },
+    },
+    {
+      name: "repeated, mixed, quoted, and cross-kind Idea labels set kind and strip text",
+      raw: records({
+        suggestions: [
+          { kind: "say", text: "Say: Do Idea: I draw my knife." },
+          { kind: "do", text: "SAY IDEA: The keeper knows the way." },
+          { kind: "say", text: '"Do Idea: I step back."' },
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, [
+          { kind: "do", text: "I draw my knife." },
+          { kind: "say", text: "The keeper knows the way." },
+          { kind: "do", text: "I step back." },
+        ]);
+        for (const index of [0, 1, 2]) {
+          assert.ok(
+            notices.some(
+              (n) =>
+                n.code === "records_item_normalized" &&
+                n.path === `records.suggestions[${index}].text` &&
+                n.message === "An Idea label was removed from the text.",
+            ),
+            `label notice ${index}`,
+          );
+        }
+      },
+    },
+    {
+      name: "plain-text Idea labels strip case-insensitively and from inside one wrapping quote pair",
+      raw: records({
+        suggestions: [
+          'Say: "Do Idea: I wait by the door."',
+          '"Say Idea: The rope is loose."',
+          "say idea: Lowercase plain label.",
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, [
+          { kind: "do", text: "I wait by the door." },
+          { kind: "say", text: "The rope is loose." },
+          { kind: "say", text: "Lowercase plain label." },
+        ]);
+        for (const index of [0, 1, 2]) {
+          assert.ok(
+            notices.some(
+              (n) =>
+                n.code === "records_item_normalized" &&
+                n.path === `records.suggestions[${index}].text` &&
+                n.message === "An Idea label was removed from the text.",
+            ),
+            `label notice ${index}`,
+          );
+        }
+      },
+    },
+    {
+      name: "label-only Ideas drop with normalized label notices",
+      raw: records({
+        suggestions: [{ kind: "say", text: "Say Idea:" }, { kind: "do", text: '"Do Idea:"' }, "Do Idea:   "],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, []);
+        for (const index of [0, 1, 2]) {
+          assert.ok(
+            notices.some(
+              (n) => n.code === "records_item_dropped" && n.path === `records.suggestions[${index}]`,
+            ),
+            `drop notice ${index}`,
+          );
+          assert.ok(
+            notices.some(
+              (n) =>
+                n.code === "records_item_normalized" &&
+                n.path === `records.suggestions[${index}].text` &&
+                n.message === "An Idea label was removed from the text.",
+            ),
+            `label notice ${index}`,
+          );
+        }
+      },
+    },
+    {
       name: "finaleHow is optional, trimmed, bounded, and empty values omit",
       raw: { ...records({ finaleHow: "  You spared the heir.  " }), finaleHow: "  You spared the heir.  " },
       existing: {},

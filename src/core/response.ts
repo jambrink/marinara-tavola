@@ -1273,6 +1273,51 @@ function parseScene(
   };
 }
 
+const IDEA_LABEL_PATTERN = /^(say|do)(?:\s+idea)?\s*:\s*/iu;
+
+interface StrippedIdeaLabels {
+  kind: "say" | "do";
+  text: string;
+  labeled: boolean;
+}
+
+// Strip leading Say:, Do:, Say Idea:, and Do Idea: labels, including repeated
+// labels and labels inside one wrapping quote pair. The last label sets kind.
+function stripIdeaLabels(
+  kind: "say" | "do",
+  rawText: string,
+  path: string,
+  norm: Normalizer,
+): StrippedIdeaLabels {
+  let text = rawText.trim();
+  let resultKind = kind;
+  let labeled = false;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const match = IDEA_LABEL_PATTERN.exec(text);
+    if (match !== null) {
+      resultKind = match[1]!.toLowerCase() as "say" | "do";
+      text = text.slice(match[0].length).trim();
+      labeled = true;
+      changed = true;
+      continue;
+    }
+    const unwrapped = stripOneWrappingQuotePair(text);
+    if (unwrapped !== text) {
+      const inner = IDEA_LABEL_PATTERN.exec(unwrapped.trim());
+      if (inner !== null) {
+        resultKind = inner[1]!.toLowerCase() as "say" | "do";
+        text = unwrapped.trim().slice(inner[0].length).trim();
+        labeled = true;
+        changed = true;
+      }
+    }
+  }
+  if (labeled) norm.normalized(`${path}.text`, "An Idea label was removed from the text.");
+  return { kind: resultKind, text, labeled };
+}
+
 function normalizeIdeaText(
   kind: "say" | "do",
   rawText: string,
@@ -1284,6 +1329,10 @@ function normalizeIdeaText(
     text = truncateModelText(text, PROBE_LIMITS.suggestionTextMax);
     norm.normalized(`${path}.text`, "Text was shortened to its code point limit.");
   }
+  if (text.trim().length === 0) return null;
+  const labeled = stripIdeaLabels(kind, text, path, norm);
+  kind = labeled.kind;
+  text = labeled.text;
   if (text.trim().length === 0) return null;
   if (kind === "say") {
     const stripped = stripOneWrappingQuotePair(text);
@@ -1505,14 +1554,14 @@ export function validateRecordsResponse(
         return;
       }
       if (typeof raw === "string") {
-        const match = /^\s*(say|do)\s*:\s*([\s\S]*)$/iu.exec(raw);
-        const plainText = match?.[2]?.trim() ?? "";
-        if (match === null || plainText.length === 0) {
+        const labeled = stripIdeaLabels("say", raw, path, norm);
+        const plainText = labeled.text.trim();
+        if (!labeled.labeled || plainText.length === 0) {
           norm.dropped(path, "The plain-text Idea needs a Say: or Do: prefix and text.");
           return;
         }
         norm.normalized(path, "A plain-text Idea was read from its Say or Do prefix.");
-        addIdea(match[1]!.toLowerCase() as "say" | "do", plainText, path);
+        addIdea(labeled.kind, plainText, path);
         return;
       }
       if (!isPlainObject(raw)) {

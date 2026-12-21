@@ -1058,8 +1058,9 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.equal(recordsText.includes("Thread thread:2 secret"), false);
   assert.match(records[0].content, /suggestions: 2-3 Ideas, kind say\/do, unless a roll is pending/);
   assert.match(records[0].content, /known records, Leads, Quests, player description, Carrying items/);
-  assert.match(records[0].content, /Say Idea: exact first-person dialogue, max 30 words/);
-  assert.match(records[0].content, /Do Idea: short first-person action starting with I/);
+  assert.match(records[0].content, /Say Ideas: text is exact first-person dialogue, max 30 words/);
+  assert.match(records[0].content, /Do Ideas: text is a short first-person action starting with I/);
+  assert.match(records[0].content, /Never put a label in text\./);
   assert.match(
     records[0].content,
     /Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key/,
@@ -1893,10 +1894,17 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 test("Records system text names Carrying and time and stays under the 4500 cap", () => {
   assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5200);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4209);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4256);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
-  assert.match(RECORDS_SYSTEM_TEXT, /Do Idea: short first-person action starting with I/);
+  assert.equal(
+    RECORDS_SYSTEM_TEXT.includes(
+      "Say Ideas: text is exact first-person dialogue, max 30 words. Do Ideas: text is a short first-person action starting with I. Never put a label in text.",
+    ),
+    true,
+  );
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("Say Idea:"), false);
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("Do Idea:"), false);
   assert.match(
     RECORDS_SYSTEM_TEXT,
     /Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key/,
