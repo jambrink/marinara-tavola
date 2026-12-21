@@ -19,6 +19,7 @@ import {
   checkTierFor,
   cloneCheckOffer,
   isInstantOffer,
+  isSuccessBand,
   rollActCheck,
   type CheckOffer,
   type CheckResult,
@@ -61,6 +62,7 @@ import {
   fitNarratorMessages,
   fitSideMessages,
   normalizeNarratorProse,
+  NARRATOR_EARNED_EARLIER_MAX_ITEMS,
   NARRATOR_PROMPT_CAPACITY_MESSAGE,
   openingSceneryIncluded,
   openingSceneryWindowOpen,
@@ -337,6 +339,7 @@ interface PromptHistory {
   replanPreviousActions: { kind: TurnActActionKind; text: string }[];
   skipFrom: MoveSkipFrom | null;
   openingScenery: boolean;
+  earnedEarlierChecks: { checkId: string; stake: string }[];
 }
 
 interface NarratorStepResult {
@@ -2471,6 +2474,14 @@ export class TurnPipeline {
       const promptPlan = ctx.kind === "act" ? promptSnapshot.plan : effectivePlan;
       this.jobs.setPhase(ctx.jobId, "writing");
       await this.throwIfAborted(signal);
+      const currentCheckId =
+        ctx.kind === "roll" || ctx.kind === "back_off"
+          ? this.resolvingCheckId(ctx)
+          : (rollFacts?.checkId ?? ctx.regeneration?.copiedActRoll?.roll.checkId ?? null);
+      const earnedEarlier = history.earnedEarlierChecks
+        .filter((entry) => entry.checkId !== currentCheckId)
+        .slice(0, NARRATOR_EARNED_EARLIER_MAX_ITEMS)
+        .map((entry) => entry.stake);
       const narratorInput: NarratorPromptInput = {
         campaign: ctx.campaign,
         snapshot: promptSnapshot,
@@ -2486,6 +2497,7 @@ export class TurnPipeline {
         plan: promptPlan,
         pushThreadId: push?.threadId ?? null,
         direction,
+        earnedEarlier,
         openingScenery: history.openingScenery,
       };
       const narrator = await this.runNarratorStep(ctx, signal, narratorInput, timing);
@@ -3326,6 +3338,23 @@ export class TurnPipeline {
         text: turn.request.action.text,
       });
     }
+    // Successful check stakes earlier in the current chapter on this parent path.
+    // The current check is excluded at prompt assembly. A chapter-ending Turn
+    // belongs to the prior chapter and stops the scan.
+    const currentChapter = ctx.parentSnapshot.plan.chapter;
+    const earnedEarlierChecks: { checkId: string; stake: string }[] = [];
+    for (let index = storyNodes.length - 1; index >= 0; index -= 1) {
+      if (earnedEarlierChecks.length >= NARRATOR_EARNED_EARLIER_MAX_ITEMS + 1) break;
+      const node = storyNodes[index];
+      if (!node || node.chapterEnd !== null) break;
+      const turn = await readTurnForHistory(node.turnId);
+      if (!turn || turn.stateAfter.plan.chapter !== currentChapter) continue;
+      if (turn.roll === null || !isSuccessBand(turn.roll.band)) continue;
+      if (turn.response.check === undefined) continue;
+      const stake = turn.response.check.stake.trim();
+      if (stake.length === 0) continue;
+      earnedEarlierChecks.push({ checkId: turn.roll.checkId, stake });
+    }
     // Opening-area scenery is derived from the active turn chain and plan state.
     const parentPlan = ctx.parentSnapshot.plan;
     const sceneryBase = {
@@ -3379,6 +3408,7 @@ export class TurnPipeline {
       replanPreviousActions,
       skipFrom,
       openingScenery,
+      earnedEarlierChecks,
     };
   }
 

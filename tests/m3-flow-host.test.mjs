@@ -15,6 +15,7 @@ import {
   createHost,
   decisionCheckReply,
   decisionReply,
+  fixedUuidSequence,
   openCampaign,
   openingRecordsReply,
   progressIdFor,
@@ -42,6 +43,20 @@ function lastUser(messages) {
     if (messages[index]?.role === "user") return messages[index].content;
   }
   return "";
+}
+
+const EARNED_EARLIER_PREFIX = "Earned earlier (keep; do not revoke or devalue): ";
+
+function narratorPromptTexts(host) {
+  return host.models.calls.chatInputs
+    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .map((call) => call.messages.map((message) => message.content).join("\n"));
+}
+
+function earnedEarlierLine(prompt) {
+  const lines = prompt.split("\n").filter((line) => line.startsWith(EARNED_EARLIER_PREFIX));
+  assert.equal(lines.length, 1, prompt);
+  return lines[0];
 }
 
 function makeChat(queues = {}) {
@@ -3113,4 +3128,256 @@ test("chapter save point is skipped with a visible notice at the cap and on a wr
     removedView.body.turn.notices.some((notice) => notice.code === "chapter_save_point_skipped"),
     false,
   );
+});
+
+test("stored instant successes reach the miss Narrator call newest first and regeneration repeats it", async (t) => {
+  const seed = "00000000000000000000000000000000";
+  const stakes = ["Earned A", "Earned B", "Earned C", "Earned D", "Current stake"];
+  const { chat } = makeChat({
+    decision: stakes.map((stake) =>
+      decisionCheckReply({ tier: "easy", stake, onMiss: "The attempt fails." }),
+    ),
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seed, randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  let head = opening;
+  const turns = [];
+  for (let index = 0; index < stakes.length; index += 1) {
+    const act = await commitAct(host, campaignId, `req-earned-instant-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Try stake ${index + 1}.`,
+    });
+    const turn = host.documents.peek(act.turnId).data;
+    turns.push(turn);
+    head = act;
+  }
+  for (const turn of turns.slice(0, 4)) {
+    assert.ok(turn.roll && ["success", "critical_success"].includes(turn.roll.band));
+  }
+  const missTurn = turns[4];
+  assert.ok(missTurn.roll && ["miss", "critical_miss"].includes(missTurn.roll.band));
+
+  const prompts = narratorPromptTexts(host);
+  for (const prompt of prompts.slice(0, 5)) {
+    assert.equal(prompt.includes("Earned earlier"), false);
+  }
+  const missPrompt = prompts.at(-1);
+  assert.equal(earnedEarlierLine(missPrompt), `${EARNED_EARLIER_PREFIX}Earned D; Earned C; Earned B`);
+  assert.equal(missPrompt.includes("Earned A"), false, "fourth-oldest stake is omitted");
+  assert.equal(missPrompt.includes(`Stake: Current stake`), true);
+  assert.equal(earnedEarlierLine(missPrompt).includes("Current stake"), false, "current check is excluded");
+
+  const allStored = JSON.stringify([...host.documents.records.values()].map((record) => record.data));
+  assert.equal(allStored.includes("Earned earlier"), false, "no durable earned-earlier state");
+
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-earned-instant-regen",
+    missTurn.id,
+    missTurn.requestId,
+  );
+  const regeneratedPrompt = narratorPromptTexts(host).at(-1);
+  assert.equal(earnedEarlierLine(regeneratedPrompt), earnedEarlierLine(missPrompt));
+  const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
+  assert.deepEqual(Object.keys(regeneratedTurn).sort(), Object.keys(missTurn).sort());
+  assert.deepEqual(regeneratedTurn.roll, missTurn.roll);
+  assert.equal(
+    JSON.stringify([...host.documents.records.values()].map((record) => record.data)).includes(
+      "Earned earlier",
+    ),
+    false,
+    "regeneration stores no earned-earlier state",
+  );
+});
+
+test("stored paused Roll successes reach the miss Roll Narrator call and exclude the offering check", async (t) => {
+  const seed = "00000000000000000000000000000002";
+  const stakes = ["Paused A", "Paused B", "Paused current"];
+  const { chat } = makeChat({
+    decision: stakes.map((stake) =>
+      decisionCheckReply({ tier: "risky", stake, onMiss: "The attempt fails." }),
+    ),
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seed, randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  let head = opening;
+  const rolls = [];
+  for (let index = 0; index < stakes.length; index += 1) {
+    const offerAct = await commitAct(host, campaignId, `req-earned-paused-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Attempt stake ${index + 1}.`,
+    });
+    const offeringTurn = host.documents.peek(offerAct.turnId).data;
+    const pending = offeringTurn.stateAfter.pendingCheck;
+    assert.ok(pending);
+    const roll = await commitRoll(
+      host,
+      campaignId,
+      `req-earned-paused-roll-${index + 1}`,
+      offerAct.requestId,
+      pending.id,
+    );
+    const rollTurn = host.documents.peek(roll.turnId).data;
+    rolls.push(rollTurn);
+    head = roll;
+  }
+  for (const turn of rolls.slice(0, 2)) {
+    assert.ok(turn.roll && ["success", "critical_success"].includes(turn.roll.band));
+  }
+  assert.ok(rolls[2].roll && ["miss", "critical_miss"].includes(rolls[2].roll.band));
+
+  const prompts = narratorPromptTexts(host);
+  const offerPrompts = prompts.filter((prompt) => prompt.includes("ROLL NEEDED:"));
+  assert.equal(offerPrompts.length, 3);
+  for (const prompt of offerPrompts) assert.equal(prompt.includes("Earned earlier"), false);
+  const missPrompt = prompts.at(-1);
+  assert.equal(earnedEarlierLine(missPrompt), `${EARNED_EARLIER_PREFIX}Paused B; Paused A`);
+  assert.equal(earnedEarlierLine(missPrompt).includes("Paused current"), false, "offering check is excluded");
+  assert.ok(missPrompt.includes("Stake: Paused current"));
+  for (const prompt of prompts.slice(0, -1)) {
+    assert.equal(prompt.includes("Earned earlier"), false);
+  }
+});
+
+test("earned-earlier miss lines stop at the chapter boundary and follow the current head path", async (t) => {
+  const chapterSeed = "00000000000000000000000000000002";
+  const chapterChat = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "Chapter one earned", onMiss: "It fails." }),
+      decisionReply(null),
+      decisionReply(null),
+      decisionCheckReply({ tier: "easy", stake: "Chapter two current", onMiss: "It fails." }),
+    ],
+    replan: [
+      responseOk({
+        threads: [
+          {
+            title: "Chapter two main",
+            objective: "Follow the next clue.",
+            lead: "A fresh clue",
+            secret: "HIDDEN_NEXT_SECRET",
+            turn: "HIDDEN_NEXT_TURN",
+            conclusion: "HIDDEN_NEXT_CONCLUSION",
+          },
+        ],
+        pressures: [],
+      }),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "Chapter one keeps the win." }),
+      recordsReply({ recap: "The main thread is resolved.", closedThreads: ["thread:1"] }),
+      recordsReply({ recap: "The world answers." }),
+      recordsReply({ recap: "Chapter two continues." }),
+    ],
+  });
+  const chapterHost = await createHost(
+    t,
+    { "conn-1": { chat: chapterChat.chat } },
+    { randomSeed: () => chapterSeed, randomUUID: fixedUuidSequence() },
+  );
+  const chapterCreated = await createCampaign(chapterHost);
+  const chapterId = chapterCreated.campaign.id;
+  const chapterOpening = await openCampaign(chapterHost, chapterId);
+  await updateStoredTurn(chapterHost, chapterOpening.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+  });
+  const chapterOneWin = await commitAct(
+    chapterHost,
+    chapterId,
+    "req-earned-chapter-one",
+    chapterOpening.requestId,
+    { kind: "do", text: "Keep the chapter one win." },
+  );
+  const chapterOneTurn = chapterHost.documents.peek(chapterOneWin.turnId).data;
+  assert.ok(["success", "critical_success"].includes(chapterOneTurn.roll.band));
+  const closing = await commitAct(chapterHost, chapterId, "req-earned-close", chapterOneWin.requestId, {
+    kind: "do",
+    text: "Resolve the main thread.",
+  });
+  assert.equal(chapterHost.documents.peek(closing.turnId).data.stateAfter.plan.pendingChapterEnd, "thread:1");
+  const aftermath = await commitAct(chapterHost, chapterId, "req-earned-aftermath", closing.requestId, {
+    kind: "do",
+    text: "Answer the close.",
+  });
+  const aftermathTurn = chapterHost.documents.peek(aftermath.turnId).data;
+  assert.equal(aftermathTurn.chapterEnd, 1);
+  assert.equal(aftermathTurn.stateAfter.plan.chapter, 2);
+  const chapterTwoMiss = await commitAct(
+    chapterHost,
+    chapterId,
+    "req-earned-chapter-two",
+    aftermath.requestId,
+    { kind: "do", text: "Try in chapter two." },
+  );
+  const chapterTwoTurn = chapterHost.documents.peek(chapterTwoMiss.turnId).data;
+  assert.ok(["miss", "critical_miss"].includes(chapterTwoTurn.roll.band));
+  const chapterTwoPrompt = narratorPromptTexts(chapterHost).at(-1);
+  assert.equal(chapterTwoPrompt.includes("Earned earlier"), false);
+  assert.ok(chapterTwoPrompt.includes("Stake: Chapter two current"));
+
+  const branchSeed = "00000000000000000000000000000000";
+  const branchChat = makeChat({
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "Shared win", onMiss: "It fails." }),
+      decisionCheckReply({ tier: "easy", stake: "Abandoned win", onMiss: "It fails." }),
+      decisionCheckReply({ tier: "easy", stake: "Live win", onMiss: "It fails." }),
+      decisionCheckReply({ tier: "easy", stake: "Branch current", onMiss: "It fails." }),
+    ],
+  });
+  const branchHost = await createHost(
+    t,
+    { "conn-1": { chat: branchChat.chat } },
+    { randomSeed: () => branchSeed, randomUUID: fixedUuidSequence() },
+  );
+  const branchCreated = await createCampaign(branchHost);
+  const branchId = branchCreated.campaign.id;
+  const branchOpening = await openCampaign(branchHost, branchId);
+  const shared = await commitAct(branchHost, branchId, "req-branch-shared", branchOpening.requestId, {
+    kind: "do",
+    text: "Win shared.",
+  });
+  const abandoned = await commitAct(branchHost, branchId, "req-branch-abandoned", shared.requestId, {
+    kind: "do",
+    text: "Win abandoned.",
+  });
+  const abandonedTurn = branchHost.documents.peek(abandoned.turnId).data;
+  assert.ok(["success", "critical_success"].includes(abandonedTurn.roll.band));
+  const regeneratedShared = await commitRegenerate(
+    branchHost,
+    branchId,
+    "req-branch-regen",
+    shared.turnId,
+    abandoned.requestId,
+  );
+  const live = await commitAct(branchHost, branchId, "req-branch-live", regeneratedShared.requestId, {
+    kind: "do",
+    text: "Win live.",
+  });
+  const liveTurn = branchHost.documents.peek(live.turnId).data;
+  assert.ok(["success", "critical_success"].includes(liveTurn.roll.band));
+  const branchMiss = await commitAct(branchHost, branchId, "req-branch-miss", live.requestId, {
+    kind: "do",
+    text: "Try branch current.",
+  });
+  const branchMissTurn = branchHost.documents.peek(branchMiss.turnId).data;
+  assert.ok(["miss", "critical_miss"].includes(branchMissTurn.roll.band));
+  const branchPrompt = narratorPromptTexts(branchHost).at(-1);
+  assert.equal(earnedEarlierLine(branchPrompt), `${EARNED_EARLIER_PREFIX}Live win; Shared win`);
+  assert.equal(branchPrompt.includes("Abandoned win"), false, "alternate branch stake is excluded");
+  assert.equal(branchHost.documents.peek(abandoned.turnId) !== null, true);
 });

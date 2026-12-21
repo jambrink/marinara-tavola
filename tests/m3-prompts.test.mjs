@@ -2157,6 +2157,134 @@ test("d20 result labels, outcome directions, Records text, history labels, and h
   assert.ok(noneText.includes("Character traits: none"));
 });
 
+test("Narrator miss directions add one earned-earlier line with at most three bounded stakes", () => {
+  const campaignDoc = campaign();
+  const state = snapshot();
+  const offer = checkTierFields("risky", {
+    stake: "Force the gate",
+    onMiss: "The guard sees you",
+  });
+  const items = ["First earned stake", "Second earned stake", "Third earned stake"];
+  const prefix = "Earned earlier (keep; do not revoke or devalue): ";
+  const build = (input) =>
+    buildNarratorMessages({
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      ...input,
+    }).at(-1).content;
+  const missResult = { dice: [2], total: 2, band: "miss" };
+  const critResult = { dice: [1], total: 1, band: "critical_miss" };
+
+  for (const result of [missResult, critResult]) {
+    const rows = [
+      [items.slice(0, 1), "First earned stake"],
+      [items.slice(0, 2), "First earned stake; Second earned stake"],
+      [items, "First earned stake; Second earned stake; Third earned stake"],
+    ];
+    for (const [earnedEarlier, expected] of rows) {
+      const instant = build({
+        action: { kind: "do", text: "Push the gate." },
+        roll: { offer, result },
+        earnedEarlier,
+      });
+      const line = `${prefix}${expected}`;
+      assert.equal(instant.split(line).length - 1, 1, `${result.band} instant ${earnedEarlier.length}`);
+      assert.equal(instant.split("Earned earlier").length - 1, 1);
+      assert.ok(instant.includes(`Do not mention dice.\n${line}`));
+      const paused = build({ roll: { offer, result }, earnedEarlier });
+      assert.equal(paused.split(line).length - 1, 1, `${result.band} paused ${earnedEarlier.length}`);
+      assert.equal(paused.split("Earned earlier").length - 1, 1);
+      assert.ok(paused.includes(`Do not mention dice.\n${line}`));
+    }
+  }
+
+  const capped = build({
+    action: { kind: "do", text: "Push the gate." },
+    roll: { offer, result: missResult },
+    earnedEarlier: ["Newest stake", "Second stake", "Third stake", "Fourth stake"],
+  });
+  assert.ok(capped.includes(`${prefix}Newest stake; Second stake; Third stake`));
+  assert.equal(capped.includes("Fourth stake"), false);
+
+  const longStake = `Keep ${"the long earned prize ".repeat(12)}`.trim();
+  const bounded = build({
+    action: { kind: "do", text: "Push the gate." },
+    roll: { offer, result: critResult },
+    earnedEarlier: [longStake],
+  });
+  const line = bounded.split("\n").find((entry) => entry.startsWith(prefix));
+  assert.ok(line);
+  const cut = line.slice(prefix.length);
+  assert.ok([...cut].length <= 120, `bounded stake length ${[...cut].length}`);
+  assert.ok([...cut].length >= 100, "stake keeps most of its 120 code points");
+  assert.equal(cut.endsWith("…"), true);
+  assert.equal(cut.trim(), cut);
+
+  for (const band of ["success", "critical_success"]) {
+    const text = build({
+      action: { kind: "do", text: "Push the gate." },
+      roll: { offer, result: { dice: [15], total: 15, band } },
+      earnedEarlier: items,
+    });
+    assert.equal(text.includes("Earned earlier"), false, band);
+  }
+  for (const earnedEarlier of [undefined, [], ["   "]]) {
+    const text = build({
+      action: { kind: "do", text: "Push the gate." },
+      roll: { offer, result: missResult },
+      ...(earnedEarlier !== undefined ? { earnedEarlier } : {}),
+    });
+    assert.equal(text.includes("Earned earlier"), false);
+  }
+
+  const recordsText = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "The guard sees you.",
+    action: { kind: "do", text: "Push the gate." },
+    roll: { offer, result: missResult },
+    plan: state.plan,
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(recordsText.includes("Earned earlier"), false);
+  const decisionText = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "do", text: "Push the gate." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(decisionText.includes("Earned earlier"), false);
+
+  const fitInput = {
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Push the gate." },
+    roll: { offer, result: missResult },
+    earnedEarlier: items,
+  };
+  const fitLine = `${prefix}First earned stake; Second earned stake; Third earned stake`;
+  const impossible = fitNarratorMessages(fitInput, 1);
+  assert.equal(impossible.ok, false);
+  const tight = fitNarratorMessages(fitInput, impossible.tokens);
+  assert.equal(tight.ok, true, JSON.stringify(tight));
+  const tightText = tight.messages.map((message) => message.content).join("\n");
+  assert.equal(tightText.split(fitLine).length - 1, 1, "earned line survives tiny fitted budget");
+  const initial = estimatePromptTokens(buildNarratorMessages(fitInput));
+  const cutFit = fitNarratorMessages(fitInput, initial - 1);
+  assert.equal(cutFit.ok, true, JSON.stringify(cutFit));
+  assert.ok(cutFit.messages.at(-1).content.includes(fitLine), "earned line survives fitting cuts");
+});
+
 test("Decision recent turns render each stored player action before its prose", () => {
   const messages = buildDecisionMessages({
     kind: "decision",

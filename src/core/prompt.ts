@@ -21,6 +21,7 @@ import {
   type PromptMessage,
 } from "./prompt-base.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
+import { trimAndTruncateModelText } from "./text.ts";
 
 export {
   CHILD_SAFETY_RULE,
@@ -782,6 +783,23 @@ export function outcomeDirection(band: CheckBand): string {
   return "The action does not achieve the stake. Include the stated miss and make that setback worse in one fitting, visible way, in proportion to the tier; for routine or easy, keep it small and local. Leave a new problem or a new way forward; do not add a second complication. Do not take away what the player character earned before this action unless the stake names it.";
 }
 
+export const NARRATOR_EARNED_EARLIER_MAX_ITEMS = 3;
+export const NARRATOR_EARNED_EARLIER_STAKE_MAX = 120;
+export const NARRATOR_EARNED_EARLIER_PREFIX = "Earned earlier (keep; do not revoke or devalue): ";
+
+export function earnedEarlierDirectionLine(items: readonly string[] | null | undefined): string {
+  if (!items || items.length === 0) return "";
+  const bounded: string[] = [];
+  for (const item of items) {
+    if (bounded.length >= NARRATOR_EARNED_EARLIER_MAX_ITEMS) break;
+    if (typeof item !== "string") continue;
+    const text = trimAndTruncateModelText(item, NARRATOR_EARNED_EARLIER_STAKE_MAX);
+    if (text.length > 0) bounded.push(text);
+  }
+  if (bounded.length === 0) return "";
+  return `${NARRATOR_EARNED_EARLIER_PREFIX}${bounded.join("; ")}`;
+}
+
 function actionLabel(kind: TurnActActionKind): string {
   return kind === "say" ? "Say" : "Do";
 }
@@ -849,6 +867,9 @@ export interface NarratorPromptInput {
   plan?: WorldPlan | null;
   pushThreadId?: string | null;
   direction?: TurnDirection | null;
+  // Stakes from successful checks earlier in the current chapter, newest first.
+  // Derived by the server from stored Turns on the active parent path.
+  earnedEarlier?: readonly string[] | null;
   // Derived by the server from the active turn chain and plan state.
   openingScenery?: boolean;
 }
@@ -912,6 +933,9 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
   const direction = directionBlock(input);
   const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
   const withRule = (lines: string[]) => appendDirection([NARRATOR_SECOND_PERSON_RULE, ...lines].join("\n"));
+  const earnedEarlierLine =
+    input.roll && isMissBand(input.roll.result.band) ? earnedEarlierDirectionLine(input.earnedEarlier) : "";
+  const earnedEarlierLines = earnedEarlierLine.length > 0 ? [earnedEarlierLine] : [];
   if (input.roll && input.action) {
     const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
     return withRule([
@@ -919,6 +943,7 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
       `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
       `The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
+      ...earnedEarlierLines,
     ]);
   }
   if (input.roll) {
@@ -926,6 +951,7 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
       `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
       `Narrate the outcome. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
+      ...earnedEarlierLines,
     ]);
   }
   if (input.backOff) {
