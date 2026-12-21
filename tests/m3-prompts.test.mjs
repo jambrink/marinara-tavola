@@ -2192,11 +2192,11 @@ test("Narrator miss directions add one earned-earlier line with at most three bo
       const line = `${prefix}${expected}`;
       assert.equal(instant.split(line).length - 1, 1, `${result.band} instant ${earnedEarlier.length}`);
       assert.equal(instant.split("Earned earlier").length - 1, 1);
-      assert.ok(instant.includes(`Do not mention dice.\n${line}`));
+      assert.ok(instant.includes(`${line}\nThe check was already rolled.`));
       const paused = build({ roll: { offer, result }, earnedEarlier });
       assert.equal(paused.split(line).length - 1, 1, `${result.band} paused ${earnedEarlier.length}`);
       assert.equal(paused.split("Earned earlier").length - 1, 1);
-      assert.ok(paused.includes(`Do not mention dice.\n${line}`));
+      assert.ok(paused.includes(`${line}\nNarrate the outcome.`));
     }
   }
 
@@ -2283,6 +2283,51 @@ test("Narrator miss directions add one earned-earlier line with at most three bo
   const cutFit = fitNarratorMessages(fitInput, initial - 1);
   assert.equal(cutFit.ok, true, JSON.stringify(cutFit));
   assert.ok(cutFit.messages.at(-1).content.includes(fitLine), "earned line survives fitting cuts");
+});
+
+test("earned-earlier lines precede the current-stake exception in instant and paused miss forms", () => {
+  const campaignDoc = campaign();
+  const state = snapshot();
+  const offer = checkTierFields("risky", {
+    stake: "Force the gate",
+    onMiss: "The guard sees you",
+  });
+  const line = "Earned earlier (keep; do not revoke or devalue): Keep the gate key";
+  const exception =
+    "Do not take away what the player character earned before this action unless the stake names it.";
+  for (const band of ["miss", "critical_miss"]) {
+    const result = { dice: [2], total: 2, band };
+    for (const form of ["instant", "paused"]) {
+      const prompt = buildNarratorMessages({
+        campaign: campaignDoc,
+        snapshot: state,
+        opening: false,
+        recentTurns: [],
+        ...(form === "instant" ? { action: { kind: "do", text: "Push the gate." } } : {}),
+        roll: { offer, result },
+        earnedEarlier: ["Keep the gate key"],
+      }).at(-1).content;
+      const lineIndex = prompt.indexOf(line);
+      const exceptionIndex = prompt.indexOf(exception);
+      assert.ok(lineIndex >= 0, `${band} ${form}: earned line present`);
+      assert.ok(exceptionIndex >= 0, `${band} ${form}: exception present`);
+      assert.ok(lineIndex < exceptionIndex, `${band} ${form}: earned line precedes exception`);
+      assert.equal(prompt.split(line).length - 1, 1, `${band} ${form}: one earned line`);
+      assert.equal(prompt.split(exception).length - 1, 1, `${band} ${form}: one exception`);
+      const lines = prompt.split("\n");
+      const lineLine = lines.find((entry) => entry.startsWith(line));
+      const instructionLine = lines.find((entry) => entry.includes(exception));
+      assert.ok(lineLine, `${band} ${form}: earned line is a full line`);
+      assert.ok(instructionLine, `${band} ${form}: exception is on the instruction line`);
+      assert.ok(
+        instructionLine.startsWith(
+          form === "instant" ? "The check was already rolled." : "Narrate the outcome.",
+        ),
+        `${band} ${form}: instruction contains exception`,
+      );
+      assert.equal(lineLine.includes("unless the stake names it"), false);
+    }
+  }
 });
 
 test("Decision recent turns render each stored player action before its prose", () => {

@@ -942,16 +942,16 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
       actionLine,
       `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
-      `The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
       ...earnedEarlierLines,
+      `The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
     ]);
   }
   if (input.roll) {
     return withRule([
       `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
-      `Narrate the outcome. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
       ...earnedEarlierLines,
+      `Narrate the outcome. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
     ]);
   }
   if (input.backOff) {
