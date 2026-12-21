@@ -188,6 +188,8 @@ export async function runStoryStep(ctx) {
     "campaign stores the approved pitch",
   );
   assert.ok(started.approval.body?.revision >= 2, "approval bumped the campaign revision");
+  const preOpeningRevision = started.approval.body.revision;
+  const openingRevision = preOpeningRevision + 1;
   assert.ok(typeof openingJobId === "string" && openingJobId.length > 0, "opening job id");
   assert.ok(typeof openingTurnId === "string" && openingTurnId.length > 0, "opening turn id");
   assert.ok(typeof openingRequestId === "string" && openingRequestId.length > 0, "opening request id");
@@ -271,15 +273,21 @@ export async function runStoryStep(ctx) {
     (detail) =>
       detail.progress?.headTurnId === openingTurnId &&
       detail.headTurn?.id === openingTurnId &&
-      detail.progress?.inflightJobId === null,
-    "opening head",
+      detail.progress?.inflightJobId === null &&
+      detail.campaign?.traits != null,
+    "opening head with Campaign traits",
     40_000,
   );
   assert.equal(openingDetail.state, "active", "campaign active after opening commit");
+  assert.deepEqual(
+    openingDetail.campaign?.traits,
+    SCRIPTED_PLAN.traits,
+    "opening commit wrote the scripted Plan traits to the Campaign",
+  );
   assert.equal(
     openingDetail.revision,
-    started.approval.body.revision,
-    "opening commit did not change the campaign revision",
+    openingRevision,
+    "opening traits write bumped the pre-opening approval revision once",
   );
   assert.equal(
     openingDetail.campaign?.openingPlan,
@@ -451,7 +459,16 @@ export async function runStoryStep(ctx) {
   assert.equal(detailAfterRestart.state, "active", "campaign active after restart");
   assert.equal(detailAfterRestart.progress.nodeCount, 1, "one Progress node after restart");
   assert.equal(detailAfterRestart.progress.headTurnId, openingTurnId, "head after restart");
-  assert.equal(detailAfterRestart.revision, started.approval.body.revision, "revision after restart");
+  assert.deepEqual(
+    detailAfterRestart.campaign?.traits,
+    SCRIPTED_PLAN.traits,
+    "restart replay keeps the opening Plan traits",
+  );
+  assert.equal(
+    detailAfterRestart.revision,
+    openingRevision,
+    "restart replay made no traits write and kept the opening revision",
+  );
 
   await browserProof.reloadTavola(page);
   await browserProof.waitForPlay(page);
@@ -1829,13 +1846,13 @@ export async function runStoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn with no provider call. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act.",
+      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening wrote the scripted Plan traits to the Campaign in one revision bump and showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn and revision with no provider call and no traits write. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle: openingTitle,
     opening: {
       campaignId,
-      revision: started.approval.body.revision,
+      revision: openingRevision,
       jobId: openingJobId,
       turnId: openingTurnId,
       requestId: openingRequestId,
