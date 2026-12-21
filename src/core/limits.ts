@@ -63,6 +63,7 @@ export const PITCH_HISTORY_LIMITS = Object.freeze({
 
 export const PROBE_LIMITS = Object.freeze({
   recapMax: 300,
+  closeHowMax: 200,
   proseMax: 12000,
   suggestionsMax: 3,
   suggestionTextMax: 240,
@@ -167,8 +168,9 @@ export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "chapterStartAct",
   "mainVacant",
   "pendingChapterEnd",
+  "closeHow",
   "closingDirectionAct",
-  "closingOpportunities",
+  "finaleIdleActs",
   "mainConclusionDue",
   "direction",
   "chapterEnd",

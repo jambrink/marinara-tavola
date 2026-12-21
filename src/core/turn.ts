@@ -320,7 +320,7 @@ const CHECK_DECISION_KEYS = ["status", "model", "failureCode"] as const;
 const PLAN_CALL_KEYS = ["status", "trigger", "model", "failureCode"] as const;
 const PUSH_KEYS = ["threadId"] as const;
 const DIRECTION_KEYS = ["kind", "threadId", "pressureId", "beat"] as const;
-const CHAPTER_CARD_KEYS = ["chapter", "recaps"] as const;
+const CHAPTER_CARD_KEYS = ["chapter", "recaps", "choice"] as const;
 const CHAPTER_REPLAN_COPY_KEYS = [
   "mode",
   "plan",
@@ -1705,6 +1705,12 @@ function checkDirection(
     if (hasThread || hasBeat) {
       recordErrors.push(issue("direction", "direction.fields", "This direction carries only a pressure id."));
     }
+  } else if (directionKind === "aftermath") {
+    if (hasThread || hasPressure || hasBeat) {
+      recordErrors.push(
+        issue("direction", "direction.fields", "This direction carries no thread, pressure, or beat."),
+      );
+    }
   } else if (
     directionKind === "closing" ||
     directionKind === "world_resolves" ||
@@ -1733,6 +1739,9 @@ function checkDirection(
   if (recordErrors.length > 0) return null;
   if (directionKind === "pressure_trigger") {
     return { kind: "pressure_trigger", pressureId: input.pressureId as string };
+  }
+  if (directionKind === "aftermath") {
+    return { kind: "aftermath" };
   }
   if (directionKind === "closing") {
     return { kind: "closing", threadId: input.threadId as string };
@@ -1830,9 +1839,23 @@ function checkChapterCard(
       }
     }
   }
+  let choice: string | null = null;
+  if (input.choice === undefined) {
+    recordErrors.push(issue("chapterCard.choice", "chapterCard.choice", "Chapter choice is required."));
+  } else if (input.choice !== null) {
+    if (
+      typeof input.choice !== "string" ||
+      input.choice.trim().length === 0 ||
+      !codePointsAtMost(input.choice, PROBE_LIMITS.closeHowMax)
+    ) {
+      recordErrors.push(issue("chapterCard.choice", "chapterCard.choice", "Chapter choice is not valid."));
+    } else {
+      choice = input.choice;
+    }
+  }
   pushValidationIssues(errors, recordErrors, errorLimit);
   if (recordErrors.length > 0 || chapterEnd === null) return null;
-  return { chapter: chapterEnd, recaps };
+  return { chapter: chapterEnd, recaps, choice };
 }
 
 function checkChapterReplanCopy(
@@ -2912,8 +2935,10 @@ export function validateTurnDocument(
     if (move !== null) {
       errors.push(issue("direction", "direction.move", "A turn with a world move carries no direction."));
     }
-    if (kind === "roll" && direction.kind === "push") {
-      errors.push(issue("direction.kind", "direction.kind", "A roll turn carries no ordinary push."));
+    if (kind === "roll" && direction.kind !== "pressure_trigger") {
+      errors.push(
+        issue("direction.kind", "direction.kind", "A roll turn carries only a pressure trigger direction."),
+      );
     }
   }
   if (push !== null) {
@@ -2931,8 +2956,8 @@ export function validateTurnDocument(
       } else if (direction.threadId !== push.threadId) {
         errors.push(issue("push", "push.thread", "The pushed thread must match the direction."));
       }
-      if (kind === "roll" && direction?.kind !== "main_beat") {
-        errors.push(issue("push", "push.kind", "A roll push carries only a main beat."));
+      if (kind === "roll") {
+        errors.push(issue("push", "push.kind", "A roll turn carries no delivered push."));
       }
     }
   }

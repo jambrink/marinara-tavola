@@ -1184,7 +1184,7 @@ test("backup round-trips chapter end state, card, chapter Replan copy, and Progr
   assert.deepEqual(importedReplan.chapterReplanCopy, exportedReplan.chapterReplanCopy);
   assert.equal(importedReplan.stateAfter.plan.chapterStartAct, chapterTwoStartAct);
   assert.equal(importedReplan.stateAfter.plan.threads[0].turn, "HIDDEN_SECOND_TURN");
-  assert.equal(importedReplan.stateAfter.plan.closingOpportunities, 0);
+  assert.equal(importedReplan.stateAfter.plan.finaleIdleActs, 0);
   assert.equal(importedReplan.stateAfter.plan.mainConclusionDue, false);
   assert.equal(chapterReplanTurn.stateAfter.plan.chapterStartAct, chapterTwoStartAct);
   const importedProgress = [...target.documents.records.values()].find(

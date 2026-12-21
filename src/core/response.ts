@@ -165,6 +165,7 @@ export interface ProbeResponse {
   recap: string;
   suggestions: TurnSuggestion[];
   usedComplication: boolean;
+  finaleHow?: string;
   check?: CheckOffer;
   changes: ValidatedChanges;
 }
@@ -176,6 +177,7 @@ export interface ExistingRecords {
   quests?: Record<string, { status?: string }>;
   pressures?: Record<string, { status?: string; recordsDormantAct?: number | null }>;
   facts?: Record<string, { status?: string }>;
+  threads?: Record<string, { status?: string }>;
 }
 
 export interface RecordsValidationContext {
@@ -230,7 +232,7 @@ export const RECORDS_TOP_LEVEL_KEYS = [
   "pressures",
   "suggestions",
 ] as const;
-export const RECORDS_OPTIONAL_TOP_LEVEL_KEYS = ["advanced", "closedThreads"] as const;
+export const RECORDS_OPTIONAL_TOP_LEVEL_KEYS = ["advanced", "closedThreads", "finaleHow"] as const;
 
 const NPC_CREATE_KEYS = [
   "op",
@@ -286,10 +288,14 @@ interface StoredRecord {
 interface KindStore {
   localRefs: Map<string, string>;
   records: Map<string, StoredRecord>;
+  threadIds: ReadonlySet<string>;
 }
 
 function makeKindStores(context: RecordsValidationContext): Record<RecordKind, KindStore> {
-  const make = (existing: Record<string, StoredRecord> | undefined): KindStore => {
+  const make = (
+    existing: Record<string, StoredRecord> | undefined,
+    threads?: Record<string, { status?: string }>,
+  ): KindStore => {
     const records = new Map<string, StoredRecord>();
     for (const [id, value] of Object.entries(existing ?? {})) {
       records.set(id, {
@@ -297,11 +303,11 @@ function makeKindStores(context: RecordsValidationContext): Record<RecordKind, K
         ...(value.recordsDormantAct !== undefined ? { recordsDormantAct: value.recordsDormantAct } : {}),
       });
     }
-    return { localRefs: new Map(), records };
+    return { localRefs: new Map(), records, threadIds: new Set(Object.keys(threads ?? {})) };
   };
   return {
     npc: make(context.existing?.npcs),
-    quest: make(context.existing?.quests),
+    quest: make(context.existing?.quests, context.existing?.threads),
     pressure: make(context.existing?.pressures),
     fact: make(context.existing?.facts),
   };
@@ -749,6 +755,43 @@ function parsePressureInput(
   return { op: "update", id: raw.id, changes: { status } };
 }
 
+function resolveThreadLink(
+  rawRef: unknown,
+  stores: Record<RecordKind, KindStore>,
+  norm: Normalizer,
+  path: string,
+): string | undefined {
+  if (typeof rawRef === "number") {
+    if (Number.isInteger(rawRef) && rawRef >= 1 && rawRef <= 999_999) {
+      const candidate = `thread:${rawRef}`;
+      if (stores.quest.threadIds.has(candidate)) {
+        norm.normalized(path, "A bare numeric thread id was normalized to its exact thread id.");
+        return candidate;
+      }
+    }
+    norm.droppedLink(path, "An unknown optional reference was removed.");
+    return undefined;
+  }
+  if (typeof rawRef !== "string") {
+    norm.droppedLink(path, "An unknown optional reference was removed.");
+    return undefined;
+  }
+  const ref = rawRef.trim();
+  if (THREAD_ID_PATTERN.test(ref)) {
+    if (ref !== rawRef) norm.normalized(path, "The thread reference was trimmed.");
+    return ref;
+  }
+  if (/^[1-9]\d{0,5}$/u.test(ref)) {
+    const candidate = `thread:${ref}`;
+    if (stores.quest.threadIds.has(candidate)) {
+      norm.normalized(path, "A bare numeric thread id was normalized to its exact thread id.");
+      return candidate;
+    }
+  }
+  norm.droppedLink(path, "An unknown optional reference was removed.");
+  return undefined;
+}
+
 function parseQuestOp(
   raw: unknown,
   currentIndex: number,
@@ -854,19 +897,7 @@ function parseQuestOp(
     }
     let threadId: string | undefined;
     if (raw.threadId !== undefined) {
-      if (raw.threadId === null) {
-        norm.normalized(`${path}.threadId`, "An optional null reference was omitted.");
-      } else if (typeof raw.threadId === "string") {
-        const ref = raw.threadId.trim();
-        if (THREAD_ID_PATTERN.test(ref)) {
-          if (ref !== raw.threadId) norm.normalized(`${path}.threadId`, "The thread reference was trimmed.");
-          threadId = ref;
-        } else {
-          norm.droppedLink(`${path}.threadId`, "An unknown optional reference was removed.");
-        }
-      } else {
-        norm.droppedLink(`${path}.threadId`, "An unknown optional reference was removed.");
-      }
+      threadId = resolveThreadLink(raw.threadId, stores, norm, `${path}.threadId`);
     }
     const id = assignRecordId("quest", context.probeId, currentIndex);
     stores.quest.localRefs.set(rawRef, id);
@@ -1025,19 +1056,12 @@ function parseQuestOp(
     if (changes.threadId !== undefined) {
       if (changes.threadId === null) {
         norm.normalized(`${path}.changes.threadId`, "An optional null reference was omitted.");
-      } else if (typeof changes.threadId === "string") {
-        const ref = changes.threadId.trim();
-        if (THREAD_ID_PATTERN.test(ref)) {
-          if (ref !== changes.threadId) {
-            norm.normalized(`${path}.changes.threadId`, "The thread reference was trimmed.");
-          }
-          built.threadId = ref;
-          fieldCount += 1;
-        } else {
-          norm.droppedLink(`${path}.changes.threadId`, "An unknown optional reference was removed.");
-        }
       } else {
-        norm.droppedLink(`${path}.changes.threadId`, "An unknown optional reference was removed.");
+        const resolvedThread = resolveThreadLink(changes.threadId, stores, norm, `${path}.changes.threadId`);
+        if (resolvedThread !== undefined) {
+          built.threadId = resolvedThread;
+          fieldCount += 1;
+        }
       }
     }
     if (fieldCount === 0) {
@@ -1277,7 +1301,13 @@ function normalizeIdeaText(
   return { kind: "do", text: text.trim() };
 }
 
-function parseThreadList(raw: unknown, path: string, norm: Normalizer, dropOnOpening: boolean): string[] {
+function parseThreadList(
+  raw: unknown,
+  path: string,
+  norm: Normalizer,
+  dropOnOpening: boolean,
+  threadIds: ReadonlySet<string>,
+): string[] {
   if (dropOnOpening) {
     if (raw !== undefined && (Array.isArray(raw) ? raw.length > 0 : raw !== null)) {
       norm.dropped(path, "Thread closure is dropped on the opening.");
@@ -1297,22 +1327,43 @@ function parseThreadList(raw: unknown, path: string, norm: Normalizer, dropOnOpe
       norm.dropped(entryPath, "A thread list entry over the limit was removed.");
       return;
     }
-    if (typeof entry !== "string") {
-      norm.dropped(entryPath, "The thread id was not a string.");
+    let candidate: string | null = null;
+    if (typeof entry === "number") {
+      if (Number.isInteger(entry) && entry >= 1 && entry <= 999_999) {
+        const numericId = `thread:${entry}`;
+        if (threadIds.has(numericId)) {
+          candidate = numericId;
+          norm.normalized(entryPath, "A bare numeric thread id was normalized to its exact thread id.");
+        }
+      }
+    } else if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (THREAD_ID_PATTERN.test(trimmed)) {
+        candidate = trimmed;
+        if (trimmed !== entry) norm.normalized(entryPath, "The thread id was trimmed.");
+      } else if (/^[1-9]\d{0,5}$/u.test(trimmed)) {
+        const numericId = `thread:${trimmed}`;
+        if (threadIds.has(numericId)) {
+          candidate = numericId;
+          norm.normalized(entryPath, "A bare numeric thread id was normalized to its exact thread id.");
+        }
+      }
+    }
+    if (candidate === null) {
+      norm.dropped(
+        entryPath,
+        typeof entry === "string" || typeof entry === "number"
+          ? "The thread id is not valid."
+          : "The thread id was not a string.",
+      );
       return;
     }
-    const trimmed = entry.trim();
-    if (!THREAD_ID_PATTERN.test(trimmed)) {
-      norm.dropped(entryPath, "The thread id is not valid.");
-      return;
-    }
-    if (trimmed !== entry) norm.normalized(entryPath, "The thread id was trimmed.");
-    if (seen.has(trimmed)) {
+    if (seen.has(candidate)) {
       norm.normalized(entryPath, "A duplicate thread id was removed.");
       return;
     }
-    seen.add(trimmed);
-    result.push(trimmed);
+    seen.add(candidate);
+    result.push(candidate);
   });
   return result;
 }
@@ -1432,6 +1483,18 @@ export function validateRecordsResponse(
     norm.dropped("records.usedComplication", "Used complication must be true or false.");
   }
   const suggestions: TurnSuggestion[] = [];
+  const addIdea = (kind: "say" | "do", rawText: string, path: string) => {
+    if (codePointLength(rawText) > PROBE_LIMITS.suggestionTextMax) {
+      norm.normalized(`${path}.text`, "Text was shortened to its code point limit.");
+    }
+    const bounded = truncateModelText(rawText, PROBE_LIMITS.suggestionTextMax);
+    const idea = normalizeIdeaText(kind, bounded, path, norm);
+    if (idea === null) {
+      norm.dropped(path, "The Idea fields are not valid.");
+      return;
+    }
+    suggestions.push(idea);
+  };
   if (!Array.isArray(input.suggestions)) {
     norm.dropped("records.suggestions", "Suggestions must be a list.");
   } else {
@@ -1439,6 +1502,17 @@ export function validateRecordsResponse(
       const path = `records.suggestions[${index}]`;
       if (index >= PROBE_LIMITS.suggestionsMax) {
         norm.dropped(path, "An Idea over the limit was removed.");
+        return;
+      }
+      if (typeof raw === "string") {
+        const match = /^\s*(say|do)\s*:\s*([\s\S]*)$/iu.exec(raw);
+        const plainText = match?.[2]?.trim() ?? "";
+        if (match === null || plainText.length === 0) {
+          norm.dropped(path, "The plain-text Idea needs a Say: or Do: prefix and text.");
+          return;
+        }
+        norm.normalized(path, "A plain-text Idea was read from its Say or Do prefix.");
+        addIdea(match[1]!.toLowerCase() as "say" | "do", plainText, path);
         return;
       }
       if (!isPlainObject(raw)) {
@@ -1462,17 +1536,29 @@ export function validateRecordsResponse(
         norm.dropped(path, "The Idea text is not valid.");
         return;
       }
-      if (codePointLength(raw.text) > PROBE_LIMITS.suggestionTextMax) {
-        norm.normalized(`${path}.text`, "Text was shortened to its code point limit.");
-      }
-      const bounded = truncateModelText(raw.text, PROBE_LIMITS.suggestionTextMax);
-      const idea = normalizeIdeaText(kind as "say" | "do", bounded, path, norm);
-      if (idea === null) {
-        norm.dropped(path, "The Idea fields are not valid.");
-        return;
-      }
-      suggestions.push(idea);
+      addIdea(kind as "say" | "do", raw.text, path);
     });
+  }
+  let finaleHow: string | undefined;
+  if (Object.prototype.hasOwnProperty.call(input, "finaleHow")) {
+    const rawFinaleHow = input.finaleHow;
+    if (rawFinaleHow === null) {
+      norm.normalized("records.finaleHow", "An optional null field was omitted.");
+    } else if (typeof rawFinaleHow !== "string") {
+      norm.dropped("records.finaleHow", "The finaleHow text is not valid.");
+    } else {
+      const trimmed = rawFinaleHow.trim();
+      if (trimmed.length === 0) {
+        norm.dropped("records.finaleHow", "The finaleHow text is empty and was omitted.");
+      } else {
+        let bounded = trimmed;
+        if (codePointLength(bounded) > PROBE_LIMITS.closeHowMax) {
+          bounded = truncateModelText(bounded, PROBE_LIMITS.closeHowMax).trim();
+          norm.normalized("records.finaleHow", "Text was shortened to its code point limit.");
+        }
+        if (bounded.length > 0) finaleHow = bounded;
+      }
+    }
   }
   if (context.checkPending === true && suggestions.length > 0) {
     suggestions.length = 0;
@@ -1642,8 +1728,14 @@ export function validateRecordsResponse(
   }
 
   changes.threads = {
-    advanced: parseThreadList(input.advanced, "records.advanced", norm, false),
-    closed: parseThreadList(input.closedThreads, "records.closedThreads", norm, context.opening),
+    advanced: parseThreadList(input.advanced, "records.advanced", norm, false, stores.quest.threadIds),
+    closed: parseThreadList(
+      input.closedThreads,
+      "records.closedThreads",
+      norm,
+      context.opening,
+      stores.quest.threadIds,
+    ),
   };
   changes.scene = parseScene(input.scene, stores, context, norm);
   return {
@@ -1652,6 +1744,7 @@ export function validateRecordsResponse(
       recap,
       suggestions,
       usedComplication,
+      ...(finaleHow !== undefined ? { finaleHow } : {}),
       changes,
     },
     formatErrors: [],

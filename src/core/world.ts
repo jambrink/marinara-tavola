@@ -89,8 +89,9 @@ export interface WorldPlan {
   chapterStartAct: number;
   mainVacant: boolean;
   pendingChapterEnd: string | null;
+  closeHow: string | null;
   closingDirectionAct: number;
-  closingOpportunities: 0 | 1 | 2;
+  finaleIdleActs: 0 | 1 | 2 | 3 | 4;
   mainConclusionDue: boolean;
 }
 
@@ -107,8 +108,9 @@ export function emptyWorldPlan(): WorldPlan {
     chapterStartAct: 0,
     mainVacant: false,
     pendingChapterEnd: null,
+    closeHow: null,
     closingDirectionAct: 0,
-    closingOpportunities: 0,
+    finaleIdleActs: 0,
     mainConclusionDue: false,
   };
 }
@@ -380,8 +382,9 @@ const PLAN_KEYS = [
   "chapterStartAct",
   "mainVacant",
   "pendingChapterEnd",
+  "closeHow",
   "closingDirectionAct",
-  "closingOpportunities",
+  "finaleIdleActs",
   "mainConclusionDue",
 ] as const;
 const PLAN_THREAD_KEYS = [
@@ -582,8 +585,9 @@ export function validateWorldSnapshot(
       rawPlan.chapterStartAct === 0 &&
       rawPlan.mainVacant === false &&
       rawPlan.pendingChapterEnd === null &&
+      rawPlan.closeHow === null &&
       rawPlan.closingDirectionAct === 0 &&
-      rawPlan.closingOpportunities === 0 &&
+      rawPlan.finaleIdleActs === 0 &&
       rawPlan.mainConclusionDue === false;
     if (!unstarted) {
       if (typeof rawPlan.hook === "string" && rawPlan.hook.trim().length === 0) {
@@ -684,6 +688,19 @@ export function validateWorldSnapshot(
         ),
       );
     }
+    if (rawPlan.closeHow !== null) {
+      if (typeof rawPlan.closeHow !== "string") {
+        pushError(issue("plan.closeHow", "plan.closeHow.type", "Plan closeHow must be null or a string."));
+      } else if (rawPlan.closeHow.trim().length === 0) {
+        pushError(issue("plan.closeHow", "plan.closeHow.required", "Plan closeHow must not be empty."));
+      } else if (!codePointsAtMost(rawPlan.closeHow, PROBE_LIMITS.closeHowMax)) {
+        pushError(issue("plan.closeHow", "plan.closeHow.too_long", "Plan closeHow is too long."));
+      } else if (rawPlan.pendingChapterEnd === null) {
+        pushError(
+          issue("plan.closeHow", "plan.closeHow.pending", "Plan closeHow requires a pending chapter end."),
+        );
+      }
+    }
     if (!isIntegerInRange(rawPlan.closingDirectionAct, 0, 1_000_000_000)) {
       pushError(
         issue(
@@ -704,16 +721,12 @@ export function validateWorldSnapshot(
         ),
       );
     }
-    if (
-      rawPlan.closingOpportunities !== 0 &&
-      rawPlan.closingOpportunities !== 1 &&
-      rawPlan.closingOpportunities !== 2
-    ) {
+    if (!isIntegerInRange(rawPlan.finaleIdleActs, 0, 4)) {
       pushError(
         issue(
-          "plan.closingOpportunities",
-          "plan.closingOpportunities",
-          "Closing opportunities must be 0, 1, or 2.",
+          "plan.finaleIdleActs",
+          "plan.finaleIdleActs",
+          "Finale idle acts must be an integer from 0 to 4.",
         ),
       );
     }
@@ -891,10 +904,13 @@ export function validateWorldSnapshot(
       (rawPlan.pendingChapterEnd === null ||
         (typeof rawPlan.pendingChapterEnd === "string" &&
           THREAD_ID_PATTERN.test(rawPlan.pendingChapterEnd))) &&
+      (rawPlan.closeHow === null ||
+        (typeof rawPlan.closeHow === "string" &&
+          rawPlan.closeHow.trim().length > 0 &&
+          codePointsAtMost(rawPlan.closeHow, PROBE_LIMITS.closeHowMax) &&
+          rawPlan.pendingChapterEnd !== null)) &&
       isIntegerInRange(rawPlan.closingDirectionAct, 0, 1_000_000_000) &&
-      (rawPlan.closingOpportunities === 0 ||
-        rawPlan.closingOpportunities === 1 ||
-        rawPlan.closingOpportunities === 2) &&
+      isIntegerInRange(rawPlan.finaleIdleActs, 0, 4) &&
       typeof rawPlan.mainConclusionDue === "boolean"
     ) {
       plan = {
@@ -909,8 +925,9 @@ export function validateWorldSnapshot(
         chapterStartAct: rawPlan.chapterStartAct as number,
         mainVacant: rawPlan.mainVacant as boolean,
         pendingChapterEnd: rawPlan.pendingChapterEnd as string | null,
+        closeHow: rawPlan.closeHow as string | null,
         closingDirectionAct: rawPlan.closingDirectionAct as number,
-        closingOpportunities: rawPlan.closingOpportunities as 0 | 1 | 2,
+        finaleIdleActs: rawPlan.finaleIdleActs as 0 | 1 | 2 | 3 | 4,
         mainConclusionDue: rawPlan.mainConclusionDue as boolean,
       };
     } else if (threads.length > 0) {

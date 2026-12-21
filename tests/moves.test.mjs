@@ -71,8 +71,9 @@ function snapshot(overrides = {}) {
     chapterStartAct: 0,
     mainVacant: false,
     pendingChapterEnd: null,
+    closeHow: null,
     closingDirectionAct: 0,
-    closingOpportunities: 0,
+    finaleIdleActs: 0,
     mainConclusionDue: false,
   };
   base.pressures = overrides.pressures ?? [pressure()];

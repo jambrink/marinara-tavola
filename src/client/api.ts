@@ -360,7 +360,7 @@ export interface TurnView {
   suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
   chapterEnd?: number | null;
-  chapterCard?: { chapter: number; title: string; recaps: string[] } | null;
+  chapterCard?: { chapter: number; title: string; recaps: string[]; choice: string | null } | null;
   stateAfter: PublicWorldSnapshot;
   model: TurnModelView | null;
 }
@@ -443,8 +443,9 @@ export interface TurnPlansPlan {
   chapterStartAct?: number;
   mainVacant?: boolean;
   pendingChapterEnd?: string | null;
+  closeHow?: string | null;
   closingDirectionAct?: number;
-  closingOpportunities?: 0 | 1 | 2;
+  finaleIdleActs?: 0 | 1 | 2 | 3 | 4;
   mainConclusionDue?: boolean;
 }
 

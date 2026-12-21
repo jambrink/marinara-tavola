@@ -499,10 +499,11 @@ export async function runStoryStep(ctx) {
   assert.equal(act1Paragraphs.length, 3, "Act 1 UI story paragraphs");
   assert.ok(act1Paragraphs.join("\n").includes("Nerissa lifts the lantern"), "Act 1 UI prose");
   assert.equal(
-    ((await element.locator('[data-testid="turn-action"]').textContent()) ?? "").trim(),
-    `You say: ${act1Text}`,
-    "Act 1 UI action line",
+    ((await element.locator('[data-testid="turn-say"]').textContent()) ?? "").trim(),
+    `"${act1Text}"`,
+    "Act 1 UI Say line",
   );
+  assert.equal(await element.locator('[data-testid="turn-action"]').count(), 0, "Say act has no Do label");
   const act1Notices = await element.locator('[data-testid="notice"]').allTextContents();
   assert.equal(act1Notices.length, 0, "Act 1 keeps Records link and target notices GM-only in the UI");
   const act1Gm = await readGmTurn(ctx, campaignId, act1TurnId, "Act 1");

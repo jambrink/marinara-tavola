@@ -75,8 +75,9 @@ function baseParent(overrides = {}) {
     chapterStartAct: 0,
     mainVacant: false,
     pendingChapterEnd: null,
+    closeHow: null,
     closingDirectionAct: 0,
-    closingOpportunities: 0,
+    finaleIdleActs: 0,
     mainConclusionDue: false,
   };
   snapshot.scene = { location: "Dock", presentIds: ["player"] };
@@ -677,6 +678,106 @@ test("Records normalization applies bounded deterministic changes with GM-only n
         );
       },
     },
+    {
+      name: "plain-text Say: and Do: Ideas are accepted and bad strings drop",
+      raw: records({
+        suggestions: [
+          'Say: "Hello there."',
+          "Do: Cross the quay.",
+          "say: Lowercase prefix.",
+          "Whisper: Not an Idea.",
+          "Say:   ",
+        ],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.deepEqual(value.suggestions, [
+          { kind: "say", text: "Hello there." },
+          { kind: "do", text: "Cross the quay." },
+          { kind: "say", text: "Lowercase prefix." },
+        ]);
+        for (const index of [0, 1, 2]) {
+          assert.ok(
+            notices.some(
+              (n) => n.code === "records_item_normalized" && n.path === `records.suggestions[${index}]`,
+            ),
+          );
+        }
+        for (const index of [3, 4]) {
+          assert.ok(
+            notices.some(
+              (n) => n.code === "records_item_dropped" && n.path === `records.suggestions[${index}]`,
+            ),
+          );
+        }
+      },
+    },
+    {
+      name: "finaleHow is optional, trimmed, bounded, and empty values omit",
+      raw: { ...records({ finaleHow: "  You spared the heir.  " }), finaleHow: "  You spared the heir.  " },
+      existing: {},
+      assert: (value) => {
+        assert.equal(value.finaleHow, "You spared the heir.");
+      },
+    },
+    {
+      name: "finaleHow over the limit shortens and empty values omit",
+      raw: { ...records(), finaleHow: "x".repeat(260) },
+      existing: {},
+      assert: (value, notices) => {
+        assert.equal(typeof value.finaleHow, "string");
+        assert.ok(value.finaleHow.length <= 200);
+        assert.ok(
+          notices.some((n) => n.code === "records_item_normalized" && n.path === "records.finaleHow"),
+        );
+      },
+    },
+    {
+      name: "empty or non-string finaleHow is omitted",
+      raw: { ...records(), finaleHow: "   " },
+      existing: {},
+      assert: (value, notices) => {
+        assert.equal("finaleHow" in value, false);
+        assert.ok(notices.some((n) => n.path === "records.finaleHow"));
+      },
+    },
+    {
+      name: "bare numeric thread ids normalize only when the exact thread exists",
+      raw: records({
+        advanced: ["2"],
+        closedThreads: ["2", 2, "4", "thread:2"],
+        quests: [
+          {
+            op: "create",
+            ref: "new:quest:1",
+            title: "Linked",
+            kind: "side",
+            objective: "Try.",
+            threadId: "2",
+          },
+        ],
+      }),
+      existing: { quests: {}, threads: { "thread:2": {} } },
+      assert: (value, notices) => {
+        assert.deepEqual(value.changes.threads.advanced, ["thread:2"]);
+        assert.deepEqual(value.changes.threads.closed, ["thread:2"]);
+        assert.equal(value.changes.quests[0].threadId, "thread:2");
+        for (const path of [
+          "records.advanced[0]",
+          "records.closedThreads[0]",
+          "records.closedThreads[1]",
+          "records.quests[0].threadId",
+        ]) {
+          assert.ok(
+            notices.some((n) => n.code === "records_item_normalized" && n.path === path),
+            path,
+          );
+        }
+        assert.ok(
+          notices.some((n) => n.code === "records_item_dropped" && n.path === "records.closedThreads[2]"),
+        );
+      },
+    },
   ];
   for (const entry of cases) {
     const validation = validateRecordsResponse(entry.raw, {
@@ -810,11 +911,13 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
         );
         assert.deepEqual(result.operations.threads.closed, ["thread:1"]);
         assert.deepEqual(result.operations.threads.advanced, []);
-        assert.equal(snapshot.quests.find((quest) => quest.id === "quest:1").threadId, undefined);
-        const unlink = result.operations.quests.find(
-          (entry) => entry.op === "update" && entry.origin === "thread_closed",
+        assert.equal(snapshot.quests.find((quest) => quest.id === "quest:1").threadId, "thread:1");
+        assert.equal(snapshot.plan.pendingChapterEnd, "thread:1");
+        assert.equal(snapshot.plan.closeHow, "Rain falls.");
+        assert.equal(
+          result.operations.quests.some((entry) => entry.op === "update" && entry.origin === "thread_closed"),
+          false,
         );
-        assert.deepEqual(unlink.changes, { threadId: null });
         assert.equal(
           snapshot.quests.some((quest) => quest.id === "quest:11"),
           false,
@@ -856,15 +959,19 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           result.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
           false,
         );
+        assert.equal(result.snapshot.plan.pendingChapterEnd, "thread:1");
         assert.equal(
-          result.snapshot.quests.every((quest) => quest.threadId === undefined),
+          result.snapshot.quests.every((quest) => quest.threadId === "thread:1"),
           true,
         );
         const unlinks = result.operations.quests.filter(
           (entry) => entry.op === "update" && entry.origin === "thread_closed",
         );
-        assert.equal(unlinks.length, 2);
-        assert.ok(result.notices.some((notice) => notice.code === "thread_closed"));
+        assert.equal(unlinks.length, 0);
+        assert.equal(
+          result.notices.some((notice) => notice.code === "thread_closed"),
+          false,
+        );
       },
     },
     {
@@ -2152,7 +2259,12 @@ test("chapter end resolves active, triggered, and Records-dormant pressures but 
     pressure("pressure:3", { status: "dormant", recordsDormantAct: 2 }),
     pressure("pressure:4", { status: "dormant", recordsDormantAct: null }),
   ];
-  const result = reduceActRaw(parent, records({ closedThreads: ["thread:1"] }));
+  const closed = reduceActRaw(parent, records({ closedThreads: ["thread:1"] }));
+  assert.equal(closed.reduced.chapterEnd, null);
+  assert.equal(closed.reduced.snapshot.plan.pendingChapterEnd, "thread:1");
+  const result = reduceActRaw(closed.reduced.snapshot, records(), {
+    direction: { kind: "aftermath" },
+  });
   assert.equal(result.reduced.chapterEnd, 1);
   assert.deepEqual(
     result.reduced.snapshot.pressures.map((entry) => [entry.id, entry.status, entry.recordsDormantAct]),
@@ -3043,7 +3155,8 @@ test("direct side closes stay ignored at every main stage and on a Roll, while q
         reduced.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
         false,
       );
-      assert.equal(reduced.chapterEnd, 1);
+      assert.equal(reduced.chapterEnd, null);
+      assert.equal(reduced.snapshot.plan.pendingChapterEnd, "thread:1");
     }
   }
 
@@ -3386,7 +3499,7 @@ test("an instant act's chapter Replan pressure takes the linked Miss and an inac
   assert.equal(dropped.roll.band, "miss");
 });
 
-test("an instant act ends the chapter in the same act while a paused offer defers it", () => {
+test("a player close on an instant act opens an aftermath turn while a paused offer ignores the close", () => {
   const chapterParent = baseParent();
   chapterParent.plan.threads[0] = planThread("thread:1", {
     stage: "finale",
@@ -3406,9 +3519,18 @@ test("an instant act ends the chapter in the same act while a paused offer defer
   });
   assert.equal(instant.ok, true, JSON.stringify(instant));
   assert.equal(instant.snapshot.pendingCheck, null);
-  assert.equal(instant.chapterEnd, 1);
-  assert.equal(instant.snapshot.plan.chapter, 2);
-  assert.equal(instant.snapshot.plan.pendingChapterEnd, null);
+  assert.equal(instant.chapterEnd, null);
+  assert.equal(instant.snapshot.plan.chapter, 1);
+  assert.equal(instant.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(instant.snapshot.plan.closeHow, "Rain falls.");
+  const aftermath = reduceActRaw(instant.snapshot, records(), {
+    direction: { kind: "aftermath" },
+    storyPoint: 7,
+  });
+  assert.equal(aftermath.reduced.chapterEnd, 1);
+  assert.equal(aftermath.reduced.snapshot.plan.chapter, 2);
+  assert.equal(aftermath.reduced.snapshot.plan.pendingChapterEnd, null);
+  assert.equal(aftermath.reduced.snapshot.plan.closeHow, null);
 
   const paused = actOutcome({
     raw: records({ closedThreads: ["thread:1"] }),
@@ -3424,7 +3546,13 @@ test("an instant act ends the chapter in the same act while a paused offer defer
   assert.equal(paused.ok, true, JSON.stringify(paused));
   assert.equal(paused.chapterEnd, null);
   assert.equal(paused.snapshot.plan.chapter, 1);
-  assert.equal(paused.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(paused.snapshot.plan.pendingChapterEnd, null);
+  assert.equal(paused.snapshot.plan.mainVacant, false);
+  assert.equal(
+    paused.snapshot.plan.threads.some((thread) => thread.id === "thread:1"),
+    true,
+  );
+  assert.ok(paused.notices.some((notice) => notice.code === "main_close_ignored"));
   assert.equal(paused.snapshot.pendingCheck !== null, true);
   assert.equal(paused.roll, null);
 });

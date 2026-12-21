@@ -8,6 +8,7 @@ import { selectPushThread } from "./plan.ts";
 
 export const TURN_DIRECTION_KINDS = [
   "pressure_trigger",
+  "aftermath",
   "closing",
   "world_resolves",
   "main_beat",
@@ -17,6 +18,7 @@ export type TurnDirectionKind = (typeof TURN_DIRECTION_KINDS)[number];
 
 export type TurnDirection =
   | { kind: "pressure_trigger"; pressureId: string }
+  | { kind: "aftermath" }
   | { kind: "closing"; threadId: string }
   | { kind: "world_resolves"; threadId: string }
   | { kind: "main_beat"; threadId: string; beat: "turn" | "conclusion" }
@@ -63,14 +65,14 @@ export function closingDirectionDue(
   return main;
 }
 
-// After the closing direction and two eligible fresh-act opportunities that
-// did not close the main, the next eligible fresh act sends world_resolves.
+// After the closing direction and four consecutive idle eligible fresh acts,
+// the next eligible fresh act sends world_resolves.
 export function worldResolvesDue(plan: WorldPlan): PlanThread | null {
   const main = mainThreadOf(plan);
   if (!main) return null;
   if (main.stage !== "finale" || main.conclusionDeliveredAct <= 0) return null;
   if (plan.closingDirectionAct === 0) return null;
-  if (plan.closingOpportunities < 2) return null;
+  if (plan.finaleIdleActs < 4) return null;
   return main;
 }
 
@@ -88,27 +90,28 @@ export interface DirectionSelectionInput {
   rules?: RulesTable;
 }
 
-// One DIRECTION per eligible turn, in priority order. A deferred direction
-// changes no state. Evaluated after Decision.
+// One DIRECTION per eligible turn, in priority order: pressure trigger,
+// aftermath, closing, world resolves, main beat, push. A pressure trigger may
+// ride a Roll; other directions need an eligible fresh act. A deferred
+// direction changes no state. Evaluated after Decision.
 export function selectTurnDirection(input: DirectionSelectionInput): TurnDirection | null {
   const rules = input.rules ?? RULES;
   const eligibleFreshAct = input.kind === "act" && !input.hasCheckOffer && !input.moveDelivered;
-  const eligible123 = eligibleFreshAct || (input.kind === "roll" && !input.moveDelivered);
-  if (eligible123) {
+  if (eligibleFreshAct || (input.kind === "roll" && !input.moveDelivered)) {
     const triggered = input.pressures.find(
       (pressure) => pressure.status === "triggered" && !pressure.triggerShown,
     );
     if (triggered) return { kind: "pressure_trigger", pressureId: triggered.id };
+  }
+  if (eligibleFreshAct) {
+    if (input.plan.pendingChapterEnd !== null) return { kind: "aftermath" };
     const closing = closingDirectionDue(input.plan, input.actCount, rules);
     if (closing) return { kind: "closing", threadId: closing.id };
-    if (eligibleFreshAct) {
-      const worldResolves = worldResolvesDue(input.plan);
-      if (worldResolves) return { kind: "world_resolves", threadId: worldResolves.id };
-    }
+    const worldResolves = worldResolvesDue(input.plan);
+    if (worldResolves) return { kind: "world_resolves", threadId: worldResolves.id };
   }
   const pushWouldHappen =
-    ((input.kind === "act" && !input.hasCheckOffer) || input.kind === "roll") &&
-    !input.moveDelivered &&
+    eligibleFreshAct &&
     !input.ancestorMoveDelivered &&
     !input.pendingMoveOffer &&
     input.parentIdleActs >= rules.direction.idleActsBeforePush - 1;
@@ -118,10 +121,8 @@ export function selectTurnDirection(input: DirectionSelectionInput): TurnDirecti
     if (beat !== null && main) {
       return { kind: "main_beat", threadId: main.id, beat };
     }
-    if (input.kind === "act" && !input.hasCheckOffer) {
-      const pushed = selectPushThread(input.plan, rules);
-      if (pushed) return { kind: "push", threadId: pushed.id };
-    }
+    const pushed = selectPushThread(input.plan, rules);
+    if (pushed) return { kind: "push", threadId: pushed.id };
   }
   return null;
 }
@@ -155,6 +156,7 @@ export interface ChapterReplanCopy {
 export interface ChapterCard {
   chapter: number;
   recaps: string[];
+  choice: string | null;
 }
 
 export interface ChapterCardEntry {

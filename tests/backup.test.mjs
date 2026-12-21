@@ -434,14 +434,22 @@ test(`backup format ${SAVE_VERSION} carries pitch history and rejects entry and 
   );
 });
 
-test("backup round-trips closing opportunities, conclusion due, and world_resolves direction", () => {
-  const { openingTurn, actTurn, rollTurn } = buildFixture();
-  const closingTurn = structuredClone(rollTurn);
-  closingTurn.direction = { kind: "world_resolves", threadId: "thread:1" };
-  closingTurn.stateAfter.plan.closingDirectionAct = 1;
-  closingTurn.stateAfter.plan.closingOpportunities = 2;
+test("backup round-trips finale idle acts, closeHow, conclusion due, and aftermath direction", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const closingTurn = structuredClone(actTurn);
+  delete closingTurn.response.check;
+  closingTurn.checkDecision = { status: "none", model: modelInfo(), failureCode: null };
+  closingTurn.stateAfter.pendingCheck = null;
+  closingTurn.stateAfter.plan.mainVacant = true;
+  closingTurn.stateAfter.plan.threads = [];
+  closingTurn.stateAfter.plan.pendingChapterEnd = "thread:1";
+  closingTurn.stateAfter.plan.closeHow = "You spared the heir.";
+  closingTurn.stateAfter.plan.closingDirectionAct = 0;
+  closingTurn.stateAfter.plan.finaleIdleActs = 4;
   closingTurn.stateAfter.plan.mainConclusionDue = true;
-  const envelope = backupFor([openingTurn, actTurn, closingTurn]);
+  closingTurn.operations.threads.closed = ["thread:1"];
+  closingTurn.direction = { kind: "aftermath" };
+  const envelope = backupFor([structuredClone(openingTurn), closingTurn]);
   const validated = validateBackupEnvelope(envelope, { sha256 });
   assert.equal(validated.ok, true, JSON.stringify(validated.errors));
   let nextTurn = 0;
@@ -450,14 +458,18 @@ test("backup round-trips closing opportunities, conclusion due, and world_resolv
     newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(200 + (nextTurn += 1)).padStart(12, "0")}`,
     now: NOW,
   });
-  const imported = remapped.turns[2];
-  assert.deepEqual(imported.direction, { kind: "world_resolves", threadId: "thread:1" });
-  assert.equal(imported.stateAfter.plan.closingDirectionAct, 1);
-  assert.equal(imported.stateAfter.plan.closingOpportunities, 2);
+  const imported = remapped.turns[1];
+  assert.deepEqual(imported.direction, { kind: "aftermath" });
+  assert.equal(imported.stateAfter.plan.finaleIdleActs, 4);
+  assert.equal(imported.stateAfter.plan.closeHow, "You spared the heir.");
+  assert.equal(imported.stateAfter.plan.pendingChapterEnd, "thread:1");
   assert.equal(imported.stateAfter.plan.mainConclusionDue, true);
   const invalid = structuredClone(envelope);
-  invalid.turns[2].stateAfter.plan.closingOpportunities = 3;
+  invalid.turns[1].stateAfter.plan.finaleIdleActs = 5;
   assert.equal(validateBackupEnvelope(invalid, { sha256 }).ok, false);
+  const badCloseHow = structuredClone(envelope);
+  badCloseHow.turns[1].stateAfter.plan.pendingChapterEnd = null;
+  assert.equal(validateBackupEnvelope(badCloseHow, { sha256 }).ok, false);
 });
 
 test("backup validates and remaps chapter save point skip turn ids", () => {

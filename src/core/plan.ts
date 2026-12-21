@@ -308,8 +308,9 @@ export function openingPlanFromDraft(
       chapterStartAct: 0,
       mainVacant: false,
       pendingChapterEnd: null,
+      closeHow: null,
       closingDirectionAct: 0,
-      closingOpportunities: 0,
+      finaleIdleActs: 0,
       mainConclusionDue: false,
     },
     nextThreadCounter: Math.max(0, numeric - 1),
@@ -340,6 +341,24 @@ export function pressureFromDraft(
   };
 }
 
+// A bare numeric thread id is accepted only when the exact `thread:N` id
+// exists in the live plan.
+function normalizeThreadIdReference(rawId: unknown, existingIds: ReadonlySet<string>): string | null {
+  if (typeof rawId === "number") {
+    if (!Number.isInteger(rawId) || rawId < 1 || rawId > 999_999) return null;
+    const candidate = `thread:${rawId}`;
+    return existingIds.has(candidate) ? candidate : null;
+  }
+  if (typeof rawId !== "string") return null;
+  const trimmed = rawId.trim();
+  if (THREAD_ID_PATTERN.test(trimmed)) return trimmed;
+  if (/^[1-9]\d{0,5}$/u.test(trimmed)) {
+    const candidate = `thread:${trimmed}`;
+    return existingIds.has(candidate) ? candidate : null;
+  }
+  return null;
+}
+
 export type ReplanTrigger = "no_thread" | "cold" | "chapter";
 
 export const PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE = "output_exhausted";
@@ -351,6 +370,7 @@ export type ReplanEligibility =
 // Replan eligibility is derived only from the live plan at a fresh act.
 // A vacant main runs the chapter Replan. Cold Replan excludes the main thread.
 export function deriveReplanEligibility(plan: WorldPlan): ReplanEligibility {
+  if (plan.pendingChapterEnd !== null) return { eligible: false, trigger: null };
   if (plan.mainVacant) return { eligible: true, trigger: "chapter" };
   if (plan.threads.length === 0) return { eligible: true, trigger: "no_thread" };
   if (plan.threads.some((thread, index) => index > 0 && thread.pushes >= 2)) {
@@ -493,22 +513,23 @@ export function parseReplanResponse(
     }
     let existingId: string | undefined;
     if (raw.id !== undefined && raw.id !== null) {
-      if (typeof raw.id !== "string" || !THREAD_ID_PATTERN.test(raw.id)) {
+      const normalizedId = normalizeThreadIdReference(raw.id, new Set(existingById.keys()));
+      if (normalizedId === null) {
         errors.push(issue(`${path}.id`, "replan.thread.id", "Replan thread id is not valid."));
         continue;
       }
-      if (!existingById.has(raw.id)) {
+      if (!existingById.has(normalizedId)) {
         errors.push(
           issue(`${path}.id`, "replan.thread.unknown", "Replan thread id is not in the live plan."),
         );
         continue;
       }
-      if (seenIds.has(raw.id)) {
+      if (seenIds.has(normalizedId)) {
         errors.push(issue(`${path}.id`, "replan.thread.duplicate", "Replan thread id is repeated."));
         continue;
       }
-      seenIds.add(raw.id);
-      existingId = raw.id;
+      seenIds.add(normalizedId);
+      existingId = normalizedId;
     }
     const contactRead = readOptionalThreadText(raw, "contact", PROBE_LIMITS.threadContactMax, path, errors);
     const secretRead = readOptionalThreadText(raw, "secret", PROBE_LIMITS.threadSecretMax, path, errors);
@@ -946,10 +967,11 @@ export function parseChapterReplanResponse(
   );
   let reusedMainId: string | null = null;
   if (mainRaw.id !== undefined && mainRaw.id !== null) {
-    if (typeof mainRaw.id !== "string" || !THREAD_ID_PATTERN.test(mainRaw.id)) {
+    const normalizedId = normalizeThreadIdReference(mainRaw.id, new Set(existingById.keys()));
+    if (normalizedId === null) {
       mainErrors.push(issue("threads[0].id", "chapter_replan.main_invalid", "Main thread id is not valid."));
     } else {
-      const existing = existingById.get(mainRaw.id);
+      const existing = existingById.get(normalizedId);
       if (!existing || !existing.inPlay) {
         mainErrors.push(
           issue(
@@ -959,7 +981,7 @@ export function parseChapterReplanResponse(
           ),
         );
       } else {
-        reusedMainId = mainRaw.id;
+        reusedMainId = normalizedId;
       }
     }
   }
@@ -1054,17 +1076,17 @@ export function parseChapterReplanResponse(
     const sideErrors: ValidationIssue[] = [];
     let existingId: string | undefined;
     if (raw.id !== undefined && raw.id !== null) {
+      const normalizedId = normalizeThreadIdReference(raw.id, new Set(existingById.keys()));
       if (
-        typeof raw.id !== "string" ||
-        !THREAD_ID_PATTERN.test(raw.id) ||
-        !existingById.has(raw.id) ||
-        usedIds.has(raw.id) ||
-        raw.id === mainId
+        normalizedId === null ||
+        !existingById.has(normalizedId) ||
+        usedIds.has(normalizedId) ||
+        normalizedId === mainId
       ) {
         droppedCount += 1;
         continue;
       }
-      existingId = raw.id;
+      existingId = normalizedId;
     }
     if (existingId !== undefined) {
       // Match cold Replan field merging on an existing side: a valid given
@@ -1198,8 +1220,9 @@ export function parseChapterReplanResponse(
     mainVacant: false,
     chapterStartAct: context.actCount,
     pendingChapterEnd: null,
+    closeHow: null,
     closingDirectionAct: 0,
-    closingOpportunities: 0,
+    finaleIdleActs: 0,
     mainConclusionDue: false,
     lastReplanAttemptStoryPoint: null,
     planOutputExhaustedAct: null,
@@ -1261,8 +1284,9 @@ export function promoteSideToMain(
       mainVacant: false,
       chapterStartAct: actCount,
       pendingChapterEnd: null,
+      closeHow: null,
       closingDirectionAct: 0,
-      closingOpportunities: 0,
+      finaleIdleActs: 0,
       mainConclusionDue: false,
       lastReplanAttemptStoryPoint: null,
     },

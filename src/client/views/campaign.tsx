@@ -969,8 +969,8 @@ export function CampaignView({
                           <span className="tavola-label">Chapter:</span> {currentPlans.plan.chapter ?? 1} ·{" "}
                           <span className="tavola-label">Main vacant:</span>{" "}
                           {currentPlans.plan.mainVacant ? "yes" : "no"} ·{" "}
-                          <span className="tavola-label">Closing opportunities:</span>{" "}
-                          {currentPlans.plan.closingOpportunities ?? 0} ·{" "}
+                          <span className="tavola-label">Finale idle acts:</span>{" "}
+                          {currentPlans.plan.finaleIdleActs ?? 0} ·{" "}
                           <span className="tavola-label">Conclusion due:</span>{" "}
                           {currentPlans.plan.mainConclusionDue ? "yes" : "no"}
                         </p>

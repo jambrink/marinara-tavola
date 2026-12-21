@@ -1,5 +1,6 @@
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
-import { PLAYER_REF, RNG_KEY_PATTERN, THREAD_ID_PATTERN } from "./limits.ts";
+import { codePointLength, truncateCodePoints } from "./canonical.ts";
+import { PLAYER_REF, PROBE_LIMITS, RNG_KEY_PATTERN, THREAD_ID_PATTERN } from "./limits.ts";
 import { boundNotices, makeNotice, type Notice } from "./notices.ts";
 import type {
   ExistingRecords,
@@ -235,6 +236,7 @@ export function existingFromSnapshot(snapshot: WorldSnapshot): ExistingRecords {
       ]),
     ),
     facts: Object.fromEntries(snapshot.facts.map((entry) => [entry.id, { status: entry.status }])),
+    threads: Object.fromEntries(snapshot.plan.threads.map((entry) => [entry.id, {}])),
   };
 }
 
@@ -294,6 +296,18 @@ const RECORDS_DORMANT_WAKE_ACTS = 6;
 function numericFactId(id: string): number {
   const numeric = Number(id.slice(5));
   return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
+}
+
+// A player close stores finaleHow when present; otherwise the turn recap cut
+// to the closeHow bound, or null.
+function closeHowFromResponse(response: ProbeResponse): string | null {
+  const finaleHow = typeof response.finaleHow === "string" ? response.finaleHow.trim() : "";
+  if (finaleHow.length > 0) return finaleHow;
+  const recap = typeof response.recap === "string" ? response.recap.trim() : "";
+  if (recap.length === 0) return null;
+  if (codePointLength(recap) <= PROBE_LIMITS.closeHowMax) return recap;
+  const cut = truncateCodePoints(recap, PROBE_LIMITS.closeHowMax).trim();
+  return cut.length > 0 ? cut : null;
 }
 
 export function reduceSnapshotResponse(
@@ -1281,12 +1295,35 @@ export function reduceSnapshotResponse(
     thread.pushes = Math.min(2, thread.pushes + 1) as 0 | 1 | 2;
   };
 
+  const hasLinkedMainNpcPresent = (mainId: string): boolean => {
+    const present = new Set(scene.presentIds);
+    return quests.some(
+      (quest) =>
+        quest.threadId === mainId &&
+        ((quest.giverId !== undefined && present.has(quest.giverId)) ||
+          quest.involvedIds.some((id) => present.has(id))),
+    );
+  };
+
   const parentMain = parent.plan.mainVacant ? null : (parent.plan.threads[0] ?? null);
   const parentMainId = parentMain?.id ?? null;
   const parentMainStage = parentMain?.stage ?? null;
   const currentMainId = plan.mainVacant ? null : (plan.threads[0]?.id ?? null);
   const mainStageBeforeRecords = plan.mainVacant ? null : (plan.threads[0]?.stage ?? null);
+  const actHasCheckOffer =
+    options.kind === "act" &&
+    (response.check !== undefined ||
+      options.regeneration?.copiedCheck != null ||
+      options.regeneration?.copiedActRoll != null);
+  const actLeavesPausedCheck =
+    options.kind === "act" &&
+    ((response.check !== undefined && !isInstantOffer(response.check)) ||
+      options.regeneration?.copiedCheck != null);
+  const ignoreMainClose = actLeavesPausedCheck || options.kind === "back_off";
   let closedMainId: string | null = null;
+  let mainClosedByWorldResolves = false;
+  let mainClosedByPlayer = false;
+  let mainCloseIgnored = false;
 
   let progressedIds: Set<string> = new Set<string>();
   if (options.kind === "opening") {
@@ -1313,9 +1350,13 @@ export function reduceSnapshotResponse(
       : cleanThreadList(response.changes.threads.closed, "records.closedThreads");
     // Early Records closes of the main thread: at open the close is ignored;
     // at turned the close is ignored and the hidden conclusion becomes due on
-    // the next eligible main push. At finale the close applies as usual.
+    // the next eligible main push. At finale the close applies as usual,
+    // except on a Back off or an act that leaves a paused check pending.
     if (currentMainId !== null && closedRaw.includes(currentMainId)) {
-      if (mainStageBeforeRecords === "open") {
+      if (ignoreMainClose) {
+        closedRaw = closedRaw.filter((id) => id !== currentMainId);
+        mainCloseIgnored = true;
+      } else if (mainStageBeforeRecords === "open") {
         closedRaw = closedRaw.filter((id) => id !== currentMainId);
         notices.push(
           makeNotice(
@@ -1336,7 +1377,7 @@ export function reduceSnapshotResponse(
         );
       }
     }
-    const terminalClosed = plan.threads
+    let terminalClosed = plan.threads
       .filter((thread) => {
         const linked = quests.filter((quest) => quest.threadId === thread.id);
         if (linked.length === 0 || !linked.every((quest) => isTerminalQuestStatus(quest.status))) {
@@ -1348,6 +1389,21 @@ export function reduceSnapshotResponse(
         return true;
       })
       .map((thread) => thread.id);
+    if (ignoreMainClose && currentMainId !== null && terminalClosed.includes(currentMainId)) {
+      terminalClosed = terminalClosed.filter((id) => id !== currentMainId);
+      mainCloseIgnored = true;
+    }
+    if (mainCloseIgnored) {
+      notices.push(
+        makeNotice(
+          "main_close_ignored",
+          "records.closedThreads",
+          actLeavesPausedCheck
+            ? "Records closed the main thread while a check is pending. The close was ignored."
+            : "Records closed the main thread on a Back off. The close was ignored.",
+        ),
+      );
+    }
     // Records may not close side threads directly. A side thread closes only
     // through its terminal linked quests, the opening carve-out, or a Replan.
     const ignoredSides = closedRaw.filter((id) => id !== currentMainId && !terminalClosed.includes(id));
@@ -1383,6 +1439,11 @@ export function reduceSnapshotResponse(
       closedMainId = currentMainId;
       plan.mainVacant = true;
     }
+    mainClosedByWorldResolves = worldResolvesClosed.length > 0;
+    mainClosedByPlayer =
+      closedMainId !== null &&
+      !mainClosedByWorldResolves &&
+      (closedRaw.includes(currentMainId as string) || terminalClosed.includes(currentMainId as string));
     for (const id of closedOrder) {
       if (!operations.threads.closed.includes(id)) operations.threads.closed.push(id);
       plan.threads = plan.threads.filter((thread) => thread.id !== id);
@@ -1392,20 +1453,6 @@ export function reduceSnapshotResponse(
       if (id !== closedMainId) {
         unlinkQuestsFromThread(id, "A quest link to a closed thread was removed.");
       }
-    }
-    // Count eligible fresh-act opportunities after the closing direction. A
-    // check offer, a Roll, a Back off, a correction, or a pressure-move turn
-    // carries no opportunity.
-    if (
-      options.kind === "act" &&
-      parent.plan.closingDirectionAct !== 0 &&
-      parentMain !== null &&
-      parentMainStage === "finale" &&
-      !parent.plan.mainVacant &&
-      response.check === undefined &&
-      deliveredMove === null
-    ) {
-      plan.closingOpportunities = Math.min(2, parent.plan.closingOpportunities + 1) as 0 | 1 | 2;
     }
     const survivingAdvanced = advancedRaw.filter(
       (id) => !closedSet.has(id) && plan.threads.some((thread) => thread.id === id),
@@ -1431,7 +1478,7 @@ export function reduceSnapshotResponse(
         if (pressure && pressure.status === "triggered") pressure.triggerShown = true;
       } else if (direction.kind === "closing") {
         plan.closingDirectionAct = currentActCount;
-        plan.closingOpportunities = 0;
+        plan.finaleIdleActs = 0;
       } else if (direction.kind === "main_beat") {
         const thread = plan.threads.find((entry) => entry.id === direction.threadId);
         if (thread) {
@@ -1451,6 +1498,31 @@ export function reduceSnapshotResponse(
     }
     if (direction?.kind === "push") {
       applyPushEffect(direction.threadId, progressedIds);
+    }
+    // Consecutive idle fresh acts after the closing direction. A Records
+    // failure, a check-offer act, a Roll, or a Back off leaves the count
+    // unchanged. Main-thread progress or a present main-linked NPC resets it.
+    const mainLiveAfter = plan.mainVacant ? null : (plan.threads[0] ?? null);
+    if (closedMainId !== null) {
+      plan.finaleIdleActs = 0;
+    } else if (
+      options.kind === "act" &&
+      !recordsFailed &&
+      parent.plan.closingDirectionAct !== 0 &&
+      parentMain !== null &&
+      parentMainStage === "finale" &&
+      !parent.plan.mainVacant &&
+      !actHasCheckOffer &&
+      deliveredMove === null &&
+      mainLiveAfter !== null
+    ) {
+      const mainProgress =
+        progressedIds.has(mainLiveAfter.id) || (currentMainId !== null && progressedIds.has(currentMainId));
+      if (mainProgress || hasLinkedMainNpcPresent(mainLiveAfter.id)) {
+        plan.finaleIdleActs = 0;
+      } else {
+        plan.finaleIdleActs = Math.min(4, parent.plan.finaleIdleActs + 1) as 0 | 1 | 2 | 3 | 4;
+      }
     }
     const acceptedProgress = survivingAdvanced.length > 0 || (!recordsFailed && questBackstop);
     if (options.kind === "act") {
@@ -1472,7 +1544,7 @@ export function reduceSnapshotResponse(
     }
     if (closedMainId !== null) {
       plan.mainConclusionDue = false;
-      plan.closingOpportunities = 0;
+      plan.finaleIdleActs = 0;
     }
   }
 
@@ -1571,13 +1643,25 @@ export function reduceSnapshotResponse(
     if (mainClosedThisTurn) {
       if (pendingCheck !== null) {
         plan.pendingChapterEnd = closedMainId;
+        plan.closeHow = mainClosedByPlayer ? closeHowFromResponse(response) : null;
+      } else if (mainClosedByWorldResolves) {
+        plan.pendingChapterEnd = null;
+        plan.closeHow = null;
+        endChapter = true;
+      } else if (mainClosedByPlayer) {
+        plan.pendingChapterEnd = closedMainId;
+        plan.closeHow = closeHowFromResponse(response);
       } else {
         endChapter = true;
       }
     } else if (
       pendingChapterFromParent !== null &&
       pendingCheck === null &&
-      (options.kind === "roll" || options.kind === "back_off")
+      (direction?.kind === "aftermath" ||
+        options.kind === "roll" ||
+        options.kind === "back_off" ||
+        (options.kind === "act" &&
+          (response.check !== undefined || options.regeneration?.copiedActRoll != null)))
     ) {
       endChapter = true;
     }
@@ -1586,6 +1670,7 @@ export function reduceSnapshotResponse(
       chapterEndValue = plan.chapter;
       plan.chapter = plan.chapter + 1;
       plan.pendingChapterEnd = null;
+      plan.closeHow = null;
       plan.mainVacant = true;
       plan.lastReplanAttemptStoryPoint = null;
       let closedClues = 0;

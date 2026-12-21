@@ -1054,6 +1054,19 @@ export function actActionVerb(kind: string): string {
   return kind;
 }
 
+// On an offering act only, the player's Say words render as the first quoted
+// line above the prose. A Roll or Back off never repeats the Say line.
+export function playerSayLine(
+  turn: { kind?: unknown; action?: { kind?: unknown; text?: unknown } | null } | null | undefined,
+): string | null {
+  if (!turn || turn.kind !== "act") return null;
+  const action = turn.action;
+  if (!action || action.kind !== "say" || typeof action.text !== "string") return null;
+  const text = action.text.trim();
+  if (text.length === 0) return null;
+  return `"${text}"`;
+}
+
 export interface StoryInlineSegment {
   text: string;
   italic: boolean;

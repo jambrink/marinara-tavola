@@ -71,7 +71,7 @@ import {
   type PromptMessage,
   type RecordsPromptInput,
 } from "../core/prompt.ts";
-import { planOutputTokenCap, promptTokenBudget } from "../core/prompt-base.ts";
+import { planOutputTokenCap, promptTokenBudget, recordsOutputTokenCap } from "../core/prompt-base.ts";
 import {
   PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE,
   deriveReplanEligibility,
@@ -129,6 +129,7 @@ import {
   generateWithRepair,
   modelInfoFromMetrics,
   type GenerationMetrics,
+  type GeneratorOutcome,
 } from "./generator.ts";
 import type {
   CapabilityDocumentRecord,
@@ -3086,7 +3087,9 @@ export class TurnPipeline {
         (entry): entry is { key: string; recap: string } => entry !== null,
       ),
     );
-    return { chapter: result.chapterEnd, recaps };
+    const choice =
+      ctx.parentSnapshot.plan.pendingChapterEnd !== null ? ctx.parentSnapshot.plan.closeHow : null;
+    return { chapter: result.chapterEnd, recaps, choice };
   }
 
   private async recordChapterSavePointSkip(campaignId: string, turnId: string): Promise<boolean> {
@@ -3554,7 +3557,8 @@ export class TurnPipeline {
       direction: TurnDirection | null;
     },
   ): Promise<RecordsStepResult> {
-    const maxTokens = promptTokenBudget(ctx.recordsModel);
+    const outputTokenCap = recordsOutputTokenCap(ctx.recordsModel);
+    const maxTokens = promptTokenBudget(ctx.recordsModel, outputTokenCap);
     const fitted = fitSideMessages(input, { maxTokens });
     if (!fitted.ok) {
       return this.recordsFailure(ctx, context, {
@@ -3565,46 +3569,65 @@ export class TurnPipeline {
     }
     const checkPending = isPausedCheckAct(ctx.kind, context.checkOffer);
     try {
-      const outcome = await generateWithRepair<RecordsCallValue>({
-        model: ctx.recordsModel,
-        signal,
-        promptTokenBudget: maxTokens,
-        promptCuts: fitted.cuts,
-        buildFirstMessages: () => this.hostMessages(fitted.messages),
-        buildRepairMessages: ({ previousOutput, formatErrors }) => {
-          const repair = fitSideMessages(input, {
-            maxTokens,
-            repair: { previousOutput, formatErrors },
-          });
-          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
-          return this.hostMessages(repair.messages);
-        },
-        captureRawOutput: ctx.campaign.storeRawModelOutput,
-        evaluate: (raw) => {
-          const validation = validateRecordsResponse(raw, {
-            probeId: ctx.requestId,
-            opening: context.opening,
-            existing: context.existing,
-            parentSceneLocation: ctx.parentSnapshot.scene?.location ?? "Location not recorded",
-            playerName: ctx.campaign.playerName,
-            checkPending,
-          });
-          if (!validation.ok) {
+      const attemptRecords = () =>
+        generateWithRepair<RecordsCallValue>({
+          model: ctx.recordsModel,
+          signal,
+          outputTokenCap,
+          promptTokenBudget: maxTokens,
+          promptCuts: fitted.cuts,
+          buildFirstMessages: () => this.hostMessages(fitted.messages),
+          buildRepairMessages: ({ previousOutput, formatErrors }) => {
+            const repair = fitSideMessages(input, {
+              maxTokens,
+              repair: { previousOutput, formatErrors },
+            });
+            if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+            return this.hostMessages(repair.messages);
+          },
+          captureRawOutput: ctx.campaign.storeRawModelOutput,
+          evaluate: (raw) => {
+            const validation = validateRecordsResponse(raw, {
+              probeId: ctx.requestId,
+              opening: context.opening,
+              existing: context.existing,
+              parentSceneLocation: ctx.parentSnapshot.scene?.location ?? "Location not recorded",
+              playerName: ctx.campaign.playerName,
+              checkPending,
+            });
+            if (!validation.ok) {
+              return {
+                ok: false,
+                failure: "format",
+                formatErrors: validation.formatErrors,
+                semanticErrors: validation.semanticErrors,
+                repairIssues: validation.formatErrors,
+              };
+            }
             return {
-              ok: false,
-              failure: "format",
-              formatErrors: validation.formatErrors,
+              ok: true,
+              value: { response: validation.value, notices: validation.notices },
               semanticErrors: validation.semanticErrors,
-              repairIssues: validation.formatErrors,
             };
+          },
+        });
+      let outcome: GeneratorOutcome<RecordsCallValue> | null = null;
+      let retriedEmptyExhaustion = false;
+      while (outcome === null) {
+        try {
+          outcome = await attemptRecords();
+        } catch (error) {
+          const emptyExhaustion =
+            error instanceof GenerationError &&
+            error.code === "capacity" &&
+            error.metrics?.noUsableText === true;
+          if (!retriedEmptyExhaustion && emptyExhaustion) {
+            retriedEmptyExhaustion = true;
+            continue;
           }
-          return {
-            ok: true,
-            value: { response: validation.value, notices: validation.notices },
-            semanticErrors: validation.semanticErrors,
-          };
-        },
-      });
+          throw error;
+        }
+      }
       const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
       const responseValue = outcome.result.response;
       const responseWithCheck: ProbeResponse = {

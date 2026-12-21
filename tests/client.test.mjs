@@ -24,6 +24,7 @@ import {
   correctionTimePartOptions,
   playerCarryingLine,
   playerPresentLabel,
+  playerSayLine,
   sceneTimeLabel,
   buildSettingsFieldPatch,
   buildSettingsPlanConnectionPatch,
@@ -1445,6 +1446,19 @@ test("story prose keeps plain paragraphs and renders only italic inline segments
     },
   ]);
   assert.deepEqual(storyParagraphs("   \n\n  "), []);
+});
+
+test("the player's Say words render once as a quoted line on the offering act only", () => {
+  assert.equal(
+    playerSayLine({ kind: "act", action: { kind: "say", text: "Keep the lantern lit." } }),
+    '"Keep the lantern lit."',
+  );
+  assert.equal(playerSayLine({ kind: "act", action: { kind: "say", text: "   " } }), null);
+  assert.equal(playerSayLine({ kind: "act", action: { kind: "do", text: "Open the door." } }), null);
+  assert.equal(playerSayLine({ kind: "opening", action: { kind: "say", text: "Hello." } }), null);
+  assert.equal(playerSayLine({ kind: "roll", action: { kind: "say", text: "Hello." } }), null);
+  assert.equal(playerSayLine({ kind: "back_off", action: { kind: "say", text: "Hello." } }), null);
+  assert.equal(playerSayLine(null), null);
 });
 
 test("Ideas stay collapsed at three chips and off while a check is pending", () => {

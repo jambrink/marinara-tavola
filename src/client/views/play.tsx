@@ -88,6 +88,7 @@ import {
   pendingCheckBackOffAllowed,
   pendingCheckBackOffNotice,
   planOutputExhaustedNotice,
+  playerSayLine,
   publicCheckActionText,
   publicCheckRows,
   RECORDS_FAILURE_NOTICE_CODE,
@@ -2593,7 +2594,7 @@ export function PlayView({
                       </div>
                     </div>
                   ) : null}
-                  {turn.action ? (
+                  {turn.action && turn.action.kind !== "say" ? (
                     <p className="tavola-label" data-testid="turn-action">
                       You {actActionVerb(turn.action.kind)}: {turn.action.text}
                     </p>
@@ -2650,6 +2651,11 @@ export function PlayView({
                   ) : (
                     <section aria-labelledby="tavola-story-heading">
                       <h3 id="tavola-story-heading">Story</h3>
+                      {playerSayLine(turn) ? (
+                        <p className="tavola-say" data-testid="turn-say">
+                          {playerSayLine(turn)}
+                        </p>
+                      ) : null}
                       <StoryProse prose={turn.prose} testId="story" />
                     </section>
                   )}
@@ -2671,6 +2677,9 @@ export function PlayView({
                       <h3 id="tavola-chapter-card-heading" data-testid="chapter-card-title">
                         {turn.chapterCard.title}
                       </h3>
+                      {turn.chapterCard.choice ? (
+                        <p data-testid="chapter-card-choice">You chose: {turn.chapterCard.choice}</p>
+                      ) : null}
                       {turn.chapterCard.recaps.length > 0 ? (
                         <ul className="tavola-notice-list" data-testid="chapter-card-recap">
                           {turn.chapterCard.recaps.map((recap, index) => (

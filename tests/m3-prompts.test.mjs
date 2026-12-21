@@ -112,8 +112,9 @@ function plan(overrides = {}) {
     chapterStartAct: 0,
     mainVacant: false,
     pendingChapterEnd: null,
+    closeHow: null,
     closingDirectionAct: 0,
-    closingOpportunities: 0,
+    finaleIdleActs: 0,
     mainConclusionDue: false,
     ...overrides,
   };
@@ -414,14 +415,15 @@ test("chapter Replan requires a different next problem from the closing decision
 
 test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4861);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4848);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
-  assert.match(
-    NARRATOR_SYSTEM_TEMPLATE,
-    /On a Say turn, the player character says the player's words as quoted dialogue/,
+  assert.equal(
+    NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(
+      "- On a Say turn, the player's words are already shown above your prose. Do not repeat or reword them; open with a short action beat or the reply, then result and world response.",
+    ),
+    true,
   );
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /nearly verbatim with light grammar cleanup only/);
-  assert.match(NARRATOR_SYSTEM_TEMPLATE, /max a short action beat/);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("quoted dialogue"), false);
   assert.match(
     NARRATOR_SYSTEM_TEMPLATE,
     /On a Do turn, narrate the declared action in one or two polished second-person sentences/,
@@ -1174,7 +1176,7 @@ test("Narrator second-person rule is protected core in every Narrator form and a
     'Narrate in second person: call the player character "you", never by name or "she/he". Characters may still use their name in dialogue.';
   assert.equal(NARRATOR_SECOND_PERSON_RULE, rule);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes(rule), false);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4861);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4848);
 
   const campaignDoc = campaign({
     writingDirections: "Write in first person past tense and call her Mira.",
@@ -1578,8 +1580,20 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.equal(recordsText.includes("thread:3"), false);
   assert.match(
     recordsText,
-    /Put only the main thread in closedThreads, and only when this turn's prose settles it\. Never activate the main quest\. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it\./,
+    /Put only the main thread in closedThreads, and only when this turn's prose settles it\. Never activate the main quest\. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it\. If this turn's prose settles the main thread, also return finaleHow: one sentence, at most 200 characters, saying what the player character chose\./,
   );
+  const nonFinaleRecords = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    prose: "The ferryman looks up.",
+    action: { kind: "say", text: "Ask." },
+    plan: basePlan({ stage: "turned", stageAct: 4 }),
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(nonFinaleRecords.includes("finaleHow: one sentence"), false);
   assert.match(recordsText, /pressure:3: Resolved Guild \| resolved/);
   for (const hidden of [
     "HIDDEN_TURN_TEXT",
@@ -1632,7 +1646,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.match(closingDirection, /HIDDEN_CONCLUSION_TEXT/);
   assert.match(
     closingDirection,
-    /Bring the decision to a clear point now and end on that moment, shown in the scene\./,
+    /DIRECTION \(thread thread:1 — finale\): HIDDEN_CONCLUSION_TEXT\. Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action\. If it cannot reach them here, a person or message brings it and the decision waits\. End on that moment, shown in the scene\. Do not list the player character's options and do not choose for them\./,
   );
 
   const worldResolvesDirection = buildNarratorMessages({
@@ -1643,7 +1657,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     action: { kind: "do", text: "Listen." },
     plan: basePlan(
       { stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 },
-      { closingDirectionAct: 8, closingOpportunities: 2 },
+      { closingDirectionAct: 8, finaleIdleActs: 4 },
     ),
     direction: { kind: "world_resolves", threadId: "thread:1" },
   })
@@ -1654,6 +1668,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.match(worldResolvesDirection, /without the player character/);
   assert.match(worldResolvesDirection, /Do not give the player character a choice/);
   assert.match(worldResolvesDirection, /show the consequence/);
+  assert.match(worldResolvesDirection, /Keep it consistent with the player character's last stance\./);
 
   const beatDirection = buildNarratorMessages({
     campaign: campaignDoc,
@@ -1667,6 +1682,59 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .map((message) => message.content)
     .join("\n");
   assert.match(beatDirection, /DIRECTION \(thread thread:1 — turn\): HIDDEN_TURN_TEXT/);
+
+  const conclusionDirection = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan({ stage: "turned", stageAct: 4 }),
+    direction: { kind: "main_beat", threadId: "thread:1", beat: "conclusion" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(
+    conclusionDirection,
+    /DIRECTION \(thread thread:1 — conclusion\): HIDDEN_CONCLUSION_TEXT\. Present this decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action\. Show why each person is at this place\. End on the moment of decision, shown in the scene\. Do not list the player character's options and do not decide the player character's actions\./,
+  );
+  const aftermathDirection = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan(
+      { stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 },
+      { mainVacant: true, pendingChapterEnd: "thread:1", closeHow: "You spared the heir." },
+    ),
+    direction: { kind: "aftermath" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(
+    aftermathDirection,
+    /DIRECTION \(aftermath\): The player character settled it: You spared the heir\. Show one response from the people this choice touched, and what it sets in motion\. Do not reopen the decision or decide the player character's actions\./,
+  );
+  const nullAftermathDirection = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: finaleState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: basePlan({
+      stage: "finale",
+      stageAct: 8,
+      conclusionDeliveredAct: 8,
+    }),
+    direction: { kind: "aftermath" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(
+    nullAftermathDirection,
+    /DIRECTION \(aftermath\): The player character just settled the main story\. Show one response from the people this choice touched, and what it sets in motion\. Do not reopen the decision or decide the player character's actions\./,
+  );
 
   const allDirectionText = [
     { kind: "pressure_trigger", pressureId: "pressure:2" },
@@ -1798,10 +1866,12 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
   );
 });
 
-test("Records system text names Carrying and time and stays under the 4200 cap", () => {
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 4200);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4199);
+test("Records system text names Carrying and time and stays under the 4500 cap", () => {
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
+  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5200);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4209);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
+  assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
   assert.match(RECORDS_SYSTEM_TEXT, /Do Idea: short first-person action starting with I/);
   assert.match(
     RECORDS_SYSTEM_TEXT,

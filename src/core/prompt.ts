@@ -98,7 +98,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "ANSWER THE PLAYER FIRST",
   "- Start with the result of the player's action. Answer a question plainly as far as they know and choose; then let the world respond once and stop.",
   "- Do not add the player's words, decisions, or feelings beyond their text. Small physical details are fine.",
-  "- On a Say turn, the player character says the player's words as quoted dialogue, nearly verbatim with light grammar cleanup only and max a short action beat, then result and world response.",
+  "- On a Say turn, the player's words are already shown above your prose. Do not repeat or reword them; open with a short action beat or the reply, then result and world response.",
   "- On a Do turn, narrate the declared action in one or two polished second-person sentences, then result and world response. Requested speech without exact words becomes a short quoted line in the player character's voice, saying only what was asked.",
   "- A RESULT is established. After a PLAYER ACTION, narrate the attempt briefly, then the result; otherwise start from it. On a Back off, open with withdrawal.",
   "",
@@ -220,7 +220,7 @@ export const RECORDS_SYSTEM_TEXT = [
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
   "- Recap: 1-2 plain sentences on what changed, max 300 chars; usedComplication true only if shown.",
   "- suggestions: 2-3 Ideas, kind say/do, unless a roll is pending. Say Idea: exact first-person dialogue, max 30 words. Do Idea: short first-person action starting with I. Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key. Use only prose, recaps, known records, Leads, Quests, player description, Carrying items; never thread labels, pressures, secrets, unknown names. Fit PC, stay distinct.",
-  "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads optional, live ids only; omit empty; no origins/reasons.",
+  "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow optional, live ids only; omit empty; no origins/reasons.",
   '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
   "- Limits: 4 ops/kind, 12 total, 3 Ideas of 240 chars. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
   "",
@@ -433,6 +433,9 @@ function questUntied(quest: WorldSnapshot["quests"][number], present: ReadonlySe
 
 export const RECORDS_CLOSED_THREAD_LINE =
   "Put only the main thread in closedThreads, and only when this turn's prose settles it. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
+
+export const RECORDS_FINALE_HOW_SENTENCE =
+  " If this turn's prose settles the main thread, also return finaleHow: one sentence, at most 200 characters, saying what the player character chose.";
 
 // Records gets only the main thread (marked at the finale) and in-play
 // threads. Arc text, stage metadata, and other hidden plan fields stay out.
@@ -838,29 +841,37 @@ function directionBlock(input: NarratorPromptInput): string {
     }
     return `DIRECTION (pressure ${pressure.id} — ${pressure.name}): ${pressure.consequence}. Show this consequence now through what the player character sees or loses. Do not add a new complication this turn.`;
   }
+  if (direction.kind === "aftermath") {
+    const closeHow = plan.closeHow === null ? "" : plan.closeHow.trim();
+    const firstSentence =
+      closeHow.length > 0
+        ? `The player character settled it: ${closeHow}${/[.!?]$/u.test(closeHow) ? "" : "."}`
+        : "The player character just settled the main story.";
+    return `DIRECTION (aftermath): ${firstSentence} Show one response from the people this choice touched, and what it sets in motion. Do not reopen the decision or decide the player character's actions.`;
+  }
   const thread = plan.threads.find((entry) => entry.id === direction.threadId);
   if (direction.kind === "closing") {
     if (!thread) {
-      return "DIRECTION: Bring the finale to a clear decision now and end on that moment, shown in the scene. Do not list the player character's options and do not choose for them.";
+      return "DIRECTION: Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action. If it cannot reach them here, a person or message brings it and the decision waits. End on that moment, shown in the scene. Do not list the player character's options and do not choose for them.";
     }
-    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. Bring the decision to a clear point now and end on that moment, shown in the scene. Do not list the player character's options and do not choose for them.`;
+    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action. If it cannot reach them here, a person or message brings it and the decision waits. End on that moment, shown in the scene. Do not list the player character's options and do not choose for them.`;
   }
   if (direction.kind === "world_resolves") {
     if (!thread) {
-      return "DIRECTION (world resolves): Other people or forces make the finale decision without the player character. Do not give the player character a choice, decision, action, or line. Show the consequence in the world.";
+      return "DIRECTION (world resolves): Other people or forces make the finale decision without the player character. Do not give the player character a choice, decision, action, or line. Show the consequence in the world. Keep it consistent with the player character's last stance.";
     }
-    return `DIRECTION (thread ${thread.id} — world resolves): ${thread.conclusion}. Other people or forces make this decision without the player character. Do not give the player character a choice, decision, action, or line; show the consequence in the world.`;
+    return `DIRECTION (thread ${thread.id} — world resolves): ${thread.conclusion}. Other people or forces make this decision without the player character. Do not give the player character a choice, decision, action, or line; show the consequence in the world. Keep it consistent with the player character's last stance.`;
   }
   if (direction.kind === "main_beat") {
     if (!thread) {
       return direction.beat === "turn"
         ? "DIRECTION: Show the planned turn now through events the player character perceives. Do not decide the player character's actions."
-        : "DIRECTION: Present the planned decisive situation now. Do not decide the player character's actions.";
+        : "DIRECTION: Present the planned decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action. Show why each person is at this place. End on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.";
     }
     if (direction.beat === "turn") {
       return `DIRECTION (thread ${thread.id} — turn): ${thread.turn}. Show this change of meaning now through events the player character perceives. Do not decide the player character's actions.`;
     }
-    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. Present this decisive situation now and end on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.`;
+    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. Present this decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action. Show why each person is at this place. End on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.`;
   }
   if (!thread) {
     return "DIRECTION: Follow the delivered story thread this turn and show one concrete, perceivable opportunity or sign without deciding the player character's actions.";
@@ -1384,7 +1395,11 @@ function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): 
       mode: "records",
       plan: input.plan ?? undefined,
     });
-    sections.push(`${recordsText}\n${RECORDS_CLOSED_THREAD_LINE}`);
+    const recordsPlan = input.plan ?? input.snapshot.plan;
+    const mainInFinale = mainThreadOf(recordsPlan)?.stage === "finale";
+    sections.push(
+      `${recordsText}\n${RECORDS_CLOSED_THREAD_LINE}${mainInFinale ? RECORDS_FINALE_HOW_SENTENCE : ""}`,
+    );
   }
   const facts: string[] = [];
   if (input.opening) {

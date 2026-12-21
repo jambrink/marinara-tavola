@@ -729,6 +729,39 @@ export function validateBackupEnvelope(
         );
       }
     }
+    if (parentSnapshot !== null) {
+      const parentPendingChapterEnd = parentSnapshot.plan.pendingChapterEnd;
+      if (parentPendingChapterEnd !== null && turn.planCall !== null) {
+        add(
+          `turns[${index}].planCall`,
+          "backup.plan_pending_end",
+          "No Replan runs while a chapter end is pending.",
+        );
+      }
+      if (turn.chapterEnd !== null && turn.stateAfter.plan.pendingChapterEnd !== null) {
+        add(
+          `turns[${index}].stateAfter.plan.pendingChapterEnd`,
+          "backup.pending_chapter_end",
+          "A chapter end clears the pending chapter end.",
+        );
+      }
+      if (node.kind !== "correction") {
+        const closedParentMain = parentSnapshot.plan.threads[0]?.id ?? null;
+        if (
+          closedParentMain !== null &&
+          turn.stateAfter.plan.mainVacant &&
+          turn.operations.threads.closed.includes(closedParentMain) &&
+          turn.chapterEnd === null &&
+          turn.stateAfter.plan.pendingChapterEnd !== closedParentMain
+        ) {
+          add(
+            `turns[${index}].stateAfter.plan.pendingChapterEnd`,
+            "backup.pending_chapter_end",
+            "A closed main thread needs a pending chapter end or a chapter end.",
+          );
+        }
+      }
+    }
     const threadOps = turn.operations.threads;
     const afterPlanThreadIds = new Set(turn.stateAfter.plan.threads.map((thread) => thread.id));
     if (node.kind === "opening") {

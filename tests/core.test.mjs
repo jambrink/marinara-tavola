@@ -166,8 +166,9 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
     chapterStartAct: 0,
     mainVacant: false,
     pendingChapterEnd: null,
+    closeHow: null,
     closingDirectionAct: 0,
-    closingOpportunities: 0,
+    finaleIdleActs: 0,
     mainConclusionDue: false,
   };
   base.counters.thread = 1;
@@ -1477,8 +1478,9 @@ function narratorCoreFixture() {
       chapterStartAct: 0,
       mainVacant: false,
       pendingChapterEnd: null,
+      closeHow: null,
       closingDirectionAct: 0,
-      closingOpportunities: 0,
+      finaleIdleActs: 0,
       mainConclusionDue: false,
     },
     quests: [
@@ -1877,10 +1879,10 @@ test("JSON extraction and fence stripping stay strict", () => {
   assert.equal(classifyCompletion("{}", "length").kind, "capacity");
 });
 
-test("save and backup versions are 12 only", () => {
-  assert.equal(SAVE_VERSION, 12);
-  assert.equal(BACKUP_FORMAT_VERSION, 12);
-  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [12]);
+test("save and backup versions are 13 only", () => {
+  assert.equal(SAVE_VERSION, 13);
+  assert.equal(BACKUP_FORMAT_VERSION, 13);
+  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [13]);
 });
 
 test("Carrying line is closed, code-built, and kept by Narrator, Records, and decision fits", () => {

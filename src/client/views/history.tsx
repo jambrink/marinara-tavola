@@ -37,6 +37,7 @@ import {
   normalizeSavePointName,
   planCallStatusLabel,
   planCallTriggerLabel,
+  playerSayLine,
   publicCheckRows,
   rollLineText,
   RECORDS_FAILURE_NOTICE_CODE,
@@ -609,7 +610,7 @@ export function HistoryView({
     const recordsModel = gmNotesOn && gmTurn?.records ? gmModelDisplay(gmTurn.records.model) : null;
     return (
       <div className="tavola-stack" data-testid="history-selected-turn">
-        {selectedTurn.action ? (
+        {selectedTurn.action && selectedTurn.action.kind !== "say" ? (
           <p className="tavola-label" data-testid="history-turn-action">
             You {actActionVerb(selectedTurn.action.kind)}: {selectedTurn.action.text}
           </p>
@@ -634,6 +635,11 @@ export function HistoryView({
         ) : (
           <section aria-labelledby="tavola-history-story-heading">
             <h5 id="tavola-history-story-heading">Story</h5>
+            {playerSayLine(selectedTurn) ? (
+              <p className="tavola-say" data-testid="history-turn-say">
+                {playerSayLine(selectedTurn)}
+              </p>
+            ) : null}
             <StoryProse prose={selectedTurn.prose} testId="history-turn-story" />
           </section>
         )}
@@ -711,6 +717,9 @@ export function HistoryView({
             data-testid="history-chapter-card"
           >
             <h5 id="tavola-history-chapter-card-heading">{selectedTurn.chapterCard.title}</h5>
+            {selectedTurn.chapterCard.choice ? (
+              <p data-testid="history-chapter-card-choice">You chose: {selectedTurn.chapterCard.choice}</p>
+            ) : null}
             {selectedTurn.chapterCard.recaps.length > 0 ? (
               <ul className="tavola-notice-list">
                 {selectedTurn.chapterCard.recaps.map((recap, index) => (
@@ -783,8 +792,7 @@ export function HistoryView({
                   · <span className="tavola-label">Main vacant:</span> {gmTurn.plan.mainVacant ? "yes" : "no"}{" "}
                   · <span className="tavola-label">Pending chapter end:</span>{" "}
                   {gmTurn.plan.pendingChapterEnd ?? "none"} ·{" "}
-                  <span className="tavola-label">Closing opportunities:</span>{" "}
-                  {gmTurn.plan.closingOpportunities ?? 0} ·{" "}
+                  <span className="tavola-label">Finale idle acts:</span> {gmTurn.plan.finaleIdleActs ?? 0} ·{" "}
                   <span className="tavola-label">Conclusion due:</span>{" "}
                   {gmTurn.plan.mainConclusionDue ? "yes" : "no"}
                 </p>

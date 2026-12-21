@@ -15,7 +15,7 @@ import {
   NARRATOR_PROMPT_CAPACITY_MESSAGE,
   repairTurn,
 } from "../src/core/prompt.ts";
-import { planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
+import { planOutputTokenCap, promptTokenBudget, recordsOutputTokenCap } from "../src/core/prompt-base.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
@@ -774,8 +774,9 @@ test("a Records reducer failure takes the prose fallback with the parent records
     chapterStartAct: 0,
     mainVacant: false,
     pendingChapterEnd: null,
+    closeHow: null,
     closingDirectionAct: 0,
-    closingOpportunities: 0,
+    finaleIdleActs: 0,
     mainConclusionDue: false,
   };
   snapshot.counters.thread = 1;
@@ -1222,6 +1223,18 @@ test("planOutputTokenCap picks 32768 only when the 16384 prompt floor holds", ()
   assert.equal(planOutputTokenCap(clamped), 32768);
   assert.equal(computeMaxTokens(clamped.maxOutputTokens, planOutputTokenCap(clamped)), 8192);
   assert.equal(promptTokenBudget(clamped, planOutputTokenCap(clamped)), 23592);
+
+  // Records uses the Plan cap only when the 16384 prompt floor holds.
+  assert.equal(recordsOutputTokenCap(unknown), 8192);
+  assert.equal(recordsOutputTokenCap({ maxContext: 32768, maxOutputTokens: null }), 8192);
+  assert.equal(recordsOutputTokenCap({ maxContext: 40000, maxOutputTokens: null }), 16384);
+  assert.equal(recordsOutputTokenCap(large), 32768);
+  assert.equal(recordsOutputTokenCap({ maxContext: 131072, maxOutputTokens: 8192 }), 32768);
+  assert.equal(
+    computeMaxTokens(8192, recordsOutputTokenCap({ maxContext: 131072, maxOutputTokens: 8192 })),
+    8192,
+  );
+  assert.equal(promptTokenBudget(large, recordsOutputTokenCap(large)), 94371);
 });
 
 test("generateWithRepair detects empty or whitespace replies with raw output capture off", async () => {

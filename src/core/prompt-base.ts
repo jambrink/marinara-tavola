@@ -16,8 +16,8 @@ export const CHILD_SAFETY_RULE =
 // Unit-tested system message caps in UTF-16 units. System messages are never
 // cut by the fitter.
 export const PROMPT_SYSTEM_CAPS = Object.freeze({
-  narrator: 5000,
-  records: 4200,
+  narrator: 5200,
+  records: 4500,
   decision: 3000,
   plan: 3500,
   replan: 3500,
@@ -77,6 +77,18 @@ export function planOutputTokenCap(model: PromptTokenBudgetModel): number {
   return promptTokenBudget(model, PLAN_LARGE_MAX_OUTPUT_TOKENS) >= PLAN_MAX_OUTPUT_TOKENS
     ? PLAN_LARGE_MAX_OUTPUT_TOKENS
     : PLAN_MAX_OUTPUT_TOKENS;
+}
+
+// Records uses the Plan output caps only when the context keeps the same
+// 16,384-token prompt floor. Unknown and tight contexts keep the 8,192
+// fallback so the JSON reply still fits.
+export const RECORDS_FALLBACK_OUTPUT_TOKENS = MAX_OUTPUT_TOKENS;
+export function recordsOutputTokenCap(model: PromptTokenBudgetModel): number {
+  if (model.maxContext === null) return RECORDS_FALLBACK_OUTPUT_TOKENS;
+  const planCap = planOutputTokenCap(model);
+  return promptTokenBudget(model, planCap) >= PLAN_MAX_OUTPUT_TOKENS
+    ? planCap
+    : RECORDS_FALLBACK_OUTPUT_TOKENS;
 }
 
 // Token upper-bound estimate. Classes are code-point ranges in hundredths of a
