@@ -291,48 +291,66 @@ export function validateCatalogShape(catalog, options = {}) {
     return errors;
   }
   const requireHttps = options.requireHttps !== false;
+  const strictPackageId = options.strictPackageId;
+  if (strictPackageId !== undefined && (typeof strictPackageId !== "string" || !strictPackageId)) {
+    errors.push("catalog.strictPackageId: expected a package id");
+  }
   const ids = new Set();
+  let strictPackageFound = false;
   for (const [index, entry] of catalog.packages.entries()) {
     const path = `catalog.packages[${index}]`;
     if (!isObject(entry)) {
       errors.push(`${path}: expected an object`);
       continue;
     }
-    checkKeys(entry, ENTRY_KEYS, path, errors);
-    const manifestErrors = validateManifestShape(entry.manifest);
-    for (const message of manifestErrors) errors.push(`${path}.${message}`);
+    const isStrictEntry =
+      typeof strictPackageId !== "string" ||
+      (isObject(entry.manifest) && entry.manifest.id === strictPackageId);
+    if (isStrictEntry) {
+      if (isObject(entry.manifest) && entry.manifest.id === strictPackageId) strictPackageFound = true;
+      checkKeys(entry, ENTRY_KEYS, path, errors);
+      const manifestErrors = validateManifestShape(entry.manifest);
+      for (const message of manifestErrors) errors.push(`${path}.${message}`);
+      if (entry.category !== undefined && !["writer", "tracker", "misc"].includes(entry.category)) {
+        errors.push(`${path}.category: expected writer, tracker or misc`);
+      }
+      if (!isObject(entry.artifact)) {
+        errors.push(`${path}.artifact: expected an object`);
+      } else {
+        checkKeys(entry.artifact, new Set(["url", "sha256", "bytes"]), `${path}.artifact`, errors);
+        if (typeof entry.artifact.url !== "string" || !isUrl(entry.artifact.url)) {
+          errors.push(`${path}.artifact.url: expected a URL`);
+        } else if (requireHttps && !entry.artifact.url.startsWith("https://")) {
+          errors.push(`${path}.artifact.url: expected an https URL`);
+        }
+        if (typeof entry.artifact.sha256 !== "string" || !SHA256_PATTERN.test(entry.artifact.sha256)) {
+          errors.push(`${path}.artifact.sha256: expected a lowercase hex digest`);
+        }
+        if (
+          !Number.isInteger(entry.artifact.bytes) ||
+          entry.artifact.bytes < 1 ||
+          entry.artifact.bytes > 100 * 1024 * 1024
+        ) {
+          errors.push(`${path}.artifact.bytes: expected a bounded positive byte count`);
+        }
+      }
+      for (const key of ["iconUrl", "documentationUrl"]) {
+        if (entry[key] !== undefined && (typeof entry[key] !== "string" || !isUrl(entry[key]))) {
+          errors.push(`${path}.${key}: expected a URL`);
+        }
+      }
+    } else if (!isObject(entry.manifest)) {
+      errors.push(`${path}.manifest: expected an object`);
+    } else if (typeof entry.manifest.id !== "string" || !entry.manifest.id) {
+      errors.push(`${path}.manifest.id: expected a package id`);
+    }
     if (isObject(entry.manifest)) {
       if (ids.has(entry.manifest.id)) errors.push(`${path}.manifest.id: duplicate package id`);
       ids.add(entry.manifest.id);
     }
-    if (entry.category !== undefined && !["writer", "tracker", "misc"].includes(entry.category)) {
-      errors.push(`${path}.category: expected writer, tracker or misc`);
-    }
-    if (!isObject(entry.artifact)) {
-      errors.push(`${path}.artifact: expected an object`);
-    } else {
-      checkKeys(entry.artifact, new Set(["url", "sha256", "bytes"]), `${path}.artifact`, errors);
-      if (typeof entry.artifact.url !== "string" || !isUrl(entry.artifact.url)) {
-        errors.push(`${path}.artifact.url: expected a URL`);
-      } else if (requireHttps && !entry.artifact.url.startsWith("https://")) {
-        errors.push(`${path}.artifact.url: expected an https URL`);
-      }
-      if (typeof entry.artifact.sha256 !== "string" || !SHA256_PATTERN.test(entry.artifact.sha256)) {
-        errors.push(`${path}.artifact.sha256: expected a lowercase hex digest`);
-      }
-      if (
-        !Number.isInteger(entry.artifact.bytes) ||
-        entry.artifact.bytes < 1 ||
-        entry.artifact.bytes > 100 * 1024 * 1024
-      ) {
-        errors.push(`${path}.artifact.bytes: expected a bounded positive byte count`);
-      }
-    }
-    for (const key of ["iconUrl", "documentationUrl"]) {
-      if (entry[key] !== undefined && (typeof entry[key] !== "string" || !isUrl(entry[key]))) {
-        errors.push(`${path}.${key}: expected a URL`);
-      }
-    }
+  }
+  if (typeof strictPackageId === "string" && strictPackageId && !strictPackageFound) {
+    errors.push(`catalog.packages: missing package ${strictPackageId}`);
   }
   if (catalog.provenance !== undefined) {
     if (!isObject(catalog.provenance)) {

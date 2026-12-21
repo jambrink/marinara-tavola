@@ -242,7 +242,7 @@ test("release configuration uses defaults and validates the tag", () => {
 
 async function writeMirrorFixture(dir) {
   const mirrorPath = path.join(dir, "mirror.json");
-  const otherManifest = fakeManifest("other-pkg", "2.3.4");
+  const otherManifest = { ...fakeManifest("other-pkg", "2.3.4"), legacyDataFolders: ["legacy-data"] };
   const otherEntry = {
     manifest: otherManifest,
     category: "misc",
@@ -498,7 +498,7 @@ test("platform build directories stay in the platform work directory", () => {
 });
 
 test("mirror keeps official entries unchanged and replaces only tavola", () => {
-  const otherManifest = fakeManifest("other-pkg", "2.3.4");
+  const otherManifest = { ...fakeManifest("other-pkg", "2.3.4"), legacyDataFolders: ["legacy-data"] };
   const mirror = validateMirrorDocument({
     schemaVersion: 1,
     generatedAt: "2026-01-01T00:00:00.000Z",
@@ -551,7 +551,14 @@ test("mirror keeps official entries unchanged and replaces only tavola", () => {
     false,
     "old Tavola entry must be absent from the built catalog",
   );
-  assert.deepEqual(validateCatalogShape(built), []);
+  assert.deepEqual(validateCatalogShape(built, { strictPackageId: manifestMeta.id }), []);
+  const brokenOwn = structuredClone(built);
+  brokenOwn.packages[1].manifest.unexpected = true;
+  assert.ok(
+    validateCatalogShape(brokenOwn, { strictPackageId: manifestMeta.id }).some((message) =>
+      message.includes("unknown key"),
+    ),
+  );
 });
 
 test("build writes a hash-complete package, deterministic zip and valid catalog", async () => {

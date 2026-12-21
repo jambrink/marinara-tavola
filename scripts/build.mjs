@@ -245,7 +245,7 @@ async function writeCatalog(
     catalogUrl,
     mirrorCatalog,
   });
-  const errors = validateCatalogShape(catalog);
+  const errors = validateCatalogShape(catalog, { strictPackageId: manifest.id });
   if (errors.length > 0) throw new Error(`Catalog validation failed:\n${errors.join("\n")}`);
   await writeJson(path.join(distDir, "catalog.json"), catalog);
   return catalog;

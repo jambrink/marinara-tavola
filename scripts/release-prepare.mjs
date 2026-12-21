@@ -55,7 +55,7 @@ async function main() {
     const catalogBytes = await readFile(catalogSource);
     const archiveBytes = await readFile(archiveSource);
     const catalog = JSON.parse(catalogBytes.toString("utf8"));
-    const errors = validateCatalogShape(catalog);
+    const errors = validateCatalogShape(catalog, { strictPackageId: config.id });
     if (errors.length > 0) throw new Error(`Catalog validation failed:\n${errors.join("\n")}`);
     const tavolaEntry = catalog.packages.find((entry) => entry.manifest.id === config.id);
     if (!tavolaEntry) throw new Error(`The release catalog has no ${config.id} entry.`);
