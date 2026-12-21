@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.3.0-beta.9
+
+This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, Records reliability changes, and the player Say line.
+
+**Save compatibility:** Tavola 0.3.0-beta.9 uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.8 or any older saves and backups, including version 12 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 12 with an older-version message and writes nothing. There is no migration.
+
+### Checks and character traits
+
+- Checks have five tiers: `routine`, `easy`, `risky`, `hard`, and `desperate`. All tiers roll 1d20. The tiers use these success targets in order: Routine 3+, Easy 6+, Risky 11+, Hard 14+, and Desperate 17+.
+- Checks have four narrative bands: `critical_success`, `success`, `miss`, and `critical_miss`. A natural 20 is a critical success. A natural 1 is a critical miss. Any other total below the target is a miss. Any other total at or above the target is a success. The bands use the labels **Critical success**, **Success**, **Miss**, and **Critical miss**. There is no partial success band and no cost text. The offer drops `onCost` and stores no cost threshold.
+- The tiers use these whole success and miss percentages: Routine 90/10, Easy 75/25, Risky 50/50, Hard 35/65, and Desperate 20/80.
+- The pending check panel shows **The GM calls for a roll**, **Your action**, the tier, `d20, needs N+`, and the stake. It shows **Success** and **Miss** rows with whole percentages and the miss text. It always shows `A natural 20 is a critical success. A natural 1 is a critical miss.` It has no **Partial success** row and no cost text.
+- The dice line shows the d20 face and target, for example `Easy roll: 14 on d20 (needs 6+) — Success`. A strength adds its label: `Easy roll (charm): 14 on d20 (needs 6+) — Success`. A weakness shows `weak: <label>`: `Risky roll (weak: brawling): ...`. A natural 1 or 20 shows `natural 1 on d20` or `natural 20 on d20`.
+- Routine and easy checks are instant. Code rolls them when the act commits, applies a linked Miss on either miss band, stores the roll on the Turn, and shows the dice line in the turn and waiting panel. Risky, hard, and desperate checks pause with Roll and Back off. A forced check stores `backOff: "none"` and returns HTTP 409 with error `back_off_not_allowed` for Back off. Instant offers always allow Back off and carry no back-off cost.
+- The decision prompt tells the model that questions, small talk, compliments, looking, waiting, ordinary movement, routine preparation, and requests the person would grant anyway need no roll. A social roll needs a deliberate try to change a resisting mind: persuade, lie, bluff, threaten, bargain, or charm. An evident bluff or cover story counts as persuasion. The prompt says there is no partial success and tells the model to make `onMiss` change the situation and never undo progress earned earlier unless it is the stake.
+- The opening Plan can return optional `traits`: `strengths` from 0 to 3 labels and an optional `weakness`, taken from the player description only. Each label is 1 to 24 code points after trimming and uses only letters, spaces, hyphens, or apostrophes. Strength labels are unique without regard to case. The weakness cannot repeat a strength. Code drops invalid or extra labels with debug notices. A missing or invalid `traits` value gives no traits and never fails the Plan.
+- After the opening Turn commits, Tavola writes the traits to the Campaign with a best-effort queued write. It writes only when the Campaign `traits` value is still null. A failed or lost write leaves the value null. There is no retry and no recovery copy.
+- The Campaign stores `traits: { strengths, weakness } | null`. The World tab shows one line: `Strengths: charm, stealth, trickery. Weakness: brawling`, or `Strengths: not set` when there are no strengths. When there is no weakness, the line shows only the strengths.
+- The Settings tab has a **Character traits** card with **Strengths** and **Weakness** fields. The help text is **Strengths and weakness shift a check tier by one step. Separate strengths with commas. Each label uses letters, spaces, hyphens, or apostrophes.** **Save traits** uses the campaign revision check and handles a conflict like the other Settings commands. **Discard trait edits** restores the stored values.
+- The decision prompt receives the current traits as `Character traits: strengths: ...; weakness: ...` or `Character traits: none`. The model may return `edge`: one listed strength or weakness label. Code matches the label without regard to case. An unknown label is ignored with a debug notice and does not fail the decision.
+- Code judges the base tier as if no listed strength or weakness applied. A strength eases the tier by one step, and routine stays routine. A weakness hardens the tier by one step, and desperate stays desperate. The offer stores `baseTier` and `edge`, and the final tier must equal the base tier shifted by the edge.
+- The final tier controls the flow. A risky check with a strength becomes easy and rolls at once. An easy check with a weakness becomes risky and pauses. A forced check that shifts to an instant tier stores `backOff: "allowed"` and no `onBackOff`.
+- If a Say action gets a base tier of routine, code drops the check and adds a debug-only `check_dropped` notice. The check decision plays without a roll.
+- The pending panel shows `From <base tier>, eased by <label>` or `From <base tier>, hardened by <label>` when an edge applies. History shows the same line, the d20 target, the natural note, and the roll line with the edge label.
+
+### Say line and Records reliability
+
+- On a Say act, Play and History show the player's exact words as the first quoted line above the prose: `"<text>"`. A Roll or Back off turn does not repeat the Say line. The Do action line stays **You do: <text>**.
+- The Narrator system rule for Say turns now says that the player's words are already shown above the prose, and that the Narrator must not repeat or reword them. It opens with a short action beat or the reply instead.
+- Records uses the Plan output-cap rule only when the model context keeps a 16,384-token prompt budget with that cap. Otherwise Records uses an 8,192-token cap, including when the model does not report a context window.
+- When a Records call fails with only empty or whitespace replies, Tavola tries the Records call one more time. A second failure uses the usual Records failure path. The prose commits, earlier records stay, and the turn shows the Records failure notice.
+- Records accepts a plain-text Idea string with a `Say:` or `Do:` prefix and reads its kind and text. An invalid prefix or empty text drops the Idea with a notice. Object Ideas still work.
+- Records, Replan, and chapter Replan accept a bare numeric thread id only when the exact `thread:N` id exists. A matching value becomes `thread:N` with a normalization notice. An unknown numeric id still drops or fails validation as before.
+- When the main thread is in the finale stage, the Records user message adds one sentence that asks for `finaleHow` when the prose settles the main thread: one sentence of at most 200 characters that says what the player character chose. `finaleHow` is an optional top-level Records key.
+- System message caps are Narrator 5,200, Records 4,500, Decision 3,450, and Plan 3,700 characters. The Replan and chapter Replan caps stay at 3,500.
+
+### Director close, aftermath, and world fallback
+
+- The closing and conclusion directions keep the scene where the player character's current action leads. They keep the place unless the player moves, and time passes only along the action. If the decision cannot reach the player there, a person or message brings it and the decision waits. The conclusion direction also shows why each person is at that place. The `world_resolves` direction adds that the outcome is consistent with the player character's last stance.
+- A pressure trigger direction can still land on a Roll. Closing, world resolution, main beats, and ordinary pushes need an eligible fresh act with no check offer.
+- At the finale, a main-thread close by Records or by its terminal linked quests is the player's close. At `open` the close is still ignored. At `turned` the close is still ignored and the conclusion becomes due on the next main push. Code ignores a main-thread close on a Back off or on an act that leaves a paused check pending, and adds the `main_close_ignored` notice.
+- A player close stores `plan.closeHow`: the `finaleHow` text when non-empty, otherwise that turn's recap cut to 200 code points, otherwise null. A player close sets `plan.pendingChapterEnd` to the main thread id and does not end the chapter on that turn.
+- While `pendingChapterEnd` is set, no Replan runs. The next fresh act with no check offer carries the `aftermath` direction and ends the chapter. A due pressure trigger fires first, and the aftermath waits for the next such act. The aftermath direction says the player character settled the main story, or quotes `closeHow`, asks for one response from the people the choice touched and what it sets in motion, and forbids reopening the decision or deciding the player character's actions.
+- A check between a player close and the aftermath turn defers the chapter end. The chapter ends on the Roll, Back off, or instant check act that resolves the check, with no direction.
+- A `world_resolves` close ends the chapter at once and stores no `closeHow`.
+- The chapter card adds `choice`. Play and History show **You chose: <text>** under **Chapter N complete** when `closeHow` is non-null. The line is omitted when `closeHow` is null.
+- `plan.finaleIdleActs` replaces `plan.closingOpportunities`. It is an integer from 0 to 4. It counts consecutive idle fresh acts after the closing direction. An idle fresh act has an applied Records result, no check offer, no delivered pressure move, no main-thread progress, and no present NPC linked to the main thread. Main-thread progress or a present main-linked NPC resets it to zero. A Records failure, a check offer, a Roll, or a Back off leaves it unchanged.
+- At `finaleIdleActs` 4, the next eligible fresh act carries `world_resolves`. The world makes the decision without the player character, and the chapter ends at once.
+- Direction priority on an eligible fresh act is pressure trigger, aftermath, closing, world_resolves, main beat, then ordinary push.
+- GM notes on the World tab and History show **Finale idle acts** instead of **Closing opportunities**. The plans response includes `closeHow`.
+- Backup import refuses a Replan on a turn whose parent has a pending chapter end. It requires a chapter end to clear `pendingChapterEnd`. It requires a closed main thread to have a pending chapter end or a chapter end. Historical thread operations treat a player close like a pending-check close.
+
+### Versions and backups
+
+- Package version is 0.3.0-beta.9.
+- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. Turns add the `aftermath` direction. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
+- The platform proof scripted flows cover the d20 targets, the natural note, the removal of the partial band, the World traits line, the quoted Say line, the check target in History, backup format 13, refusal of format 12 and 0.3.0-beta.2 format 4, and traits in the backup.
+
 ## 0.3.0-beta.8
 
 This beta adds a five-tier dice flow with instant rolls and back-off choices. It adds prompt token budgets, a protected Narrator core, in-world time, a Carrying list, and Debug-gated pitch history.

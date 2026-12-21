@@ -38,11 +38,11 @@ export interface RulesTable {
   readonly budgets: RulesBudgets;
 }
 
-// The only rules set in 0.3.0-beta.8. There is one save version and one rules
+// The only rules set in 0.3.0-beta.9. There is one save version and one rules
 // version. The main arc gaps target about 34 acts per time-driven chapter:
-// 12 acts to the turn beat, 10 to the conclusion beat, 8 to the closing
-// direction, two eligible fresh-act opportunities for the player to decide,
-// then world_resolves on the following eligible fresh act. Deferral on pushes,
+// 12 acts to the turn beat, 10 to the conclusion beat, and 8 to the closing
+// direction. After the closing direction, four consecutive idle fresh acts make
+// world_resolves due on the next eligible fresh act. Deferral on pushes,
 // checks, and pressure moves only makes a chapter longer.
 export const RULES: RulesTable = Object.freeze({
   version: RULES_VERSION,
