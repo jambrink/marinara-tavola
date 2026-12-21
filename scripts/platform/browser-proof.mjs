@@ -752,10 +752,12 @@ export async function waitForPlayAction(page, expected, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
   while (Date.now() < deadline) {
-    const action = element.locator('[data-testid="turn-action"]');
-    if ((await action.count()) > 0) {
-      last = ((await action.first().textContent()) ?? "").trim();
-      if (last.includes(expected)) return last;
+    for (const testId of ["turn-action", "turn-say"]) {
+      const action = element.locator(`[data-testid="${testId}"]`);
+      if ((await action.count()) > 0) {
+        last = ((await action.first().textContent()) ?? "").trim();
+        if (last.includes(expected)) return last;
+      }
     }
     await delay(200);
   }
