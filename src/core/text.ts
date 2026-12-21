@@ -35,11 +35,33 @@ function truncateWordBoundaryRaw(value: string, maxCodePoints: number): string {
   return truncateCodePoints(value, maxCodePoints);
 }
 
-// Truncate overlong model text at a word boundary when possible. A single
-// overlong token is hard-cut at the code-point limit.
+const SENTENCE_END_PATTERN = /[.!?]+["'\u2019\u201d)\]]*(?=\s|$)/gu;
+
+// Return the string index just past the last sentence end within the code-point
+// limit, or 0 when the text has no sentence end in range.
+function lastSentenceEndWithin(value: string, maxCodePoints: number): number {
+  const limit = truncateCodePoints(value, maxCodePoints).length;
+  if (limit === 0) return 0;
+  const pattern = new RegExp(SENTENCE_END_PATTERN.source, "gu");
+  let end = 0;
+  for (let match = pattern.exec(value); match !== null; match = pattern.exec(value)) {
+    const matchEnd = match.index + match[0].length;
+    if (matchEnd > limit) break;
+    end = matchEnd;
+  }
+  return end;
+}
+
+// Truncate overlong model text at the last sentence end within the code-point
+// limit. Without a sentence end, cut at a word boundary and add an ellipsis
+// within the limit. A single overlong token is hard-cut before the ellipsis.
 export function truncateModelText(value: string, maxCodePoints: number): string {
-  const cut = truncateWordBoundaryRaw(value, maxCodePoints);
-  return cut === value ? value : cut.trimEnd();
+  if (codePointLength(value) <= maxCodePoints) return value;
+  if (!(maxCodePoints > 0)) return "";
+  const sentenceEnd = lastSentenceEndWithin(value, maxCodePoints);
+  if (sentenceEnd > 0) return value.slice(0, sentenceEnd).trimEnd();
+  const cut = truncateWordBoundaryRaw(value, maxCodePoints - 1);
+  return `${cut.trimEnd()}…`;
 }
 
 export function trimAndTruncateModelText(value: string, maxCodePoints: number): string {

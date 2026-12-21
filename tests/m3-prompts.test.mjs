@@ -1800,7 +1800,7 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 
 test("Records system text names Carrying and time and stays under the 4200 cap", () => {
   assert.equal(PROMPT_SYSTEM_CAPS.records, 4200);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4195);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4199);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   assert.match(RECORDS_SYSTEM_TEXT, /Do Idea: short first-person action starting with I/);
   assert.match(
@@ -1814,6 +1814,8 @@ test("Records system text names Carrying and time and stays under the 4200 cap",
   assert.match(RECORDS_SYSTEM_TEXT, /Max one new offered quest per turn/);
   assert.match(RECORDS_SYSTEM_TEXT, /Add max two lasting facts per turn/);
   assert.match(RECORDS_SYSTEM_TEXT, /scene: the default, used for most details/);
+  assert.match(RECORDS_SYSTEM_TEXT, /days: nights passing this turn; omit if none\./);
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("total days passed"), false);
 });
 
 test("dice flow prompt blocks cover instant results, forced checks, back off cost, and Records facts", () => {

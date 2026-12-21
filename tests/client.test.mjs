@@ -23,6 +23,7 @@ import {
   carryingSummary,
   correctionTimePartOptions,
   playerCarryingLine,
+  playerPresentLabel,
   sceneTimeLabel,
   buildSettingsFieldPatch,
   buildSettingsPlanConnectionPatch,
@@ -4029,4 +4030,13 @@ test("scene card shows in-world time and Carrying, and scene corrections include
     changes: { day: 3, part: "morning" },
   });
   assert.equal(buildCorrectionEdit("scene", "", base, { ...base }), null);
+});
+
+test("player present label uses the character name or You", () => {
+  assert.equal(playerPresentLabel("Tamsin Vale"), "Tamsin Vale");
+  assert.equal(playerPresentLabel("  Tamsin Vale  "), "Tamsin Vale");
+  assert.equal(playerPresentLabel("   "), "You");
+  assert.equal(playerPresentLabel(""), "You");
+  assert.equal(playerPresentLabel(null), "You");
+  assert.equal(playerPresentLabel(undefined), "You");
 });

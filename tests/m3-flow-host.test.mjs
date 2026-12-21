@@ -304,7 +304,7 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
     [
       {
         id: "thread:1",
-        title: "Main".repeat(40).slice(0, 120),
+        title: `${"Main".repeat(40).slice(0, 119)}…`,
         pushes: 0,
         inPlay: false,
         progress: 0,

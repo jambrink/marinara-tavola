@@ -2754,6 +2754,7 @@ export function PlayView({
                   gmNotesOn={gmNotesOn}
                   onGmNotesChange={setGmNotesOn}
                   openingPlan={detail.campaign?.openingPlan ?? null}
+                  playerName={detail.campaign?.playerName ?? null}
                   locked={correctionFormsLocked({ turnJobActive, regeneratePending: regenerateWaiting })}
                   onRefreshHead={refreshDetail}
                   onAnnounce={onAnnounce}

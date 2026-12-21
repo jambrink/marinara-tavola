@@ -97,7 +97,7 @@ test("Plan salvage keeps the first raw thread as main and never promotes a later
   );
   assert.equal(salvaged.ok, true);
   assert.equal(salvaged.draft.threads.length, 3);
-  assert.equal(salvaged.draft.threads[0].title, "Main".repeat(40).slice(0, 120));
+  assert.equal(salvaged.draft.threads[0].title, `${"Main".repeat(40).slice(0, 119)}…`);
   assert.deepEqual(
     salvaged.draft.threads.slice(1).map((entry) => entry.title),
     ["Side one", "Side two"],
@@ -122,7 +122,7 @@ test("Plan salvage keeps the first raw thread as main and never promotes a later
   }
 });
 
-test("Plan salvage trims long model text at a word boundary and hard-cuts one token", () => {
+test("Plan salvage trims long model text at a word boundary with an ellipsis and ellipsizes one token", () => {
   const longWords = `${"word ".repeat(300)}tail`;
   const longToken = "x".repeat(500);
   const result = parsePlanResponse(
@@ -137,9 +137,10 @@ test("Plan salvage trims long model text at a word boundary and hard-cuts one to
   assert.equal(result.ok, true);
   assert.ok(result.draft.hook.length <= 400);
   assert.equal(result.draft.hook.endsWith("tail"), false);
+  assert.equal(result.draft.hook.endsWith("word…"), true);
   assert.equal(result.draft.threads[0].title.length, 120);
-  assert.equal(result.draft.threads[0].title, "x".repeat(120));
-  assert.equal(result.draft.pressures[0].moves[3], "x".repeat(300));
+  assert.equal(result.draft.threads[0].title, `${"x".repeat(119)}…`);
+  assert.equal(result.draft.pressures[0].moves[3], `${"x".repeat(299)}…`);
 });
 
 test("opening Plan assigns monotonic thread ids and code-owned pressure data", () => {

@@ -37,6 +37,7 @@ import {
   npcPeopleName,
   parseCorrectionDrafts,
   plansForHead,
+  playerPresentLabel,
   pressureCorrectionBaseValues,
   pressureDisplayName,
   recentCauseEntries,
@@ -291,6 +292,7 @@ export function CampaignView({
   gmNotesOn,
   onGmNotesChange,
   openingPlan = null,
+  playerName = null,
   locked = false,
   onRefreshHead,
   onAnnounce,
@@ -302,6 +304,7 @@ export function CampaignView({
   gmNotesOn: boolean;
   onGmNotesChange: (enabled: boolean) => void;
   openingPlan?: string | null;
+  playerName?: string | null;
   locked?: boolean;
   onRefreshHead: () => Promise<CampaignDetailResponse | null>;
   onAnnounce: (message: string) => void;
@@ -388,7 +391,7 @@ export function CampaignView({
   const snapshot = headTurn.stateAfter;
 
   const npcLabel = (id: string): string => {
-    if (id === "player") return "Player";
+    if (id === "player") return playerPresentLabel(playerName);
     const npc = snapshot.npcs.find((entry) => entry.id === id);
     return npc ? `${npc.name} (${npc.id})` : id;
   };
@@ -406,7 +409,7 @@ export function CampaignView({
     if (pressure) return `${pressure.name} (${pressure.id})`;
     const quest = snapshot.quests.find((entry) => entry.id === id);
     if (quest) return `${quest.title} (${quest.id})`;
-    if (id === "player") return "Player";
+    if (id === "player") return playerPresentLabel(playerName);
     return id;
   };
 

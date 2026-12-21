@@ -1182,6 +1182,11 @@ export function npcPeopleName(npc: { name: string; knownToPlayer?: boolean }): s
   return npc.knownToPlayer === true ? name : `${name} (name not known)`;
 }
 
+export function playerPresentLabel(playerName: string | null | undefined): string {
+  const name = typeof playerName === "string" ? playerName.trim() : "";
+  return name.length > 0 ? name : "You";
+}
+
 export interface ActAction {
   kind: ActActionKind;
   text: string;

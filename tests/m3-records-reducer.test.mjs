@@ -355,7 +355,26 @@ test("Records normalization applies bounded deterministic changes with GM-only n
       existing: { npcs: {} },
       assert: (value, notices) => {
         assert.ok(value.changes.npcs[0].summary.length <= 600);
+        assert.equal(value.changes.npcs[0].summary.endsWith("word…"), true);
         assert.ok(notices.some((n) => n.code === "records_item_normalized"));
+      },
+    },
+    {
+      name: "overlong recap cuts at the last sentence end within the limit",
+      raw: records({
+        recap: `Tamsin reads the sketch. ${"Voss says the copies came from the same plate and cannot amend what is already nailed to the market board ".repeat(4)}`,
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.equal(value.recap, "Tamsin reads the sketch.");
+        assert.ok(
+          notices.some(
+            (notice) =>
+              notice.code === "records_item_normalized" &&
+              notice.path === "records.recap" &&
+              notice.message === "The recap was shortened to its code point limit.",
+          ),
+        );
       },
     },
     {
