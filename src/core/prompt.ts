@@ -136,6 +136,9 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
 
 export const OPENING_LOCATION_HEADING = "## Opening location (the whole area; most of it is not seen yet)";
 
+export const NARRATOR_SECOND_PERSON_RULE =
+  'Narrate in second person: call the player character "you", never by name or "she/he". Characters may still use their name in dialogue.';
+
 const OPENING_JOB_HEAD = [
   "OPENING",
   "- Write the first scene of the story",
@@ -165,6 +168,7 @@ export const OPENING_SCENERY_RULE =
 function openingJobBlock(hasOpeningLocation: boolean): string {
   return [
     ...OPENING_JOB_HEAD,
+    NARRATOR_SECOND_PERSON_RULE,
     ...(hasOpeningLocation ? OPENING_LOCATION_JOB_LINES : []),
     ...OPENING_JOB_TAIL,
   ].join("\n");
@@ -872,25 +876,22 @@ function directionBlock(input: NarratorPromptInput): string {
 function narratorResolutionBlock(input: NarratorPromptInput): string {
   const direction = directionBlock(input);
   const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
+  const withRule = (lines: string[]) => appendDirection([NARRATOR_SECOND_PERSON_RULE, ...lines].join("\n"));
   if (input.roll && input.action) {
     const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
-    return appendDirection(
-      [
-        actionLine,
-        `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
-        `Stake: ${input.roll.offer.stake}`,
-        "The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. Include the stated cost or miss. Do not mention dice.",
-      ].join("\n"),
-    );
+    return withRule([
+      actionLine,
+      `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
+      `Stake: ${input.roll.offer.stake}`,
+      "The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. Include the stated cost or miss. Do not mention dice.",
+    ]);
   }
   if (input.roll) {
-    return appendDirection(
-      [
-        `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
-        `Stake: ${input.roll.offer.stake}`,
-        "Narrate the outcome. Include the stated cost or miss. Do not mention dice.",
-      ].join("\n"),
-    );
+    return withRule([
+      `RESULT (established): ${bandLabel(input.roll.result.band, input.roll.offer)}`,
+      `Stake: ${input.roll.offer.stake}`,
+      "Narrate the outcome. Include the stated cost or miss. Do not mention dice.",
+    ]);
   }
   if (input.backOff) {
     const lines = [
@@ -902,9 +903,9 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
       const sentence = /[.!?]$/u.test(cost) ? cost : `${cost}.`;
       lines.push(`Cost of pulling back (established): ${sentence} Include it.`);
     }
-    return appendDirection(lines.join("\n"));
+    return withRule(lines);
   }
-  if (!input.action) return appendDirection("Continue the story.");
+  if (!input.action) return withRule(["Continue the story."]);
   const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
   if (input.checkOffer) {
     const lines = [
@@ -913,9 +914,9 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
     if (input.checkOffer.backOff === "none") {
       lines.push("The danger is already in motion; the player cannot back away from it.");
     }
-    return appendDirection(lines.join("\n"));
+    return withRule(lines);
   }
-  return appendDirection(actionLine);
+  return withRule([actionLine]);
 }
 
 function capNarratorTurnProse(prose: string): string {

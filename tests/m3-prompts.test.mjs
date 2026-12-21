@@ -25,6 +25,7 @@ import {
   estimatePromptTokens,
   GUIDED_SYSTEM_TEXT,
   largestPromptCharacters,
+  NARRATOR_SECOND_PERSON_RULE,
   NARRATOR_SYSTEM_TEMPLATE,
   OPENING_LOCATION_HEADING,
   OPENING_SCENERY_HEADER,
@@ -1139,6 +1140,7 @@ test("opening Narrator message uses one structured user message and the exact jo
     "- Facts above have NOT been established yet, do NOT take them for granted",
     "- Describe from the player character's point of view. They are NOT omniscient, they can ONLY see from their own eyes. Describe things they can actually see *right now*, and describe HOW they can see it.",
     "- Establish the place, establish the player character, and describe why the player character is there",
+    NARRATOR_SECOND_PERSON_RULE,
     "- The Opening location names the spot where the player character is and why they are there. Start with them already there, doing what brought them. The main lead's place or sign may be visible from there, at a distance. Do NOT show the lead's objects or people up close yet; they wait for later turns, when the player goes closer or looks.",
     "- That distant place is the only hint of the main lead. No one in the scene mentions it, points to it, or warns about it.",
     "- A new foreground person is optional, at most one. If one appears, they speak or act about their own business, not the main lead.",
@@ -1165,6 +1167,157 @@ test("opening Narrator message uses one structured user message and the exact jo
   assert.equal(emptyContent.includes("The Opening location names"), false);
   assert.equal(emptyContent.includes("That distant place is the only hint"), false);
   assert.match(emptyContent, /# Your job\n\nOPENING\n- Write the first scene of the story\n/);
+});
+
+test("Narrator second-person rule is protected core in every Narrator form and absent from other prompts", () => {
+  const rule =
+    'Narrate in second person: call the player character "you", never by name or "she/he". Characters may still use their name in dialogue.';
+  assert.equal(NARRATOR_SECOND_PERSON_RULE, rule);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes(rule), false);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4861);
+
+  const campaignDoc = campaign({
+    writingDirections: "Write in first person past tense and call her Mira.",
+  });
+  const state = snapshot();
+  const pausedOffer = checkTierFields("risky", {
+    stake: "Cross the gate",
+    onCost: "You lose the map",
+    onMiss: "The guard sees you",
+    backOff: "allowed",
+    onBackOff: "The gate stays shut",
+  });
+  const instantOffer = checkTierFields("easy", {
+    stake: "Lift the purse",
+    onCost: "Lose the coin",
+    onMiss: "A cry goes up",
+  });
+  const result = { dice: [3, 1, 1], total: 5, band: "miss" };
+
+  const rows = [
+    {
+      name: "normal act",
+      input: { action: { kind: "do", text: "Open the door." } },
+      next: "PLAYER ACTION (Do): Open the door.",
+    },
+    {
+      name: "paused act",
+      input: { action: { kind: "say", text: "Ask about the tides." }, checkOffer: pausedOffer },
+      next: "PLAYER ACTION (Say): Ask about the tides.",
+    },
+    {
+      name: "instant act with RESULT",
+      input: {
+        action: { kind: "do", text: "Lift the purse." },
+        roll: { offer: instantOffer, result },
+        checkOffer: instantOffer,
+      },
+      next: "PLAYER ACTION (Do): Lift the purse.",
+    },
+    {
+      name: "Roll result",
+      input: { roll: { offer: pausedOffer, result } },
+      next: "RESULT (established): Miss: The guard sees you",
+    },
+    {
+      name: "Back off",
+      input: { backOff: { offer: pausedOffer } },
+      next: "The player pulls back. Do not resolve the attempt. Show the moment passing and what it changes.",
+    },
+  ];
+
+  for (const row of rows) {
+    const input = {
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      recentTurns: [
+        {
+          storyPoint: 4,
+          action: { kind: "do", text: "Earlier action." },
+          prose: "The door opens.",
+          recap: "Door.",
+        },
+      ],
+      ...row.input,
+    };
+    const messages = buildNarratorMessages(input);
+    const lines = messages.at(-1).content.split("\n");
+    const ruleIndex = lines.indexOf(rule);
+    assert.equal(ruleIndex, lines.lastIndexOf(rule), `${row.name}: one line in final user message`);
+    assert.equal(lines[ruleIndex + 1], row.next, `${row.name}: immediate next line`);
+    const text = messages.map((message) => message.content).join("\n");
+    assert.equal(text.split(rule).length - 1, 1, `${row.name}: exactly one occurrence across messages`);
+    assert.equal(messages[0].content.includes(rule), false, `${row.name}: not in system text`);
+
+    const impossible = fitNarratorMessages(input, 1);
+    assert.equal(impossible.ok, false, row.name);
+    const tight = fitNarratorMessages(input, impossible.tokens);
+    assert.equal(tight.ok, true, `${row.name}: ${JSON.stringify(tight)}`);
+    const tightText = tight.messages.map((message) => message.content).join("\n");
+    assert.equal(tightText.split(rule).length - 1, 1, `${row.name}: survives tiny fitted budget`);
+    assert.ok(tight.messages.at(-1).content.includes(`${rule}\n${row.next}`), `${row.name}: tight placement`);
+  }
+
+  for (const openingPlan of [plan(), plan({ opening: "   " })]) {
+    const input = {
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: true,
+      recentTurns: [],
+      plan: openingPlan,
+    };
+    const messages = buildNarratorMessages(input);
+    const text = messages.map((message) => message.content).join("\n");
+    assert.equal(text.split(rule).length - 1, 1, "opening: exactly one occurrence");
+    const jobLines = messages.at(-1).content.split("\n");
+    const ruleIndex = jobLines.indexOf(rule);
+    assert.equal(
+      jobLines[ruleIndex - 1],
+      "- Establish the place, establish the player character, and describe why the player character is there",
+      "opening: stable line in job block",
+    );
+    const impossible = fitNarratorMessages(input, 1);
+    assert.equal(impossible.ok, false);
+    const tight = fitNarratorMessages(input, impossible.tokens);
+    assert.equal(tight.ok, true);
+    assert.equal(
+      tight.messages
+        .map((message) => message.content)
+        .join("\n")
+        .split(rule).length - 1,
+      1,
+      "opening: survives tiny fitted budget",
+    );
+  }
+
+  const inputs = plannerInputs();
+  const otherPrompts = [
+    ...buildDecisionMessages(inputs.decisionInput),
+    ...buildRecordsMessages(inputs.recordsInput),
+    ...buildRecordsMessages({ ...inputs.recordsInput, opening: true, openingPlan: campaignDoc.openingPlan }),
+    ...buildPlanMessages(inputs.planInput),
+    ...buildReplanMessages(inputs.replanInput),
+    ...buildPitchMessages(inputs.pitchInput),
+    ...buildGuidedProposeMessages(inputs.proposeInput),
+    ...buildGuidedRefineMessages(inputs.refineInput),
+    ...["decision", "records", "plan", "replan", "pitch", "guided"].map((kind) =>
+      repairTurn(kind, '{"bad":true}', [{ path: "a", code: "bad", message: "Bad." }]),
+    ),
+  ];
+  for (const text of [
+    NARRATOR_SYSTEM_TEMPLATE,
+    DECISION_SYSTEM_TEXT,
+    RECORDS_SYSTEM_TEXT,
+    PLAN_SYSTEM_TEXT,
+    REPLAN_SYSTEM_TEXT,
+    CHAPTER_REPLAN_SYSTEM_TEXT,
+    PITCH_SYSTEM_TEXT,
+    GUIDED_SYSTEM_TEXT,
+    ...otherPrompts.map((message) => message.content),
+  ]) {
+    assert.equal(text.includes(rule), false);
+  }
 });
 
 test("pitch system text asks for disparate, choosable directions and forbids restating boundaries", () => {

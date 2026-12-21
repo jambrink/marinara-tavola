@@ -32,6 +32,7 @@ import {
   NARRATOR_PROMPT_CAPACITY_MESSAGE,
   NARRATOR_RECAP_FLOOR,
   NARRATOR_RECAP_MAX,
+  NARRATOR_SECOND_PERSON_RULE,
   NARRATOR_SYSTEM_TEMPLATE,
   normalizeNarratorProse,
   OPENING_LOCATION_HEADING,
@@ -1662,6 +1663,7 @@ test("Narrator fit order, core survival, opening core, recap cap, and prompt_cap
     "O".repeat(120),
     "NEWEST_ACTION",
     "NEWEST_PROSE",
+    NARRATOR_SECOND_PERSON_RULE,
     "RESULT (established): Miss: MISS_TEXT",
     "Hidden Miss effect: the clock for pressure Pressure pressure:1 moves to 2/4.",
     "Optional complication (use it only if the scene has room): COMPLICATION_TEXT",
@@ -1721,6 +1723,7 @@ test("Narrator fit order, core survival, opening core, recap cap, and prompt_cap
   assert.ok(openingText.includes("- thread:1: Thread thread:1 title | lead: Thread thread:1 lead"));
   assert.ok(openingText.includes("- thread:2: Thread thread:2 title"));
   assert.ok(openingText.includes("- Length: 150 to 300 words."));
+  assert.equal(openingText.split(NARRATOR_SECOND_PERSON_RULE).length - 1, 1);
   assert.equal(openingText.includes("Thread thread:1 secret"), false);
   assert.equal(openingText.includes("Thread thread:2 secret"), false);
 
