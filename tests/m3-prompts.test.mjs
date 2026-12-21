@@ -1943,7 +1943,7 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
   assert.match(instant, /Stake: Lift the purse/);
   assert.match(
     instant,
-    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. The action does not achieve the stake\. Include the stated miss\. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach\. Do not take away what the player character earned before this action unless the stake names it\. Do not mention dice\./,
+    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. The action does not achieve the stake\. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback\. Things the player holds or was granted stay as they are unless the miss names them\. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach\. Do not mention dice\./,
   );
   assert.equal(instant.includes("ROLL NEEDED"), false);
 
@@ -2044,9 +2044,9 @@ test("d20 result labels, outcome directions, Records text, history labels, and h
     critical_success:
       "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Do not reveal a secret, resolve a quest, skip a scene, invent gear, cancel an established danger, or choose for the player.",
     success: "Achieve the stake cleanly.",
-    miss: "The action does not achieve the stake. Include the stated miss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach. Do not take away what the player character earned before this action unless the stake names it.",
+    miss: "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.",
     critical_miss:
-      "The action does not achieve the stake. Include the stated miss and make that setback worse in one fitting, visible way, in proportion to the tier; for routine or easy, keep it small and local. Leave a new problem or a new way forward; do not add a second complication. Do not take away what the player character earned before this action unless the stake names it.",
+      "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.",
   };
   const labels = {
     critical_success: "Critical success",
@@ -2263,29 +2263,38 @@ test("Narrator miss directions add one earned-earlier line with at most three bo
     .join("\n");
   assert.equal(decisionText.includes("Earned earlier"), false);
 
-  const fitInput = {
-    campaign: campaignDoc,
-    snapshot: state,
-    opening: false,
-    recentTurns: [],
-    action: { kind: "do", text: "Push the gate." },
-    roll: { offer, result: missResult },
-    earnedEarlier: items,
-  };
   const fitLine = `${prefix}First earned stake; Second earned stake; Third earned stake`;
-  const impossible = fitNarratorMessages(fitInput, 1);
-  assert.equal(impossible.ok, false);
-  const tight = fitNarratorMessages(fitInput, impossible.tokens);
-  assert.equal(tight.ok, true, JSON.stringify(tight));
-  const tightText = tight.messages.map((message) => message.content).join("\n");
-  assert.equal(tightText.split(fitLine).length - 1, 1, "earned line survives tiny fitted budget");
-  const initial = estimatePromptTokens(buildNarratorMessages(fitInput));
-  const cutFit = fitNarratorMessages(fitInput, initial - 1);
-  assert.equal(cutFit.ok, true, JSON.stringify(cutFit));
-  assert.ok(cutFit.messages.at(-1).content.includes(fitLine), "earned line survives fitting cuts");
+  for (const result of [missResult, critResult]) {
+    const fitInput = {
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "do", text: "Push the gate." },
+      roll: { offer, result },
+      earnedEarlier: items,
+    };
+    const impossible = fitNarratorMessages(fitInput, 1);
+    assert.equal(impossible.ok, false, `${result.band}: impossible fit fails`);
+    const tight = fitNarratorMessages(fitInput, impossible.tokens);
+    assert.equal(tight.ok, true, JSON.stringify(tight));
+    const tightText = tight.messages.map((message) => message.content).join("\n");
+    assert.equal(
+      tightText.split(fitLine).length - 1,
+      1,
+      `${result.band}: earned line survives tiny fitted budget`,
+    );
+    const initial = estimatePromptTokens(buildNarratorMessages(fitInput));
+    const cutFit = fitNarratorMessages(fitInput, initial - 1);
+    assert.equal(cutFit.ok, true, JSON.stringify(cutFit));
+    assert.ok(
+      cutFit.messages.at(-1).content.includes(fitLine),
+      `${result.band}: earned line survives fitting cuts`,
+    );
+  }
 });
 
-test("earned-earlier lines precede the current-stake exception in instant and paused miss forms", () => {
+test("earned-earlier lines precede the narration instruction in instant and paused miss forms", () => {
   const campaignDoc = campaign();
   const state = snapshot();
   const offer = checkTierFields("risky", {
@@ -2293,10 +2302,14 @@ test("earned-earlier lines precede the current-stake exception in instant and pa
     onMiss: "The guard sees you",
   });
   const line = "Earned earlier (keep; do not revoke or devalue): Keep the gate key";
-  const exception =
-    "Do not take away what the player character earned before this action unless the stake names it.";
+  const oldContrary = [
+    "Do not take away what the player character earned before this action unless the stake names it.",
+    "make that setback worse",
+    "do not add a second complication",
+  ];
   for (const band of ["miss", "critical_miss"]) {
     const result = { dice: [2], total: 2, band };
+    const direction = outcomeDirection(band);
     for (const form of ["instant", "paused"]) {
       const prompt = buildNarratorMessages({
         campaign: campaignDoc,
@@ -2308,24 +2321,27 @@ test("earned-earlier lines precede the current-stake exception in instant and pa
         earnedEarlier: ["Keep the gate key"],
       }).at(-1).content;
       const lineIndex = prompt.indexOf(line);
-      const exceptionIndex = prompt.indexOf(exception);
+      const directionIndex = prompt.indexOf(direction);
       assert.ok(lineIndex >= 0, `${band} ${form}: earned line present`);
-      assert.ok(exceptionIndex >= 0, `${band} ${form}: exception present`);
-      assert.ok(lineIndex < exceptionIndex, `${band} ${form}: earned line precedes exception`);
+      assert.ok(directionIndex >= 0, `${band} ${form}: direction present`);
+      assert.ok(lineIndex < directionIndex, `${band} ${form}: earned line precedes direction`);
       assert.equal(prompt.split(line).length - 1, 1, `${band} ${form}: one earned line`);
-      assert.equal(prompt.split(exception).length - 1, 1, `${band} ${form}: one exception`);
+      assert.equal(prompt.split(direction).length - 1, 1, `${band} ${form}: one direction`);
       const lines = prompt.split("\n");
       const lineLine = lines.find((entry) => entry.startsWith(line));
-      const instructionLine = lines.find((entry) => entry.includes(exception));
+      const instructionLine = lines.find((entry) => entry.includes(direction));
       assert.ok(lineLine, `${band} ${form}: earned line is a full line`);
-      assert.ok(instructionLine, `${band} ${form}: exception is on the instruction line`);
+      assert.ok(instructionLine, `${band} ${form}: direction is on the instruction line`);
       assert.ok(
         instructionLine.startsWith(
           form === "instant" ? "The check was already rolled." : "Narrate the outcome.",
         ),
-        `${band} ${form}: instruction contains exception`,
+        `${band} ${form}: instruction contains direction`,
       );
-      assert.equal(lineLine.includes("unless the stake names it"), false);
+      assert.equal(lineLine.includes(direction), false, `${band} ${form}: direction not in earned line`);
+      for (const phrase of oldContrary) {
+        assert.equal(prompt.includes(phrase), false, `${band} ${form}: old contrary absent: ${phrase}`);
+      }
     }
   }
 });

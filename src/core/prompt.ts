@@ -778,9 +778,9 @@ export function outcomeDirection(band: CheckBand): string {
   }
   if (band === "success") return "Achieve the stake cleanly.";
   if (band === "miss") {
-    return "The action does not achieve the stake. Include the stated miss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach. Do not take away what the player character earned before this action unless the stake names it.";
+    return "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.";
   }
-  return "The action does not achieve the stake. Include the stated miss and make that setback worse in one fitting, visible way, in proportion to the tier; for routine or easy, keep it small and local. Leave a new problem or a new way forward; do not add a second complication. Do not take away what the player character earned before this action unless the stake names it.";
+  return "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.";
 }
 
 export const NARRATOR_EARNED_EARLIER_MAX_ITEMS = 3;
