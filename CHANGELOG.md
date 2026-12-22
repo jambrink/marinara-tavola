@@ -2,7 +2,7 @@
 
 ## 0.3.0-beta.9
 
-This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times, Records reliability changes, the player Say line, and memory of what people know.
+This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times, Records reliability changes, the player Say line, memory of what people know, and thread casts with reasons.
 
 **Save compatibility:** Tavola 0.3.0-beta.9 uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.8 or any older saves and backups, including version 12 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 12 with an older-version message and writes nothing. There is no migration.
 
@@ -39,7 +39,7 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - Records accepts a plain-text Idea string with a `Say:` or `Do:` prefix and reads its kind and text. An invalid prefix or empty text drops the Idea with a notice. Object Ideas still work.
 - Records, Replan, and chapter Replan accept a bare numeric thread id only when the exact `thread:N` id exists. A matching value becomes `thread:N` with a normalization notice. An unknown numeric id still drops or fails validation as before.
 - When the main thread is in the finale stage, the Records user message adds one sentence that asks for `finaleHow` when the prose settles the main thread: one sentence of at most 200 characters that says what the player character chose. `finaleHow` is an optional top-level Records key.
-- System message caps are Narrator 5,500, Records 5,100, Decision 3,850, Plan 3,700, Replan 3,500, and chapter Replan 4,350 characters.
+- System message caps are Narrator 5,500, Records 5,100, Decision 3,850, Plan 4,200, Replan 3,500, and chapter Replan 4,350 characters.
 
 ### Director close, aftermath, and world fallback
 
@@ -82,10 +82,22 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - `PROBE_LIMITS` adds `learnedMax` 120 and `knowsMax` 8. Snapshot and backup validation enforce both bounds. Backup refuses a 9-item list and a 121-code-point item.
 - The NPC record cap is 70. Records creation and snapshot validation use the cap from the rules table. The budget test builds 70 NPCs with 8 knows items of 40 characters each, 120 active facts, and 100 closed-fact stubs. It fits the 160,000-character snapshot budget after closed facts trim, with 16 characters to spare. A long campaign with many closed facts can still exceed the budget until closed-fact stubs are removed.
 
+### People with reasons
+
+- Each plan thread has an optional `cast` of 0 to 3 entries. Each entry has `name`, `reason`, and an optional `npcId`. `name` is 1 to 60 code points. `reason` is 1 to 200 code points. `reason` says where the person is in this stretch of the story and why. Plan, Replan, and chapter Replan system texts add the cast rule and the `cast` shape field. The Plan system cap is 4,200 characters.
+- Plan parsing is lenient. Code trims `name` and `reason`. Code drops an invalid entry with a debug-only `cast_dropped` notice. Code keeps the first 3 valid entries. Code drops only the `npcId` field when that NPC does not exist. A missing or invalid cast never triggers a repair and never fails the Plan.
+- The main thread cast is an arc field. It stays frozen with `turn` and `conclusion` outside the chapter Replan. A side thread cast replaces the old cast when provided and keeps the old cast when omitted. Chapter Replan sets new casts. Regeneration copies the stored cast from the stored plan copy.
+- The Narrator system text adds: `- A person may arrive suddenly, but show why they are at that place.`
+- The Narrator adds a People line to the thread turn, conclusion, closing, and push directions. The line is `People: <name> — <reason>; …` with at most 4 entries and a trailing `. `. The line is omitted when there are no entries. The conclusion and closing directions place it directly after the conclusion text. The turn direction places it directly after the turn text.
+- A push adds up to 2 absent NPCs linked to the thread to the People line. A link comes from a cast `npcId`, the thread contact, or a linked quest giver or involved person. Code skips present NPCs, cast entries, and NPCs with neither want nor nextAction. Each entry reads `<name> — wants <want>; next: <nextAction>`, and missing parts are omitted. The push keeps the `Lead:` and `Contact:` lines. Its tail is `Show one concrete, perceivable opportunity or sign from this thread. If one of these people has their own reason to act now, they may bring it, and the scene shows that reason. Do not decide the player character's actions.`
+- Replan and chapter Replan user messages show each thread `cast: <name> — <reason> [npcId]; …`. They add an `Absent people with open business:` section. The section lists up to 8 absent NPCs in ascending NPC ID order. An NPC qualifies with a want, a next action, an open quest as giver or involved person, or an active promise or debt fact. Each line includes the NPC id, name, and a short reason. Each reason piece is cut to 120 code points and each line to 300 code points. The section is omitted when empty. The Plan-family cut ladder drops this section after the recaps and the knows section, before thread detail.
+- The knows section in Replan and chapter Replan treats a thread cast `npcId` in the same tier as a thread contact. `plan.finaleIdleActs` also resets when a present NPC has a main-thread cast `npcId`.
+- `PROBE_LIMITS` adds `castMax` 3, `castNameMax` 60, and `castReasonMax` 200. Snapshot validation and backup import enforce the cast bounds and the NPC link. Backup refuses 4 entries, a 61-code-point name, a 201-code-point reason, and an unknown `npcId`.
+
 ### Versions and backups
 
 - Package version is 0.3.0-beta.9.
-- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. World snapshot NPC records add the optional `knows` list. Turns add the `aftermath` and `due` directions, and NPC operations carry an optional `learned` text. Facts and quests add nullable `due` and `dueShownStoryPoint` fields. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
+- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. World snapshot plan threads add the optional `cast` list. World snapshot NPC records add the optional `knows` list. Turns add the `aftermath` and `due` directions, and NPC operations carry an optional `learned` text. Facts and quests add nullable `due` and `dueShownStoryPoint` fields. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
 - The platform proof scripted flows cover the d20 targets, the natural note, the removal of the partial band, the World traits line, the quoted Say line, the check target in History, backup format 13, refusal of format 12 and 0.3.0-beta.2 format 4, and traits in the backup.
 
 ## 0.3.0-beta.8

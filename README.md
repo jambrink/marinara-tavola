@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Planning Connection for the Story pitch and hidden story plan, and a separate Records Connection. A slow, careful model is fine for the Planning Connection. A fast, inexpensive model is recommended for the Records Connection. Neither Connection needs to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times for promises and quests, Records reliability changes, the player Say line, and memory of what people know. It uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 12 saves and backups from 0.3.0-beta.8 and version 11 saves from 0.3.0-beta.7 are unsupported.
+Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times for promises and quests, Records reliability changes, the player Say line, memory of what people know, and thread casts with reasons. It uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 12 saves and backups from 0.3.0-beta.8 and version 11 saves from 0.3.0-beta.7 are unsupported.
 
 ## What you can do
 
@@ -126,6 +126,7 @@ Plan writes:
 - the concrete reason they are at that spot.
 - the first sign of the main thread that they can see or hear from there.
 - one to three live threads.
+- for each thread, a cast of 0 to 3 people who drive its turn or conclusion.
 - at most one active pressure with four moves.
 - optional character traits: 0 to 3 strengths and an optional weakness from your character description.
 
@@ -140,6 +141,8 @@ Each thread has three hidden fields:
 - `conclusion`: a decisive situation with at least two player-chosen outcomes.
 
 Every new or revised thread states the player character's personal stake in its player-safe objective. The stake is drawn from the setup: something the player character wants, owes, fears, or lost.
+
+Each thread can also list 0 to 3 people in its `cast`. Each person has a `name`, a `reason`, and an optional `npcId`. The reason says where the person is in this stretch of the story and why. Code trims the name and reason, drops invalid entries with a hidden GM notice, and keeps the first 3 valid entries. Code keeps `npcId` only when that NPC exists. A missing or invalid cast never fails the Plan. The main thread cast stays fixed until the next chapter. A side thread cast changes with its own text. The Narrator receives one People line with up to 4 entries in the thread turn, conclusion, closing, and push directions. The line is omitted when there are no entries. A push adds up to 2 absent linked people with their own want or next action to that line.
 
 Code owns all plan IDs, clocks, cadence, and arc stages.
 
@@ -205,9 +208,11 @@ Decision and Records prompts keep the setup fields, scene line, present IDs, and
 
 Each NPC has an optional `knows` list with 0 to 8 items of 1 to 120 code points. The list starts empty. Records can add one item with each NPC create or update. The `learned` text is at most 120 code points. Code trims it, collapses whitespace runs to one space, appends it, ignores a repeat that differs only by case, and keeps the newest 8 items. Over 120 code points, code cuts `learned` at the last word boundary at or under the limit, trims trailing punctuation, and keeps the cut text with a hidden GM notice. A single overlong token with no word boundary, a blank `learned`, or an invalid value drops with a hidden GM notice, and the rest of the Records reply still applies. A `learned: null` value is omitted with a hidden GM notice. A summary rewrite and the chapter-end clue sweep keep the list.
 
-The Narrator and Records user messages show `knows: a; b` on present NPC lines and on NPC lines named in the current player action or the parent turn prose. A match is case-insensitive and whole-word. It uses the full NPC name, or the first word of the name when that word has at least 3 letters. The Narrator also shows a lowest tier: NPCs present earlier in the current chapter or in the last 10 non-correction story Turns before the parent, not present now and not named, show their newest 2 items each. The 10-Turn window may cross a chapter end; the chapter window may not. Corrections do not count toward the 10. The Narrator and Records know lists are capped at 1,000 code points. Over the cap, recent-present items drop oldest first, then named, then present. Records shows present and named NPCs only. An omitted named or recent-present NPC keeps a short knows line. The check-decision prompt receives no knows text. Replan and chapter Replan user messages add a `What people know (from records):` section. It lists up to 8 NPCs: present NPCs first, then NPCs named in a thread contact, then the highest NPC ID. The section is capped at 2,000 code points. Each listed NPC keeps at least its newest item. When the section is over the cap, the oldest items drop in turn from each list, then the lowest-priority NPCs drop. Under prompt budget pressure, Tavola drops this section after the recaps and before thread detail.
+The Narrator and Records user messages show `knows: a; b` on present NPC lines and on NPC lines named in the current player action or the parent turn prose. A match is case-insensitive and whole-word. It uses the full NPC name, or the first word of the name when that word has at least 3 letters. The Narrator also shows a lowest tier: NPCs present earlier in the current chapter or in the last 10 non-correction story Turns before the parent, not present now and not named, show their newest 2 items each. The 10-Turn window may cross a chapter end; the chapter window may not. Corrections do not count toward the 10. The Narrator and Records know lists are capped at 1,000 code points. Over the cap, recent-present items drop oldest first, then named, then present. Records shows present and named NPCs only. An omitted named or recent-present NPC keeps a short knows line. The check-decision prompt receives no knows text. Replan and chapter Replan user messages add a `What people know (from records):` section. It lists up to 8 NPCs: present NPCs first, then NPCs named in a thread contact or a cast `npcId`, then the highest NPC ID. The section is capped at 2,000 code points. Each listed NPC keeps at least its newest item. When the section is over the cap, the oldest items drop in turn from each list, then the lowest-priority NPCs drop. Under prompt budget pressure, Tavola drops this section after the recaps and before thread detail.
 
-The Records system text adds the `learned` field to the NPC shape and a rule for `learned` and `summary`. The Plan and chapter Replan system texts say that a pressure's sign, moves, and consequence say what it does, never what it knows. The Replan and chapter Replan system texts say that a person never asks for or lacks what the input says they know. System caps are Narrator 5,500, Records 5,100, Decision 3,850, Plan 3,700, Replan 3,500, and chapter Replan 4,350 characters.
+The same Replan and chapter Replan inputs show each thread `cast` and add an `Absent people with open business:` section. The section lists up to 8 absent NPCs in NPC ID order. An NPC qualifies with a want, a next action, an open quest as giver or involved person, or an active promise or debt fact. Each line gives the NPC id, name, and a short reason. Under prompt budget pressure, Tavola drops this section after the recaps and the knows section, before thread detail.
+
+The Records system text adds the `learned` field to the NPC shape and a rule for `learned` and `summary`. The Plan and chapter Replan system texts say that a pressure's sign, moves, and consequence say what it does, never what it knows. The Replan and chapter Replan system texts say that a person never asks for or lacks what the input says they know. System caps are Narrator 5,500, Records 5,100, Decision 3,850, Plan 4,200, Replan 3,500, and chapter Replan 4,350 characters.
 
 History GM data shows the prompt token budget and the prompt cut codes for each model call. The host context gate remains the final check.
 
@@ -301,7 +306,7 @@ When a pressure triggers, its consequence is shown once on-page through the next
 
 Records can set a pressure dormant only when the story clearly sets the threat aside. Dormant pauses the threat briefly. A pressure that Records sets dormant returns to active on the next scene change or after 6 fresh acts. Its clock does not change. Rolls and Back off do not count as acts. A pressure that you set dormant with Correct stays dormant until you change it.
 
-A third idle act can deliver a soft push toward a live thread. Code selects the thread by rotation, and the Narrator shows one concrete opportunity or sign from its lead. A main thread that reaches two pushes resets to zero instead of ending a chapter.
+A third idle act can deliver a soft push toward a live thread. Code selects the thread by rotation. The push shows the thread lead and contact, the thread People line, and up to 2 absent linked people with open business. The Narrator shows one concrete opportunity or sign from the thread. If one of those people has a reason to act now, they may bring it, and the scene shows that reason. The Narrator does not decide your actions. A main thread that reaches two pushes resets to zero instead of ending a chapter.
 
 ## Chapters
 
@@ -309,7 +314,7 @@ When a player closes the main thread at the finale, the chapter does not end on 
 
 Code ignores a main-thread close on a Back off or on an act that leaves a paused check pending. At `open` and `turned`, early closes are ignored as before.
 
-If the main thread stays live after the closing direction, code counts idle fresh acts. An idle fresh act has an applied Records result, no check offer, no delivered pressure move, no main-thread progress, and no present NPC linked to the main thread. Main-thread progress or a present main-linked NPC resets the count to zero. A Records failure, a check offer, a Roll, or a Back off leaves it unchanged. After four consecutive idle fresh acts, the next eligible fresh act carries `world_resolves`. The world makes the decision without the player character, and the chapter ends at once with no choice.
+If the main thread stays live after the closing direction, code counts idle fresh acts. An idle fresh act has an applied Records result, no check offer, no delivered pressure move, no main-thread progress, and no present NPC linked to the main thread. A linked NPC is a linked quest giver or involved person, or a cast `npcId` on the main thread. Main-thread progress or a present main-linked NPC resets the count to zero. A Records failure, a check offer, a Roll, or a Back off leaves it unchanged. After four consecutive idle fresh acts, the next eligible fresh act carries `world_resolves`. The world makes the decision without the player character, and the chapter ends at once with no choice.
 
 On chapter end:
 
@@ -318,7 +323,7 @@ On chapter end:
 - Tavola tries to add a save point named `Chapter N`. If the save-point list is full or the save conflicts, the turn still commits and a notice says the chapter save point was not saved.
 - History marks the chapter end on the turn.
 
-On the next fresh act, one chapter Replan runs on the Planning connection with the closing turn prose and recap, the NPCs present in the chapter, and the what-people-know section. It selects a new main thread, may reuse an in-play side thread at `open`, revises or drops sides, and adds one new pressure. The chapter starts at `open` with a fresh stage clock. Missing pressure leaves the chapter with no new pressure and shows a notice.
+On the next fresh act, one chapter Replan runs on the Planning connection with the closing turn prose and recap, the NPCs present in the chapter, the what-people-know section, and the absent-people section. It sets new thread casts, selects a new main thread, may reuse an in-play side thread at `open`, revises or drops sides, and adds one new pressure. The chapter starts at `open` with a fresh stage clock. Missing pressure leaves the chapter with no new pressure and shows a notice.
 
 Use **Correct** on a record to fix its stored fields. A correction does not call a model.
 
