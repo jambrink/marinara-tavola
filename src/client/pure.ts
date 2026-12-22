@@ -3055,6 +3055,41 @@ export function worldDueLine(snapshot: {
   return `Due: ${shown.join("; ")}`;
 }
 
+// One public World tab story line. An ended story never shows chapter k+1 of k.
+export function worldStoryLine(
+  snapshot:
+    | {
+        story?: {
+          number?: number;
+          chapter?: number;
+          chapters?: number;
+          ended?: boolean;
+        } | null;
+      }
+    | null
+    | undefined,
+): string | null {
+  const story = snapshot?.story;
+  if (!story) return null;
+  const number = story.number;
+  const chapter = story.chapter;
+  const chapters = story.chapters;
+  if (
+    !Number.isInteger(number) ||
+    !Number.isInteger(chapter) ||
+    !Number.isInteger(chapters) ||
+    (number as number) < 1 ||
+    (chapter as number) < 1 ||
+    (chapters as number) < 2
+  ) {
+    return null;
+  }
+  if (story.ended === true) {
+    return `Story ${number} complete. Your next action starts a new story.`;
+  }
+  return `Story ${number} · Chapter ${Math.min(chapter as number, chapters as number)} of ${chapters}`;
+}
+
 export function carryingSummary(facts: readonly CarryingFactLike[]): string {
   const items = carryingItems(facts);
   return items.length > 0 ? items.join("; ") : "nothing";

@@ -181,6 +181,9 @@ export interface ChapterReplanCopy {
 
 export interface ChapterCard {
   chapter: number;
+  story: number;
+  storyChapter: number;
+  storyEnd: boolean;
   recaps: string[];
   choice: string | null;
 }
@@ -206,6 +209,9 @@ export function buildChapterCardRecaps(entries: readonly ChapterCardEntry[]): st
   return recaps;
 }
 
-export function chapterCardTitle(chapter: number): string {
-  return `Chapter ${chapter} complete`;
+export function chapterCardTitle(story: number, storyChapter: number): string {
+  return `Story ${story} · Chapter ${storyChapter}`;
 }
+
+export const CHAPTER_CARD_STORY_END_LABEL = "Story complete";
+export const CHAPTER_CARD_STORY_CONTINUE_TEXT = "The world goes on. Your next action starts a new story.";

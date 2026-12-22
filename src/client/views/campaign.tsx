@@ -30,6 +30,7 @@ import {
   formatPressureClock,
   sceneTimeLabel,
   worldDueLine,
+  worldStoryLine,
   generateRequestId,
   getCorrectionDraft,
   groupQuestsByStatus,
@@ -396,6 +397,7 @@ export function CampaignView({
 
   const snapshot = headTurn.stateAfter;
   const dueLine = worldDueLine(snapshot);
+  const storyLine = worldStoryLine(snapshot);
 
   const npcLabel = (id: string): string => {
     if (id === "player") return playerPresentLabel(playerName);
@@ -844,6 +846,7 @@ export function CampaignView({
               <p data-testid="scene-time">
                 <span className="tavola-label">Time:</span> {sceneTimeLabel(snapshot.scene.time)}
               </p>
+              {storyLine ? <p data-testid="story-line">{storyLine}</p> : null}
               <p>
                 <span className="tavola-label">Location:</span> {snapshot.scene.location}
               </p>

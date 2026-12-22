@@ -11,6 +11,7 @@ import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot 
 import {
   capKnowsLists,
   carryingLine,
+  isFinalStoryChapter,
   isInactiveNpcStatus,
   isSceneScopedFact,
   openDueRecords,
@@ -950,6 +951,18 @@ export function outcomeDirection(band: CheckBand): string {
 
 export const NARRATOR_AFTERMATH_SUFFIX =
   " Then, if nothing here still needs the player character, cut: say how they leave this place and how much time passes (hours, or days if nothing urgent remains), and end where they are free to act.";
+export const NARRATOR_STORY_END_PREFIX =
+  "STORY END: This turn ends the story. Show the answer to its central question (";
+export const NARRATOR_STORY_END_SUFFIX =
+  ") through what happens now and the people it touches. Do not start a new problem or decide the player character's actions.";
+
+export function narratorStoryEndLine(hook: string): string {
+  return `${NARRATOR_STORY_END_PREFIX}${hook}${NARRATOR_STORY_END_SUFFIX}`;
+}
+
+export function storyEndAftermathDirection(firstSentence: string, hook: string): string {
+  return `DIRECTION (story end): ${firstSentence} This ends the story. Show the answer to its central question (${hook}) through the people this choice touched and what it sets in motion. Then, if nothing here still needs the player character, cut forward: say where they go and how much time passes (days are fine), and end on a quiet moment where they are free to act. Do not start a new problem or decide the player character's actions.`;
+}
 export const NARRATOR_CORNERED_SUFFIX =
   " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. No ally moves the player character or chooses the way out for them; only the stated miss does. The player character keeps everything already held.";
 
@@ -1191,6 +1204,9 @@ function directionBlock(input: NarratorPromptInput): string {
       closeHow.length > 0
         ? `The player character settled it: ${closeHow}${/[.!?]$/u.test(closeHow) ? "" : "."}`
         : "The player character just settled the main story.";
+    if (isFinalStoryChapter(plan)) {
+      return storyEndAftermathDirection(firstSentence, plan.hook);
+    }
     return `DIRECTION (aftermath): ${firstSentence} Show one response from the people this choice touched, and what it sets in motion. Do not reopen the decision or decide the player character's actions.${NARRATOR_AFTERMATH_SUFFIX}`;
   }
   if (direction.kind === "due") {
@@ -1248,13 +1264,28 @@ function directionBlock(input: NarratorPromptInput): string {
   return `${headParts.join(". ")}. ${peopleLine}${PUSH_DIRECTION_TAIL}`;
 }
 
+function narratorStoryEndLineFor(input: NarratorPromptInput): string {
+  const plan = input.plan ?? input.snapshot.plan;
+  if (!isFinalStoryChapter(plan)) return "";
+  const direction =
+    input.direction ?? (input.pushThreadId ? { kind: "push" as const, threadId: input.pushThreadId } : null);
+  const worldResolves = direction?.kind === "world_resolves";
+  const hasRoll = input.roll !== undefined && input.roll !== null;
+  const hasBackOff = input.backOff !== undefined && input.backOff !== null;
+  const resolvesDeferredEnd = plan.pendingChapterEnd !== null && (hasRoll || hasBackOff);
+  if (!worldResolves && !resolvesDeferredEnd) return "";
+  return narratorStoryEndLine(plan.hook);
+}
+
 function narratorResolutionBlock(input: NarratorPromptInput): string {
   const direction = directionBlock(input);
   const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
   const withRule = (lines: string[]) => appendDirection([NARRATOR_SECOND_PERSON_RULE, ...lines].join("\n"));
-  const codeFedLines = [securedNarratorLine(input.secured), missedNarratorLine(input.missed)].filter(
-    (line) => line.length > 0,
-  );
+  const codeFedLines = [
+    securedNarratorLine(input.secured),
+    missedNarratorLine(input.missed),
+    narratorStoryEndLineFor(input),
+  ].filter((line) => line.length > 0);
   const resultDirection = (band: CheckBand): string =>
     `${outcomeDirection(band)}${input.cornered === true && isMissBand(band) ? NARRATOR_CORNERED_SUFFIX : ""}`;
   if (input.roll && input.action) {

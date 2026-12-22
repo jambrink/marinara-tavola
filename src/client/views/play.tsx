@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PROBE_LIMITS, type ActActionKind } from "../../core/limits.ts";
+import { CHAPTER_CARD_STORY_CONTINUE_TEXT, CHAPTER_CARD_STORY_END_LABEL } from "../../core/arcs.ts";
 import {
   cancelJob,
   getCampaign,
@@ -2698,6 +2699,12 @@ export function PlayView({
                       <h3 id="tavola-chapter-card-heading" data-testid="chapter-card-title">
                         {turn.chapterCard.title}
                       </h3>
+                      {turn.chapterCard.storyEnd ? (
+                        <>
+                          <p data-testid="chapter-card-story-end">{CHAPTER_CARD_STORY_END_LABEL}</p>
+                          <p data-testid="chapter-card-story-continue">{CHAPTER_CARD_STORY_CONTINUE_TEXT}</p>
+                        </>
+                      ) : null}
                       {turn.chapterCard.choice ? (
                         <p data-testid="chapter-card-choice">You chose: {turn.chapterCard.choice}</p>
                       ) : null}

@@ -10,13 +10,14 @@ import {
 } from "./limits.ts";
 import { parsePlanTraits, type CampaignTraits } from "./traits.ts";
 import { castNameMatchesNpc } from "./cast.ts";
-import { makeNotice, type Notice } from "./notices.ts";
+import { NOTICE_LIMITS, makeNotice, type Notice } from "./notices.ts";
 import { RULES, type RulesTable } from "./rules.ts";
-import { codePointLength } from "./canonical.ts";
+import { codePointLength, truncateCodePoints } from "./canonical.ts";
 import { trimAndTruncateModelText } from "./text.ts";
 import {
   emptyWorldPlan,
   clonePlanThreadCast,
+  storyEnded,
   type PlanThread,
   type PlanThreadCast,
   type PressureMoves,
@@ -51,8 +52,30 @@ export interface PressureDraft {
 export interface PlanDraft {
   hook: string;
   opening: string;
+  storyChapters: number;
   threads: PlanThreadDraft[];
   pressures: PressureDraft[];
+}
+
+// A story has 2 to 4 chapters. Any other value, including a string, gives 3.
+export function parseStoryChapters(value: unknown): 2 | 3 | 4 {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 2 && value <= 4) {
+    return value as 2 | 3 | 4;
+  }
+  return 3;
+}
+
+export const THREAD_LEFT_BEHIND_OUTCOME_MAX = 160;
+export const THREAD_LEFT_BEHIND_NOTICE_CODE = "thread_left_behind";
+
+export function threadLeftBehindMessage(title: string, outcome: string | null): string {
+  const base =
+    outcome !== null && outcome.length > 0 ? `Left behind: ${title}: ${outcome}` : `Left behind: ${title}.`;
+  let bounded = base;
+  while (bounded.length > NOTICE_LIMITS.messageMax) {
+    bounded = truncateCodePoints(bounded, codePointLength(bounded) - 1);
+  }
+  return bounded;
 }
 
 export type PlanSalvageResult =
@@ -427,7 +450,13 @@ export function parsePlanResponse(
     errors.push(issue("opening", "plan.opening.too_long", "Plan opening is too long."));
     return { ok: false, errors };
   }
-  const draft: PlanDraft = { hook, opening, threads, pressures };
+  const draft: PlanDraft = {
+    hook,
+    opening,
+    storyChapters: parseStoryChapters(input.storyChapters),
+    threads,
+    pressures,
+  };
   const traitsResult = parsePlanTraits(input.traits);
   return {
     ok: true,
@@ -483,6 +512,9 @@ export function openingPlanFromDraft(
       planOutputExhaustedAct: null,
       chapter: 1,
       chapterStartAct: 0,
+      story: 1,
+      storyStartChapter: 1,
+      storyChapters: parseStoryChapters(draft.storyChapters),
       mainVacant: false,
       pendingChapterEnd: null,
       closeHow: null,
@@ -546,9 +578,14 @@ export type ReplanEligibility =
 
 // Replan eligibility is derived only from the live plan at a fresh act.
 // A vacant main runs the chapter Replan. Cold Replan excludes the main thread.
+// When the story has ended, the chapter Replan does not run: the next fresh
+// act starts a new story in the same slot.
 export function deriveReplanEligibility(plan: WorldPlan): ReplanEligibility {
   if (plan.pendingChapterEnd !== null) return { eligible: false, trigger: null };
-  if (plan.mainVacant) return { eligible: true, trigger: "chapter" };
+  if (plan.mainVacant) {
+    if (storyEnded(plan)) return { eligible: false, trigger: null };
+    return { eligible: true, trigger: "chapter" };
+  }
   if (plan.threads.length === 0) return { eligible: true, trigger: "no_thread" };
   if (plan.threads.some((thread, index) => index > 0 && thread.pushes >= 2)) {
     return { eligible: true, trigger: "cold" };
@@ -1060,6 +1097,16 @@ export interface ChapterReplanApplication {
 export type ChapterReplanParseResult =
   { ok: true; application: ChapterReplanApplication } | { ok: false; errors: ValidationIssue[] };
 
+// A chapter Replan may rewrite the hook to 1-400 code points. Any missing,
+// empty, non-string, or overlong value keeps the old hook.
+function parseChapterReplanHook(raw: unknown, oldHook: string): { hook: string; valid: boolean } {
+  if (typeof raw !== "string") return { hook: oldHook, valid: false };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { hook: oldHook, valid: false };
+  if (codePointLength(trimmed) > PROBE_LIMITS.planHookMax) return { hook: oldHook, valid: false };
+  return { hook: trimmed, valid: true };
+}
+
 export function parseChapterReplanResponse(
   input: unknown,
   context: {
@@ -1459,11 +1506,80 @@ export function parseChapterReplanResponse(
     droppedCount += 1;
   }
 
+  const existingIds = new Set(existingById.keys());
+  const droppedOutcomes = new Map<string, string | null>();
+  if (input.dropped !== undefined && input.dropped !== null) {
+    if (!Array.isArray(input.dropped)) {
+      notices.push(
+        makeNotice("chapter_dropped_ignored", "dropped", "The chapter Replan dropped list was ignored."),
+      );
+    } else {
+      for (let index = 0; index < input.dropped.length; index += 1) {
+        const rawEntry = input.dropped[index];
+        const path = `dropped[${index}]`;
+        const invalid = () =>
+          notices.push(
+            makeNotice("chapter_dropped_ignored", path, "An invalid dropped thread entry was ignored."),
+          );
+        if (!isPlainObject(rawEntry)) {
+          invalid();
+          continue;
+        }
+        const normalizedId = normalizeThreadIdReference(rawEntry.id, existingIds);
+        const oldIndex =
+          normalizedId === null ? -1 : context.plan.threads.findIndex((thread) => thread.id === normalizedId);
+        const old = normalizedId === null ? undefined : existingById.get(normalizedId);
+        if (
+          normalizedId === null ||
+          old === undefined ||
+          oldIndex <= 0 ||
+          !old.inPlay ||
+          usedIds.has(normalizedId) ||
+          normalizedId === mainId ||
+          droppedOutcomes.has(normalizedId)
+        ) {
+          invalid();
+          continue;
+        }
+        let outcome: string | null = null;
+        if (
+          rawEntry.outcome !== undefined &&
+          rawEntry.outcome !== null &&
+          typeof rawEntry.outcome === "string"
+        ) {
+          const text = trimAndTruncateModelText(
+            rawEntry.outcome.replace(/\s+/gu, " "),
+            THREAD_LEFT_BEHIND_OUTCOME_MAX,
+          );
+          if (text.length > 0) outcome = text;
+        }
+        droppedOutcomes.set(normalizedId, outcome);
+      }
+    }
+  }
   const closedIds = context.plan.threads
     .filter((thread) => thread.id !== mainId && !usedIds.has(thread.id))
     .map((thread) => thread.id);
+  closedIds.forEach((closedId) => {
+    const oldIndex = context.plan.threads.findIndex((thread) => thread.id === closedId);
+    const old = oldIndex > 0 ? context.plan.threads[oldIndex] : undefined;
+    if (old === undefined || !old.inPlay) return;
+    const outcome = droppedOutcomes.get(closedId) ?? null;
+    notices.push(
+      makeNotice(
+        THREAD_LEFT_BEHIND_NOTICE_CODE,
+        `plan.threads.${closedId}`,
+        threadLeftBehindMessage(old.title, outcome),
+      ),
+    );
+  });
+  const hookRead = parseChapterReplanHook(input.hook, context.plan.hook);
+  if (!hookRead.valid) {
+    notices.push(makeNotice("chapter_hook_ignored", "hook", "The chapter Replan hook was ignored."));
+  }
   const plan: WorldPlan = {
     ...context.plan,
+    hook: hookRead.hook,
     threads,
     mainVacant: false,
     chapterStartAct: context.actCount,

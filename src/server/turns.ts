@@ -344,6 +344,7 @@ interface PromptHistory {
   }[];
   replanRecaps: { storyPoint: number; recap: string }[];
   replanPreviousActions: { kind: TurnActActionKind; text: string }[];
+  storyChoices: { chapter: number; choice: string }[];
   skipFrom: MoveSkipFrom | null;
   openingScenery: boolean;
   securedChecks: { checkId: string; stake: string }[];
@@ -2935,6 +2936,7 @@ export class TurnPipeline {
       })),
       recaps: history.replanRecaps,
       previousActions: history.replanPreviousActions,
+      storyChoices: history.storyChoices,
       action: ctx.action,
     };
     const failed = (failureCode: string, model: TurnModelInfo | null): ReplanStepResult => {
@@ -3205,9 +3207,17 @@ export class TurnPipeline {
         (entry): entry is { key: string; recap: string } => entry !== null,
       ),
     );
-    const choice =
-      ctx.parentSnapshot.plan.pendingChapterEnd !== null ? ctx.parentSnapshot.plan.closeHow : null;
-    return { chapter: result.chapterEnd, recaps, choice };
+    const plan = ctx.parentSnapshot.plan;
+    const choice = plan.pendingChapterEnd !== null ? plan.closeHow : null;
+    const storyChapter = result.chapterEnd - plan.storyStartChapter + 1;
+    return {
+      chapter: result.chapterEnd,
+      story: plan.story,
+      storyChapter,
+      storyEnd: storyChapter >= plan.storyChapters,
+      recaps,
+      choice,
+    };
   }
 
   private async recordChapterSavePointSkip(campaignId: string, turnId: string): Promise<boolean> {
@@ -3489,6 +3499,19 @@ export class TurnPipeline {
     }
     // Hold after a win derives from the parent story Turn, skipping corrections.
     // The opening Turn never counts as a win.
+    const choicesPlan = ctx.parentSnapshot.plan;
+    const storyChoices: { chapter: number; choice: string }[] = [];
+    for (const node of storyNodes) {
+      const chapterEnd = node.chapterEnd;
+      if (chapterEnd === null || chapterEnd === undefined) continue;
+      if (chapterEnd < choicesPlan.storyStartChapter || chapterEnd >= choicesPlan.chapter) continue;
+      const turn = await readTurnForHistory(node.turnId);
+      const card = turn?.chapterCard ?? null;
+      if (card === null || card.choice === null || card.story !== choicesPlan.story) continue;
+      if (card.choice.trim().length === 0) continue;
+      storyChoices.push({ chapter: card.storyChapter, choice: card.choice });
+    }
+    storyChoices.sort((left, right) => left.chapter - right.chapter);
     let holdAfterWin = false;
     const holdAncestor = skipAncestor(ctx.pathNodes, ctx.parentId);
     if (holdAncestor !== null && holdAncestor.kind !== "opening") {
@@ -3558,6 +3581,7 @@ export class TurnPipeline {
       decisionTurns,
       replanRecaps,
       replanPreviousActions,
+      storyChoices,
       skipFrom,
       openingScenery,
       securedChecks,

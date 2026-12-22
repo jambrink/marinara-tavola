@@ -277,6 +277,13 @@ export interface PublicSceneView {
   time: WorldTime;
 }
 
+export interface PublicStoryView {
+  number: number;
+  chapter: number;
+  chapters: number;
+  ended: boolean;
+}
+
 export interface PublicWorldSnapshot {
   schemaVersion: number;
   rulesVersion: number;
@@ -285,6 +292,7 @@ export interface PublicWorldSnapshot {
   quests: PublicQuestView[];
   facts: PublicFactView[];
   scene: PublicSceneView;
+  story?: PublicStoryView;
   pendingCheck: PublicCheckView | null;
   planOutputExhausted: boolean;
 }
@@ -366,7 +374,15 @@ export interface TurnView {
   suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
   chapterEnd?: number | null;
-  chapterCard?: { chapter: number; title: string; recaps: string[]; choice: string | null } | null;
+  chapterCard?: {
+    chapter: number;
+    story: number;
+    storyChapter: number;
+    storyEnd: boolean;
+    title: string;
+    recaps: string[];
+    choice: string | null;
+  } | null;
   stateAfter: PublicWorldSnapshot;
   model: TurnModelView | null;
 }
@@ -448,6 +464,9 @@ export interface TurnPlansPlan {
   planOutputExhaustedAct?: number | null;
   chapter?: number;
   chapterStartAct?: number;
+  story?: number;
+  storyStartChapter?: number;
+  storyChapters?: number;
   mainVacant?: boolean;
   pendingChapterEnd?: string | null;
   closeHow?: string | null;

@@ -333,7 +333,7 @@ const CHECK_DECISION_KEYS = ["status", "model", "failureCode"] as const;
 const PLAN_CALL_KEYS = ["status", "trigger", "model", "failureCode"] as const;
 const PUSH_KEYS = ["threadId"] as const;
 const DIRECTION_KEYS = ["kind", "threadId", "pressureId", "beat", "recordKind", "recordId"] as const;
-const CHAPTER_CARD_KEYS = ["chapter", "recaps", "choice"] as const;
+const CHAPTER_CARD_KEYS = ["chapter", "story", "storyChapter", "storyEnd", "recaps", "choice"] as const;
 const CHAPTER_REPLAN_COPY_KEYS = [
   "mode",
   "plan",
@@ -1958,6 +1958,17 @@ function checkChapterCard(
       issue("chapterCard.chapter", "chapterCard.mismatch", "Chapter card must name the chapter end."),
     );
   }
+  if (!isIntegerInRange(input.story, 1, 1_000_000_000)) {
+    recordErrors.push(issue("chapterCard.story", "chapterCard.story", "Story number is not valid."));
+  }
+  if (!isIntegerInRange(input.storyChapter, 1, 1_000_000_000)) {
+    recordErrors.push(
+      issue("chapterCard.storyChapter", "chapterCard.storyChapter", "Story chapter number is not valid."),
+    );
+  }
+  if (typeof input.storyEnd !== "boolean") {
+    recordErrors.push(issue("chapterCard.storyEnd", "chapterCard.storyEnd", "Story end must be a boolean."));
+  }
   const recaps: string[] = [];
   if (!Array.isArray(input.recaps)) {
     recordErrors.push(issue("chapterCard.recaps", "chapterCard.recaps", "Chapter recaps must be an array."));
@@ -1997,7 +2008,14 @@ function checkChapterCard(
   }
   pushValidationIssues(errors, recordErrors, errorLimit);
   if (recordErrors.length > 0 || chapterEnd === null) return null;
-  return { chapter: chapterEnd, recaps, choice };
+  return {
+    chapter: chapterEnd,
+    story: input.story as number,
+    storyChapter: input.storyChapter as number,
+    storyEnd: input.storyEnd as boolean,
+    recaps,
+    choice,
+  };
 }
 
 function checkChapterReplanCopy(
@@ -2834,6 +2852,37 @@ export function validateTurnDocument(
             "An opening snapshot needs a live main thread.",
           ),
         );
+      }
+      if (chapterCard !== null && chapterEnd !== null) {
+        const expectedStoryChapter = chapterEnd - snapshot.plan.storyStartChapter + 1;
+        const expectedStoryEnd = expectedStoryChapter >= snapshot.plan.storyChapters;
+        if (chapterCard.story !== snapshot.plan.story) {
+          errors.push(
+            issue(
+              "chapterCard.story",
+              "chapterCard.story_mismatch",
+              "Chapter card story must match the snapshot story.",
+            ),
+          );
+        }
+        if (chapterCard.storyChapter !== expectedStoryChapter) {
+          errors.push(
+            issue(
+              "chapterCard.storyChapter",
+              "chapterCard.storyChapter_mismatch",
+              "Chapter card story chapter must match the chapter end.",
+            ),
+          );
+        }
+        if (chapterCard.storyEnd !== expectedStoryEnd) {
+          errors.push(
+            issue(
+              "chapterCard.storyEnd",
+              "chapterCard.storyEnd_mismatch",
+              "Chapter card story end must match the story counters.",
+            ),
+          );
+        }
       }
       if (chapterReplanCopy !== null) {
         const copyPlan = { ...chapterReplanCopy.plan, actCount: snapshot.plan.actCount };

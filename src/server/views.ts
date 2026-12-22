@@ -39,7 +39,7 @@ import type {
   WorldSnapshot,
   WorldTime,
 } from "../core/world.ts";
-import { isSceneScopedFact } from "../core/world.ts";
+import { isSceneScopedFact, storyChapterOf, storyEnded } from "../core/world.ts";
 
 export interface TurnModelView {
   modelName: string;
@@ -98,6 +98,13 @@ export interface PublicSceneView {
   time: WorldTime;
 }
 
+export interface PublicStoryView {
+  number: number;
+  chapter: number;
+  chapters: number;
+  ended: boolean;
+}
+
 export interface PublicWorldSnapshot {
   schemaVersion: number;
   rulesVersion: number;
@@ -106,6 +113,7 @@ export interface PublicWorldSnapshot {
   quests: PublicQuestView[];
   facts: PublicFactView[];
   scene: PublicSceneView;
+  story: PublicStoryView;
   pendingCheck: PublicCheckView | null;
   // True while the latest no-usable-text Plan failure notice stays active.
   // Exposes no plan text or act count.
@@ -156,7 +164,15 @@ export interface TurnView {
   suggestions: TurnSuggestion[];
   notices: PublicNoticeView[];
   chapterEnd: number | null;
-  chapterCard: { chapter: number; title: string; recaps: string[]; choice: string | null } | null;
+  chapterCard: {
+    chapter: number;
+    story: number;
+    storyChapter: number;
+    storyEnd: boolean;
+    title: string;
+    recaps: string[];
+    choice: string | null;
+  } | null;
   stateAfter: PublicWorldSnapshot;
 }
 
@@ -229,6 +245,9 @@ export interface TurnPlansPlan {
   planOutputExhaustedAct: number | null;
   chapter: number;
   chapterStartAct: number;
+  story: number;
+  storyStartChapter: number;
+  storyChapters: number;
   mainVacant: boolean;
   pendingChapterEnd: string | null;
   closeHow: string | null;
@@ -328,6 +347,9 @@ function planCopy(plan: WorldPlan): TurnPlansPlan {
     planOutputExhaustedAct: plan.planOutputExhaustedAct,
     chapter: plan.chapter,
     chapterStartAct: plan.chapterStartAct,
+    story: plan.story,
+    storyStartChapter: plan.storyStartChapter,
+    storyChapters: plan.storyChapters,
     mainVacant: plan.mainVacant,
     pendingChapterEnd: plan.pendingChapterEnd,
     closeHow: plan.closeHow,
@@ -572,7 +594,12 @@ function publicCorrectionView(turn: TurnDocument): TurnCorrectionView | null {
 
 // Only these notices stay public. Every Records outcome except records_failed
 // is GM-only, and code-origin notices never appear in normal routes.
-const PUBLIC_NOTICE_CODES = new Set(["records_failed", "check_decision_failed", "correction_applied"]);
+const PUBLIC_NOTICE_CODES = new Set([
+  "records_failed",
+  "check_decision_failed",
+  "correction_applied",
+  "thread_left_behind",
+]);
 
 function publicNotices(notices: readonly Notice[]): PublicNoticeView[] {
   const result: PublicNoticeView[] = [];
@@ -589,6 +616,13 @@ function isPublicFact(fact: WorldFact, snapshot: Pick<WorldSnapshot, "npcs" | "q
   return true;
 }
 
+function publicStoryView(plan: WorldPlan): PublicStoryView {
+  const ended = storyEnded(plan);
+  const rawChapter = storyChapterOf(plan);
+  const chapter = ended ? plan.storyChapters : Math.max(1, Math.min(rawChapter, plan.storyChapters));
+  return { number: plan.story, chapter, chapters: plan.storyChapters, ended };
+}
+
 function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
   return {
     schemaVersion: snapshot.schemaVersion,
@@ -598,6 +632,7 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
     quests: snapshot.quests.map(publicQuestView),
     facts: snapshot.facts.filter((fact) => isPublicFact(fact, snapshot)).map(publicFactView),
     scene: publicSceneView(snapshot.scene, snapshot.time),
+    story: publicStoryView(snapshot.plan),
     pendingCheck: snapshot.pendingCheck === null ? null : publicCheckView(snapshot.pendingCheck),
     planOutputExhausted: snapshot.plan.planOutputExhaustedAct !== null,
   };
@@ -679,7 +714,10 @@ export function turnView(
         ? null
         : {
             chapter: turn.chapterCard.chapter,
-            title: chapterCardTitle(turn.chapterCard.chapter),
+            story: turn.chapterCard.story,
+            storyChapter: turn.chapterCard.storyChapter,
+            storyEnd: turn.chapterCard.storyEnd,
+            title: chapterCardTitle(turn.chapterCard.story, turn.chapterCard.storyChapter),
             recaps: [...turn.chapterCard.recaps],
             choice: turn.chapterCard.choice,
           },

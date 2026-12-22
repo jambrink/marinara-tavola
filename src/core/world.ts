@@ -105,6 +105,9 @@ export interface WorldPlan {
   planOutputExhaustedAct: number | null;
   chapter: number;
   chapterStartAct: number;
+  story: number;
+  storyStartChapter: number;
+  storyChapters: number;
   mainVacant: boolean;
   pendingChapterEnd: string | null;
   closeHow: string | null;
@@ -124,6 +127,9 @@ export function emptyWorldPlan(): WorldPlan {
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -135,6 +141,24 @@ export function emptyWorldPlan(): WorldPlan {
 
 export function isUnstartedPlan(plan: Pick<WorldPlan, "hook" | "opening" | "actCount">): boolean {
   return plan.hook.length === 0 && plan.opening.length === 0 && plan.actCount === 0;
+}
+
+// Story chapters count from the chapter where the story started. The global
+// chapter never resets.
+export function storyChapterOf(plan: Pick<WorldPlan, "chapter" | "storyStartChapter">): number {
+  return plan.chapter - plan.storyStartChapter + 1;
+}
+
+export function isFinalStoryChapter(
+  plan: Pick<WorldPlan, "chapter" | "storyStartChapter" | "storyChapters">,
+): boolean {
+  return storyChapterOf(plan) === plan.storyChapters;
+}
+
+export function storyEnded(
+  plan: Pick<WorldPlan, "mainVacant" | "chapter" | "storyStartChapter" | "storyChapters">,
+): boolean {
+  return plan.mainVacant && plan.chapter - plan.storyStartChapter >= plan.storyChapters;
 }
 
 export function isInactiveNpcStatus(status: string): boolean {
@@ -557,6 +581,9 @@ const PLAN_KEYS = [
   "planOutputExhaustedAct",
   "chapter",
   "chapterStartAct",
+  "story",
+  "storyStartChapter",
+  "storyChapters",
   "mainVacant",
   "pendingChapterEnd",
   "closeHow",
@@ -822,6 +849,9 @@ export function validateWorldSnapshot(
       rawPlan.planOutputExhaustedAct === null &&
       rawPlan.chapter === 1 &&
       rawPlan.chapterStartAct === 0 &&
+      rawPlan.story === 1 &&
+      rawPlan.storyStartChapter === 1 &&
+      rawPlan.storyChapters === 3 &&
       rawPlan.mainVacant === false &&
       rawPlan.pendingChapterEnd === null &&
       rawPlan.closeHow === null &&
@@ -911,6 +941,34 @@ export function validateWorldSnapshot(
       rawPlan.chapterStartAct > rawPlan.actCount
     ) {
       pushError(issue("plan.chapterStartAct", "plan.chapterStartAct", "Chapter start act is in the future."));
+    }
+    if (!isIntegerInRange(rawPlan.story, 1, 1_000_000_000)) {
+      pushError(issue("plan.story", "plan.story", "Story must be a positive integer."));
+    }
+    if (!isIntegerInRange(rawPlan.storyStartChapter, 1, 1_000_000_000)) {
+      pushError(
+        issue(
+          "plan.storyStartChapter",
+          "plan.storyStartChapter",
+          "Story start chapter must be a positive integer.",
+        ),
+      );
+    } else if (
+      isIntegerInRange(rawPlan.chapter, 1, 1_000_000_000) &&
+      rawPlan.storyStartChapter > rawPlan.chapter
+    ) {
+      pushError(
+        issue(
+          "plan.storyStartChapter",
+          "plan.storyStartChapter.range",
+          "Story start chapter must not be after the current chapter.",
+        ),
+      );
+    }
+    if (!isIntegerInRange(rawPlan.storyChapters, 2, 4)) {
+      pushError(
+        issue("plan.storyChapters", "plan.storyChapters", "Story chapters must be an integer from 2 to 4."),
+      );
     }
     if (typeof rawPlan.mainVacant !== "boolean") {
       pushError(issue("plan.mainVacant", "plan.mainVacant", "Main vacant must be a boolean."));
@@ -1198,6 +1256,10 @@ export function validateWorldSnapshot(
         isIntegerInRange(rawPlan.planOutputExhaustedAct, 0, 1_000_000_000)) &&
       isIntegerInRange(rawPlan.chapter, 1, 1_000_000_000) &&
       isIntegerInRange(rawPlan.chapterStartAct, 0, 1_000_000_000) &&
+      isIntegerInRange(rawPlan.story, 1, 1_000_000_000) &&
+      isIntegerInRange(rawPlan.storyStartChapter, 1, 1_000_000_000) &&
+      rawPlan.storyStartChapter <= rawPlan.chapter &&
+      isIntegerInRange(rawPlan.storyChapters, 2, 4) &&
       typeof rawPlan.mainVacant === "boolean" &&
       (rawPlan.pendingChapterEnd === null ||
         (typeof rawPlan.pendingChapterEnd === "string" &&
@@ -1221,6 +1283,9 @@ export function validateWorldSnapshot(
         planOutputExhaustedAct: rawPlan.planOutputExhaustedAct as number | null,
         chapter: rawPlan.chapter as number,
         chapterStartAct: rawPlan.chapterStartAct as number,
+        story: rawPlan.story as number,
+        storyStartChapter: rawPlan.storyStartChapter as number,
+        storyChapters: rawPlan.storyChapters as number,
         mainVacant: rawPlan.mainVacant as boolean,
         pendingChapterEnd: rawPlan.pendingChapterEnd as string | null,
         closeHow: rawPlan.closeHow as string | null,

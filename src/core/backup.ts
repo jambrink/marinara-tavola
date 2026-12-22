@@ -722,6 +722,7 @@ export function validateBackupEnvelope(
     }
     if (node.kind !== "correction" && parentSnapshot !== null) {
       const parentChapter = parentSnapshot.plan.chapter;
+      const parentStoryPlan = parentSnapshot.plan;
       if (turn.chapterEnd !== null) {
         if (turn.chapterEnd !== parentChapter || turn.stateAfter.plan.chapter !== parentChapter + 1) {
           add(
@@ -729,6 +730,31 @@ export function validateBackupEnvelope(
             "backup.chapter_end",
             "A chapter end must match the parent chapter and increment it once.",
           );
+        }
+        if (
+          turn.stateAfter.plan.story !== parentStoryPlan.story ||
+          turn.stateAfter.plan.storyStartChapter !== parentStoryPlan.storyStartChapter ||
+          turn.stateAfter.plan.storyChapters !== parentStoryPlan.storyChapters
+        ) {
+          add(
+            `turns[${index}].stateAfter.plan`,
+            "backup.story_counters",
+            "A chapter end keeps the story counters.",
+          );
+        }
+        if (turn.chapterCard !== null) {
+          const expectedStoryChapter = turn.chapterEnd - parentStoryPlan.storyStartChapter + 1;
+          if (
+            turn.chapterCard.story !== parentStoryPlan.story ||
+            turn.chapterCard.storyChapter !== expectedStoryChapter ||
+            turn.chapterCard.storyEnd !== expectedStoryChapter >= parentStoryPlan.storyChapters
+          ) {
+            add(
+              `turns[${index}].chapterCard`,
+              "backup.chapter_card",
+              "A chapter card must match the chapter-end story counters.",
+            );
+          }
         }
       } else if (turn.stateAfter.plan.chapter !== parentChapter) {
         add(

@@ -104,8 +104,8 @@ export async function runBackupStep(ctx) {
   const backupSha256 = sha256Hex(Buffer.from(backupText, "utf8"));
   const envelope = JSON.parse(backupText);
   assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
-  assert.equal(SAVE_VERSION, 13, "checkpoint save version is 13");
-  assert.equal(envelope.formatVersion, SAVE_VERSION, "backup format version is 13");
+  assert.equal(SAVE_VERSION, 14, "checkpoint save version is 14");
+  assert.equal(envelope.formatVersion, SAVE_VERSION, "backup format version is 14");
   assert.ok(
     typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
     "backup exportedAt is an ISO date string",
@@ -234,7 +234,7 @@ export async function runBackupStep(ctx) {
   };
 
   const previousEnvelope = previousSaveVersionBackup(envelope);
-  assert.equal(previousEnvelope.formatVersion, 12, "previous save version backup format is 12");
+  assert.equal(previousEnvelope.formatVersion, 13, "previous save version backup format is 13");
   assert.equal(previousEnvelope.formatVersion, SAVE_VERSION - 1, "previous save version backup format");
   assert.equal(previousEnvelope.campaign.schemaVersion, SAVE_VERSION - 1, "previous backup campaign schema");
   assert.equal(previousEnvelope.progress.schemaVersion, SAVE_VERSION - 1, "previous backup progress schema");

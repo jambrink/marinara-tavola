@@ -14,7 +14,7 @@ import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./
 import { castNpcIdsForThread } from "./cast.ts";
 import type { ReplanTrigger } from "./plan.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection } from "./setup.ts";
-import { isInactiveNpcStatus, type PlanThread, type WorldPlan } from "./world.ts";
+import { isInactiveNpcStatus, storyChapterOf, type PlanThread, type WorldPlan } from "./world.ts";
 
 // M3 prompt builders: Plan, Replan, Pitch, Guided Propose, and Guided Refine.
 // Every builder measures actual JavaScript UTF-16 .length and shares the
@@ -23,9 +23,9 @@ import { isInactiveNpcStatus, type PlanThread, type WorldPlan } from "./world.ts
 export const PLAN_SYSTEM_TEXT = [
   "You create a hidden story plan for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences. Honor the saved Story pitch and campaign setup.",
   "",
-  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string,"cast"?:[{"name":string,"reason":string,"npcId"?:string}]}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}],"traits"?:{"strengths":[string],"weakness"?:string}}',
+  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string,"cast"?:[{"name":string,"reason":string,"npcId"?:string}]}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}],"traits"?:{"strengths":[string],"weakness"?:string},"storyChapters"?:number}',
   "",
-  "- hook and opening are at most 400 characters. hook is hidden GM truth. opening is exactly one situation: the exact spot where the player character is when play starts, somewhere they would plausibly be (lodging, a queue, a stall, their own work, a meal), the concrete reason they are at that spot, taken from the setup or pitch and not only why they came to the town, and the first sign of the main thread that they can see or hear from there. The sign is at a distance or passing by. Any offer or item the pitch promises comes later, when the player approaches; nobody makes it or hands it over in the opening. Do not add other hooks. Keep every place name the Story pitch uses (town, region, landmarks) and set the opening there when the pitch names it; never rename a place the pitch already names.",
+  "- hook and opening are at most 400 characters. hook is hidden GM truth: the story's central question and its answer, which the final chapter's conclusion reveals. opening is exactly one situation: the exact spot where the player character is when play starts, somewhere they would plausibly be (lodging, a queue, a stall, their own work, a meal), the concrete reason they are at that spot, taken from the setup or pitch and not only why they came to the town, and the first sign of the main thread that they can see or hear from there. The sign is at a distance or passing by. Any offer or item the pitch promises comes later, when the player approaches; nobody makes it or hands it over in the opening. Do not add other hooks. Keep every place name the Story pitch uses (town, region, landmarks) and set the opening there when the pitch names it; never rename a place the pitch already names.",
   "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
   "- Titles and objectives are player-safe plain descriptions or names already in setup or pitch. Put new names only in the hidden lead and contact fields.",
   "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
@@ -36,6 +36,7 @@ export const PLAN_SYSTEM_TEXT = [
   "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.",
   "- traits (opening only): {strengths:[2-3 short labels], weakness?} from the player description only, such as charm, stealth, trickery. No numbers.",
   "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.",
+  "- storyChapters: 2 to 4, the chapter in which the hook is answered. The main thread's turn and conclusion are the road to that answer; later chapters pay it off and do not deepen it.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
   CHILD_SAFETY_RULE,
@@ -63,18 +64,20 @@ export const REPLAN_SYSTEM_TEXT = [
 ].join("\n");
 
 export const CHAPTER_REPLAN_SYSTEM_TEXT = [
-  "You begin the next chapter of a solo tabletop role-playing campaign at the start of a fresh act. Return one JSON object only. Do not write story or Markdown fences. Do not edit the hook or opening.",
+  "You begin the next chapter of a solo tabletop role-playing campaign at the start of a fresh act. Return one JSON object only. Do not write story or Markdown fences. Do not edit the opening.",
   "",
-  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string,"cast"?:[{"name":string,"reason":string,"npcId"?:string}]}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
+  'Shape: {"hook"?:string,"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string,"cast"?:[{"name":string,"reason":string,"npcId"?:string}]}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}],"dropped"?:[{"id":string,"outcome":string}]}',
   "",
   "- threads has 1 to 3 ordered entries. The first thread is the new main and needs title, objective, lead, secret, turn, and conclusion. To reuse an in-play side thread, return its id first; it restarts at the open stage.",
   "- Later entries keep, revise, or add side threads. For an existing later entry, an id may omit any field. An omitted or empty field keeps the old value, and an id-only entry keeps the thread's text. A new side thread needs title, objective, lead, secret, turn, and conclusion.",
   "- title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
   "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
   '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
-  "- Grow the next chapter from the closing prose and recap and the NPCs present in the chapter. Choose fresh stakes that fit what the player did.",
+  "- Grow the next chapter from the closing prose, recap, and chapter NPCs. Its main thread covers the next part of the story (a place or a day), not the next minutes. Choose stakes that fit what the player did.",
+  "- hook (optional, at most 400): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Never add an open question the old hook did not have. Omit it to keep the hook.",
   "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.",
   "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.",
+  "- To end an in-play side thread, list it in dropped with a one-line, player-safe outcome of at most 160 characters. An omitted side thread closes with no outcome.",
   "- The new main thread is a different problem that grows from the consequence of the last decision, not the open decision of the closing scene.",
   "- pressures has zero or one entry. Its name is at most 80 characters, goal and sign are at most 300, consequence is at most 400, and moves has four escalating strings of at most 300 characters each. Give one new pressure, or omit it when the chapter has no new pressure.",
   "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
@@ -737,7 +740,14 @@ export interface ChapterReplanPromptInput {
   recaps: readonly { storyPoint: number; recap: string }[];
   previousActions?: readonly { kind: TurnActActionKind; text: string }[];
   action: { kind: TurnActActionKind; text: string };
+  // Chapter cards' choice values in the current story, oldest chapter first.
+  storyChoices?: readonly { chapter: number; choice: string }[];
 }
+
+export const CHAPTER_REPLAN_PHASE_LINE = (storyChapter: number, storyChapters: number): string =>
+  storyChapter >= storyChapters
+    ? `Final chapter of this story (${storyChapter} of ${storyChapters}): the new main thread's conclusion answers the hook, and its secret is the hook's answer.`
+    : `Chapter ${storyChapter} of ${storyChapters} in this story: the new main thread answers part of the hook.`;
 
 interface ChapterReplanState {
   cut: SetupCutState;
@@ -777,6 +787,13 @@ function renderChapterReplanMessages(
   ];
   const sections: string[] = [];
   sections.push("Chapter Replan: the previous main thread closed. Begin the next chapter.");
+  sections.push(CHAPTER_REPLAN_PHASE_LINE(storyChapterOf(input.plan), input.plan.storyChapters));
+  const storyChoices = (input.storyChoices ?? []).filter((entry) => entry.choice.trim().length > 0);
+  if (storyChoices.length > 0) {
+    sections.push(
+      `Choices so far in this story: ${storyChoices.map((entry) => `chapter ${entry.chapter}: ${entry.choice}`).join("; ")}`,
+    );
+  }
   sections.push(`Story hook:\n${input.plan.hook}`);
   sections.push(
     [

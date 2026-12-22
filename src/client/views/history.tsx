@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { CHAPTER_CARD_STORY_CONTINUE_TEXT, CHAPTER_CARD_STORY_END_LABEL } from "../../core/arcs.ts";
 import {
   addSavePoint,
   getHistory,
@@ -735,6 +736,12 @@ export function HistoryView({
             data-testid="history-chapter-card"
           >
             <h5 id="tavola-history-chapter-card-heading">{selectedTurn.chapterCard.title}</h5>
+            {selectedTurn.chapterCard.storyEnd ? (
+              <>
+                <p data-testid="history-chapter-card-story-end">{CHAPTER_CARD_STORY_END_LABEL}</p>
+                <p data-testid="history-chapter-card-story-continue">{CHAPTER_CARD_STORY_CONTINUE_TEXT}</p>
+              </>
+            ) : null}
             {selectedTurn.chapterCard.choice ? (
               <p data-testid="history-chapter-card-choice">You chose: {selectedTurn.chapterCard.choice}</p>
             ) : null}
