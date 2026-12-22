@@ -3708,7 +3708,7 @@ test("Replan and chapter Replan render thread cast and the Absent people section
     { id: "npc:10", name: "Ten", status: "active", want: "Ten want" },
     { id: "npc:3", name: "Three", status: "active", nextAction: "Three next" },
     { id: "npc:1", name: "Present", status: "active", want: "Present want" },
-    { id: "npc:2", name: "Two", status: "active", want: "Two want" },
+    { id: "npc:2", name: "Two", want: "Two want" },
     { id: "npc:4", name: "Four", status: "inactive", want: "Four want", knows: ["fact"] },
     { id: "npc:5", name: "Five", status: "active", want: "Five want" },
     { id: "npc:6", name: "Six", status: "active", nextAction: "Six next" },
