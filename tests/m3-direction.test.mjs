@@ -4049,3 +4049,219 @@ test("due items survive a chapter end and due directions validate against the pa
   missingParent.counters.fact = 0;
   assert.equal(validateTurnDocument(turn, { parentSnapshot: missingParent }).ok, false);
 });
+
+test("Plan-family cast parsing is lenient, trims, caps at 3, drops unknown npcId fields, and never repairs", () => {
+  const npcs = [{ id: "npc:1" }, { id: "npc:2" }];
+  const parsed = parsePlanResponse(
+    {
+      hook: "Hook",
+      opening: "Opening",
+      threads: [
+        thread({
+          cast: [
+            { name: "  Mara  ", reason: "  Holds the key  ", npcId: "npc:2" },
+            { name: "", reason: "Empty name" },
+            { name: "x".repeat(61), reason: "Too long name" },
+            { name: "Tobin", reason: "y".repeat(201) },
+            { name: "Nell", reason: "Waits by the ferry", npcId: "npc:9" },
+            { name: "Fourth", reason: "Extra valid" },
+            { name: "Cora", reason: "Over the cap" },
+            "bad",
+          ],
+        }),
+      ],
+      pressures: [],
+    },
+    { pitch: PITCH, npcs },
+  );
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  assert.deepEqual(parsed.draft.threads[0].cast, [
+    { name: "Mara", reason: "Holds the key", npcId: "npc:2" },
+    { name: "Nell", reason: "Waits by the ferry" },
+    { name: "Fourth", reason: "Extra valid" },
+  ]);
+  assert.ok(parsed.castNotices.length >= 4);
+  assert.ok(parsed.castNotices.every((entry) => entry.code === "cast_dropped"));
+  assert.equal(
+    parsed.castNotices.some((entry) => entry.path === "threads[0].cast[4].npcId"),
+    true,
+  );
+
+  const missing = parsePlanResponse(
+    { hook: "Hook", opening: "Opening", threads: [thread()], pressures: [] },
+    { pitch: PITCH },
+  );
+  assert.equal(missing.ok, true);
+  assert.equal(missing.draft.threads[0].cast, undefined);
+  assert.equal(missing.castNotices.length, 0);
+
+  const side = parsePlanResponse(
+    {
+      hook: "Hook",
+      opening: "Opening",
+      threads: [
+        thread(),
+        thread({
+          title: "Side",
+          cast: [{ name: "Tobin", reason: "At the lock", npcId: "npc:1" }],
+        }),
+      ],
+      pressures: [],
+    },
+    { pitch: PITCH, npcs },
+  );
+  assert.equal(side.ok, true);
+  assert.deepEqual(side.draft.threads[1].cast, [{ name: "Tobin", reason: "At the lock", npcId: "npc:1" }]);
+});
+
+test("cold Replan freezes the main cast and revises or keeps side casts; chapter Replan sets new casts", () => {
+  const mainCast = [{ name: "Mara", reason: "Main reason" }];
+  const sideOld = [{ name: "Tobin", reason: "Old side reason" }];
+  const keptOld = [{ name: "Nell", reason: "Kept side reason" }];
+  const parentPlan = arcPlan({
+    actCount: 3,
+    threads: [
+      fullThread({ id: "thread:1", cast: mainCast }),
+      fullThread({ id: "thread:2", inPlay: true, cast: sideOld }),
+      fullThread({ id: "thread:3", inPlay: true, cast: keptOld }),
+    ],
+  });
+  const cold = parseReplanResponse(
+    {
+      threads: [
+        {
+          id: "thread:1",
+          title: "Changed main",
+          objective: "Objective",
+          lead: "Lead",
+          cast: [{ name: "Wrong", reason: "Frozen" }],
+        },
+        {
+          id: "thread:2",
+          title: "Side 2",
+          objective: "Objective",
+          lead: "Lead",
+          cast: [
+            { name: "Replaced", reason: "New side reason", npcId: "npc:1" },
+            { name: "Unknown link", reason: "Drops the id", npcId: "npc:9" },
+          ],
+        },
+        {
+          id: "thread:3",
+          title: "Side 3",
+          objective: "Objective",
+          lead: "Lead",
+        },
+      ],
+    },
+    {
+      plan: parentPlan,
+      quests: [],
+      counters: { npc: 1, quest: 0, pressure: 0, fact: 0, thread: 3 },
+      actCount: 4,
+      trigger: "cold",
+      npcs: [{ id: "npc:1" }],
+    },
+  );
+  assert.equal(cold.ok, true, JSON.stringify(cold));
+  const coldThreads = cold.application.plan.threads;
+  assert.deepEqual(coldThreads[0].cast, mainCast);
+  assert.equal(coldThreads[0].title, "Main thread");
+  assert.deepEqual(coldThreads[1].cast, [
+    { name: "Replaced", reason: "New side reason", npcId: "npc:1" },
+    { name: "Unknown link", reason: "Drops the id" },
+  ]);
+  assert.deepEqual(coldThreads[2].cast, keptOld);
+  assert.equal(cold.application.notices.length, 1);
+  assert.equal(cold.application.notices[0].code, "cast_dropped");
+
+  const chapterParent = arcPlan({
+    mainVacant: true,
+    actCount: 5,
+    threads: [
+      fullThread({ id: "thread:2", inPlay: true, cast: [{ name: "Old main", reason: "Old" }] }),
+      fullThread({ id: "thread:3", inPlay: true, cast: [{ name: "Old side", reason: "Old" }] }),
+    ],
+  });
+  const chapter = parseChapterReplanResponse(
+    {
+      threads: [
+        {
+          id: "thread:2",
+          title: "New main",
+          objective: "Objective",
+          lead: "Lead",
+          secret: "Secret",
+          turn: "Turn",
+          conclusion: "Conclusion",
+          cast: [{ name: "New main face", reason: "Leads the chapter", npcId: "npc:1" }],
+        },
+        {
+          id: "thread:3",
+          cast: [{ name: "New side face", reason: "Revises the side" }],
+        },
+        {
+          title: "New side",
+          objective: "Objective",
+          lead: "Lead",
+          secret: "Secret",
+          turn: "Turn",
+          conclusion: "Conclusion",
+          cast: [{ name: "Fresh face", reason: "At the gate" }],
+        },
+      ],
+      pressures: [],
+    },
+    {
+      plan: chapterParent,
+      counters: { npc: 1, quest: 0, pressure: 0, fact: 0, thread: 3 },
+      actCount: 6,
+      npcs: [{ id: "npc:1" }],
+    },
+  );
+  assert.equal(chapter.ok, true, JSON.stringify(chapter));
+  const chapterThreads = chapter.application.plan.threads;
+  assert.deepEqual(chapterThreads[0].cast, [
+    { name: "New main face", reason: "Leads the chapter", npcId: "npc:1" },
+  ]);
+  assert.deepEqual(chapterThreads[1].cast, [{ name: "New side face", reason: "Revises the side" }]);
+  assert.equal(chapterThreads[2].id, "thread:4");
+  assert.deepEqual(chapterThreads[2].cast, [{ name: "Fresh face", reason: "At the gate" }]);
+  assert.equal(chapterThreads[0].title, "New main");
+});
+
+test("finale idle acts reset when a present NPC is linked by a cast npcId", () => {
+  const plan = arcPlan({
+    threads: [
+      fullThread({
+        id: "thread:1",
+        stage: "finale",
+        stageAct: 22,
+        conclusionDeliveredAct: 22,
+        cast: [{ name: "Mara", reason: "At the dock", npcId: "npc:1" }],
+      }),
+    ],
+    actCount: 30,
+    closingDirectionAct: 30,
+    finaleIdleActs: 2,
+  });
+  const npcs = [{ id: "npc:1", name: "Mara", knownToPlayer: true, status: "active" }];
+  const presentParent = arcSnapshot(plan, {
+    storyPoint: 31,
+    counters: { npc: 1 },
+    npcs,
+    scene: { location: "Dock", presentIds: ["player", "npc:1"] },
+  });
+  const present = reduceArc(presentParent, arcResponse());
+  assert.equal(present.ok, true, JSON.stringify(present));
+  assert.equal(present.snapshot.plan.finaleIdleActs, 0);
+  const absentParent = arcSnapshot(plan, {
+    storyPoint: 31,
+    counters: { npc: 1 },
+    npcs,
+    scene: { location: "Dock", presentIds: ["player"] },
+  });
+  const absent = reduceArc(absentParent, arcResponse());
+  assert.equal(absent.ok, true, JSON.stringify(absent));
+  assert.equal(absent.snapshot.plan.finaleIdleActs, 3);
+});

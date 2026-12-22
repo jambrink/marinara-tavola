@@ -783,3 +783,52 @@ test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active f
   assert.equal(fitted.trimmed, true);
   assert.ok(fitted.length <= 160000);
 });
+
+test("world snapshot validation enforces thread cast bounds and existing NPC links", () => {
+  const base = createEmptyWorldSnapshot({ rngKey: RNG, storyPoint: 2, rulesVersion: SAVE_VERSION });
+  base.counters = { npc: 1, quest: 0, pressure: 0, fact: 0, thread: 1 };
+  base.npcs = [{ id: "npc:1", name: "Mara", knownToPlayer: true, status: "active" }];
+  base.plan = {
+    ...base.plan,
+    hook: "Hook",
+    opening: "Opening",
+    actCount: 1,
+    threads: [
+      {
+        id: "thread:1",
+        title: "T",
+        objective: "O",
+        lead: "L",
+        secret: "S",
+        turn: "T",
+        conclusion: "C",
+        cast: [{ name: "Mara", reason: "At the dock", npcId: "npc:1" }],
+        stage: "open",
+        stageAct: 0,
+        lastPushAct: 0,
+        conclusionDeliveredAct: 0,
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        addedAct: 0,
+        pushes: 0,
+        inPlay: false,
+      },
+    ],
+  };
+  base.scene = { location: "Dock", presentIds: ["player"] };
+  assert.equal(validateWorldSnapshot(base).ok, true);
+
+  const cases = [
+    ["four entries", Array.from({ length: 4 }, () => ({ name: "Mara", reason: "At the dock" }))],
+    ["61-character name", [{ name: "x".repeat(61), reason: "At the dock" }]],
+    ["201-character reason", [{ name: "Mara", reason: "y".repeat(201) }]],
+    ["unknown npcId", [{ name: "Mara", reason: "At the dock", npcId: "npc:9" }]],
+    ["blank name", [{ name: "   ", reason: "At the dock" }]],
+  ];
+  for (const [name, cast] of cases) {
+    const candidate = structuredClone(base);
+    candidate.plan.threads[0].cast = cast;
+    const result = validateWorldSnapshot(candidate);
+    assert.equal(result.ok, false, name);
+  }
+});

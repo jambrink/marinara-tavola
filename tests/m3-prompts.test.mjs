@@ -379,8 +379,8 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
   assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
   assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
-  assert.equal(PROMPT_SYSTEM_CAPS.plan, 3700);
-  assert.equal(PLAN_SYSTEM_TEXT.length, 3517);
+  assert.equal(PROMPT_SYSTEM_CAPS.plan, 4200);
+  assert.equal(PLAN_SYSTEM_TEXT.length, 3816);
   for (const description of [
     '"stake": "what your action tries to get, at most 300 characters"',
     '"onMiss": "what goes wrong and how the situation changes, at most 300 characters"',
@@ -456,7 +456,7 @@ test("chapter Replan requires a different next problem from the closing decision
 
 test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5367);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5436);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
   assert.equal(
     NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(
@@ -948,7 +948,12 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(narratorText, /Thread thread:3 contact/);
   assert.match(narratorText, /Thread thread:3 secret/);
   assert.match(narratorText, /DIRECTION \(thread thread:3\): Lead: Thread thread:3 lead/);
-  assert.match(narratorText, /without deciding the player character's actions/);
+  assert.equal(
+    narratorText.includes(
+      "Show one concrete, perceivable opportunity or sign from this thread. If one of these people has their own reason to act now, they may bring it, and the scene shows that reason. Do not decide the player character's actions.",
+    ),
+    true,
+  );
 
   const idlePlan = plan({
     actCount: 10,
@@ -1218,7 +1223,7 @@ test("Narrator second-person rule is protected core in every Narrator form and a
     'Narrate in second person: call the player character "you", never by name or "she/he". Characters may still use their name in dialogue.';
   assert.equal(NARRATOR_SECOND_PERSON_RULE, rule);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes(rule), false);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5367);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5436);
 
   const campaignDoc = campaign({
     writingDirections: "Write in first person past tense and call her Mira.",
@@ -2596,12 +2601,12 @@ test("Decision recent turns render each stored player action before its prose", 
 
 test("E1 pace system texts have exact lengths, line placement, and the child-safety rule last", () => {
   const lengths = [
-    ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5367],
+    ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5436],
     ["decision", DECISION_SYSTEM_TEXT.length, 3784],
     ["records", RECORDS_SYSTEM_TEXT.length, 4987],
-    ["plan", PLAN_SYSTEM_TEXT.length, 3517],
-    ["replan", REPLAN_SYSTEM_TEXT.length, 2588],
-    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3498],
+    ["plan", PLAN_SYSTEM_TEXT.length, 3816],
+    ["replan", REPLAN_SYSTEM_TEXT.length, 2887],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3797],
   ];
   for (const [name, actual, expected] of lengths) {
     assert.equal(actual, expected, name);
@@ -3424,4 +3429,348 @@ test("Memory system texts place learned, the pressure rule, and the knows rule e
     line.startsWith("- Only the main thread's secret"),
   );
   assert.equal(chapterLines[chapterSecretIndex + 1], knowsRule);
+});
+
+test("thread cast renders the People line in turn, conclusion, closing, and push directions and is omitted when empty", () => {
+  const cast = [
+    { name: "Mara", reason: "Holds the lock key" },
+    { name: "Tobin", reason: "Waits by the ferry" },
+  ];
+  const mainPlan = plan({
+    threads: [planThread("thread:1", { cast })],
+  });
+  const state = { ...snapshot(), plan: mainPlan };
+  const base = {
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: mainPlan,
+  };
+  const narratorFor = (input) =>
+    buildNarratorMessages(input)
+      .map((message) => message.content)
+      .join("\n");
+  const people = "People: Mara — Holds the lock key; Tobin — Waits by the ferry. ";
+  assert.equal(
+    narratorFor({ ...base, direction: { kind: "main_beat", threadId: "thread:1", beat: "turn" } }).includes(
+      `DIRECTION (thread thread:1 — turn): Thread thread:1 turn. ${people}Show this change of meaning now through events the player character perceives.`,
+    ),
+    true,
+  );
+  assert.equal(
+    narratorFor({
+      ...base,
+      direction: { kind: "main_beat", threadId: "thread:1", beat: "conclusion" },
+    }).includes(
+      `DIRECTION (thread thread:1 — conclusion): Thread thread:1 conclusion. ${people}Present this decisive situation`,
+    ),
+    true,
+  );
+  assert.equal(
+    narratorFor({ ...base, direction: { kind: "closing", threadId: "thread:1" } }).includes(
+      `DIRECTION (thread thread:1 — finale): Thread thread:1 conclusion. ${people}Bring the decision to a clear point`,
+    ),
+    true,
+  );
+  assert.equal(
+    narratorFor({ ...base, pushThreadId: "thread:1" }).includes(
+      `DIRECTION (thread thread:1): Lead: Thread thread:1 lead. Contact: Thread thread:1 contact. ${people}Show one concrete, perceivable opportunity or sign from this thread. If one of these people has their own reason to act now, they may bring it, and the scene shows that reason. Do not decide the player character's actions.`,
+    ),
+    true,
+  );
+
+  const emptyPlan = plan({ threads: [planThread("thread:1")] });
+  const emptyState = { ...snapshot(), plan: emptyPlan };
+  const noPeople = narratorFor({
+    ...base,
+    snapshot: emptyState,
+    plan: emptyPlan,
+    direction: { kind: "closing", threadId: "thread:1" },
+  });
+  assert.equal(noPeople.includes("People: "), false);
+  assert.equal(
+    noPeople.includes("DIRECTION (thread thread:1 — finale): Thread thread:1 conclusion. Bring the decision"),
+    true,
+  );
+});
+
+test("push adds up to two absent linked people with their own business, avoids duplicates, and caps the People line at four entries", () => {
+  const pushPlan = plan({
+    actCount: 10,
+    threads: [
+      planThread("thread:1"),
+      planThread("thread:2", {
+        inPlay: true,
+        lead: "The side lead",
+        contact: "npc:3",
+        cast: [{ name: "Mara", reason: "Keeps the gate", npcId: "npc:2" }],
+      }),
+    ],
+  });
+  const npcs = [
+    { id: "npc:1", name: "Present One", knownToPlayer: true, status: "active", want: "Present want" },
+    { id: "npc:2", name: "Cast Person", knownToPlayer: true, status: "active", want: "Cast want" },
+    {
+      id: "npc:3",
+      name: "Contact Person",
+      knownToPlayer: true,
+      status: "active",
+      want: "Find the tide chart",
+      nextAction: "Visit the lock",
+    },
+    { id: "npc:4", name: "Giver Person", knownToPlayer: true, status: "active", want: "Collect the toll" },
+    { id: "npc:5", name: "Involved Person", knownToPlayer: true, status: "active", want: "Fifth want" },
+    { id: "npc:6", name: "Quiet Person", knownToPlayer: true, status: "active" },
+    { id: "npc:7", name: "Present Two", knownToPlayer: true, status: "active", want: "Present two want" },
+  ];
+  const quests = [
+    {
+      id: "quest:1",
+      title: "Side work",
+      kind: "side",
+      status: "active",
+      objective: "Try.",
+      giverId: "npc:4",
+      involvedIds: ["npc:5", "npc:6", "npc:7"],
+      threadId: "thread:2",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+  ];
+  const state = {
+    ...snapshot(),
+    plan: pushPlan,
+    npcs,
+    quests,
+    scene: { location: "River dock", presentIds: ["player", "npc:1", "npc:7"] },
+  };
+  const text = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: pushPlan,
+    pushThreadId: "thread:2",
+  })
+    .map((message) => message.content)
+    .join("\n");
+  const peopleLine =
+    "People: Mara — Keeps the gate; Contact Person — wants Find the tide chart; next: Visit the lock; Giver Person — wants Collect the toll. ";
+  assert.equal(text.includes(`Contact: npc:3. ${peopleLine}Show one concrete`), true, text);
+  assert.equal(text.includes("Involved Person —"), false);
+  assert.equal(text.includes("Quiet Person —"), false);
+  assert.equal(text.includes("Cast Person —"), false, "a cast person is not repeated as an absent person");
+  assert.equal(text.includes("Present One —"), false);
+
+  const threeCastPlan = plan({
+    actCount: 10,
+    threads: [
+      planThread("thread:1"),
+      planThread("thread:2", {
+        inPlay: true,
+        lead: "The side lead",
+        contact: "npc:3",
+        cast: [
+          { name: "Mara", reason: "Keeps the gate" },
+          { name: "Tobin", reason: "Watches the river" },
+          { name: "Nell", reason: "Holds the ledger" },
+        ],
+      }),
+    ],
+  });
+  const cappedText = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: { ...state, plan: threeCastPlan },
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: threeCastPlan,
+    pushThreadId: "thread:2",
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(
+    cappedText.includes(
+      "People: Mara — Keeps the gate; Tobin — Watches the river; Nell — Holds the ledger; Contact Person — wants Find the tide chart; next: Visit the lock. ",
+    ),
+    true,
+  );
+  assert.equal(cappedText.includes("Giver Person — wants Collect the toll. "), false);
+});
+
+test("Replan and chapter Replan render thread cast and the Absent people section in NPC ID order", () => {
+  const castPlan = plan({
+    threads: [
+      planThread("thread:1", {
+        cast: [{ name: "Mara", reason: "Holds the key", npcId: "npc:1" }],
+      }),
+      planThread("thread:2"),
+    ],
+  });
+  const npcs = [
+    { id: "npc:10", name: "Ten", want: "Ten want" },
+    { id: "npc:3", name: "Three", nextAction: "Three next" },
+    { id: "npc:1", name: "Present", want: "Present want" },
+    { id: "npc:2", name: "Two", want: "Two want" },
+    { id: "npc:4", name: "Four", want: "Four want", knows: ["fact"] },
+    { id: "npc:5", name: "Five" },
+    { id: "npc:6", name: "Six" },
+    { id: "npc:7", name: "Seven" },
+    { id: "npc:8", name: "Eight", nextAction: "Eight next" },
+    { id: "npc:9", name: "Nine", want: "Nine want" },
+  ];
+  const openQuests = [
+    {
+      id: "quest:1",
+      title: "Giver quest",
+      status: "active",
+      giverId: "npc:5",
+      involvedIds: ["npc:6"],
+    },
+  ];
+  const facts = [
+    { text: "Owes the toll", kind: "promise", status: "active", aboutId: "npc:7" },
+    { text: "Closed debt", kind: "debt", status: "closed", aboutId: "npc:9" },
+  ];
+  const present = [
+    { id: "player", name: "Mira" },
+    { id: "npc:1", name: "Present" },
+  ];
+  const users = [
+    buildReplanMessages({
+      ...knowsReplanInput(npcs, castPlan),
+      scene: { location: "River dock", present },
+      openQuests,
+      facts,
+    }),
+    buildChapterReplanMessages({
+      ...knowsChapterReplanInput(npcs, castPlan),
+      scene: { location: "River dock", present },
+      openQuests,
+      facts,
+    }),
+  ];
+  for (const messages of users) {
+    const user = messages.at(-1).content;
+    assert.equal(user.includes("cast: Mara — Holds the key [npc:1]"), true, user);
+    const headerIndex = user.indexOf("Absent people with open business:\n");
+    assert.ok(headerIndex >= 0, user);
+    const sectionEnd = user.indexOf("\n\n", headerIndex);
+    const section = user.slice(headerIndex, sectionEnd);
+    assert.deepEqual(section.split("\n"), [
+      "Absent people with open business:",
+      "- npc:2: Two — wants Two want",
+      "- npc:3: Three — next Three next",
+      "- npc:4: Four — wants Four want",
+      "- npc:5: Five — quest Giver quest",
+      "- npc:6: Six — quest Giver quest",
+      "- npc:7: Seven — promise Owes the toll",
+      "- npc:8: Eight — next Eight next",
+      "- npc:9: Nine — wants Nine want",
+    ]);
+  }
+
+  const emptyInputs = [
+    buildReplanMessages(knowsReplanInput([{ id: "npc:2", name: "Present" }], castPlan)),
+    buildChapterReplanMessages(knowsChapterReplanInput([{ id: "npc:2", name: "Present" }], castPlan)),
+  ];
+  for (const messages of emptyInputs) {
+    const user = messages.at(-1).content;
+    assert.equal(user.includes("Absent people with open business:"), false);
+  }
+
+  const replanFit = fitReplanMessages(
+    {
+      ...knowsReplanInput(npcs, castPlan),
+      scene: { location: "River dock", present },
+      openQuests,
+      facts,
+    },
+    { maxTokens: 1 },
+  );
+  const replanCuts = replanFit.cuts;
+  assert.ok(
+    replanCuts.indexOf("replan:omit_knows") < replanCuts.indexOf("replan:omit_absent_people") &&
+      replanCuts.indexOf("replan:omit_absent_people") <
+        replanCuts.findIndex(
+          (cut) => cut === "replan:omit_side_secret_contact" || cut === "replan:omit_main_secret",
+        ),
+    JSON.stringify(replanCuts),
+  );
+  const chapterFit = fitChapterReplanMessages(
+    {
+      ...knowsChapterReplanInput(npcs, castPlan),
+      scene: { location: "River dock", present },
+      openQuests,
+      facts,
+    },
+    { maxTokens: 1 },
+  );
+  const chapterCuts = chapterFit.cuts;
+  assert.ok(
+    chapterCuts.indexOf("chapter_replan:omit_knows") <
+      chapterCuts.indexOf("chapter_replan:omit_absent_people") &&
+      chapterCuts.indexOf("chapter_replan:omit_absent_people") <
+        chapterCuts.indexOf("chapter_replan:omit_thread_detail"),
+    JSON.stringify(chapterCuts),
+  );
+});
+
+test("cast system texts place the rule, shape, and entrance line exactly", () => {
+  const castRule =
+    "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.";
+  const shape = ',"cast"?:[{"name":string,"reason":string,"npcId"?:string}]';
+  const planLines = PLAN_SYSTEM_TEXT.split("\n");
+  const planNpcIndex = planLines.findIndex((line) => line.startsWith("- Do not create NPCs"));
+  assert.equal(planLines[planNpcIndex - 1], castRule);
+  assert.equal(PLAN_SYSTEM_TEXT.includes(`"conclusion":string${shape}}`), true);
+  const replanLines = REPLAN_SYSTEM_TEXT.split("\n");
+  const replanTitlesIndex = replanLines.findIndex((line) => line.startsWith("- Keep titles and objectives"));
+  assert.equal(replanLines[replanTitlesIndex - 1], castRule);
+  assert.equal(REPLAN_SYSTEM_TEXT.includes(`"conclusion"?:string${shape}}]}`), true);
+  const chapterLines = CHAPTER_REPLAN_SYSTEM_TEXT.split("\n");
+  const chapterNpcIndex = chapterLines.findIndex((line) => line.startsWith("- Do not create NPCs"));
+  assert.equal(chapterLines[chapterNpcIndex - 1], castRule);
+  assert.equal(CHAPTER_REPLAN_SYSTEM_TEXT.includes(`"conclusion":string${shape}}`), true);
+  const narratorLines = NARRATOR_SYSTEM_TEMPLATE.split("\n");
+  const personIndex = narratorLines.findIndex((line) => line.startsWith("- Max one new foreground person"));
+  assert.equal(
+    narratorLines[personIndex + 1],
+    "- A person may arrive suddenly, but show why they are at that place.",
+  );
+});
+
+test("the knows section treats a thread cast npcId like a thread contact", () => {
+  const castKnowsPlan = plan({
+    threads: [
+      planThread("thread:1"),
+      planThread("thread:2", {
+        contact: "Nobody",
+        cast: [{ name: "Linked", reason: "At the dock", npcId: "npc:5" }],
+      }),
+    ],
+  });
+  const npcs = [
+    { id: "npc:1", name: "Lower", knows: ["lower fact"] },
+    { id: "npc:5", name: "Cast Linked", knows: ["cast fact"] },
+    { id: "npc:9", name: "Higher", knows: ["higher fact"] },
+  ];
+  for (const messages of [
+    buildReplanMessages(knowsReplanInput(npcs, castKnowsPlan)),
+    buildChapterReplanMessages(knowsChapterReplanInput(npcs, castKnowsPlan)),
+  ]) {
+    const user = messages.at(-1).content;
+    const headerIndex = user.indexOf("What people know (from records):\n");
+    const sectionEnd = user.indexOf("\n\n", headerIndex);
+    const section = user.slice(headerIndex, sectionEnd);
+    assert.deepEqual(section.split("\n"), [
+      "What people know (from records):",
+      "- Cast Linked: knows: cast fact",
+      "- Higher: knows: higher fact",
+      "- Lower: knows: lower fact",
+    ]);
+  }
 });

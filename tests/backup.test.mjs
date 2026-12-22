@@ -1410,6 +1410,13 @@ test("opening regeneration copy helpers clone plan and pressure data and reject 
   assert.notEqual(copiedPlan.threads[0], openingTurn.stateAfter.plan.threads[0]);
   copiedPlan.threads[0].title = "Changed";
   assert.notEqual(openingTurn.stateAfter.plan.threads[0].title, "Changed");
+  const withCast = structuredClone(openingTurn);
+  withCast.stateAfter.plan.threads[0].cast = [{ name: "Mara", reason: "At the dock" }];
+  const copiedCast = copiedOpeningPlanForTarget(withCast);
+  assert.deepEqual(copiedCast.threads[0].cast, [{ name: "Mara", reason: "At the dock" }]);
+  assert.notEqual(copiedCast.threads[0].cast, withCast.stateAfter.plan.threads[0].cast);
+  copiedCast.threads[0].cast[0].reason = "Changed";
+  assert.equal(withCast.stateAfter.plan.threads[0].cast[0].reason, "At the dock");
   assert.equal(copiedOpeningPlanForTarget(actTurn), null);
 
   const originalPressure = openingTurn.operations.pressures.find((op) => op.op === "create");
@@ -1913,4 +1920,27 @@ test("backup round-trips knows and refuses 9 items or a 121-code-point item", ()
     ),
     JSON.stringify(longResult.errors),
   );
+});
+
+test("backup import refuses thread cast bounds and unknown cast NPC ids", () => {
+  const { openingTurn } = buildFixture();
+  const npcId = openingTurn.stateAfter.npcs[0]?.id;
+  const invalidCases = [
+    ["four entries", Array.from({ length: 4 }, () => ({ name: "Mara", reason: "At the dock" }))],
+    ["61-character name", [{ name: "x".repeat(61), reason: "At the dock" }]],
+    ["201-character reason", [{ name: "Mara", reason: "y".repeat(201) }]],
+    ["unknown npcId", [{ name: "Mara", reason: "At the dock", npcId: "npc:999" }]],
+  ];
+  for (const [name, cast] of invalidCases) {
+    const turn = structuredClone(openingTurn);
+    turn.stateAfter.plan.threads[0].cast = cast;
+    const result = validateBackupEnvelope(backupFor([turn]), { sha256 });
+    assert.equal(result.ok, false, name);
+  }
+  const valid = structuredClone(openingTurn);
+  valid.stateAfter.plan.threads[0].cast = [
+    { name: "Mara", reason: "At the dock", ...(npcId !== undefined ? { npcId } : {}) },
+  ];
+  const validated = validateBackupEnvelope(backupFor([valid]), { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
 });
