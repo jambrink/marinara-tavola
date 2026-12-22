@@ -284,6 +284,7 @@ export interface KnowsPromptNpc {
   name?: string | null;
   status?: string;
   role?: string | null;
+  knownToPlayer?: boolean;
   knows?: readonly string[];
   want?: string | null;
   nextAction?: string | null;
@@ -1057,7 +1058,8 @@ export const STORY_PLAN_OPEN_QUESTS_HEADER = "Open quests:";
 export const STORY_PLAN_OLD_THREADS_HEADER = "Old side threads:";
 
 // Known people: present first, then open-quest givers and involved people,
-// then the highest NPC id. Each line carries the NPC id, role, and want.
+// then the highest NPC id. Inactive NPCs are skipped. Each line carries the
+// NPC id, role, and want; an unmet NPC is marked (not met).
 function renderStoryPeopleLines(
   npcs: readonly KnowsPromptNpc[] | undefined,
   presentIds: readonly string[],
@@ -1073,6 +1075,7 @@ function renderStoryPeopleLines(
     for (const id of quest.involvedIds ?? []) questPeople.add(id);
   }
   const ordered = npcs
+    .filter((npc) => npc.status === undefined || !isInactiveNpcStatus(npc.status))
     .map((npc) => ({
       npc,
       tier: presentOrder.has(npc.id) ? 0 : questPeople.has(npc.id) ? 1 : 2,
@@ -1089,7 +1092,7 @@ function renderStoryPeopleLines(
     .slice(0, limit);
   const lines = ordered.map(({ npc }) => {
     const name = npc.name?.trim() ?? "";
-    const label = name.length > 0 ? name : npc.id;
+    const label = `${name.length > 0 ? name : npc.id}${npc.knownToPlayer === false ? " (not met)" : ""}`;
     const parts: string[] = [];
     const role = npc.role?.trim() ?? "";
     if (role.length > 0) parts.push(`role: ${role}`);

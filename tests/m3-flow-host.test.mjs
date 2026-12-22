@@ -4594,3 +4594,242 @@ test("a scripted host flow runs a Story Plan after story end with the new_story 
   assert.deepEqual(regenTurn.stateAfter.plan, storyTurn.stateAfter.plan);
   assert.deepEqual(regenTurn.direction, { kind: "new_story" });
 });
+
+test("a regenerated chapter Replan act keeps the same left-behind notices from the stored copy", async (t) => {
+  const plan = twoThreadPlan();
+  const replanCalls = [];
+  const records = autoFinaleRecords({
+    normalRecap: "The ferryman looks up.",
+    closeRecap: "Chapter one ends.",
+  });
+  const replan = (messages) => {
+    replanCalls.push(messages);
+    const text = messages.map((message) => message.content).join("\n");
+    if (!/Chapter Replan:/u.test(text)) return { content: "not json", finishReason: "stop" };
+    return responseOk({
+      threads: [
+        {
+          title: "Next chapter main",
+          objective: "Follow the storm.",
+          lead: "A harbor bell",
+          contact: "The ferryman",
+          secret: "HIDDEN_NEXT_SECRET",
+          turn: "HIDDEN_NEXT_TURN",
+          conclusion: "HIDDEN_NEXT_CONCLUSION",
+        },
+      ],
+      pressures: [],
+      dropped: [{ id: "thread:2", outcome: "The side road closes." }],
+    });
+  };
+  const narrator = (messages) =>
+    proseReply(
+      /^# Your job\n\nOPENING$/mu.test(lastUser(messages))
+        ? "Rain falls on the river city."
+        : "The ferryman looks up.",
+    );
+  const { chat, counts } = makeChat({
+    plan: [responseOk(plan)],
+    replan: [replan],
+    records: [records],
+    narrator: [narrator],
+    decision: [decisionReply(null)],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const openingRecord = host.documents.peek(opening.turnId);
+  const openingData = structuredClone(openingRecord.data);
+  openingData.stateAfter.plan.threads[0].stage = "finale";
+  openingData.stateAfter.plan.threads[1].inPlay = true;
+  const updatedOpening = await host.documents.store.update({
+    id: opening.turnId,
+    packageId: "tavola",
+    expectedRevision: openingRecord.revision,
+    name: openingRecord.name,
+    description: openingRecord.description,
+    data: openingData,
+    updatedAt: openingRecord.updatedAt,
+  });
+  assert.notEqual(updatedOpening, null);
+
+  const closing = await commitAct(host, campaignId, "req-drop-close", opening.requestId, {
+    kind: "do",
+    text: "Close the main thread.",
+  });
+  assert.equal(host.documents.peek(closing.turnId).data.chapterEnd, null);
+  const aftermath = await commitAct(host, campaignId, "req-drop-aftermath", closing.requestId, {
+    kind: "do",
+    text: "Aftermath.",
+  });
+  assert.equal(host.documents.peek(aftermath.turnId).data.chapterEnd, 1);
+  const chapterAct = await commitAct(host, campaignId, "req-drop-chapter", aftermath.requestId, {
+    kind: "do",
+    text: "Begin chapter 2.",
+  });
+  const chapterTurn = host.documents.peek(chapterAct.turnId).data;
+  assert.equal(chapterTurn.chapterReplanCopy?.mode, "replan");
+  assert.deepEqual(chapterTurn.chapterReplanCopy?.dropped, [
+    { id: "thread:2", outcome: "The side road closes." },
+  ]);
+  const originalNotices = chapterTurn.notices
+    .filter((notice) => notice.code === "thread_left_behind")
+    .map((notice) => notice.message);
+  assert.deepEqual(originalNotices, ["Left behind: Side thread: The side road closes."]);
+  assert.equal(replanCalls.length, 1);
+
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-drop-regen",
+    chapterTurn.id,
+    chapterTurn.requestId,
+  );
+  const regenTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(counts.replan, 1, "regenerated chapter Replan makes no new call");
+  assert.equal(regenTurn.planCall, null);
+  assert.deepEqual(
+    regenTurn.notices
+      .filter((notice) => notice.code === "thread_left_behind")
+      .map((notice) => notice.message),
+    originalNotices,
+  );
+});
+
+test("a Roll or Back off resolving a deferred chapter end in the final story chapter sends STORY END once and marks storyEnd", async (t) => {
+  for (const kind of ["roll", "back_off"]) {
+    const records = (messages) => {
+      const user = messages.map((message) => message.content).join("\n");
+      if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+      if (/Turn type:\s*(roll|back off)/u.test(user)) {
+        return recordsReply({ recap: "The end resolves." });
+      }
+      const finale = /- (thread:\d+): [^\n]*\(finale\)/u.exec(user);
+      if (finale) {
+        return recordsReply({
+          recap: "The chapter ends.",
+          closedThreads: [finale[1]],
+          usedComplication: false,
+        });
+      }
+      return recordsReply({ recap: "The ferryman answers." });
+    };
+    const decision = (messages) => {
+      const text = messages.map((message) => message.content).join("\n");
+      return text.includes("PLAYER ACTION (Do): Start the final check.")
+        ? decisionCheckReply({ tier: "risky" })
+        : decisionReply(null);
+    };
+    const replan = (messages) => {
+      const text = messages.map((message) => message.content).join("\n");
+      if (!/Chapter Replan:/u.test(text)) return { content: "not json", finishReason: "stop" };
+      return responseOk({
+        threads: [
+          {
+            title: "Final main",
+            objective: "Answer the hook.",
+            lead: "A bell tower",
+            contact: "The ferryman",
+            secret: "HIDDEN_FINAL_SECRET",
+            turn: "HIDDEN_FINAL_TURN",
+            conclusion: "HIDDEN_FINAL_CONCLUSION",
+          },
+        ],
+        pressures: [],
+      });
+    };
+    const narrator = (messages) =>
+      proseReply(
+        /^# Your job\n\nOPENING$/mu.test(lastUser(messages))
+          ? "Rain falls on the river city."
+          : "The story goes on.",
+      );
+    const { chat } = makeChat({
+      plan: [responseOk(defaultPlan({ storyChapters: 2 }))],
+      replan: [replan],
+      records: [records],
+      decision: [decision],
+      narrator: [narrator],
+    });
+    const host = await createHost(t, {
+      "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 },
+    });
+    const created = await createCampaign(host);
+    const campaignId = created.campaign.id;
+    const opening = await openCampaign(host, campaignId);
+    const openingRecord = host.documents.peek(opening.turnId);
+    const openingData = structuredClone(openingRecord.data);
+    openingData.stateAfter.plan.threads[0].stage = "finale";
+    const updatedOpening = await host.documents.store.update({
+      id: opening.turnId,
+      packageId: "tavola",
+      expectedRevision: openingRecord.revision,
+      name: openingRecord.name,
+      description: openingRecord.description,
+      data: openingData,
+      updatedAt: openingRecord.updatedAt,
+    });
+    assert.notEqual(updatedOpening, null, kind);
+
+    const closing = await commitAct(host, campaignId, `req-defer-close-${kind}`, opening.requestId, {
+      kind: "do",
+      text: "Close the first chapter.",
+    });
+    assert.equal(host.documents.peek(closing.turnId).data.chapterEnd, null, kind);
+    const aftermath = await commitAct(host, campaignId, `req-defer-aftermath-${kind}`, closing.requestId, {
+      kind: "do",
+      text: "Aftermath.",
+    });
+    assert.equal(host.documents.peek(aftermath.turnId).data.chapterEnd, 1, kind);
+    const chapterAct = await commitAct(host, campaignId, `req-defer-chapter-${kind}`, aftermath.requestId, {
+      kind: "do",
+      text: "Begin chapter two.",
+    });
+    const chapterTurn = host.documents.peek(chapterAct.turnId).data;
+    assert.equal(chapterTurn.chapterReplanCopy?.mode, "replan", kind);
+    assert.equal(chapterTurn.stateAfter.plan.storyChapters, 2, kind);
+
+    await updateStoredTurn(host, chapterAct.turnId, (turn) => {
+      turn.stateAfter.plan.threads[0].stage = "finale";
+    });
+    const closeFinal = await commitAct(
+      host,
+      campaignId,
+      `req-defer-final-close-${kind}`,
+      chapterAct.requestId,
+      { kind: "do", text: "Close the final thread." },
+    );
+    const closeFinalTurn = host.documents.peek(closeFinal.turnId).data;
+    assert.equal(closeFinalTurn.chapterEnd, null, kind);
+    assert.equal(closeFinalTurn.stateAfter.plan.pendingChapterEnd, "thread:2", kind);
+    const checkAct = await commitAct(host, campaignId, `req-defer-check-${kind}`, closeFinal.requestId, {
+      kind: "do",
+      text: "Start the final check.",
+    });
+    const checkTurn = host.documents.peek(checkAct.turnId).data;
+    assert.equal(checkTurn.chapterEnd, null, kind);
+    assert.equal(checkTurn.stateAfter.plan.pendingChapterEnd, "thread:2", kind);
+    const pending = checkTurn.stateAfter.pendingCheck;
+    assert.notEqual(pending, null, kind);
+    const narratorBefore = narratorPromptTexts(host).length;
+    const resolved =
+      kind === "roll"
+        ? await commitRoll(host, campaignId, `req-defer-roll-${kind}`, checkAct.requestId, pending.id)
+        : await commitBackOff(host, campaignId, `req-defer-backoff-${kind}`, checkAct.requestId, pending.id);
+    const resolvedTurn = host.documents.peek(resolved.turnId).data;
+    assert.equal(resolvedTurn.chapterEnd, 2, kind);
+    assert.equal(resolvedTurn.chapterCard?.story, 1, kind);
+    assert.equal(resolvedTurn.chapterCard?.storyChapter, 2, kind);
+    assert.equal(resolvedTurn.chapterCard?.storyEnd, true, kind);
+    const narratorCalls = narratorPromptTexts(host);
+    assert.equal(narratorCalls.length, narratorBefore + 1, kind);
+    const resolvingPrompt = narratorCalls.at(-1);
+    assert.equal(resolvingPrompt.split("STORY END:").length - 1, 1, kind);
+    assert.match(
+      resolvingPrompt,
+      /STORY END: This turn ends the story\. Show the answer to its central question \(HIDDEN_HOOK\)/u,
+      kind,
+    );
+  }
+});

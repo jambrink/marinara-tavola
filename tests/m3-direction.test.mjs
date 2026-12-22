@@ -4605,11 +4605,11 @@ test("chapter Replan rewrites or keeps the hook, and cold Replan ignores the hoo
   const parent = arcPlan({
     chapter: 2,
     mainVacant: true,
-    threads: [fullThread({ id: "thread:1", title: "Old main", inPlay: true })],
+    threads: [fullThread({ id: "thread:2", title: "The Side Road", inPlay: true })],
   });
   const context = {
     plan: parent,
-    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 1 },
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 2 },
     actCount: 6,
   };
   const main = {
@@ -4667,18 +4667,20 @@ test("chapter Replan rewrites or keeps the hook, and cold Replan ignores the hoo
 });
 
 test("chapter Replan left-behind notices use dropped outcomes and ignore invalid entries", () => {
-  const parent = arcPlan({
+  // Real chapter Replan state: the closed main is already removed, so index 0
+  // is a real side thread.
+  const parentPlan = arcPlan({
     chapter: 2,
     mainVacant: true,
     threads: [
-      fullThread({ id: "thread:1", title: "Old main", inPlay: true }),
       fullThread({ id: "thread:2", title: "The Side Road", inPlay: true }),
       fullThread({ id: "thread:3", title: "The Inn", inPlay: true }),
+      fullThread({ id: "thread:4", title: "The Quiet Loft", inPlay: false }),
     ],
   });
   const context = {
-    plan: parent,
-    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 3 },
+    plan: parentPlan,
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 4 },
     actCount: 6,
   };
   const main = {
@@ -4689,6 +4691,23 @@ test("chapter Replan left-behind notices use dropped outcomes and ignore invalid
     turn: "Turn",
     conclusion: "Conclusion",
   };
+  const reduceCopy = (application, copyOverride = undefined) => {
+    const copy = copyOverride ?? {
+      mode: "replan",
+      plan: application.plan,
+      nextThreadCounter: application.nextThreadCounter,
+      closedIds: application.closedIds,
+      pressureCreate: null,
+      pressureNotice: "missing",
+      dropped: application.dropped,
+    };
+    return reduceArc(arcSnapshot(parentPlan, { storyPoint: 5, counters: { thread: 4 } }), arcResponse(), {
+      plan: { mode: "chapter_replan", copy },
+    });
+  };
+  const leftBehindMessages = (reduced) =>
+    reduced.notices.filter((notice) => notice.code === "thread_left_behind").map((notice) => notice.message);
+
   const parsed = parseChapterReplanResponse(
     {
       threads: [main],
@@ -4697,24 +4716,50 @@ test("chapter Replan left-behind notices use dropped outcomes and ignore invalid
         { id: "thread:2", outcome: "The road floods." },
         { id: "thread:3" },
         { id: "thread:9", outcome: "Not a thread." },
-        { id: "thread:1", outcome: "The old main." },
+        { id: "thread:4", outcome: "Not in play." },
+        { id: "thread:2", outcome: "Repeat." },
       ],
     },
     context,
   );
   assert.equal(parsed.ok, true, JSON.stringify(parsed));
-  assert.deepEqual(parsed.application.closedIds, ["thread:1", "thread:2", "thread:3"]);
-  const leftBehind = parsed.application.notices.filter((notice) => notice.code === "thread_left_behind");
-  assert.deepEqual(
-    leftBehind.map((notice) => notice.message),
-    ["Left behind: The Side Road: The road floods.", "Left behind: The Inn."],
+  assert.deepEqual(parsed.application.closedIds, ["thread:2", "thread:3", "thread:4"]);
+  assert.deepEqual(parsed.application.dropped, [
+    { id: "thread:2", outcome: "The road floods." },
+    { id: "thread:3", outcome: null },
+  ]);
+  assert.equal(
+    parsed.application.notices.some((notice) => notice.code === "thread_left_behind"),
+    false,
+    "left-behind notices are emitted by the reducer from the stored copy",
   );
-  assert.equal(leftBehind.length, 2);
   const ignored = parsed.application.notices.filter((notice) => notice.code === "chapter_dropped_ignored");
   assert.deepEqual(
     ignored.map((notice) => notice.path),
-    ["dropped[2]", "dropped[3]"],
+    ["dropped[2]", "dropped[3]", "dropped[4]"],
   );
+  const reduced = reduceCopy(parsed.application);
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  assert.deepEqual(leftBehindMessages(reduced), [
+    "Left behind: The Side Road: The road floods.",
+    "Left behind: The Inn.",
+  ]);
+  assert.equal(
+    reduced.notices.some((notice) => notice.message.includes("The Quiet Loft")),
+    false,
+  );
+
+  // Both side threads at index 0 and 1 omitted: both close with plain notices.
+  const omitted = parseChapterReplanResponse({ threads: [main], pressures: [] }, context);
+  assert.equal(omitted.ok, true, JSON.stringify(omitted));
+  assert.deepEqual(omitted.application.dropped, []);
+  assert.deepEqual(omitted.application.closedIds, ["thread:2", "thread:3", "thread:4"]);
+  const reducedOmitted = reduceCopy(omitted.application);
+  assert.equal(reducedOmitted.ok, true, JSON.stringify(reducedOmitted));
+  assert.deepEqual(leftBehindMessages(reducedOmitted), [
+    "Left behind: The Side Road.",
+    "Left behind: The Inn.",
+  ]);
 
   const kept = parseChapterReplanResponse(
     {
@@ -4726,16 +4771,40 @@ test("chapter Replan left-behind notices use dropped outcomes and ignore invalid
   );
   assert.equal(kept.ok, true, JSON.stringify(kept));
   assert.equal(kept.application.plan.threads[1].id, "thread:2");
-  const keptLeftBehind = kept.application.notices.filter((notice) => notice.code === "thread_left_behind");
-  assert.deepEqual(
-    keptLeftBehind.map((notice) => notice.message),
-    ["Left behind: The Inn."],
-  );
+  assert.deepEqual(kept.application.dropped, []);
+  assert.deepEqual(kept.application.closedIds, ["thread:3", "thread:4"]);
   assert.ok(
     kept.application.notices.some(
       (notice) => notice.code === "chapter_dropped_ignored" && notice.path === "dropped[0]",
     ),
   );
+  const reducedKept = reduceCopy(kept.application);
+  assert.equal(reducedKept.ok, true, JSON.stringify(reducedKept));
+  assert.deepEqual(leftBehindMessages(reducedKept), ["Left behind: The Inn."]);
+
+  // Regeneration reuses the stored chapter copy and emits the same notices.
+  const storedCopy = {
+    mode: "replan",
+    plan: parsed.application.plan,
+    nextThreadCounter: parsed.application.nextThreadCounter,
+    closedIds: parsed.application.closedIds,
+    pressureCreate: null,
+    pressureNotice: "missing",
+    dropped: parsed.application.dropped,
+  };
+  const copied = copiedChapterReplanForTarget({ kind: "act", chapterReplanCopy: storedCopy });
+  assert.deepEqual(copied.dropped, storedCopy.dropped);
+  assert.notEqual(copied.dropped, storedCopy.dropped);
+  const regenerated = reduceArc(
+    arcSnapshot(parentPlan, { storyPoint: 5, counters: { thread: 4 } }),
+    arcResponse(),
+    {
+      plan: { mode: "chapter_replan", copy: copied },
+      regeneration: { copiedCheck: null, storedMove: null },
+    },
+  );
+  assert.equal(regenerated.ok, true, JSON.stringify(regenerated));
+  assert.deepEqual(leftBehindMessages(regenerated), leftBehindMessages(reduced));
 });
 
 test("a story end skips the chapter Replan and waits for the story slot", () => {
@@ -4895,6 +4964,22 @@ test("Story Plan parser assigns new threads, applies story counters, and validat
   const noOpening = parseStoryPlanResponse(storyPlanReply({ opening: 7 }), storyParseContext(parent));
   assert.equal(noOpening.ok, false);
   assert.ok(noOpening.errors.some((entry) => entry.path === "opening"));
+  for (const field of ["hook", "opening"]) {
+    const atLimit = parseStoryPlanResponse(
+      storyPlanReply({ [field]: "x".repeat(400) }),
+      storyParseContext(parent),
+    );
+    assert.equal(atLimit.ok, true, `${field} 400 accepted`);
+    const overLimit = parseStoryPlanResponse(
+      storyPlanReply({ [field]: "x".repeat(401) }),
+      storyParseContext(parent),
+    );
+    assert.equal(overLimit.ok, false, `${field} 401 rejected`);
+    assert.ok(
+      overLimit.errors.some((entry) => entry.path === field && entry.code === `story_plan.${field}`),
+      JSON.stringify(overLimit.errors),
+    );
+  }
   const badMain = parseStoryPlanResponse(
     storyPlanReply({ threads: [{ title: "Broken" }] }),
     storyParseContext(parent),

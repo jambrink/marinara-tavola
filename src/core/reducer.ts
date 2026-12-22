@@ -691,18 +691,21 @@ export function reduceSnapshotResponse(
           ),
         );
       }
+      for (let index = 0; index < parentThreads.length; index += 1) {
+        const thread = parentThreads[index];
+        if (thread === undefined) continue;
+        if (!thread.inPlay || !copy.closedIds.includes(thread.id)) continue;
+        if (index === 0 && !parent.plan.mainVacant) continue;
+        const outcome = copy.dropped.find((entry) => entry.id === thread.id)?.outcome ?? null;
+        notices.push(
+          makeNotice(
+            THREAD_LEFT_BEHIND_NOTICE_CODE,
+            `plan.threads.${thread.id}`,
+            threadLeftBehindMessage(thread.title, outcome),
+          ),
+        );
+      }
       if (copy.mode === "story") {
-        for (const thread of parentThreads) {
-          if (!thread.inPlay || !copy.closedIds.includes(thread.id)) continue;
-          const outcome = copy.dropped.find((entry) => entry.id === thread.id)?.outcome ?? null;
-          notices.push(
-            makeNotice(
-              THREAD_LEFT_BEHIND_NOTICE_CODE,
-              `plan.threads.${thread.id}`,
-              threadLeftBehindMessage(thread.title, outcome),
-            ),
-          );
-        }
         // Story Plan applies in the same world: remove closed or expired fact
         // stubs that nothing in the new snapshot references. Ids and earlier
         // Turns keep their own snapshots.

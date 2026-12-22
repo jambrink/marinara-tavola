@@ -2067,17 +2067,57 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
     JSON.stringify(wrongStoryResult.errors),
   );
 
-  // A failed Story Plan keeps the ended story counters and the old side threads.
-  const failedState = structuredClone(opening.stateAfter);
+  // A failed Story Plan keeps the parent threads in its stored copy. The same
+  // act still runs Records: one side thread advances and another closes through
+  // a resolved linked quest. Backup must accept that played state.
+  const failedOpening = structuredClone(opening);
+  const sideThread = {
+    ...structuredClone(failedOpening.stateAfter.plan.threads[0]),
+    id: "thread:2",
+    title: "Side road",
+    inPlay: true,
+    lastProgressStoryPoint: 0,
+    lastProgressAct: 0,
+    pushes: 0,
+  };
+  failedOpening.stateAfter.plan.threads.push(sideThread);
+  failedOpening.stateAfter.counters.thread = 2;
+  failedOpening.stateAfter.counters.quest = 1;
+  failedOpening.stateAfter.quests = [
+    {
+      id: "quest:1",
+      title: "Clear the side road",
+      kind: "side",
+      status: "active",
+      objective: "Finish it.",
+      involvedIds: [],
+      threadId: "thread:2",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+  ];
+  assert.equal(validateTurnDocument(failedOpening).ok, true);
+  const failedState = structuredClone(failedOpening.stateAfter);
   failedState.rngKey = RNG_ACT;
   failedState.storyPoint = 2;
   failedState.plan = {
-    ...structuredClone(parentPlan),
+    ...structuredClone(failedOpening.stateAfter.plan),
+    threads: [
+      {
+        ...structuredClone(failedOpening.stateAfter.plan.threads[0]),
+        lastProgressStoryPoint: 2,
+        lastProgressAct: 1,
+        pushes: 0,
+        inPlay: true,
+      },
+    ],
     actCount: 1,
     lastReplanAttemptStoryPoint: 2,
     planOutputExhaustedAct: 1,
   };
-  failedState.counters.thread = 1;
+  const failedQuest = { ...structuredClone(failedOpening.stateAfter.quests[0]), status: "resolved" };
+  delete failedQuest.threadId;
+  failedState.quests = [failedQuest];
   const failedRequest = { ...storyRequest, action: { kind: "do", text: "Try the new story." } };
   const failedTurnRaw = {
     ...structuredClone(storyTurnRaw),
@@ -2095,15 +2135,18 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
     direction: null,
     operations: {
       npcs: [],
-      quests: [],
+      quests: [
+        { op: "update", id: "quest:1", changes: { status: "resolved" } },
+        { op: "update", id: "quest:1", changes: { threadId: null }, origin: "thread_closed" },
+      ],
       facts: [],
       pressures: [],
-      threads: { advanced: [], closed: [] },
+      threads: { advanced: ["thread:1"], closed: ["thread:2"] },
     },
     chapterReplanCopy: {
       mode: "failed",
-      plan: { ...structuredClone(parentPlan), actCount: 0 },
-      nextThreadCounter: 1,
+      plan: { ...structuredClone(failedOpening.stateAfter.plan), actCount: 0 },
+      nextThreadCounter: 2,
       closedIds: [],
       pressureCreate: null,
       pressureNotice: null,
@@ -2112,18 +2155,20 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
     notices: [],
     stateAfter: failedState,
   };
-  const failedTurn = validateTurnDocument(failedTurnRaw, { parentSnapshot: opening.stateAfter });
+  const failedTurn = validateTurnDocument(failedTurnRaw, { parentSnapshot: failedOpening.stateAfter });
   assert.equal(failedTurn.ok, true, JSON.stringify(failedTurn.errors));
-  const failedEnvelope = backupFor([structuredClone(opening), failedTurn.value]);
+  const failedEnvelope = backupFor([structuredClone(failedOpening), failedTurn.value]);
   const failedValidated = validateBackupEnvelope(failedEnvelope, { sha256 });
   assert.equal(failedValidated.ok, true, JSON.stringify(failedValidated));
   assert.deepEqual(
     failedTurn.value.stateAfter.plan.threads.map((thread) => thread.id),
     ["thread:1"],
+    "Records progress and a terminal quest close still apply on the failed Story Plan act",
   );
+  assert.equal(failedTurn.value.stateAfter.plan.threads[0].lastProgressStoryPoint, 2);
   const wrongFailed = structuredClone(failedTurn.value);
   wrongFailed.stateAfter.plan.story = 2;
-  const wrongFailedResult = validateBackupEnvelope(backupFor([structuredClone(opening), wrongFailed]), {
+  const wrongFailedResult = validateBackupEnvelope(backupFor([structuredClone(failedOpening), wrongFailed]), {
     sha256,
   });
   assert.equal(wrongFailedResult.ok, false);
@@ -2131,16 +2176,27 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
     wrongFailedResult.errors.some((entry) => entry.code === "backup.story_counters"),
     JSON.stringify(wrongFailedResult.errors),
   );
-  const wrongFailedThreads = structuredClone(failedTurn.value);
-  wrongFailedThreads.stateAfter.plan.threads = [];
-  const wrongFailedThreadsResult = validateBackupEnvelope(
-    backupFor([structuredClone(opening), wrongFailedThreads]),
+  const wrongFailedCopy = structuredClone(failedTurn.value);
+  wrongFailedCopy.chapterReplanCopy.plan.threads = [];
+  const wrongFailedCopyResult = validateBackupEnvelope(
+    backupFor([structuredClone(failedOpening), wrongFailedCopy]),
     { sha256 },
   );
-  assert.equal(wrongFailedThreadsResult.ok, false);
+  assert.equal(wrongFailedCopyResult.ok, false);
   assert.ok(
-    wrongFailedThreadsResult.errors.some((entry) => entry.code === "backup.story_counters"),
-    JSON.stringify(wrongFailedThreadsResult.errors),
+    wrongFailedCopyResult.errors.some((entry) => entry.code === "backup.story_counters"),
+    JSON.stringify(wrongFailedCopyResult.errors),
+  );
+  const wrongFailedClosed = structuredClone(failedTurn.value);
+  wrongFailedClosed.chapterReplanCopy.closedIds = ["thread:2"];
+  const wrongFailedClosedResult = validateBackupEnvelope(
+    backupFor([structuredClone(failedOpening), wrongFailedClosed]),
+    { sha256 },
+  );
+  assert.equal(wrongFailedClosedResult.ok, false);
+  assert.ok(
+    wrongFailedClosedResult.errors.some((entry) => entry.code === "backup.story_counters"),
+    JSON.stringify(wrongFailedClosedResult.errors),
   );
 
   // A regenerated story act has a null plan call and reuses the stored copy.

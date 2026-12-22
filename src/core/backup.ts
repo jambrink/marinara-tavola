@@ -792,12 +792,13 @@ export function validateBackupEnvelope(
             turn.stateAfter.plan.storyStartChapter !== parentStoryPlan.storyStartChapter ||
             turn.stateAfter.plan.storyChapters !== parentStoryPlan.storyChapters ||
             turn.stateAfter.plan.mainVacant !== parentStoryPlan.mainVacant ||
-            !sameCanonical(turn.stateAfter.plan.threads, parentStoryPlan.threads)
+            !sameCanonical(turn.chapterReplanCopy.plan.threads, parentStoryPlan.threads) ||
+            turn.chapterReplanCopy.closedIds.length !== 0
           ) {
             add(
               `turns[${index}].stateAfter.plan`,
               "backup.story_counters",
-              "A failed Story Plan keeps the ended story counters and the old threads.",
+              "A failed Story Plan keeps the ended story counters, main state, and copied parent threads.",
             );
           }
         } else {

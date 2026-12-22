@@ -1090,6 +1090,7 @@ export interface ChapterReplanApplication {
   reusedMainId: string | null;
   pressure: PressureDraft | null;
   pressureMissing: boolean;
+  dropped: StoryPlanDroppedThread[];
   salvageSummary: string | null;
   notices: Notice[];
 }
@@ -1507,7 +1508,7 @@ export function parseChapterReplanResponse(
   }
 
   const existingIds = new Set(existingById.keys());
-  const droppedOutcomes = new Map<string, string | null>();
+  const dropped: StoryPlanDroppedThread[] = [];
   if (input.dropped !== undefined && input.dropped !== null) {
     if (!Array.isArray(input.dropped)) {
       notices.push(
@@ -1529,14 +1530,16 @@ export function parseChapterReplanResponse(
         const oldIndex =
           normalizedId === null ? -1 : context.plan.threads.findIndex((thread) => thread.id === normalizedId);
         const old = normalizedId === null ? undefined : existingById.get(normalizedId);
+        const isMain = !context.plan.mainVacant && oldIndex === 0;
         if (
           normalizedId === null ||
           old === undefined ||
-          oldIndex <= 0 ||
+          oldIndex < 0 ||
+          isMain ||
           !old.inPlay ||
           usedIds.has(normalizedId) ||
           normalizedId === mainId ||
-          droppedOutcomes.has(normalizedId)
+          dropped.some((entry) => entry.id === normalizedId)
         ) {
           invalid();
           continue;
@@ -1553,26 +1556,13 @@ export function parseChapterReplanResponse(
           );
           if (text.length > 0) outcome = text;
         }
-        droppedOutcomes.set(normalizedId, outcome);
+        dropped.push({ id: normalizedId, outcome });
       }
     }
   }
   const closedIds = context.plan.threads
     .filter((thread) => thread.id !== mainId && !usedIds.has(thread.id))
     .map((thread) => thread.id);
-  closedIds.forEach((closedId) => {
-    const oldIndex = context.plan.threads.findIndex((thread) => thread.id === closedId);
-    const old = oldIndex > 0 ? context.plan.threads[oldIndex] : undefined;
-    if (old === undefined || !old.inPlay) return;
-    const outcome = droppedOutcomes.get(closedId) ?? null;
-    notices.push(
-      makeNotice(
-        THREAD_LEFT_BEHIND_NOTICE_CODE,
-        `plan.threads.${closedId}`,
-        threadLeftBehindMessage(old.title, outcome),
-      ),
-    );
-  });
   const hookRead = parseChapterReplanHook(input.hook, context.plan.hook);
   if (!hookRead.valid) {
     notices.push(makeNotice("chapter_hook_ignored", "hook", "The chapter Replan hook was ignored."));
@@ -1604,6 +1594,7 @@ export function parseChapterReplanResponse(
       reusedMainId,
       pressure,
       pressureMissing,
+      dropped,
       salvageSummary: parts.length > 0 ? `Chapter Replan salvage: ${parts.join("; ")}.` : null,
       notices,
     },
@@ -1661,8 +1652,9 @@ export function parseStoryPlanResponse(
 
   const readRequiredText = (value: unknown, max: number): string | null => {
     if (typeof value !== "string") return null;
-    const text = trimAndTruncateModelText(value, max);
-    return text.trim().length > 0 ? text : null;
+    const text = value.trim();
+    if (text.length === 0 || codePointLength(text) > max) return null;
+    return text;
   };
   const hook = readRequiredText(input.hook, PROBE_LIMITS.planHookMax);
   const opening = readRequiredText(input.opening, PROBE_LIMITS.planOpeningMax);

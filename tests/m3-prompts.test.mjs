@@ -4068,6 +4068,21 @@ test("Story Plan prompt renders the designed input order, limits, and cut ladder
     { id: "npc:5", name: "Giver", role: "Merchant", want: "Open the road." },
     { id: "npc:6", name: "Present One", role: "Guide", want: "Leave town.", knows: ["secret one"] },
     { id: "npc:7", name: "Present Two", role: "Guard", want: "Hold the gate.", knows: ["secret two"] },
+    {
+      id: "npc:8",
+      name: "Inactive Person",
+      status: "inactive",
+      role: "Retired",
+      want: "Rest.",
+    },
+    {
+      id: "npc:9",
+      name: "Stranger",
+      knownToPlayer: false,
+      status: "active",
+      role: "Sailor",
+      want: "Find work.",
+    },
   ];
   const openQuests = [
     {
@@ -4135,6 +4150,7 @@ test("Story Plan prompt renders the designed input order, limits, and cut ladder
       "- npc:6: Present One — role: Guide; wants Leave town.",
       "- npc:7: Present Two — role: Guard; wants Hold the gate.",
       "- npc:5: Giver — role: Merchant; wants Open the road.",
+      "- npc:9: Stranger (not met) — role: Sailor; wants Find work.",
       "- npc:4: Guest — role: Sailor; wants Find a boat.",
       "- npc:1: Low — role: Clerk; wants Keep the ledger.",
     ].join("\n"),
@@ -4152,6 +4168,8 @@ test("Story Plan prompt renders the designed input order, limits, and cut ladder
     assert.ok(index > lastIndex, `${part} after ${lastIndex}`);
     lastIndex = index;
   }
+  assert.equal(user.includes("Inactive Person"), false, "inactive NPCs are skipped");
+  assert.equal(user.includes("- npc:8:"), false);
   assert.equal(user.includes("- scene: Scene clue."), false, "scene-scoped clues are omitted");
   assert.equal(user.includes("- promise: Closed fact."), false, "closed facts are omitted");
   assert.equal(

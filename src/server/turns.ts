@@ -3067,7 +3067,7 @@ export class TurnPipeline {
         closedIds: application.closedIds,
         pressureCreate,
         pressureNotice,
-        dropped: [],
+        dropped: application.dropped.map((entry) => ({ ...entry })),
       };
       return {
         planCall: { status: "replanned", trigger: "chapter", model: modelInfo, failureCode: null },
@@ -3152,6 +3152,7 @@ export class TurnPipeline {
         id: npc.id,
         name: npc.name,
         status: npc.status,
+        knownToPlayer: npc.knownToPlayer,
         ...(npc.role !== undefined ? { role: npc.role } : {}),
         ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
         ...(npc.want !== undefined ? { want: npc.want } : {}),
