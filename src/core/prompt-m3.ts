@@ -11,9 +11,10 @@ import {
   type PromptMessage,
 } from "./prompt-base.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
+import { castNpcIdsForThread } from "./cast.ts";
 import type { ReplanTrigger } from "./plan.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection } from "./setup.ts";
-import type { PlanThread, WorldPlan } from "./world.ts";
+import { isInactiveNpcStatus, type PlanThread, type WorldPlan } from "./world.ts";
 
 // M3 prompt builders: Plan, Replan, Pitch, Guided Propose, and Guided Refine.
 // Every builder measures actual JavaScript UTF-16 .length and shares the
@@ -250,6 +251,7 @@ export interface ReplanPromptPresent {
 export interface KnowsPromptNpc {
   id: string;
   name?: string | null;
+  status?: string;
   knows?: readonly string[];
   want?: string | null;
   nextAction?: string | null;
@@ -283,8 +285,8 @@ function renderPlanKnowsSection(
     .filter((entry) => entry.length > 0);
   const castNpcIds = new Set<string>();
   for (const thread of threads) {
-    for (const entry of thread.cast ?? []) {
-      if (entry.npcId !== undefined) castNpcIds.add(entry.npcId.toLowerCase());
+    for (const id of castNpcIdsForThread(thread, npcs)) {
+      if (id !== null) castNpcIds.add(id.toLowerCase());
     }
   }
   const contactMatch = (npc: KnowsPromptNpc): boolean => {
@@ -395,7 +397,7 @@ function renderAbsentPeopleLines(
       fact.aboutId !== undefined,
   );
   const ordered = npcs
-    .filter((npc) => !present.has(npc.id))
+    .filter((npc) => !present.has(npc.id) && !isInactiveNpcStatus(npc.status ?? ""))
     .slice()
     .sort((left, right) => {
       const diff = npcNumericId(left.id) - npcNumericId(right.id);
@@ -404,14 +406,6 @@ function renderAbsentPeopleLines(
   const lines: string[] = [];
   for (const npc of ordered) {
     const parts: string[] = [];
-    const want = npc.want?.trim() ?? "";
-    if (want.length > 0) {
-      parts.push(`wants ${truncateCodePoints(want, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
-    }
-    const nextAction = npc.nextAction?.trim() ?? "";
-    if (nextAction.length > 0) {
-      parts.push(`next ${truncateCodePoints(nextAction, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
-    }
     const quest = quests.find(
       (entry) => entry.giverId === npc.id || (entry.involvedIds ?? []).some((id) => id === npc.id),
     );
@@ -421,6 +415,14 @@ function renderAbsentPeopleLines(
     const fact = activeFacts.find((entry) => entry.aboutId === npc.id);
     if (fact) {
       parts.push(`${fact.kind} ${truncateCodePoints(fact.text.trim(), PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
+    const want = npc.want?.trim() ?? "";
+    if (want.length > 0) {
+      parts.push(`wants ${truncateCodePoints(want, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
+    const nextAction = npc.nextAction?.trim() ?? "";
+    if (nextAction.length > 0) {
+      parts.push(`next ${truncateCodePoints(nextAction, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
     }
     if (parts.length === 0) continue;
     const name = npc.name?.trim() ?? "";

@@ -137,6 +137,10 @@ export function isUnstartedPlan(plan: Pick<WorldPlan, "hook" | "opening" | "actC
   return plan.hook.length === 0 && plan.opening.length === 0 && plan.actCount === 0;
 }
 
+export function isInactiveNpcStatus(status: string): boolean {
+  return status !== "active";
+}
+
 export interface WorldNpc {
   id: string;
   name: string;

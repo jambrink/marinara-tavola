@@ -2777,6 +2777,7 @@ export class TurnPipeline {
       npcs: ctx.parentSnapshot.npcs.map((npc) => ({
         id: npc.id,
         name: npc.name,
+        status: npc.status,
         ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
         ...(npc.want !== undefined ? { want: npc.want } : {}),
         ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),
@@ -2912,6 +2913,7 @@ export class TurnPipeline {
       npcs: ctx.parentSnapshot.npcs.map((npc) => ({
         id: npc.id,
         name: npc.name,
+        status: npc.status,
         ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
         ...(npc.want !== undefined ? { want: npc.want } : {}),
         ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),

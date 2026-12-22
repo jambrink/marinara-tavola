@@ -72,6 +72,7 @@ import {
   type ReplanApplication,
 } from "./plan.ts";
 import { cloneWorldPlan, type ChapterReplanCopy, type TurnDirection } from "./arcs.ts";
+import { castNpcIdsForThread } from "./cast.ts";
 
 export type ReduceSnapshotKind = "opening" | "act" | "roll" | "back_off";
 
@@ -1350,8 +1351,10 @@ export function reduceSnapshotResponse(
   const hasLinkedMainNpcPresent = (mainId: string): boolean => {
     const present = new Set(scene.presentIds);
     const mainThread = plan.threads.find((entry) => entry.id === mainId);
-    if (mainThread?.cast?.some((entry) => entry.npcId !== undefined && present.has(entry.npcId)) === true) {
-      return true;
+    if (mainThread !== undefined) {
+      for (const id of castNpcIdsForThread(mainThread, npcs)) {
+        if (id !== null && present.has(id)) return true;
+      }
     }
     return quests.some(
       (quest) =>

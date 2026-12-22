@@ -11,10 +11,12 @@ import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot 
 import {
   capKnowsLists,
   carryingLine,
+  isInactiveNpcStatus,
   isSceneScopedFact,
   openDueRecords,
   recordsCarryingLine,
 } from "./world.ts";
+import { castNpcIdsForThread } from "./cast.ts";
 export { carryingLine, recordsCarryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
@@ -28,6 +30,7 @@ import {
 } from "./prompt-base.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
 import { trimAndTruncateModelText } from "./text.ts";
+import { PLAN_ABSENT_REASON_MAX_CODE_POINTS } from "./prompt-m3.ts";
 
 export {
   CHILD_SAFETY_RULE,
@@ -417,10 +420,6 @@ function isOpenQuest(status: string): boolean {
 
 function isClosedQuest(status: string): boolean {
   return status === "resolved" || status === "failed" || status === "abandoned";
-}
-
-function isInactiveNpcStatus(status: string): boolean {
-  return status !== "active";
 }
 
 function shouldOmitNpc(
@@ -1111,8 +1110,8 @@ function contactMatchesNpc(contact: string, npc: WorldNpc): boolean {
 
 function linkedNpcIdsForThread(thread: PlanThread, snapshot: WorldSnapshot): Set<string> {
   const ids = new Set<string>();
-  for (const entry of thread.cast ?? []) {
-    if (entry.npcId !== undefined) ids.add(entry.npcId);
+  for (const id of castNpcIdsForThread(thread, snapshot.npcs)) {
+    if (id !== null) ids.add(id);
   }
   if (thread.contact !== undefined) {
     for (const npc of snapshot.npcs) {
@@ -1133,18 +1132,15 @@ function npcNumericId(id: string): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-// Push-only absent people: up to two absent NPCs linked to the thread through a
-// cast npcId, the thread contact, or an open quest giver or involved person.
-// NPCs already in the cast entries, or with neither want nor nextAction, are
-// skipped. Lowest NPC ID first.
+// Push-only absent people: up to two active absent NPCs linked to the thread
+// through a cast entry, the thread contact, or an open quest giver or involved
+// person. NPCs already in the cast entries, inactive NPCs, and NPCs with
+// neither want nor nextAction are skipped. Lowest NPC ID first.
 function pushAbsentPeopleEntries(thread: PlanThread, snapshot: WorldSnapshot): string[] {
   const present = new Set(snapshot.scene.presentIds);
   const castNpcIds = new Set<string>();
-  const castNames = new Set<string>();
-  for (const entry of thread.cast ?? []) {
-    if (entry.npcId !== undefined) castNpcIds.add(entry.npcId);
-    const folded = entry.name.trim().toLowerCase();
-    if (folded.length > 0) castNames.add(folded);
+  for (const id of castNpcIdsForThread(thread, snapshot.npcs)) {
+    if (id !== null) castNpcIds.add(id);
   }
   const linked = linkedNpcIdsForThread(thread, snapshot);
   const candidates = snapshot.npcs
@@ -1152,8 +1148,7 @@ function pushAbsentPeopleEntries(thread: PlanThread, snapshot: WorldSnapshot): s
       if (!linked.has(npc.id)) return false;
       if (present.has(npc.id)) return false;
       if (castNpcIds.has(npc.id)) return false;
-      const folded = npc.name.trim().toLowerCase();
-      return !(folded.length > 0 && castNames.has(folded));
+      return !isInactiveNpcStatus(npc.status);
     })
     .slice()
     .sort((left, right) => {
@@ -1166,8 +1161,12 @@ function pushAbsentPeopleEntries(thread: PlanThread, snapshot: WorldSnapshot): s
     const nextAction = npc.nextAction?.trim() ?? "";
     if (want.length === 0 && nextAction.length === 0) continue;
     const pieces: string[] = [];
-    if (want.length > 0) pieces.push(`wants ${want}`);
-    if (nextAction.length > 0) pieces.push(`next: ${nextAction}`);
+    if (want.length > 0) {
+      pieces.push(`wants ${truncateCodePoints(want, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
+    if (nextAction.length > 0) {
+      pieces.push(`next: ${truncateCodePoints(nextAction, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
     entries.push(`${npc.name} — ${pieces.join("; ")}`);
     if (entries.length >= PUSH_ABSENT_PEOPLE_MAX) break;
   }
