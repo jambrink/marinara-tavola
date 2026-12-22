@@ -9,6 +9,7 @@ import {
   type QuestStatus,
 } from "./limits.ts";
 import { parsePlanTraits, type CampaignTraits } from "./traits.ts";
+import { castNameMatchesNpc } from "./cast.ts";
 import { makeNotice, type Notice } from "./notices.ts";
 import { RULES, type RulesTable } from "./rules.ts";
 import { codePointLength } from "./canonical.ts";
@@ -83,6 +84,43 @@ function castNotice(path: string, message: string): Notice {
   return makeNotice(CAST_NOTICE_CODE, path, message);
 }
 
+interface CastParseSummary {
+  notList: boolean;
+  invalidEntries: number;
+  extraEntries: number;
+  droppedNpcIds: number;
+  sideReset: boolean;
+}
+
+function emptyCastSummary(): CastParseSummary {
+  return { notList: false, invalidEntries: 0, extraEntries: 0, droppedNpcIds: 0, sideReset: false };
+}
+
+interface CastParseResult {
+  present: boolean;
+  value: PlanThreadCast[] | undefined;
+  summary: CastParseSummary;
+}
+
+// One cast_dropped notice at most per thread cast path per call. Counts are
+// summarized so a large junk cast cannot flood the bounded notice list.
+function pushCastNotice(path: string, summary: CastParseSummary, notices: Notice[]): void {
+  const parts: string[] = [];
+  if (summary.notList) parts.push("cast was not a list");
+  if (summary.invalidEntries > 0) {
+    parts.push(`${summary.invalidEntries} invalid entr${summary.invalidEntries === 1 ? "y" : "ies"}`);
+  }
+  if (summary.extraEntries > 0) {
+    parts.push(`${summary.extraEntries} extra entr${summary.extraEntries === 1 ? "y" : "ies"}`);
+  }
+  if (summary.droppedNpcIds > 0) {
+    parts.push(`${summary.droppedNpcIds} NPC link${summary.droppedNpcIds === 1 ? "" : "s"}`);
+  }
+  if (summary.sideReset) parts.push("old cast dropped after side text change");
+  if (parts.length === 0) return;
+  notices.push(castNotice(`${path}.cast`, `Cast cleanup: ${parts.join(", ")}.`));
+}
+
 // Bare numeric NPC ids become npc:<n> only when that NPC exists. Any other
 // value must be an existing npc:N id.
 function normalizeNpcIdReference(raw: unknown, npcs: ReadonlyMap<string, string | undefined>): string | null {
@@ -102,66 +140,43 @@ function normalizeNpcIdReference(raw: unknown, npcs: ReadonlyMap<string, string 
   return npcs.has(candidate) ? candidate : null;
 }
 
-function castNameWords(name: string): Set<string> {
-  const words = new Set<string>();
-  for (const word of name.toLowerCase().split(/[^\p{L}\p{N}']+/u)) {
-    const letters = word.match(/\p{L}/gu)?.length ?? 0;
-    if (letters >= 3) words.add(word);
+// Cast is lenient on every Plan-family call: invalid entries drop, oversize
+// text truncates like other thread fields, extra entries drop after the first
+// three valid ones, and an unknown or mismatched npcId drops only that field.
+// A missing or invalid cast never repairs or fails the call.
+function parseThreadCast(raw: unknown, npcs: ReadonlyMap<string, string | undefined>): CastParseResult {
+  const summary = emptyCastSummary();
+  if (raw === undefined || raw === null) {
+    return { present: false, value: undefined, summary };
   }
-  return words;
-}
-
-// The cast name and the stored NPC name must share a word of 3 or more letters
-// or one full name must contain the other. This stops a wrong npcId link while
-// still matching descriptive names such as "the grey-coated man".
-function castNameMatchesNpc(castName: string, npcName: string | undefined): boolean {
-  if (typeof npcName !== "string") return false;
-  const castLower = castName.trim().toLowerCase();
-  const npcLower = npcName.trim().toLowerCase();
-  if (castLower.length === 0 || npcLower.length === 0) return false;
-  if (castLower.includes(npcLower) || npcLower.includes(castLower)) return true;
-  const npcWords = castNameWords(npcLower);
-  for (const word of castNameWords(castLower)) {
-    if (npcWords.has(word)) return true;
-  }
-  return false;
-}
-
-// Cast is lenient on every Plan-family call: invalid entries drop with debug
-// notices, extra entries drop after the first three valid ones, and an unknown
-// or mismatched npcId drops only that field. A missing or invalid cast never
-// repairs or fails the call.
-function parseThreadCast(
-  raw: unknown,
-  npcs: ReadonlyMap<string, string | undefined>,
-  path: string,
-  notices: Notice[],
-): { present: boolean; value: PlanThreadCast[] | undefined } {
-  if (raw === undefined || raw === null) return { present: false, value: undefined };
   if (!Array.isArray(raw)) {
-    notices.push(castNotice(`${path}.cast`, "Proposed cast was not a list and was ignored."));
-    return { present: false, value: undefined };
+    summary.notList = true;
+    return { present: false, value: undefined, summary };
   }
   const entries: PlanThreadCast[] = [];
-  let droppedExtra = false;
-  raw.forEach((rawEntry, index) => {
-    const entryPath = `${path}.cast[${index}]`;
+  raw.forEach((rawEntry) => {
     if (!isPlainObject(rawEntry)) {
-      notices.push(castNotice(entryPath, "An invalid cast entry was dropped."));
+      summary.invalidEntries += 1;
       return;
     }
     if (entries.length >= PROBE_LIMITS.castMax) {
-      droppedExtra = true;
+      summary.extraEntries += 1;
       return;
     }
-    const name = typeof rawEntry.name === "string" ? rawEntry.name.trim() : "";
-    if (name.length === 0 || codePointLength(name) > PROBE_LIMITS.castNameMax) {
-      notices.push(castNotice(`${entryPath}.name`, "An invalid cast name was dropped."));
+    const name =
+      typeof rawEntry.name === "string"
+        ? trimAndTruncateModelText(rawEntry.name, PROBE_LIMITS.castNameMax)
+        : "";
+    if (name.length === 0) {
+      summary.invalidEntries += 1;
       return;
     }
-    const reason = typeof rawEntry.reason === "string" ? rawEntry.reason.trim() : "";
-    if (reason.length === 0 || codePointLength(reason) > PROBE_LIMITS.castReasonMax) {
-      notices.push(castNotice(`${entryPath}.reason`, "An invalid cast reason was dropped."));
+    const reason =
+      typeof rawEntry.reason === "string"
+        ? trimAndTruncateModelText(rawEntry.reason, PROBE_LIMITS.castReasonMax)
+        : "";
+    if (reason.length === 0) {
+      summary.invalidEntries += 1;
       return;
     }
     let npcId: string | undefined;
@@ -170,13 +185,12 @@ function parseThreadCast(
       if (candidate !== null && castNameMatchesNpc(name, npcs.get(candidate))) {
         npcId = candidate;
       } else {
-        notices.push(castNotice(`${entryPath}.npcId`, "A cast NPC id was dropped."));
+        summary.droppedNpcIds += 1;
       }
     }
     entries.push({ name, reason, ...(npcId !== undefined ? { npcId } : {}) });
   });
-  if (droppedExtra) notices.push(castNotice(`${path}.cast`, "Extra cast entries were dropped."));
-  return { present: true, value: entries.length > 0 ? entries : undefined };
+  return { present: true, value: entries.length > 0 ? entries : undefined, summary };
 }
 
 function sameCast(
@@ -238,7 +252,8 @@ function parsePlanThread(
     const text = trimAndTruncateModelText(raw.contact, limits.contact);
     if (text.length > 0) contact = text;
   }
-  const cast = parseThreadCast(raw.cast, npcs, path, notices).value;
+  const castRead = parseThreadCast(raw.cast, npcs);
+  pushCastNotice(path, castRead.summary, notices);
   return {
     title,
     objective,
@@ -247,7 +262,7 @@ function parsePlanThread(
     secret,
     turn,
     conclusion,
-    ...(cast !== undefined ? { cast } : {}),
+    ...(castRead.value !== undefined ? { cast: castRead.value } : {}),
   };
 }
 
@@ -711,7 +726,8 @@ export function parseReplanResponse(
     const conclusion = conclusionRead.value;
     if (existingId !== undefined) {
       const old = existingById.get(existingId) as PlanThread;
-      const isLockedMain = mainOld !== null && existingId === mainOld.id && context.trigger !== "chapter";
+      const isMainThread = mainOld !== null && existingId === mainOld.id;
+      const isLockedMain = isMainThread && context.trigger !== "chapter";
       if (isLockedMain) title = old.title;
       const effectiveSecret = isLockedMain
         ? old.secret
@@ -726,9 +742,20 @@ export function parseReplanResponse(
           : conclusion;
       const effectiveContact = contact === null || contact === undefined ? old.contact : contact;
       const castRead = isLockedMain
-        ? { present: false, value: undefined as PlanThreadCast[] | undefined }
-        : parseThreadCast(raw.cast, npcs, path, notices);
-      const effectiveCast = castRead.present ? castRead.value : old.cast;
+        ? { present: false, value: undefined as PlanThreadCast[] | undefined, summary: emptyCastSummary() }
+        : parseThreadCast(raw.cast, npcs);
+      let effectiveCast = castRead.present ? castRead.value : old.cast;
+      if (
+        !isMainThread &&
+        !castRead.present &&
+        old.cast !== undefined &&
+        old.cast.length > 0 &&
+        (effectiveTurn !== old.turn || effectiveConclusion !== old.conclusion)
+      ) {
+        effectiveCast = undefined;
+        castRead.summary.sideReset = true;
+      }
+      pushCastNotice(path, castRead.summary, notices);
       const changed =
         old.title !== title ||
         old.objective !== objective ||
@@ -769,7 +796,8 @@ export function parseReplanResponse(
         );
         continue;
       }
-      const castRead = parseThreadCast(raw.cast, npcs, path, notices);
+      const castRead = parseThreadCast(raw.cast, npcs);
+      pushCastNotice(path, castRead.summary, notices);
       parsed.push({
         title,
         objective,
@@ -1199,7 +1227,9 @@ export function parseChapterReplanResponse(
   const newIds: string[] = [];
   let mainId: string;
   let mainThread: PlanThread;
-  const mainCast = parseThreadCast(mainRaw.cast, npcs, "threads[0]", notices).value;
+  const mainCastRead = parseThreadCast(mainRaw.cast, npcs);
+  pushCastNotice("threads[0]", mainCastRead.summary, notices);
+  const mainCast = mainCastRead.value;
   const mainTitleText = mainTitle as string;
   const mainObjectiveText = mainObjective as string;
   const mainLeadText = mainLead as string;
@@ -1307,8 +1337,20 @@ export function parseChapterReplanResponse(
         droppedCount += 1;
         continue;
       }
-      const castRead = parseThreadCast(raw.cast, npcs, path, notices);
-      const effectiveCast = castRead.present ? castRead.value : old.cast;
+      const effectiveTurn = turn ?? old.turn;
+      const effectiveConclusion = conclusion ?? old.conclusion;
+      const castRead = parseThreadCast(raw.cast, npcs);
+      let effectiveCast = castRead.present ? castRead.value : old.cast;
+      if (
+        !castRead.present &&
+        old.cast !== undefined &&
+        old.cast.length > 0 &&
+        (effectiveTurn !== old.turn || effectiveConclusion !== old.conclusion)
+      ) {
+        effectiveCast = undefined;
+        castRead.summary.sideReset = true;
+      }
+      pushCastNotice(path, castRead.summary, notices);
       usedIds.add(existingId);
       threads.push({
         id: old.id,
@@ -1321,8 +1363,8 @@ export function parseChapterReplanResponse(
             ? { contact: old.contact }
             : {}),
         secret: secret ?? old.secret,
-        turn: turn ?? old.turn,
-        conclusion: conclusion ?? old.conclusion,
+        turn: effectiveTurn,
+        conclusion: effectiveConclusion,
         ...(effectiveCast !== undefined && effectiveCast.length > 0
           ? { cast: clonePlanThreadCast(effectiveCast) }
           : {}),
@@ -1372,7 +1414,8 @@ export function parseChapterReplanResponse(
       nextThreadCounter += 1;
       const id = `thread:${nextThreadCounter}`;
       newIds.push(id);
-      const cast = parseThreadCast(raw.cast, npcs, path, notices).value;
+      const castRead = parseThreadCast(raw.cast, npcs);
+      pushCastNotice(path, castRead.summary, notices);
       threads.push({
         id,
         title,
@@ -1382,7 +1425,7 @@ export function parseChapterReplanResponse(
         secret,
         turn,
         conclusion,
-        ...(cast !== undefined ? { cast } : {}),
+        ...(castRead.value !== undefined ? { cast: castRead.value } : {}),
         ...STARTING_PROGRESS,
         addedAct: context.actCount,
       });
