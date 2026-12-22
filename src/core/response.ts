@@ -374,22 +374,28 @@ function normalizedRequiredText(value: unknown, path: string, max: number, norm:
 
 // learned is optional and never fails Records: a blank, non-string, or
 // oversize value drops with a debug notice and the rest of the NPC op applies.
+// Internal whitespace runs, including newlines, collapse to one space before
+// the bounds check.
 function parseLearned(raw: unknown, path: string, norm: Normalizer): string | undefined {
   if (raw === undefined) return undefined;
+  if (raw === null) {
+    norm.normalized(path, "An optional null field was omitted.");
+    return undefined;
+  }
   if (typeof raw !== "string") {
     norm.dropped(path, "The learned text is not a string and was dropped.");
     return undefined;
   }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
+  const text = raw.trim().replace(/\s+/gu, " ");
+  if (text.length === 0) {
     norm.dropped(path, "The learned text is blank and was dropped.");
     return undefined;
   }
-  if (!codePointsAtMost(trimmed, PROBE_LIMITS.learnedMax)) {
+  if (!codePointsAtMost(text, PROBE_LIMITS.learnedMax)) {
     norm.dropped(path, "The learned text is over the limit and was dropped.");
     return undefined;
   }
-  return trimmed;
+  return text;
 }
 
 function normalizedOptionalText(

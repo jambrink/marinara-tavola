@@ -260,8 +260,11 @@ function npcNumericId(id: string): number {
 }
 
 // Order: present NPCs first, then NPCs named in a thread contact, then the
-// highest NPC id. Only NPCs with a knows list appear. The section keeps the
-// header and the newest items of each line within 2,000 code points.
+// highest NPC id. Only NPCs with a knows list appear. Every selected NPC keeps
+// at least its newest item while the whole section fits in 2,000 code points.
+// Over the cap, the oldest items drop in turn from each selected list, like
+// capKnowsLists. If one item each still does not fit, the lowest-priority
+// NPCs drop from the end of the selected order.
 function renderPlanKnowsSection(
   npcs: readonly KnowsPromptNpc[] | undefined,
   presentIds: readonly string[],
@@ -291,25 +294,42 @@ function renderPlanKnowsSection(
     .slice(0, PLAN_KNOWS_MAX_NPCS)
     .map((entry) => entry.npc);
   if (selected.length === 0) return [];
-  const lines: string[] = [PLAN_KNOWS_SECTION_HEADER];
-  let length = codePointLength(PLAN_KNOWS_SECTION_HEADER);
-  for (const npc of selected) {
+  const entries = selected.map((npc) => {
     const label =
       npc.name !== undefined && npc.name !== null && npc.name.trim().length > 0 ? npc.name : npc.id;
-    const prefix = `- ${label}: knows: `;
-    const items = npc.knows ?? [];
-    const kept: string[] = [];
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      const item = items[index] as string;
-      const line = `${prefix}${[item, ...kept].join("; ")}`;
-      if (length + 1 + codePointLength(line) > PLAN_KNOWS_MAX_CODE_POINTS) break;
-      kept.unshift(item);
+    return { prefix: `- ${label}: knows: `, items: [...(npc.knows ?? [])] };
+  });
+  const buildLines = (): string[] => {
+    const lines: string[] = [PLAN_KNOWS_SECTION_HEADER];
+    for (const entry of entries) {
+      if (entry.items.length === 0) continue;
+      lines.push(`${entry.prefix}${entry.items.join("; ")}`);
     }
-    if (kept.length === 0) continue;
-    const line = `${prefix}${kept.join("; ")}`;
-    lines.push(line);
-    length += 1 + codePointLength(line);
+    return lines;
+  };
+  const sectionLength = (lines: string[]): number =>
+    lines.reduce((total, line) => total + codePointLength(line), lines.length - 1);
+  while (sectionLength(buildLines()) > PLAN_KNOWS_MAX_CODE_POINTS) {
+    let dropped = false;
+    for (const entry of entries) {
+      if (entry.items.length <= 1) continue;
+      entry.items.shift();
+      dropped = true;
+      if (sectionLength(buildLines()) <= PLAN_KNOWS_MAX_CODE_POINTS) break;
+    }
+    if (dropped) continue;
+    let last = -1;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      if ((entries[index]?.items.length ?? 0) > 0) {
+        last = index;
+        break;
+      }
+    }
+    if (last < 0) break;
+    const lowest = entries[last];
+    if (lowest) lowest.items = [];
   }
+  const lines = buildLines();
   return lines.length > 1 ? lines : [];
 }
 

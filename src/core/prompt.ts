@@ -1705,22 +1705,26 @@ function advanceSideCut(
 // records model's token budget:
 // 1. Omit the style fields: writing directions and tone.
 // 2. Decision only: drop the older of the 2 prose Turns, then the newer.
-// 3. Inactive NPCs: stub, then omit (present NPCs keep at least ID and name).
+// 3. Inactive NPCs: stub, then omit (present NPCs keep at least ID, name, and
+//    knows).
 // 4. Omit closed quests and closed facts.
 // 5. Drop active-record detail: NPC summary, look, speech, want, next action;
 //    quest stakes.
 // 6. Pressures keep ID, name, and goal.
 // 7. Omit active facts oldest first, then omit NPCs not present; present NPCs
-//    keep only ID and name.
+//    keep only ID, name, and knows.
 // 8. Cut open-quest objectives to 120 code points; drop their giver and
 //    involved lists.
 // 9. Omit open quests whose giver or involved NPCs are not present.
+// Present-NPC knows text is never cut here. It is capped at 1,000 code points
+// before this ladder runs, with oldest items dropped first.
 // Never cut: system message (unit-tested caps: Records 4200, decision 3000),
 // title, premise, player name, full player description, content boundaries,
-// the scene line with time and present IDs, the Carrying line, pressures as
-// ID/name/goal, tied quests as ID/title/status/120-code-point objective, the
-// action or Roll and Back off facts, and for Records the prose, complication,
-// and opening plan. Repairs include the previous output cut to 4000 characters
+// the scene line with time and present IDs, the Carrying line, present-NPC
+// knows text, pressures as ID/name/goal, tied quests as
+// ID/title/status/120-code-point objective, the action or Roll and Back off
+// facts, and for Records the prose, complication, and opening plan. Repairs
+// include the previous output cut to 4000 characters
 // (Records) or 1000 (decision) and at most 20 error lines. If a side prompt
 // still does not fit, the decision plays without a roll with its notice, and
 // Records takes the prose-only fallback. Prose is never lost.

@@ -60,8 +60,11 @@ export const RULES: RulesTable = Object.freeze({
     closingDirectionActs: 8,
   }),
   caps: Object.freeze({
-    // Lowered from 80 after the synthetic two-story budget test: 80 NPCs with
-    // 8 knows items each push the snapshot past the 160,000-character budget.
+    // Lowered from 80 after the synthetic budget test: 70 NPCs with 8 knows
+    // items of 40 characters each, 120 active facts, and 100 closed-fact stubs
+    // fit the 160,000-character snapshot budget after closed facts trim, with
+    // 16 characters to spare. Long campaigns with many closed facts can still
+    // exceed the budget until closed-fact stubs are removed.
     npcs: 70,
     openQuests: 20,
     pressures: 12,

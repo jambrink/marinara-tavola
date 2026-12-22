@@ -3230,7 +3230,7 @@ const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
   },
   {
     field: "knows",
-    label: "Known facts (one per line; clear to empty)",
+    label: "Known facts (one per line; at most 8 items, 120 characters each; clear to empty)",
     control: "textarea",
     optional: true,
     plan: true,

@@ -365,17 +365,20 @@ function validateFields(
             valid = false;
             return;
           }
-          if (entry.trim().length === 0) {
+          const text = entry.trim().replace(/\s+/gu, " ");
+          if (text.length === 0) {
             errors.push(issue(entryPath, "required", "The value must not be empty."));
             valid = false;
             return;
           }
-          if (!codePointsAtMost(entry, PROBE_LIMITS.learnedMax)) {
+          if (!codePointsAtMost(text, PROBE_LIMITS.learnedMax)) {
             errors.push(issue(entryPath, "too_long", "The value is too long."));
             valid = false;
             return;
           }
-          list.push(entry);
+          const lowered = text.toLowerCase();
+          if (list.some((item) => item.toLowerCase() === lowered)) return;
+          list.push(text);
         });
         if (valid) built.knows = list;
       }

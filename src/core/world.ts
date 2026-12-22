@@ -1315,7 +1315,7 @@ export function validateWorldSnapshot(
                 issue(
                   `${path}.knows[${knowsIndex}]`,
                   "npc.knows.item",
-                  "A knows item must be 1 to 120 code points and not blank.",
+                  `A knows item must be 1 to ${PROBE_LIMITS.learnedMax} code points and not blank.`,
                 ),
               );
               valid = false;
