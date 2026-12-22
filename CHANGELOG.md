@@ -59,7 +59,7 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 
 ### Things come due
 
-- Records can set a due time on a promise or debt fact, a quest, or a quest update. The prompt adds the `due` line and adds `due` to the fact add, quest create, and quest update shapes. Code drops a due time on another fact kind with a debug notice and keeps the fact. The Records system cap is now 5,000 characters.
+- Records can set a due time on a promise or debt fact, a quest, or a quest update. The prompt adds the `due` line and adds `due` to the fact add, quest create, and quest update shapes. The Records user message shows each open fact or quest stored due time on its line as `(due day <d>, <part>)`. Code drops a due time on another fact kind with a debug notice and keeps the fact. The Records system cap is now 5,000 characters.
 - Records returns `due` as `{days, part}`. `days` is an integer from 0 to 30. `part` is morning, afternoon, evening, or night. Code converts the value to an absolute `{ day, part }` time from the turn-end world time after the same turn's `scene.time` applies.
 - A due time drops with a debug notice and no public notice when it is not valid, is more than 30 days ahead, or is earlier than the turn end. The rest of the fact or quest operation still applies. The Turn never fails for a dropped due time.
 - Facts and quests store `due` and `dueShownStoryPoint`. Both keys are required and both values can be null. A quest update or a correction that changes `due` resets `dueShownStoryPoint` to null. An identical due value keeps the stamp. Corrections for facts and quests can set or clear `due` with a day and a part.
