@@ -365,6 +365,9 @@ test("Replan keeps and revises existing ids, preserves omitted optional text, in
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -486,6 +489,9 @@ test("cold Replan protection retains open-quest and recently progressed threads"
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -703,6 +709,9 @@ test("push selection honors idle threshold, cold exclusion, progress ties, and s
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -830,6 +839,9 @@ test("Narrator STORY PLAN thread visibility follows the drip-feed transition tab
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -1231,6 +1243,9 @@ function arcPlan(overrides = {}) {
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -2514,7 +2529,14 @@ test("chapter-end move drops leave a valid Turn for deferred and missing stored 
       push: null,
       direction: null,
       chapterEnd: reduced.chapterEnd,
-      chapterCard: { chapter: reduced.chapterEnd, recaps: ["Recap."], choice: "Choice." },
+      chapterCard: {
+        chapter: reduced.chapterEnd,
+        story: 1,
+        storyChapter: reduced.chapterEnd,
+        storyEnd: false,
+        recaps: ["Recap."],
+        choice: "Choice.",
+      },
       chapterReplanCopy: null,
       timing: { requestedAt: now, startedAt: now, proseReadyAt: now },
       stateAfter: reduced.snapshot,
@@ -2646,7 +2668,14 @@ test("world_resolves direction and new plan state survive validation, regenerati
     push: null,
     direction: { kind: "world_resolves", threadId: "thread:1" },
     chapterEnd: first.chapterEnd,
-    chapterCard: { chapter: first.chapterEnd, recaps: ["Recap."], choice: null },
+    chapterCard: {
+      chapter: first.chapterEnd,
+      story: 1,
+      storyChapter: first.chapterEnd,
+      storyEnd: false,
+      recaps: ["Recap."],
+      choice: null,
+    },
     chapterReplanCopy: null,
     timing: { requestedAt: now, startedAt: now, proseReadyAt: now },
     stateAfter: first.snapshot,
@@ -3113,6 +3142,9 @@ test("chapter Replan copy applies pressure, notices, and the chapter start trans
     chapter: 2,
     mainVacant: false,
     chapterStartAct: 11,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     threads: [
       fullThread({
         id: "thread:3",
@@ -4482,9 +4514,9 @@ test("a side cast drops when Replan changes its turn or conclusion without a cas
   );
   assert.equal(chapter.ok, true, JSON.stringify(chapter));
   assert.equal(chapter.application.plan.threads[1].cast, undefined);
-  assert.equal(chapter.application.notices.length, 1);
-  assert.equal(chapter.application.notices[0].path, "threads[1].cast");
-  assert.match(chapter.application.notices[0].message, /old cast dropped after side text change/);
+  const castNotices = chapter.application.notices.filter((notice) => notice.path === "threads[1].cast");
+  assert.equal(castNotices.length, 1);
+  assert.match(castNotices[0].message, /old cast dropped after side text change/);
 
   for (const change of [{ objective: "New side objective" }, { lead: "New side lead" }]) {
     const kept = parseChapterReplanResponse(
@@ -4499,7 +4531,11 @@ test("a side cast drops when Replan changes its turn or conclusion without a cas
     assert.deepEqual(side.cast, oldCast);
     if ("objective" in change) assert.equal(side.objective, change.objective);
     if ("lead" in change) assert.equal(side.lead, change.lead);
-    assert.equal(kept.application.notices.length, 0);
+    assert.equal(
+      kept.application.notices.some((notice) => notice.path === "threads[1].cast"),
+      false,
+    );
+    assert.ok(kept.application.notices.every((notice) => notice.code === "chapter_hook_ignored"));
   }
 });
 
@@ -4526,5 +4562,175 @@ test("castNpcIdsForThread resolves unique strict names, strips articles, and kee
   assert.deepEqual(resolved, ["npc:1", "npc:2", null, "npc:3", null]);
   assert.equal(castNameStrictlyMatches("the innkeeper's daughter", "Innkeeper"), false);
   assert.equal(castNameStrictlyMatches("Sal's brother", "Sal"), false);
-  assert.equal(castNameStrictlyMatches("the innkeeper’s daughter", "Innkeeper"), false);
+  assert.equal(castNameStrictlyMatches("the innkeeper's daughter", "Innkeeper"), false);
+});
+
+test("opening Plan stores storyChapters and invalid values give 3", () => {
+  const rows = [
+    [2, 2],
+    [4, 4],
+    [1, 3],
+    [5, 3],
+    ["3", 3],
+    [3.5, 3],
+    [undefined, 3],
+  ];
+  for (const [value, expected] of rows) {
+    const parsed = parsePlanResponse(
+      { hook: "Hook", opening: "Opening", storyChapters: value, threads: [thread()], pressures: [] },
+      { pitch: PITCH },
+    );
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    assert.equal(parsed.draft.storyChapters, expected, String(value));
+    const built = openingPlanFromDraft(parsed.draft, 1);
+    assert.equal(built.plan.story, 1);
+    assert.equal(built.plan.storyStartChapter, 1);
+    assert.equal(built.plan.storyChapters, expected, String(value));
+  }
+});
+
+test("chapter Replan rewrites or keeps the hook, and cold Replan ignores the hook", () => {
+  const parent = arcPlan({
+    chapter: 2,
+    mainVacant: true,
+    threads: [fullThread({ id: "thread:1", title: "Old main", inPlay: true })],
+  });
+  const context = {
+    plan: parent,
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 1 },
+    actCount: 6,
+  };
+  const main = {
+    title: "New main",
+    objective: "Objective",
+    lead: "Lead",
+    secret: "Secret",
+    turn: "Turn",
+    conclusion: "Conclusion",
+  };
+  const rewritten = parseChapterReplanResponse(
+    { hook: "The lock is open and the debt remains.", threads: [main], pressures: [] },
+    context,
+  );
+  assert.equal(rewritten.ok, true, JSON.stringify(rewritten));
+  assert.equal(rewritten.application.plan.hook, "The lock is open and the debt remains.");
+  assert.equal(
+    rewritten.application.notices.some((notice) => notice.code === "chapter_hook_ignored"),
+    false,
+  );
+  for (const hook of [undefined, "", "   ", "x".repeat(401), 7]) {
+    const kept = parseChapterReplanResponse({ hook, threads: [main], pressures: [] }, context);
+    assert.equal(kept.ok, true, JSON.stringify(kept));
+    assert.equal(kept.application.plan.hook, parent.hook);
+    assert.ok(
+      kept.application.notices.some(
+        (notice) => notice.code === "chapter_hook_ignored" && notice.path === "hook",
+      ),
+    );
+  }
+
+  const coldParent = arcPlan({
+    chapter: 1,
+    actCount: 5,
+    threads: [fullThread({ id: "thread:1", title: "Cold main", inPlay: true })],
+  });
+  const coldThread = coldParent.threads[0];
+  const cold = parseReplanResponse(
+    {
+      hook: "A cold Replan must not set this.",
+      threads: [
+        { id: "thread:1", title: coldThread.title, objective: coldThread.objective, lead: coldThread.lead },
+      ],
+    },
+    {
+      plan: coldParent,
+      quests: [],
+      counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 1 },
+      actCount: 6,
+      trigger: "cold",
+    },
+  );
+  assert.equal(cold.ok, true, JSON.stringify(cold));
+  assert.equal(cold.application.plan.hook, coldParent.hook);
+});
+
+test("chapter Replan left-behind notices use dropped outcomes and ignore invalid entries", () => {
+  const parent = arcPlan({
+    chapter: 2,
+    mainVacant: true,
+    threads: [
+      fullThread({ id: "thread:1", title: "Old main", inPlay: true }),
+      fullThread({ id: "thread:2", title: "The Side Road", inPlay: true }),
+      fullThread({ id: "thread:3", title: "The Inn", inPlay: true }),
+    ],
+  });
+  const context = {
+    plan: parent,
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 3 },
+    actCount: 6,
+  };
+  const main = {
+    title: "New main",
+    objective: "Objective",
+    lead: "Lead",
+    secret: "Secret",
+    turn: "Turn",
+    conclusion: "Conclusion",
+  };
+  const parsed = parseChapterReplanResponse(
+    {
+      threads: [main],
+      pressures: [],
+      dropped: [
+        { id: "thread:2", outcome: "The road floods." },
+        { id: "thread:3" },
+        { id: "thread:9", outcome: "Not a thread." },
+        { id: "thread:1", outcome: "The old main." },
+      ],
+    },
+    context,
+  );
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  assert.deepEqual(parsed.application.closedIds, ["thread:1", "thread:2", "thread:3"]);
+  const leftBehind = parsed.application.notices.filter((notice) => notice.code === "thread_left_behind");
+  assert.deepEqual(
+    leftBehind.map((notice) => notice.message),
+    ["Left behind: The Side Road: The road floods.", "Left behind: The Inn."],
+  );
+  assert.equal(leftBehind.length, 2);
+  const ignored = parsed.application.notices.filter((notice) => notice.code === "chapter_dropped_ignored");
+  assert.deepEqual(
+    ignored.map((notice) => notice.path),
+    ["dropped[2]", "dropped[3]"],
+  );
+
+  const kept = parseChapterReplanResponse(
+    {
+      threads: [main, { id: "thread:2" }],
+      pressures: [],
+      dropped: [{ id: "thread:2", outcome: "Should not appear." }],
+    },
+    context,
+  );
+  assert.equal(kept.ok, true, JSON.stringify(kept));
+  assert.equal(kept.application.plan.threads[1].id, "thread:2");
+  const keptLeftBehind = kept.application.notices.filter((notice) => notice.code === "thread_left_behind");
+  assert.deepEqual(
+    keptLeftBehind.map((notice) => notice.message),
+    ["Left behind: The Inn."],
+  );
+  assert.ok(
+    kept.application.notices.some(
+      (notice) => notice.code === "chapter_dropped_ignored" && notice.path === "dropped[0]",
+    ),
+  );
+});
+
+test("a story end skips the chapter Replan and waits for the story slot", () => {
+  assert.equal(deriveReplanEligibility(arcPlan({ mainVacant: true, chapter: 3 })).trigger, "chapter");
+  assert.equal(deriveReplanEligibility(arcPlan({ mainVacant: true, chapter: 4 })).eligible, false);
+  assert.equal(
+    deriveReplanEligibility(arcPlan({ mainVacant: true, chapter: 4, storyChapters: 4 })).trigger,
+    "chapter",
+  );
 });

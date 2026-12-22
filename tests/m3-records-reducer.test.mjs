@@ -73,6 +73,9 @@ function baseParent(overrides = {}) {
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -2169,6 +2172,9 @@ test("Records pressure guards cover chapter Replan creation, Roll pending-check 
     ...parent.plan,
     threads: [planThread("thread:1", { stageAct: 11 })],
     chapterStartAct: 11,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
   };
   const offer = checkTierFields("risky", {
@@ -3549,6 +3555,9 @@ test("Records progress or linked quest activity wakes an idle side thread into t
     ...parent.plan,
     actCount: 20,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     threads: [
       planThread("thread:1", { inPlay: true }),
       planThread("thread:2", { inPlay: true }),

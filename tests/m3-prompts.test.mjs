@@ -117,6 +117,9 @@ function plan(overrides = {}) {
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -380,7 +383,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
   assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
   assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
   assert.equal(PROMPT_SYSTEM_CAPS.plan, 4200);
-  assert.equal(PLAN_SYSTEM_TEXT.length, 3816);
+  assert.equal(PLAN_SYSTEM_TEXT.length, 4114);
   for (const description of [
     '"stake": "what your action tries to get, at most 300 characters"',
     '"onMiss": "what goes wrong and how the situation changes, at most 300 characters"',
@@ -958,6 +961,9 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   const idlePlan = plan({
     actCount: 10,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     threads: [
       planThread("thread:1"),
       planThread("thread:2", { inPlay: true, lastProgressAct: 0, lastPushAct: 0, addedAct: 0 }),
@@ -2604,9 +2610,9 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5436],
     ["decision", DECISION_SYSTEM_TEXT.length, 3784],
     ["records", RECORDS_SYSTEM_TEXT.length, 4987],
-    ["plan", PLAN_SYSTEM_TEXT.length, 3816],
+    ["plan", PLAN_SYSTEM_TEXT.length, 4114],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2887],
-    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3797],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4287],
   ];
   for (const [name, actual, expected] of lengths) {
     assert.equal(actual, expected, name);
@@ -2699,8 +2705,16 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   const differentIndex = chapterLines.findIndex((line) =>
     line.startsWith("- The new main thread is a different problem"),
   );
-  assert.equal(chapterLines[differentIndex - 2], secretRule);
-  assert.equal(chapterLines[differentIndex - 1], knowsRule);
+  assert.equal(
+    chapterLines[differentIndex - 1],
+    "- To end an in-play side thread, list it in dropped with a one-line, player-safe outcome of at most 160 characters. An omitted side thread closes with no outcome.",
+  );
+  assert.equal(chapterLines[differentIndex - 3], secretRule);
+  assert.equal(chapterLines[differentIndex - 2], knowsRule);
+  assert.equal(
+    chapterLines[differentIndex - 4],
+    "- hook (optional, at most 400): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Never add an open question the old hook did not have. Omit it to keep the hook.",
+  );
 });
 
 test("Narrator and Records show knows on present and named NPC lines and keep it out of the decision prompt", () => {
@@ -3819,7 +3833,11 @@ test("cast system texts place the rule, shape, and entrance line exactly", () =>
   const shape = ',"cast"?:[{"name":string,"reason":string,"npcId"?:string}]';
   const planLines = PLAN_SYSTEM_TEXT.split("\n");
   const planNpcIndex = planLines.findIndex((line) => line.startsWith("- Do not create NPCs"));
-  assert.equal(planLines[planNpcIndex - 1], castRule);
+  assert.equal(
+    planLines[planNpcIndex - 1],
+    "- storyChapters: 2 to 4, the chapter in which the hook is answered. The main thread's turn and conclusion are the road to that answer; later chapters pay it off and do not deepen it.",
+  );
+  assert.equal(planLines[planNpcIndex - 2], castRule);
   assert.equal(PLAN_SYSTEM_TEXT.includes(`"conclusion":string${shape}}`), true);
   const replanLines = REPLAN_SYSTEM_TEXT.split("\n");
   const replanTitlesIndex = replanLines.findIndex((line) => line.startsWith("- Keep titles and objectives"));
@@ -3867,4 +3885,115 @@ test("the knows section treats a thread cast link like a thread contact", () => 
       "- Lower: knows: lower fact",
     ]);
   }
+});
+
+test("chapter Replan prompt carries the story phase line and story choices", () => {
+  const nonFinalInput = knowsChapterReplanInput(
+    [],
+    plan({ chapter: 2, storyStartChapter: 1, storyChapters: 3 }),
+  );
+  const nonFinal = buildChapterReplanMessages({
+    ...nonFinalInput,
+    storyChoices: [
+      { chapter: 1, choice: "Opened the gate." },
+      { chapter: 2, choice: "Left the gate open." },
+    ],
+  }).at(-1).content;
+  assert.ok(nonFinal.includes("Chapter 2 of 3 in this story: the new main thread answers part of the hook."));
+  assert.ok(
+    nonFinal.includes(
+      "Choices so far in this story: chapter 1: Opened the gate.; chapter 2: Left the gate open.",
+    ),
+  );
+  const noChoices = buildChapterReplanMessages(nonFinalInput).at(-1).content;
+  assert.equal(noChoices.includes("Choices so far in this story:"), false);
+  const finalInput = knowsChapterReplanInput(
+    [],
+    plan({ chapter: 4, storyStartChapter: 2, storyChapters: 3 }),
+  );
+  const finalText = buildChapterReplanMessages(finalInput).at(-1).content;
+  assert.ok(
+    finalText.includes(
+      "Final chapter of this story (3 of 3): the new main thread's conclusion answers the hook, and its secret is the hook's answer.",
+    ),
+  );
+  assert.equal(finalText.includes("in this story: the new main thread answers part"), false);
+});
+
+test("story-end texts appear on aftermath, world_resolves, Roll, Back off, and instant-act paths", () => {
+  const build = (input) =>
+    buildNarratorMessages({
+      campaign: campaign(),
+      opening: false,
+      recentTurns: [],
+      ...input,
+    })
+      .map((message) => message.content)
+      .join("\n");
+  const finalPlan = (overrides = {}) =>
+    plan({ chapter: 3, storyStartChapter: 1, storyChapters: 3, hook: "WHO_ANSWERED", ...overrides });
+  const pendingPlan = finalPlan({
+    mainVacant: true,
+    pendingChapterEnd: "thread:1",
+    closeHow: "You spared the heir.",
+  });
+  const pendingState = snapshot({ plan: pendingPlan });
+  const aftermath = build({
+    snapshot: pendingState,
+    action: { kind: "do", text: "Wait." },
+    plan: pendingPlan,
+    direction: { kind: "aftermath" },
+  });
+  const storyEndDirection =
+    "DIRECTION (story end): The player character settled it: You spared the heir. This ends the story. Show the answer to its central question (WHO_ANSWERED) through the people this choice touched and what it sets in motion. Then, if nothing here still needs the player character, cut forward: say where they go and how much time passes (days are fine), and end on a quiet moment where they are free to act. Do not start a new problem or decide the player character's actions.";
+  assert.equal(aftermath.split(storyEndDirection).length - 1, 1);
+  assert.equal(aftermath.includes("DIRECTION (aftermath)"), false);
+
+  const storyEndLine =
+    "STORY END: This turn ends the story. Show the answer to its central question (WHO_ANSWERED) through what happens now and the people it touches. Do not start a new problem or decide the player character's actions.";
+  const worldResolvesPlan = finalPlan();
+  const worldResolves = build({
+    snapshot: snapshot({ plan: worldResolvesPlan }),
+    action: { kind: "do", text: "Watch." },
+    plan: worldResolvesPlan,
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  });
+  assert.equal(worldResolves.split(storyEndLine).length - 1, 1);
+  const midPlan = plan({
+    chapter: 2,
+    storyStartChapter: 1,
+    storyChapters: 3,
+    hook: "WHO_ANSWERED",
+    mainVacant: true,
+    pendingChapterEnd: "thread:1",
+  });
+  const midState = snapshot({ plan: midPlan });
+  const midWorldResolves = build({
+    snapshot: snapshot({
+      plan: plan({ chapter: 2, storyStartChapter: 1, storyChapters: 3, hook: "WHO_ANSWERED" }),
+    }),
+    action: { kind: "do", text: "Watch." },
+    plan: plan({ chapter: 2, storyStartChapter: 1, storyChapters: 3, hook: "WHO_ANSWERED" }),
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  });
+  assert.equal(midWorldResolves.includes("STORY END:"), false);
+  const result = { dice: [12], total: 12, band: "success" };
+  const paths = [
+    ["roll", { roll: { offer: OFFER, result } }],
+    ["back_off", { backOff: { offer: OFFER } }],
+    [
+      "instant",
+      { action: { kind: "do", text: "Cross." }, roll: { offer: OFFER, result }, checkOffer: OFFER },
+    ],
+  ];
+  for (const [name, extra] of paths) {
+    const text = build({ snapshot: pendingState, plan: pendingPlan, ...extra });
+    assert.equal(text.split(storyEndLine).length - 1, 1, name);
+  }
+  const midRoll = build({
+    snapshot: midState,
+    plan: midPlan,
+    roll: { offer: OFFER, result },
+  });
+  assert.equal(midRoll.includes("STORY END:"), false);
 });

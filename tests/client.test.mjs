@@ -27,6 +27,7 @@ import {
   playerSayLine,
   sceneTimeLabel,
   worldDueLine,
+  worldStoryLine,
   buildSettingsFieldPatch,
   buildSettingsPlanConnectionPatch,
   buildSettingsRecordsConnectionPatch,
@@ -275,7 +276,11 @@ import {
   setupStartIntent,
 } from "../src/client/pure.ts";
 import { renderPitch } from "../src/core/setup.ts";
-import { chapterCardTitle } from "../src/core/arcs.ts";
+import {
+  CHAPTER_CARD_STORY_CONTINUE_TEXT,
+  CHAPTER_CARD_STORY_END_LABEL,
+  chapterCardTitle,
+} from "../src/core/arcs.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../src/core/transitions.ts";
 import { BACKUP_MAX_BYTES as CORE_BACKUP_MAX_BYTES } from "../src/core/backup.ts";
 import {
@@ -4144,8 +4149,11 @@ test("GM prompt size text keeps character and provider token counts separate", (
   assert.equal(planCallTriggerLabel("no_thread"), "No live threads");
   assert.equal(planCallTriggerLabel("cold"), "Cold thread");
   assert.equal(planCallTriggerLabel("chapter"), "Chapter Replan");
-  assert.equal(chapterCardTitle(1), "Chapter 1 complete");
-  assert.equal(chapterCardTitle(2), "Chapter 2 complete");
+  assert.equal(chapterCardTitle(1, 1), "Story 1 · Chapter 1");
+  assert.equal(chapterCardTitle(1, 2), "Story 1 · Chapter 2");
+  assert.equal(CHAPTER_CARD_STORY_END_LABEL, "Story complete");
+  assert.equal(CHAPTER_CARD_STORY_CONTINUE_TEXT, "The world goes on. Your next action starts a new story.");
+  assert.equal(CHAPTER_CARD_STORY_CONTINUE_TEXT.length, 55);
   assert.equal(jobPhaseLabel("planning"), "Planning the story");
   assert.equal(jobCancelAvailable({ status: "running", phase: "planning" }), true);
   assert.equal(
@@ -4274,6 +4282,23 @@ test("World tab due line lists up to three open unshown public records and omits
   );
   assert.equal(snapshot.facts[1].status, "closed");
   assert.equal(worldDueLine({ facts: [], quests: [] }), null);
+  assert.equal(
+    worldStoryLine({ story: { number: 1, chapter: 2, chapters: 3, ended: false } }),
+    "Story 1 · Chapter 2 of 3",
+  );
+  assert.equal(
+    worldStoryLine({ story: { number: 1, chapter: 3, chapters: 3, ended: true } }),
+    "Story 1 complete. Your next action starts a new story.",
+  );
+  assert.equal(
+    worldStoryLine({ story: { number: 1, chapter: 4, chapters: 3, ended: false } }),
+    "Story 1 · Chapter 3 of 3",
+  );
+  assert.equal(
+    worldStoryLine({ story: { number: 2, chapter: 4, chapters: 3, ended: true } }).includes("Chapter 4 of 3"),
+    false,
+  );
+  assert.equal(worldStoryLine({}), null);
   assert.equal(
     worldDueLine({
       facts: [

@@ -8,7 +8,14 @@ import { pressureFromDraft } from "../src/core/plan.ts";
 import { canonicalJsonLength } from "../src/core/canonical.ts";
 import { fitSnapshotToBudget } from "../src/core/budget.ts";
 import { RULES } from "../src/core/rules.ts";
-import { createEmptyWorldSnapshot, isSceneScopedFact, validateWorldSnapshot } from "../src/core/world.ts";
+import {
+  createEmptyWorldSnapshot,
+  isFinalStoryChapter,
+  isSceneScopedFact,
+  storyChapterOf,
+  storyEnded,
+  validateWorldSnapshot,
+} from "../src/core/world.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { validateProgressDocument } from "../src/core/progress.ts";
 import { readCampaign } from "../src/core/campaign.ts";
@@ -305,6 +312,9 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
     planOutputExhaustedAct: null,
     chapter: 1,
     chapterStartAct: 0,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -716,6 +726,9 @@ test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active f
     planOutputExhaustedAct: null,
     chapter: 2,
     chapterStartAct: 45,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
     mainVacant: false,
     pendingChapterEnd: null,
     closeHow: null,
@@ -835,5 +848,54 @@ test("world snapshot validation enforces thread cast bounds and existing NPC lin
     candidate.plan.threads[0].cast = cast;
     const result = validateWorldSnapshot(candidate);
     assert.equal(result.ok, false, name);
+  }
+});
+
+test("story chapter math derives from the global chapter and the story start", () => {
+  const running = { chapter: 3, storyStartChapter: 1, storyChapters: 3, mainVacant: false };
+  assert.equal(storyChapterOf(running), 3);
+  assert.equal(isFinalStoryChapter(running), true);
+  assert.equal(storyEnded(running), false);
+  assert.equal(storyEnded({ ...running, mainVacant: true }), false);
+  const ended = { chapter: 4, storyStartChapter: 1, storyChapters: 3, mainVacant: true };
+  assert.equal(storyEnded(ended), true);
+  assert.equal(storyChapterOf(ended), 4);
+  assert.equal(storyChapterOf({ chapter: 5, storyStartChapter: 4 }), 2);
+  assert.equal(isFinalStoryChapter({ chapter: 5, storyStartChapter: 4, storyChapters: 3 }), false);
+  assert.equal(storyEnded({ ...ended, mainVacant: false }), false);
+});
+
+test("snapshot plan requires story, storyStartChapter, and storyChapters", () => {
+  const base = emptySnapshot();
+  assert.equal(base.plan.story, 1);
+  assert.equal(base.plan.storyStartChapter, 1);
+  assert.equal(base.plan.storyChapters, 3);
+  assert.equal(validateWorldSnapshot(base).ok, true);
+  for (const key of ["story", "storyStartChapter", "storyChapters"]) {
+    const missing = structuredClone(base);
+    delete missing.plan[key];
+    const result = validateWorldSnapshot(missing);
+    assert.equal(result.ok, false, key);
+    assert.ok(
+      result.errors.some((entry) => entry.path === `plan.${key}`),
+      key,
+    );
+  }
+  const cases = [
+    ["story", 0],
+    ["storyStartChapter", 2],
+    ["storyStartChapter", 1.5],
+    ["storyChapters", 1],
+    ["storyChapters", 5],
+  ];
+  for (const [key, value] of cases) {
+    const candidate = structuredClone(base);
+    candidate.plan[key] = value;
+    const result = validateWorldSnapshot(candidate);
+    assert.equal(result.ok, false, `${key} ${value}`);
+    assert.ok(
+      result.errors.some((entry) => entry.path === `plan.${key}`),
+      `${key} ${value}`,
+    );
   }
 });

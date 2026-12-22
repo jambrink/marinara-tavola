@@ -223,6 +223,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   const envelope = exported.body;
   assert.equal(envelope.format, BACKUP_FORMAT);
   assert.equal(envelope.formatVersion, BACKUP_FORMAT_VERSION);
+  assert.equal(envelope.formatVersion, 14);
   assert.equal(envelope.turns.length, 6);
   assert.equal(envelope.progress.nodes.length, 6);
   const exportedTarget = envelope.turns.find((turn) => turn.requestId === target.requestId);
@@ -446,7 +447,8 @@ test(`format ${SAVE_VERSION} backup round-trips an instant act with Ideas and a 
 test("older backups, including 0.3.0-beta.2 format 4, are refused with backup_unsupported and write nothing", async (t) => {
   const target = await createHost(t, { "conn-1": {} });
   target.documents.resetCalls();
-  for (const version of [1, 2, 3, 4, 5, SAVE_VERSION - 1]) {
+  assert.equal(SAVE_VERSION - 1, 13, "format 13 is the previous format");
+  for (const version of [1, 2, 3, 4, 5, 13, SAVE_VERSION - 1]) {
     const response = await target.invoke("POST", "/campaigns/import", {
       format: BACKUP_FORMAT,
       formatVersion: version,
@@ -1246,6 +1248,10 @@ test("backup round-trips chapter end state, card, chapter Replan copy, and Progr
   const exportedReplan = envelope.turns.find((turn) => turn.requestId === chapterReplan.requestId);
   assert.equal(exportedClosing.chapterEnd, 1);
   assert.equal(exportedClosing.chapterCard.chapter, 1);
+  assert.equal(exportedClosing.chapterCard.story, 1);
+  assert.equal(exportedClosing.chapterCard.storyChapter, 1);
+  assert.equal(exportedClosing.chapterCard.storyEnd, false);
+  assert.equal(exportedClosing.stateAfter.plan.story, 1);
   assert.equal(exportedReplan.chapterReplanCopy.mode, "replan");
   assert.equal(exportedReplan.chapterReplanCopy.pressureCreate.id, "pressure:2");
   const chapterTwoStartAct = closedChapter.turn.stateAfter.plan.actCount + 1;
@@ -1272,6 +1278,13 @@ test("backup round-trips chapter end state, card, chapter Replan copy, and Progr
     (record) => record.kind === "progress",
   );
   assert.equal(importedProgress.data.nodes.filter((node) => node.chapterEnd !== null).length, 1);
+
+  const badCard = structuredClone(envelope);
+  badCard.turns.find((turn) => turn.requestId === closing.requestId).chapterCard.storyEnd = true;
+  const badTarget = await createHost(t, { "conn-1": {} });
+  const rejectedCard = await badTarget.invoke("POST", "/campaigns/import", badCard);
+  assert.equal(rejectedCard.status, 400, JSON.stringify(rejectedCard.body));
+  assert.ok(rejectedCard.body.issues.some((issue) => issue.code === "chapterCard.storyEnd_mismatch"));
 });
 
 test("backup export and import preserve a Plan output-exhaustion notice and pause", async (t) => {

@@ -2692,13 +2692,25 @@ test("a scripted host flow runs through two chapters with cards, pressure replac
   assert.equal(chapterOneTurn.stateAfter.plan.threads.length, 0);
   assert.equal(chapterOneTurn.stateAfter.pressures[0].status, "resolved");
   assert.equal(chapterOneTurn.chapterCard.chapter, 1);
+  assert.equal(chapterOneTurn.chapterCard.story, 1);
+  assert.equal(chapterOneTurn.chapterCard.storyChapter, 1);
+  assert.equal(chapterOneTurn.chapterCard.storyEnd, false);
   assert.ok(chapterOneTurn.chapterCard.recaps.length >= 1 && chapterOneTurn.chapterCard.recaps.length <= 4);
   assert.equal(chapterOneTurn.chapterCard.choice, "Chapter one ends.");
   assert.equal(JSON.stringify(chapterOneTurn.chapterCard).includes("Main thread"), false);
   const normalOne = await host.invoke("GET", `/campaigns/${campaignId}/turns/${chapterOne.turnId}`);
   assert.equal(normalOne.status, 200);
   assert.equal(normalOne.body.turn.chapterEnd, 1);
-  assert.equal(normalOne.body.turn.chapterCard.title, "Chapter 1 complete");
+  assert.equal(normalOne.body.turn.chapterCard.title, "Story 1 · Chapter 1");
+  assert.equal(normalOne.body.turn.chapterCard.story, 1);
+  assert.equal(normalOne.body.turn.chapterCard.storyChapter, 1);
+  assert.equal(normalOne.body.turn.chapterCard.storyEnd, false);
+  assert.deepEqual(normalOne.body.turn.stateAfter.story, {
+    number: 1,
+    chapter: 2,
+    chapters: 3,
+    ended: false,
+  });
   assert.equal(normalOne.body.turn.chapterCard.choice, "Chapter one ends.");
   assert.deepEqual(normalOne.body.turn.chapterCard.recaps, chapterOneTurn.chapterCard.recaps);
   assert.equal(JSON.stringify(normalOne.body.turn).includes("HIDDEN"), false);

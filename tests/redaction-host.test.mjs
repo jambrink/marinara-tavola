@@ -132,6 +132,7 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
       message: "The resolved pressure limit prevented a new chapter pressure.",
     },
     { code: "thread_closed", path: "quests.quest:1", message: "A quest link was removed." },
+    { code: "thread_left_behind", path: "plan.threads.thread:2", message: "Left behind: The Side Road." },
     { code: "lead_cap_skipped", path: "quests", message: "Lead skipped." },
     { code: "scene_facts_closed", path: "facts", message: "Closed scene facts." },
     { code: "operation_rejected", path: "changes.facts[0]", message: "Rejected." },
@@ -222,7 +223,7 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   }
   assert.deepEqual(
     view.notices.map((notice) => notice.code),
-    ["check_decision_failed", "records_failed"],
+    ["check_decision_failed", "records_failed", "thread_left_behind"],
   );
   assert.deepEqual(
     hiddenKeyPaths(view).filter((path) => path !== "threads" && path !== "operations"),
