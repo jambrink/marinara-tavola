@@ -33,7 +33,16 @@ import {
   stripOneWrappingQuotePair,
   truncateModelText,
 } from "./text.ts";
-import { TIME_DAYS_MAX, TIME_PARTS, type TimePart } from "./world.ts";
+import {
+  TIME_DAYS_MAX,
+  TIME_DAY_MAX,
+  TIME_PARTS,
+  advanceWorldTime,
+  compareWorldTime,
+  isTimePart,
+  type TimePart,
+  type WorldTime,
+} from "./world.ts";
 
 export interface ValidatedNpcCreate {
   op: "create";
@@ -77,6 +86,7 @@ export interface ValidatedQuestCreate {
   involved?: string[];
   pressureId?: string;
   threadId?: string;
+  due?: WorldTime;
   origin?: "thread_progress";
 }
 
@@ -90,6 +100,7 @@ export interface ValidatedQuestUpdate {
     status?: QuestStatus;
     pressureId?: string;
     threadId?: string | null;
+    due?: WorldTime | null;
   };
   origin?: "thread_closed";
 }
@@ -100,6 +111,7 @@ export interface ValidatedFactAdd {
   text: string;
   kind: FactKind;
   about?: string;
+  due?: WorldTime;
 }
 
 export interface ValidatedFactClose {
@@ -185,6 +197,7 @@ export interface RecordsValidationContext {
   opening: boolean;
   existing?: ExistingRecords;
   parentSceneLocation?: string;
+  parentTime?: WorldTime;
   playerName?: string;
   checkPending?: boolean;
 }
@@ -271,10 +284,19 @@ const QUEST_CREATE_KEYS = [
   "involved",
   "pressureId",
   "threadId",
+  "due",
 ] as const;
-const QUEST_CHANGE_KEYS = ["title", "objective", "stakes", "status", "pressureId", "threadId"] as const;
+const QUEST_CHANGE_KEYS = [
+  "title",
+  "objective",
+  "stakes",
+  "status",
+  "pressureId",
+  "threadId",
+  "due",
+] as const;
 const QUEST_UPDATE_KEYS = ["op", "id", "changes"] as const;
-const FACT_ADD_KEYS = ["op", "text", "kind", "about"] as const;
+const FACT_ADD_KEYS = ["op", "text", "kind", "about", "due"] as const;
 const FACT_CLOSE_KEYS = ["op", "id"] as const;
 const PRESSURE_CHANGE_KEYS = ["status"] as const;
 const SCENE_KEYS = ["location", "present", "newScene", "time"] as const;
@@ -792,6 +814,107 @@ function resolveThreadLink(
   return undefined;
 }
 
+// Records returns due times as { days, part }. Days count ahead from the turn
+// end; code converts the value to an absolute { day, part } time.
+function parseDueTime(
+  rawDue: unknown,
+  path: string,
+  turnEndTime: WorldTime,
+  norm: Normalizer,
+): WorldTime | undefined {
+  if (rawDue === undefined) return undefined;
+  if (rawDue === null) {
+    norm.normalized(path, "An optional null field was omitted.");
+    return undefined;
+  }
+  if (!isPlainObject(rawDue)) {
+    norm.droppedLink(path, "The due time is not valid and was removed.");
+    return undefined;
+  }
+  const extraKey = Object.keys(rawDue).find((key) => key !== "days" && key !== "part");
+  if (
+    extraKey !== undefined ||
+    !isIntegerInRange(rawDue.days, 0, TIME_DAYS_MAX) ||
+    !isTimePart(rawDue.part)
+  ) {
+    norm.droppedLink(path, "The due time is not valid and was removed.");
+    return undefined;
+  }
+  const day = turnEndTime.day + (rawDue.days as number);
+  if (day > TIME_DAY_MAX) {
+    norm.droppedLink(path, "The due time passed Day 9999 and was removed.");
+    return undefined;
+  }
+  const candidate: WorldTime = { day, part: rawDue.part as TimePart };
+  if (compareWorldTime(candidate, turnEndTime) < 0) {
+    norm.droppedLink(path, "A due time earlier than the turn end was removed.");
+    return undefined;
+  }
+  return candidate;
+}
+
+interface SceneTimeProposalResult {
+  time?: ValidatedSceneTime;
+  issuePath?: string;
+  issueMessage?: string;
+}
+
+function sceneTimeProposal(rawScene: unknown, context: RecordsValidationContext): SceneTimeProposalResult {
+  if (!isPlainObject(rawScene) || hasProtectedKey(rawScene, SCENE_KEYS)) return {};
+  if (
+    !Object.prototype.hasOwnProperty.call(rawScene, "time") ||
+    rawScene.time === undefined ||
+    rawScene.time === null
+  ) {
+    return {};
+  }
+  const timePath = "records.scene.time";
+  if (!isPlainObject(rawScene.time)) {
+    return {
+      issuePath: timePath,
+      issueMessage: "The scene time is not valid and the time change was dropped.",
+    };
+  }
+  const extraKey = Object.keys(rawScene.time).find(
+    (key) => !(SCENE_TIME_KEYS as readonly string[]).includes(key),
+  );
+  if (extraKey !== undefined) {
+    return {
+      issuePath: timePath,
+      issueMessage: "The scene time has an extra field and the time change was dropped.",
+    };
+  }
+  const rawPart = rawScene.time.part;
+  const partOk = typeof rawPart === "string" && (TIME_PARTS as readonly string[]).includes(rawPart);
+  if (!partOk) {
+    return {
+      issuePath: `${timePath}.part`,
+      issueMessage: "The time part is not valid and the time change was dropped.",
+    };
+  }
+  if (context.opening) return { time: { part: rawPart as TimePart } };
+  if (rawScene.time.days === undefined || rawScene.time.days === null) {
+    return { time: { part: rawPart as TimePart } };
+  }
+  if (!isIntegerInRange(rawScene.time.days, 0, TIME_DAYS_MAX)) {
+    return {
+      issuePath: `${timePath}.days`,
+      issueMessage: "Days must be an integer from 0 to 30 and the time change was dropped.",
+    };
+  }
+  return { time: { part: rawPart as TimePart, days: rawScene.time.days as number } };
+}
+
+function recordsTurnEndTime(rawScene: unknown, context: RecordsValidationContext): WorldTime {
+  const base: WorldTime = context.opening
+    ? { day: 1, part: "morning" }
+    : (context.parentTime ?? { day: 1, part: "morning" });
+  const proposal = sceneTimeProposal(rawScene, context).time;
+  if (proposal === undefined) return base;
+  if (context.opening) return { day: 1, part: proposal.part };
+  return advanceWorldTime(base, proposal) ?? base;
+}
+
 function parseQuestOp(
   raw: unknown,
   currentIndex: number,
@@ -800,6 +923,7 @@ function parseQuestOp(
   context: RecordsValidationContext,
   norm: Normalizer,
   duplicateRefs: ReadonlySet<string>,
+  turnEndTime: WorldTime,
 ): ValidatedChanges["quests"][number] | null {
   if (!isPlainObject(raw)) {
     norm.dropped(path, "The quest operation was not an object.");
@@ -899,6 +1023,7 @@ function parseQuestOp(
     if (raw.threadId !== undefined) {
       threadId = resolveThreadLink(raw.threadId, stores, norm, `${path}.threadId`);
     }
+    const due = parseDueTime(raw.due, `${path}.due`, turnEndTime, norm);
     const id = assignRecordId("quest", context.probeId, currentIndex);
     stores.quest.localRefs.set(rawRef, id);
     stores.quest.records.set(id, { status });
@@ -914,6 +1039,7 @@ function parseQuestOp(
       ...(involved !== undefined ? { involved } : {}),
       ...(pressureId !== undefined ? { pressureId } : {}),
       ...(threadId !== undefined ? { threadId } : {}),
+      ...(due !== undefined ? { due } : {}),
     };
   }
   if (op === "update") {
@@ -1064,6 +1190,18 @@ function parseQuestOp(
         }
       }
     }
+    if (changes.due !== undefined) {
+      if (changes.due === null) {
+        built.due = null;
+        fieldCount += 1;
+      } else {
+        const due = parseDueTime(changes.due, `${path}.changes.due`, turnEndTime, norm);
+        if (due !== undefined) {
+          built.due = due;
+          fieldCount += 1;
+        }
+      }
+    }
     if (fieldCount === 0) {
       norm.dropped(path, "A quest update has no retained fields.");
       return null;
@@ -1081,6 +1219,7 @@ function parseFactOp(
   stores: Record<RecordKind, KindStore>,
   context: RecordsValidationContext,
   norm: Normalizer,
+  turnEndTime: WorldTime,
 ): ValidatedChanges["facts"][number] | null {
   if (!isPlainObject(raw)) {
     norm.dropped(path, "The fact operation was not an object.");
@@ -1144,6 +1283,7 @@ function parseFactOp(
         norm.droppedLink(`${path}.about`, "An unknown optional reference was removed.");
       }
     }
+    const due = parseDueTime(raw.due, `${path}.due`, turnEndTime, norm);
     const id = assignRecordId("fact", context.probeId, currentIndex);
     stores.fact.records.set(id, { status: "active" });
     return {
@@ -1152,6 +1292,7 @@ function parseFactOp(
       text,
       kind,
       ...(about !== undefined ? { about } : {}),
+      ...(due !== undefined ? { due } : {}),
     };
   }
   norm.dropped(path, "The fact operation is not valid.");
@@ -1232,33 +1373,11 @@ function parseScene(
         norm.normalized("records.scene.newScene", "An optional null field was omitted.");
       }
       if (Object.prototype.hasOwnProperty.call(raw, "time") && raw.time !== undefined && raw.time !== null) {
-        const timePath = "records.scene.time";
-        if (!isPlainObject(raw.time)) {
-          rejectTime(timePath, "The scene time is not valid and the time change was dropped.");
-        } else {
-          const extraKey = Object.keys(raw.time).find(
-            (key) => !(SCENE_TIME_KEYS as readonly string[]).includes(key),
-          );
-          if (extraKey !== undefined) {
-            rejectTime(timePath, "The scene time has an extra field and the time change was dropped.");
-          } else {
-            const rawPart = raw.time.part;
-            const partOk = typeof rawPart === "string" && (TIME_PARTS as readonly string[]).includes(rawPart);
-            if (!partOk) {
-              rejectTime(`${timePath}.part`, "The time part is not valid and the time change was dropped.");
-            } else if (context.opening) {
-              time = { part: rawPart as TimePart };
-            } else if (raw.time.days === undefined || raw.time.days === null) {
-              time = { part: rawPart as TimePart };
-            } else if (!isIntegerInRange(raw.time.days, 0, TIME_DAYS_MAX)) {
-              rejectTime(
-                `${timePath}.days`,
-                "Days must be an integer from 0 to 30 and the time change was dropped.",
-              );
-            } else {
-              time = { part: rawPart as TimePart, days: raw.time.days as number };
-            }
-          }
+        const proposal = sceneTimeProposal(raw, context);
+        if (proposal.issuePath !== undefined && proposal.issueMessage !== undefined) {
+          rejectTime(proposal.issuePath, proposal.issueMessage);
+        } else if (proposal.time !== undefined) {
+          time = proposal.time;
         }
       }
     }
@@ -1706,6 +1825,7 @@ export function validateRecordsResponse(
     pressures: [],
     threads: { advanced: [], closed: [] },
   };
+  const turnEndTime = recordsTurnEndTime(input.scene, context);
 
   const isOpCreate = (slot: ValidationSlot): boolean =>
     isPlainObject(slot.raw) && normalizeOp(slot.raw.op) === "create";
@@ -1755,6 +1875,7 @@ export function validateRecordsResponse(
       context,
       norm,
       duplicateRefs.quest,
+      turnEndTime,
     );
     if (parsed !== null) changes.quests.push(parsed);
   }
@@ -1767,12 +1888,13 @@ export function validateRecordsResponse(
       context,
       norm,
       duplicateRefs.quest,
+      turnEndTime,
     );
     if (parsed !== null) changes.quests.push(parsed);
   }
 
   for (const slot of factSlots) {
-    const parsed = parseFactOp(slot.raw, slot.currentIndex, slot.path, stores, context, norm);
+    const parsed = parseFactOp(slot.raw, slot.currentIndex, slot.path, stores, context, norm, turnEndTime);
     if (parsed !== null) changes.facts.push(parsed);
   }
 

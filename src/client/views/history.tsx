@@ -799,6 +799,8 @@ export function HistoryView({
                 <span className="tavola-label">Direction:</span> {gmTurn.direction.kind}
                 {gmTurn.direction.threadId ? ` ${gmTurn.direction.threadId}` : ""}
                 {gmTurn.direction.pressureId ? ` ${gmTurn.direction.pressureId}` : ""}
+                {gmTurn.direction.recordKind ? ` ${gmTurn.direction.recordKind}` : ""}
+                {gmTurn.direction.recordId ? ` ${gmTurn.direction.recordId}` : ""}
                 {gmTurn.direction.beat ? ` ${gmTurn.direction.beat}` : ""}
               </p>
             ) : null}

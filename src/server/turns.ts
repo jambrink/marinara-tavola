@@ -35,6 +35,7 @@ import {
   copiedActRollForTarget,
   copiedChapterReplanForTarget,
   copiedCheckForTarget,
+  copiedDirectionForTarget,
   copiedMoveForTarget,
   copiedOpeningPlanForTarget,
   copiedOpeningPressureForTarget,
@@ -1148,6 +1149,7 @@ export class TurnPipeline {
           }
         : {}),
       storedMove: copiedMoveForTarget(targetTurn),
+      storedDirection: copiedDirectionForTarget(targetTurn),
       ...(kind === "act"
         ? {
             copiedChapterReplan: copiedChapterReplanForTarget(targetTurn),
@@ -2463,19 +2465,26 @@ export class TurnPipeline {
 
       const currentActCount =
         ctx.kind === "act" ? ctx.parentSnapshot.plan.actCount + 1 : ctx.parentSnapshot.plan.actCount;
-      const direction: TurnDirection | null = selectTurnDirection({
-        kind: ctx.kind,
-        plan: effectivePlan,
-        pressures: promptSnapshot.pressures,
-        actCount: currentActCount,
-        parentIdleActs: ctx.parentSnapshot.plan.idleActs,
-        hasCheckOffer: checkOfferForTurn !== null,
-        moveDelivered,
-        ancestorMoveDelivered: history.skipFrom?.moveDelivered === true,
-        pendingMoveOffer: ctx.parentSnapshot.pendingMove !== null,
-        holdAfterWin: history.holdAfterWin,
-        rules,
-      });
+      const storedDueDirection =
+        ctx.regeneration?.storedDirection?.kind === "due" ? ctx.regeneration.storedDirection : null;
+      const direction: TurnDirection | null =
+        storedDueDirection ??
+        selectTurnDirection({
+          kind: ctx.kind,
+          plan: effectivePlan,
+          pressures: promptSnapshot.pressures,
+          actCount: currentActCount,
+          parentIdleActs: ctx.parentSnapshot.plan.idleActs,
+          hasCheckOffer: checkOfferForTurn !== null,
+          moveDelivered,
+          ancestorMoveDelivered: history.skipFrom?.moveDelivered === true,
+          pendingMoveOffer: ctx.parentSnapshot.pendingMove !== null,
+          time: ctx.parentSnapshot.time,
+          facts: ctx.parentSnapshot.facts,
+          quests: ctx.parentSnapshot.quests,
+          holdAfterWin: history.holdAfterWin,
+          rules,
+        });
       const push: TurnPush | null =
         direction !== null && (direction.kind === "push" || direction.kind === "main_beat")
           ? { threadId: direction.threadId }
@@ -3766,6 +3775,7 @@ export class TurnPipeline {
               opening: context.opening,
               existing: context.existing,
               parentSceneLocation: ctx.parentSnapshot.scene?.location ?? "Location not recorded",
+              parentTime: ctx.parentSnapshot.time,
               playerName: ctx.campaign.playerName,
               checkPending,
             });
@@ -4072,7 +4082,9 @@ export class TurnPipeline {
       });
       return;
     }
-    const turnValidation = validateTurnDocument(turnBudget.turn);
+    const turnValidation = validateTurnDocument(turnBudget.turn, {
+      parentSnapshot: ctx.parentSnapshot,
+    });
     if (!turnValidation.ok) {
       await this.handlePublicationFailure(ctx, false);
       return;

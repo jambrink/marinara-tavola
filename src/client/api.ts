@@ -257,6 +257,8 @@ export interface PublicQuestView {
   stakes?: string;
   giverId?: string;
   involvedIds: string[];
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export interface PublicFactView {
@@ -265,6 +267,8 @@ export interface PublicFactView {
   kind?: FactKind;
   aboutId?: string;
   status: "active" | "closed";
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export interface PublicSceneView {
@@ -457,6 +461,8 @@ export interface TurnPlansFact {
   kind: FactKind;
   aboutId?: string;
   status: "active" | "closed";
+  due?: WorldTime | null;
+  dueShownStoryPoint?: number | null;
 }
 
 export interface TurnPlansCarriedEvent {
@@ -545,7 +551,14 @@ export interface TurnGmView {
   records: TurnGmRecords | null;
   planCall: TurnGmPlanCall | null;
   push?: { threadId: string } | null;
-  direction?: { kind: string; threadId?: string; pressureId?: string; beat?: string } | null;
+  direction?: {
+    kind: string;
+    threadId?: string;
+    pressureId?: string;
+    beat?: string;
+    recordKind?: string;
+    recordId?: string;
+  } | null;
   chapterEnd?: number | null;
   plan?: TurnPlansPlan;
   notices: TurnGmNotice[];

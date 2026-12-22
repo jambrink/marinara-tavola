@@ -1,6 +1,14 @@
 import { RULES, type RulesTable } from "./rules.ts";
 import type { ValidatedPressureCreate } from "./response.ts";
-import type { PlanThread, WorldPlan, WorldPressure } from "./world.ts";
+import {
+  selectDueRecord,
+  type PlanThread,
+  type WorldFact,
+  type WorldPlan,
+  type WorldPressure,
+  type WorldQuest,
+  type WorldTime,
+} from "./world.ts";
 import { selectPushThread } from "./plan.ts";
 
 // Pure story-arc direction selection and chapter helpers. No I/O and no Node
@@ -11,6 +19,7 @@ export const TURN_DIRECTION_KINDS = [
   "aftermath",
   "closing",
   "world_resolves",
+  "due",
   "main_beat",
   "push",
 ] as const;
@@ -21,6 +30,7 @@ export type TurnDirection =
   | { kind: "aftermath" }
   | { kind: "closing"; threadId: string }
   | { kind: "world_resolves"; threadId: string }
+  | { kind: "due"; recordKind: "fact" | "quest"; recordId: string }
   | { kind: "main_beat"; threadId: string; beat: "turn" | "conclusion" }
   | { kind: "push"; threadId: string };
 
@@ -87,14 +97,18 @@ export interface DirectionSelectionInput {
   moveDelivered: boolean;
   ancestorMoveDelivered: boolean;
   pendingMoveOffer: boolean;
+  // Parent snapshot time and open records for due items.
+  time?: WorldTime | null;
+  facts?: readonly WorldFact[];
+  quests?: readonly WorldQuest[];
   holdAfterWin?: boolean;
   rules?: RulesTable;
 }
 
 // One DIRECTION per eligible turn, in priority order: pressure trigger,
-// aftermath, closing, world resolves, main beat, push. A pressure trigger may
-// ride a Roll; other directions need an eligible fresh act. A deferred
-// direction changes no state. Evaluated after Decision.
+// aftermath, closing, world resolves, due, main beat, push. A pressure trigger
+// may ride a Roll; other directions need an eligible fresh act with no check
+// offer. A deferred direction changes no state. Evaluated after Decision.
 export function selectTurnDirection(input: DirectionSelectionInput): TurnDirection | null {
   const rules = input.rules ?? RULES;
   const eligibleFreshAct = input.kind === "act" && !input.hasCheckOffer && !input.moveDelivered;
@@ -110,6 +124,10 @@ export function selectTurnDirection(input: DirectionSelectionInput): TurnDirecti
     if (closing) return { kind: "closing", threadId: closing.id };
     const worldResolves = worldResolvesDue(input.plan);
     if (worldResolves) return { kind: "world_resolves", threadId: worldResolves.id };
+    if (input.time !== undefined && input.time !== null && input.facts && input.quests) {
+      const due = selectDueRecord({ facts: input.facts, quests: input.quests }, input.time);
+      if (due) return { kind: "due", recordKind: due.recordKind, recordId: due.recordId };
+    }
   }
   const pushWouldHappen =
     eligibleFreshAct &&

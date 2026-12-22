@@ -143,6 +143,8 @@ export interface WorldQuest {
   involvedIds: string[];
   pressureId?: string;
   threadId?: string;
+  due?: WorldTime | null;
+  dueShownStoryPoint?: number | null;
 }
 
 export type PressureMoves = [string, string, string, string];
@@ -169,6 +171,8 @@ export interface WorldFact {
   kind: FactKind;
   aboutId?: string;
   status: WorldFactStatus;
+  due?: WorldTime | null;
+  dueShownStoryPoint?: number | null;
 }
 
 // The move text a pressure delivers at its next filled clock segment.
@@ -211,6 +215,83 @@ export function advanceWorldTime(
   const day = days > 0 ? current.day + days : current.day + (newIndex < oldIndex ? 1 : 0);
   if (!Number.isInteger(day) || day < TIME_DAY_MIN || day > TIME_DAY_MAX) return null;
   return { day, part: proposal.part };
+}
+
+export function isTimePart(value: unknown): value is TimePart {
+  return typeof value === "string" && (TIME_PARTS as readonly string[]).includes(value);
+}
+
+export function compareWorldTime(left: WorldTime, right: WorldTime): number {
+  if (left.day !== right.day) return left.day < right.day ? -1 : 1;
+  const leftPart = TIME_PARTS.indexOf(left.part);
+  const rightPart = TIME_PARTS.indexOf(right.part);
+  if (leftPart === rightPart) return 0;
+  return leftPart < rightPart ? -1 : 1;
+}
+
+export interface DueRecord {
+  recordKind: "fact" | "quest";
+  recordId: string;
+  text: string;
+  due: WorldTime;
+}
+
+function recordIdNumber(id: string): number {
+  const separator = id.lastIndexOf(":");
+  const numeric = Number(id.slice(separator + 1));
+  return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
+}
+
+export function compareDueRecords(left: DueRecord, right: DueRecord): number {
+  const timeCompare = compareWorldTime(left.due, right.due);
+  if (timeCompare !== 0) return timeCompare;
+  const leftNumber = recordIdNumber(left.recordId);
+  const rightNumber = recordIdNumber(right.recordId);
+  if (leftNumber !== rightNumber) return leftNumber - rightNumber;
+  return left.recordKind < right.recordKind ? -1 : left.recordKind > right.recordKind ? 1 : 0;
+}
+
+// Open records with a due time that the Narrator has not shown yet, soonest
+// first.
+export function openDueRecords(snapshot: {
+  facts: readonly WorldFact[];
+  quests: readonly WorldQuest[];
+}): DueRecord[] {
+  const records: DueRecord[] = [];
+  for (const fact of snapshot.facts) {
+    if (fact.status !== "active" || fact.due === null || fact.due === undefined) continue;
+    if ((fact.dueShownStoryPoint ?? null) !== null) continue;
+    records.push({
+      recordKind: "fact",
+      recordId: fact.id,
+      text: fact.text,
+      due: fact.due,
+    });
+  }
+  for (const quest of snapshot.quests) {
+    if (quest.status !== "offered" && quest.status !== "active") continue;
+    if (quest.due === null || quest.due === undefined) continue;
+    if ((quest.dueShownStoryPoint ?? null) !== null) continue;
+    records.push({
+      recordKind: "quest",
+      recordId: quest.id,
+      text: quest.title,
+      due: quest.due,
+    });
+  }
+  records.sort(compareDueRecords);
+  return records;
+}
+
+// The soonest open, unshown due record at or before the given time.
+export function selectDueRecord(
+  snapshot: { facts: readonly WorldFact[]; quests: readonly WorldQuest[] },
+  now: WorldTime,
+): DueRecord | null {
+  const due = openDueRecords(snapshot);
+  const first = due[0];
+  if (!first) return null;
+  return compareWorldTime(first.due, now) <= 0 ? first : null;
 }
 
 export interface CarryingFactLike {
@@ -429,6 +510,8 @@ const QUEST_KEYS = [
   "involvedIds",
   "pressureId",
   "threadId",
+  "due",
+  "dueShownStoryPoint",
 ] as const;
 const PRESSURE_KEYS = [
   "id",
@@ -445,7 +528,7 @@ const PRESSURE_KEYS = [
   "triggerShown",
   "recordsDormantAct",
 ] as const;
-const FACT_KEYS = ["id", "text", "kind", "aboutId", "status"] as const;
+const FACT_KEYS = ["id", "text", "kind", "aboutId", "status", "due", "dueShownStoryPoint"] as const;
 const SCENE_KEYS = ["location", "presentIds"] as const;
 const TIME_KEYS = ["day", "part"] as const;
 const PENDING_MOVE_KEYS = ["id", "pressureId", "text", "selectedStoryPoint", "deliveries"] as const;
@@ -494,6 +577,57 @@ function checkOptionalString(
 ) {
   if (value === undefined) return;
   checkString(value, path, code, max, errors, 1, false);
+}
+
+// Returns undefined when the key is absent, null for an explicit null, or a
+// validated due time. Older snapshots without the key stay valid.
+function checkRecordDue(
+  value: unknown,
+  path: string,
+  code: string,
+  errors: ValidationIssue[],
+): WorldTime | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isPlainObject(value)) {
+    errors.push(issue(path, `${code}.type`, "Due must be an object or null."));
+    return undefined;
+  }
+  const recordErrors = unknownKeys(value, TIME_KEYS, path, 16);
+  if (!isIntegerInRange(value.day, TIME_DAY_MIN, TIME_DAY_MAX)) {
+    recordErrors.push(issue(`${path}.day`, `${code}.day`, "Due day must be an integer from 1 to 9999."));
+  }
+  if (!isTimePart(value.part)) {
+    recordErrors.push(issue(`${path}.part`, `${code}.part`, "Due part is not valid."));
+  }
+  if (recordErrors.length > 0) {
+    for (const entry of recordErrors) errors.push(entry);
+    return undefined;
+  }
+  return { day: value.day as number, part: value.part as TimePart };
+}
+
+function checkDueShownStoryPoint(
+  value: unknown,
+  path: string,
+  code: string,
+  snapshotStoryPoint: unknown,
+  errors: ValidationIssue[],
+): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isIntegerInRange(value, 1, 1_000_000_000)) {
+    errors.push(issue(path, `${code}.invalid`, "Due shown story point must be null or a positive integer."));
+    return undefined;
+  }
+  if (
+    isIntegerInRange(snapshotStoryPoint, 1, 1_000_000_000) &&
+    (value as number) > (snapshotStoryPoint as number)
+  ) {
+    errors.push(issue(path, `${code}.future`, "Due shown story point is in the future."));
+    return undefined;
+  }
+  return value as number;
 }
 
 export function validateWorldSnapshot(
@@ -1213,6 +1347,14 @@ export function validateWorldSnapshot(
           );
         }
       }
+      const due = checkRecordDue(raw.due, `${path}.due`, "quest.due", recordErrors);
+      const dueShownStoryPoint = checkDueShownStoryPoint(
+        raw.dueShownStoryPoint,
+        `${path}.dueShownStoryPoint`,
+        "quest.dueShownStoryPoint",
+        input.storyPoint,
+        recordErrors,
+      );
       if (recordErrors.length === 0) {
         quests.push({
           id: raw.id as string,
@@ -1225,6 +1367,8 @@ export function validateWorldSnapshot(
           involvedIds: Array.isArray(raw.involvedIds) ? (raw.involvedIds as string[]) : [],
           ...(raw.pressureId !== undefined ? { pressureId: raw.pressureId as string } : {}),
           ...(raw.threadId !== undefined ? { threadId: raw.threadId as string } : {}),
+          ...(due !== undefined ? { due } : {}),
+          ...(dueShownStoryPoint !== undefined ? { dueShownStoryPoint } : {}),
         });
       }
       pushIssues(recordErrors);
@@ -1530,6 +1674,14 @@ export function validateWorldSnapshot(
       } else if (raw.status === "active") {
         activeFactCount += 1;
       }
+      const due = checkRecordDue(raw.due, `${path}.due`, "fact.due", recordErrors);
+      const dueShownStoryPoint = checkDueShownStoryPoint(
+        raw.dueShownStoryPoint,
+        `${path}.dueShownStoryPoint`,
+        "fact.dueShownStoryPoint",
+        input.storyPoint,
+        recordErrors,
+      );
       if (recordErrors.length === 0) {
         facts.push({
           id: raw.id as string,
@@ -1537,6 +1689,8 @@ export function validateWorldSnapshot(
           kind: raw.kind as FactKind,
           ...(raw.aboutId !== undefined ? { aboutId: raw.aboutId as string } : {}),
           status: raw.status as WorldFactStatus,
+          ...(due !== undefined ? { due } : {}),
+          ...(dueShownStoryPoint !== undefined ? { dueShownStoryPoint } : {}),
         });
       }
       pushIssues(recordErrors);

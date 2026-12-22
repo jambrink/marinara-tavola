@@ -44,7 +44,16 @@ export type { TurnSuggestion };
 import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
 import { PROMPT_CUT_LIMITS } from "./prompt-base.ts";
 import type { ValidatedChanges } from "./response.ts";
-import { validateWorldSnapshot, type WorldSnapshot } from "./world.ts";
+import {
+  TIME_DAY_MAX,
+  TIME_DAY_MIN,
+  TIME_PARTS,
+  compareWorldTime,
+  isTimePart,
+  validateWorldSnapshot,
+  type WorldSnapshot,
+  type WorldTime,
+} from "./world.ts";
 import { canonicalJson, canonicalJsonLength, codePointLength, codePointsAtMost } from "./canonical.ts";
 import {
   CHECK_BANDS,
@@ -241,7 +250,11 @@ export type TurnReadResult =
   | { ok: false; kind: "older" | "newer"; schemaVersion: number }
   | { ok: false; kind: "invalid"; errors: ValidationIssue[] };
 
-export interface TurnValidationOptions extends ValidationOptions {}
+export interface TurnValidationOptions extends ValidationOptions {
+  // Parent world snapshot for directions that depend on parent state, such as
+  // the due direction. Optional when only the Turn document is validated.
+  parentSnapshot?: WorldSnapshot | null;
+}
 
 const TURN_KEYS = [
   "schemaVersion",
@@ -319,7 +332,7 @@ const RECORDS_KEYS = ["status", "model", "failureCode"] as const;
 const CHECK_DECISION_KEYS = ["status", "model", "failureCode"] as const;
 const PLAN_CALL_KEYS = ["status", "trigger", "model", "failureCode"] as const;
 const PUSH_KEYS = ["threadId"] as const;
-const DIRECTION_KEYS = ["kind", "threadId", "pressureId", "beat"] as const;
+const DIRECTION_KEYS = ["kind", "threadId", "pressureId", "beat", "recordKind", "recordId"] as const;
 const CHAPTER_CARD_KEYS = ["chapter", "recaps", "choice"] as const;
 const CHAPTER_REPLAN_COPY_KEYS = [
   "mode",
@@ -494,6 +507,32 @@ function addRecordUnknownKeys(
   const budget = recordBudget(errors, recordErrors, errorLimit);
   if (budget <= 0) return;
   pushValidationIssues(recordErrors, unknownKeys(value, allowed, path, budget), recordErrors.length + budget);
+}
+
+function checkStoredDue(
+  value: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  allowNull: boolean,
+): WorldTime | null | undefined {
+  if (value === null) {
+    if (allowNull) return null;
+    errors.push(issue(path, "due.invalid", "Due must be a day and a valid part."));
+    return undefined;
+  }
+  if (!isPlainObject(value)) {
+    errors.push(issue(path, "due.invalid", "Due must be a day and a valid part."));
+    return undefined;
+  }
+  if (
+    !isIntegerInRange(value.day, TIME_DAY_MIN, TIME_DAY_MAX) ||
+    !isTimePart(value.part) ||
+    Object.keys(value).some((key) => key !== "day" && key !== "part")
+  ) {
+    errors.push(issue(path, "due.invalid", "Due must be a day and a valid part."));
+    return undefined;
+  }
+  return { day: value.day as number, part: value.part as (typeof TIME_PARTS)[number] };
 }
 
 function checkOps(
@@ -862,6 +901,7 @@ function checkOps(
           "involved",
           "pressureId",
           "threadId",
+          "due",
           "origin",
         ],
         path,
@@ -923,6 +963,10 @@ function checkOps(
           recordErrors.push(issue(`${path}.threadId`, "ref.invalid", "Thread id is not valid."));
         }
       }
+      let due: WorldTime | null | undefined;
+      if (raw.due !== undefined) {
+        due = checkStoredDue(raw.due, `${path}.due`, recordErrors, false);
+      }
       if (raw.origin !== undefined && raw.origin !== "thread_progress") {
         recordErrors.push(issue(`${path}.origin`, "enum", "Quest create origin is not valid."));
       }
@@ -944,6 +988,7 @@ function checkOps(
           ...(raw.involved !== undefined ? { involved: raw.involved as string[] } : {}),
           ...(raw.pressureId !== undefined ? { pressureId: raw.pressureId as string } : {}),
           ...(raw.threadId !== undefined ? { threadId: raw.threadId as string } : {}),
+          ...(due !== undefined && due !== null ? { due } : {}),
           ...(raw.origin === "thread_progress" ? { origin: "thread_progress" as const } : {}),
         });
       }
@@ -960,7 +1005,7 @@ function checkOps(
       if (!isPlainObject(changes)) {
         recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
       } else {
-        const changeKeys = ["title", "objective", "stakes", "status", "pressureId", "threadId"];
+        const changeKeys = ["title", "objective", "stakes", "status", "pressureId", "threadId", "due"];
         addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
         if (changes.title !== undefined) {
           if (checkString(changes.title, `${path}.changes.title`, PROBE_LIMITS.questTitleMax, recordErrors)) {
@@ -1017,6 +1062,13 @@ function checkOps(
             recordErrors.push(issue(`${path}.changes.threadId`, "ref.invalid", "Thread id is not valid."));
           } else {
             built.threadId = changes.threadId;
+            fieldCount += 1;
+          }
+        }
+        if (changes.due !== undefined) {
+          const due = checkStoredDue(changes.due, `${path}.changes.due`, recordErrors, true);
+          if (due !== undefined) {
+            built.due = due;
             fieldCount += 1;
           }
         }
@@ -1083,7 +1135,14 @@ function checkOps(
       continue;
     }
     const recordErrors: ValidationIssue[] = [];
-    addRecordUnknownKeys(recordErrors, errors, raw, ["op", "id", "text", "kind", "about"], path, errorLimit);
+    addRecordUnknownKeys(
+      recordErrors,
+      errors,
+      raw,
+      ["op", "id", "text", "kind", "about", "due"],
+      path,
+      errorLimit,
+    );
     if (raw.op !== "add") recordErrors.push(issue(`${path}.op`, "enum", "Expected add or close."));
     if (typeof raw.id !== "string" || !FACT_ID_PATTERN.test(raw.id)) {
       recordErrors.push(issue(`${path}.id`, "id.invalid", "Fact id is not valid."));
@@ -1101,6 +1160,10 @@ function checkOps(
         recordErrors.push(issue(`${path}.about`, "id.unknown", "Fact about target is not in the snapshot."));
       }
     }
+    let factDue: WorldTime | null | undefined;
+    if (raw.due !== undefined) {
+      factDue = checkStoredDue(raw.due, `${path}.due`, recordErrors, false);
+    }
     if (recordErrors.length === 0) {
       facts.push({
         op: "add",
@@ -1108,6 +1171,7 @@ function checkOps(
         text: raw.text as string,
         kind: raw.kind as FactKind,
         ...(raw.about !== undefined ? { about: raw.about as string } : {}),
+        ...(factDue !== undefined && factDue !== null ? { due: factDue } : {}),
       });
     }
     pushIssuesBounded(errors, recordErrors, errorLimit);
@@ -1698,18 +1762,80 @@ function checkDirection(
   const hasThread = input.threadId !== undefined;
   const hasPressure = input.pressureId !== undefined;
   const hasBeat = input.beat !== undefined;
+  const hasRecordKind = input.recordKind !== undefined;
+  const hasRecordId = input.recordId !== undefined;
   if (directionKind === "pressure_trigger") {
     if (typeof input.pressureId !== "string" || !PRESSURE_ID_PATTERN.test(input.pressureId)) {
       recordErrors.push(issue("direction.pressureId", "direction.pressureId", "Pressure id is not valid."));
     }
-    if (hasThread || hasBeat) {
+    if (hasThread || hasBeat || hasRecordKind || hasRecordId) {
       recordErrors.push(issue("direction", "direction.fields", "This direction carries only a pressure id."));
     }
   } else if (directionKind === "aftermath") {
-    if (hasThread || hasPressure || hasBeat) {
+    if (hasThread || hasPressure || hasBeat || hasRecordKind || hasRecordId) {
       recordErrors.push(
         issue("direction", "direction.fields", "This direction carries no thread, pressure, or beat."),
       );
+    }
+  } else if (directionKind === "due") {
+    const recordKind = input.recordKind;
+    const recordId = input.recordId;
+    const kindValid = recordKind === "fact" || recordKind === "quest";
+    if (!kindValid) {
+      recordErrors.push(
+        issue("direction.recordKind", "direction.recordKind", "Due record kind must be fact or quest."),
+      );
+    }
+    if (
+      typeof recordId !== "string" ||
+      (recordKind === "fact"
+        ? !FACT_ID_PATTERN.test(recordId)
+        : recordKind === "quest"
+          ? !QUEST_ID_PATTERN.test(recordId)
+          : true)
+    ) {
+      recordErrors.push(issue("direction.recordId", "direction.recordId", "Due record id is not valid."));
+    }
+    if (hasThread || hasPressure || hasBeat) {
+      recordErrors.push(
+        issue("direction", "direction.fields", "This direction carries only a record kind and id."),
+      );
+    }
+    const parent = options.parentSnapshot ?? null;
+    if (parent !== null && kindValid && typeof recordId === "string") {
+      const record =
+        recordKind === "fact"
+          ? parent.facts.find((entry) => entry.id === recordId)
+          : parent.quests.find((entry) => entry.id === recordId);
+      if (!record) {
+        recordErrors.push(
+          issue("direction.recordId", "direction.record", "The due record is not in the parent snapshot."),
+        );
+      } else {
+        const open =
+          recordKind === "fact"
+            ? (record as (typeof parent.facts)[number]).status === "active"
+            : (record as (typeof parent.quests)[number]).status === "offered" ||
+              (record as (typeof parent.quests)[number]).status === "active";
+        if (!open) {
+          recordErrors.push(issue("direction.recordId", "direction.record", "The due record is not open."));
+        } else if (record.due === null || record.due === undefined) {
+          recordErrors.push(
+            issue("direction.recordId", "direction.record", "The due record has no due time."),
+          );
+        } else {
+          if (compareWorldTime(record.due, parent.time) > 0) {
+            recordErrors.push(
+              issue("direction.recordId", "direction.record", "The due record is not due yet."),
+            );
+          }
+          if ((record.dueShownStoryPoint ?? null) !== null) {
+            recordErrors.push(
+              issue("direction.recordId", "direction.record", "The due record was already shown."),
+            );
+          }
+        }
+      }
     }
   } else if (
     directionKind === "closing" ||
@@ -1727,6 +1853,9 @@ function checkDirection(
         issue("direction.pressureId", "direction.fields", "This direction carries no pressure id."),
       );
     }
+    if (hasRecordKind || hasRecordId) {
+      recordErrors.push(issue("direction", "direction.fields", "This direction carries no record."));
+    }
     if (directionKind === "main_beat") {
       if (input.beat !== "turn" && input.beat !== "conclusion") {
         recordErrors.push(issue("direction.beat", "direction.beat", "Main beat must be turn or conclusion."));
@@ -1742,6 +1871,13 @@ function checkDirection(
   }
   if (directionKind === "aftermath") {
     return { kind: "aftermath" };
+  }
+  if (directionKind === "due") {
+    return {
+      kind: "due",
+      recordKind: input.recordKind as "fact" | "quest",
+      recordId: input.recordId as string,
+    };
   }
   if (directionKind === "closing") {
     return { kind: "closing", threadId: input.threadId as string };

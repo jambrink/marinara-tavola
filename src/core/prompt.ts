@@ -8,7 +8,7 @@ import type { CampaignTraits } from "./traits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
 import { mainThreadOf, type TurnDirection } from "./arcs.ts";
 import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
-import { carryingLine, isSceneScopedFact, recordsCarryingLine } from "./world.ts";
+import { carryingLine, isSceneScopedFact, openDueRecords, recordsCarryingLine } from "./world.ts";
 export { carryingLine, recordsCarryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
@@ -221,8 +221,9 @@ export const RECORDS_SYSTEM_TEXT = [
   "- In the opening, record carried items from the player description as possession facts.",
   "- Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away, never for a different or untouched item. If some remain, close it and add a new possession fact for the exact remaining items and count.",
   "- If a single-use item is spent, add a condition fact that it is spent and close its possession fact, even unnamed.",
-  "- Items need op. npcs create {op:create,ref:new:npc:N,name,knownToPlayer,role/summary/appearance/speech/want/nextAction/status?}; update {op:update,id:npc:N,changes:{same fields}}. quests create {op:create,ref:new:quest:N,title,kind:main|side,objective,status/stakes/giver/involved/pressureId/threadId?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId}}. facts add {op:add,text,kind,about?}; close {op:close,id:fact:N}.",
+  "- Items need op. npcs create {op:create,ref:new:npc:N,name,knownToPlayer,role/summary/appearance/speech/want/nextAction/status?}; update {op:update,id:npc:N,changes:{same fields}}. quests create {op:create,ref:new:quest:N,title,kind:main|side,objective,status/stakes/giver/involved/pressureId/threadId/due?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId/due}}. facts add {op:add,text,kind,about?,due?}; close {op:close,id:fact:N}.",
   "- scene {location,present,newScene?,time?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for new place/time/encounter; time {part:morning|afternoon|evening|night,days?} if prose shows time passing: part at turn end; days: nights passing this turn; omit if none.",
+  "- due {days,part} only on a promise/debt fact or quest when the prose names when it falls due: days ahead (0 = today), part it falls in; map hours and bells to the nearest part. None for vague or event-relative times.",
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
   "- Recap: 1-2 plain sentences on what changed, max 300 chars; usedComplication true only if shown.",
   "- suggestions: 2-3 Ideas, kind say/do, unless a roll is pending. Say Ideas: text is exact first-person dialogue, max 30 words. Do Ideas: text is a short first-person action starting with I. Never put a label in text. Ideas aim at goals, not steps: at least one goes all the way to the current goal (reaches its person or place, or gets the thing) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key. Use only prose, recaps, known records, Leads, Quests, player description, Carrying items; never thread labels, pressures, secrets, unknown names. Fit PC, stay distinct.",
@@ -674,6 +675,10 @@ function renderNarratorNotes(
   lines.push(
     `Scene: ${snapshot.scene.location}. Present: ${presentLabels.join(", ") || "(none)"}. Now: day ${snapshot.time.day}, ${snapshot.time.part}.`,
   );
+  const nextDue = openDueRecords(snapshot)[0];
+  if (nextDue) {
+    lines.push(`Next due: ${nextDue.text}, day ${nextDue.due.day}, ${nextDue.due.part}`);
+  }
   lines.push(carryingLine(snapshot));
   const activePlan = plan ?? snapshot.plan;
   if (openingScenery && !state.omitOpeningScenery && activePlan.opening.trim().length > 0) {
@@ -934,6 +939,21 @@ function directionBlock(input: NarratorPromptInput): string {
         ? `The player character settled it: ${closeHow}${/[.!?]$/u.test(closeHow) ? "" : "."}`
         : "The player character just settled the main story.";
     return `DIRECTION (aftermath): ${firstSentence} Show one response from the people this choice touched, and what it sets in motion. Do not reopen the decision or decide the player character's actions.${NARRATOR_AFTERMATH_SUFFIX}`;
+  }
+  if (direction.kind === "due") {
+    const record =
+      direction.recordKind === "fact"
+        ? input.snapshot.facts.find((entry) => entry.id === direction.recordId)
+        : input.snapshot.quests.find((entry) => entry.id === direction.recordId);
+    const due = record?.due ?? null;
+    if (!record || due === null) {
+      return "DIRECTION (due): Show the due item coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.";
+    }
+    const text =
+      direction.recordKind === "fact"
+        ? (record as { text: string }).text
+        : (record as { title: string }).title;
+    return `DIRECTION (due): ${text}, due day ${due.day}, ${due.part}. Show it coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.`;
   }
   const thread = plan.threads.find((entry) => entry.id === direction.threadId);
   if (direction.kind === "closing") {

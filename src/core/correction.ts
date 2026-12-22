@@ -87,6 +87,7 @@ export interface QuestCorrectionChanges {
   giver?: string | null;
   involved?: string[];
   pressureId?: string | null;
+  due?: WorldTime | null;
 }
 
 export interface PressureCorrectionChanges {
@@ -101,6 +102,7 @@ export interface FactCorrectionChanges {
   text?: string;
   kind?: FactKind;
   status?: "closed";
+  due?: WorldTime | null;
 }
 
 export interface SceneCorrectionChanges {
@@ -165,9 +167,18 @@ const NPC_FIELDS = [
   "summary",
   "want",
 ] as const;
-const QUEST_FIELDS = ["giver", "involved", "objective", "pressureId", "stakes", "status", "title"] as const;
+const QUEST_FIELDS = [
+  "due",
+  "giver",
+  "involved",
+  "objective",
+  "pressureId",
+  "stakes",
+  "status",
+  "title",
+] as const;
 const PRESSURE_FIELDS = ["consequence", "goal", "name", "sign", "status"] as const;
-const FACT_FIELDS = ["kind", "status", "text"] as const;
+const FACT_FIELDS = ["due", "kind", "status", "text"] as const;
 const SCENE_FIELDS = ["day", "location", "part", "presentIds"] as const;
 
 const KIND_FIELDS: Record<CorrectionRecordKind, readonly string[]> = {
@@ -229,6 +240,36 @@ function checkIdPattern(
     return undefined;
   }
   return value;
+}
+
+function checkCorrectionDue(
+  value: unknown,
+  path: string,
+  errors: ValidationIssue[],
+): WorldTime | null | undefined {
+  if (value === null) return null;
+  if (!isPlainObject(value)) {
+    errors.push(issue(path, "due.invalid", "Due must be null or a day from 1 to 9999 and a valid part."));
+    return undefined;
+  }
+  if (Object.keys(value).some((key) => key !== "day" && key !== "part")) {
+    errors.push(issue(path, "due.invalid", "Due must be null or a day from 1 to 9999 and a valid part."));
+    return undefined;
+  }
+  const day = value.day;
+  const part = value.part;
+  if (
+    typeof day !== "number" ||
+    !Number.isInteger(day) ||
+    day < TIME_DAY_MIN ||
+    day > TIME_DAY_MAX ||
+    typeof part !== "string" ||
+    !(TIME_PARTS as readonly string[]).includes(part)
+  ) {
+    errors.push(issue(path, "due.invalid", "Due must be null or a day from 1 to 9999 and a valid part."));
+    return undefined;
+  }
+  return { day, part: part as TimePart };
 }
 
 function validateFields(
@@ -397,6 +438,11 @@ function validateFields(
         }
       }
     }
+    if ("due" in rawChanges) {
+      fieldCount += 1;
+      const due = checkCorrectionDue(rawChanges.due, `${recordPath}.due`, errors);
+      if (due !== undefined) built.due = due;
+    }
   } else if (kind === "pressure") {
     for (const [key, max] of [
       ["name", PROBE_LIMITS.nameMax],
@@ -461,6 +507,11 @@ function validateFields(
       } else {
         built.status = "closed";
       }
+    }
+    if ("due" in rawChanges) {
+      fieldCount += 1;
+      const due = checkCorrectionDue(rawChanges.due, `${recordPath}.due`, errors);
+      if (due !== undefined) built.due = due;
     }
   } else if (kind === "scene") {
     if ("location" in rawChanges) {
@@ -731,6 +782,10 @@ export function applyValidatedCorrection(
         if (changes.pressureId === null || changes.pressureId === undefined) delete record.pressureId;
         else record.pressureId = changes.pressureId;
       }
+      if ("due" in changes && changes.due !== undefined) {
+        record.due = changes.due;
+        record.dueShownStoryPoint = null;
+      }
     } else if (edit.kind === "pressure") {
       const record = pressures.find((entry) => entry.id === edit.id);
       if (!record) continue;
@@ -752,6 +807,10 @@ export function applyValidatedCorrection(
         record.kind = changes.kind;
       }
       if (changes.status !== undefined) record.status = "closed";
+      if ("due" in changes && changes.due !== undefined) {
+        record.due = changes.due;
+        record.dueShownStoryPoint = null;
+      }
     } else if (edit.kind === "scene") {
       if (edit.changes.location !== undefined) scene.location = edit.changes.location;
       if (edit.changes.presentIds !== undefined) scene.presentIds = [...edit.changes.presentIds];

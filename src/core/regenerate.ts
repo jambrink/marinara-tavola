@@ -3,7 +3,7 @@ import { cloneTurnMove, type TurnMove } from "./moves.ts";
 import type { ValidatedPressureCreate } from "./response.ts";
 import type { TurnDocument, TurnRoll } from "./turn.ts";
 import type { WorldPlan } from "./world.ts";
-import type { ChapterReplanCopy } from "./arcs.ts";
+import type { ChapterReplanCopy, TurnDirection } from "./arcs.ts";
 
 // Pure regeneration copy policy helpers. This module has no I/O and no Node
 // imports. The copied facts are taken from the stored target Turn so other
@@ -28,6 +28,9 @@ export interface RegenerationPolicy {
   // Present on regenerated acts: the target's Plan output-exhaustion marker,
   // or null when the target's Plan succeeded or had no active notice.
   copiedPlanOutputExhaustedAct?: number | null;
+  // Present on regenerated turns: the target's stored due direction, or null
+  // when the target had none.
+  storedDirection?: TurnDirection | null;
 }
 
 export function copiedCheckForTarget(target: TurnDocument): PendingCheck | null {
@@ -55,6 +58,11 @@ export function copiedActRollForTarget(target: TurnDocument): CopiedActRoll | nu
 export function copiedMoveForTarget(target: TurnDocument): TurnMove | null {
   if (target.kind === "opening" || target.kind === "correction") return null;
   return target.move === null ? null : cloneTurnMove(target.move);
+}
+
+export function copiedDirectionForTarget(target: TurnDocument): TurnDirection | null {
+  if (target.direction === null || target.direction.kind !== "due") return null;
+  return { ...target.direction };
 }
 
 // A regenerated opening copies the target's unchanged Plan and complete

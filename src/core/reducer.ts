@@ -1008,6 +1008,7 @@ export function reduceSnapshotResponse(
           ...(involved !== undefined ? { involved } : {}),
           ...(pressureId !== undefined ? { pressureId } : {}),
           ...(threadId !== undefined ? { threadId } : {}),
+          ...(op.due !== undefined ? { due: op.due } : {}),
         };
         operations.quests.push(created);
         quests.push({
@@ -1021,6 +1022,8 @@ export function reduceSnapshotResponse(
           involvedIds: involved ?? [],
           ...(pressureId !== undefined ? { pressureId } : {}),
           ...(threadId !== undefined ? { threadId } : {}),
+          due: op.due ?? null,
+          dueShownStoryPoint: null,
         });
         if (op.kind === "main" || status === "active") {
           questBackstop = true;
@@ -1074,8 +1077,13 @@ export function reduceSnapshotResponse(
         const updated: ValidatedQuestUpdate = { op: "update", id: target, changes };
         for (const [key, value] of Object.entries(changes)) {
           if (value === undefined) continue;
+          if (key === "due") continue;
           if (key === "threadId" && value === null) delete record.threadId;
           else (record as unknown as Record<string, unknown>)[key] = value;
+        }
+        if (changes.due !== undefined) {
+          record.due = changes.due;
+          record.dueShownStoryPoint = null;
         }
         if (nextStatus === "active" && previousStatus === "offered") {
           questBackstop = true;
@@ -1166,6 +1174,7 @@ export function reduceSnapshotResponse(
         text: op.text,
         kind,
         ...(about !== undefined ? { about } : {}),
+        ...(op.due !== undefined ? { due: op.due } : {}),
       };
       operations.facts.push(created);
       facts.push({
@@ -1174,6 +1183,8 @@ export function reduceSnapshotResponse(
         kind,
         ...(about !== undefined ? { aboutId: about } : {}),
         status: "active",
+        due: op.due ?? null,
+        dueShownStoryPoint: null,
       });
       newFactIds.add(id);
     }
@@ -1760,6 +1771,16 @@ export function reduceSnapshotResponse(
           ),
         );
       }
+    }
+  }
+
+  if (direction?.kind === "due") {
+    if (direction.recordKind === "fact") {
+      const record = facts.find((entry) => entry.id === direction.recordId);
+      if (record) record.dueShownStoryPoint = storyPoint;
+    } else {
+      const record = quests.find((entry) => entry.id === direction.recordId);
+      if (record) record.dueShownStoryPoint = storyPoint;
     }
   }
 

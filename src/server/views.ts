@@ -78,6 +78,8 @@ export interface PublicQuestView {
   stakes?: string;
   giverId?: string;
   involvedIds: string[];
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export interface PublicFactView {
@@ -86,6 +88,8 @@ export interface PublicFactView {
   kind: FactKind;
   aboutId?: string;
   status: WorldFact["status"];
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export interface PublicSceneView {
@@ -209,6 +213,8 @@ export interface TurnPlansFact {
   kind: FactKind;
   aboutId?: string;
   status: WorldFact["status"];
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 // Separate Story plan payload for the default-collapsed spoiler section.
@@ -414,6 +420,8 @@ export function plansView(turn: TurnDocument): TurnPlansView {
       kind: fact.kind,
       ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
       status: fact.status,
+      due: fact.due ?? null,
+      dueShownStoryPoint: fact.dueShownStoryPoint ?? null,
     })),
     plan: planCopy(snapshot.plan),
     pendingMove:
@@ -515,6 +523,8 @@ function publicQuestView(quest: WorldQuest): PublicQuestView {
     ...(quest.stakes !== undefined ? { stakes: quest.stakes } : {}),
     ...(quest.giverId !== undefined ? { giverId: quest.giverId } : {}),
     involvedIds: [...quest.involvedIds],
+    due: quest.due ?? null,
+    dueShownStoryPoint: quest.dueShownStoryPoint ?? null,
   };
 }
 
@@ -527,6 +537,8 @@ function publicFactView(fact: WorldFact): PublicFactView {
       ? { aboutId: fact.aboutId }
       : {}),
     status: fact.status,
+    due: fact.due ?? null,
+    dueShownStoryPoint: fact.dueShownStoryPoint ?? null,
   };
 }
 

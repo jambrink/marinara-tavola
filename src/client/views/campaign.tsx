@@ -26,8 +26,10 @@ import {
   carryingSummary,
   correctionStatusOptions,
   correctionTimePartOptions,
+  dueTimeLabel,
   formatPressureClock,
   sceneTimeLabel,
+  worldDueLine,
   generateRequestId,
   getCorrectionDraft,
   groupQuestsByStatus,
@@ -392,6 +394,7 @@ export function CampaignView({
   };
 
   const snapshot = headTurn.stateAfter;
+  const dueLine = worldDueLine(snapshot);
 
   const npcLabel = (id: string): string => {
     if (id === "player") return playerPresentLabel(playerName);
@@ -439,7 +442,11 @@ export function CampaignView({
       }));
     }
     if (descriptor.optionSource === "factKind") return correctionFactKindOptions();
-    if (descriptor.optionSource === "timePart") return correctionTimePartOptions();
+    if (descriptor.optionSource === "timePart") {
+      return descriptor.optional === true
+        ? [{ value: "", label: "None" }, ...correctionTimePartOptions()]
+        : correctionTimePartOptions();
+    }
     if (descriptor.optionSource === "yesNo") {
       return [
         { value: "true", label: "Yes" },
@@ -743,6 +750,8 @@ export function CampaignView({
                 giver: quest.giverId ?? "",
                 involved: quest.involvedIds.join(", "),
                 pressureId: linkedPressureId,
+                dueDay: quest.due ? String(quest.due.day) : "",
+                duePart: quest.due ? quest.due.part : "",
               };
               const involvedNames =
                 quest.involvedIds.length > 0 ? quest.involvedIds.map(npcLabel).join(", ") : "None";
@@ -775,6 +784,11 @@ export function CampaignView({
                   <p>
                     <span className="tavola-label">Involved:</span> {involvedNames}
                   </p>
+                  {quest.due ? (
+                    <p>
+                      <span className="tavola-label">Due:</span> {dueTimeLabel(quest.due)}
+                    </p>
+                  ) : null}
                   {renderCorrection("quest", quest.id, baseValues)}
                 </li>
               );
@@ -838,6 +852,7 @@ export function CampaignView({
                 <span className="tavola-label">Carrying:</span> {carryingSummary(snapshot.facts)}
               </p>
               <p data-testid="traits-line">{playerTraitsLine(traits)}</p>
+              {dueLine ? <p data-testid="due-line">{dueLine}</p> : null}
               {renderCorrection("scene", "", {
                 location: snapshot.scene.location,
                 presentIds: snapshot.scene.presentIds.join(", "),
@@ -1118,10 +1133,17 @@ export function CampaignView({
                             <span className="tavola-label">About:</span> {factAboutLabel(fact.aboutId)}
                           </p>
                         ) : null}
+                        {fact.due ? (
+                          <p>
+                            <span className="tavola-label">Due:</span> {dueTimeLabel(fact.due)}
+                          </p>
+                        ) : null}
                         {renderCorrection("fact", fact.id, {
                           text: fact.text,
                           kind: fact.kind ?? "",
                           status: fact.status,
+                          dueDay: fact.due ? String(fact.due.day) : "",
+                          duePart: fact.due ? fact.due.part : "",
                         })}
                       </li>
                     ))}

@@ -327,17 +327,26 @@ export function validateBackupEnvelope(
   }
 
   const turns: TurnDocument[] = [];
+  const validatedTurnsById = new Map<string, TurnDocument>();
   if (errors.length < BACKUP_ERROR_LIMIT) {
     if (!Array.isArray(input.turns)) {
       add("turns", "backup.turns", "Turns must be an array.");
     } else {
       for (let index = 0; index < input.turns.length && errors.length < BACKUP_ERROR_LIMIT; index += 1) {
         const rawTurn = input.turns[index];
-        const turnValidation = validateTurnDocument(rawTurn, { errorLimit: remainingErrors() });
+        const rawParentId =
+          isPlainObject(rawTurn) && typeof rawTurn.parentId === "string" ? rawTurn.parentId : null;
+        const parentSnapshot =
+          rawParentId === null ? null : (validatedTurnsById.get(rawParentId)?.stateAfter ?? null);
+        const turnValidation = validateTurnDocument(rawTurn, {
+          errorLimit: remainingErrors(),
+          ...(parentSnapshot !== null ? { parentSnapshot } : {}),
+        });
         if (!turnValidation.ok) {
           pushIssues(prefixIssues(`turns[${index}]`, turnValidation.errors, remainingErrors()));
         } else {
           turns.push(turnValidation.value);
+          validatedTurnsById.set(turnValidation.value.id, turnValidation.value);
         }
       }
     }
