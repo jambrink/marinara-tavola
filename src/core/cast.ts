@@ -23,7 +23,9 @@ function escapePatternText(text: string): string {
 function containsWholeWordPhrase(longer: string, shorter: string): boolean {
   if (shorter.length === 0) return false;
   const source = escapePatternText(shorter).replace(/ /gu, "\\s+");
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${source}(?![\\p{L}\\p{N}_])`, "u");
+  const boundaryBefore = "(?<![\\p{L}\\p{N}_'’])";
+  const boundaryAfter = "(?![\\p{L}\\p{N}_'’])";
+  const pattern = new RegExp(`${boundaryBefore}${source}${boundaryAfter}`, "u");
   return pattern.test(longer);
 }
 

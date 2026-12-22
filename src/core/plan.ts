@@ -367,25 +367,29 @@ export function parsePlanResponse(
     return { ok: false, errors };
   }
   const threads: PlanThreadDraft[] = [main];
-  const sideCandidates: PlanThreadDraft[] = [];
+  const sideCandidates: { thread: PlanThreadDraft; castNotices: Notice[] }[] = [];
   for (let index = 1; index < input.threads.length; index += 1) {
+    const sideCastNotices: Notice[] = [];
     const parsed = parsePlanThread(
       input.threads[index],
       PLAN_TEXT_LIMITS,
       `threads[${index}]`,
       npcs,
-      castNotices,
+      sideCastNotices,
     );
     if (parsed === null) {
       droppedCount += 1;
       continue;
     }
-    sideCandidates.push(parsed);
+    sideCandidates.push({ thread: parsed, castNotices: sideCastNotices });
   }
   if (sideCandidates.length > 2) {
     notes.push(`${sideCandidates.length - 2} extra thread${sideCandidates.length - 2 === 1 ? "" : "s"}`);
   }
-  threads.push(...sideCandidates.slice(0, 2));
+  for (const entry of sideCandidates.slice(0, 2)) {
+    threads.push(entry.thread);
+    castNotices.push(...entry.castNotices);
+  }
 
   const pressures: PressureDraft[] = [];
   if (!Array.isArray(input.pressures)) {

@@ -397,7 +397,7 @@ function renderAbsentPeopleLines(
       fact.aboutId !== undefined,
   );
   const ordered = npcs
-    .filter((npc) => !present.has(npc.id) && !isInactiveNpcStatus(npc.status ?? ""))
+    .filter((npc) => !present.has(npc.id) && (npc.status === undefined || !isInactiveNpcStatus(npc.status)))
     .slice()
     .sort((left, right) => {
       const diff = npcNumericId(left.id) - npcNumericId(right.id);
