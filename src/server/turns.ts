@@ -62,9 +62,10 @@ import {
   validateCheckDecision,
 } from "../core/decision.ts";
 import {
-  chapterPresentNpcIds,
   fitNarratorMessages,
   fitSideMessages,
+  RECENT_PRESENT_TURNS,
+  recentPresentNpcIds,
   normalizeNarratorProse,
   NARRATOR_MISSED_MAX_ITEMS,
   NARRATOR_PROMPT_CAPACITY_MESSAGE,
@@ -346,7 +347,7 @@ interface PromptHistory {
   openingScenery: boolean;
   securedChecks: { checkId: string; stake: string }[];
   missedChecks: { checkId: string; stake: string }[];
-  chapterPresentIds: string[];
+  recentPresentIds: string[];
   holdAfterWin: boolean;
 }
 
@@ -2522,7 +2523,7 @@ export class TurnPipeline {
         backOff: backOffPrompt,
         plan: promptPlan,
         pushThreadId: push?.threadId ?? null,
-        chapterPresentIds: history.chapterPresentIds,
+        recentPresentIds: history.recentPresentIds,
         direction,
         secured,
         missed,
@@ -3406,20 +3407,23 @@ export class TurnPipeline {
       if (stake.length === 0) continue;
       securedChecks.push({ checkId: turn.roll.checkId, stake });
     }
-    // Chapter-present NPC ids from the same chapter walk: turns after the last
-    // chapter end on the active path, current chapter only, plus the parent
-    // snapshot. The Narrator uses them as the lowest knows tier.
-    const chapterTurns: TurnDocument[] = [];
+    // Recent-present NPC ids: the same chapter walk plus the last 10
+    // non-correction story Turns before the parent, crossing a chapter end
+    // when needed, plus the parent snapshot. storyNodes excludes corrections,
+    // so they do not count toward the 10. The Narrator uses these ids as the
+    // lowest knows tier.
+    const recentPresentTurns: TurnDocument[] = [];
+    let sawChapterEnd = false;
     for (let index = storyNodes.length - 1; index >= 0; index -= 1) {
       const node = storyNodes[index];
       if (!node) continue;
-      if (node.chapterEnd !== null) break;
+      if (node.chapterEnd !== null) sawChapterEnd = true;
       const turn = await readTurnForHistory(node.turnId);
-      if (!turn) continue;
-      chapterTurns.unshift(turn);
+      if (turn) recentPresentTurns.unshift(turn);
+      if (sawChapterEnd && recentPresentTurns.length >= RECENT_PRESENT_TURNS) break;
     }
-    const chapterPresentIds = chapterPresentNpcIds(
-      chapterTurns,
+    const recentPresentIds = recentPresentNpcIds(
+      recentPresentTurns,
       currentChapter,
       ctx.parentSnapshot.scene.presentIds,
     );
@@ -3527,7 +3531,7 @@ export class TurnPipeline {
       openingScenery,
       securedChecks,
       missedChecks,
-      chapterPresentIds,
+      recentPresentIds,
       holdAfterWin,
     };
   }
