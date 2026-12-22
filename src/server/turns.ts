@@ -8,6 +8,7 @@ import {
 import { isPlainObject, type ValidationIssue } from "../core/issues.ts";
 import { TURN_ID_PREFIX, isValidTurnId } from "../core/ids.ts";
 import {
+  TIME_DAY_MIN,
   createEmptyWorldSnapshot,
   type PendingMove,
   type WorldPlan,
@@ -19,6 +20,7 @@ import {
   checkTierFor,
   cloneCheckOffer,
   isInstantOffer,
+  isMissBand,
   isSuccessBand,
   rollActCheck,
   type CheckOffer,
@@ -62,8 +64,9 @@ import {
   fitNarratorMessages,
   fitSideMessages,
   normalizeNarratorProse,
-  NARRATOR_EARNED_EARLIER_MAX_ITEMS,
+  NARRATOR_MISSED_MAX_ITEMS,
   NARRATOR_PROMPT_CAPACITY_MESSAGE,
+  NARRATOR_SECURED_MAX_ITEMS,
   openingSceneryIncluded,
   openingSceneryWindowOpen,
   recapFromProse,
@@ -339,7 +342,9 @@ interface PromptHistory {
   replanPreviousActions: { kind: TurnActActionKind; text: string }[];
   skipFrom: MoveSkipFrom | null;
   openingScenery: boolean;
-  earnedEarlierChecks: { checkId: string; stake: string }[];
+  securedChecks: { checkId: string; stake: string }[];
+  missedChecks: { checkId: string; stake: string }[];
+  holdAfterWin: boolean;
 }
 
 interface NarratorStepResult {
@@ -2431,6 +2436,9 @@ export class TurnPipeline {
         }
       }
 
+      const instantSuccess = ctx.kind === "act" && rollFacts !== null && isSuccessBand(rollFacts.band);
+      const moveHold = ctx.kind === "act" && (history.holdAfterWin || instantSuccess);
+
       let moveText: string | null = null;
       let moveDelivered = false;
       if (ctx.regeneration !== undefined) {
@@ -2446,6 +2454,7 @@ export class TurnPipeline {
           sha256: sha256Hex,
           turnKind: ctx.kind,
           skipFrom: history.skipFrom,
+          moveHold,
         });
         if (!delivered.ok) throw new Error("Could not prepare the world move.");
         moveText = delivered.move?.text ?? null;
@@ -2464,6 +2473,7 @@ export class TurnPipeline {
         moveDelivered,
         ancestorMoveDelivered: history.skipFrom?.moveDelivered === true,
         pendingMoveOffer: ctx.parentSnapshot.pendingMove !== null,
+        holdAfterWin: history.holdAfterWin,
         rules,
       });
       const push: TurnPush | null =
@@ -2478,10 +2488,15 @@ export class TurnPipeline {
         ctx.kind === "roll" || ctx.kind === "back_off"
           ? this.resolvingCheckId(ctx)
           : (rollFacts?.checkId ?? ctx.regeneration?.copiedActRoll?.roll.checkId ?? null);
-      const earnedEarlier = history.earnedEarlierChecks
+      const secured = history.securedChecks
         .filter((entry) => entry.checkId !== currentCheckId)
-        .slice(0, NARRATOR_EARNED_EARLIER_MAX_ITEMS)
+        .slice(0, NARRATOR_SECURED_MAX_ITEMS)
         .map((entry) => entry.stake);
+      const missed = history.missedChecks
+        .filter((entry) => entry.checkId !== currentCheckId)
+        .slice(0, NARRATOR_MISSED_MAX_ITEMS)
+        .map((entry) => entry.stake);
+      const cornered = history.missedChecks.some((entry) => entry.checkId !== currentCheckId);
       const narratorInput: NarratorPromptInput = {
         campaign: ctx.campaign,
         snapshot: promptSnapshot,
@@ -2497,7 +2512,9 @@ export class TurnPipeline {
         plan: promptPlan,
         pushThreadId: push?.threadId ?? null,
         direction,
-        earnedEarlier,
+        secured,
+        missed,
+        cornered,
         openingScenery: history.openingScenery,
       };
       const narrator = await this.runNarratorStep(ctx, signal, narratorInput, timing);
@@ -2536,6 +2553,7 @@ export class TurnPipeline {
         planOption,
         deliveredPushThreadId: push?.threadId ?? null,
         direction,
+        moveHold,
       });
       await this.throwIfAborted(signal);
 
@@ -3277,6 +3295,8 @@ export class TurnPipeline {
       snapshot,
       recentTurns: history.decisionTurns,
       action: ctx.action,
+      secured: history.securedChecks.map((entry) => entry.stake),
+      missed: history.missedChecks.map((entry) => entry.stake),
     };
   }
 
@@ -3342,9 +3362,9 @@ export class TurnPipeline {
     // The current check is excluded at prompt assembly. A chapter-ending Turn
     // belongs to the prior chapter and stops the scan.
     const currentChapter = ctx.parentSnapshot.plan.chapter;
-    const earnedEarlierChecks: { checkId: string; stake: string }[] = [];
+    const securedChecks: { checkId: string; stake: string }[] = [];
     for (let index = storyNodes.length - 1; index >= 0; index -= 1) {
-      if (earnedEarlierChecks.length >= NARRATOR_EARNED_EARLIER_MAX_ITEMS + 1) break;
+      if (securedChecks.length >= NARRATOR_SECURED_MAX_ITEMS + 1) break;
       const node = storyNodes[index];
       if (!node || node.chapterEnd !== null) break;
       const turn = await readTurnForHistory(node.turnId);
@@ -3353,7 +3373,55 @@ export class TurnPipeline {
       if (turn.response.check === undefined) continue;
       const stake = turn.response.check.stake.trim();
       if (stake.length === 0) continue;
-      earnedEarlierChecks.push({ checkId: turn.roll.checkId, stake });
+      securedChecks.push({ checkId: turn.roll.checkId, stake });
+    }
+    // One scene window walk back from the parent on the active path. It stops
+    // at and excludes the first Turn that ended a chapter, applied
+    // scene.newScene, or changed world time. A success does not reset it.
+    const missedChecks: { checkId: string; stake: string }[] = [];
+    for (let index = ctx.pathNodes.length - 1; index >= 0; index -= 1) {
+      if (missedChecks.length >= NARRATOR_MISSED_MAX_ITEMS + 1) break;
+      const node = ctx.pathNodes[index];
+      if (!node) continue;
+      const turn = await readTurnForHistory(node.turnId);
+      if (!turn) break;
+      if (turn.chapterEnd !== null) break;
+      if (turn.operations.scene?.newScene === true) break;
+      if (index === 0) {
+        if (turn.stateAfter.time.day !== TIME_DAY_MIN || turn.stateAfter.time.part !== "morning") break;
+      } else {
+        const parentTurn = await readTurnForHistory(ctx.pathNodes[index - 1]?.turnId ?? "");
+        if (!parentTurn) break;
+        if (
+          turn.stateAfter.time.day !== parentTurn.stateAfter.time.day ||
+          turn.stateAfter.time.part !== parentTurn.stateAfter.time.part
+        ) {
+          break;
+        }
+      }
+      if (turn.roll !== null && isMissBand(turn.roll.band) && turn.response.check !== undefined) {
+        const stake = turn.response.check.stake.trim();
+        if (stake.length > 0) missedChecks.push({ checkId: turn.roll.checkId, stake });
+      }
+    }
+    // Hold after a win derives from the parent story Turn, skipping corrections.
+    let holdAfterWin = false;
+    const holdAncestor = skipAncestor(ctx.pathNodes, ctx.parentId);
+    if (holdAncestor !== null) {
+      const holdTurn = await readTurnForHistory(holdAncestor.turnId);
+      if (holdTurn !== null) {
+        const successRoll = holdTurn.roll !== null && isSuccessBand(holdTurn.roll.band);
+        const questResolved = holdTurn.operations.quests.some(
+          (entry) => entry.op === "update" && entry.changes.status === "resolved",
+        );
+        const threadAdvanced = holdTurn.operations.threads.advanced.length > 0;
+        const closedMainId = holdTurn.stateAfter.plan.pendingChapterEnd;
+        const mainClosedByPlayer =
+          closedMainId !== null &&
+          holdTurn.operations.threads.closed.includes(closedMainId) &&
+          holdTurn.direction?.kind !== "world_resolves";
+        holdAfterWin = successRoll || questResolved || threadAdvanced || mainClosedByPlayer;
+      }
     }
     // Opening-area scenery is derived from the active turn chain and plan state.
     const parentPlan = ctx.parentSnapshot.plan;
@@ -3408,7 +3476,9 @@ export class TurnPipeline {
       replanPreviousActions,
       skipFrom,
       openingScenery,
-      earnedEarlierChecks,
+      securedChecks,
+      missedChecks,
+      holdAfterWin,
     };
   }
 
@@ -3613,6 +3683,7 @@ export class TurnPipeline {
       planOption?: ReducePlanInput | null;
       deliveredPushThreadId?: string | null;
       direction?: TurnDirection | null;
+      moveHold?: boolean;
       recordsFailed?: boolean;
     } = {},
   ): ReduceSnapshotOptions {
@@ -3638,6 +3709,7 @@ export class TurnPipeline {
         ? { deliveredPushThreadId: extra.deliveredPushThreadId }
         : {}),
       ...(extra.direction !== undefined ? { direction: extra.direction } : {}),
+      ...(extra.moveHold === true ? { moveHold: true } : {}),
       ...(extra.recordsFailed === true ? { recordsFailed: true } : {}),
     };
   }
@@ -3655,6 +3727,7 @@ export class TurnPipeline {
       planOption: ReducePlanInput | null;
       deliveredPushThreadId: string | null;
       direction: TurnDirection | null;
+      moveHold: boolean;
     },
   ): Promise<RecordsStepResult> {
     const outputTokenCap = recordsOutputTokenCap(ctx.recordsModel);
@@ -3741,6 +3814,7 @@ export class TurnPipeline {
           planOption: context.planOption,
           deliveredPushThreadId: context.deliveredPushThreadId,
           direction: context.direction,
+          moveHold: context.moveHold,
         }),
       );
       if (!reduced.ok) {
@@ -3794,6 +3868,7 @@ export class TurnPipeline {
       planOption: ReducePlanInput | null;
       deliveredPushThreadId: string | null;
       direction: TurnDirection | null;
+      moveHold: boolean;
     },
     input: { failureCode: string; model: TurnModelInfo | null; baseNotices: readonly Notice[] },
   ): RecordsStepResult {
@@ -3817,6 +3892,7 @@ export class TurnPipeline {
         planOption: context.planOption,
         deliveredPushThreadId: context.deliveredPushThreadId,
         direction: context.direction,
+        moveHold: context.moveHold,
         recordsFailed: true,
       }),
     );
