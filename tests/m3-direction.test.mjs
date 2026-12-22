@@ -3552,3 +3552,73 @@ test("chapter-end clue trim waits for a deferred chapter end until the Roll", ()
   assert.equal(notices.length, 1);
   assert.equal(notices[0].message, "Closed 5 clue facts at the chapter end.");
 });
+
+test("holdAfterWin skips main_beat and push but keeps every other direction", () => {
+  const base = {
+    kind: "act",
+    plan: arcPlan({ threads: [fullThread({ stageAct: 0 })], actCount: 5 }),
+    pressures: [],
+    actCount: 6,
+    parentIdleActs: 2,
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+  };
+  assert.deepEqual(selectTurnDirection(base), { kind: "push", threadId: "thread:1" });
+  assert.equal(selectTurnDirection({ ...base, holdAfterWin: true }), null);
+
+  const beatBase = {
+    ...base,
+    plan: arcPlan({ threads: [fullThread({ stageAct: 0 })], actCount: 11 }),
+    actCount: 12,
+  };
+  assert.deepEqual(selectTurnDirection(beatBase), {
+    kind: "main_beat",
+    threadId: "thread:1",
+    beat: "turn",
+  });
+  assert.equal(selectTurnDirection({ ...beatBase, holdAfterWin: true }), null);
+
+  const trigger = arcPressure({ status: "triggered", triggerShown: false });
+  assert.deepEqual(selectTurnDirection({ ...base, pressures: [trigger], holdAfterWin: true }), {
+    kind: "pressure_trigger",
+    pressureId: "pressure:1",
+  });
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: arcPlan({ pendingChapterEnd: "thread:1" }),
+      holdAfterWin: true,
+    }),
+    { kind: "aftermath" },
+  );
+  const finaleThread = fullThread({
+    stage: "finale",
+    stageAct: 22,
+    conclusionDeliveredAct: 22,
+  });
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: arcPlan({ threads: [finaleThread], actCount: 29 }),
+      actCount: 30,
+      holdAfterWin: true,
+    }),
+    { kind: "closing", threadId: "thread:1" },
+  );
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: arcPlan({
+        threads: [finaleThread],
+        actCount: 32,
+        closingDirectionAct: 30,
+        finaleIdleActs: 4,
+      }),
+      actCount: 33,
+      holdAfterWin: true,
+    }),
+    { kind: "world_resolves", threadId: "thread:1" },
+  );
+});

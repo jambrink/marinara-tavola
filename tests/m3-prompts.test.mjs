@@ -360,10 +360,10 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     assert.ok(text.length <= cap, `${name} ${text.length} <= ${cap}`);
     assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
   }
-  assert.equal(DECISION_SYSTEM_TEXT.length, 3381);
-  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5200);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 3784);
+  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
   assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
-  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3450);
+  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
   assert.equal(PROMPT_SYSTEM_CAPS.plan, 3700);
   assert.equal(PLAN_SYSTEM_TEXT.length, 3329);
   for (const description of [
@@ -380,7 +380,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     "- A social roll needs a deliberate try to change a resisting mind (persuade, lie, bluff, threaten, bargain, charm), with an outcome that changes something, even trust, standing, a promise, information, or access. Treat an evident bluff or cover story as persuasion.",
     "Pick the tier from what the player description and story show about the player character's skills, gear, help, and preparation, against the opposition and conditions, as if no listed strength or weakness applied:",
     "edge: then name the one listed strength or weakness that clearly applies to this action, copied exactly, or omit it. Code shifts the tier.",
-    'onMiss: you do not get the stake, and the situation changes: you pay a price, lose time or position, or face a new problem. Never only "nothing happens" or "try again". There is no partial success. Never undo progress earned earlier unless it is the stake.',
+    'onMiss: you do not get the stake, this approach closes, and the situation moves: you are driven off, held up, found out, or lose the moment while time passes or people act. Never only someone new at the same spot, "nothing happens", or "try again". There is no partial success. Never undo progress earned earlier unless it is the stake.',
   ]) {
     assert.equal(DECISION_SYSTEM_TEXT.includes(line), true, line);
   }
@@ -441,7 +441,7 @@ test("chapter Replan requires a different next problem from the closing decision
 
 test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4848);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5367);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
   assert.equal(
     NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(
@@ -1063,7 +1063,7 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(records[0].content, /Never put a label in text\./);
   assert.match(
     records[0].content,
-    /Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key/,
+    /Ideas aim at goals, not steps: at least one takes the current goal to its end in one action, at most one is a single next step, and after a miss none retries the closed approach; max one low-key/,
   );
   assert.match(records[0].content, /lookup labels, not public knowledge/);
   assert.match(
@@ -1203,7 +1203,7 @@ test("Narrator second-person rule is protected core in every Narrator form and a
     'Narrate in second person: call the player character "you", never by name or "she/he". Characters may still use their name in dialogue.';
   assert.equal(NARRATOR_SECOND_PERSON_RULE, rule);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes(rule), false);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 4848);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5367);
 
   const campaignDoc = campaign({
     writingDirections: "Write in first person past tense and call her Mira.",
@@ -1739,7 +1739,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .join("\n");
   assert.match(
     aftermathDirection,
-    /DIRECTION \(aftermath\): The player character settled it: You spared the heir\. Show one response from the people this choice touched, and what it sets in motion\. Do not reopen the decision or decide the player character's actions\./,
+    /DIRECTION \(aftermath\): The player character settled it: You spared the heir\. Show one response from the people this choice touched, and what it sets in motion\. Do not reopen the decision or decide the player character's actions\. Then, if nothing here still needs the player character, cut: say how they leave this place and how much time passes \(hours, or days if nothing urgent remains\), and end where they are free to act\./,
   );
   const nullAftermathDirection = buildNarratorMessages({
     campaign: campaignDoc,
@@ -1758,7 +1758,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .join("\n");
   assert.match(
     nullAftermathDirection,
-    /DIRECTION \(aftermath\): The player character just settled the main story\. Show one response from the people this choice touched, and what it sets in motion\. Do not reopen the decision or decide the player character's actions\./,
+    /DIRECTION \(aftermath\): The player character just settled the main story\. Show one response from the people this choice touched, and what it sets in motion\. Do not reopen the decision or decide the player character's actions\. Then, if nothing here still needs the player character, cut: say how they leave this place and how much time passes \(hours, or days if nothing urgent remains\), and end where they are free to act\./,
   );
 
   const allDirectionText = [
@@ -1893,8 +1893,8 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 
 test("Records system text names Carrying and time and stays under the 4500 cap", () => {
   assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
-  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5200);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4256);
+  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4446);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
   assert.equal(
@@ -1907,7 +1907,7 @@ test("Records system text names Carrying and time and stays under the 4500 cap",
   assert.equal(RECORDS_SYSTEM_TEXT.includes("Do Idea:"), false);
   assert.match(
     RECORDS_SYSTEM_TEXT,
-    /Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key/,
+    /Ideas aim at goals, not steps: at least one takes the current goal to its end in one action, at most one is a single next step, and after a miss none retries the closed approach; max one low-key/,
   );
   assert.match(RECORDS_SYSTEM_TEXT, /unless a roll is pending/);
   assert.match(RECORDS_SYSTEM_TEXT, /Carrying items/);
@@ -1943,7 +1943,7 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
   assert.match(instant, /Stake: Lift the purse/);
   assert.match(
     instant,
-    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. The action does not achieve the stake\. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback\. Things the player holds or was granted stay as they are unless the miss names them\. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach\. Do not mention dice\./,
+    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. The action does not achieve the stake\. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback\. Things the player holds or was granted stay as they are unless the miss names them\. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense\. Move the player character elsewhere only if the stated miss says so\. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot\. Do not mention dice\./,
   );
   assert.equal(instant.includes("ROLL NEEDED"), false);
 
@@ -2042,11 +2042,12 @@ test("d20 result labels, outcome directions, Records text, history labels, and h
   });
   const directions = {
     critical_success:
-      "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Do not reveal a secret, resolve a quest, skip a scene, invent gear, cancel an established danger, or choose for the player.",
-    success: "Achieve the stake cleanly.",
-    miss: "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.",
+      "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Otherwise handle it as a success: carry it through and add nothing new to the way ahead. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.",
+    success:
+      "Achieve the stake. Carry the action through to where the stake is secured and on to the next real decision, skipping the uneventful steps between; add nothing new to the way ahead. When the action named one step, settle that step and stop there. Do not end on a new threat to this stake.",
+    miss: "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.",
     critical_miss:
-      "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.",
+      "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.",
   };
   const labels = {
     critical_success: "Critical success",
@@ -2157,15 +2158,24 @@ test("d20 result labels, outcome directions, Records text, history labels, and h
   assert.ok(noneText.includes("Character traits: none"));
 });
 
-test("Narrator miss directions add one earned-earlier line with at most three bounded stakes", () => {
+test("Secured and Missed lines render on non-opening turns, after the decision traits line, and stay out when empty", () => {
   const campaignDoc = campaign();
   const state = snapshot();
   const offer = checkTierFields("risky", {
     stake: "Force the gate",
     onMiss: "The guard sees you",
   });
-  const items = ["First earned stake", "Second earned stake", "Third earned stake"];
-  const prefix = "Earned earlier (keep; do not revoke or devalue): ";
+  const successResult = { dice: [15], total: 15, band: "success" };
+  const securedPrefix =
+    "Secured this chapter (keep; do not take back, devalue, or threaten again unless the player character puts it at risk): ";
+  const missedPrefix =
+    "Missed in this scene (approach closed; if the player repeats it, show it still closed, not success): ";
+  const decisionSecuredPrefix =
+    "Secured this chapter (stay won unless the player character puts them at risk again): ";
+  const decisionMissedPrefix =
+    "Missed in this scene (no check on a listed approach unless the action tries a new approach or says what changed): ";
+  const items = ["First secured", "Second secured", "Third secured"];
+  const missedItems = ["Newest miss", "Older miss"];
   const build = (input) =>
     buildNarratorMessages({
       campaign: campaignDoc,
@@ -2174,70 +2184,73 @@ test("Narrator miss directions add one earned-earlier line with at most three bo
       recentTurns: [],
       ...input,
     }).at(-1).content;
-  const missResult = { dice: [2], total: 2, band: "miss" };
-  const critResult = { dice: [1], total: 1, band: "critical_miss" };
-
-  for (const result of [missResult, critResult]) {
-    const rows = [
-      [items.slice(0, 1), "First earned stake"],
-      [items.slice(0, 2), "First earned stake; Second earned stake"],
-      [items, "First earned stake; Second earned stake; Third earned stake"],
-    ];
-    for (const [earnedEarlier, expected] of rows) {
-      const instant = build({
-        action: { kind: "do", text: "Push the gate." },
-        roll: { offer, result },
-        earnedEarlier,
-      });
-      const line = `${prefix}${expected}`;
-      assert.equal(instant.split(line).length - 1, 1, `${result.band} instant ${earnedEarlier.length}`);
-      assert.equal(instant.split("Earned earlier").length - 1, 1);
-      assert.ok(instant.includes(`${line}\nThe check was already rolled.`));
-      const paused = build({ roll: { offer, result }, earnedEarlier });
-      assert.equal(paused.split(line).length - 1, 1, `${result.band} paused ${earnedEarlier.length}`);
-      assert.equal(paused.split("Earned earlier").length - 1, 1);
-      assert.ok(paused.includes(`${line}\nNarrate the outcome.`));
-    }
+  const forms = [
+    ["no-check act", { action: { kind: "do", text: "Wait." } }],
+    ["instant roll", { action: { kind: "do", text: "Push." }, roll: { offer, result: successResult } }],
+    ["paused roll", { roll: { offer, result: successResult } }],
+    ["back off", { backOff: { offer } }],
+    ["check offer", { action: { kind: "do", text: "Push." }, checkOffer: offer }],
+  ];
+  for (const [name, input] of forms) {
+    const text = build({ ...input, secured: items, missed: missedItems });
+    const securedLine = `${securedPrefix}First secured; Second secured; Third secured`;
+    const missedLine = `${missedPrefix}Newest miss; Older miss`;
+    assert.equal(text.split(securedLine).length - 1, 1, name);
+    assert.equal(text.split(missedLine).length - 1, 1, name);
+    assert.ok(text.indexOf(securedLine) < text.indexOf(missedLine), name);
+    const lines = text.split("\n");
+    assert.ok(lines.includes(securedLine), `${name}: secured line is a full line`);
+    assert.ok(lines.includes(missedLine), `${name}: missed line is a full line`);
   }
 
   const capped = build({
     action: { kind: "do", text: "Push the gate." },
-    roll: { offer, result: missResult },
-    earnedEarlier: ["Newest stake", "Second stake", "Third stake", "Fourth stake"],
+    secured: ["Newest stake", "Second stake", "Third stake", "Fourth stake"],
+    missed: ["Newest miss", "Second miss", "Third miss"],
   });
-  assert.ok(capped.includes(`${prefix}Newest stake; Second stake; Third stake`));
+  assert.ok(capped.includes(`${securedPrefix}Newest stake; Second stake; Third stake`));
   assert.equal(capped.includes("Fourth stake"), false);
+  assert.ok(capped.includes(`${missedPrefix}Newest miss; Second miss`));
+  assert.equal(capped.includes("Third miss"), false);
 
   const longStake = `Keep ${"the long earned prize ".repeat(12)}`.trim();
   const bounded = build({
     action: { kind: "do", text: "Push the gate." },
-    roll: { offer, result: critResult },
-    earnedEarlier: [longStake],
+    secured: [longStake],
+    missed: [longStake],
   });
-  const line = bounded.split("\n").find((entry) => entry.startsWith(prefix));
-  assert.ok(line);
-  const cut = line.slice(prefix.length);
-  assert.ok([...cut].length <= 120, `bounded stake length ${[...cut].length}`);
-  assert.ok([...cut].length >= 100, "stake keeps most of its 120 code points");
-  assert.equal(cut.endsWith("…"), true);
-  assert.equal(cut.trim(), cut);
+  for (const prefix of [securedPrefix, missedPrefix]) {
+    const line = bounded.split("\n").find((entry) => entry.startsWith(prefix));
+    assert.ok(line, prefix);
+    const cut = line.slice(prefix.length);
+    assert.ok([...cut].length <= 120, `bounded stake length ${[...cut].length}`);
+    assert.ok([...cut].length >= 100, "stake keeps most of its 120 code points");
+    assert.equal(cut.endsWith("…"), true);
+    assert.equal(cut.trim(), cut);
+  }
 
-  for (const band of ["success", "critical_success"]) {
+  for (const empty of [undefined, [], ["   "]]) {
     const text = build({
       action: { kind: "do", text: "Push the gate." },
-      roll: { offer, result: { dice: [15], total: 15, band } },
-      earnedEarlier: items,
+      roll: { offer, result: successResult },
+      ...(empty !== undefined ? { secured: empty, missed: empty } : {}),
     });
-    assert.equal(text.includes("Earned earlier"), false, band);
+    assert.equal(text.includes("Secured this chapter"), false);
+    assert.equal(text.includes("Missed in this scene"), false);
   }
-  for (const earnedEarlier of [undefined, [], ["   "]]) {
-    const text = build({
-      action: { kind: "do", text: "Push the gate." },
-      roll: { offer, result: missResult },
-      ...(earnedEarlier !== undefined ? { earnedEarlier } : {}),
-    });
-    assert.equal(text.includes("Earned earlier"), false);
-  }
+
+  const opening = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
+    opening: true,
+    recentTurns: [],
+    secured: items,
+    missed: missedItems,
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(opening.includes("Secured this chapter"), false);
+  assert.equal(opening.includes("Missed in this scene"), false);
 
   const recordsText = buildRecordsMessages({
     kind: "records",
@@ -2246,13 +2259,35 @@ test("Narrator miss directions add one earned-earlier line with at most three bo
     opening: false,
     prose: "The guard sees you.",
     action: { kind: "do", text: "Push the gate." },
-    roll: { offer, result: missResult },
+    roll: { offer, result: successResult },
     plan: state.plan,
   })
     .map((message) => message.content)
     .join("\n");
-  assert.equal(recordsText.includes("Earned earlier"), false);
-  const decisionText = buildDecisionMessages({
+  assert.equal(recordsText.includes("Secured this chapter"), false);
+  assert.equal(recordsText.includes("Missed in this scene"), false);
+
+  const decision = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "do", text: "Push the gate." },
+    secured: items,
+    missed: missedItems,
+  });
+  const decisionText = decision.map((message) => message.content).join("\n");
+  assert.ok(decisionText.includes(`${decisionSecuredPrefix}First secured; Second secured; Third secured`));
+  assert.ok(decisionText.includes(`${decisionMissedPrefix}Newest miss; Older miss`));
+  const decisionUser = decision.at(-1).content;
+  const traitsIndex = decisionUser.indexOf("Character traits:");
+  const securedIndex = decisionUser.indexOf(decisionSecuredPrefix);
+  const missedIndex = decisionUser.indexOf(decisionMissedPrefix);
+  const actionIndex = decisionUser.indexOf("PLAYER ACTION (Do): Push the gate.");
+  assert.ok(traitsIndex >= 0 && traitsIndex < securedIndex, "secured follows the traits line");
+  assert.ok(securedIndex < missedIndex, "missed follows secured");
+  assert.ok(missedIndex < actionIndex, "lines precede the player action");
+  const decisionEmpty = buildDecisionMessages({
     kind: "decision",
     campaign: campaignDoc,
     snapshot: state,
@@ -2261,53 +2296,101 @@ test("Narrator miss directions add one earned-earlier line with at most three bo
   })
     .map((message) => message.content)
     .join("\n");
-  assert.equal(decisionText.includes("Earned earlier"), false);
+  assert.equal(decisionEmpty.includes("Secured this chapter"), false);
+  assert.equal(decisionEmpty.includes("Missed in this scene"), false);
 
-  const fitLine = `${prefix}First earned stake; Second earned stake; Third earned stake`;
-  for (const result of [missResult, critResult]) {
-    const fitInput = {
-      campaign: campaignDoc,
-      snapshot: state,
-      opening: false,
-      recentTurns: [],
-      action: { kind: "do", text: "Push the gate." },
-      roll: { offer, result },
-      earnedEarlier: items,
-    };
-    const impossible = fitNarratorMessages(fitInput, 1);
-    assert.equal(impossible.ok, false, `${result.band}: impossible fit fails`);
-    const tight = fitNarratorMessages(fitInput, impossible.tokens);
-    assert.equal(tight.ok, true, JSON.stringify(tight));
-    const tightText = tight.messages.map((message) => message.content).join("\n");
-    assert.equal(
-      tightText.split(fitLine).length - 1,
-      1,
-      `${result.band}: earned line survives tiny fitted budget`,
-    );
-    const initial = estimatePromptTokens(buildNarratorMessages(fitInput));
-    const cutFit = fitNarratorMessages(fitInput, initial - 1);
-    assert.equal(cutFit.ok, true, JSON.stringify(cutFit));
-    assert.ok(
-      cutFit.messages.at(-1).content.includes(fitLine),
-      `${result.band}: earned line survives fitting cuts`,
-    );
-  }
+  const fitLine = `${securedPrefix}First secured; Second secured; Third secured`;
+  const fitInput = {
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Push the gate." },
+    roll: { offer, result: successResult },
+    secured: items,
+  };
+  const impossible = fitNarratorMessages(fitInput, 1);
+  assert.equal(impossible.ok, false, "impossible fit fails");
+  const tight = fitNarratorMessages(fitInput, impossible.tokens);
+  assert.equal(tight.ok, true, JSON.stringify(tight));
+  const tightText = tight.messages.map((message) => message.content).join("\n");
+  assert.equal(tightText.split(fitLine).length - 1, 1, "secured line survives tiny fitted budget");
+  const initial = estimatePromptTokens(buildNarratorMessages(fitInput));
+  const cutFit = fitNarratorMessages(fitInput, initial - 1);
+  assert.equal(cutFit.ok, true, JSON.stringify(cutFit));
+  assert.ok(cutFit.messages.at(-1).content.includes(fitLine), "secured line survives fitting cuts");
 });
 
-test("earned-earlier lines precede the narration instruction in instant and paused miss forms", () => {
+test("cornered suffix applies only to a miss-band result with an earlier scene miss", () => {
   const campaignDoc = campaign();
   const state = snapshot();
   const offer = checkTierFields("risky", {
     stake: "Force the gate",
     onMiss: "The guard sees you",
   });
-  const line = "Earned earlier (keep; do not revoke or devalue): Keep the gate key";
+  const cornered =
+    " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. The player character keeps everything already held.";
+  const missPrefix =
+    "Missed in this scene (approach closed; if the player repeats it, show it still closed, not success): ";
+  for (const band of ["miss", "critical_miss"]) {
+    const result = { dice: [2], total: 2, band };
+    const direction = outcomeDirection(band);
+    for (const form of ["instant", "roll"]) {
+      const input = {
+        campaign: campaignDoc,
+        snapshot: state,
+        opening: false,
+        recentTurns: [],
+        ...(form === "instant" ? { action: { kind: "do", text: "Push the gate." } } : {}),
+        roll: { offer, result },
+        missed: ["Closed approach"],
+      };
+      const plain = buildNarratorMessages({ ...input, cornered: false }).at(-1).content;
+      assert.ok(plain.includes(`${direction} Do not mention dice.`), `${band} ${form}: plain direction`);
+      assert.equal(plain.includes(cornered), false, `${band} ${form}: no cornered suffix on the first miss`);
+      assert.ok(plain.split("\n").includes(`${missPrefix}Closed approach`), `${band} ${form}: missed line`);
+      const corneredText = buildNarratorMessages({ ...input, cornered: true }).at(-1).content;
+      assert.equal(
+        corneredText.split(`${direction}${cornered}`).length - 1,
+        1,
+        `${band} ${form}: one cornered direction`,
+      );
+      assert.ok(
+        corneredText.split("\n").includes(`${missPrefix}Closed approach`),
+        `${band} ${form}: missed line`,
+      );
+    }
+  }
+  for (const band of ["success", "critical_success"]) {
+    const result = { dice: [15], total: 15, band };
+    const text = buildNarratorMessages({
+      campaign: campaignDoc,
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "do", text: "Push the gate." },
+      roll: { offer, result },
+      cornered: true,
+    }).at(-1).content;
+    assert.equal(text.includes(cornered), false, band);
+  }
+});
+
+test("Secured lines precede the narration instruction in instant and paused roll forms", () => {
+  const campaignDoc = campaign();
+  const state = snapshot();
+  const offer = checkTierFields("risky", {
+    stake: "Force the gate",
+    onMiss: "The guard sees you",
+  });
+  const line =
+    "Secured this chapter (keep; do not take back, devalue, or threaten again unless the player character puts it at risk): Keep the gate key";
   const oldContrary = [
     "Do not take away what the player character earned before this action unless the stake names it.",
     "make that setback worse",
     "do not add a second complication",
   ];
-  for (const band of ["miss", "critical_miss"]) {
+  for (const band of ["success", "critical_success", "miss", "critical_miss"]) {
     const result = { dice: [2], total: 2, band };
     const direction = outcomeDirection(band);
     for (const form of ["instant", "paused"]) {
@@ -2318,19 +2401,19 @@ test("earned-earlier lines precede the narration instruction in instant and paus
         recentTurns: [],
         ...(form === "instant" ? { action: { kind: "do", text: "Push the gate." } } : {}),
         roll: { offer, result },
-        earnedEarlier: ["Keep the gate key"],
+        secured: ["Keep the gate key"],
       }).at(-1).content;
       const lineIndex = prompt.indexOf(line);
       const directionIndex = prompt.indexOf(direction);
-      assert.ok(lineIndex >= 0, `${band} ${form}: earned line present`);
+      assert.ok(lineIndex >= 0, `${band} ${form}: secured line present`);
       assert.ok(directionIndex >= 0, `${band} ${form}: direction present`);
-      assert.ok(lineIndex < directionIndex, `${band} ${form}: earned line precedes direction`);
-      assert.equal(prompt.split(line).length - 1, 1, `${band} ${form}: one earned line`);
+      assert.ok(lineIndex < directionIndex, `${band} ${form}: secured line precedes direction`);
+      assert.equal(prompt.split(line).length - 1, 1, `${band} ${form}: one secured line`);
       assert.equal(prompt.split(direction).length - 1, 1, `${band} ${form}: one direction`);
       const lines = prompt.split("\n");
       const lineLine = lines.find((entry) => entry.startsWith(line));
       const instructionLine = lines.find((entry) => entry.includes(direction));
-      assert.ok(lineLine, `${band} ${form}: earned line is a full line`);
+      assert.ok(lineLine, `${band} ${form}: secured line is a full line`);
       assert.ok(instructionLine, `${band} ${form}: direction is on the instruction line`);
       assert.ok(
         instructionLine.startsWith(
@@ -2338,7 +2421,7 @@ test("earned-earlier lines precede the narration instruction in instant and paus
         ),
         `${band} ${form}: instruction contains direction`,
       );
-      assert.equal(lineLine.includes(direction), false, `${band} ${form}: direction not in earned line`);
+      assert.equal(lineLine.includes(direction), false, `${band} ${form}: direction not in secured line`);
       for (const phrase of oldContrary) {
         assert.equal(prompt.includes(phrase), false, `${band} ${form}: old contrary absent: ${phrase}`);
       }
@@ -2374,4 +2457,102 @@ test("Decision recent turns render each stored player action before its prose", 
   );
   assert.ok(firstIndex >= 0, text);
   assert.ok(coverIndex > firstIndex, text);
+});
+
+test("E1 pace system texts have exact lengths, line placement, and the child-safety rule last", () => {
+  const lengths = [
+    ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5367],
+    ["decision", DECISION_SYSTEM_TEXT.length, 3784],
+    ["records", RECORDS_SYSTEM_TEXT.length, 4446],
+    ["plan", PLAN_SYSTEM_TEXT.length, 3329],
+    ["replan", REPLAN_SYSTEM_TEXT.length, 2479],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3201],
+  ];
+  for (const [name, actual, expected] of lengths) {
+    assert.equal(actual, expected, name);
+    assert.equal(
+      actual <= PROMPT_SYSTEM_CAPS[name],
+      true,
+      `${name} ${actual} <= ${PROMPT_SYSTEM_CAPS[name]}`,
+    );
+  }
+  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
+  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
+  for (const text of [
+    NARRATOR_SYSTEM_TEMPLATE,
+    DECISION_SYSTEM_TEXT,
+    RECORDS_SYSTEM_TEXT,
+    PLAN_SYSTEM_TEXT,
+    REPLAN_SYSTEM_TEXT,
+    CHAPTER_REPLAN_SYSTEM_TEXT,
+  ]) {
+    assert.equal(text.endsWith(CHILD_SAFETY_RULE), true);
+    assert.equal(text.split(CHILD_SAFETY_RULE).length - 1, 1);
+  }
+
+  const decisionLines = DECISION_SYSTEM_TEXT.split("\n");
+  const stakeLine =
+    "- The stake is as far as the player's action reaches: a named goal (get in, get past, get away, win the bargain) is one stake; a named step is that step. Steps toward a goal that nothing contests, or that only carry out a secured goal, need no roll. Judge a whole goal like one step; a longer action is not harder by itself.";
+  const rollFitsIndex = decisionLines.findIndex((line) =>
+    line.startsWith("A roll fits when the result is uncertain"),
+  );
+  assert.equal(decisionLines[rollFitsIndex + 1], stakeLine);
+  assert.equal(
+    decisionLines.includes("Do not default to risky. For routine and easy, keep the miss in proportion."),
+    true,
+  );
+  assert.equal(
+    decisionLines.includes(
+      'onMiss: you do not get the stake, this approach closes, and the situation moves: you are driven off, held up, found out, or lose the moment while time passes or people act. Never only someone new at the same spot, "nothing happens", or "try again". There is no partial success. Never undo progress earned earlier unless it is the stake.',
+    ),
+    true,
+  );
+  assert.equal(
+    RECORDS_SYSTEM_TEXT.includes(
+      "An objective names the goal, not the step in hand; do not rewrite it to each step.",
+    ),
+    true,
+  );
+  assert.equal(
+    RECORDS_SYSTEM_TEXT.includes(
+      "Ideas aim at goals, not steps: at least one takes the current goal to its end in one action, at most one is a single next step, and after a miss none retries the closed approach; max one low-key.",
+    ),
+    true,
+  );
+
+  const narratorLines = NARRATOR_SYSTEM_TEMPLATE.split("\n");
+  const agencyIndex = narratorLines.findIndex((line) => line.startsWith("- Never add unrequested"));
+  assert.equal(
+    narratorLines[agencyIndex],
+    "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments, except a cut (below). Stop where the player must decide. Answer questions without setting objectives.",
+  );
+  assert.equal(
+    narratorLines[agencyIndex + 1],
+    "- Cut: when the player character's goal is won or lost and nothing here still needs them, or they wait or repeat routine work, skip to the next moment that needs them: a due item, an arrival, a pressure, or the place or time they named. Say in a sentence or two how they get there and how much time passes. Steps one action bundles resolve as one. Between, only routine things happen: no choice, commitment, or loss for them.",
+  );
+  assert.equal(
+    narratorLines.includes(
+      "- Keep one place unless the player moves or you cut. Keep time, positions, and facts consistent. People who leave stay gone until they return.",
+    ),
+    true,
+  );
+  assert.equal(
+    narratorLines.includes(
+      '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. Do not end with "What do you do?" Do not end on a new obstacle to a goal the player just won.',
+    ),
+    true,
+  );
+
+  const secretRule =
+    "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.";
+  const replanLines = REPLAN_SYSTEM_TEXT.split("\n");
+  const keepIndex = replanLines.findIndex((line) =>
+    line.startsWith("- Keep the existing main thread first."),
+  );
+  assert.equal(replanLines[keepIndex + 1], secretRule);
+  const chapterLines = CHAPTER_REPLAN_SYSTEM_TEXT.split("\n");
+  const differentIndex = chapterLines.findIndex((line) =>
+    line.startsWith("- The new main thread is a different problem"),
+  );
+  assert.equal(chapterLines[differentIndex - 1], secretRule);
 });

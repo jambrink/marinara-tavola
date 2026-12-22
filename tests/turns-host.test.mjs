@@ -596,7 +596,7 @@ test("Records failure during regeneration keeps copied move, Roll or Back off fa
         openingRecordsReply(),
         recordsReply({ recap: "Act one.", advanced: ["thread:1"] }),
         recordsReply({ recap: "Act two.", advanced: ["thread:1"] }),
-        recordsReply({ recap: "Act three.", advanced: ["thread:1"] }),
+        recordsReply({ recap: "Act three." }),
         recordsReply({ recap: "Act four." }),
         { content: "not json", finishReason: "stop" },
       ],

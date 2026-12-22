@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
+import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER, outcomeDirection } from "../src/core/prompt.ts";
 import { carryingLine } from "../src/core/world.ts";
 import { estimatePromptTokens, planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
@@ -45,18 +45,45 @@ function lastUser(messages) {
   return "";
 }
 
-const EARNED_EARLIER_PREFIX = "Earned earlier (keep; do not revoke or devalue): ";
+const SECURED_NARRATOR_PREFIX =
+  "Secured this chapter (keep; do not take back, devalue, or threaten again unless the player character puts it at risk): ";
+const SECURED_DECISION_PREFIX =
+  "Secured this chapter (stay won unless the player character puts them at risk again): ";
+const MISSED_NARRATOR_PREFIX =
+  "Missed in this scene (approach closed; if the player repeats it, show it still closed, not success): ";
+const MISSED_DECISION_PREFIX =
+  "Missed in this scene (no check on a listed approach unless the action tries a new approach or says what changed): ";
+const CORNERED_SUFFIX =
+  " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. The player character keeps everything already held.";
 
-function narratorPromptTexts(host) {
+const seedFor = (tail) => tail.padStart(32, "0");
+
+function kindPromptTexts(host, kind) {
   return host.models.calls.chatInputs
-    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .filter((call) => kindForSystem(call.messages[0].content) === kind)
     .map((call) => call.messages.map((message) => message.content).join("\n"));
 }
 
-function earnedEarlierLine(prompt) {
-  const lines = prompt.split("\n").filter((line) => line.startsWith(EARNED_EARLIER_PREFIX));
+function narratorPromptTexts(host) {
+  return kindPromptTexts(host, "narrator");
+}
+
+function prefixedLine(prompt, prefix) {
+  const lines = prompt.split("\n").filter((line) => line.startsWith(prefix));
   assert.equal(lines.length, 1, prompt);
   return lines[0];
+}
+
+function securedLine(prompt) {
+  return prefixedLine(prompt, SECURED_NARRATOR_PREFIX);
+}
+
+function missedLine(prompt) {
+  return prefixedLine(prompt, MISSED_NARRATOR_PREFIX);
+}
+
+function securedDecisionLine(prompt) {
+  return prefixedLine(prompt, SECURED_DECISION_PREFIX);
 }
 
 function makeChat(queues = {}) {
@@ -3130,7 +3157,7 @@ test("chapter save point is skipped with a visible notice at the cap and on a wr
   );
 });
 
-test("stored instant successes reach the miss Narrator call newest first and regeneration repeats it", async (t) => {
+test("stored instant successes render Secured lines on every later act and regeneration repeats them", async (t) => {
   const seed = "00000000000000000000000000000000";
   const stakes = ["Earned A", "Earned B", "Earned C", "Earned D", "Current stake"];
   const { chat } = makeChat({
@@ -3164,17 +3191,29 @@ test("stored instant successes reach the miss Narrator call newest first and reg
   assert.ok(missTurn.roll && ["miss", "critical_miss"].includes(missTurn.roll.band));
 
   const prompts = narratorPromptTexts(host);
-  for (const prompt of prompts.slice(0, 5)) {
-    assert.equal(prompt.includes("Earned earlier"), false);
-  }
-  const missPrompt = prompts.at(-1);
-  assert.equal(earnedEarlierLine(missPrompt), `${EARNED_EARLIER_PREFIX}Earned D; Earned C; Earned B`);
+  assert.equal(prompts.length, 6);
+  assert.equal(prompts[0].includes("Secured this chapter"), false, "the opening has no Secured line");
+  assert.equal(prompts[1].includes("Secured this chapter"), false, "no stake is secured before act 1");
+  assert.equal(securedLine(prompts[2]), `${SECURED_NARRATOR_PREFIX}Earned A`);
+  assert.equal(securedLine(prompts[3]), `${SECURED_NARRATOR_PREFIX}Earned B; Earned A`);
+  assert.equal(securedLine(prompts[4]), `${SECURED_NARRATOR_PREFIX}Earned C; Earned B; Earned A`);
+  const missPrompt = prompts[5];
+  assert.equal(securedLine(missPrompt), `${SECURED_NARRATOR_PREFIX}Earned D; Earned C; Earned B`);
   assert.equal(missPrompt.includes("Earned A"), false, "fourth-oldest stake is omitted");
   assert.equal(missPrompt.includes(`Stake: Current stake`), true);
-  assert.equal(earnedEarlierLine(missPrompt).includes("Current stake"), false, "current check is excluded");
+  assert.equal(securedLine(missPrompt).includes("Current stake"), false, "current check is excluded");
+  for (const prompt of prompts) {
+    assert.equal(prompt.includes("Missed in this scene"), false);
+  }
+
+  const decisions = kindPromptTexts(host, "decision");
+  assert.equal(decisions.length, 5);
+  assert.equal(decisions[0].includes("Secured this chapter"), false);
+  assert.equal(securedDecisionLine(decisions[1]), `${SECURED_DECISION_PREFIX}Earned A`);
+  assert.equal(securedDecisionLine(decisions[4]), `${SECURED_DECISION_PREFIX}Earned D; Earned C; Earned B`);
 
   const allStored = JSON.stringify([...host.documents.records.values()].map((record) => record.data));
-  assert.equal(allStored.includes("Earned earlier"), false, "no durable earned-earlier state");
+  assert.equal(allStored.includes("Secured this chapter"), false, "no durable secured state");
 
   const regenerated = await commitRegenerate(
     host,
@@ -3184,20 +3223,20 @@ test("stored instant successes reach the miss Narrator call newest first and reg
     missTurn.requestId,
   );
   const regeneratedPrompt = narratorPromptTexts(host).at(-1);
-  assert.equal(earnedEarlierLine(regeneratedPrompt), earnedEarlierLine(missPrompt));
+  assert.equal(securedLine(regeneratedPrompt), securedLine(missPrompt));
   const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
   assert.deepEqual(Object.keys(regeneratedTurn).sort(), Object.keys(missTurn).sort());
   assert.deepEqual(regeneratedTurn.roll, missTurn.roll);
   assert.equal(
     JSON.stringify([...host.documents.records.values()].map((record) => record.data)).includes(
-      "Earned earlier",
+      "Secured this chapter",
     ),
     false,
-    "regeneration stores no earned-earlier state",
+    "regeneration stores no secured state",
   );
 });
 
-test("stored paused Roll successes reach the miss Roll Narrator call and exclude the offering check", async (t) => {
+test("stored paused Roll successes render Secured lines on offer and Roll turns and exclude the offering check", async (t) => {
   const seed = "00000000000000000000000000000002";
   const stakes = ["Paused A", "Paused B", "Paused current"];
   const { chat } = makeChat({
@@ -3240,19 +3279,25 @@ test("stored paused Roll successes reach the miss Roll Narrator call and exclude
   assert.ok(rolls[2].roll && ["miss", "critical_miss"].includes(rolls[2].roll.band));
 
   const prompts = narratorPromptTexts(host);
+  assert.equal(prompts.length, 7);
   const offerPrompts = prompts.filter((prompt) => prompt.includes("ROLL NEEDED:"));
   assert.equal(offerPrompts.length, 3);
-  for (const prompt of offerPrompts) assert.equal(prompt.includes("Earned earlier"), false);
-  const missPrompt = prompts.at(-1);
-  assert.equal(earnedEarlierLine(missPrompt), `${EARNED_EARLIER_PREFIX}Paused B; Paused A`);
-  assert.equal(earnedEarlierLine(missPrompt).includes("Paused current"), false, "offering check is excluded");
+  assert.equal(prompts[0].includes("Secured this chapter"), false, "opening");
+  assert.equal(prompts[1].includes("Secured this chapter"), false, "first offer has no secured stake");
+  assert.equal(prompts[2].includes("Secured this chapter"), false, "first Roll has no secured stake");
+  assert.equal(securedLine(prompts[3]), `${SECURED_NARRATOR_PREFIX}Paused A`);
+  assert.equal(securedLine(prompts[4]), `${SECURED_NARRATOR_PREFIX}Paused A`);
+  assert.equal(securedLine(prompts[5]), `${SECURED_NARRATOR_PREFIX}Paused B; Paused A`);
+  const missPrompt = prompts[6];
+  assert.equal(securedLine(missPrompt), `${SECURED_NARRATOR_PREFIX}Paused B; Paused A`);
+  assert.equal(securedLine(missPrompt).includes("Paused current"), false, "offering check is excluded");
   assert.ok(missPrompt.includes("Stake: Paused current"));
-  for (const prompt of prompts.slice(0, -1)) {
-    assert.equal(prompt.includes("Earned earlier"), false);
+  for (const prompt of prompts) {
+    assert.equal(prompt.includes("Missed in this scene"), false);
   }
 });
 
-test("earned-earlier miss lines stop at the chapter boundary and follow the current head path", async (t) => {
+test("Secured lines stop at the chapter boundary and follow the current head path", async (t) => {
   const chapterSeed = "00000000000000000000000000000002";
   const chapterChat = makeChat({
     plan: [responseOk(defaultPlan())],
@@ -3317,6 +3362,7 @@ test("earned-earlier miss lines stop at the chapter boundary and follow the curr
   const aftermathTurn = chapterHost.documents.peek(aftermath.turnId).data;
   assert.equal(aftermathTurn.chapterEnd, 1);
   assert.equal(aftermathTurn.stateAfter.plan.chapter, 2);
+  assert.deepEqual(aftermathTurn.direction, { kind: "aftermath" }, "aftermath still fires during the hold");
   const chapterTwoMiss = await commitAct(
     chapterHost,
     chapterId,
@@ -3326,8 +3372,13 @@ test("earned-earlier miss lines stop at the chapter boundary and follow the curr
   );
   const chapterTwoTurn = chapterHost.documents.peek(chapterTwoMiss.turnId).data;
   assert.ok(["miss", "critical_miss"].includes(chapterTwoTurn.roll.band));
-  const chapterTwoPrompt = narratorPromptTexts(chapterHost).at(-1);
-  assert.equal(chapterTwoPrompt.includes("Earned earlier"), false);
+  const chapterPrompts = narratorPromptTexts(chapterHost);
+  assert.equal(chapterPrompts[0].includes("Secured this chapter"), false);
+  assert.equal(chapterPrompts[1].includes("Secured this chapter"), false);
+  assert.equal(securedLine(chapterPrompts[2]), `${SECURED_NARRATOR_PREFIX}Chapter one earned`);
+  assert.equal(securedLine(chapterPrompts[3]), `${SECURED_NARRATOR_PREFIX}Chapter one earned`);
+  const chapterTwoPrompt = chapterPrompts.at(-1);
+  assert.equal(chapterTwoPrompt.includes("Secured this chapter"), false);
   assert.ok(chapterTwoPrompt.includes("Stake: Chapter two current"));
 
   const branchSeed = "00000000000000000000000000000000";
@@ -3377,7 +3428,513 @@ test("earned-earlier miss lines stop at the chapter boundary and follow the curr
   const branchMissTurn = branchHost.documents.peek(branchMiss.turnId).data;
   assert.ok(["miss", "critical_miss"].includes(branchMissTurn.roll.band));
   const branchPrompt = narratorPromptTexts(branchHost).at(-1);
-  assert.equal(earnedEarlierLine(branchPrompt), `${EARNED_EARLIER_PREFIX}Live win; Shared win`);
+  assert.equal(securedLine(branchPrompt), `${SECURED_NARRATOR_PREFIX}Live win; Shared win`);
   assert.equal(branchPrompt.includes("Abandoned win"), false, "alternate branch stake is excluded");
   assert.equal(branchHost.documents.peek(abandoned.turnId) !== null, true);
+});
+
+test("Missed lines and the cornered suffix apply in one scene and a success does not reset the window", async (t) => {
+  const { chat } = makeChat({
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "First miss", onMiss: "It closes." }),
+      decisionCheckReply({ tier: "easy", stake: "Middle win", onMiss: "It closes." }),
+      decisionCheckReply({ tier: "easy", stake: "Second miss", onMiss: "It closes." }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("31"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  let head = opening;
+  const acts = [];
+  for (let index = 0; index < 3; index += 1) {
+    const act = await commitAct(host, campaignId, `req-miss-window-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Try stake ${index + 1}.`,
+    });
+    acts.push(host.documents.peek(act.turnId).data);
+    head = act;
+  }
+  assert.equal(acts[0].roll.band, "miss");
+  assert.ok(["success", "critical_success"].includes(acts[1].roll.band));
+  assert.equal(acts[2].roll.band, "miss");
+
+  const prompts = narratorPromptTexts(host);
+  assert.equal(prompts.length, 4);
+  assert.equal(prompts[0].includes("Missed in this scene"), false, "opening has no Missed line");
+  assert.equal(prompts[1].includes("Missed in this scene"), false, "first miss has no earlier miss");
+  assert.equal(prompts[1].includes(CORNERED_SUFFIX), false, "first miss is not cornered");
+  assert.ok(prompts[1].includes("Stake: First miss"));
+  assert.equal(missedLine(prompts[2]), `${MISSED_NARRATOR_PREFIX}First miss`);
+  assert.equal(prompts[2].includes(CORNERED_SUFFIX), false, "a success is not cornered");
+  assert.equal(
+    missedLine(prompts[3]),
+    `${MISSED_NARRATOR_PREFIX}First miss`,
+    "a success does not reset the scene window",
+  );
+  assert.equal(prompts[3].split(CORNERED_SUFFIX).length - 1, 1, "the second miss is cornered");
+  assert.ok(
+    prompts[3].includes(`${outcomeDirection(acts[2].roll.band)}${CORNERED_SUFFIX}`),
+    "cornered appends to the miss outcome direction",
+  );
+  assert.equal(prompts[3].includes("Second miss"), true, "the current stake is shown");
+
+  const decisions = kindPromptTexts(host, "decision");
+  assert.equal(decisions.length, 3);
+  assert.equal(decisions[0].includes("Missed in this scene"), false);
+  assert.ok(decisions[1].split("\n").includes(`${MISSED_DECISION_PREFIX}First miss`));
+  assert.ok(
+    decisions[2].split("\n").includes(`${MISSED_DECISION_PREFIX}First miss`),
+    "decision window keeps the miss across a success",
+  );
+
+  const missTurn = acts[2];
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-miss-window-regen",
+    head.turnId,
+    head.requestId,
+  );
+  const regenPrompt = narratorPromptTexts(host).at(-1);
+  assert.equal(missedLine(regenPrompt), missedLine(prompts[3]));
+  assert.equal(regenPrompt.split(CORNERED_SUFFIX).length - 1, 1, "regeneration repeats the cornered suffix");
+  const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
+  assert.deepEqual(Object.keys(regeneratedTurn).sort(), Object.keys(missTurn).sort());
+  assert.equal(
+    JSON.stringify([...host.documents.records.values()].map((record) => record.data)).includes(
+      "Missed in this scene",
+    ),
+    false,
+    "the Missed window is derived and stores no state",
+  );
+});
+
+test("the Missed window resets on a new scene, a time change, and a chapter end", async (t) => {
+  const runThree = async (records) => {
+    const { chat } = makeChat({
+      decision: ["Try one", "Try two", "Try three"].map((stake) =>
+        decisionCheckReply({ tier: "easy", stake, onMiss: "It closes." }),
+      ),
+      records,
+    });
+    const host = await createHost(
+      t,
+      { "conn-1": { chat } },
+      { randomSeed: () => seedFor("31"), randomUUID: fixedUuidSequence() },
+    );
+    const created = await createCampaign(host);
+    const campaignId = created.campaign.id;
+    const opening = await openCampaign(host, campaignId);
+    let head = opening;
+    const acts = [];
+    for (let index = 0; index < 3; index += 1) {
+      const act = await commitAct(host, campaignId, `req-reset-${index + 1}`, head.requestId, {
+        kind: "do",
+        text: `Try ${index + 1}.`,
+      });
+      acts.push(host.documents.peek(act.turnId).data);
+      head = act;
+    }
+    return {
+      acts,
+      prompts: narratorPromptTexts(host),
+      decisions: kindPromptTexts(host, "decision"),
+    };
+  };
+
+  const newScene = await runThree([
+    openingRecordsReply(),
+    recordsReply({ recap: "One." }),
+    recordsReply({
+      recap: "Two.",
+      scene: { location: "Courtyard", present: ["player"], newScene: true },
+    }),
+    recordsReply({ recap: "Three." }),
+  ]);
+  assert.equal(newScene.acts[0].roll.band, "miss");
+  assert.equal(newScene.acts[1].operations.scene?.newScene, true);
+  assert.equal(newScene.acts[2].roll.band, "miss");
+  assert.equal(missedLine(newScene.prompts[2]), `${MISSED_NARRATOR_PREFIX}Try one`);
+  assert.equal(newScene.prompts[3].includes("Missed in this scene"), false, "newScene resets the window");
+  assert.equal(newScene.prompts[3].includes(CORNERED_SUFFIX), false, "newScene clears cornered");
+  assert.equal(newScene.decisions[2].includes("Missed in this scene"), false);
+
+  const timeChange = await runThree([
+    openingRecordsReply(),
+    recordsReply({ recap: "One." }),
+    recordsReply({
+      recap: "Two.",
+      scene: { location: "River dock", time: { part: "evening" } },
+    }),
+    recordsReply({ recap: "Three." }),
+  ]);
+  assert.equal(timeChange.acts[2].roll.band, "miss");
+  assert.equal(timeChange.acts[1].stateAfter.time.part, "evening");
+  assert.equal(missedLine(timeChange.prompts[2]), `${MISSED_NARRATOR_PREFIX}Try one`);
+  assert.equal(
+    timeChange.prompts[3].includes("Missed in this scene"),
+    false,
+    "a time change resets the window",
+  );
+  assert.equal(timeChange.prompts[3].includes(CORNERED_SUFFIX), false, "a time change clears cornered");
+  assert.equal(timeChange.decisions[2].includes("Missed in this scene"), false);
+
+  const chapterChat = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "Chapter one try", onMiss: "It closes." }),
+      decisionReply(null),
+      decisionReply(null),
+      decisionCheckReply({ tier: "easy", stake: "Chapter two try", onMiss: "It closes." }),
+    ],
+    replan: [
+      responseOk({
+        threads: [
+          {
+            title: "Chapter two main",
+            objective: "Follow the next clue.",
+            lead: "A fresh clue",
+            secret: "HIDDEN_NEXT_SECRET",
+            turn: "HIDDEN_NEXT_TURN",
+            conclusion: "HIDDEN_NEXT_CONCLUSION",
+          },
+        ],
+        pressures: [],
+      }),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "One." }),
+      recordsReply({ recap: "Two.", closedThreads: ["thread:1"] }),
+      recordsReply({ recap: "Three." }),
+      recordsReply({ recap: "Four." }),
+    ],
+  });
+  const chapterHost = await createHost(
+    t,
+    { "conn-1": { chat: chapterChat.chat } },
+    { randomSeed: () => seedFor("d"), randomUUID: fixedUuidSequence() },
+  );
+  const chapterCreated = await createCampaign(chapterHost);
+  const chapterId = chapterCreated.campaign.id;
+  const chapterOpening = await openCampaign(chapterHost, chapterId);
+  const first = await commitAct(chapterHost, chapterId, "req-miss-chapter-1", chapterOpening.requestId, {
+    kind: "do",
+    text: "Try in chapter one.",
+  });
+  const firstTurn = chapterHost.documents.peek(first.turnId).data;
+  assert.equal(firstTurn.roll.band, "miss");
+  await updateStoredTurn(chapterHost, first.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+  });
+  const closing = await commitAct(chapterHost, chapterId, "req-miss-chapter-close", first.requestId, {
+    kind: "do",
+    text: "Resolve the main thread.",
+  });
+  const aftermath = await commitAct(chapterHost, chapterId, "req-miss-chapter-aftermath", closing.requestId, {
+    kind: "do",
+    text: "Answer the close.",
+  });
+  const aftermathTurn = chapterHost.documents.peek(aftermath.turnId).data;
+  assert.equal(aftermathTurn.chapterEnd, 1);
+  const second = await commitAct(chapterHost, chapterId, "req-miss-chapter-2", aftermath.requestId, {
+    kind: "do",
+    text: "Try in chapter two.",
+  });
+  const secondTurn = chapterHost.documents.peek(second.turnId).data;
+  assert.equal(secondTurn.roll.band, "miss");
+  assert.equal(secondTurn.stateAfter.plan.chapter, 2);
+  const chapterPrompts = narratorPromptTexts(chapterHost);
+  assert.equal(missedLine(chapterPrompts[2]), `${MISSED_NARRATOR_PREFIX}Chapter one try`);
+  assert.equal(missedLine(chapterPrompts[3]), `${MISSED_NARRATOR_PREFIX}Chapter one try`);
+  const chapterTwoPrompt = chapterPrompts[4];
+  assert.equal(chapterTwoPrompt.includes("Missed in this scene"), false, "chapter end resets the window");
+  assert.equal(chapterTwoPrompt.includes(CORNERED_SUFFIX), false, "chapter end clears cornered");
+  const chapterDecisions = kindPromptTexts(chapterHost, "decision");
+  assert.equal(chapterDecisions[3].includes("Missed in this scene"), false);
+});
+
+test("cornered applies on the Roll path and after a success in one scene", async (t) => {
+  const { chat } = makeChat({
+    decision: ["Roll one", "Roll two", "Roll three"].map((stake) =>
+      decisionCheckReply({ tier: "risky", stake, onMiss: "It closes." }),
+    ),
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("5"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  let head = opening;
+  const rolls = [];
+  for (let index = 0; index < 3; index += 1) {
+    const offer = await commitAct(host, campaignId, `req-roll-window-offer-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Attempt ${index + 1}.`,
+    });
+    const offeringTurn = host.documents.peek(offer.turnId).data;
+    const pending = offeringTurn.stateAfter.pendingCheck;
+    assert.ok(pending);
+    const roll = await commitRoll(
+      host,
+      campaignId,
+      `req-roll-window-roll-${index + 1}`,
+      offer.requestId,
+      pending.id,
+    );
+    rolls.push(host.documents.peek(roll.turnId).data);
+    head = roll;
+  }
+  assert.equal(rolls[0].roll.band, "miss");
+  assert.ok(["success", "critical_success"].includes(rolls[1].roll.band));
+  assert.equal(rolls[2].roll.band, "miss");
+
+  const prompts = narratorPromptTexts(host);
+  assert.equal(prompts.length, 7);
+  assert.equal(prompts[2].includes("Missed in this scene"), false, "first Roll miss is not cornered");
+  assert.equal(prompts[2].includes(CORNERED_SUFFIX), false);
+  assert.equal(missedLine(prompts[3]), `${MISSED_NARRATOR_PREFIX}Roll one`);
+  assert.equal(prompts[3].includes(CORNERED_SUFFIX), false);
+  assert.equal(missedLine(prompts[4]), `${MISSED_NARRATOR_PREFIX}Roll one`);
+  assert.equal(prompts[4].includes(CORNERED_SUFFIX), false, "a Roll success is not cornered");
+  assert.equal(missedLine(prompts[5]), `${MISSED_NARRATOR_PREFIX}Roll one`);
+  assert.equal(missedLine(prompts[6]), `${MISSED_NARRATOR_PREFIX}Roll one`);
+  assert.equal(prompts[6].includes("Roll three"), true, "the current stake is shown");
+  assert.equal(prompts[6].split(CORNERED_SUFFIX).length - 1, 1, "second Roll miss is cornered");
+  assert.ok(prompts[6].includes(`${outcomeDirection(rolls[2].roll.band)}${CORNERED_SUFFIX}`));
+  const decisions = kindPromptTexts(host, "decision");
+  assert.equal(decisions[0].includes("Missed in this scene"), false);
+  assert.ok(decisions[1].split("\n").includes(`${MISSED_DECISION_PREFIX}Roll one`));
+  assert.ok(decisions[2].split("\n").includes(`${MISSED_DECISION_PREFIX}Roll one`));
+
+  await commitRegenerate(host, campaignId, "req-roll-window-regen", rolls[2].id, rolls[2].requestId);
+  const regenPrompt = narratorPromptTexts(host).at(-1);
+  assert.equal(missedLine(regenPrompt), `${MISSED_NARRATOR_PREFIX}Roll one`);
+  assert.equal(regenPrompt.split(CORNERED_SUFFIX).length - 1, 1);
+});
+
+test("hold after an instant success skips push and move selection until the next unheld act", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [
+      decisionReply(null),
+      decisionReply(null),
+      decisionReply(null),
+      decisionReply(null),
+      decisionCheckReply({ tier: "easy", stake: "Win it", onMiss: "It closes." }),
+      decisionReply(null),
+      decisionReply(null),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("a"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  let head = opening;
+  const turns = [];
+  for (let index = 0; index < 7; index += 1) {
+    const act = await commitAct(host, campaignId, `req-hold-act-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Act ${index + 1}.`,
+    });
+    turns.push(host.documents.peek(act.turnId).data);
+    head = act;
+  }
+  assert.deepEqual(turns[2].push, { threadId: "thread:1" });
+  assert.equal(turns[3].move, null, "an ancestor push skips move selection");
+  assert.equal(turns[3].stateAfter.pendingMove, null);
+  assert.ok(["success", "critical_success"].includes(turns[4].roll.band));
+  assert.equal(turns[4].move, null, "the instant-success act selects no move");
+  assert.equal(turns[4].stateAfter.pendingMove, null);
+  assert.equal(turns[5].move, null, "the next act holds the move");
+  assert.equal(turns[5].push, null, "the next act holds the push");
+  assert.equal(turns[5].direction, null);
+  assert.equal(turns[5].stateAfter.pendingMove, null);
+  assert.notEqual(turns[6].move, null, "the next unheld act selects a move");
+  const prompts = narratorPromptTexts(host);
+  assert.equal(prompts.length, 8);
+  assert.equal(prompts[5].includes("Optional complication"), false);
+  assert.equal(prompts[6].includes("Optional complication"), false);
+  assert.ok(
+    prompts[7].includes(`Optional complication (use it only if the scene has room): ${turns[6].move.text}`),
+    "the prompt and the stored move agree",
+  );
+});
+
+test("a pending move is carried across an instant-success act and delivered on the next unheld act", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [
+      decisionReply(null),
+      decisionReply(null),
+      decisionReply(null),
+      decisionReply(null),
+      decisionCheckReply({ tier: "easy", stake: "Win it", onMiss: "It closes." }),
+      decisionReply(null),
+      decisionReply(null),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "One.", advanced: ["thread:1"] }),
+      recordsReply({ recap: "Two." }),
+      recordsReply({ recap: "Three." }),
+      recordsReply({ recap: "Four." }),
+      recordsReply({ recap: "Five." }),
+      recordsReply({ recap: "Six." }),
+      recordsReply({ recap: "Seven." }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("a"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  let head = opening;
+  const turns = [];
+  for (let index = 0; index < 7; index += 1) {
+    const act = await commitAct(host, campaignId, `req-carry-act-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Act ${index + 1}.`,
+    });
+    turns.push(host.documents.peek(act.turnId).data);
+    head = act;
+  }
+  const carrying = turns[3].stateAfter.pendingMove;
+  assert.notEqual(turns[3].move, null, "act 4 selects a move");
+  assert.notEqual(carrying, null);
+  assert.equal(carrying.deliveries, 1);
+  assert.ok(["success", "critical_success"].includes(turns[4].roll.band));
+  assert.equal(turns[4].move, null, "the instant-success act delivers no move");
+  assert.deepEqual(turns[4].stateAfter.pendingMove, carrying, "the pending move is carried");
+  assert.equal(turns[5].move, null, "the next held act delivers no move");
+  assert.deepEqual(turns[5].stateAfter.pendingMove, carrying, "the pending move is still carried");
+  assert.equal(turns[6].move.outcome, "offscreen", "the next unheld act delivers the pending move");
+  assert.equal(turns[6].move.delivery, 2);
+  assert.equal(turns[6].stateAfter.pendingMove, null);
+  assert.equal(turns[6].stateAfter.pressures[0].clock.filled, 1);
+  const prompts = narratorPromptTexts(host);
+  assert.ok(
+    prompts[4].includes(`Optional complication (use it only if the scene has room): ${turns[3].move.text}`),
+  );
+  assert.equal(
+    prompts[5].includes("Optional complication"),
+    false,
+    "the instant-success prompt carries no move",
+  );
+  assert.equal(prompts[6].includes("Optional complication"), false);
+  assert.ok(
+    prompts[7].includes(`Optional complication (use it only if the scene has room): ${turns[6].move.text}`),
+    "the prompt and the stored move agree",
+  );
+
+  const callsBefore = host.models.calls.chatComplete;
+  const replay = await host.invoke("POST", `/campaigns/${campaignId}/turns`, {
+    requestId: "req-carry-act-7",
+    expectedHeadRequestId: "req-carry-act-6",
+    action: { kind: "do", text: "Act 7." },
+  });
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(replay.body.status, "committed");
+  assert.equal(host.models.calls.chatComplete, callsBefore);
+});
+
+test("hold after a resolved quest skips push on the next act", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null), decisionReply(null), decisionReply(null), decisionReply(null)],
+    records: [
+      openingRecordsReply(),
+      recordsReply({
+        recap: "Accept.",
+        quests: [{ op: "update", id: "quest:1", changes: { status: "active" } }],
+      }),
+      recordsReply({
+        recap: "Done.",
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      }),
+      recordsReply({ recap: "Next." }),
+      recordsReply({ recap: "Later." }),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  let head = opening;
+  const turns = [];
+  for (let index = 0; index < 4; index += 1) {
+    const act = await commitAct(host, campaignId, `req-quest-hold-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Step ${index + 1}.`,
+    });
+    turns.push(host.documents.peek(act.turnId).data);
+    head = act;
+  }
+  assert.equal(turns[0].roll, null);
+  assert.equal(
+    turns[1].operations.quests.some((entry) => entry.op === "update" && entry.changes.status === "resolved"),
+    true,
+  );
+  assert.equal(turns[1].roll, null, "the quest resolved without a roll");
+  assert.equal(turns[2].push, null, "the act after the resolved quest holds push");
+  assert.equal(turns[2].direction, null);
+  assert.equal(turns[2].move, null);
+  assert.deepEqual(turns[3].push, { threadId: "thread:1" });
+});
+
+test("a pressure trigger fires during the hold after an instant success", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "Win it", onMiss: "It closes." }),
+      decisionReply(null),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("a"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const first = await commitAct(host, campaignId, "req-trigger-hold-1", opening.requestId, {
+    kind: "do",
+    text: "Win the stake.",
+  });
+  const firstTurn = host.documents.peek(first.turnId).data;
+  assert.ok(["success", "critical_success"].includes(firstTurn.roll.band));
+  await updateStoredTurn(host, first.turnId, (turn) => {
+    const pressure = turn.stateAfter.pressures[0];
+    pressure.status = "triggered";
+    pressure.clock = { segments: 4, filled: 4 };
+    pressure.triggerShown = false;
+  });
+  const next = await commitAct(host, campaignId, "req-trigger-hold-2", first.requestId, {
+    kind: "do",
+    text: "Keep going.",
+  });
+  const nextTurn = host.documents.peek(next.turnId).data;
+  assert.deepEqual(nextTurn.direction, { kind: "pressure_trigger", pressureId: "pressure:1" });
+  assert.equal(nextTurn.move, null, "the hold still selects no move");
+  assert.equal(nextTurn.stateAfter.pendingMove, null);
+  assert.equal(nextTurn.stateAfter.pressures[0].triggerShown, true);
+  const prompt = narratorPromptTexts(host).at(-1);
+  assert.ok(prompt.includes("DIRECTION (pressure pressure:1"));
+  assert.ok(prompt.includes("The lower district floods."));
 });

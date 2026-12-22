@@ -134,6 +134,7 @@ export function actOutcome(options) {
       ? { deliveredPushThreadId: options.deliveredPushThreadId }
       : {}),
     ...(options.direction !== undefined ? { direction: options.direction } : {}),
+    ...(options.moveHold !== undefined ? { moveHold: options.moveHold } : {}),
     ...(options.recordsFailed !== undefined ? { recordsFailed: options.recordsFailed } : {}),
     notices: validation.notices,
   });

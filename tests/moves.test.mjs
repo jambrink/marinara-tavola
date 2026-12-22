@@ -95,6 +95,7 @@ function evaluateAct(parent, raw = records(), options = {}) {
     seed: SEED,
     sha256,
     ...(options.skipFrom !== undefined ? { skipFrom: options.skipFrom } : {}),
+    ...(options.moveHold !== undefined ? { moveHold: options.moveHold } : {}),
     ...(options.regeneration !== undefined ? { regeneration: options.regeneration } : {}),
   });
 }
@@ -174,6 +175,76 @@ test("a pending move gets its second offer even on a Roll Turn", () => {
   assert.equal(result.ok, true);
   assert.equal(result.move?.id, pendingMove.id);
   assert.equal(result.selected, false);
+});
+
+test("moveHold selects no move and delivers no pending move, and the reducer carries the pending move", () => {
+  const pendingMove = {
+    id: moveIdFor(4, "pressure:1"),
+    pressureId: "pressure:1",
+    text: "Send a patrol.",
+    selectedStoryPoint: 4,
+    deliveries: 1,
+  };
+  const eligibleParent = snapshot();
+  const heldSelection = deliveredMoveForTurn({
+    parent: eligibleParent,
+    storyPoint: 5,
+    rulesVersion: SAVE_VERSION,
+    rules: RULES,
+    seed: SEED,
+    sha256,
+    turnKind: "act",
+    skipFrom: null,
+    moveHold: true,
+  });
+  assert.deepEqual(heldSelection, { ok: true, move: null, selected: false });
+  const unheldSelection = deliveredMoveForTurn({
+    parent: eligibleParent,
+    storyPoint: 5,
+    rulesVersion: SAVE_VERSION,
+    rules: RULES,
+    seed: SEED,
+    sha256,
+    turnKind: "act",
+    skipFrom: null,
+    moveHold: false,
+  });
+  assert.equal(unheldSelection.ok, true);
+  assert.equal(unheldSelection.selected, true);
+  assert.notEqual(unheldSelection.move, null);
+
+  const pendingParent = snapshot({ storyPoint: 5, pendingMove });
+  const heldPending = deliveredMoveForTurn({
+    parent: pendingParent,
+    storyPoint: 6,
+    rulesVersion: SAVE_VERSION,
+    rules: RULES,
+    seed: SEED,
+    sha256,
+    turnKind: "act",
+    skipFrom: null,
+    moveHold: true,
+  });
+  assert.deepEqual(heldPending, { ok: true, move: null, selected: false });
+  const heldAct = evaluateAct(pendingParent, records({ usedComplication: false }), {
+    moveHold: true,
+  });
+  assert.equal(heldAct.ok, true, JSON.stringify(heldAct));
+  assert.equal(heldAct.move, null, "held act delivers no move");
+  assert.deepEqual(heldAct.snapshot.pendingMove, pendingMove, "pending move is carried unchanged");
+  const unheldAct = evaluateAct(pendingParent, records({ usedComplication: false }), {
+    moveHold: false,
+  });
+  assert.equal(unheldAct.ok, true, JSON.stringify(unheldAct));
+  assert.equal(unheldAct.move?.outcome, "offscreen", "the next unheld act delivers the pending move");
+  assert.equal(unheldAct.snapshot.pendingMove, null);
+
+  const heldSelectionAct = evaluateAct(eligibleParent, records({ usedComplication: false }), {
+    moveHold: true,
+  });
+  assert.equal(heldSelectionAct.ok, true, JSON.stringify(heldSelectionAct));
+  assert.equal(heldSelectionAct.move, null, "held act selects no new move");
+  assert.equal(heldSelectionAct.snapshot.pendingMove, null);
 });
 
 test("usedComplication drives shown, deferred, and offscreen outcomes with clocks and carried events", () => {

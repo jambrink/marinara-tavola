@@ -849,7 +849,7 @@ test("Check decision validation defaults and drops back off values without losin
   assert.equal(kept.status, "check");
   assert.equal(kept.offer.onBackOff, "Lose the deposit.");
 
-  assert.equal(DECISION_SYSTEM_TEXT.length, 3381);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 3784);
   assert.equal(DECISION_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.decision, true);
   assert.match(DECISION_SYSTEM_TEXT, /"tier": "routine\|easy\|risky\|hard\|desperate"/);
   assert.match(DECISION_SYSTEM_TEXT, /"backOff": "allowed\|none"/);
@@ -1328,7 +1328,7 @@ test("caps fixture renders within the shared prompt budget", () => {
   }
 
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(11900) },
+    { ...recordsInput, prose: "w".repeat(11500) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1339,7 +1339,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(11900)),
+      .includes("w".repeat(11500)),
   );
 
   const objectiveBoundaryState = structuredClone(state);

@@ -179,7 +179,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
       openingRecordsReply(),
       recordsReply({ recap: "Act one.", advanced: ["thread:1"] }),
       recordsReply({ recap: "Act two.", advanced: ["thread:1"] }),
-      recordsReply({ recap: "Act three.", advanced: ["thread:1"] }),
+      recordsReply({ recap: "Act three." }),
       recordsReply({ recap: "Original recap." }),
       recordsReply({ recap: "Regenerated recap." }),
     ]),
