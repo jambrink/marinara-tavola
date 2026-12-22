@@ -158,6 +158,63 @@ export function referencedRecordIds(snapshot: WorldSnapshot): Set<string> {
   return ids;
 }
 
+const FACT_ID_TOKEN_PATTERN = /\bfact:(?:0|[1-9]\d{0,5})\b/gu;
+
+function addFactIdTokens(value: unknown, into: Set<string>): void {
+  if (typeof value === "string") {
+    for (const match of value.matchAll(FACT_ID_TOKEN_PATTERN)) into.add(match[0]);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) addFactIdTokens(entry, into);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const entry of Object.values(value)) addFactIdTokens(entry, into);
+  }
+}
+
+// Story Plan stub removal: drop every non-active fact that no other record
+// references, so long multi-story campaigns stay within the snapshot budget.
+// A reference is an exact fact:N token in any remaining snapshot text or id
+// field, or a fact aboutId. Facts kept by an outside reference also keep the
+// facts they point at. Active facts, ids, and counters never change here.
+export function removeUnreferencedClosedFacts(snapshot: WorldSnapshot): WorldSnapshot {
+  const candidates = snapshot.facts.filter((fact) => fact.status !== "active");
+  if (candidates.length === 0) return snapshot;
+  const candidateIds = new Set(candidates.map((fact) => fact.id));
+  const kept = new Set(snapshot.facts.filter((fact) => fact.status === "active").map((fact) => fact.id));
+  // Every record except the candidate facts themselves protects the fact ids
+  // it names. A candidate's own text never protects itself.
+  const nonFactRecords: Record<string, unknown> = { ...snapshot };
+  delete nonFactRecords.facts;
+  const external = new Set<string>();
+  addFactIdTokens(nonFactRecords, external);
+  const keepQueue: string[] = [];
+  const keepById = (id: string | undefined): void => {
+    if (id === undefined || !candidateIds.has(id) || kept.has(id)) return;
+    kept.add(id);
+    keepQueue.push(id);
+  };
+  const byId = new Map(snapshot.facts.map((fact) => [fact.id, fact]));
+  for (const fact of snapshot.facts) {
+    if (fact.status !== "active") continue;
+    keepById(fact.aboutId);
+    for (const match of fact.text.matchAll(FACT_ID_TOKEN_PATTERN)) keepById(match[0]);
+  }
+  for (const id of external) keepById(id);
+  while (keepQueue.length > 0) {
+    const id = keepQueue.pop();
+    const fact = id === undefined ? undefined : byId.get(id);
+    if (fact === undefined) continue;
+    keepById(fact.aboutId);
+    for (const match of fact.text.matchAll(FACT_ID_TOKEN_PATTERN)) keepById(match[0]);
+  }
+  const facts = snapshot.facts.filter((fact) => fact.status === "active" || kept.has(fact.id));
+  if (facts.length === snapshot.facts.length) return snapshot;
+  return { ...snapshot, facts };
+}
+
 // Deterministic trimming, in order:
 // 1. Remove old cause-log entries from the start of the list.
 // 2. Replace closed facts (in array order) and then closed quests (resolved,

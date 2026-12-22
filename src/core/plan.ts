@@ -568,7 +568,7 @@ function normalizeThreadIdReference(rawId: unknown, existingIds: ReadonlySet<str
   return null;
 }
 
-export type ReplanTrigger = "no_thread" | "cold" | "chapter";
+export type ReplanTrigger = "no_thread" | "cold" | "chapter" | "story";
 
 export const PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE = "output_exhausted";
 export const COLD_REPLAN_PAUSE_ACTS = 8;
@@ -579,11 +579,11 @@ export type ReplanEligibility =
 // Replan eligibility is derived only from the live plan at a fresh act.
 // A vacant main runs the chapter Replan. Cold Replan excludes the main thread.
 // When the story has ended, the chapter Replan does not run: the next fresh
-// act starts a new story in the same slot.
+// act runs the Story Plan in the same slot.
 export function deriveReplanEligibility(plan: WorldPlan): ReplanEligibility {
   if (plan.pendingChapterEnd !== null) return { eligible: false, trigger: null };
   if (plan.mainVacant) {
-    if (storyEnded(plan)) return { eligible: false, trigger: null };
+    if (storyEnded(plan)) return { eligible: true, trigger: "story" };
     return { eligible: true, trigger: "chapter" };
   }
   if (plan.threads.length === 0) return { eligible: true, trigger: "no_thread" };
@@ -1605,6 +1605,253 @@ export function parseChapterReplanResponse(
       pressure,
       pressureMissing,
       salvageSummary: parts.length > 0 ? `Chapter Replan salvage: ${parts.join("; ")}.` : null,
+      notices,
+    },
+  };
+}
+
+// Story Plan output: a new story in the same world. New hook, opening,
+// 1-3 new threads with fresh ids, an optional pressure, storyChapters, and
+// player-safe outcomes for old in-play side threads. The Story Plan closes
+// every old thread and ignores traits.
+export interface StoryPlanDroppedThread {
+  id: string;
+  outcome: string | null;
+}
+
+export interface StoryPlanApplication {
+  plan: WorldPlan;
+  nextThreadCounter: number;
+  closedIds: string[];
+  newIds: string[];
+  pressure: PressureDraft | null;
+  pressureMissing: boolean;
+  dropped: StoryPlanDroppedThread[];
+  salvageSummary: string | null;
+  notices: Notice[];
+}
+
+export type StoryPlanParseResult =
+  { ok: true; application: StoryPlanApplication } | { ok: false; errors: ValidationIssue[] };
+
+export const STORY_DROPPED_IGNORED_NOTICE_CODE = "story_dropped_ignored";
+
+export function parseStoryPlanResponse(
+  input: unknown,
+  context: {
+    plan: WorldPlan;
+    counters: WorldCounters;
+    actCount: number;
+    rules?: RulesTable;
+    npcs?: readonly { id: string; name?: string }[];
+  },
+): StoryPlanParseResult {
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [issue("", "story_plan.type", "The Story Plan response must be a JSON object.")],
+    };
+  }
+  const rules = context.rules ?? RULES;
+  const notices: Notice[] = [];
+  const npcs = new Map((context.npcs ?? []).map((entry) => [entry.id, entry.name]));
+  const notes: string[] = [];
+  let droppedCount = 0;
+  const errors: ValidationIssue[] = [];
+
+  const readRequiredText = (value: unknown, max: number): string | null => {
+    if (typeof value !== "string") return null;
+    const text = trimAndTruncateModelText(value, max);
+    return text.trim().length > 0 ? text : null;
+  };
+  const hook = readRequiredText(input.hook, PROBE_LIMITS.planHookMax);
+  const opening = readRequiredText(input.opening, PROBE_LIMITS.planOpeningMax);
+  if (hook === null) {
+    errors.push(issue("hook", "story_plan.hook", "The Story Plan needs a hook of 1 to 400 characters."));
+  }
+  if (opening === null) {
+    errors.push(
+      issue("opening", "story_plan.opening", "The Story Plan needs an opening of 1 to 400 characters."),
+    );
+  }
+  if (!Array.isArray(input.threads) || input.threads.length === 0) {
+    errors.push(
+      issue(
+        "threads",
+        "story_plan.threads",
+        "The Story Plan needs an array of threads with a valid main thread.",
+      ),
+    );
+    return { ok: false, errors };
+  }
+  const main = parsePlanThread(input.threads[0], PLAN_TEXT_LIMITS, "threads[0]", npcs, notices);
+  if (main === null) {
+    errors.push(
+      issue(
+        "threads[0]",
+        "story_plan.main_invalid",
+        "The first raw thread is the main thread and must be valid.",
+      ),
+    );
+    return { ok: false, errors };
+  }
+  const drafts: PlanThreadDraft[] = [main];
+  for (let index = 1; index < input.threads.length; index += 1) {
+    const sideNotices: Notice[] = [];
+    const parsed = parsePlanThread(
+      input.threads[index],
+      PLAN_TEXT_LIMITS,
+      `threads[${index}]`,
+      npcs,
+      sideNotices,
+    );
+    if (parsed === null) {
+      droppedCount += 1;
+      continue;
+    }
+    if (drafts.length >= rules.caps.planThreads) {
+      droppedCount += 1;
+      continue;
+    }
+    drafts.push(parsed);
+    notices.push(...sideNotices);
+  }
+  if (errors.length > 0 || hook === null || opening === null) {
+    return { ok: false, errors };
+  }
+
+  let pressure: PressureDraft | null = null;
+  let pressureMissing = false;
+  if (input.pressures === undefined || input.pressures === null) {
+    pressureMissing = true;
+  } else if (!Array.isArray(input.pressures)) {
+    pressureMissing = true;
+    notes.push("pressures");
+    droppedCount += 1;
+  } else {
+    const valid: PressureDraft[] = [];
+    for (const rawPressure of input.pressures) {
+      const parsed = parsePlanPressure(rawPressure, PRESSURE_TEXT_LIMITS);
+      if (parsed !== null) valid.push(parsed);
+    }
+    if (valid.length > 1) {
+      notes.push(`${valid.length - 1} extra pressure${valid.length - 1 === 1 ? "" : "s"}`);
+    }
+    if (valid[0] !== undefined) pressure = valid[0];
+    else pressureMissing = true;
+  }
+
+  const existingIds = new Set(context.plan.threads.map((thread) => thread.id));
+  const dropped: StoryPlanDroppedThread[] = [];
+  if (input.dropped !== undefined && input.dropped !== null) {
+    if (!Array.isArray(input.dropped)) {
+      notices.push(
+        makeNotice(STORY_DROPPED_IGNORED_NOTICE_CODE, "dropped", "The Story Plan dropped list was ignored."),
+      );
+    } else {
+      for (let index = 0; index < input.dropped.length; index += 1) {
+        const rawEntry = input.dropped[index];
+        const path = `dropped[${index}]`;
+        const invalid = () =>
+          notices.push(
+            makeNotice(
+              STORY_DROPPED_IGNORED_NOTICE_CODE,
+              path,
+              "An invalid dropped thread entry was ignored.",
+            ),
+          );
+        if (!isPlainObject(rawEntry)) {
+          invalid();
+          continue;
+        }
+        const normalizedId = normalizeThreadIdReference(rawEntry.id, existingIds);
+        const oldIndex =
+          normalizedId === null ? -1 : context.plan.threads.findIndex((thread) => thread.id === normalizedId);
+        const old = normalizedId === null ? undefined : context.plan.threads[oldIndex];
+        const isMain = !context.plan.mainVacant && oldIndex === 0;
+        if (
+          normalizedId === null ||
+          old === undefined ||
+          oldIndex < 0 ||
+          isMain ||
+          !old.inPlay ||
+          dropped.some((entry) => entry.id === normalizedId)
+        ) {
+          invalid();
+          continue;
+        }
+        let outcome: string | null = null;
+        if (
+          rawEntry.outcome !== undefined &&
+          rawEntry.outcome !== null &&
+          typeof rawEntry.outcome === "string"
+        ) {
+          const text = trimAndTruncateModelText(
+            rawEntry.outcome.replace(/\s+/gu, " "),
+            THREAD_LEFT_BEHIND_OUTCOME_MAX,
+          );
+          if (text.length > 0) outcome = text;
+        }
+        dropped.push({ id: normalizedId, outcome });
+      }
+    }
+  }
+
+  let nextThreadCounter = context.counters.thread;
+  const threads: PlanThread[] = drafts.map((draft) => {
+    nextThreadCounter += 1;
+    return {
+      id: `thread:${nextThreadCounter}`,
+      title: draft.title,
+      objective: draft.objective,
+      lead: draft.lead,
+      ...(draft.contact !== undefined ? { contact: draft.contact } : {}),
+      secret: draft.secret,
+      turn: draft.turn,
+      conclusion: draft.conclusion,
+      ...(draft.cast !== undefined && draft.cast.length > 0
+        ? { cast: draft.cast.map((entry) => ({ ...entry })) }
+        : {}),
+      ...STARTING_PROGRESS,
+      stageAct: context.actCount,
+      addedAct: context.actCount,
+    };
+  });
+  const newIds = threads.map((thread) => thread.id);
+  const closedIds = context.plan.threads.map((thread) => thread.id);
+  const storyChapters = parseStoryChapters(input.storyChapters);
+  const plan: WorldPlan = {
+    ...context.plan,
+    hook,
+    opening,
+    threads,
+    story: context.plan.story + 1,
+    storyStartChapter: context.plan.chapter,
+    storyChapters,
+    mainVacant: false,
+    chapterStartAct: context.actCount,
+    pendingChapterEnd: null,
+    closeHow: null,
+    closingDirectionAct: 0,
+    finaleIdleActs: 0,
+    mainConclusionDue: false,
+    lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
+  };
+  const parts: string[] = [];
+  if (notes.length > 0) parts.push(notes.slice(0, 8).join(", "));
+  if (droppedCount > 0) parts.push(`${droppedCount} optional item${droppedCount === 1 ? "" : "s"} dropped`);
+  return {
+    ok: true,
+    application: {
+      plan,
+      nextThreadCounter,
+      closedIds,
+      newIds,
+      pressure,
+      pressureMissing,
+      dropped,
+      salvageSummary: parts.length > 0 ? `Story Plan salvage: ${parts.join("; ")}.` : null,
       notices,
     },
   };

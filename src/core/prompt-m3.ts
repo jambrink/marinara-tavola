@@ -14,7 +14,16 @@ import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./
 import { castNpcIdsForThread } from "./cast.ts";
 import type { ReplanTrigger } from "./plan.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection } from "./setup.ts";
-import { isInactiveNpcStatus, storyChapterOf, type PlanThread, type WorldPlan } from "./world.ts";
+import { traitsPromptLine } from "./traits.ts";
+import {
+  carryingLine,
+  formatWorldTime,
+  isInactiveNpcStatus,
+  storyChapterOf,
+  type PlanThread,
+  type WorldPlan,
+  type WorldTime,
+} from "./world.ts";
 
 // M3 prompt builders: Plan, Replan, Pitch, Guided Propose, and Guided Refine.
 // Every builder measures actual JavaScript UTF-16 .length and shares the
@@ -89,6 +98,25 @@ export const CHAPTER_REPLAN_SYSTEM_TEXT = [
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
+
+// Story Plan system text: the Plan text without its trailing child-safety
+// line, then the NEW STORY block, then the one child-safety rule last.
+export const STORY_PLAN_SYSTEM_BLOCK = [
+  "NEW STORY",
+  "- The last story is complete. Return a new hook, opening, threads, pressures, and storyChapters for a new story in the same world with the same player character. Omit traits.",
+  "- Where this block differs from the rules above, follow this block. This includes the opening and title rules: titles may use names the player already knows.",
+  "- Grow it from the current scene, people with open business, loose ends, and the player's current action. Do not reopen the answered hook; the new main thread is a different problem.",
+  "- opening is where the player character is after the current action, and the first sign of the new main thread they can see or hear from there. It never overrides the current action.",
+  "- Reuse listed people before inventing new ones. Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know. Open quests carry over; do not restate them as threads.",
+  '- Add "dropped":[{"id":string,"outcome":string}] with one entry for each listed old side thread: a one-line, player-safe outcome of at most 160 characters. Every old thread closes.',
+].join("\n");
+
+const PLAN_SAFETY_SUFFIX = `\n\n${CHILD_SAFETY_RULE}`;
+const PLAN_SYSTEM_CORE = PLAN_SYSTEM_TEXT.endsWith(PLAN_SAFETY_SUFFIX)
+  ? PLAN_SYSTEM_TEXT.slice(0, PLAN_SYSTEM_TEXT.length - PLAN_SAFETY_SUFFIX.length)
+  : PLAN_SYSTEM_TEXT;
+
+export const STORY_PLAN_SYSTEM_TEXT = `${PLAN_SYSTEM_CORE}\n\n${STORY_PLAN_SYSTEM_BLOCK}${PLAN_SAFETY_SUFFIX}`;
 
 export const PITCH_SYSTEM_TEXT = [
   "You write one player-safe Story pitch for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences.",
@@ -255,6 +283,7 @@ export interface KnowsPromptNpc {
   id: string;
   name?: string | null;
   status?: string;
+  role?: string | null;
   knows?: readonly string[];
   want?: string | null;
   nextAction?: string | null;
@@ -361,6 +390,7 @@ export interface ReplanPromptQuest {
 }
 
 export interface ReplanPromptFact {
+  id?: string;
   text: string;
   kind: FactKind;
   status: "active" | "closed";
@@ -763,9 +793,9 @@ interface ChapterReplanState {
   repair?: PromptBuildOptions["repair"];
 }
 
-function renderChapterReplanThread(thread: PlanThread, state: ChapterReplanState): string {
+function renderPlanThreadLine(thread: PlanThread, omitDetail: boolean): string {
   const parts = [`- ${thread.id}: ${thread.title} | objective: ${thread.objective} | lead: ${thread.lead}`];
-  if (!state.omitThreadDetail) {
+  if (!omitDetail) {
     if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
     if (thread.secret.length > 0) parts.push(`secret: ${thread.secret}`);
     if (thread.turn.length > 0) parts.push(`turn: ${thread.turn}`);
@@ -775,6 +805,10 @@ function renderChapterReplanThread(thread: PlanThread, state: ChapterReplanState
   }
   parts.push(`inPlay: ${thread.inPlay ? "yes" : "no"}`);
   return parts.join(" | ");
+}
+
+function renderChapterReplanThread(thread: PlanThread, state: ChapterReplanState): string {
+  return renderPlanThreadLine(thread, state.omitThreadDetail);
 }
 
 function renderChapterReplanMessages(
@@ -996,6 +1030,321 @@ export function fitChapterReplanMessages(
   return fitPromptBySteps({
     state,
     render: (current) => renderChapterReplanMessages(input, current),
+    maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
+    steps,
+  });
+}
+
+export interface StoryPlanPromptInput {
+  campaign: Campaign;
+  plan: WorldPlan;
+  scene: { location: string; present: readonly ReplanPromptPresent[] };
+  time: WorldTime;
+  npcs?: readonly KnowsPromptNpc[];
+  facts?: readonly ReplanPromptFact[];
+  openQuests: readonly ReplanPromptQuest[];
+  recaps: readonly { storyPoint: number; recap: string }[];
+  // Chapter cards' choice values in the ended story, oldest chapter first.
+  storyChoices?: readonly { chapter: number; choice: string }[];
+  action: { kind: TurnActActionKind; text: string };
+}
+
+export const STORY_PLAN_PEOPLE_HEADER = "Known people:";
+export const STORY_PLAN_PEOPLE_MAX = 12;
+export const STORY_PLAN_FACTS_HEADER = "Active lasting facts (newest 20):";
+export const STORY_PLAN_FACTS_MAX = 20;
+export const STORY_PLAN_OPEN_QUESTS_HEADER = "Open quests:";
+export const STORY_PLAN_OLD_THREADS_HEADER = "Old side threads:";
+
+// Known people: present first, then open-quest givers and involved people,
+// then the highest NPC id. Each line carries the NPC id, role, and want.
+function renderStoryPeopleLines(
+  npcs: readonly KnowsPromptNpc[] | undefined,
+  presentIds: readonly string[],
+  openQuests: readonly ReplanPromptQuest[],
+  limit: number,
+): string[] {
+  if (!npcs || npcs.length === 0 || limit <= 0) return [];
+  const presentOrder = new Map(presentIds.map((id, index) => [id, index]));
+  const questPeople = new Set<string>();
+  for (const quest of openQuests) {
+    if (quest.status !== "offered" && quest.status !== "active") continue;
+    if (quest.giverId !== undefined) questPeople.add(quest.giverId);
+    for (const id of quest.involvedIds ?? []) questPeople.add(id);
+  }
+  const ordered = npcs
+    .map((npc) => ({
+      npc,
+      tier: presentOrder.has(npc.id) ? 0 : questPeople.has(npc.id) ? 1 : 2,
+      presentIndex: presentOrder.get(npc.id) ?? Number.MAX_SAFE_INTEGER,
+    }))
+    .sort((left, right) => {
+      if (left.tier !== right.tier) return left.tier - right.tier;
+      if (left.tier === 0 && left.presentIndex !== right.presentIndex) {
+        return left.presentIndex - right.presentIndex;
+      }
+      const diff = npcNumericId(right.npc.id) - npcNumericId(left.npc.id);
+      return diff !== 0 ? diff : left.npc.id.localeCompare(right.npc.id);
+    })
+    .slice(0, limit);
+  const lines = ordered.map(({ npc }) => {
+    const name = npc.name?.trim() ?? "";
+    const label = name.length > 0 ? name : npc.id;
+    const parts: string[] = [];
+    const role = npc.role?.trim() ?? "";
+    if (role.length > 0) parts.push(`role: ${role}`);
+    const want = npc.want?.trim() ?? "";
+    if (want.length > 0) parts.push(`wants ${want}`);
+    return `- ${npc.id}: ${label}${parts.length > 0 ? ` — ${parts.join("; ")}` : ""}`;
+  });
+  return [STORY_PLAN_PEOPLE_HEADER, ...lines];
+}
+
+// Active lasting non-scene, non-possession facts, newest 20. A clue with no
+// valid NPC or quest link is scene-scoped and omitted.
+function renderStoryFactsLines(
+  facts: readonly ReplanPromptFact[] | undefined,
+  npcs: readonly KnowsPromptNpc[] | undefined,
+  openQuests: readonly ReplanPromptQuest[],
+  limit: number,
+): string[] {
+  if (!facts || facts.length === 0 || limit <= 0) return [];
+  const npcIds = new Set((npcs ?? []).map((npc) => npc.id));
+  const questIds = new Set(openQuests.map((quest) => quest.id));
+  const lasting = facts.filter((fact) => {
+    if (fact.status !== "active") return false;
+    if (fact.kind === "scene" || fact.kind === "possession") return false;
+    if (fact.kind !== "clue") return true;
+    return fact.aboutId !== undefined && (npcIds.has(fact.aboutId) || questIds.has(fact.aboutId));
+  });
+  const numeric = (id: string | undefined): number => {
+    if (id === undefined) return 0;
+    const value = Number(id.slice(id.lastIndexOf(":") + 1));
+    return Number.isFinite(value) ? value : 0;
+  };
+  const selected = lasting
+    .slice()
+    .sort((left, right) => {
+      const diff = numeric(right.id) - numeric(left.id);
+      return diff !== 0 ? diff : (right.id ?? "").localeCompare(left.id ?? "");
+    })
+    .slice(0, limit);
+  const lines = selected.map(
+    (fact) => `- ${fact.kind}: ${fact.text}${fact.aboutId !== undefined ? ` (about ${fact.aboutId})` : ""}`,
+  );
+  return [STORY_PLAN_FACTS_HEADER, ...lines];
+}
+
+function renderStoryOpenQuestLines(openQuests: readonly ReplanPromptQuest[], omit: boolean): string[] {
+  if (omit) return [];
+  const open = openQuests.filter((quest) => quest.status === "offered" || quest.status === "active");
+  if (open.length === 0) return [];
+  return [
+    STORY_PLAN_OPEN_QUESTS_HEADER,
+    ...open.map(
+      (quest) =>
+        `- ${quest.id}: ${quest.title} (${quest.status})${quest.objective ? ` | ${quest.objective}` : ""}`,
+    ),
+  ];
+}
+
+function renderStoryOldThreadLines(plan: WorldPlan, omitDetail: boolean): string[] {
+  const threads = plan.threads.filter((thread) => thread.inPlay);
+  if (threads.length === 0) return [];
+  return [
+    STORY_PLAN_OLD_THREADS_HEADER,
+    ...threads.map((thread) => renderPlanThreadLine(thread, omitDetail)),
+  ];
+}
+
+interface StoryPlanState {
+  cut: SetupCutState;
+  recaps: { storyPoint: number; recap: string }[];
+  peopleLimit: number;
+  factsLimit: number;
+  omitKnows: boolean;
+  omitOpenQuests: boolean;
+  omitThreadDetail: boolean;
+  presentIdsOnly: boolean;
+  repair?: PromptBuildOptions["repair"];
+}
+
+function renderStoryPlanMessages(input: StoryPlanPromptInput, state: StoryPlanState): PromptMessage[] {
+  const messages: PromptMessage[] = [
+    { role: "system", content: STORY_PLAN_SYSTEM_TEXT },
+    { role: "user", content: campaignSection(input.campaign, setupViewFromCut(state.cut)) },
+  ];
+  const sections: string[] = [];
+  sections.push(traitsPromptLine(input.campaign.traits));
+  sections.push(`Previous story hook:\n${input.plan.hook}`);
+  const storyChoices = (input.storyChoices ?? []).filter((entry) => entry.choice.trim().length > 0);
+  if (storyChoices.length > 0) {
+    sections.push(
+      `Choices in that story: ${storyChoices.map((entry) => `chapter ${entry.chapter}: ${entry.choice}`).join("; ")}`,
+    );
+  }
+  const presentIds = input.scene.present.map((entry) => entry.id);
+  const peopleLines = renderStoryPeopleLines(input.npcs, presentIds, input.openQuests, state.peopleLimit);
+  if (peopleLines.length > 0) sections.push(peopleLines.join("\n"));
+  const knowsLines = renderPlanKnowsSection(input.npcs, presentIds, input.plan.threads, state.omitKnows);
+  if (knowsLines.length > 0) sections.push(knowsLines.join("\n"));
+  const questLines = renderStoryOpenQuestLines(input.openQuests, state.omitOpenQuests);
+  if (questLines.length > 0) sections.push(questLines.join("\n"));
+  const factLines = renderStoryFactsLines(input.facts, input.npcs, input.openQuests, state.factsLimit);
+  if (factLines.length > 0) sections.push(factLines.join("\n"));
+  sections.push(carryingLine({ facts: input.facts ?? [] }));
+  const oldThreadLines = renderStoryOldThreadLines(input.plan, state.omitThreadDetail);
+  if (oldThreadLines.length > 0) sections.push(oldThreadLines.join("\n"));
+  if (state.recaps.length > 0) {
+    sections.push(
+      ["Recent recaps:", ...state.recaps.map((entry) => `- ${entry.storyPoint}: ${entry.recap}`)].join("\n"),
+    );
+  }
+  const present = input.scene.present.map((entry) =>
+    state.presentIdsOnly ? entry.id : entry.name ? `${entry.id}: ${entry.name}` : entry.id,
+  );
+  sections.push(
+    [
+      `Time: ${formatWorldTime(input.time)}`,
+      `Scene: ${input.scene.location}`,
+      `Present: ${present.join(", ") || "(none)"}`,
+    ].join("\n"),
+  );
+  sections.push(
+    `CURRENT PLAYER ACTION (${input.action.kind === "say" ? "Say" : "Do"}): ${input.action.text}`,
+  );
+  messages.push({ role: "user", content: sections.join("\n\n") });
+  return appendRepair(messages, "plan", state.repair);
+}
+
+function initialStoryPlanState(
+  input: StoryPlanPromptInput,
+  repair?: PromptBuildOptions["repair"],
+): StoryPlanState {
+  return {
+    cut: initialSetupCut(),
+    recaps: input.recaps.slice(-4).map((entry) => ({ ...entry })),
+    peopleLimit: STORY_PLAN_PEOPLE_MAX,
+    factsLimit: STORY_PLAN_FACTS_MAX,
+    omitKnows: false,
+    omitOpenQuests: false,
+    omitThreadDetail: false,
+    presentIdsOnly: false,
+    ...(repair ? { repair } : {}),
+  };
+}
+
+export function buildStoryPlanMessages(input: StoryPlanPromptInput): PromptMessage[] {
+  return renderStoryPlanMessages(input, initialStoryPlanState(input));
+}
+
+export function fitStoryPlanMessages(
+  input: StoryPlanPromptInput,
+  options: PromptBuildOptions = {},
+): PromptFitResult {
+  const state = initialStoryPlanState(input, options.repair);
+  const presentIds = input.scene.present.map((entry) => entry.id);
+  const hasKnows = (input.npcs ?? []).some((npc) => npc.knows !== undefined && npc.knows.length > 0);
+  const hasPeople = renderStoryPeopleLines(input.npcs, presentIds, input.openQuests, 1).length > 0;
+  const hasFacts = renderStoryFactsLines(input.facts, input.npcs, input.openQuests, 1).length > 0;
+  const hasOpenQuests = input.openQuests.some(
+    (quest) => quest.status === "offered" || quest.status === "active",
+  );
+  const hasOldThreads = input.plan.threads.some((thread) => thread.inPlay);
+  const steps: PromptFitStep<StoryPlanState>[] = [
+    {
+      code: "story_plan:drop_oldest_recap",
+      apply: (current) => {
+        if (current.recaps.length === 0) return false;
+        current.recaps.shift();
+        return true;
+      },
+    },
+    {
+      code: "story_plan:omit_knows",
+      apply: (current) => {
+        if (!hasKnows || current.omitKnows) return false;
+        current.omitKnows = true;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:cut_people_6",
+      apply: (current) => {
+        if (!hasPeople || current.peopleLimit <= 6) return false;
+        current.peopleLimit = 6;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:cut_people_3",
+      apply: (current) => {
+        if (!hasPeople || current.peopleLimit <= 3) return false;
+        current.peopleLimit = 3;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:omit_people",
+      apply: (current) => {
+        if (!hasPeople || current.peopleLimit === 0) return false;
+        current.peopleLimit = 0;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:cut_facts_10",
+      apply: (current) => {
+        if (!hasFacts || current.factsLimit <= 10) return false;
+        current.factsLimit = 10;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:cut_facts_5",
+      apply: (current) => {
+        if (!hasFacts || current.factsLimit <= 5) return false;
+        current.factsLimit = 5;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:omit_facts",
+      apply: (current) => {
+        if (!hasFacts || current.factsLimit === 0) return false;
+        current.factsLimit = 0;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:omit_open_quests",
+      apply: (current) => {
+        if (!hasOpenQuests || current.omitOpenQuests) return false;
+        current.omitOpenQuests = true;
+        return true;
+      },
+    },
+    ...setupCutSteps<StoryPlanState>("story_plan", true, false, true),
+    {
+      code: "story_plan:present_ids_only",
+      apply: (current) => {
+        if (current.presentIdsOnly) return false;
+        current.presentIdsOnly = true;
+        return true;
+      },
+    },
+    {
+      code: "story_plan:omit_thread_detail",
+      apply: (current) => {
+        if (!hasOldThreads || current.omitThreadDetail) return false;
+        current.omitThreadDetail = true;
+        return true;
+      },
+    },
+  ];
+  return fitPromptBySteps({
+    state,
+    render: (current) => renderStoryPlanMessages(input, current),
     maxTokens: options.maxTokens ?? UNKNOWN_PROMPT_TOKEN_BUDGET,
     steps,
   });

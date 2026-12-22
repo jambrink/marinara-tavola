@@ -102,6 +102,7 @@ export function copiedChapterReplanForTarget(target: TurnDocument): ChapterRepla
             moves: [...copy.pressureCreate.moves] as [string, string, string, string],
           },
     pressureNotice: copy.pressureNotice,
+    dropped: copy.dropped.map((entry) => ({ ...entry })),
   };
 }
 

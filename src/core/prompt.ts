@@ -5,8 +5,9 @@ import type { ValidationIssue } from "./issues.ts";
 import type { TurnActActionKind } from "./limits.ts";
 import { PLAYER_REF, PROBE_LIMITS } from "./limits.ts";
 import type { CampaignTraits } from "./traits.ts";
+import { traitsPromptLine } from "./traits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
-import { mainThreadOf, type TurnDirection } from "./arcs.ts";
+import { mainThreadOf, newStoryDirectionText, type TurnDirection } from "./arcs.ts";
 import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
 import {
   capKnowsLists,
@@ -59,23 +60,28 @@ export {
   buildPitchMessages,
   buildPlanMessages,
   buildReplanMessages,
+  buildStoryPlanMessages,
   fitChapterReplanMessages,
   fitGuidedProposeMessages,
   fitGuidedRefineMessages,
   fitPitchMessages,
   fitPlanMessages,
   fitReplanMessages,
+  fitStoryPlanMessages,
   CHAPTER_REPLAN_SYSTEM_TEXT,
   GUIDED_SYSTEM_TEXT,
   PITCH_SYSTEM_TEXT,
   PLAN_SYSTEM_TEXT,
   REPLAN_SYSTEM_TEXT,
+  STORY_PLAN_SYSTEM_BLOCK,
+  STORY_PLAN_SYSTEM_TEXT,
   type ChapterReplanPromptInput,
   type GuidedProposePromptInput,
   type GuidedRefinePromptInput,
   type PitchPromptInput,
   type PlanPromptInput,
   type ReplanPromptInput,
+  type StoryPlanPromptInput,
 } from "./prompt-m3.ts";
 
 export const PROSE_LIMIT = PROBE_LIMITS.proseMax;
@@ -1209,6 +1215,9 @@ function directionBlock(input: NarratorPromptInput): string {
     }
     return `DIRECTION (aftermath): ${firstSentence} Show one response from the people this choice touched, and what it sets in motion. Do not reopen the decision or decide the player character's actions.${NARRATOR_AFTERMATH_SUFFIX}`;
   }
+  if (direction.kind === "new_story") {
+    return newStoryDirectionText(plan.opening);
+  }
   if (direction.kind === "due") {
     const record =
       direction.recordKind === "fact"
@@ -1786,9 +1795,7 @@ export interface RecordsPromptInput {
 export type SidePromptInput = DecisionPromptInput | RecordsPromptInput;
 
 function decisionTraitsLine(traits: CampaignTraits | null): string {
-  if (traits === null) return "Character traits: none";
-  const strengths = traits.strengths.length > 0 ? traits.strengths.join(", ") : "none";
-  return `Character traits: strengths: ${strengths}; weakness: ${traits.weakness ?? "none"}`;
+  return traitsPromptLine(traits);
 }
 
 function renderDecisionMessages(input: DecisionPromptInput, state: SideCutState): PromptMessage[] {

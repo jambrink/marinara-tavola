@@ -19,6 +19,7 @@ export const TURN_DIRECTION_KINDS = [
   "aftermath",
   "closing",
   "world_resolves",
+  "new_story",
   "due",
   "main_beat",
   "push",
@@ -30,6 +31,7 @@ export type TurnDirection =
   | { kind: "aftermath" }
   | { kind: "closing"; threadId: string }
   | { kind: "world_resolves"; threadId: string }
+  | { kind: "new_story" }
   | { kind: "due"; recordKind: "fact" | "quest"; recordId: string }
   | { kind: "main_beat"; threadId: string; beat: "turn" | "conclusion" }
   | { kind: "push"; threadId: string };
@@ -103,6 +105,8 @@ export interface DirectionSelectionInput {
   moveDelivered: boolean;
   ancestorMoveDelivered: boolean;
   pendingMoveOffer: boolean;
+  // True on an act that applied a successful Story Plan copy.
+  storyPlanApplied?: boolean;
   // Parent snapshot time and open records for due items.
   time?: WorldTime | null;
   facts?: readonly WorldFact[];
@@ -112,9 +116,10 @@ export interface DirectionSelectionInput {
 }
 
 // One DIRECTION per eligible turn, in priority order: pressure trigger,
-// aftermath, closing, world resolves, due, main beat, push. A pressure trigger
-// may ride a Roll; other directions need an eligible fresh act with no check
-// offer. A deferred direction changes no state. Evaluated after Decision.
+// aftermath, closing, world resolves, new story, due, main beat, push. A
+// pressure trigger may ride a Roll; other directions need an eligible fresh act
+// with no check offer. A deferred direction changes no state. Evaluated after
+// Decision.
 export function selectTurnDirection(input: DirectionSelectionInput): TurnDirection | null {
   const rules = input.rules ?? RULES;
   const eligibleFreshAct = input.kind === "act" && !input.hasCheckOffer && !input.moveDelivered;
@@ -130,6 +135,7 @@ export function selectTurnDirection(input: DirectionSelectionInput): TurnDirecti
     if (closing) return { kind: "closing", threadId: closing.id };
     const worldResolves = worldResolvesDue(input.plan);
     if (worldResolves) return { kind: "world_resolves", threadId: worldResolves.id };
+    if (input.storyPlanApplied === true) return { kind: "new_story" };
     if (input.time !== undefined && input.time !== null && input.facts && input.quests) {
       const due = selectDueRecord({ facts: input.facts, quests: input.quests }, input.time);
       if (due) return { kind: "due", recordKind: due.recordKind, recordId: due.recordId };
@@ -167,8 +173,15 @@ export function directionThreadId(direction: TurnDirection | null): string | nul
 }
 
 // Chapter Replan copy stored on the Turn for regeneration. The plan is the
-// effective plan before Records effects apply.
-export type ChapterReplanCopyMode = "replan" | "promote" | "failed";
+// effective plan before Records effects apply. A Story Plan uses the same slot
+// with mode "story"; its failed attempt stores mode "failed" with a story plan
+// call trigger and keeps the ended-story plan.
+export type ChapterReplanCopyMode = "replan" | "promote" | "failed" | "story";
+
+export interface DroppedThreadOutcome {
+  id: string;
+  outcome: string | null;
+}
 
 export interface ChapterReplanCopy {
   mode: ChapterReplanCopyMode;
@@ -177,6 +190,7 @@ export interface ChapterReplanCopy {
   closedIds: string[];
   pressureCreate: ValidatedPressureCreate | null;
   pressureNotice: "missing" | "limit" | null;
+  dropped: DroppedThreadOutcome[];
 }
 
 export interface ChapterCard {
@@ -211,6 +225,17 @@ export function buildChapterCardRecaps(entries: readonly ChapterCardEntry[]): st
 
 export function chapterCardTitle(story: number, storyChapter: number): string {
   return `Story ${story} · Chapter ${storyChapter}`;
+}
+
+// Narrator direction for the first act of a new story. The opening of the new
+// plan fills the gap after the colon.
+export const NEW_STORY_DIRECTION_PREFIX =
+  "DIRECTION (new story): A new story begins. Answer the player's action first, where it leads. Then show the first sign of the new main thread from there, at a distance or passing by: ";
+export const NEW_STORY_DIRECTION_SUFFIX =
+  ". Do not show its people or objects up close yet, and do not decide the player character's actions.";
+
+export function newStoryDirectionText(opening: string): string {
+  return `${NEW_STORY_DIRECTION_PREFIX}${opening}${NEW_STORY_DIRECTION_SUFFIX}`;
 }
 
 export const CHAPTER_CARD_STORY_END_LABEL = "Story complete";

@@ -18,7 +18,7 @@ import type {
 import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
-import { fitSnapshotToBudget, recordIdsIn } from "./budget.ts";
+import { fitSnapshotToBudget, recordIdsIn, removeUnreferencedClosedFacts } from "./budget.ts";
 import {
   checkIdFor,
   cloneCheckOffer,
@@ -51,6 +51,7 @@ import {
   isSceneScopedFact,
   pressureMoveFor,
   sameWorldTime,
+  storyEnded,
   validateWorldSnapshot,
   type PendingMove,
   type PlanThread,
@@ -68,6 +69,8 @@ import {
   openingPlanFromDraft,
   pressureFromDraft,
   isTerminalQuestStatus,
+  threadLeftBehindMessage,
+  THREAD_LEFT_BEHIND_NOTICE_CODE,
   type PlanDraft,
   type ReplanApplication,
 } from "./plan.ts";
@@ -668,13 +671,14 @@ export function reduceSnapshotResponse(
     if (options.plan.outputExhausted === true) plan.planOutputExhaustedAct = plan.actCount + 1;
   } else if (options.kind === "act" && options.plan?.mode === "chapter_replan") {
     const copy = options.plan.copy;
+    const parentThreads = parent.plan.threads;
     plan = clonePlan(copy.plan);
     counters.thread = Math.max(counters.thread, copy.nextThreadCounter);
     for (const closedId of copy.closedIds) {
       if (!operations.threads.closed.includes(closedId)) operations.threads.closed.push(closedId);
       unlinkQuestsFromThread(closedId, "A quest link to a closed thread was removed.");
     }
-    if (copy.mode === "replan") {
+    if (copy.mode === "replan" || copy.mode === "story") {
       if (copy.pressureCreate !== null) addPressureCreate(copy.pressureCreate);
       if (copy.pressureNotice === "missing") {
         notices.push(makeNotice("chapter_pressure_missing", "planCall", "The chapter has no pressure."));
@@ -687,6 +691,34 @@ export function reduceSnapshotResponse(
           ),
         );
       }
+      if (copy.mode === "story") {
+        for (const thread of parentThreads) {
+          if (!thread.inPlay || !copy.closedIds.includes(thread.id)) continue;
+          const outcome = copy.dropped.find((entry) => entry.id === thread.id)?.outcome ?? null;
+          notices.push(
+            makeNotice(
+              THREAD_LEFT_BEHIND_NOTICE_CODE,
+              `plan.threads.${thread.id}`,
+              threadLeftBehindMessage(thread.title, outcome),
+            ),
+          );
+        }
+        // Story Plan applies in the same world: remove closed or expired fact
+        // stubs that nothing in the new snapshot references. Ids and earlier
+        // Turns keep their own snapshots.
+        const pruned = removeUnreferencedClosedFacts({
+          ...parent,
+          counters,
+          plan,
+          npcs,
+          quests,
+          pressures,
+          facts,
+          scene,
+          time,
+        });
+        facts.splice(0, facts.length, ...pruned.facts);
+      }
     } else if (copy.mode === "promote") {
       notices.push(
         makeNotice(
@@ -697,13 +729,23 @@ export function reduceSnapshotResponse(
       );
     } else {
       plan.lastReplanAttemptStoryPoint = storyPoint;
-      notices.push(
-        makeNotice(
-          "chapter_replan_failed",
-          "planCall",
-          "The chapter Replan failed. The next attempt waits for the normal gap.",
-        ),
-      );
+      if (storyEnded(plan)) {
+        notices.push(
+          makeNotice(
+            "story_plan_failed",
+            "planCall",
+            "The new story plan failed. The next attempt waits for the normal gap.",
+          ),
+        );
+      } else {
+        notices.push(
+          makeNotice(
+            "chapter_replan_failed",
+            "planCall",
+            "The chapter Replan failed. The next attempt waits for the normal gap.",
+          ),
+        );
+      }
     }
   }
 

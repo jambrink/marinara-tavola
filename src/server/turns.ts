@@ -90,6 +90,7 @@ import {
   parseChapterReplanResponse,
   parsePlanResponse,
   parseReplanResponse,
+  parseStoryPlanResponse,
   pressureFromDraft,
   promoteSideToMain,
   protectedThreadIdsForColdReplan,
@@ -97,8 +98,10 @@ import {
   type ChapterReplanApplication,
   type PlanDraft,
   type PlanSalvageResult,
+  type PressureDraft,
   type ReplanApplication,
   type ReplanTrigger,
+  type StoryPlanApplication,
 } from "../core/plan.ts";
 import {
   buildChapterCardRecaps,
@@ -112,14 +115,17 @@ import {
   fitChapterReplanMessages,
   fitPlanMessages,
   fitReplanMessages,
+  fitStoryPlanMessages,
   type ChapterReplanPromptInput,
   type ReplanPromptInput,
+  type StoryPlanPromptInput,
 } from "../core/prompt-m3.ts";
 import {
   checkCorrectionCommitBudget,
   fitSnapshotToBudget,
   fitTurnDocumentToBudget,
   recordIdsIn,
+  removeUnreferencedClosedFacts,
   snapshotBudgetCharacters,
 } from "../core/budget.ts";
 import { PLAYER_REF, PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
@@ -392,6 +398,10 @@ interface ReplanCallValue {
 
 interface ChapterReplanCallValue {
   application: ChapterReplanApplication;
+}
+
+interface StoryPlanCallValue {
+  application: StoryPlanApplication;
 }
 
 export type OpeningBodyValidation =
@@ -2473,6 +2483,7 @@ export class TurnPipeline {
         ctx.kind === "act" ? ctx.parentSnapshot.plan.actCount + 1 : ctx.parentSnapshot.plan.actCount;
       const storedDueDirection =
         ctx.regeneration?.storedDirection?.kind === "due" ? ctx.regeneration.storedDirection : null;
+      const storyPlanApplied = planOption?.mode === "chapter_replan" && planOption.copy.mode === "story";
       const direction: TurnDirection | null =
         storedDueDirection ??
         selectTurnDirection({
@@ -2485,6 +2496,7 @@ export class TurnPipeline {
           moveDelivered,
           ancestorMoveDelivered: history.skipFrom?.moveDelivered === true,
           pendingMoveOffer: ctx.parentSnapshot.pendingMove !== null,
+          storyPlanApplied,
           time: ctx.parentSnapshot.time,
           facts: ctx.parentSnapshot.facts,
           quests: ctx.parentSnapshot.quests,
@@ -2761,6 +2773,9 @@ export class TurnPipeline {
     if (trigger === "chapter") {
       return this.runChapterReplanStep(ctx, signal, history, rules, timing);
     }
+    if (trigger === "story") {
+      return this.runStoryPlanStep(ctx, signal, history, rules, timing);
+    }
     const protectedThreadIds =
       trigger === "cold" ? [...protectedThreadIdsForColdReplan(parentPlan, ctx.parentSnapshot.quests)] : [];
     const present = ctx.parentSnapshot.scene.presentIds
@@ -2954,6 +2969,7 @@ export class TurnPipeline {
           closedIds: [],
           pressureCreate: null,
           pressureNotice: null,
+          dropped: [],
         };
         return {
           planCall: { status: "failed", trigger: "chapter", model, failureCode },
@@ -2973,6 +2989,7 @@ export class TurnPipeline {
         closedIds: [],
         pressureCreate: null,
         pressureNotice: null,
+        dropped: [],
       };
       return {
         planCall: { status: "failed", trigger: "chapter", model, failureCode },
@@ -3037,40 +3054,12 @@ export class TurnPipeline {
       });
       const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
       const application = outcome.result.application;
-      let pressureCreate: ValidatedPressureCreate | null = null;
-      let pressureNotice: "missing" | "limit" | null = null;
-      if (application.pressureMissing) {
-        pressureNotice = "missing";
-      } else if (application.pressure !== null) {
-        if (ctx.parentSnapshot.pressures.length >= rules.caps.pressures) {
-          pressureNotice = "limit";
-        } else {
-          let nextNumber = ctx.parentSnapshot.counters.pressure + 1;
-          while (ctx.parentSnapshot.pressures.some((entry) => entry.id === `pressure:${nextNumber}`)) {
-            nextNumber += 1;
-          }
-          const id = `pressure:${nextNumber}`;
-          const pressure = pressureFromDraft(application.pressure, {
-            id,
-            storyPoint: ctx.storyPoint,
-            rules,
-          });
-          pressureCreate = {
-            op: "create",
-            id,
-            name: pressure.name,
-            goal: pressure.goal,
-            sign: pressure.sign,
-            consequence: pressure.consequence,
-            moves: [...pressure.moves] as [string, string, string, string],
-            status: "active",
-            clock: { ...pressure.clock },
-            cadence: pressure.cadence,
-            lastMoveStoryPoint: pressure.lastMoveStoryPoint,
-            nudgedStoryPoint: pressure.nudgedStoryPoint,
-          };
-        }
-      }
+      const { pressureCreate, pressureNotice } = this.resolvePlanPressure(
+        ctx,
+        rules,
+        application.pressure,
+        application.pressureMissing,
+      );
       const copy: ChapterReplanCopy = {
         mode: "replan",
         plan: application.plan,
@@ -3078,9 +3067,213 @@ export class TurnPipeline {
         closedIds: application.closedIds,
         pressureCreate,
         pressureNotice,
+        dropped: [],
       };
       return {
         planCall: { status: "replanned", trigger: "chapter", model: modelInfo, failureCode: null },
+        planOption: { mode: "chapter_replan", copy },
+        effectivePlan: copy.plan,
+        notices: application.notices,
+        chapterReplanCopy: copy,
+      };
+    } catch (error) {
+      if (error instanceof GenerationError && error.code === "cancelled") throw error;
+      const failureCode = planFailureCode(error);
+      const model =
+        error instanceof GenerationError && error.metrics
+          ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)
+          : null;
+      return failed(failureCode, model);
+    }
+  }
+
+  // Chapter Replan and Story Plan share one pressure cap and id rule.
+  private resolvePlanPressure(
+    ctx: ModelJobContext,
+    rules: RulesTable,
+    draft: PressureDraft | null,
+    missing: boolean,
+  ): {
+    pressureCreate: ValidatedPressureCreate | null;
+    pressureNotice: "missing" | "limit" | null;
+  } {
+    if (missing) return { pressureCreate: null, pressureNotice: "missing" };
+    if (draft === null) return { pressureCreate: null, pressureNotice: null };
+    if (ctx.parentSnapshot.pressures.length >= rules.caps.pressures) {
+      return { pressureCreate: null, pressureNotice: "limit" };
+    }
+    let nextNumber = ctx.parentSnapshot.counters.pressure + 1;
+    while (ctx.parentSnapshot.pressures.some((entry) => entry.id === `pressure:${nextNumber}`)) {
+      nextNumber += 1;
+    }
+    const id = `pressure:${nextNumber}`;
+    const pressure = pressureFromDraft(draft, { id, storyPoint: ctx.storyPoint, rules });
+    return {
+      pressureCreate: {
+        op: "create",
+        id,
+        name: pressure.name,
+        goal: pressure.goal,
+        sign: pressure.sign,
+        consequence: pressure.consequence,
+        moves: [...pressure.moves] as [string, string, string, string],
+        status: "active",
+        clock: { ...pressure.clock },
+        cadence: pressure.cadence,
+        lastMoveStoryPoint: pressure.lastMoveStoryPoint,
+        nudgedStoryPoint: pressure.nudgedStoryPoint,
+      },
+      pressureNotice: null,
+    };
+  }
+
+  private async runStoryPlanStep(
+    ctx: ModelJobContext,
+    signal: AbortSignal,
+    history: PromptHistory,
+    rules: RulesTable,
+    timing: TimingState,
+  ): Promise<ReplanStepResult> {
+    const parentPlan = ctx.parentSnapshot.plan;
+    if (!ctx.action) throw new Error("A Story Plan needs a current action.");
+    const currentActCount = parentPlan.actCount + 1;
+    const present = ctx.parentSnapshot.scene.presentIds
+      .filter((id) => id !== PLAYER_REF)
+      .map((id) => {
+        const npc = ctx.parentSnapshot.npcs.find((entry) => entry.id === id);
+        return { id, name: npc ? npc.name : null };
+      });
+    const input: StoryPlanPromptInput = {
+      campaign: ctx.campaign,
+      plan: parentPlan,
+      scene: { location: ctx.parentSnapshot.scene.location, present },
+      time: ctx.parentSnapshot.time,
+      npcs: ctx.parentSnapshot.npcs.map((npc) => ({
+        id: npc.id,
+        name: npc.name,
+        status: npc.status,
+        ...(npc.role !== undefined ? { role: npc.role } : {}),
+        ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
+        ...(npc.want !== undefined ? { want: npc.want } : {}),
+        ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),
+      })),
+      facts: ctx.parentSnapshot.facts.map((fact) => ({
+        id: fact.id,
+        text: fact.text,
+        kind: fact.kind,
+        status: fact.status,
+        ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
+      })),
+      openQuests: ctx.parentSnapshot.quests.map((quest) => ({
+        id: quest.id,
+        title: quest.title,
+        status: quest.status,
+        ...(quest.threadId !== undefined ? { threadId: quest.threadId } : {}),
+        objective: quest.objective,
+        ...(quest.giverId !== undefined ? { giverId: quest.giverId } : {}),
+        involvedIds: [...quest.involvedIds],
+      })),
+      recaps: history.replanRecaps,
+      storyChoices: history.storyChoices,
+      action: ctx.action,
+    };
+    const failed = (failureCode: string, model: TurnModelInfo | null): ReplanStepResult => {
+      const outputExhausted = failureCode === PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE;
+      const closedIds = parentPlan.threads.map((thread) => thread.id);
+      const failedPlan: WorldPlan = {
+        ...cloneWorldPlan(parentPlan),
+        threads: [],
+        ...(outputExhausted ? { planOutputExhaustedAct: currentActCount } : {}),
+      };
+      const copy: ChapterReplanCopy = {
+        mode: "failed",
+        plan: failedPlan,
+        nextThreadCounter: ctx.parentSnapshot.counters.thread,
+        closedIds,
+        pressureCreate: null,
+        pressureNotice: null,
+        dropped: [],
+      };
+      return {
+        planCall: { status: "failed", trigger: "story", model, failureCode },
+        planOption: { mode: "chapter_replan", copy },
+        effectivePlan: failedPlan,
+        notices: [],
+        chapterReplanCopy: copy,
+      };
+    };
+    const planModel = this.requirePlanModel(ctx);
+    const outputTokenCap = planOutputTokenCap(planModel);
+    const maxTokens = promptTokenBudget(planModel, outputTokenCap);
+    const fitted = fitStoryPlanMessages(input, { maxTokens });
+    if (!fitted.ok) return failed("capacity", null);
+    if (timing.startedAt === null) timing.startedAt = this.now();
+    try {
+      const outcome = await generateWithRepair<StoryPlanCallValue>({
+        model: planModel,
+        signal,
+        outputTokenCap,
+        promptTokenBudget: maxTokens,
+        promptCuts: fitted.cuts,
+        buildFirstMessages: () => this.hostMessages(fitted.messages),
+        buildRepairMessages: ({ previousOutput, formatErrors }) => {
+          const repair = fitStoryPlanMessages(input, {
+            maxTokens,
+            repair: { previousOutput, formatErrors },
+          });
+          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          return this.hostMessages(repair.messages);
+        },
+        captureRawOutput: ctx.campaign.storeRawModelOutput,
+        evaluate: (
+          raw,
+        ):
+          | { ok: true; value: StoryPlanCallValue; semanticErrors: [] }
+          | {
+              ok: false;
+              failure: "format";
+              formatErrors: ValidationIssue[];
+              semanticErrors: ValidationIssue[];
+              repairIssues: ValidationIssue[];
+            } => {
+          const parsed = parseStoryPlanResponse(raw, {
+            plan: parentPlan,
+            counters: ctx.parentSnapshot.counters,
+            actCount: currentActCount,
+            rules,
+            npcs: ctx.parentSnapshot.npcs,
+          });
+          if (!parsed.ok) {
+            return {
+              ok: false,
+              failure: "format",
+              formatErrors: parsed.errors,
+              semanticErrors: [],
+              repairIssues: parsed.errors,
+            };
+          }
+          return { ok: true, value: { application: parsed.application }, semanticErrors: [] };
+        },
+      });
+      const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
+      const application = outcome.result.application;
+      const { pressureCreate, pressureNotice } = this.resolvePlanPressure(
+        ctx,
+        rules,
+        application.pressure,
+        application.pressureMissing,
+      );
+      const copy: ChapterReplanCopy = {
+        mode: "story",
+        plan: application.plan,
+        nextThreadCounter: application.nextThreadCounter,
+        closedIds: application.closedIds,
+        pressureCreate,
+        pressureNotice,
+        dropped: application.dropped.map((entry) => ({ ...entry })),
+      };
+      return {
+        planCall: { status: "replanned", trigger: "story", model: modelInfo, failureCode: null },
         planOption: { mode: "chapter_replan", copy },
         effectivePlan: copy.plan,
         notices: application.notices,
@@ -3341,7 +3534,7 @@ export class TurnPipeline {
         recordsDormantAct: null,
       });
     }
-    return {
+    const built: WorldSnapshot = {
       ...ctx.parentSnapshot,
       plan: promptPlan,
       pressures,
@@ -3354,6 +3547,11 @@ export class TurnPipeline {
         return { ...quest, involvedIds };
       }),
     };
+    // A Story Plan removes unreferenced closed-fact stubs on apply; the prompts
+    // for that act read the same trimmed snapshot.
+    return planOption.mode === "chapter_replan" && planOption.copy.mode === "story"
+      ? removeUnreferencedClosedFacts(built)
+      : built;
   }
 
   private buildDecisionInput(

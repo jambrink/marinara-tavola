@@ -224,3 +224,10 @@ export function traitsLineText(traits: CampaignTraits | null): string {
     traits.strengths.length > 0 ? `Strengths: ${traits.strengths.join(", ")}` : "Strengths: not set";
   return traits.weakness === null ? strengths : `${strengths}. Weakness: ${traits.weakness}`;
 }
+
+// One prompt line for the Decision and Story Plan inputs.
+export function traitsPromptLine(traits: CampaignTraits | null): string {
+  if (traits === null) return "Character traits: none";
+  const strengths = traits.strengths.length > 0 ? traits.strengths.join(", ") : "none";
+  return `Character traits: strengths: ${strengths}; weakness: ${traits.weakness ?? "none"}`;
+}

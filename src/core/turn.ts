@@ -50,10 +50,12 @@ import {
   TIME_PARTS,
   compareWorldTime,
   isTimePart,
+  storyEnded,
   validateWorldSnapshot,
   type WorldSnapshot,
   type WorldTime,
 } from "./world.ts";
+import { THREAD_LEFT_BEHIND_OUTCOME_MAX } from "./plan.ts";
 import { canonicalJson, canonicalJsonLength, codePointLength, codePointsAtMost } from "./canonical.ts";
 import {
   CHECK_BANDS,
@@ -198,7 +200,7 @@ export interface TurnModelInfo {
 
 export interface TurnPlanCallInfo {
   status: "created" | "copied" | "replanned" | "failed";
-  trigger: "opening" | "no_thread" | "cold" | "chapter";
+  trigger: "opening" | "no_thread" | "cold" | "chapter" | "story";
   model: TurnModelInfo | null;
   failureCode: string | null;
 }
@@ -341,6 +343,7 @@ const CHAPTER_REPLAN_COPY_KEYS = [
   "closedIds",
   "pressureCreate",
   "pressureNotice",
+  "dropped",
 ] as const;
 const TIMING_KEYS = ["requestedAt", "startedAt", "proseReadyAt"] as const;
 
@@ -1651,7 +1654,13 @@ function checkPlanCallInfo(
     recordErrors.push(issue("planCall.status", "planCall.status", "Plan call status is not valid."));
   }
   const trigger = input.trigger;
-  if (trigger !== "opening" && trigger !== "no_thread" && trigger !== "cold" && trigger !== "chapter") {
+  if (
+    trigger !== "opening" &&
+    trigger !== "no_thread" &&
+    trigger !== "cold" &&
+    trigger !== "chapter" &&
+    trigger !== "story"
+  ) {
     recordErrors.push(issue("planCall.trigger", "planCall.trigger", "Plan call trigger is not valid."));
   }
   let model: TurnModelInfo | null = null;
@@ -1688,13 +1697,14 @@ function checkPlanCallInfo(
     (status === "replanned" || status === "failed") &&
     trigger !== "no_thread" &&
     trigger !== "cold" &&
-    trigger !== "chapter"
+    trigger !== "chapter" &&
+    trigger !== "story"
   ) {
     recordErrors.push(
       issue(
         "planCall.trigger",
         "planCall.trigger",
-        "A Replan needs the no_thread, cold, or chapter trigger.",
+        "A Replan needs the no_thread, cold, chapter, or story trigger.",
       ),
     );
   }
@@ -1777,7 +1787,7 @@ function checkDirection(
     if (hasThread || hasBeat || hasRecordKind || hasRecordId) {
       recordErrors.push(issue("direction", "direction.fields", "This direction carries only a pressure id."));
     }
-  } else if (directionKind === "aftermath") {
+  } else if (directionKind === "aftermath" || directionKind === "new_story") {
     if (hasThread || hasPressure || hasBeat || hasRecordKind || hasRecordId) {
       recordErrors.push(
         issue("direction", "direction.fields", "This direction carries no thread, pressure, or beat."),
@@ -1877,6 +1887,9 @@ function checkDirection(
   }
   if (directionKind === "aftermath") {
     return { kind: "aftermath" };
+  }
+  if (directionKind === "new_story") {
+    return { kind: "new_story" };
   }
   if (directionKind === "due") {
     return {
@@ -2046,7 +2059,12 @@ function checkChapterReplanCopy(
     "chapterReplanCopy",
     errorLimit,
   );
-  if (input.mode !== "replan" && input.mode !== "promote" && input.mode !== "failed") {
+  if (
+    input.mode !== "replan" &&
+    input.mode !== "promote" &&
+    input.mode !== "failed" &&
+    input.mode !== "story"
+  ) {
     recordErrors.push(issue("chapterReplanCopy.mode", "chapterReplanCopy.mode", "Copy mode is not valid."));
   }
   if (!isIntegerInRange(input.nextThreadCounter, 0, 1_000_000)) {
@@ -2079,6 +2097,51 @@ function checkChapterReplanCopy(
         seen.add(id);
         closedIds.push(id);
       }
+    }
+  }
+  const dropped: { id: string; outcome: string | null }[] = [];
+  if (!Array.isArray(input.dropped)) {
+    recordErrors.push(
+      issue("chapterReplanCopy.dropped", "chapterReplanCopy.dropped", "Dropped threads must be an array."),
+    );
+  } else {
+    const seenDropped = new Set<string>();
+    const closedSet = new Set(closedIds);
+    for (let index = 0; index < input.dropped.length; index += 1) {
+      const entry = input.dropped[index];
+      const path = `chapterReplanCopy.dropped[${index}]`;
+      if (!isPlainObject(entry)) {
+        recordErrors.push(issue(path, "chapterReplanCopy.dropped", "A dropped thread entry is not valid."));
+        continue;
+      }
+      const entryErrors: ValidationIssue[] = [];
+      addRecordUnknownKeys(entryErrors, errors, entry, ["id", "outcome"], path, errorLimit);
+      if (typeof entry.id !== "string" || !THREAD_ID_PATTERN.test(entry.id) || seenDropped.has(entry.id)) {
+        entryErrors.push(issue(`${path}.id`, "chapterReplanCopy.dropped", "Dropped thread id is not valid."));
+      } else if (!closedSet.has(entry.id)) {
+        entryErrors.push(
+          issue(`${path}.id`, "chapterReplanCopy.dropped", "A dropped thread must be in closedIds."),
+        );
+      }
+      let outcome: string | null = null;
+      if (entry.outcome !== null) {
+        if (typeof entry.outcome !== "string" || entry.outcome.trim().length === 0) {
+          entryErrors.push(
+            issue(`${path}.outcome`, "chapterReplanCopy.dropped", "Dropped outcome is not valid."),
+          );
+        } else if (!codePointsAtMost(entry.outcome, THREAD_LEFT_BEHIND_OUTCOME_MAX)) {
+          entryErrors.push(
+            issue(`${path}.outcome`, "chapterReplanCopy.dropped", "Dropped outcome is too long."),
+          );
+        } else {
+          outcome = entry.outcome;
+        }
+      }
+      if (entryErrors.length === 0 && typeof entry.id === "string") {
+        seenDropped.add(entry.id);
+        dropped.push({ id: entry.id, outcome });
+      }
+      pushValidationIssues(recordErrors, entryErrors, errorLimit);
     }
   }
   if (
@@ -2265,6 +2328,7 @@ function checkChapterReplanCopy(
     closedIds,
     pressureCreate,
     pressureNotice: input.pressureNotice as "missing" | "limit" | null,
+    dropped,
   };
 }
 
@@ -2912,6 +2976,32 @@ export function validateTurnDocument(
             );
           }
         }
+        if (chapterReplanCopy.mode === "story") {
+          if (snapshot.plan.lastReplanAttemptStoryPoint !== null) {
+            errors.push(
+              issue(
+                "stateAfter.plan.lastReplanAttemptStoryPoint",
+                "backup.plan_failure",
+                "A story copy clears the failure timestamp.",
+              ),
+            );
+          }
+          if (
+            snapshot.plan.story !== chapterReplanCopy.plan.story ||
+            snapshot.plan.storyStartChapter !== chapterReplanCopy.plan.storyStartChapter ||
+            snapshot.plan.storyChapters !== chapterReplanCopy.plan.storyChapters ||
+            snapshot.plan.mainVacant !== false ||
+            chapterReplanCopy.plan.mainVacant !== false
+          ) {
+            errors.push(
+              issue(
+                "stateAfter.plan",
+                "chapterReplanCopy.story",
+                "A story copy must start the copied story.",
+              ),
+            );
+          }
+        }
       }
     }
   }
@@ -3116,6 +3206,17 @@ export function validateTurnDocument(
   }
 
   if (direction !== null) {
+    if (direction.kind === "new_story") {
+      if (chapterReplanCopy === null || chapterReplanCopy.mode !== "story") {
+        errors.push(
+          issue(
+            "direction",
+            "direction.new_story",
+            "A new story direction needs a story plan copy on the same Act.",
+          ),
+        );
+      }
+    }
     if (kind === "act" && response?.check !== undefined) {
       errors.push(issue("direction", "direction.check", "A check offer act carries no direction."));
     }
@@ -3160,22 +3261,71 @@ export function validateTurnDocument(
       );
     }
     if (request !== null && request.regenerateTargetRequestId === null) {
-      if (planCall === null || planCall.trigger !== "chapter") {
+      if (planCall === null || (planCall.trigger !== "chapter" && planCall.trigger !== "story")) {
         errors.push(
           issue(
             "chapterReplanCopy",
             "chapterReplanCopy.plan",
-            "A chapter Replan copy needs a chapter plan call.",
+            "A chapter Replan copy needs a chapter or story plan call.",
+          ),
+        );
+      } else if (planCall.trigger === "story") {
+        const storyMode =
+          planCall.status === "replanned" ? "story" : planCall.status === "failed" ? "failed" : null;
+        if (storyMode === null || chapterReplanCopy.mode !== storyMode) {
+          errors.push(
+            issue(
+              "chapterReplanCopy.mode",
+              "chapterReplanCopy.story",
+              "A story plan call needs its matching story copy.",
+            ),
+          );
+        }
+      } else if (chapterReplanCopy.mode === "story") {
+        errors.push(
+          issue(
+            "chapterReplanCopy.mode",
+            "chapterReplanCopy.story",
+            "A story copy needs a successful story plan call.",
           ),
         );
       }
+    } else if (chapterReplanCopy.mode === "story" && planCall !== null) {
+      errors.push(
+        issue(
+          "chapterReplanCopy.mode",
+          "chapterReplanCopy.story",
+          "A story copy needs a successful story plan call.",
+        ),
+      );
     }
   }
-  if (planCall !== null && planCall.trigger === "chapter" && chapterReplanCopy === null) {
-    errors.push(
-      issue("chapterReplanCopy", "chapterReplanCopy.required", "A chapter plan call needs its copy."),
-    );
+  if (planCall !== null && (planCall.trigger === "chapter" || planCall.trigger === "story")) {
+    if (chapterReplanCopy === null) {
+      errors.push(
+        issue(
+          "chapterReplanCopy",
+          "chapterReplanCopy.required",
+          planCall.trigger === "story"
+            ? "A story plan call needs its copy."
+            : "A chapter plan call needs its copy.",
+        ),
+      );
+    }
   }
+  if (planCall !== null && planCall.trigger === "story") {
+    const parent = options.parentSnapshot ?? null;
+    if (parent !== null && !storyEnded(parent.plan)) {
+      errors.push(
+        issue(
+          "planCall.trigger",
+          "planCall.story_ended",
+          "A story plan call needs an ended story in the parent plan.",
+        ),
+      );
+    }
+  }
+
   if (kind === "opening") {
     if (planCall === null) {
       errors.push(issue("planCall", "planCall.required", "An opening needs plan call info."));

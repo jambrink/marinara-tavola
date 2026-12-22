@@ -599,6 +599,7 @@ const PUBLIC_NOTICE_CODES = new Set([
   "check_decision_failed",
   "correction_applied",
   "thread_left_behind",
+  "story_plan_failed",
 ]);
 
 function publicNotices(notices: readonly Notice[]): PublicNoticeView[] {

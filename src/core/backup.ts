@@ -23,7 +23,7 @@ import {
 import { RULES } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { validateTurnDocument, type TurnDocument } from "./turn.ts";
-import type { WorldSnapshot } from "./world.ts";
+import { storyEnded, type WorldSnapshot } from "./world.ts";
 
 export const BACKUP_FORMAT = "tavola-campaign-backup" as const;
 export const BACKUP_FORMAT_VERSION = SAVE_VERSION;
@@ -761,6 +761,57 @@ export function validateBackupEnvelope(
           `turns[${index}].chapterEnd`,
           "backup.chapter_end",
           "Only a chapter end Turn increments the chapter.",
+        );
+      }
+      if (turn.chapterReplanCopy?.mode === "story") {
+        if (
+          turn.stateAfter.plan.story !== parentStoryPlan.story + 1 ||
+          turn.stateAfter.plan.storyStartChapter !== parentChapter ||
+          turn.stateAfter.plan.mainVacant
+        ) {
+          add(
+            `turns[${index}].stateAfter.plan`,
+            "backup.story_counters",
+            "A story copy starts the next story in the current chapter with a live main.",
+          );
+        }
+      }
+      if (turn.planCall?.trigger === "story") {
+        if (!storyEnded(parentStoryPlan)) {
+          add(
+            `turns[${index}].planCall.trigger`,
+            "backup.story_trigger",
+            "A story plan call needs an ended story in the parent plan.",
+          );
+        }
+        if (turn.chapterReplanCopy?.mode === "story") {
+          // Counters are checked above.
+        } else if (turn.chapterReplanCopy?.mode === "failed") {
+          if (
+            turn.stateAfter.plan.story !== parentStoryPlan.story ||
+            turn.stateAfter.plan.storyStartChapter !== parentStoryPlan.storyStartChapter ||
+            turn.stateAfter.plan.storyChapters !== parentStoryPlan.storyChapters ||
+            turn.stateAfter.plan.mainVacant !== parentStoryPlan.mainVacant ||
+            turn.stateAfter.plan.threads.length !== 0
+          ) {
+            add(
+              `turns[${index}].stateAfter.plan`,
+              "backup.story_counters",
+              "A failed Story Plan keeps the ended story counters with no live threads.",
+            );
+          }
+        } else {
+          add(
+            `turns[${index}].chapterReplanCopy.mode`,
+            "backup.story_copy",
+            "A story plan call needs a story or failed copy.",
+          );
+        }
+      } else if (turn.chapterReplanCopy?.mode === "story" && !regenerated) {
+        add(
+          `turns[${index}].chapterReplanCopy.mode`,
+          "backup.story_copy",
+          "A story copy needs a story plan call.",
         );
       }
     }
