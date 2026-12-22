@@ -2531,12 +2531,21 @@ export class TurnPipeline {
 
       this.jobs.setPhase(ctx.jobId, "recording");
       await this.throwIfAborted(signal);
+      let parentTurnProse = "";
+      for (let index = history.recentTurns.length - 1; index >= 0; index -= 1) {
+        const prose = history.recentTurns[index]?.prose ?? "";
+        if (prose.trim().length > 0) {
+          parentTurnProse = prose;
+          break;
+        }
+      }
       const recordsInput: RecordsPromptInput = {
         kind: "records",
         campaign: ctx.campaign,
         snapshot: promptSnapshot,
         opening,
         prose: narrator.prose,
+        parentProse: parentTurnProse,
         action: ctx.action,
         roll: rollPrompt,
         backOff: backOffPrompt,

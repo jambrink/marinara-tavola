@@ -134,10 +134,12 @@ export interface WorldNpc {
 }
 
 // Knows lists oldest item first. This keeps the joined text of all lists within
-// a code-point cap by dropping the oldest item from each list in turn.
+// a code-point cap by dropping the oldest item from each list in turn. Lists
+// whose id is in preferredIds drop last, after the other lists are empty.
 export function capKnowsLists(
   entries: readonly { id: string; knows?: readonly string[] }[],
   maxCodePoints: number,
+  preferredIds?: ReadonlySet<string>,
 ): Map<string, string[]> {
   const lists = new Map<string, string[]>();
   for (const entry of entries) {
@@ -148,15 +150,26 @@ export function capKnowsLists(
     for (const list of lists.values()) sum += codePointLength(list.join("; "));
     return sum;
   };
-  while (total() > maxCodePoints) {
+  const dropRoundRobin = (ids: readonly string[]): boolean => {
     let dropped = false;
-    for (const list of lists.values()) {
-      if (list.length === 0) continue;
+    for (const id of ids) {
+      const list = lists.get(id);
+      if (!list || list.length === 0) continue;
       list.shift();
       dropped = true;
       if (total() <= maxCodePoints) break;
     }
-    if (!dropped) break;
+    return dropped;
+  };
+  const preferred: string[] = [];
+  const others: string[] = [];
+  for (const id of lists.keys()) {
+    if (preferredIds?.has(id)) preferred.push(id);
+    else others.push(id);
+  }
+  while (total() > maxCodePoints) {
+    if (dropRoundRobin(others)) continue;
+    if (!dropRoundRobin(preferred)) break;
   }
   return lists;
 }

@@ -451,8 +451,54 @@ export const RECORDS_CLOSED_THREAD_LINE =
 export const RECORDS_FINALE_HOW_SENTENCE =
   " If this turn's prose settles the main thread, also return finaleHow: one sentence, at most 200 characters, saying what the player character chose.";
 
-// Present-NPC knows text shared by Narrator and Records user messages.
+// Present-NPC and named-NPC knows text shared by Narrator and Records user
+// messages. Present NPCs come first under the cap.
 export const KNOWS_RENDER_CAP = 1000;
+const KNOWS_NAME_MIN_FIRST_WORD_LETTERS = 3;
+
+function escapePatternText(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+// Whole-name terms for a re-entry match: the full name, and the first word
+// when that word has at least 3 letters (players write "Mara", not "Mara Quell").
+function npcMentionTerms(name: string): string[] {
+  const normalized = name.trim().replace(/\s+/gu, " ");
+  if (normalized.length === 0) return [];
+  const words = normalized.split(" ");
+  const first = words[0] ?? "";
+  const letters = [...first].filter((char) => /\p{L}/u.test(char)).length;
+  if (words.length > 1 && letters >= KNOWS_NAME_MIN_FIRST_WORD_LETTERS) {
+    return [normalized, first];
+  }
+  return [normalized];
+}
+
+function npcNamedInText(name: string, text: string): boolean {
+  if (text.length === 0) return false;
+  for (const term of npcMentionTerms(name)) {
+    const source = escapePatternText(term).replace(/ /gu, "\\s+");
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${source}(?![\\p{L}\\p{N}_])`, "iu");
+    if (pattern.test(text)) return true;
+  }
+  return false;
+}
+
+function namedNpcIds(
+  snapshot: WorldSnapshot,
+  present: ReadonlySet<string>,
+  actionText: string,
+  parentProse: string,
+): Set<string> {
+  const texts = [actionText, parentProse].filter((text) => text.length > 0);
+  const ids = new Set<string>();
+  if (texts.length === 0) return ids;
+  for (const npc of snapshot.npcs) {
+    if (present.has(npc.id)) continue;
+    if (texts.some((text) => npcNamedInText(npc.name, text))) ids.add(npc.id);
+  }
+  return ids;
+}
 
 // Records gets only the main thread (marked at the finale) and in-play
 // threads. Arc text, stage metadata, and other hidden plan fields stay out.
@@ -476,7 +522,12 @@ function renderThreadLabels(plan: WorldPlan | null | undefined): string[] {
 function renderSideNotes(
   snapshot: WorldSnapshot,
   state: SideCutState,
-  options: { mode: "decision" | "records"; plan?: WorldPlan | null } = { mode: "decision" },
+  options: {
+    mode: "decision" | "records";
+    plan?: WorldPlan | null;
+    actionText?: string;
+    parentProse?: string;
+  } = { mode: "decision" },
 ): string {
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["Current records (use these exact ids in updates and references):"];
@@ -489,18 +540,25 @@ function renderSideNotes(
     const threadLines = renderThreadLabels(plan);
     if (threadLines.length > 0) lines.push(...threadLines);
   }
-  const presentKnows =
+  const knowsByNpc =
     options.mode === "records"
       ? capKnowsLists(
-          snapshot.npcs.filter((npc) => present.has(npc.id)),
+          (() => {
+            const named = namedNpcIds(snapshot, present, options.actionText ?? "", options.parentProse ?? "");
+            return snapshot.npcs.filter((npc) => present.has(npc.id) || named.has(npc.id));
+          })(),
           KNOWS_RENDER_CAP,
+          present,
         )
       : new Map<string, string[]>();
   for (const npc of snapshot.npcs) {
     const view = shouldOmitNpc(npc, present, state);
-    if (view.omit) continue;
+    const knows = knowsByNpc.get(npc.id) ?? [];
+    if (view.omit) {
+      if (knows.length > 0) lines.push(`- ${npc.id}: ${npc.name} | knows: ${knows.join("; ")}`);
+      continue;
+    }
     const known = npc.knownToPlayer ? "known" : "not known";
-    const knows = presentKnows.get(npc.id) ?? [];
     if (view.compact) {
       const knowsPart = knows.length > 0 ? ` | knows: ${knows.join("; ")}` : "";
       lines.push(`- ${npc.id}: ${npc.name}${knowsPart}`);
@@ -689,6 +747,8 @@ function renderNarratorNotes(
   plan: WorldPlan | null | undefined,
   pushThreadId: string | null | undefined,
   openingScenery: boolean,
+  actionText: string,
+  parentProse: string,
 ): string {
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["GM NOTES (hidden from the player)"];
@@ -716,20 +776,24 @@ function renderNarratorNotes(
     lines.push(OPENING_SCENERY_RULE);
   }
   const peopleLines: string[] = [];
-  const presentKnows = capKnowsLists(
-    snapshot.npcs.filter((npc) => present.has(npc.id)),
+  const named = namedNpcIds(snapshot, present, actionText, parentProse);
+  const knowsByNpc = capKnowsLists(
+    snapshot.npcs.filter((npc) => present.has(npc.id) || named.has(npc.id)),
     KNOWS_RENDER_CAP,
+    present,
   );
   for (const npc of snapshot.npcs) {
     const mode = narratorNpcMode(npc, present, state);
-    if (mode === "omit") continue;
-    if (mode === "compact") {
-      peopleLines.push(`- ${npc.name}`);
+    const knows = knowsByNpc.get(npc.id) ?? [];
+    if (mode === "omit") {
+      if (knows.length > 0) peopleLines.push(`- ${npc.name}: knows: ${knows.join("; ")}`);
       continue;
     }
-    peopleLines.push(
-      narratorNpcLine(npc, state, present.has(npc.id) ? (presentKnows.get(npc.id) ?? []) : []),
-    );
+    if (mode === "compact") {
+      peopleLines.push(knows.length > 0 ? `- ${npc.name}: knows: ${knows.join("; ")}` : `- ${npc.name}`);
+      continue;
+    }
+    peopleLines.push(narratorNpcLine(npc, state, knows));
   }
   if (peopleLines.length > 0) {
     lines.push("People:");
@@ -1086,6 +1150,15 @@ function narratorSortedTurns(input: NarratorPromptInput): NarratorHistoryTurn[] 
   return [...input.recentTurns].sort((a, b) => a.storyPoint - b.storyPoint);
 }
 
+// Prose of the newest full turn in the Narrator prompt (the parent turn).
+function narratorNewestTurnProse(sortedTurns: readonly NarratorHistoryTurn[]): string {
+  for (let index = sortedTurns.length - 1; index >= 0; index -= 1) {
+    const prose = sortedTurns[index]?.prose ?? "";
+    if (prose.trim().length > 0) return prose;
+  }
+  return "";
+}
+
 function narratorRecapEntries(
   input: NarratorPromptInput,
   sortedTurns: readonly NarratorHistoryTurn[],
@@ -1182,6 +1255,8 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorCutSt
     input.plan,
     input.pushThreadId,
     input.openingScenery === true,
+    input.action?.text ?? "",
+    narratorNewestTurnProse(sortedTurns),
   );
   const carried = input.carriedEvents ?? input.snapshot.carriedEvents;
   const rollMissPressure =
@@ -1504,6 +1579,8 @@ export interface RecordsPromptInput {
   snapshot: WorldSnapshot;
   opening: boolean;
   prose: string;
+  // Prose of the parent turn, used only for re-entry knows matching.
+  parentProse?: string;
   action?: { kind: TurnActActionKind; text: string } | null;
   roll?: { offer: CheckOffer; result: CheckResult } | null;
   backOff?: { offer: CheckOffer } | null;
@@ -1564,6 +1641,8 @@ function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): 
     const recordsText = renderSideNotes(input.snapshot, state, {
       mode: "records",
       plan: input.plan ?? undefined,
+      actionText: input.action?.text ?? "",
+      parentProse: input.parentProse ?? "",
     });
     const recordsPlan = input.plan ?? input.snapshot.plan;
     const mainInFinale = mainThreadOf(recordsPlan)?.stage === "finale";
@@ -1716,12 +1795,13 @@ function advanceSideCut(
 // 8. Cut open-quest objectives to 120 code points; drop their giver and
 //    involved lists.
 // 9. Omit open quests whose giver or involved NPCs are not present.
-// Present-NPC knows text is never cut here. It is capped at 1,000 code points
-// before this ladder runs, with oldest items dropped first.
+// Present-NPC and named-NPC knows text is never cut here. It is capped at
+// 1,000 code points before this ladder runs. Named absent NPCs drop oldest
+// items first, then present NPCs. Omitted named NPCs keep a short knows line.
 // Never cut: system message (unit-tested caps: Records 4200, decision 3000),
 // title, premise, player name, full player description, content boundaries,
-// the scene line with time and present IDs, the Carrying line, present-NPC
-// knows text, pressures as ID/name/goal, tied quests as
+// the scene line with time and present IDs, the Carrying line, present and
+// named NPC knows text, pressures as ID/name/goal, tied quests as
 // ID/title/status/120-code-point objective, the action or Roll and Back off
 // facts, and for Records the prose, complication, and opening plan. Repairs
 // include the previous output cut to 4000 characters
