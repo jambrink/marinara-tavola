@@ -1063,7 +1063,7 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(records[0].content, /Never put a label in text\./);
   assert.match(
     records[0].content,
-    /Ideas aim at goals, not steps: at least one takes the current goal to its end in one action, at most one is a single next step, and after a miss none retries the closed approach; max one low-key/,
+    /Ideas aim at goals, not steps: at least one goes all the way to the current goal \(reaches its person or place, or gets the thing\) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key/,
   );
   assert.match(records[0].content, /lookup labels, not public knowledge/);
   assert.match(
@@ -1894,7 +1894,7 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 test("Records system text names Carrying and time and stays under the 4500 cap", () => {
   assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4446);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4487);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
   assert.equal(
@@ -1907,7 +1907,7 @@ test("Records system text names Carrying and time and stays under the 4500 cap",
   assert.equal(RECORDS_SYSTEM_TEXT.includes("Do Idea:"), false);
   assert.match(
     RECORDS_SYSTEM_TEXT,
-    /Ideas aim at goals, not steps: at least one takes the current goal to its end in one action, at most one is a single next step, and after a miss none retries the closed approach; max one low-key/,
+    /Ideas aim at goals, not steps: at least one goes all the way to the current goal \(reaches its person or place, or gets the thing\) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key/,
   );
   assert.match(RECORDS_SYSTEM_TEXT, /unless a roll is pending/);
   assert.match(RECORDS_SYSTEM_TEXT, /Carrying items/);
@@ -2463,7 +2463,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5367],
     ["decision", DECISION_SYSTEM_TEXT.length, 3784],
-    ["records", RECORDS_SYSTEM_TEXT.length, 4446],
+    ["records", RECORDS_SYSTEM_TEXT.length, 4487],
     ["plan", PLAN_SYSTEM_TEXT.length, 3329],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2479],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3201],
@@ -2515,7 +2515,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   );
   assert.equal(
     RECORDS_SYSTEM_TEXT.includes(
-      "Ideas aim at goals, not steps: at least one takes the current goal to its end in one action, at most one is a single next step, and after a miss none retries the closed approach; max one low-key.",
+      "Ideas aim at goals, not steps: at least one goes all the way to the current goal (reaches its person or place, or gets the thing) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key.",
     ),
     true,
   );
