@@ -5,6 +5,7 @@ import {
   buildDecisionMessages,
   buildNarratorMessages,
   buildRecordsMessages,
+  chapterPresentNpcIds,
   buildGuidedProposeMessages,
   buildGuidedRefineMessages,
   buildPitchMessages,
@@ -2899,6 +2900,191 @@ test("knows cap drops named NPC items before present NPC items", () => {
     const total = knowsTexts.reduce((sum, entry) => sum + codePointLength(entry), 0);
     assert.ok(total <= 1000, `${total} <= 1000`);
   }
+});
+
+test("Narrator shows only the newest 2 knows items for a chapter-present NPC and Records omits it", () => {
+  const state = snapshot();
+  state.npcs = [
+    { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active" },
+    {
+      id: "npc:2",
+      name: "Mara Quell",
+      knownToPlayer: true,
+      status: "active",
+      knows: ["old-1", "old-2", "new-1", "new-2"],
+    },
+  ];
+  state.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  const narrator = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask her ladyship about the dock." },
+    chapterPresentIds: ["player", "npc:1", "npc:2"],
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narrator, /Mara Quell[^\n]*knows: new-1; new-2/u);
+  assert.equal(narrator.includes("old-1"), false);
+  assert.equal(narrator.includes("old-2"), false);
+  const records = buildRecordsMessages({
+    kind: "records",
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    prose: "Rain falls.",
+    action: { kind: "say", text: "Ask her ladyship about the dock." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(records.includes("new-1"), false);
+  assert.equal(/Mara Quell[^\n]*knows:/u.test(records), false);
+  const decision = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaign(),
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask her ladyship about the dock." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(decision.includes("new-1"), false);
+});
+
+test("chapterPresentNpcIds walks the current chapter only and skips corrections", () => {
+  const turns = [
+    {
+      kind: "opening",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 1 }, scene: { presentIds: ["player", "npc:3"] } },
+    },
+    {
+      kind: "act",
+      chapterEnd: 1,
+      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:4"] } },
+    },
+    {
+      kind: "correction",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:5"] } },
+    },
+    {
+      kind: "act",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:2"] } },
+    },
+  ];
+  assert.deepEqual(chapterPresentNpcIds(turns, 2, ["player", "npc:1"]), ["npc:1", "npc:2"]);
+  const state = snapshot();
+  state.npcs = [
+    { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active" },
+    {
+      id: "npc:2",
+      name: "Mara Quell",
+      knownToPlayer: true,
+      status: "active",
+      knows: ["chapter-newest"],
+    },
+    {
+      id: "npc:3",
+      name: "Old Fisher",
+      knownToPlayer: true,
+      status: "active",
+      knows: ["PREVIOUS_CHAPTER_KNOWS"],
+    },
+  ];
+  state.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  const narrator = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask her ladyship about the dock." },
+    chapterPresentIds: chapterPresentNpcIds(turns, 2, ["player", "npc:1"]),
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narrator, /Mara Quell[^\n]*knows: chapter-newest/u);
+  assert.equal(narrator.includes("PREVIOUS_CHAPTER_KNOWS"), false);
+});
+
+test("Narrator knows cap drops chapter-present items first, then named, then present", () => {
+  const build = (state, actionText, chapterPresentIds) =>
+    buildNarratorMessages({
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "say", text: actionText },
+      chapterPresentIds,
+    })
+      .map((message) => message.content)
+      .join("\n");
+  const small = snapshot();
+  small.npcs = [
+    {
+      id: "npc:1",
+      name: "Tobin",
+      knownToPlayer: true,
+      status: "active",
+      knows: Array.from({ length: 5 }, (_, index) => `present-${index}-${"p".repeat(50)}`),
+    },
+    {
+      id: "npc:2",
+      name: "Mara Quell",
+      knownToPlayer: true,
+      status: "active",
+      knows: Array.from({ length: 5 }, (_, index) => `named-${index}-${"n".repeat(100)}`),
+    },
+    {
+      id: "npc:3",
+      name: "Old Fisher",
+      knownToPlayer: true,
+      status: "active",
+      knows: Array.from({ length: 2 }, (_, index) => `chapter-${index}-${"c".repeat(100)}`),
+    },
+  ];
+  small.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  const chapterFirst = build(small, "Ask Mara about the dock.", ["player", "npc:1", "npc:3"]);
+  assert.equal(chapterFirst.includes("chapter-0-"), false);
+  assert.match(chapterFirst, /chapter-1-/u);
+  assert.match(chapterFirst, /named-0-/u);
+  assert.match(chapterFirst, /present-0-/u);
+
+  const large = snapshot();
+  large.npcs = [
+    {
+      id: "npc:1",
+      name: "Tobin",
+      knownToPlayer: true,
+      status: "active",
+      knows: Array.from({ length: 8 }, (_, index) => `present-${index}-${"p".repeat(50)}`),
+    },
+    {
+      id: "npc:2",
+      name: "Mara Quell",
+      knownToPlayer: true,
+      status: "active",
+      knows: Array.from({ length: 8 }, (_, index) => `named-${index}-${"n".repeat(100)}`),
+    },
+    {
+      id: "npc:3",
+      name: "Old Fisher",
+      knownToPlayer: true,
+      status: "active",
+      knows: Array.from({ length: 2 }, (_, index) => `chapter-${index}-${"c".repeat(100)}`),
+    },
+  ];
+  large.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  const namedBeforePresent = build(large, "Ask Mara about the dock.", ["player", "npc:1", "npc:3"]);
+  assert.equal(namedBeforePresent.includes("chapter-1-"), false);
+  assert.match(namedBeforePresent, /named-7-/u);
+  assert.equal(namedBeforePresent.includes("named-0-"), false);
+  assert.match(namedBeforePresent, /present-0-/u);
+  const knowsTexts = [...namedBeforePresent.matchAll(/knows: ([^\n]*)/gu)].map((match) => match[1]);
+  const total = knowsTexts.reduce((sum, entry) => sum + codePointLength(entry), 0);
+  assert.ok(total <= 1000, `${total} <= 1000`);
 });
 
 test("Narrator and Records cap total knows text at 1,000 code points and drop oldest items first", () => {

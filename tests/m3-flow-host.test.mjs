@@ -4374,3 +4374,51 @@ test("a due item fires on the next eligible act, shows its direction, and stamps
   assert.equal(afterPrompts.length, 3);
   assert.equal(afterPrompts[2].includes("Next due:"), false);
 });
+
+test("the Narrator receives chapter-present ids and shows knows after an NPC leaves the scene", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    narrator: [
+      proseReply("Rain falls."),
+      proseReply("You climb the stairs."),
+      proseReply("The dock is quiet."),
+    ],
+    records: [
+      openingRecordsReply({
+        npcs: [
+          {
+            op: "create",
+            ref: "new:npc:0",
+            name: "Ferryman",
+            knownToPlayer: true,
+            role: "Guide",
+            learned: "CHAPTER_TIER_KNOWS",
+          },
+        ],
+      }),
+      recordsReply({
+        recap: "The ferryman leaves the dock.",
+        scene: { location: "Upper stairs", present: [] },
+      }),
+      recordsReply({ recap: "The dock is quiet." }),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const firstAct = await commitAct(host, campaignId, "req-chapter-tier-1", opening.requestId, {
+    kind: "do",
+    text: "Leave the dock.",
+  });
+  await commitAct(host, campaignId, "req-chapter-tier-2", firstAct.requestId, {
+    kind: "do",
+    text: "Wait here.",
+  });
+  const narratorPrompts = narratorPromptTexts(host);
+  assert.equal(narratorPrompts.length, 3);
+  assert.equal(narratorPrompts[0].includes("CHAPTER_TIER_KNOWS"), false);
+  assert.match(narratorPrompts[2], /Ferryman[^\n]*knows: CHAPTER_TIER_KNOWS/u);
+  const recordsPrompts = kindPromptTexts(host, "records");
+  assert.equal(recordsPrompts.at(-1).includes("CHAPTER_TIER_KNOWS"), false);
+});
