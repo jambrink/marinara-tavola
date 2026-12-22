@@ -1121,6 +1121,7 @@ function linkedNpcIdsForThread(thread: PlanThread, snapshot: WorldSnapshot): Set
   }
   for (const quest of snapshot.quests) {
     if (quest.threadId !== thread.id) continue;
+    if (quest.status !== "offered" && quest.status !== "active") continue;
     if (quest.giverId !== undefined) ids.add(quest.giverId);
     for (const id of quest.involvedIds) ids.add(id);
   }
