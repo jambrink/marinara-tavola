@@ -45,9 +45,18 @@ import {
   REPAIR_PACKET_LIMITS,
   REPLAN_SYSTEM_TEXT,
   repairTurn,
+  buildStoryPlanMessages,
+  fitStoryPlanMessages,
+  STORY_PLAN_SYSTEM_BLOCK,
+  STORY_PLAN_SYSTEM_TEXT,
   truncateUtf16Units,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
 } from "../src/core/prompt.ts";
+import {
+  NEW_STORY_DIRECTION_PREFIX,
+  NEW_STORY_DIRECTION_SUFFIX,
+  newStoryDirectionText,
+} from "../src/core/arcs.ts";
 import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { checkTierFields } from "./core-helpers.mjs";
@@ -3996,4 +4005,195 @@ test("story-end texts appear on aftermath, world_resolves, Roll, Back off, and i
     roll: { offer: OFFER, result },
   });
   assert.equal(midRoll.includes("STORY END:"), false);
+});
+
+test("Story Plan system text keeps one child-safety line, exact lengths, and the new_story direction text", () => {
+  assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1101);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5217);
+  assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5250);
+  assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5300);
+  assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.endsWith(`\n\n${CHILD_SAFETY_RULE}`), true);
+  const core = PLAN_SYSTEM_TEXT.slice(0, PLAN_SYSTEM_TEXT.length - CHILD_SAFETY_RULE.length - 2);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT, `${core}\n\n${STORY_PLAN_SYSTEM_BLOCK}\n\n${CHILD_SAFETY_RULE}`);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.startsWith(core), true);
+  assert.equal(STORY_PLAN_SYSTEM_BLOCK.startsWith("NEW STORY\n- The last story is complete."), true);
+
+  assert.equal(NEW_STORY_DIRECTION_PREFIX.length + NEW_STORY_DIRECTION_SUFFIX.length, 281);
+  const exactDirection =
+    "DIRECTION (new story): A new story begins. Answer the player's action first, where it leads. Then show the first sign of the new main thread from there, at a distance or passing by: OPENING_SIGN. Do not show its people or objects up close yet, and do not decide the player character's actions.";
+  assert.equal(newStoryDirectionText("OPENING_SIGN"), exactDirection);
+  assert.equal(exactDirection.length, 281 + "OPENING_SIGN".length);
+  const storyPlan = plan({
+    chapter: 4,
+    story: 2,
+    storyStartChapter: 4,
+    storyChapters: 3,
+    opening: "OPENING_SIGN",
+    hook: "NEW_HOOK",
+  });
+  const narrator = buildNarratorMessages({
+    campaign: campaign(),
+    opening: false,
+    recentTurns: [],
+    snapshot: snapshot({ plan: storyPlan }),
+    plan: storyPlan,
+    action: { kind: "do", text: "Wait." },
+    direction: { kind: "new_story" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(narrator.split(exactDirection).length - 1, 1);
+  assert.equal(narrator.includes("DIRECTION (thread"), false);
+  assert.equal(narrator.includes("STORY END:"), false);
+});
+
+test("Story Plan prompt renders the designed input order, limits, and cut ladder", () => {
+  const storyPlan = plan({
+    chapter: 4,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
+    mainVacant: true,
+    hook: "OLD_HOOK",
+    threads: [
+      planThread("thread:2", { title: "Old side", inPlay: true, secret: "OLD_SIDE_SECRET" }),
+      planThread("thread:3", { title: "Old dormant", inPlay: false }),
+    ],
+  });
+  const npcs = [
+    { id: "npc:1", name: "Low", role: "Clerk", want: "Keep the ledger." },
+    { id: "npc:4", name: "Guest", role: "Sailor", want: "Find a boat." },
+    { id: "npc:5", name: "Giver", role: "Merchant", want: "Open the road." },
+    { id: "npc:6", name: "Present One", role: "Guide", want: "Leave town.", knows: ["secret one"] },
+    { id: "npc:7", name: "Present Two", role: "Guard", want: "Hold the gate.", knows: ["secret two"] },
+  ];
+  const openQuests = [
+    {
+      id: "quest:1",
+      title: "Open the road",
+      status: "active",
+      objective: "Clear the pass.",
+      giverId: "npc:5",
+      involvedIds: ["npc:5"],
+    },
+    { id: "quest:2", title: "Old done", status: "resolved", objective: "Done.", involvedIds: [] },
+  ];
+  const facts = [
+    { id: "fact:1", text: "Scene clue.", kind: "clue", status: "active" },
+    { id: "fact:2", text: "Trade clue.", kind: "clue", status: "active", aboutId: "npc:1" },
+    { id: "fact:3", text: "Closed fact.", kind: "promise", status: "closed" },
+    { id: "fact:4", text: "Carried knife.", kind: "possession", status: "active" },
+    { id: "fact:5", text: "Old promise.", kind: "promise", status: "active", aboutId: "npc:5" },
+    ...Array.from({ length: 18 }, (_, index) => ({
+      id: `fact:${10 + index}`,
+      text: `Promise ${index + 1}.`,
+      kind: "promise",
+      status: "active",
+    })),
+  ];
+  const input = {
+    campaign: campaign({ traits: { strengths: ["charm", "trickery"], weakness: null } }),
+    plan: storyPlan,
+    scene: {
+      location: "River dock",
+      present: [
+        { id: "player", name: "Mira" },
+        { id: "npc:6", name: "Present One" },
+        { id: "npc:7", name: "Present Two" },
+      ],
+    },
+    time: { day: 9, part: "evening" },
+    npcs,
+    facts,
+    openQuests,
+    storyChoices: [
+      { chapter: 1, choice: "Opened the gate." },
+      { chapter: 2, choice: "Left it open." },
+    ],
+    recaps: [
+      { storyPoint: 37, recap: "Recap thirty-seven." },
+      { storyPoint: 38, recap: "Recap thirty-eight." },
+      { storyPoint: 39, recap: "Recap thirty-nine." },
+      { storyPoint: 40, recap: "Recap forty." },
+    ],
+    action: { kind: "say", text: "What now?" },
+  };
+  const messages = buildStoryPlanMessages(input);
+  assert.equal(messages[0].role, "system");
+  assert.equal(messages[0].content, STORY_PLAN_SYSTEM_TEXT);
+  assert.equal(messages[1].role, "user");
+  assert.ok(messages[1].content.startsWith("Campaign setup:"));
+  const user = messages.at(-1).content;
+  const orderedParts = [
+    "Character traits: strengths: charm, trickery; weakness: none",
+    "Previous story hook:\nOLD_HOOK",
+    "Choices in that story: chapter 1: Opened the gate.; chapter 2: Left it open.",
+    [
+      "Known people:",
+      "- npc:6: Present One — role: Guide; wants Leave town.",
+      "- npc:7: Present Two — role: Guard; wants Hold the gate.",
+      "- npc:5: Giver — role: Merchant; wants Open the road.",
+      "- npc:4: Guest — role: Sailor; wants Find a boat.",
+      "- npc:1: Low — role: Clerk; wants Keep the ledger.",
+    ].join("\n"),
+    "What people know (from records):\n- Present Two: knows: secret two\n- Present One: knows: secret one",
+    "Open quests:\n- quest:1: Open the road (active) | Clear the pass.",
+    "Active lasting facts (newest 20):",
+    "Carrying (complete list): Carried knife.",
+    "Recent recaps:\n- 37: Recap thirty-seven.\n- 38: Recap thirty-eight.\n- 39: Recap thirty-nine.\n- 40: Recap forty.",
+    "Time: Day 9, evening\nScene: River dock\nPresent: player: Mira, npc:6: Present One, npc:7: Present Two",
+    "CURRENT PLAYER ACTION (Say): What now?",
+  ];
+  let lastIndex = -1;
+  for (const part of orderedParts) {
+    const index = user.indexOf(part);
+    assert.ok(index > lastIndex, `${part} after ${lastIndex}`);
+    lastIndex = index;
+  }
+  assert.equal(user.includes("- scene: Scene clue."), false, "scene-scoped clues are omitted");
+  assert.equal(user.includes("- promise: Closed fact."), false, "closed facts are omitted");
+  assert.equal(
+    user.includes("- possession: Carried knife."),
+    false,
+    "possession facts appear only in Carrying",
+  );
+  assert.equal(user.includes("- clue: Trade clue. (about npc:1)"), true);
+  assert.equal(user.includes("- promise: Old promise. (about npc:5)"), true);
+  assert.equal(user.includes("- promise: Promise 18."), true);
+  const factsHeader = user.indexOf("Active lasting facts (newest 20):");
+  const factsEnd = user.indexOf("\n\n", factsHeader);
+  assert.equal(user.slice(factsHeader, factsEnd).split("\n").length, 21);
+  const oldThreadsHeader = user.indexOf("Old side threads:");
+  assert.ok(oldThreadsHeader >= 0 && oldThreadsHeader < user.indexOf("Recent recaps:"));
+  const oldThreads = user.slice(oldThreadsHeader, user.indexOf("\n\n", oldThreadsHeader));
+  assert.ok(oldThreads.includes("- thread:2: Old side"));
+  assert.ok(oldThreads.includes("OLD_SIDE_SECRET"));
+  assert.equal(oldThreads.includes("thread:3"), false, "non-in-play threads are omitted");
+  assert.equal(user.includes("Old dormant"), false);
+
+  const moreFacts = [
+    ...facts,
+    ...Array.from({ length: 10 }, (_, index) => ({
+      id: `fact:${100 + index}`,
+      text: `Newer ${index + 1}.`,
+      kind: "promise",
+      status: "active",
+    })),
+  ];
+  const capped = buildStoryPlanMessages({ ...input, facts: moreFacts }).at(-1).content;
+  const cappedHeader = capped.indexOf("Active lasting facts (newest 20):");
+  const cappedSection = capped.slice(cappedHeader, capped.indexOf("\n\n", cappedHeader));
+  assert.equal(cappedSection.split("\n").length, 21);
+  assert.ok(cappedSection.includes("- promise: Newer 10."));
+  assert.equal(cappedSection.includes("Old promise."), false, "the oldest lasting fact drops over 20");
+
+  const fit = fitStoryPlanMessages(input, { maxTokens: 1 });
+  assert.equal(fit.ok, false);
+  const recapCut = fit.cuts.lastIndexOf("story_plan:drop_oldest_recap");
+  const knowsCut = fit.cuts.indexOf("story_plan:omit_knows");
+  const threadCut = fit.cuts.indexOf("story_plan:omit_thread_detail");
+  assert.ok(recapCut >= 0 && knowsCut > recapCut && threadCut > knowsCut, JSON.stringify(fit.cuts));
+  assert.ok(fitStoryPlanMessages(input, { maxTokens: 8000 }).ok);
 });

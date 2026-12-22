@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER, outcomeDirection } from "../src/core/prompt.ts";
-import { carryingLine } from "../src/core/world.ts";
+import { carryingLine, storyEnded } from "../src/core/world.ts";
 import { estimatePromptTokens, planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
 import { waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
@@ -4433,4 +4433,164 @@ test("the Narrator receives recent-present ids and shows knows after an NPC leav
   assert.match(narratorPrompts[2], /Ferryman[^\n]*knows: CHAPTER_TIER_KNOWS/u);
   const recordsPrompts = kindPromptTexts(host, "records");
   assert.equal(recordsPrompts.at(-1).includes("CHAPTER_TIER_KNOWS"), false);
+});
+
+test("a scripted host flow runs a Story Plan after story end with the new_story direction and regenerates it without a Plan call", async (t) => {
+  const plan = defaultPlan({ storyChapters: 2 });
+  const planCalls = [];
+  const replanCalls = [];
+  const storyPlanRaw = {
+    hook: "HIDDEN_STORY_TWO_HOOK",
+    opening: "A bell rings across the water.",
+    storyChapters: 3,
+    threads: [
+      {
+        title: "Second story main",
+        objective: "Follow the bell.",
+        lead: "A bell tower",
+        contact: "The ferryman",
+        secret: "HIDDEN_STORY_TWO_SECRET",
+        turn: "HIDDEN_STORY_TWO_TURN",
+        conclusion: "HIDDEN_STORY_TWO_CONCLUSION",
+      },
+    ],
+    pressures: [],
+    dropped: [],
+  };
+  const records = autoFinaleRecords({
+    normalRecap: "The ferryman looks up.",
+    closeRecap: "The chapter ends.",
+  });
+  const narrator = (messages) => {
+    const user = lastUser(messages);
+    if (/^# Your job\n\nOPENING$/mu.test(user)) return proseReply("Rain falls on the river city.");
+    if (user.includes("DIRECTION (new story):")) return proseReply("A new story begins.");
+    return proseReply("The ferryman looks up.");
+  };
+  const { chat } = makeChat({
+    plan: [
+      responseOk(plan),
+      (messages) => {
+        planCalls.push(messages);
+        return responseOk(storyPlanRaw);
+      },
+    ],
+    replan: [
+      (messages) => {
+        replanCalls.push(messages);
+        return responseOk({
+          threads: [
+            {
+              title: "Chapter two main",
+              objective: "Follow the storm.",
+              lead: "A harbor bell",
+              contact: "The ferryman",
+              secret: "HIDDEN_CHAPTER_TWO_SECRET",
+              turn: "HIDDEN_CHAPTER_TWO_TURN",
+              conclusion: "HIDDEN_CHAPTER_TWO_CONCLUSION",
+            },
+          ],
+          pressures: [],
+        });
+      },
+    ],
+    records: [records],
+    narrator: [narrator],
+    decision: [decisionReply(null)],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+
+  const chapterOne = await commitUntilChapterEnd(host, campaignId, opening, "req-s1-c1", {
+    actionText: "Finish chapter one.",
+  });
+  assert.equal(chapterOne.turn.chapterEnd, 1);
+  assert.equal(chapterOne.turn.chapterCard.storyEnd, false);
+  assert.equal(chapterOne.turn.stateAfter.plan.chapter, 2);
+  assert.equal(chapterOne.turn.stateAfter.plan.mainVacant, true);
+  assert.equal(storyEnded(chapterOne.turn.stateAfter.plan), false);
+
+  const chapterTwoStart = await commitAct(host, campaignId, "req-s1-c2", chapterOne.act.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const chapterTwoStartTurn = host.documents.peek(chapterTwoStart.turnId).data;
+  assert.equal(replanCalls.length, 1);
+  assert.equal(chapterTwoStartTurn.planCall.trigger, "chapter");
+  assert.equal(chapterTwoStartTurn.chapterReplanCopy?.mode, "replan");
+
+  const chapterTwo = await commitUntilChapterEnd(host, campaignId, chapterTwoStart, "req-s1-c2-end", {
+    actionText: "Finish chapter two.",
+  });
+  assert.equal(chapterTwo.turn.chapterEnd, 2);
+  assert.equal(chapterTwo.turn.chapterCard.storyChapter, 2);
+  assert.equal(chapterTwo.turn.chapterCard.storyEnd, true);
+  assert.equal(chapterTwo.turn.stateAfter.plan.chapter, 3);
+  assert.equal(chapterTwo.turn.stateAfter.plan.mainVacant, true);
+  assert.equal(storyEnded(chapterTwo.turn.stateAfter.plan), true);
+  const endedView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${chapterTwo.act.turnId}`);
+  assert.equal(endedView.status, 200);
+  assert.deepEqual(endedView.body.turn.stateAfter.story, {
+    number: 1,
+    chapter: 2,
+    chapters: 2,
+    ended: true,
+  });
+  assert.equal(planCalls.length, 0);
+
+  const storyAct = await commitAct(host, campaignId, "req-story", chapterTwo.act.requestId, {
+    kind: "do",
+    text: "Begin a new story.",
+  });
+  const storyTurn = host.documents.peek(storyAct.turnId).data;
+  assert.equal(planCalls.length, 1);
+  const storyPromptText = planCalls[0].map((message) => message.content).join("\n");
+  assert.match(storyPromptText, /Previous story hook:/);
+  assert.match(storyPromptText, /Choices in that story:/);
+  assert.equal(storyTurn.planCall.status, "replanned");
+  assert.equal(storyTurn.planCall.trigger, "story");
+  assert.equal(storyTurn.chapterReplanCopy?.mode, "story");
+  assert.equal(storyTurn.stateAfter.plan.story, 2);
+  assert.equal(storyTurn.stateAfter.plan.storyStartChapter, 3);
+  assert.equal(storyTurn.stateAfter.plan.storyChapters, 3);
+  assert.equal(storyTurn.stateAfter.plan.chapter, 3);
+  assert.equal(storyTurn.stateAfter.plan.mainVacant, false);
+  assert.equal(storyTurn.stateAfter.plan.threads[0].title, "Second story main");
+  assert.equal(storyTurn.stateAfter.plan.threads[0].id, "thread:3");
+  assert.deepEqual(storyTurn.direction, { kind: "new_story" });
+  const storyView = await host.invoke("GET", `/campaigns/${campaignId}/turns/${storyAct.turnId}`);
+  assert.equal(storyView.status, 200);
+  assert.deepEqual(storyView.body.turn.stateAfter.story, {
+    number: 2,
+    chapter: 1,
+    chapters: 3,
+    ended: false,
+  });
+  assert.equal(JSON.stringify(storyView.body.turn).includes("HIDDEN_STORY_TWO"), false);
+  const narratorCalls = narratorPromptTexts(host);
+  assert.ok(
+    narratorCalls.some(
+      (text) => text.includes("DIRECTION (new story):") && text.includes("A bell rings across the water."),
+    ),
+  );
+  const gmStory = await host.invoke("GET", `/campaigns/${campaignId}/turns/${storyAct.turnId}?gm=1`);
+  assert.equal(gmStory.status, 200);
+  assert.equal(gmStory.body.gm.plan.story, 2);
+  assert.equal(gmStory.body.gm.chapterReplanCopy.mode, "story");
+
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-story-regen",
+    storyTurn.id,
+    storyTurn.requestId,
+  );
+  const regenTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(planCalls.length, 1, "regenerated Story Plan act makes no Plan call");
+  assert.equal(regenTurn.planCall, null);
+  assert.equal(regenTurn.chapterReplanCopy?.mode, "story");
+  assert.deepEqual(regenTurn.stateAfter.plan, storyTurn.stateAfter.plan);
+  assert.deepEqual(regenTurn.direction, { kind: "new_story" });
 });

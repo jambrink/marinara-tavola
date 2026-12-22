@@ -1433,6 +1433,7 @@ test("opening regeneration copy helpers clone plan and pressure data and reject 
     closedIds: [],
     pressureCreate: null,
     pressureNotice: null,
+    dropped: [],
   };
   const copiedChapter = copiedChapterReplanForTarget(chapterTurn);
   assert.deepEqual(copiedChapter.plan.threads[0].cast, [{ name: "Mara", reason: "At the dock" }]);
@@ -1881,6 +1882,266 @@ test("Turn validator rows cover the instant act contract and Ideas", () => {
     changed.errors.some((entry) => entry.path === "roll.band" && entry.code === "roll.band.mismatch"),
     JSON.stringify(changed.errors),
   );
+});
+
+test("backup round-trips a Story Plan copy with stub removal, validates story counters, and accepts a regenerated story act", () => {
+  const { openingTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  const parentPlan = opening.stateAfter.plan;
+  parentPlan.chapter = 3;
+  parentPlan.story = 1;
+  parentPlan.storyStartChapter = 1;
+  parentPlan.storyChapters = 2;
+  parentPlan.mainVacant = true;
+  parentPlan.threads[0] = { ...parentPlan.threads[0], id: "thread:1", title: "Old main", inPlay: true };
+  opening.stateAfter.counters.fact = 3;
+  opening.stateAfter.counters.thread = 1;
+  opening.stateAfter.facts = [
+    {
+      id: "fact:1",
+      text: "Old closed fact.",
+      kind: "scene",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:2",
+      text: "Closed fact kept by a link.",
+      kind: "clue",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:3",
+      text: "Active fact.",
+      kind: "promise",
+      aboutId: "fact:2",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+  ];
+  assert.equal(validateTurnDocument(opening).ok, true);
+
+  const newPlan = {
+    ...structuredClone(parentPlan),
+    hook: "New hook.",
+    opening: "New opening.",
+    threads: [
+      {
+        id: "thread:2",
+        title: "New main",
+        objective: "Follow the bell.",
+        lead: "A bell tower",
+        contact: "The ferryman",
+        secret: "New secret.",
+        turn: "The bell is answered.",
+        conclusion: "The keeper offers a choice.",
+        stage: "open",
+        stageAct: 1,
+        lastPushAct: 0,
+        conclusionDeliveredAct: 0,
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        addedAct: 1,
+        pushes: 0,
+        inPlay: false,
+      },
+    ],
+    idleActs: 0,
+    actCount: 1,
+    lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
+    chapter: 3,
+    chapterStartAct: 1,
+    story: 2,
+    storyStartChapter: 3,
+    storyChapters: 3,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closeHow: null,
+    closingDirectionAct: 0,
+    finaleIdleActs: 0,
+    mainConclusionDue: false,
+  };
+  const copyPlan = { ...structuredClone(newPlan), actCount: 0 };
+  const copy = {
+    mode: "story",
+    plan: copyPlan,
+    nextThreadCounter: 2,
+    closedIds: ["thread:1"],
+    pressureCreate: null,
+    pressureNotice: "missing",
+    dropped: [{ id: "thread:1", outcome: "The old road floods." }],
+  };
+  const model = modelInfo();
+  const storyRequest = {
+    kind: "act",
+    parentRequestId: "req-open",
+    expectedHeadRequestId: "req-open",
+    regenerateTargetRequestId: null,
+    action: { kind: "do", text: "Begin a new story." },
+  };
+  const storyState = structuredClone(opening.stateAfter);
+  storyState.rngKey = RNG_ACT;
+  storyState.storyPoint = 2;
+  storyState.plan = newPlan;
+  storyState.counters.thread = 2;
+  storyState.facts = storyState.facts.filter((fact) => fact.id !== "fact:1");
+  const storyTurnRaw = {
+    schemaVersion: SAVE_VERSION,
+    id: TURN_IDS[1],
+    campaignId: CAMPAIGN_ID,
+    parentId: TURN_IDS[0],
+    kind: "act",
+    requestId: "req-story",
+    requestHash: hashTuple(storyRequest),
+    request: storyRequest,
+    storyPoint: 2,
+    rulesVersion: SAVE_VERSION,
+    response: { prose: "A new story begins.", recap: "A new story begins.", suggestions: [] },
+    roll: null,
+    backOff: null,
+    move: null,
+    operations: {
+      npcs: [],
+      quests: [],
+      facts: [],
+      pressures: [],
+      threads: { advanced: [], closed: ["thread:1"] },
+    },
+    notices: [
+      {
+        code: "thread_left_behind",
+        path: "plan.threads.thread:1",
+        message: "Left behind: Old main: The old road floods.",
+      },
+    ],
+    model,
+    records: { status: "applied", model, failureCode: null },
+    checkDecision: { status: "none", model, failureCode: null },
+    planCall: { status: "replanned", trigger: "story", model, failureCode: null },
+    push: null,
+    direction: { kind: "new_story" },
+    chapterEnd: null,
+    chapterCard: null,
+    chapterReplanCopy: copy,
+    timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
+    stateAfter: storyState,
+    createdAt: NOW,
+  };
+  const storyTurn = validateTurnDocument(storyTurnRaw, { parentSnapshot: opening.stateAfter });
+  assert.equal(storyTurn.ok, true, JSON.stringify(storyTurn.errors));
+  const envelope = backupFor([opening, storyTurn.value]);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+  assert.deepEqual(
+    validated.value.turns[1].stateAfter.facts.map((fact) => fact.id),
+    ["fact:2", "fact:3"],
+  );
+  assert.deepEqual(validated.value.turns[1].stateAfter.plan, {
+    ...newPlan,
+  });
+
+  // A story plan call needs an ended story in the parent plan.
+  const notEnded = structuredClone(openingTurn);
+  const notEndedResult = validateBackupEnvelope(backupFor([notEnded, storyTurn.value]), { sha256 });
+  assert.equal(notEndedResult.ok, false);
+  assert.ok(
+    notEndedResult.errors.some((entry) => entry.code === "planCall.story_ended"),
+    JSON.stringify(notEndedResult.errors),
+  );
+
+  // A story copy must start the next story in the current chapter.
+  const wrongStory = structuredClone(storyTurn.value);
+  wrongStory.stateAfter.plan.story = 1;
+  wrongStory.chapterReplanCopy.plan.story = 1;
+  const wrongStoryResult = validateBackupEnvelope(backupFor([structuredClone(opening), wrongStory]), {
+    sha256,
+  });
+  assert.equal(wrongStoryResult.ok, false);
+  assert.ok(
+    wrongStoryResult.errors.some((entry) => entry.code === "backup.story_counters"),
+    JSON.stringify(wrongStoryResult.errors),
+  );
+
+  // A failed Story Plan keeps the ended story counters and no threads.
+  const failedState = structuredClone(opening.stateAfter);
+  failedState.rngKey = RNG_ACT;
+  failedState.storyPoint = 2;
+  failedState.plan = {
+    ...structuredClone(parentPlan),
+    threads: [],
+    actCount: 1,
+    lastReplanAttemptStoryPoint: 2,
+    planOutputExhaustedAct: 1,
+  };
+  failedState.counters.thread = 1;
+  const failedRequest = { ...storyRequest, action: { kind: "do", text: "Try the new story." } };
+  const failedTurnRaw = {
+    ...structuredClone(storyTurnRaw),
+    requestId: "req-story-failed",
+    requestHash: hashTuple(failedRequest),
+    request: failedRequest,
+    model: { ...model, finishReason: "length" },
+    response: { prose: "The world waits.", recap: "The world waits.", suggestions: [] },
+    planCall: {
+      status: "failed",
+      trigger: "story",
+      model: { ...model, finishReason: "length" },
+      failureCode: "output_exhausted",
+    },
+    direction: null,
+    chapterReplanCopy: {
+      mode: "failed",
+      plan: { ...structuredClone(parentPlan), threads: [], actCount: 0 },
+      nextThreadCounter: 1,
+      closedIds: ["thread:1"],
+      pressureCreate: null,
+      pressureNotice: null,
+      dropped: [],
+    },
+    notices: [],
+    stateAfter: failedState,
+  };
+  const failedTurn = validateTurnDocument(failedTurnRaw, { parentSnapshot: opening.stateAfter });
+  assert.equal(failedTurn.ok, true, JSON.stringify(failedTurn.errors));
+  const failedEnvelope = backupFor([structuredClone(opening), failedTurn.value]);
+  assert.equal(validateBackupEnvelope(failedEnvelope, { sha256 }).ok, true);
+  const wrongFailed = structuredClone(failedTurn.value);
+  wrongFailed.stateAfter.plan.story = 2;
+  const wrongFailedResult = validateBackupEnvelope(backupFor([structuredClone(opening), wrongFailed]), {
+    sha256,
+  });
+  assert.equal(wrongFailedResult.ok, false);
+  assert.ok(
+    wrongFailedResult.errors.some((entry) => entry.code === "backup.story_counters"),
+    JSON.stringify(wrongFailedResult.errors),
+  );
+
+  // A regenerated story act has a null plan call and reuses the stored copy.
+  const regenRequest = {
+    ...storyRequest,
+    regenerateTargetRequestId: "req-story",
+  };
+  const regenState = structuredClone(storyTurn.value.stateAfter);
+  const regenTurnRaw = {
+    ...structuredClone(storyTurn.value),
+    id: TURN_IDS[2],
+    requestId: "req-story-regen",
+    requestHash: hashTuple(regenRequest),
+    request: regenRequest,
+    planCall: null,
+    checkDecision: { status: "copied", model: null, failureCode: null },
+    stateAfter: regenState,
+  };
+  const regenTurn = validateTurnDocument(regenTurnRaw, { parentSnapshot: opening.stateAfter });
+  assert.equal(regenTurn.ok, true, JSON.stringify(regenTurn.errors));
+  const copiedRegen = copiedChapterReplanForTarget(storyTurn.value);
+  assert.equal(copiedRegen.mode, "story");
+  assert.deepEqual(copiedRegen.plan, copyPlan);
 });
 
 test("backup Rule 10 refuses a back off child under a forced none check", () => {

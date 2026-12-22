@@ -2200,6 +2200,7 @@ test("Records pressure guards cover chapter Replan creation, Roll pending-check 
         closedIds: [],
         pressureCreate: { op: "create", ...created },
         pressureNotice: null,
+        dropped: [],
       },
     },
   });
@@ -4091,6 +4092,7 @@ test("an instant act's chapter Replan pressure takes the linked Miss and an inac
         closedIds: [],
         pressureCreate: { op: "create", ...created },
         pressureNotice: null,
+        dropped: [],
       },
     },
   });

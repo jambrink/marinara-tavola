@@ -6,7 +6,7 @@ import { openingOutcome, actOutcome } from "./core-helpers.mjs";
 import { cloneWorldPlan } from "../src/core/arcs.ts";
 import { pressureFromDraft } from "../src/core/plan.ts";
 import { canonicalJsonLength } from "../src/core/canonical.ts";
-import { fitSnapshotToBudget } from "../src/core/budget.ts";
+import { fitSnapshotToBudget, removeUnreferencedClosedFacts } from "../src/core/budget.ts";
 import { RULES } from "../src/core/rules.ts";
 import {
   createEmptyWorldSnapshot,
@@ -655,13 +655,14 @@ test("world snapshot knows bounds accept 8 items of 120 code points and refuse 9
   assert.ok(capResult.errors.some((entry) => entry.code === "npcs.cap"));
 });
 
-test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active facts, and 100 closed-fact stubs fits the 160,000-character budget", () => {
+test("a synthetic two-story snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active facts, and one more story of closed facts fits the 160,000-character budget after Story Plan stub removal", () => {
   // Fixture sizes: 70 NPCs with average base fields of 700 to 750 characters
   // and 8 knows items of 40 characters each, 3 full threads with a full cast of
   // 3 entries each (60-character names and 200-character reasons), 12 quests,
-  // 12 pressures, 120 active facts of 140 characters, and 100 closed facts that
-  // trim to short stubs. Before trimming the snapshot is over 160,000
-  // characters. After trimming it fits with 55 characters to spare.
+  // 12 pressures, 120 active facts of 140 characters, and one extra story's
+  // growth: 400 unreferenced closed-fact stubs plus 15 referenced closed facts.
+  // Stubbing closed facts alone does not fit the 160,000-character budget;
+  // Story Plan stub removal drops the unreferenced stubs and then it fits.
   assert.equal(RULES.caps.npcs, 70, "80 NPCs at these knows sizes do not fit the 160,000 budget");
   const itemLen = 40;
   const baseNpc = (id) => ({
@@ -686,7 +687,9 @@ test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active f
     time: { day: 12, part: "evening" },
   });
   const activeFacts = 120;
-  const closedFacts = 100;
+  const unreferencedClosedFacts = 400;
+  const referencedClosedFacts = 15;
+  const closedFacts = unreferencedClosedFacts + referencedClosedFacts;
   snapshot.counters = {
     npc: RULES.caps.npcs,
     quest: 12,
@@ -770,17 +773,24 @@ test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active f
   }));
   const facts = [];
   for (let index = 1; index <= activeFacts; index += 1) {
+    // The first ten active facts reference closed facts kept across stories.
+    const structuredFactRef =
+      index <= 10 ? `fact:${activeFacts + unreferencedClosedFacts + index}` : undefined;
     facts.push({
       id: `fact:${index}`,
       text: "A".repeat(140),
       kind: index % 5 === 0 ? "clue" : index % 3 === 0 ? "promise" : "scene",
-      ...(index % 5 === 0 ? { aboutId: `quest:${(index % 6) + 1}` } : {}),
+      ...(structuredFactRef !== undefined
+        ? { aboutId: structuredFactRef }
+        : index % 5 === 0
+          ? { aboutId: `quest:${(index % 6) + 1}` }
+          : {}),
       status: "active",
       due: null,
       dueShownStoryPoint: null,
     });
   }
-  for (let index = 1; index <= closedFacts; index += 1) {
+  for (let index = 1; index <= unreferencedClosedFacts; index += 1) {
     facts.push({
       id: `fact:${activeFacts + index}`,
       text: "F".repeat(150),
@@ -790,16 +800,176 @@ test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active f
       dueShownStoryPoint: null,
     });
   }
+  for (let index = 1; index <= referencedClosedFacts; index += 1) {
+    const id = `fact:${activeFacts + unreferencedClosedFacts + index}`;
+    facts.push({
+      id,
+      text: "R".repeat(150),
+      kind: "clue",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    });
+  }
+  // Five more closed facts stay referenced by exact fact:N tokens in quest text.
+  for (let index = 0; index < 5; index += 1) {
+    const quest = snapshot.quests[index];
+    quest.title = `${quest.title} [fact:${activeFacts + unreferencedClosedFacts + 11 + index}]`;
+  }
   snapshot.facts = facts;
   snapshot.scene = {
     location: "The old customs house on the flooded quay",
     presentIds: ["player", "npc:1", "npc:2", "npc:3"],
   };
   assert.ok(canonicalJsonLength(snapshot) > 160000, "the fixture starts over budget");
-  const fitted = fitSnapshotToBudget(snapshot);
+  const fittedBefore = fitSnapshotToBudget(snapshot);
+  assert.equal(fittedBefore.ok, false, JSON.stringify(fittedBefore));
+  assert.equal(fittedBefore.code, "snapshot_over_budget");
+  const pruned = removeUnreferencedClosedFacts(snapshot);
+  assert.equal(pruned.facts.length, activeFacts + referencedClosedFacts);
+  assert.equal(snapshot.facts.length, activeFacts + closedFacts, "the parent snapshot stays unchanged");
+  const fitted = fitSnapshotToBudget(pruned);
   assert.equal(fitted.ok, true, JSON.stringify(fitted));
-  assert.equal(fitted.trimmed, true);
   assert.ok(fitted.length <= 160000);
+  assert.equal(fitted.snapshot.facts.length, activeFacts + referencedClosedFacts);
+});
+
+test("Story Plan stub removal drops unreferenced closed facts and keeps referenced ones", () => {
+  const snapshot = createEmptyWorldSnapshot({
+    rngKey: RNG,
+    storyPoint: 50,
+    rulesVersion: SAVE_VERSION,
+  });
+  snapshot.counters = { npc: 1, quest: 1, pressure: 0, fact: 12, thread: 0 };
+  snapshot.npcs = [{ id: "npc:1", name: "Mara", knownToPlayer: true, status: "active" }];
+  snapshot.quests = [
+    {
+      id: "quest:1",
+      title: "Remember [fact:3].",
+      kind: "side",
+      status: "active",
+      objective: "Hold the line.",
+      involvedIds: [],
+      due: null,
+      dueShownStoryPoint: null,
+    },
+  ];
+  snapshot.facts = [
+    {
+      id: "fact:1",
+      text: "Unreferenced old fact.",
+      kind: "scene",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:2",
+      text: "Kept by a structured link.",
+      kind: "clue",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:3",
+      text: "Kept by quest text.",
+      kind: "clue",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:4",
+      text: "Closed fact about a kept fact.",
+      kind: "clue",
+      aboutId: "fact:2",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:5",
+      text: "Closed fact about a removed fact.",
+      kind: "clue",
+      aboutId: "fact:1",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:6",
+      text: "Kept by active fact text.",
+      kind: "clue",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:7",
+      text: "Unreferenced closed chain.",
+      kind: "clue",
+      aboutId: "fact:2",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:8",
+      text: "Active promise.",
+      kind: "promise",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:9",
+      text: "Active note about a past fact.",
+      kind: "promise",
+      aboutId: "fact:2",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:10",
+      text: "Active note with a token [fact:6].",
+      kind: "promise",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:11",
+      text: "Active clue with a self token [fact:11].",
+      kind: "clue",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:12",
+      text: "Closed fact about an unkept fact.",
+      kind: "clue",
+      aboutId: "fact:7",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+  ];
+  snapshot.scene = { location: "Dock", presentIds: ["player"] };
+  const pruned = removeUnreferencedClosedFacts(snapshot);
+  assert.deepEqual(
+    pruned.facts.map((fact) => fact.id),
+    ["fact:2", "fact:3", "fact:6", "fact:8", "fact:9", "fact:10", "fact:11"],
+  );
+  assert.deepEqual(pruned.counters, snapshot.counters);
+  assert.equal(snapshot.facts.length, 12);
+  // A closed fact referenced by another removed fact does not keep it alive.
+  assert.equal(
+    pruned.facts.some((fact) => fact.id === "fact:7"),
+    false,
+  );
 });
 
 test("world snapshot validation enforces thread cast bounds and existing NPC links", () => {
