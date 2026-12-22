@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Planning Connection for the Story pitch and hidden story plan, and a separate Records Connection. A slow, careful model is fine for the Planning Connection. A fast, inexpensive model is recommended for the Records Connection. Neither Connection needs to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times for promises and quests, Records reliability changes, and the player Say line. It uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 12 saves and backups from 0.3.0-beta.8 and version 11 saves from 0.3.0-beta.7 are unsupported.
+Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times for promises and quests, Records reliability changes, the player Say line, and memory of what people know. It uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 12 saves and backups from 0.3.0-beta.8 and version 11 saves from 0.3.0-beta.7 are unsupported.
 
 ## What you can do
 
@@ -18,7 +18,7 @@ Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four
 - Checks have five tiers: Routine, Easy, Risky, Hard, and Desperate. All checks roll one d20. The tiers need 3, 6, 11, 14, or 17 or higher. Routine and Easy checks roll at once and show the dice line in the turn. Risky, Hard, and Desperate checks show a panel before you roll. The panel shows your action, the tier, the d20 target, the stake, and separate **Success** and **Miss** rows with whole percentages and the miss text. It can also show what backing off costs. A forced check shows only Roll. There is no partial success band and no cost text. Check text addresses you as **you**.
 - The opening Plan derives 0 to 3 character strengths and an optional weakness from your character description. The World tab shows them on one line, and you can edit them in Settings. A strength eases a check tier by one step, and a weakness hardens it by one step.
 - Use optional Ideas to fill the composer. An Idea never sends an action.
-- Track NPCs, leads, quests, facts, due times for promises and quests, scene details, in-world time, Carrying items, pressures with move lists, and world moves. Scene facts close at a scene change or the eight-fact cap. At chapter end, Tavola keeps the newest 40 lasting clue facts. At the active fact cap, Tavola closes the oldest scene fact first. For a lasting fact, it then closes the oldest lasting clue. Hidden GM state stays hidden until you select **Show GM notes**.
+- Track NPCs, leads, quests, facts, due times for promises and quests, scene details, in-world time, Carrying items, pressures with move lists, and world moves. People remember what you tell them. Each NPC keeps a short list of what they learned. Scene facts close at a scene change or the eight-fact cap. At chapter end, Tavola keeps the newest 40 lasting clue facts. At the active fact cap, Tavola closes the oldest scene fact first. For a lasting fact, it then closes the oldest lasting clue. Hidden GM state stays hidden until you select **Show GM notes**.
 - Turn Debug on in setup or Settings to store raw model output and the Story pitch history. Setup has the same Debug checkbox. Debug is on by default during the beta.
 - Correct campaign records without a model call.
 - Regenerate a response without changing its stored check, edge, dice, or world move. Regeneration makes no Plan, Replan, or Check decision call and never resolves the Planning Connection.
@@ -201,6 +201,14 @@ When the Narrator prompt is over budget, Tavola cuts optional material in a fixe
 
 Decision and Records prompts keep the setup fields, scene line, present IDs, and Carrying line. They cut writing directions and tone first. A decision that does not fit plays the action without a roll. Records that do not fit uses the prose-only fallback.
 
+### What people know
+
+Each NPC has an optional `knows` list with 0 to 8 items of 1 to 120 code points. The list starts empty. Records can add one item with each NPC create or update. The `learned` text is at most 120 code points. Code appends it, ignores a repeat that differs only by case, and keeps the newest 8 items. A blank or oversize `learned` drops with a hidden GM notice, and the rest of the Records reply still applies. A summary rewrite and the chapter-end clue sweep keep the list.
+
+The Narrator and Records user messages show `knows: a; b` on present NPC lines only. The combined knows text across those lines is capped at 1,000 code points, and the oldest items drop first. The check-decision prompt receives no knows text. Replan and chapter Replan user messages add a `What people know (from records):` section. It lists up to 8 NPCs: present NPCs first, then NPCs named in a thread contact, then the highest NPC ID. The section is capped at 2,000 code points. Under prompt budget pressure, Tavola drops this section after the recaps and before thread detail.
+
+The Records system text adds the `learned` field to the NPC shape and a rule for `learned` and `summary`. The Plan and chapter Replan system texts say that a pressure's sign, moves, and consequence say what it does, never what it knows. The Replan and chapter Replan system texts say that a person never asks for or lacks what the input says they know. System caps are Narrator 5,500, Records 5,100, Decision 3,850, Plan 3,700, Replan 3,500, and chapter Replan 4,350 characters.
+
 History GM data shows the prompt token budget and the prompt cut codes for each model call. The host context gate remains the final check.
 
 ### Ideas
@@ -259,7 +267,7 @@ After 20 seconds, the waiting panel shows **Slow models can take a minute or two
 
 The campaign tabs contain different parts of the current state:
 
-- **People** shows NPCs and their current status. An unnamed NPC shows its description followed by **(name not known)**. Its **Correct** form has a **Player knows the name** Yes/No select.
+- **People** shows NPCs and their current status. An unnamed NPC shows its description followed by **(name not known)**. Its **Correct** form has a **Player knows the name** Yes/No select. With GM notes on, each NPC also shows its **Knows** line, and the correction form adds a **Known facts** box with one item per line. Clear the box to empty the list. The NPC record cap is 70.
 - **Quests** shows offered quests under **Leads** and other quests under **Quests**.
 - **World** shows the scene, the in-world time, the Carrying list, the character traits line, and a **Due** line when an open public record has a due time.
 - **Facts** shows established facts, including possessions and debts. Public Facts hides closed scene facts. Scene facts close at a new scene or after eight active scene facts. At chapter end, Tavola keeps the newest 40 active lasting clue facts. At the active fact cap of 120, Tavola closes the oldest active scene fact. For a lasting fact when no scene fact exists, it closes the oldest active lasting clue.
@@ -310,7 +318,7 @@ On chapter end:
 - Tavola tries to add a save point named `Chapter N`. If the save-point list is full or the save conflicts, the turn still commits and a notice says the chapter save point was not saved.
 - History marks the chapter end on the turn.
 
-On the next fresh act, one chapter Replan runs on the Planning connection with the closing turn prose and recap and the NPCs present in the chapter. It selects a new main thread, may reuse an in-play side thread at `open`, revises or drops sides, and adds one new pressure. The chapter starts at `open` with a fresh stage clock. Missing pressure leaves the chapter with no new pressure and shows a notice.
+On the next fresh act, one chapter Replan runs on the Planning connection with the closing turn prose and recap, the NPCs present in the chapter, and the what-people-know section. It selects a new main thread, may reuse an in-play side thread at `open`, revises or drops sides, and adds one new pressure. The chapter starts at `open` with a fresh stage clock. Missing pressure leaves the chapter with no new pressure and shows a notice.
 
 Use **Correct** on a record to fix its stored fields. A correction does not call a model.
 
@@ -362,7 +370,7 @@ Select **Export backup** in **Setup** for a draft campaign. Select **Export back
 
 Tavola 0.3.0-beta.9 exports and imports backup format 13. It refuses backup formats 1 through 12 with a message and writes nothing.
 
-A backup file contains hidden GM state, including the Story plan, character traits, pitch history, pressures, NPC plans, pre-rolled checks, stored dice, world moves, world time, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Export clears the saved Planning, Records, and Narrator connection ids. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
+A backup file contains hidden GM state, including the Story plan, character traits, pitch history, pressures, NPC plans and knows lists, pre-rolled checks, stored dice, world moves, world time, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Export clears the saved Planning, Records, and Narrator connection ids. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
 
 ## Package access and updates
 

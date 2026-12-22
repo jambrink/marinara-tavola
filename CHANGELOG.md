@@ -2,7 +2,7 @@
 
 ## 0.3.0-beta.9
 
-This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, Records reliability changes, and the player Say line.
+This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times, Records reliability changes, the player Say line, and memory of what people know.
 
 **Save compatibility:** Tavola 0.3.0-beta.9 uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.8 or any older saves and backups, including version 12 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 12 with an older-version message and writes nothing. There is no migration.
 
@@ -39,7 +39,7 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - Records accepts a plain-text Idea string with a `Say:` or `Do:` prefix and reads its kind and text. An invalid prefix or empty text drops the Idea with a notice. Object Ideas still work.
 - Records, Replan, and chapter Replan accept a bare numeric thread id only when the exact `thread:N` id exists. A matching value becomes `thread:N` with a normalization notice. An unknown numeric id still drops or fails validation as before.
 - When the main thread is in the finale stage, the Records user message adds one sentence that asks for `finaleHow` when the prose settles the main thread: one sentence of at most 200 characters that says what the player character chose. `finaleHow` is an optional top-level Records key.
-- System message caps are Narrator 5,500, Records 5,000, Decision 3,850, and Plan 3,700 characters. The Replan and chapter Replan caps stay at 3,500.
+- System message caps are Narrator 5,500, Records 5,100, Decision 3,850, Plan 3,700, Replan 3,500, and chapter Replan 4,350 characters.
 
 ### Director close, aftermath, and world fallback
 
@@ -70,10 +70,22 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - The World tab adds one line: `Due: <text> (day 3, evening); <text> (day 4, morning)`. It lists up to three open, unshown public records, soonest first, and omits the line when none exists. It uses public snapshot records only, so closed facts and other GM-only records stay out.
 - Facts and quests show their due time on their cards. The fact and quest correction forms add **Due day (optional)** and **Due part (choose None to clear)**.
 
+### Memory and what people know
+
+- NPC records have an optional `knows` list. It holds 0 to 8 items. Each item is 1 to 120 code points. The oldest item is first.
+- Records accepts an optional `learned` text of 1 to 120 code points on an NPC create or update. Code trims the text and appends it to `knows`. A repeat that differs only by case is ignored. Over 8 items, code drops the oldest item. A blank or oversize `learned` drops with a hidden GM notice, and the rest of the Records reply still applies.
+- A summary rewrite keeps `knows`. The chapter-end clue sweep does not touch `knows`. The NPC correction form can edit or clear `knows` as one item per line while GM notes are on. Corrections use the same bounds.
+- The Narrator and Records user messages show `knows: a; b` on present NPC lines only. The combined knows text across those lines is capped at 1,000 code points, and the oldest items drop first. The check-decision prompt receives no `knows` text.
+- Replan and chapter Replan user messages add a `What people know (from records):` section. It lists up to 8 NPCs with a non-empty `knows` list. Present NPCs come first, then NPCs named in a thread contact, then the highest NPC ID. The section is capped at 2,000 code points and keeps the newest items. The prompt cut ladder drops this section after the recaps and before thread detail.
+- The Records system text adds `learned` to the NPC shape and adds a rule for `learned` and `summary`. The Plan and chapter Replan system texts add the pressure rule: sign, moves, and consequence say what a pressure does, never what it knows. The Replan and chapter Replan system texts add the rule that a person never asks for or lacks what the input says they know.
+- The system caps are Records 5,100 and chapter Replan 4,350 characters.
+- `PROBE_LIMITS` adds `learnedMax` 120 and `knowsMax` 8. Snapshot and backup validation enforce both bounds. Backup refuses a 9-item list and a 121-code-point item.
+- The NPC record cap is 70. Records creation and snapshot validation use the cap from the rules table. A synthetic two-story world at the cap with 8 knows items each fits the 160,000-character snapshot budget after closed facts trim.
+
 ### Versions and backups
 
 - Package version is 0.3.0-beta.9.
-- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. Facts and quests add nullable `due` and `dueShownStoryPoint` fields. Turns add the `aftermath` and `due` directions. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
+- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. World snapshot NPC records add the optional `knows` list. Turns add the `aftermath` and `due` directions, and NPC operations carry an optional `learned` text. Facts and quests add nullable `due` and `dueShownStoryPoint` fields. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
 - The platform proof scripted flows cover the d20 targets, the natural note, the removal of the partial band, the World traits line, the quoted Say line, the check target in History, backup format 13, refusal of format 12 and 0.3.0-beta.2 format 4, and traits in the backup.
 
 ## 0.3.0-beta.8
