@@ -3052,7 +3052,7 @@ export function worldDueLine(snapshot: {
   const items = openDueRecords(snapshot);
   if (items.length === 0) return null;
   const shown = items.slice(0, 3).map((item) => `${item.text} (${dueTimeLabel(item.due)})`);
-  return `Due: ${shown.join("; ")}${items.length > 3 ? "; …" : ""}`;
+  return `Due: ${shown.join("; ")}`;
 }
 
 export function carryingSummary(facts: readonly CarryingFactLike[]): string {

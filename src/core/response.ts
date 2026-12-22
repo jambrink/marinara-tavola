@@ -1283,7 +1283,15 @@ function parseFactOp(
         norm.droppedLink(`${path}.about`, "An unknown optional reference was removed.");
       }
     }
-    const due = parseDueTime(raw.due, `${path}.due`, turnEndTime, norm);
+    let due: WorldTime | undefined;
+    if (raw.due !== undefined && raw.due !== null && kind !== "promise" && kind !== "debt") {
+      norm.droppedLink(
+        `${path}.due`,
+        "A due time is allowed only on a promise or debt fact and was removed.",
+      );
+    } else {
+      due = parseDueTime(raw.due, `${path}.due`, turnEndTime, norm);
+    }
     const id = assignRecordId("fact", context.probeId, currentIndex);
     stores.fact.records.set(id, { status: "active" });
     return {

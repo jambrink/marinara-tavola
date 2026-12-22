@@ -50,6 +50,7 @@ import {
   clonePendingMove,
   isSceneScopedFact,
   pressureMoveFor,
+  sameWorldTime,
   validateWorldSnapshot,
   type PendingMove,
   type PlanThread,
@@ -826,6 +827,7 @@ export function reduceSnapshotResponse(
           ? { kind: "push", threadId: options.deliveredPushThreadId }
           : null));
   const newFactIds = new Set<string>();
+  const rescheduledDueQuestIds = new Set<string>();
   let questBackstop = false;
   const questProgressThreadIds = new Set<string>();
   const pushDelivered = direction !== null && (direction.kind === "push" || direction.kind === "main_beat");
@@ -1082,8 +1084,12 @@ export function reduceSnapshotResponse(
           else (record as unknown as Record<string, unknown>)[key] = value;
         }
         if (changes.due !== undefined) {
+          const dueChanged = !sameWorldTime(record.due, changes.due);
           record.due = changes.due;
-          record.dueShownStoryPoint = null;
+          if (dueChanged) {
+            record.dueShownStoryPoint = null;
+            rescheduledDueQuestIds.add(record.id);
+          }
         }
         if (nextStatus === "active" && previousStatus === "offered") {
           questBackstop = true;
@@ -1780,7 +1786,7 @@ export function reduceSnapshotResponse(
     if (direction.recordKind === "fact") {
       const record = facts.find((entry) => entry.id === direction.recordId);
       if (record) record.dueShownStoryPoint = storyPoint;
-    } else {
+    } else if (!rescheduledDueQuestIds.has(direction.recordId)) {
       const record = quests.find((entry) => entry.id === direction.recordId);
       if (record) record.dueShownStoryPoint = storyPoint;
     }

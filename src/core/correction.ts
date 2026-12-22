@@ -29,6 +29,7 @@ import {
   TIME_DAY_MIN,
   TIME_PARTS,
   clonePendingMove,
+  sameWorldTime,
   validateWorldSnapshot,
   type TimePart,
   type WorldSnapshot,
@@ -783,8 +784,10 @@ export function applyValidatedCorrection(
         else record.pressureId = changes.pressureId;
       }
       if ("due" in changes && changes.due !== undefined) {
-        record.due = changes.due;
-        record.dueShownStoryPoint = null;
+        if (!sameWorldTime(record.due, changes.due)) {
+          record.due = changes.due;
+          record.dueShownStoryPoint = null;
+        }
       }
     } else if (edit.kind === "pressure") {
       const record = pressures.find((entry) => entry.id === edit.id);
@@ -808,8 +811,10 @@ export function applyValidatedCorrection(
       }
       if (changes.status !== undefined) record.status = "closed";
       if ("due" in changes && changes.due !== undefined) {
-        record.due = changes.due;
-        record.dueShownStoryPoint = null;
+        if (!sameWorldTime(record.due, changes.due)) {
+          record.due = changes.due;
+          record.dueShownStoryPoint = null;
+        }
       }
     } else if (edit.kind === "scene") {
       if (edit.changes.location !== undefined) scene.location = edit.changes.location;

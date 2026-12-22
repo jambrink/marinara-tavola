@@ -229,6 +229,11 @@ export function compareWorldTime(left: WorldTime, right: WorldTime): number {
   return leftPart < rightPart ? -1 : 1;
 }
 
+export function sameWorldTime(left: WorldTime | null, right: WorldTime | null): boolean {
+  if (left === null || right === null) return left === right;
+  return left.day === right.day && left.part === right.part;
+}
+
 export interface DueFactLike {
   id: string;
   text: string;
