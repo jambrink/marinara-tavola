@@ -42,7 +42,13 @@ export function mainThreadOf(plan: WorldPlan): PlanThread | null {
 }
 
 export function cloneWorldPlan(plan: WorldPlan): WorldPlan {
-  return { ...plan, threads: plan.threads.map((thread) => ({ ...thread })) };
+  return {
+    ...plan,
+    threads: plan.threads.map((thread) => ({
+      ...thread,
+      ...(thread.cast !== undefined ? { cast: thread.cast.map((entry) => ({ ...entry })) } : {}),
+    })),
+  };
 }
 
 export function mainBeatDue(

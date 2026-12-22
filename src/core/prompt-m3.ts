@@ -1,7 +1,7 @@
 import { codePointLength, truncateCodePoints } from "./canonical.ts";
 import type { Campaign } from "./campaign.ts";
 import type { ValidationIssue } from "./issues.ts";
-import type { QuestStatus, TurnActActionKind } from "./limits.ts";
+import type { FactKind, QuestStatus, TurnActActionKind } from "./limits.ts";
 import {
   CHILD_SAFETY_RULE,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
@@ -22,7 +22,7 @@ import type { PlanThread, WorldPlan } from "./world.ts";
 export const PLAN_SYSTEM_TEXT = [
   "You create a hidden story plan for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences. Honor the saved Story pitch and campaign setup.",
   "",
-  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}],"traits"?:{"strengths":[string],"weakness"?:string}}',
+  'Shape: {"hook":string,"opening":string,"threads":[{"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string,"cast"?:[{"name":string,"reason":string,"npcId"?:string}]}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}],"traits"?:{"strengths":[string],"weakness"?:string}}',
   "",
   "- hook and opening are at most 400 characters. hook is hidden GM truth. opening is exactly one situation: the exact spot where the player character is when play starts, somewhere they would plausibly be (lodging, a queue, a stall, their own work, a meal), the concrete reason they are at that spot, taken from the setup or pitch and not only why they came to the town, and the first sign of the main thread that they can see or hear from there. The sign is at a distance or passing by. Any offer or item the pitch promises comes later, when the player approaches; nobody makes it or hands it over in the opening. Do not add other hooks. Keep every place name the Story pitch uses (town, region, landmarks) and set the opening there when the pitch names it; never rename a place the pitch already names.",
   "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
@@ -34,6 +34,7 @@ export const PLAN_SYSTEM_TEXT = [
   "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
   "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.",
   "- traits (opening only): {strengths:[2-3 short labels], weakness?} from the player description only, such as charm, stealth, trickery. No numbers.",
+  "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
   CHILD_SAFETY_RULE,
@@ -42,7 +43,7 @@ export const PLAN_SYSTEM_TEXT = [
 export const REPLAN_SYSTEM_TEXT = [
   "You revise the hidden live thread set for a solo tabletop role-playing campaign at the start of a fresh act. Return one JSON object only. Do not write story or Markdown fences. Do not edit the hook, opening, or pressure.",
   "",
-  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret"?:string,"turn"?:string,"conclusion"?:string}]}',
+  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret"?:string,"turn"?:string,"conclusion"?:string,"cast"?:[{"name":string,"reason":string,"npcId"?:string}]}]}',
   "",
   "- Return 1 to 3 ordered live threads. Existing ids keep or revise those threads. An omitted contact, secret, turn, or conclusion preserves the old value.",
   "- A new thread has no id and needs title, objective, lead, secret, turn, and conclusion. title is at most 120 characters; objective and lead are at most 300; contact is at most 120; secret is at most 400; turn and conclusion are at most 300 each.",
@@ -53,6 +54,7 @@ export const REPLAN_SYSTEM_TEXT = [
   "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.",
   "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.",
   "- When the eligibility reason is cold, retain by id every protected thread listed in the input.",
+  "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.",
   "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
   "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
   "",
@@ -62,7 +64,7 @@ export const REPLAN_SYSTEM_TEXT = [
 export const CHAPTER_REPLAN_SYSTEM_TEXT = [
   "You begin the next chapter of a solo tabletop role-playing campaign at the start of a fresh act. Return one JSON object only. Do not write story or Markdown fences. Do not edit the hook or opening.",
   "",
-  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
+  'Shape: {"threads":[{"id"?:string,"title":string,"objective":string,"lead":string,"contact"?:string,"secret":string,"turn":string,"conclusion":string,"cast"?:[{"name":string,"reason":string,"npcId"?:string}]}],"pressures":[{"name":string,"goal":string,"sign":string,"consequence":string,"moves":[string,string,string,string]}]}',
   "",
   "- threads has 1 to 3 ordered entries. The first thread is the new main and needs title, objective, lead, secret, turn, and conclusion. To reuse an in-play side thread, return its id first; it restarts at the open stage.",
   "- Later entries keep, revise, or add side threads. For an existing later entry, an id may omit any field. An omitted or empty field keeps the old value, and an id-only entry keeps the thread's text. A new side thread needs title, objective, lead, secret, turn, and conclusion.",
@@ -78,6 +80,7 @@ export const CHAPTER_REPLAN_SYSTEM_TEXT = [
   "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.",
   "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
   "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
+  "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
   CHILD_SAFETY_RULE,
@@ -248,6 +251,8 @@ export interface KnowsPromptNpc {
   id: string;
   name?: string | null;
   knows?: readonly string[];
+  want?: string | null;
+  nextAction?: string | null;
 }
 
 export const PLAN_KNOWS_SECTION_HEADER = "What people know (from records):";
@@ -276,8 +281,15 @@ function renderPlanKnowsSection(
   const contacts = threads
     .map((thread) => thread.contact?.trim().toLowerCase() ?? "")
     .filter((entry) => entry.length > 0);
+  const castNpcIds = new Set<string>();
+  for (const thread of threads) {
+    for (const entry of thread.cast ?? []) {
+      if (entry.npcId !== undefined) castNpcIds.add(entry.npcId.toLowerCase());
+    }
+  }
   const contactMatch = (npc: KnowsPromptNpc): boolean => {
     const id = npc.id.toLowerCase();
+    if (castNpcIds.has(id)) return true;
     const name = npc.name?.trim().toLowerCase() ?? "";
     return contacts.some((contact) => contact === id || (name.length > 0 && contact.includes(name)));
   };
@@ -339,6 +351,98 @@ export interface ReplanPromptQuest {
   status: QuestStatus;
   threadId?: string;
   objective?: string;
+  giverId?: string;
+  involvedIds?: readonly string[];
+}
+
+export interface ReplanPromptFact {
+  text: string;
+  kind: FactKind;
+  status: "active" | "closed";
+  aboutId?: string;
+}
+
+export const PLAN_ABSENT_SECTION_HEADER = "Absent people with open business:";
+export const PLAN_ABSENT_MAX_NPCS = 8;
+export const PLAN_ABSENT_REASON_MAX_CODE_POINTS = 120;
+export const PLAN_ABSENT_LINE_MAX_CODE_POINTS = 300;
+
+function renderThreadCastLine(thread: PlanThread): string | null {
+  if (!thread.cast || thread.cast.length === 0) return null;
+  const entries = thread.cast.map((entry) => {
+    const tag = entry.npcId !== undefined ? ` [${entry.npcId}]` : "";
+    return `${entry.name} — ${entry.reason}${tag}`;
+  });
+  return `cast: ${entries.join("; ")}`;
+}
+
+// Absent NPCs with open business, lowest NPC ID first, at most 8. A line
+// includes the NPC id so the model can return it as a cast npcId. Each reason
+// piece is cut to 120 code points and the whole line to 300.
+function renderAbsentPeopleLines(
+  npcs: readonly KnowsPromptNpc[] | undefined,
+  presentIds: readonly string[],
+  openQuests: readonly ReplanPromptQuest[],
+  facts: readonly ReplanPromptFact[] | undefined,
+): string[] {
+  if (!npcs || npcs.length === 0) return [];
+  const present = new Set(presentIds);
+  const quests = openQuests.filter((quest) => quest.status === "offered" || quest.status === "active");
+  const activeFacts = (facts ?? []).filter(
+    (fact) =>
+      fact.status === "active" &&
+      (fact.kind === "promise" || fact.kind === "debt") &&
+      fact.aboutId !== undefined,
+  );
+  const ordered = npcs
+    .filter((npc) => !present.has(npc.id))
+    .slice()
+    .sort((left, right) => {
+      const diff = npcNumericId(left.id) - npcNumericId(right.id);
+      return diff !== 0 ? diff : left.id.localeCompare(right.id);
+    });
+  const lines: string[] = [];
+  for (const npc of ordered) {
+    const parts: string[] = [];
+    const want = npc.want?.trim() ?? "";
+    if (want.length > 0) {
+      parts.push(`wants ${truncateCodePoints(want, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
+    const nextAction = npc.nextAction?.trim() ?? "";
+    if (nextAction.length > 0) {
+      parts.push(`next ${truncateCodePoints(nextAction, PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
+    const quest = quests.find(
+      (entry) => entry.giverId === npc.id || (entry.involvedIds ?? []).some((id) => id === npc.id),
+    );
+    if (quest) {
+      parts.push(`quest ${truncateCodePoints(quest.title.trim(), PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
+    const fact = activeFacts.find((entry) => entry.aboutId === npc.id);
+    if (fact) {
+      parts.push(`${fact.kind} ${truncateCodePoints(fact.text.trim(), PLAN_ABSENT_REASON_MAX_CODE_POINTS)}`);
+    }
+    if (parts.length === 0) continue;
+    const name = npc.name?.trim() ?? "";
+    const label = name.length > 0 ? name : npc.id;
+    lines.push(
+      truncateCodePoints(`- ${npc.id}: ${label} — ${parts.join("; ")}`, PLAN_ABSENT_LINE_MAX_CODE_POINTS),
+    );
+    if (lines.length >= PLAN_ABSENT_MAX_NPCS) break;
+  }
+  return lines;
+}
+
+function renderAbsentPeopleSection(
+  npcs: readonly KnowsPromptNpc[] | undefined,
+  presentIds: readonly string[],
+  openQuests: readonly ReplanPromptQuest[],
+  facts: readonly ReplanPromptFact[] | undefined,
+  omit: boolean,
+): string[] {
+  if (omit) return [];
+  const lines = renderAbsentPeopleLines(npcs, presentIds, openQuests, facts);
+  return lines.length > 0 ? [PLAN_ABSENT_SECTION_HEADER, ...lines] : [];
 }
 
 export interface ReplanPromptInput {
@@ -348,6 +452,7 @@ export interface ReplanPromptInput {
   protectedThreadIds?: readonly string[];
   scene: { location: string; present: readonly ReplanPromptPresent[] };
   npcs?: readonly KnowsPromptNpc[];
+  facts?: readonly ReplanPromptFact[];
   openQuests: readonly ReplanPromptQuest[];
   recaps: readonly { storyPoint: number; recap: string }[];
   previousActions?: readonly { kind: TurnActActionKind; text: string }[];
@@ -360,6 +465,7 @@ interface ReplanState {
   previousActions: { kind: TurnActActionKind; text: string }[];
   presentIdsOnly: boolean;
   omitKnows: boolean;
+  omitAbsentPeople: boolean;
   omitLinkedQuests: boolean;
   sideSecretsRemoved: boolean;
   mainSecretRemoved: boolean;
@@ -391,6 +497,8 @@ function renderReplanThread(thread: PlanThread, index: number, state: ReplanStat
     if (thread.conclusion.length > 0 && (!isMain || !state.mainConclusionRemoved)) {
       parts.push(`conclusion: ${thread.conclusion}`);
     }
+    const castLine = renderThreadCastLine(thread);
+    if (castLine !== null) parts.push(castLine);
   }
   return parts.join(" | ");
 }
@@ -431,6 +539,14 @@ function renderReplanMessages(input: ReplanPromptInput, state: ReplanState): Pro
     state.omitKnows,
   );
   if (knowsLines.length > 0) sections.push(knowsLines.join("\n"));
+  const absentLines = renderAbsentPeopleSection(
+    input.npcs,
+    input.scene.present.map((entry) => entry.id),
+    input.openQuests,
+    input.facts,
+    state.omitAbsentPeople,
+  );
+  if (absentLines.length > 0) sections.push(absentLines.join("\n"));
   const openQuests = input.openQuests
     .filter(
       (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
@@ -474,6 +590,7 @@ function initialReplanState(input: ReplanPromptInput, repair?: PromptBuildOption
     previousActions: (input.previousActions ?? []).slice(-2).map((entry) => ({ ...entry })),
     presentIdsOnly: false,
     omitKnows: false,
+    omitAbsentPeople: false,
     omitLinkedQuests: false,
     sideSecretsRemoved: false,
     mainSecretRemoved: false,
@@ -494,6 +611,13 @@ export function fitReplanMessages(
 ): PromptFitResult {
   const state = initialReplanState(input, options.repair);
   const hasKnows = (input.npcs ?? []).some((npc) => npc.knows !== undefined && npc.knows.length > 0);
+  const hasAbsentPeople =
+    renderAbsentPeopleLines(
+      input.npcs,
+      input.scene.present.map((entry) => entry.id),
+      input.openQuests,
+      input.facts,
+    ).length > 0;
   const steps: PromptFitStep<ReplanState>[] = [
     {
       code: "replan:drop_oldest_recap",
@@ -508,6 +632,14 @@ export function fitReplanMessages(
       apply: (current) => {
         if (!hasKnows || current.omitKnows) return false;
         current.omitKnows = true;
+        return true;
+      },
+    },
+    {
+      code: "replan:omit_absent_people",
+      apply: (current) => {
+        if (!hasAbsentPeople || current.omitAbsentPeople) return false;
+        current.omitAbsentPeople = true;
         return true;
       },
     },
@@ -598,6 +730,7 @@ export interface ChapterReplanPromptInput {
   chapterNpcs: readonly ChapterReplanPromptNpc[];
   scene: { location: string; present: readonly ReplanPromptPresent[] };
   npcs?: readonly KnowsPromptNpc[];
+  facts?: readonly ReplanPromptFact[];
   openQuests: readonly ReplanPromptQuest[];
   recaps: readonly { storyPoint: number; recap: string }[];
   previousActions?: readonly { kind: TurnActActionKind; text: string }[];
@@ -611,6 +744,7 @@ interface ChapterReplanState {
   closingProseLimit: number | null;
   presentIdsOnly: boolean;
   omitKnows: boolean;
+  omitAbsentPeople: boolean;
   omitLinkedQuests: boolean;
   npcIdsOnly: boolean;
   omitThreadDetail: boolean;
@@ -624,6 +758,8 @@ function renderChapterReplanThread(thread: PlanThread, state: ChapterReplanState
     if (thread.secret.length > 0) parts.push(`secret: ${thread.secret}`);
     if (thread.turn.length > 0) parts.push(`turn: ${thread.turn}`);
     if (thread.conclusion.length > 0) parts.push(`conclusion: ${thread.conclusion}`);
+    const castLine = renderThreadCastLine(thread);
+    if (castLine !== null) parts.push(castLine);
   }
   parts.push(`inPlay: ${thread.inPlay ? "yes" : "no"}`);
   return parts.join(" | ");
@@ -675,6 +811,14 @@ function renderChapterReplanMessages(
     state.omitKnows,
   );
   if (knowsLines.length > 0) sections.push(knowsLines.join("\n"));
+  const absentLines = renderAbsentPeopleSection(
+    input.npcs,
+    input.scene.present.map((entry) => entry.id),
+    input.openQuests,
+    input.facts,
+    state.omitAbsentPeople,
+  );
+  if (absentLines.length > 0) sections.push(absentLines.join("\n"));
   const openQuests = input.openQuests
     .filter(
       (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
@@ -722,6 +866,7 @@ function initialChapterReplanState(
     closingProseLimit: null,
     presentIdsOnly: false,
     omitKnows: false,
+    omitAbsentPeople: false,
     omitLinkedQuests: false,
     npcIdsOnly: false,
     omitThreadDetail: false,
@@ -739,6 +884,13 @@ export function fitChapterReplanMessages(
 ): PromptFitResult {
   const state = initialChapterReplanState(input, options.repair);
   const hasKnows = (input.npcs ?? []).some((npc) => npc.knows !== undefined && npc.knows.length > 0);
+  const hasAbsentPeople =
+    renderAbsentPeopleLines(
+      input.npcs,
+      input.scene.present.map((entry) => entry.id),
+      input.openQuests,
+      input.facts,
+    ).length > 0;
   const steps: PromptFitStep<ChapterReplanState>[] = [
     {
       code: "chapter_replan:drop_oldest_recap",
@@ -753,6 +905,14 @@ export function fitChapterReplanMessages(
       apply: (current) => {
         if (!hasKnows || current.omitKnows) return false;
         current.omitKnows = true;
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:omit_absent_people",
+      apply: (current) => {
+        if (!hasAbsentPeople || current.omitAbsentPeople) return false;
+        current.omitAbsentPeople = true;
         return true;
       },
     },

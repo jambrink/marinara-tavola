@@ -72,7 +72,10 @@ function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
     counters: { ...snapshot.counters },
     plan: {
       ...snapshot.plan,
-      threads: snapshot.plan.threads.map((entry) => ({ ...entry })),
+      threads: snapshot.plan.threads.map((entry) => ({
+        ...entry,
+        ...(entry.cast !== undefined ? { cast: entry.cast.map((item) => ({ ...item })) } : {}),
+      })),
     },
     npcs: snapshot.npcs.map((entry) => ({
       ...entry,

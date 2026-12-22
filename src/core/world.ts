@@ -55,6 +55,23 @@ export interface WorldCounters {
 export const PLAN_THREAD_STAGES = ["open", "turned", "finale"] as const;
 export type PlanThreadStage = (typeof PLAN_THREAD_STAGES)[number];
 
+export interface PlanThreadCast {
+  name: string;
+  reason: string;
+  npcId?: string;
+}
+
+export function clonePlanThreadCast(
+  cast: readonly PlanThreadCast[] | undefined,
+): PlanThreadCast[] | undefined {
+  if (cast === undefined) return undefined;
+  return cast.map((entry) => ({
+    name: entry.name,
+    reason: entry.reason,
+    ...(entry.npcId !== undefined ? { npcId: entry.npcId } : {}),
+  }));
+}
+
 export interface PlanThread {
   id: string;
   title: string;
@@ -64,6 +81,7 @@ export interface PlanThread {
   secret: string;
   turn: string;
   conclusion: string;
+  cast?: PlanThreadCast[];
   stage: PlanThreadStage;
   stageAct: number;
   lastPushAct: number;
@@ -551,6 +569,7 @@ const PLAN_THREAD_KEYS = [
   "secret",
   "turn",
   "conclusion",
+  "cast",
   "stage",
   "stageAct",
   "lastPushAct",
@@ -561,6 +580,7 @@ const PLAN_THREAD_KEYS = [
   "pushes",
   "inPlay",
 ] as const;
+const CAST_KEYS = ["name", "reason", "npcId"] as const;
 const NPC_KEYS = [
   "id",
   "name",
@@ -1017,6 +1037,64 @@ export function validateWorldSnapshot(
           PROBE_LIMITS.threadConclusionMax,
           recordErrors,
         );
+        let cast: PlanThreadCast[] | undefined;
+        if (raw.cast !== undefined) {
+          if (!Array.isArray(raw.cast)) {
+            recordErrors.push(issue(`${path}.cast`, "thread.cast.type", "Thread cast must be an array."));
+          } else if (raw.cast.length > PROBE_LIMITS.castMax) {
+            recordErrors.push(
+              issue(
+                `${path}.cast`,
+                "thread.cast.cap",
+                `Thread cast can hold at most ${PROBE_LIMITS.castMax} entries.`,
+              ),
+            );
+          } else {
+            const items: PlanThreadCast[] = [];
+            let castValid = true;
+            raw.cast.forEach((entry, castIndex) => {
+              const castPath = `${path}.cast[${castIndex}]`;
+              if (!isPlainObject(entry)) {
+                recordErrors.push(issue(castPath, "thread.cast.entry", "A cast entry must be an object."));
+                castValid = false;
+                return;
+              }
+              const entryErrors = unknownKeys(entry, CAST_KEYS, castPath, 16);
+              checkString(
+                entry.name,
+                `${castPath}.name`,
+                "thread.cast.name",
+                PROBE_LIMITS.castNameMax,
+                entryErrors,
+              );
+              checkString(
+                entry.reason,
+                `${castPath}.reason`,
+                "thread.cast.reason",
+                PROBE_LIMITS.castReasonMax,
+                entryErrors,
+              );
+              if (entry.npcId !== undefined) {
+                if (typeof entry.npcId !== "string" || !NPC_ID_PATTERN.test(entry.npcId)) {
+                  entryErrors.push(
+                    issue(`${castPath}.npcId`, "thread.cast.npcId", "Cast npcId must look like npc:1."),
+                  );
+                }
+              }
+              if (entryErrors.length > 0) {
+                castValid = false;
+                for (const error of entryErrors) recordErrors.push(error);
+                return;
+              }
+              items.push({
+                name: entry.name as string,
+                reason: entry.reason as string,
+                ...(entry.npcId !== undefined ? { npcId: entry.npcId as string } : {}),
+              });
+            });
+            if (castValid) cast = items;
+          }
+        }
         if (typeof raw.stage !== "string" || !(PLAN_THREAD_STAGES as readonly string[]).includes(raw.stage)) {
           recordErrors.push(
             issue(`${path}.stage`, "thread.stage", "Thread stage must be open, turned, or finale."),
@@ -1086,6 +1164,7 @@ export function validateWorldSnapshot(
             secret: raw.secret as string,
             turn: raw.turn as string,
             conclusion: raw.conclusion as string,
+            ...(cast !== undefined ? { cast } : {}),
             stage: raw.stage as PlanThreadStage,
             stageAct: raw.stageAct as number,
             lastPushAct: raw.lastPushAct as number,
@@ -2102,6 +2181,24 @@ export function validateWorldSnapshot(
   const questIds = new Set(quests.map((entry) => entry.id));
   const pressureIds = new Set(pressures.map((entry) => entry.id));
   const factIds = new Set(facts.map((entry) => entry.id));
+  for (let threadIndex = 0; threadIndex < plan.threads.length; threadIndex += 1) {
+    if (errors.length >= errorLimit) break;
+    const thread = plan.threads[threadIndex];
+    if (!thread?.cast) continue;
+    for (let castIndex = 0; castIndex < thread.cast.length; castIndex += 1) {
+      if (errors.length >= errorLimit) break;
+      const entry = thread.cast[castIndex];
+      if (entry?.npcId !== undefined && !npcIds.has(entry.npcId)) {
+        errors.push(
+          issue(
+            `plan.threads[${threadIndex}].cast[${castIndex}].npcId`,
+            "thread.cast.npc_unknown",
+            "Cast NPC does not exist.",
+          ),
+        );
+      }
+    }
+  }
   for (const quest of quests) {
     if (errors.length >= errorLimit) break;
     if (quest.giverId !== undefined && !npcIds.has(quest.giverId)) {

@@ -71,7 +71,10 @@ export function copiedOpeningPlanForTarget(target: TurnDocument): WorldPlan | nu
   if (target.kind !== "opening") return null;
   return {
     ...target.stateAfter.plan,
-    threads: target.stateAfter.plan.threads.map((thread) => ({ ...thread })),
+    threads: target.stateAfter.plan.threads.map((thread) => ({
+      ...thread,
+      ...(thread.cast !== undefined ? { cast: thread.cast.map((entry) => ({ ...entry })) } : {}),
+    })),
   };
 }
 
@@ -83,7 +86,10 @@ export function copiedChapterReplanForTarget(target: TurnDocument): ChapterRepla
     mode: copy.mode,
     plan: {
       ...copy.plan,
-      threads: copy.plan.threads.map((thread) => ({ ...thread })),
+      threads: copy.plan.threads.map((thread) => ({
+        ...thread,
+        ...(thread.cast !== undefined ? { cast: thread.cast.map((entry) => ({ ...entry })) } : {}),
+      })),
     },
     nextThreadCounter: copy.nextThreadCounter,
     closedIds: [...copy.closedIds],

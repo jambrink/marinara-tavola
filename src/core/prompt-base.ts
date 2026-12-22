@@ -19,7 +19,7 @@ export const PROMPT_SYSTEM_CAPS = Object.freeze({
   narrator: 5500,
   records: 5100,
   decision: 3850,
-  plan: 3700,
+  plan: 4200,
   replan: 3500,
   chapterReplan: 4350,
   pitch: 2000,

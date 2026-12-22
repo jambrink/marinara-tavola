@@ -266,6 +266,7 @@ interface PlanStepResult {
   salvageSummary: string | null;
   traits: CampaignTraits | null;
   traitNotices: Notice[];
+  castNotices: Notice[];
   planOption: ReducePlanInput | null;
   promptPlan: WorldPlan | null;
 }
@@ -381,6 +382,7 @@ interface PlanCallValue {
   salvageSummary: string | null;
   traits: CampaignTraits | null;
   traitNotices: Notice[];
+  castNotices: Notice[];
 }
 
 interface ReplanCallValue {
@@ -2338,7 +2340,7 @@ export class TurnPipeline {
           planCall = planStep.info;
           planOption = planStep.planOption;
           openingTraits = planStep.traits;
-          openingTraitNotices = planStep.traitNotices;
+          openingTraitNotices = [...planStep.traitNotices, ...planStep.castNotices];
           if (planStep.draft === null) throw new Error("The opening plan did not return a draft.");
           const built = openingPlanFromDraft(planStep.draft, ctx.parentSnapshot.counters.thread + 1);
           effectivePlan = built.plan;
@@ -2681,7 +2683,10 @@ export class TurnPipeline {
             semanticErrors: ValidationIssue[];
             repairIssues: ValidationIssue[];
           } => {
-        const parsed: PlanSalvageResult = parsePlanResponse(raw, { pitch: ctx.campaign.openingPlan });
+        const parsed: PlanSalvageResult = parsePlanResponse(raw, {
+          pitch: ctx.campaign.openingPlan,
+          npcs: ctx.parentSnapshot.npcs,
+        });
         if (!parsed.ok) {
           return {
             ok: false,
@@ -2698,6 +2703,7 @@ export class TurnPipeline {
             salvageSummary: parsed.salvageSummary,
             traits: parsed.traits,
             traitNotices: parsed.traitNotices,
+            castNotices: parsed.castNotices,
           },
           semanticErrors: [],
         };
@@ -2711,6 +2717,7 @@ export class TurnPipeline {
       salvageSummary: outcome.result.salvageSummary,
       traits: outcome.result.traits,
       traitNotices: outcome.result.traitNotices,
+      castNotices: outcome.result.castNotices,
       planOption: {
         mode: "opening",
         draft,
@@ -2771,6 +2778,14 @@ export class TurnPipeline {
         id: npc.id,
         name: npc.name,
         ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
+        ...(npc.want !== undefined ? { want: npc.want } : {}),
+        ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),
+      })),
+      facts: ctx.parentSnapshot.facts.map((fact) => ({
+        text: fact.text,
+        kind: fact.kind,
+        status: fact.status,
+        ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
       })),
       openQuests: ctx.parentSnapshot.quests.map((quest) => ({
         id: quest.id,
@@ -2778,6 +2793,8 @@ export class TurnPipeline {
         status: quest.status,
         ...(quest.threadId !== undefined ? { threadId: quest.threadId } : {}),
         objective: quest.objective,
+        ...(quest.giverId !== undefined ? { giverId: quest.giverId } : {}),
+        involvedIds: [...quest.involvedIds],
       })),
       recaps: history.replanRecaps,
       previousActions: history.replanPreviousActions,
@@ -2836,6 +2853,7 @@ export class TurnPipeline {
             actCount: parentPlan.actCount + 1,
             trigger,
             rules,
+            npcs: ctx.parentSnapshot.npcs,
           });
           if (!parsed.ok) {
             return {
@@ -2854,7 +2872,7 @@ export class TurnPipeline {
         planCall: { status: "replanned", trigger, model: modelInfo, failureCode: null },
         planOption: { mode: "replan", application: outcome.result.application },
         effectivePlan: outcome.result.application.plan,
-        notices: [],
+        notices: outcome.result.application.notices,
         chapterReplanCopy: null,
       };
     } catch (error) {
@@ -2895,6 +2913,14 @@ export class TurnPipeline {
         id: npc.id,
         name: npc.name,
         ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
+        ...(npc.want !== undefined ? { want: npc.want } : {}),
+        ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),
+      })),
+      facts: ctx.parentSnapshot.facts.map((fact) => ({
+        text: fact.text,
+        kind: fact.kind,
+        status: fact.status,
+        ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
       })),
       openQuests: ctx.parentSnapshot.quests.map((quest) => ({
         id: quest.id,
@@ -2902,6 +2928,8 @@ export class TurnPipeline {
         status: quest.status,
         ...(quest.threadId !== undefined ? { threadId: quest.threadId } : {}),
         objective: quest.objective,
+        ...(quest.giverId !== undefined ? { giverId: quest.giverId } : {}),
+        involvedIds: [...quest.involvedIds],
       })),
       recaps: history.replanRecaps,
       previousActions: history.replanPreviousActions,
@@ -2989,6 +3017,7 @@ export class TurnPipeline {
             counters: ctx.parentSnapshot.counters,
             actCount: currentActCount,
             rules,
+            npcs: ctx.parentSnapshot.npcs,
           });
           if (!parsed.ok) {
             return {
@@ -3050,7 +3079,7 @@ export class TurnPipeline {
         planCall: { status: "replanned", trigger: "chapter", model: modelInfo, failureCode: null },
         planOption: { mode: "chapter_replan", copy },
         effectivePlan: copy.plan,
-        notices: [],
+        notices: application.notices,
         chapterReplanCopy: copy,
       };
     } catch (error) {

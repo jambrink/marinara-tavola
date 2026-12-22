@@ -2,13 +2,15 @@ import type { ValidationIssue } from "./issues.ts";
 import { issue, isPlainObject } from "./issues.ts";
 import { FACT_KINDS, PROBE_LIMITS, THREAD_ID_PATTERN, type FactKind, type QuestStatus } from "./limits.ts";
 import { parsePlanTraits, type CampaignTraits } from "./traits.ts";
-import type { Notice } from "./notices.ts";
+import { makeNotice, type Notice } from "./notices.ts";
 import { RULES, type RulesTable } from "./rules.ts";
 import { codePointLength } from "./canonical.ts";
 import { trimAndTruncateModelText } from "./text.ts";
 import {
   emptyWorldPlan,
+  clonePlanThreadCast,
   type PlanThread,
+  type PlanThreadCast,
   type PressureMoves,
   type WorldCounters,
   type WorldPlan,
@@ -27,6 +29,7 @@ export interface PlanThreadDraft {
   secret: string;
   turn: string;
   conclusion: string;
+  cast?: PlanThreadCast[];
 }
 
 export interface PressureDraft {
@@ -51,6 +54,7 @@ export type PlanSalvageResult =
       salvageSummary: string | null;
       traits: CampaignTraits | null;
       traitNotices: Notice[];
+      castNotices: Notice[];
     }
   | { ok: false; errors: ValidationIssue[] };
 
@@ -66,6 +70,80 @@ function buildSalvageSummary(notes: string[], droppedCount: number): string | nu
   return `Plan salvage: ${parts.join("; ")}.`;
 }
 
+const CAST_NOTICE_CODE = "cast_dropped";
+
+function castNotice(path: string, message: string): Notice {
+  return makeNotice(CAST_NOTICE_CODE, path, message);
+}
+
+// Cast is lenient on every Plan-family call: invalid entries drop with debug
+// notices, extra entries drop after the first three valid ones, and an unknown
+// npcId drops only that field. A missing or invalid cast never repairs or
+// fails the call.
+function parseThreadCast(
+  raw: unknown,
+  npcIds: ReadonlySet<string>,
+  path: string,
+  notices: Notice[],
+): { present: boolean; value: PlanThreadCast[] | undefined } {
+  if (raw === undefined || raw === null) return { present: false, value: undefined };
+  if (!Array.isArray(raw)) {
+    notices.push(castNotice(`${path}.cast`, "Proposed cast was not a list and was ignored."));
+    return { present: false, value: undefined };
+  }
+  const entries: PlanThreadCast[] = [];
+  let droppedExtra = false;
+  raw.forEach((rawEntry, index) => {
+    const entryPath = `${path}.cast[${index}]`;
+    if (!isPlainObject(rawEntry)) {
+      notices.push(castNotice(entryPath, "An invalid cast entry was dropped."));
+      return;
+    }
+    if (entries.length >= PROBE_LIMITS.castMax) {
+      droppedExtra = true;
+      return;
+    }
+    const name = typeof rawEntry.name === "string" ? rawEntry.name.trim() : "";
+    if (name.length === 0 || codePointLength(name) > PROBE_LIMITS.castNameMax) {
+      notices.push(castNotice(`${entryPath}.name`, "An invalid cast name was dropped."));
+      return;
+    }
+    const reason = typeof rawEntry.reason === "string" ? rawEntry.reason.trim() : "";
+    if (reason.length === 0 || codePointLength(reason) > PROBE_LIMITS.castReasonMax) {
+      notices.push(castNotice(`${entryPath}.reason`, "An invalid cast reason was dropped."));
+      return;
+    }
+    let npcId: string | undefined;
+    if (rawEntry.npcId !== undefined && rawEntry.npcId !== null) {
+      const candidate = typeof rawEntry.npcId === "string" ? rawEntry.npcId.trim() : "";
+      if (candidate.length > 0 && npcIds.has(candidate)) {
+        npcId = candidate;
+      } else {
+        notices.push(castNotice(`${entryPath}.npcId`, "A cast NPC id was dropped."));
+      }
+    }
+    entries.push({ name, reason, ...(npcId !== undefined ? { npcId } : {}) });
+  });
+  if (droppedExtra) notices.push(castNotice(`${path}.cast`, "Extra cast entries were dropped."));
+  return { present: true, value: entries.length > 0 ? entries : undefined };
+}
+
+function sameCast(
+  left: readonly PlanThreadCast[] | undefined,
+  right: readonly PlanThreadCast[] | undefined,
+): boolean {
+  const leftLength = left?.length ?? 0;
+  const rightLength = right?.length ?? 0;
+  if (leftLength !== rightLength) return false;
+  for (let index = 0; index < leftLength; index += 1) {
+    const a = left?.[index];
+    const b = right?.[index];
+    if (!a || !b) return false;
+    if (a.name !== b.name || a.reason !== b.reason || a.npcId !== b.npcId) return false;
+  }
+  return true;
+}
+
 function parsePlanThread(
   raw: unknown,
   limits: {
@@ -77,6 +155,9 @@ function parsePlanThread(
     turn: number;
     conclusion: number;
   },
+  path: string,
+  npcIds: ReadonlySet<string>,
+  notices: Notice[],
 ): PlanThreadDraft | null {
   if (!isPlainObject(raw)) return null;
   const requiredString = (value: unknown, max: number): string | null => {
@@ -106,6 +187,7 @@ function parsePlanThread(
     const text = trimAndTruncateModelText(raw.contact, limits.contact);
     if (text.length > 0) contact = text;
   }
+  const cast = parseThreadCast(raw.cast, npcIds, path, notices).value;
   return {
     title,
     objective,
@@ -114,6 +196,7 @@ function parsePlanThread(
     secret,
     turn,
     conclusion,
+    ...(cast !== undefined ? { cast } : {}),
   };
 }
 
@@ -179,12 +262,17 @@ const PRESSURE_TEXT_LIMITS = Object.freeze({
 // the main thread and must be valid. Later invalid items are dropped and the
 // first valid pressure wins. The model must supply a non-empty opening; the
 // saved pitch stays a Plan prompt input and never fills an empty opening.
-export function parsePlanResponse(input: unknown, _options: { pitch: string }): PlanSalvageResult {
+export function parsePlanResponse(
+  input: unknown,
+  options: { pitch: string; npcs?: readonly { id: string }[] },
+): PlanSalvageResult {
   if (!isPlainObject(input)) {
     return { ok: false, errors: [issue("", "plan.type", "The plan must be a JSON object.")] };
   }
   const errors: ValidationIssue[] = [];
   const notes: string[] = [];
+  const castNotices: Notice[] = [];
+  const npcIds = new Set((options.npcs ?? []).map((entry) => entry.id));
   let droppedCount = 0;
   const rawHook =
     typeof input.hook === "string" ? trimAndTruncateModelText(input.hook, PROBE_LIMITS.planHookMax) : "";
@@ -205,7 +293,7 @@ export function parsePlanResponse(input: unknown, _options: { pitch: string }): 
     return { ok: false, errors };
   }
   const mainRaw = input.threads[0];
-  const main = parsePlanThread(mainRaw, PLAN_TEXT_LIMITS);
+  const main = parsePlanThread(mainRaw, PLAN_TEXT_LIMITS, "threads[0]", npcIds, castNotices);
   if (main === null) {
     errors.push(
       issue("threads[0]", "plan.main_invalid", "The first raw thread is the main thread and must be valid."),
@@ -215,7 +303,13 @@ export function parsePlanResponse(input: unknown, _options: { pitch: string }): 
   const threads: PlanThreadDraft[] = [main];
   const sideCandidates: PlanThreadDraft[] = [];
   for (let index = 1; index < input.threads.length; index += 1) {
-    const parsed = parsePlanThread(input.threads[index], PLAN_TEXT_LIMITS);
+    const parsed = parsePlanThread(
+      input.threads[index],
+      PLAN_TEXT_LIMITS,
+      `threads[${index}]`,
+      npcIds,
+      castNotices,
+    );
     if (parsed === null) {
       droppedCount += 1;
       continue;
@@ -271,6 +365,7 @@ export function parsePlanResponse(input: unknown, _options: { pitch: string }): 
     salvageSummary: buildSalvageSummary(notes, droppedCount),
     traits: traitsResult.traits,
     traitNotices: traitsResult.notices,
+    castNotices,
   };
 }
 
@@ -303,6 +398,7 @@ export function openingPlanFromDraft(
       secret: thread.secret,
       turn: thread.turn,
       conclusion: thread.conclusion,
+      ...(thread.cast !== undefined ? { cast: thread.cast.map((entry) => ({ ...entry })) } : {}),
       ...STARTING_PROGRESS,
     };
   });
@@ -432,6 +528,7 @@ export interface ReplanApplication {
   newIds: string[];
   closedIds: string[];
   reinsertedIds: string[];
+  notices: Notice[];
 }
 
 export type ReplanParseResult =
@@ -446,6 +543,7 @@ interface ParsedReplanThread {
   secret?: string | null;
   turn?: string | null;
   conclusion?: string | null;
+  cast?: PlanThreadCast[];
   changed: boolean;
 }
 
@@ -483,6 +581,7 @@ export function parseReplanResponse(
     actCount: number;
     trigger: ReplanTrigger;
     rules?: RulesTable;
+    npcs?: readonly { id: string }[];
   },
 ): ReplanParseResult {
   if (!isPlainObject(input)) {
@@ -499,6 +598,8 @@ export function parseReplanResponse(
     };
   }
   const errors: ValidationIssue[] = [];
+  const notices: Notice[] = [];
+  const npcIds = new Set((context.npcs ?? []).map((entry) => entry.id));
   const existingById = new Map(context.plan.threads.map((thread) => [thread.id, thread]));
   const mainOld = context.plan.mainVacant ? null : (context.plan.threads[0] ?? null);
   const seenIds = new Set<string>();
@@ -573,6 +674,10 @@ export function parseReplanResponse(
           ? old.conclusion
           : conclusion;
       const effectiveContact = contact === null || contact === undefined ? old.contact : contact;
+      const castRead = isLockedMain
+        ? { present: false, value: undefined as PlanThreadCast[] | undefined }
+        : parseThreadCast(raw.cast, npcIds, path, notices);
+      const effectiveCast = castRead.present ? castRead.value : old.cast;
       const changed =
         old.title !== title ||
         old.objective !== objective ||
@@ -580,7 +685,8 @@ export function parseReplanResponse(
         !sameOptional(old.contact, effectiveContact) ||
         old.secret !== effectiveSecret ||
         old.turn !== effectiveTurn ||
-        old.conclusion !== effectiveConclusion;
+        old.conclusion !== effectiveConclusion ||
+        !sameCast(old.cast, effectiveCast);
       parsed.push({
         existingId,
         title,
@@ -590,6 +696,7 @@ export function parseReplanResponse(
         secret: effectiveSecret,
         turn: effectiveTurn,
         conclusion: effectiveConclusion,
+        ...(effectiveCast !== undefined && effectiveCast.length > 0 ? { cast: effectiveCast } : {}),
         changed,
       });
     } else {
@@ -611,7 +718,18 @@ export function parseReplanResponse(
         );
         continue;
       }
-      parsed.push({ title, objective, lead, contact, secret, turn, conclusion, changed: true });
+      const castRead = parseThreadCast(raw.cast, npcIds, path, notices);
+      parsed.push({
+        title,
+        objective,
+        lead,
+        contact,
+        secret,
+        turn,
+        conclusion,
+        ...(castRead.value !== undefined ? { cast: castRead.value } : {}),
+        changed: true,
+      });
     }
   }
   if (errors.length > 0) return { ok: false, errors };
@@ -630,6 +748,7 @@ export function parseReplanResponse(
         secret: mainOld.secret,
         turn: mainOld.turn,
         conclusion: mainOld.conclusion,
+        ...(mainOld.cast !== undefined ? { cast: clonePlanThreadCast(mainOld.cast) } : {}),
         changed: false,
       });
       seenIds.add(mainOld.id);
@@ -671,6 +790,7 @@ export function parseReplanResponse(
       secret: old.secret,
       turn: old.turn,
       conclusion: old.conclusion,
+      ...(old.cast !== undefined ? { cast: clonePlanThreadCast(old.cast) } : {}),
       changed: false,
     });
     parsedIds.add(old.id);
@@ -734,6 +854,7 @@ export function parseReplanResponse(
       const turn = entry.turn === null || entry.turn === undefined ? old.turn : entry.turn;
       const conclusion =
         entry.conclusion === null || entry.conclusion === undefined ? old.conclusion : entry.conclusion;
+      const cast = clonePlanThreadCast(entry.cast);
       threads.push({
         id: old.id,
         title: entry.title,
@@ -743,6 +864,7 @@ export function parseReplanResponse(
         secret,
         turn,
         conclusion,
+        ...(cast !== undefined && cast.length > 0 ? { cast } : {}),
         stage: old.stage,
         stageAct: old.stageAct,
         lastPushAct: old.lastPushAct,
@@ -759,6 +881,7 @@ export function parseReplanResponse(
       nextThreadCounter += 1;
       const id = `thread:${nextThreadCounter}`;
       newIds.push(id);
+      const cast = clonePlanThreadCast(entry.cast);
       threads.push({
         id,
         title: entry.title,
@@ -768,6 +891,7 @@ export function parseReplanResponse(
         secret: entry.secret as string,
         turn: entry.turn as string,
         conclusion: entry.conclusion as string,
+        ...(cast !== undefined && cast.length > 0 ? { cast } : {}),
         ...STARTING_PROGRESS,
         addedAct: context.actCount,
       });
@@ -792,6 +916,7 @@ export function parseReplanResponse(
       newIds,
       closedIds,
       reinsertedIds,
+      notices,
     },
   };
 }
@@ -846,6 +971,7 @@ export interface ChapterReplanApplication {
   pressure: PressureDraft | null;
   pressureMissing: boolean;
   salvageSummary: string | null;
+  notices: Notice[];
 }
 
 export type ChapterReplanParseResult =
@@ -858,6 +984,7 @@ export function parseChapterReplanResponse(
     counters: WorldCounters;
     actCount: number;
     rules?: RulesTable;
+    npcs?: readonly { id: string }[];
   },
 ): ChapterReplanParseResult {
   if (!isPlainObject(input)) {
@@ -884,6 +1011,8 @@ export function parseChapterReplanResponse(
     };
   }
   const existingById = new Map(context.plan.threads.map((thread) => [thread.id, thread]));
+  const notices: Notice[] = [];
+  const npcIds = new Set((context.npcs ?? []).map((entry) => entry.id));
   const notes: string[] = [];
   let droppedCount = 0;
   const readThreadText = (
@@ -1019,6 +1148,7 @@ export function parseChapterReplanResponse(
   const newIds: string[] = [];
   let mainId: string;
   let mainThread: PlanThread;
+  const mainCast = parseThreadCast(mainRaw.cast, npcIds, "threads[0]", notices).value;
   const mainTitleText = mainTitle as string;
   const mainObjectiveText = mainObjective as string;
   const mainLeadText = mainLead as string;
@@ -1041,6 +1171,7 @@ export function parseChapterReplanResponse(
       secret: mainSecretText,
       turn: mainTurnText,
       conclusion: mainConclusionText,
+      ...(mainCast !== undefined ? { cast: mainCast } : {}),
       stage: "open",
       stageAct: context.actCount,
       lastPushAct: old.lastPushAct,
@@ -1064,6 +1195,7 @@ export function parseChapterReplanResponse(
       secret: mainSecretText,
       turn: mainTurnText,
       conclusion: mainConclusionText,
+      ...(mainCast !== undefined ? { cast: mainCast } : {}),
       ...STARTING_PROGRESS,
       stageAct: context.actCount,
       addedAct: context.actCount,
@@ -1124,6 +1256,8 @@ export function parseChapterReplanResponse(
         droppedCount += 1;
         continue;
       }
+      const castRead = parseThreadCast(raw.cast, npcIds, path, notices);
+      const effectiveCast = castRead.present ? castRead.value : old.cast;
       usedIds.add(existingId);
       threads.push({
         id: old.id,
@@ -1138,6 +1272,9 @@ export function parseChapterReplanResponse(
         secret: secret ?? old.secret,
         turn: turn ?? old.turn,
         conclusion: conclusion ?? old.conclusion,
+        ...(effectiveCast !== undefined && effectiveCast.length > 0
+          ? { cast: clonePlanThreadCast(effectiveCast) }
+          : {}),
         stage: old.stage,
         stageAct: old.stageAct,
         lastPushAct: old.lastPushAct,
@@ -1184,6 +1321,7 @@ export function parseChapterReplanResponse(
       nextThreadCounter += 1;
       const id = `thread:${nextThreadCounter}`;
       newIds.push(id);
+      const cast = parseThreadCast(raw.cast, npcIds, path, notices).value;
       threads.push({
         id,
         title,
@@ -1193,6 +1331,7 @@ export function parseChapterReplanResponse(
         secret,
         turn,
         conclusion,
+        ...(cast !== undefined ? { cast } : {}),
         ...STARTING_PROGRESS,
         addedAct: context.actCount,
       });
@@ -1252,6 +1391,7 @@ export function parseChapterReplanResponse(
       pressure,
       pressureMissing,
       salvageSummary: parts.length > 0 ? `Chapter Replan salvage: ${parts.join("; ")}.` : null,
+      notices,
     },
   };
 }

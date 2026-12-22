@@ -108,6 +108,9 @@ export const PROBE_LIMITS = Object.freeze({
   threadSecretMax: 400,
   threadTurnMax: 300,
   threadConclusionMax: 300,
+  castMax: 3,
+  castNameMax: 60,
+  castReasonMax: 200,
   pressureMoves: 4,
   pressureMoveMax: 300,
 });
