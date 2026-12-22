@@ -2702,14 +2702,14 @@ test("Narrator and Records show knows on present NPC lines only and keep it out 
   state.npcs = [
     {
       id: "npc:1",
-      name: "Isolde",
+      name: "Mara",
       knownToPlayer: true,
       status: "active",
-      knows: ["Reed's name", "the satchel proof"],
+      knows: ["Nell's name", "the ledger proof"],
     },
     {
       id: "npc:2",
-      name: "Ansel",
+      name: "Tobin",
       knownToPlayer: true,
       status: "active",
       knows: ["ABSENT_KNOWS"],
@@ -2725,7 +2725,7 @@ test("Narrator and Records show knows on present NPC lines only and keep it out 
   })
     .map((message) => message.content)
     .join("\n");
-  assert.match(narrator, /knows: Reed's name; the satchel proof/);
+  assert.match(narrator, /knows: Nell's name; the ledger proof/);
   assert.equal(narrator.includes("ABSENT_KNOWS"), false);
   const records = buildRecordsMessages({
     kind: "records",
@@ -2737,7 +2737,7 @@ test("Narrator and Records show knows on present NPC lines only and keep it out 
   })
     .map((message) => message.content)
     .join("\n");
-  assert.match(records, /knows: Reed's name; the satchel proof/);
+  assert.match(records, /knows: Nell's name; the ledger proof/);
   assert.equal(records.includes("ABSENT_KNOWS"), false);
   const decision = buildDecisionMessages({
     kind: "decision",
@@ -2748,8 +2748,8 @@ test("Narrator and Records show knows on present NPC lines only and keep it out 
   })
     .map((message) => message.content)
     .join("\n");
-  assert.equal(decision.includes("Reed's name"), false);
-  assert.equal(decision.includes("satchel proof"), false);
+  assert.equal(decision.includes("Nell's name"), false);
+  assert.equal(decision.includes("ledger proof"), false);
 });
 
 test("Narrator and Records cap total present knows text at 1,000 code points and drop oldest items first", () => {
@@ -2757,8 +2757,8 @@ test("Narrator and Records cap total present knows text at 1,000 code points and
   const first = Array.from({ length: 8 }, (_, index) => `npc1-item-${index}-${"a".repeat(110)}`);
   const second = Array.from({ length: 8 }, (_, index) => `npc2-item-${index}-${"b".repeat(110)}`);
   state.npcs = [
-    { id: "npc:1", name: "Isolde", knownToPlayer: true, status: "active", knows: first },
-    { id: "npc:2", name: "Ansel", knownToPlayer: true, status: "active", knows: second },
+    { id: "npc:1", name: "Mara", knownToPlayer: true, status: "active", knows: first },
+    { id: "npc:2", name: "Tobin", knownToPlayer: true, status: "active", knows: second },
   ];
   state.scene = { location: "River dock", presentIds: ["player", "npc:1", "npc:2"] };
   for (const text of [
@@ -2902,6 +2902,36 @@ test("Replan and chapter Replan list what people know in present, contact, and h
     assert.equal(section.split("\n").length, 9, "the header and at most 8 NPC lines");
     assert.equal(section.includes("- Person 10:"), true);
     assert.equal(section.includes("- Person 1:"), false);
+  }
+});
+
+test("the Plan-family knows section keeps every present NPC's newest item when three present NPCs have 8 long items each", () => {
+  const knowsPlan = plan();
+  const names = ["Mara", "Tobin", "Nell"];
+  const npcs = names.map((name, index) => ({
+    id: `npc:${index + 1}`,
+    name,
+    knows: Array.from({ length: 8 }, (_, itemIndex) => `${name}-${itemIndex}-${"k".repeat(110)}`),
+  }));
+  const present = [
+    { id: "player", name: "Mira" },
+    ...names.map((name, index) => ({ id: `npc:${index + 1}`, name })),
+  ];
+  for (const [builder, baseInput] of [
+    [buildReplanMessages, knowsReplanInput(npcs, knowsPlan)],
+    [buildChapterReplanMessages, knowsChapterReplanInput(npcs, knowsPlan)],
+  ]) {
+    const user = builder({ ...baseInput, scene: { location: "River dock", present } }).at(-1).content;
+    const headerIndex = user.indexOf("What people know (from records):");
+    assert.ok(headerIndex >= 0);
+    const sectionEnd = user.indexOf("\n\n", headerIndex);
+    const section = user.slice(headerIndex, sectionEnd);
+    assert.ok(codePointLength(section) <= 2000, `${codePointLength(section)} <= 2000`);
+    for (const name of names) {
+      assert.equal(section.includes(`- ${name}: knows: `), true, `${name} line stays`);
+      assert.equal(section.includes(`${name}-7-`), true, `${name} newest item stays`);
+      assert.equal(section.includes(`${name}-0-`), false, `${name} oldest item drops`);
+    }
   }
 });
 

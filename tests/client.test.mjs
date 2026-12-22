@@ -4342,29 +4342,36 @@ test("NPC correction edits and clears knows as a line list", () => {
     correctionFields("npc").some((descriptor) => descriptor.field === "knows"),
     false,
   );
+  const knowsField = correctionFields("npc", { showPlans: true }).find(
+    (descriptor) => descriptor.field === "knows",
+  );
+  assert.equal(
+    knowsField?.label,
+    "Known facts (one per line; at most 8 items, 120 characters each; clear to empty)",
+  );
   assert.equal(
     correctionFields("npc", { showPlans: true }).some((descriptor) => descriptor.field === "knows"),
     true,
   );
   const base = {
-    name: "Isolde",
+    name: "Mara",
     knownToPlayer: "true",
     role: "",
     summary: "",
     appearance: "",
     speech: "",
     status: "Calm",
-    knows: "Reed's name\nthe satchel proof",
+    knows: "Nell's name\nthe ledger proof",
   };
   assert.deepEqual(
     buildCorrectionEdit(
       "npc",
       "npc:1",
       base,
-      { ...base, knows: "Reed's name\nthe satchel proof\nBrazz's hand" },
+      { ...base, knows: "Nell's name\nthe ledger proof\nDoran's mark" },
       { showPlans: true },
     ),
-    { kind: "npc", id: "npc:1", changes: { knows: ["Reed's name", "the satchel proof", "Brazz's hand"] } },
+    { kind: "npc", id: "npc:1", changes: { knows: ["Nell's name", "the ledger proof", "Doran's mark"] } },
   );
   assert.deepEqual(buildCorrectionEdit("npc", "npc:1", base, { ...base, knows: "" }, { showPlans: true }), {
     kind: "npc",

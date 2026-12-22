@@ -328,6 +328,16 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
       const user = messages.at(-1)?.content ?? "";
       if (/Turn type:\s*opening/u.test(user)) {
         return openingRecordsReply({
+          npcs: [
+            {
+              op: "create",
+              ref: "new:npc:0",
+              name: "Ferryman",
+              knownToPlayer: true,
+              role: "Guide",
+              learned: "KNOWS_HIDDEN_TEST",
+            },
+          ],
           facts: [
             { op: "add", text: "The dock is slick.", kind: "scene" },
             { op: "add", text: "The tide is rising.", kind: "clue" },
@@ -363,6 +373,11 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   assert.equal(JSON.stringify(detail.body).includes("The dock is slick."), false);
   assert.equal(JSON.stringify(detail.body).includes("The tide is rising."), false);
   assert.equal(JSON.stringify(detail.body).includes("A lasting clue."), true);
+  assert.equal(JSON.stringify(detail.body).includes("KNOWS_HIDDEN_TEST"), false);
+  assert.equal(
+    detail.body.headTurn.stateAfter.npcs.every((npc) => !Object.hasOwn(npc, "knows")),
+    true,
+  );
 
   const normalTurn = await host.invoke("GET", `/campaigns/${campaignId}/turns/${act.turnId}`);
   assert.equal(normalTurn.status, 200);
@@ -370,6 +385,11 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   assert.equal(Object.hasOwn(normalTurn.body.turn, "model"), false);
   assert.equal(JSON.stringify(normalTurn.body).includes("HIDDEN_"), false);
   assert.equal(JSON.stringify(normalTurn.body).includes("rawOutputs"), false);
+  assert.equal(JSON.stringify(normalTurn.body).includes("KNOWS_HIDDEN_TEST"), false);
+  assert.equal(
+    normalTurn.body.turn.stateAfter.npcs.every((npc) => !Object.hasOwn(npc, "knows")),
+    true,
+  );
 
   const gmTurn = await host.invoke("GET", `/campaigns/${campaignId}/turns/${act.turnId}?gm=1`);
   assert.equal(gmTurn.status, 200);
@@ -387,6 +407,8 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   const plans = await host.invoke("GET", `/campaigns/${campaignId}/plans`);
   assert.equal(plans.status, 200, JSON.stringify(plans.body));
   assert.equal(plans.body.plan.hook, "HIDDEN_HOOK");
+  const plansNpc = plans.body.npcs.find((npc) => npc.id === "npc:1");
+  assert.deepEqual(plansNpc?.knows, ["KNOWS_HIDDEN_TEST"]);
   assert.equal(plans.body.pressures[0].moves.length, 4);
   assert.equal("nextMove" in plans.body.pressures[0], false);
   assert.equal("actorId" in plans.body.pressures[0], false);

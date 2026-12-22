@@ -1661,7 +1661,18 @@ test("Planning connection runs opening, cold Replan, no-thread Replan, and chapt
       ),
     records: (messages) =>
       /Turn type:\s*opening/u.test(lastUserOf(messages))
-        ? openingRecordsReply()
+        ? openingRecordsReply({
+            npcs: [
+              {
+                op: "create",
+                ref: "new:npc:0",
+                name: "Ferryman",
+                knownToPlayer: true,
+                role: "Guide",
+                learned: "KNOWS_CHAPTER_REPLAN",
+              },
+            ],
+          })
         : recordsReply({ recap: "Turn." }),
   });
   const host = await createHost(t, {
@@ -1761,6 +1772,11 @@ test("Planning connection runs opening, cold Replan, no-thread Replan, and chapt
   assert.deepEqual(
     chapterCalls.map((call) => call.connectionId),
     ["conn-planning", "conn-records", "conn-narrator", "conn-records"],
+  );
+  const chapterReplanPrompt = chapterCalls[0].messages.map((message) => message.content).join("\n");
+  assert.match(
+    chapterReplanPrompt,
+    /What people know \(from records\):\n- Ferryman: knows: KNOWS_CHAPTER_REPLAN/u,
   );
 });
 

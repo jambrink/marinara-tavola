@@ -1889,10 +1889,10 @@ test("backup Rule 10 refuses a back off child under a forced none check", () => 
 test("backup round-trips knows and refuses 9 items or a 121-code-point item", () => {
   const { openingTurn } = buildFixture();
   const valid = structuredClone(openingTurn);
-  valid.stateAfter.npcs[0].knows = ["Reed's name", "the satchel proof"];
+  valid.stateAfter.npcs[0].knows = ["Nell's name", "the ledger proof"];
   const validated = validateBackupEnvelope(backupFor([valid]), { sha256 });
   assert.equal(validated.ok, true, JSON.stringify(validated.errors));
-  assert.deepEqual(validated.value.turns[0].stateAfter.npcs[0].knows, ["Reed's name", "the satchel proof"]);
+  assert.deepEqual(validated.value.turns[0].stateAfter.npcs[0].knows, ["Nell's name", "the ledger proof"]);
   const nine = structuredClone(valid);
   nine.stateAfter.npcs[0].knows = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
   const nineResult = validateBackupEnvelope(backupFor([nine]), { sha256 });

@@ -606,7 +606,7 @@ test("world snapshot requires due and dueShownStoryPoint on every fact and quest
 test("world snapshot knows bounds accept 8 items of 120 code points and refuse 9 items or a 121-code-point item", () => {
   const snapshot = emptySnapshot();
   snapshot.counters.npc = 1;
-  const baseNpc = { id: "npc:1", name: "Isolde", knownToPlayer: true, status: "active" };
+  const baseNpc = { id: "npc:1", name: "Mara", knownToPlayer: true, status: "active" };
   const valid = structuredClone(snapshot);
   valid.npcs = [{ ...baseNpc, knows: Array.from({ length: 8 }, (_, index) => `${index}`.padEnd(120, "k")) }];
   const validResult = validateWorldSnapshot(valid);
@@ -645,8 +645,13 @@ test("world snapshot knows bounds accept 8 items of 120 code points and refuse 9
   assert.ok(capResult.errors.some((entry) => entry.code === "npcs.cap"));
 });
 
-test("a synthetic two-story world at the NPC cap with 8 knows items each fits the snapshot budget", () => {
-  assert.equal(RULES.caps.npcs, 70, "80 NPCs at 8 knows items each do not fit the 160,000 budget");
+test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active facts, and 100 closed-fact stubs fits the 160,000-character budget", () => {
+  // Fixture sizes: 70 NPCs with average base fields of 700 to 750 characters
+  // and 8 knows items of 40 characters each, 3 full threads, 12 quests, 12
+  // pressures, 120 active facts of 140 characters, and 100 closed facts that
+  // trim to short stubs. Before trimming the snapshot is over 160,000
+  // characters. After trimming it fits with 16 characters to spare.
+  assert.equal(RULES.caps.npcs, 70, "80 NPCs at these knows sizes do not fit the 160,000 budget");
   const itemLen = 40;
   const baseNpc = (id) => ({
     id: `npc:${id}`,
