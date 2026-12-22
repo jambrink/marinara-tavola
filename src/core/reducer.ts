@@ -1349,6 +1349,10 @@ export function reduceSnapshotResponse(
 
   const hasLinkedMainNpcPresent = (mainId: string): boolean => {
     const present = new Set(scene.presentIds);
+    const mainThread = plan.threads.find((entry) => entry.id === mainId);
+    if (mainThread?.cast?.some((entry) => entry.npcId !== undefined && present.has(entry.npcId)) === true) {
+      return true;
+    }
     return quests.some(
       (quest) =>
         quest.threadId === mainId &&

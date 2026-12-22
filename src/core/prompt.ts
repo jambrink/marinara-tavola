@@ -101,6 +101,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   "ONE THING AT A TIME",
   "- Max one new foreground person who speaks or acts per turn, named or unnamed, and one new complication, not while the last is unclear. Background crowds stay unnamed and brief.",
+  "- A person may arrive suddenly, but show why they are at that place.",
   "- Quiet turns are fine. Do not force a job, deadline, chase, or omen into a scene. Keep other hooks passive: a notice, sign, rumor, or place to visit.",
   "",
   "ANSWER THE PLAYER FIRST",
@@ -1080,6 +1081,98 @@ export interface NarratorPromptInput {
   openingScenery?: boolean;
 }
 
+export const PEOPLE_LINE_MAX_ENTRIES = 4;
+export const PUSH_ABSENT_PEOPLE_MAX = 2;
+export const PUSH_DIRECTION_TAIL =
+  "Show one concrete, perceivable opportunity or sign from this thread. If one of these people has their own reason to act now, they may bring it, and the scene shows that reason. Do not decide the player character's actions.";
+
+// People line: at most four `<name> — <reason>` entries joined by `; `, ending
+// with `. `. An empty list produces no line.
+export function peopleLineFromEntries(entries: readonly string[]): string {
+  const bounded = entries
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .slice(0, PEOPLE_LINE_MAX_ENTRIES);
+  if (bounded.length === 0) return "";
+  return `People: ${bounded.join("; ")}. `;
+}
+
+function castPeopleEntries(thread: PlanThread): string[] {
+  return (thread.cast ?? []).map((entry) => `${entry.name} — ${entry.reason}`);
+}
+
+function contactMatchesNpc(contact: string, npc: WorldNpc): boolean {
+  const normalized = contact.trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  if (normalized === npc.id.toLowerCase()) return true;
+  const name = npc.name.trim().toLowerCase();
+  return name.length > 0 && normalized.includes(name);
+}
+
+function linkedNpcIdsForThread(thread: PlanThread, snapshot: WorldSnapshot): Set<string> {
+  const ids = new Set<string>();
+  for (const entry of thread.cast ?? []) {
+    if (entry.npcId !== undefined) ids.add(entry.npcId);
+  }
+  if (thread.contact !== undefined) {
+    for (const npc of snapshot.npcs) {
+      if (contactMatchesNpc(thread.contact, npc)) ids.add(npc.id);
+    }
+  }
+  for (const quest of snapshot.quests) {
+    if (quest.threadId !== thread.id) continue;
+    if (quest.giverId !== undefined) ids.add(quest.giverId);
+    for (const id of quest.involvedIds) ids.add(id);
+  }
+  return ids;
+}
+
+function npcNumericId(id: string): number {
+  const value = Number(id.slice(id.lastIndexOf(":") + 1));
+  return Number.isFinite(value) ? value : 0;
+}
+
+// Push-only absent people: up to two absent NPCs linked to the thread through a
+// cast npcId, the thread contact, or an open quest giver or involved person.
+// NPCs already in the cast entries, or with neither want nor nextAction, are
+// skipped. Lowest NPC ID first.
+function pushAbsentPeopleEntries(thread: PlanThread, snapshot: WorldSnapshot): string[] {
+  const present = new Set(snapshot.scene.presentIds);
+  const castNpcIds = new Set<string>();
+  const castNames = new Set<string>();
+  for (const entry of thread.cast ?? []) {
+    if (entry.npcId !== undefined) castNpcIds.add(entry.npcId);
+    const folded = entry.name.trim().toLowerCase();
+    if (folded.length > 0) castNames.add(folded);
+  }
+  const linked = linkedNpcIdsForThread(thread, snapshot);
+  const candidates = snapshot.npcs
+    .filter((npc) => {
+      if (!linked.has(npc.id)) return false;
+      if (present.has(npc.id)) return false;
+      if (castNpcIds.has(npc.id)) return false;
+      const folded = npc.name.trim().toLowerCase();
+      return !(folded.length > 0 && castNames.has(folded));
+    })
+    .slice()
+    .sort((left, right) => {
+      const diff = npcNumericId(left.id) - npcNumericId(right.id);
+      return diff !== 0 ? diff : left.id.localeCompare(right.id);
+    });
+  const entries: string[] = [];
+  for (const npc of candidates) {
+    const want = npc.want?.trim() ?? "";
+    const nextAction = npc.nextAction?.trim() ?? "";
+    if (want.length === 0 && nextAction.length === 0) continue;
+    const pieces: string[] = [];
+    if (want.length > 0) pieces.push(`wants ${want}`);
+    if (nextAction.length > 0) pieces.push(`next: ${nextAction}`);
+    entries.push(`${npc.name} — ${pieces.join("; ")}`);
+    if (entries.length >= PUSH_ABSENT_PEOPLE_MAX) break;
+  }
+  return entries;
+}
+
 function directionBlock(input: NarratorPromptInput): string {
   const direction =
     input.direction ?? (input.pushThreadId ? { kind: "push" as const, threadId: input.pushThreadId } : null);
@@ -1119,7 +1212,8 @@ function directionBlock(input: NarratorPromptInput): string {
     if (!thread) {
       return "DIRECTION: Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action. If it cannot reach them here, a person or message brings it and the decision waits. End on that moment, shown in the scene. Do not list the player character's options and do not choose for them.";
     }
-    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action. If it cannot reach them here, a person or message brings it and the decision waits. End on that moment, shown in the scene. Do not list the player character's options and do not choose for them.`;
+    const peopleLine = peopleLineFromEntries(castPeopleEntries(thread));
+    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. ${peopleLine}Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action. If it cannot reach them here, a person or message brings it and the decision waits. End on that moment, shown in the scene. Do not list the player character's options and do not choose for them.`;
   }
   if (direction.kind === "world_resolves") {
     if (!thread) {
@@ -1133,20 +1227,25 @@ function directionBlock(input: NarratorPromptInput): string {
         ? "DIRECTION: Show the planned turn now through events the player character perceives. Do not decide the player character's actions."
         : "DIRECTION: Present the planned decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action. Show why each person is at this place. End on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.";
     }
+    const peopleLine = peopleLineFromEntries(castPeopleEntries(thread));
     if (direction.beat === "turn") {
-      return `DIRECTION (thread ${thread.id} — turn): ${thread.turn}. Show this change of meaning now through events the player character perceives. Do not decide the player character's actions.`;
+      return `DIRECTION (thread ${thread.id} — turn): ${thread.turn}. ${peopleLine}Show this change of meaning now through events the player character perceives. Do not decide the player character's actions.`;
     }
-    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. Present this decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action. Show why each person is at this place. End on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.`;
+    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. ${peopleLine}Present this decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action. Show why each person is at this place. End on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.`;
   }
   if (!thread) {
     return "DIRECTION: Follow the delivered story thread this turn and show one concrete, perceivable opportunity or sign without deciding the player character's actions.";
   }
-  const parts = [
+  const peopleEntries =
+    direction.kind === "push"
+      ? [...castPeopleEntries(thread), ...pushAbsentPeopleEntries(thread, input.snapshot)]
+      : castPeopleEntries(thread);
+  const peopleLine = peopleLineFromEntries(peopleEntries);
+  const headParts = [
     `DIRECTION (thread ${thread.id}): Lead: ${thread.lead}`,
     ...(thread.contact !== undefined ? [`Contact: ${thread.contact}`] : []),
-    "Show one concrete, perceivable opportunity or sign from this thread without deciding the player character's actions.",
   ];
-  return parts.join(". ");
+  return `${headParts.join(". ")}. ${peopleLine}${PUSH_DIRECTION_TAIL}`;
 }
 
 function narratorResolutionBlock(input: NarratorPromptInput): string {
