@@ -1945,6 +1945,55 @@ test("Records system text names Carrying, time, and due and stays under the 5000
   assert.equal(RECORDS_SYSTEM_TEXT.includes("total days passed"), false);
 });
 
+test("Records user message renders stored due times on open fact and quest lines only", () => {
+  const state = snapshot();
+  state.time = { day: 2, part: "morning" };
+  state.facts[0].kind = "promise";
+  state.facts[0].due = { day: 3, part: "evening" };
+  state.quests[0].due = { day: 2, part: "night" };
+  const recordsText = buildRecordsMessages({
+    kind: "records",
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    prose: "Rain falls.",
+    action: { kind: "say", text: "Ask about the debt." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(
+    recordsText.includes("- fact:1 (active, promise): text ACTIVE_SCENE_FACT (due day 3, evening)"),
+    true,
+  );
+  assert.equal(
+    recordsText.includes(
+      "- quest:1 (offered): Find a boat | Get across the river. | thread thread:1 (due day 2, night)",
+    ),
+    true,
+  );
+  const decisionText = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaign(),
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask about the debt." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(decisionText.includes("(due day "), false);
+  const plainText = buildRecordsMessages({
+    kind: "records",
+    campaign: campaign(),
+    snapshot: snapshot(),
+    opening: false,
+    prose: "Rain falls.",
+    action: { kind: "say", text: "Ask about the debt." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(plainText.includes("(due day "), false);
+});
+
 test("due direction text is exact and the Narrator Next due note lists only the soonest open unshown item", () => {
   const state = snapshot();
   state.time = { day: 2, part: "morning" };
