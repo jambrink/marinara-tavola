@@ -4270,7 +4270,7 @@ test("World tab due line lists up to three open unshown public records and omits
   };
   assert.equal(
     worldDueLine(snapshot),
-    "Due: Pay the toll. (day 2, morning); Meet the ferryman. (day 2, evening); Bring the lantern. (day 3, evening); …",
+    "Due: Pay the toll. (day 2, morning); Meet the ferryman. (day 2, evening); Bring the lantern. (day 3, evening)",
   );
   assert.equal(snapshot.facts[1].status, "closed");
   assert.equal(worldDueLine({ facts: [], quests: [] }), null);

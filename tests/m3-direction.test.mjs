@@ -24,6 +24,7 @@ import {
   worldResolvesDue,
 } from "../src/core/arcs.ts";
 import { reduceSnapshotResponse } from "../src/core/reducer.ts";
+import { copiedDirectionForTarget } from "../src/core/regenerate.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
@@ -3951,6 +3952,14 @@ test("due items survive a chapter end and due directions validate against the pa
   const direction = { kind: "due", recordKind: "fact", recordId: "fact:1" };
   const first = reduceArc(dueParent, arcResponse(), { direction });
   assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.snapshot.facts[0].dueShownStoryPoint, 6);
+
+  const failedRecords = reduceArc(dueParent, arcResponse(), {
+    direction,
+    recordsFailed: true,
+  });
+  assert.equal(failedRecords.ok, true, JSON.stringify(failedRecords));
+  assert.equal(failedRecords.snapshot.facts[0].dueShownStoryPoint, 6);
 
   const now = "2026-12-17T00:00:00.000Z";
   const model = {
@@ -4005,6 +4014,26 @@ test("due items survive a chapter end and due directions validate against the pa
   };
   const valid = validateTurnDocument(turn, { parentSnapshot: dueParent });
   assert.equal(valid.ok, true, JSON.stringify(valid.errors));
+
+  const copiedDirection = copiedDirectionForTarget(turn);
+  assert.deepEqual(copiedDirection, direction);
+  assert.notEqual(copiedDirection, direction);
+  assert.equal(
+    copiedDirectionForTarget({ ...turn, direction: { kind: "push", threadId: "thread:1" } }),
+    null,
+  );
+  const regenerationPolicy = { storedMove: null, storedDirection: copiedDirection };
+  const regenerated = reduceArc(dueParent, arcResponse(), {
+    direction: regenerationPolicy.storedDirection,
+    regeneration: {
+      copiedCheck: null,
+      storedMove: regenerationPolicy.storedMove,
+      storedDirection: regenerationPolicy.storedDirection,
+    },
+  });
+  assert.equal(regenerated.ok, true, JSON.stringify(regenerated));
+  assert.deepEqual(regenerated.snapshot, first.snapshot);
+  assert.equal(regenerated.snapshot.facts[0].dueShownStoryPoint, 6);
 
   const notDueParent = structuredClone(dueParent);
   notDueParent.time = { day: 1, part: "morning" };

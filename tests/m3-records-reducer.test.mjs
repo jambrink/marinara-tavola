@@ -3865,6 +3865,111 @@ test("fact and quest corrections set and clear due and reset the shown story poi
   }
 });
 
+test("a due quest that fires and is rescheduled in the same Records reply keeps the new due unshown", () => {
+  const parent = baseParent({
+    time: { day: 2, part: "morning" },
+    quests: [
+      {
+        id: "quest:1",
+        title: "Pay the debt",
+        kind: "side",
+        status: "active",
+        objective: "Pay it.",
+        involvedIds: [],
+        due: { day: 1, part: "evening" },
+        dueShownStoryPoint: null,
+      },
+    ],
+  });
+  const rescheduled = reduceActRaw(
+    parent,
+    records({
+      quests: [{ op: "update", id: "quest:1", changes: { due: { days: 1, part: "morning" } } }],
+    }),
+    { direction: { kind: "due", recordKind: "quest", recordId: "quest:1" } },
+  );
+  const quest = rescheduled.reduced.snapshot.quests[0];
+  assert.deepEqual(quest.due, { day: 3, part: "morning" });
+  assert.equal(quest.dueShownStoryPoint, null);
+});
+
+test("resending the same due time keeps the shown story point in Records and corrections", () => {
+  const parent = baseParent({
+    time: { day: 2, part: "morning" },
+    quests: [
+      {
+        id: "quest:1",
+        title: "Pay the debt",
+        kind: "side",
+        status: "active",
+        objective: "Pay it.",
+        involvedIds: [],
+        due: { day: 3, part: "morning" },
+        dueShownStoryPoint: 4,
+      },
+    ],
+    facts: [
+      {
+        id: "fact:1",
+        text: "Bring the lantern.",
+        kind: "promise",
+        status: "active",
+        due: { day: 3, part: "morning" },
+        dueShownStoryPoint: 4,
+      },
+    ],
+  });
+  const updated = reduceActRaw(
+    parent,
+    records({
+      quests: [{ op: "update", id: "quest:1", changes: { due: { days: 1, part: "morning" } } }],
+    }),
+  );
+  assert.deepEqual(updated.reduced.snapshot.quests[0].due, { day: 3, part: "morning" });
+  assert.equal(updated.reduced.snapshot.quests[0].dueShownStoryPoint, 4);
+
+  const corrected = applyCorrection(parent, [
+    { kind: "quest", id: "quest:1", changes: { due: { day: 3, part: "morning" } } },
+    { kind: "fact", id: "fact:1", changes: { due: { day: 3, part: "morning" } } },
+  ]);
+  assert.equal(corrected.ok, true, JSON.stringify(corrected));
+  assert.equal(corrected.snapshot.quests[0].dueShownStoryPoint, 4);
+  assert.equal(corrected.snapshot.facts[0].dueShownStoryPoint, 4);
+});
+
+test("Records drops due from a fact kind other than promise or debt and keeps the fact", () => {
+  const parent = baseParent({ time: { day: 2, part: "morning" } });
+  const outcome = reduceActRaw(
+    parent,
+    records({
+      facts: [
+        { op: "add", text: "Scene detail.", kind: "scene", due: { days: 1, part: "morning" } },
+        { op: "add", text: "A promise.", kind: "promise", due: { days: 1, part: "morning" } },
+        { op: "add", text: "A debt.", kind: "debt", due: { days: 1, part: "morning" } },
+      ],
+    }),
+  );
+  const sceneFact = outcome.reduced.snapshot.facts.find((entry) => entry.text === "Scene detail.");
+  assert.equal(sceneFact.status, "active");
+  assert.equal(sceneFact.due, null);
+  assert.ok(
+    outcome.validation.notices.some(
+      (notice) =>
+        notice.code === "records_item_dropped" &&
+        notice.path === "records.facts[0].due" &&
+        notice.message === "A due time is allowed only on a promise or debt fact and was removed.",
+    ),
+  );
+  assert.deepEqual(outcome.reduced.snapshot.facts.find((entry) => entry.text === "A promise.").due, {
+    day: 3,
+    part: "morning",
+  });
+  assert.deepEqual(outcome.reduced.snapshot.facts.find((entry) => entry.text === "A debt.").due, {
+    day: 3,
+    part: "morning",
+  });
+});
+
 function testPressure(id = "pressure:1", overrides = {}) {
   return {
     ...pressureFromDraft(
