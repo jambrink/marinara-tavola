@@ -87,6 +87,7 @@ export interface DirectionSelectionInput {
   moveDelivered: boolean;
   ancestorMoveDelivered: boolean;
   pendingMoveOffer: boolean;
+  holdAfterWin?: boolean;
   rules?: RulesTable;
 }
 
@@ -112,6 +113,7 @@ export function selectTurnDirection(input: DirectionSelectionInput): TurnDirecti
   }
   const pushWouldHappen =
     eligibleFreshAct &&
+    input.holdAfterWin !== true &&
     !input.ancestorMoveDelivered &&
     !input.pendingMoveOffer &&
     input.parentIdleActs >= rules.direction.idleActsBeforePush - 1;

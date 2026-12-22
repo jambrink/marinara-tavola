@@ -91,6 +91,8 @@ export interface DeliveredMoveInput {
   sha256?: CheckSha256 | null;
   turnKind?: MoveTurnKind;
   skipFrom?: MoveSkipFrom | null;
+  // Hold: select no new move and deliver no pending move this turn.
+  moveHold: boolean;
 }
 
 export function shouldSkipMoveSelection(input: {
@@ -111,6 +113,7 @@ export type DeliveredMoveResult =
 // move is delivered unchanged. Otherwise selection runs only when no move is
 // pending, Rules 2 does not skip it, and at least one pressure is eligible.
 export function deliveredMoveForTurn(input: DeliveredMoveInput): DeliveredMoveResult {
+  if (input.moveHold) return { ok: true, move: null, selected: false };
   if (input.parent.pendingMove !== null) {
     return { ok: true, move: clonePendingMove(input.parent.pendingMove), selected: false };
   }

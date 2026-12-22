@@ -105,11 +105,12 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "- A RESULT is established. After a PLAYER ACTION, narrate the attempt briefly, then the result; otherwise start from it. On a Back off, open with withdrawal.",
   "",
   "AGENCY AND PLAYER CONTROL",
-  "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments. Stop where the player must decide. Answer questions without setting objectives.",
+  "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments, except a cut (below). Stop where the player must decide. Answer questions without setting objectives.",
+  "- Cut: when the player character's goal is won or lost and nothing here still needs them, or they wait or repeat routine work, skip to the next moment that needs them: a due item, an arrival, a pressure, or the place or time they named. Say in a sentence or two how they get there and how much time passes. Steps one action bundles resolve as one. Between, only routine things happen: no choice, commitment, or loss for them.",
   '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters, signs, and notes may state choices directly.',
   "",
   "GROUNDING AND DIALOGUE",
-  "- Keep one place unless the player moves. Keep time, positions, and facts consistent. People who leave stay gone until they return.",
+  "- Keep one place unless the player moves or you cut. Keep time, positions, and facts consistent. People who leave stay gone until they return.",
   "- People speak plainly: short, specific, one idea at a time. No riddles or lore speeches. Keep speech near 50 words unless asked.",
   "",
   "INVESTIGATION AND AMOUNTS",
@@ -121,7 +122,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   "LENGTH AND ENDING",
   "- Ordinary turn: 40 to 200 words, more for a requested description, several speakers, or a major scene change.",
-  '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. Do not end with "What do you do?"',
+  '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. Do not end with "What do you do?" Do not end on a new obstacle to a goal the player just won.',
   "",
   "HIDDEN GM NOTES",
   "- GM notes are hidden. Never quote them or use a hidden name until it becomes public in the story.",
@@ -180,6 +181,7 @@ export const DECISION_SYSTEM_TEXT = [
   "You decide one thing only: whether the player's current action, exactly as written, needs a dice roll in this tabletop role-playing story. Return one JSON object only. Do not write story.",
   "",
   "A roll fits when the result is uncertain and either outcome would color the story.",
+  "- The stake is as far as the player's action reaches: a named goal (get in, get past, get away, win the bargain) is one stake; a named step is that step. Steps toward a goal that nothing contests, or that only carry out a secured goal, need no roll. Judge a whole goal like one step; a longer action is not harder by itself.",
   "- Questions, small talk, compliments, looking, waiting, ordinary movement, routine preparation, and requests the person would grant anyway need no roll.",
   "- Buying or paying at a posted price, and counting exact change, need no roll unless the seller is hostile, the goods are contested, or the player tries to deceive or rush someone.",
   "- A social roll needs a deliberate try to change a resisting mind (persuade, lie, bluff, threaten, bargain, charm), with an outcome that changes something, even trust, standing, a promise, information, or access. Treat an evident bluff or cover story as persuasion.",
@@ -194,8 +196,8 @@ export const DECISION_SYSTEM_TEXT = [
   "- hard: outside their skills, strong opposition, or bad conditions.",
   "- desperate: long odds that almost anyone would fail.",
   "edge: then name the one listed strength or weakness that clearly applies to this action, copied exactly, or omit it. Code shifts the tier.",
-  "Do not default to risky. For routine and easy, keep the miss small and local.",
-  'onMiss: you do not get the stake, and the situation changes: you pay a price, lose time or position, or face a new problem. Never only "nothing happens" or "try again". There is no partial success. Never undo progress earned earlier unless it is the stake.',
+  "Do not default to risky. For routine and easy, keep the miss in proportion.",
+  'onMiss: you do not get the stake, this approach closes, and the situation moves: you are driven off, held up, found out, or lose the moment while time passes or people act. Never only someone new at the same spot, "nothing happens", or "try again". There is no partial success. Never undo progress earned earlier unless it is the stake.',
   "",
   'Back off (risky, hard, desperate): allowed by default; onBackOff may say what pulling back costs. Use "none" only when the danger is already in motion and the player cannot avoid it, as when a guard has spotted you and the stake is getting away.',
   "",
@@ -213,7 +215,7 @@ export const RECORDS_SYSTEM_TEXT = [
   "- Current records are lookup labels, not public knowledge. Thread/pressure labels are GM-only.",
   "- Use exact ids for existing records; new people/quests use unique response-local new:npc:N/new:quest:N refs; code assigns ids.",
   "- knownToPlayer true when story names them; else false, name is short description. If an existing unknown person is named, set name and knownToPlayer true.",
-  "- Quest status defaults to offered; main never auto-activates. Create one only for a concrete request, job, reward, opportunity, or commitment. Max one new offered quest per turn; prefer a Lead update; threadId optional.",
+  "- Quest status defaults to offered; main never auto-activates. Create one only for a concrete request, job, reward, opportunity, or commitment. Max one new offered quest per turn; prefer a Lead update; threadId optional. An objective names the goal, not the step in hand; do not rewrite it to each step.",
   "- Fact kinds: promise: commitment; debt: favor owed; injury: lasting harm; condition: lasting state; possession: item PC holds; clue: a name, rule, or secret the player character learned that changes what they can do or believe (needs a concrete later consequence, not an about link alone); scene: the default, used for most details.",
   "- A clue linked to npc/quest lasts; else scene-scoped, closed on new scene/cap. A new person, object, place, event, or name without later use is scene even if linked. Add max two lasting facts per turn, including the opening, only for later-turn consequences. Unknown kind is scene.",
   "- In the opening, record carried items from the player description as possession facts.",
@@ -223,7 +225,7 @@ export const RECORDS_SYSTEM_TEXT = [
   "- scene {location,present,newScene?,time?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for new place/time/encounter; time {part:morning|afternoon|evening|night,days?} if prose shows time passing: part at turn end; days: nights passing this turn; omit if none.",
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
   "- Recap: 1-2 plain sentences on what changed, max 300 chars; usedComplication true only if shown.",
-  "- suggestions: 2-3 Ideas, kind say/do, unless a roll is pending. Say Ideas: text is exact first-person dialogue, max 30 words. Do Ideas: text is a short first-person action starting with I. Never put a label in text. Each Idea moves the scene: learn, commit, move, risk, or push a person; max one low-key. Use only prose, recaps, known records, Leads, Quests, player description, Carrying items; never thread labels, pressures, secrets, unknown names. Fit PC, stay distinct.",
+  "- suggestions: 2-3 Ideas, kind say/do, unless a roll is pending. Say Ideas: text is exact first-person dialogue, max 30 words. Do Ideas: text is a short first-person action starting with I. Never put a label in text. Ideas aim at goals, not steps: at least one takes the current goal to its end in one action, at most one is a single next step, and after a miss none retries the closed approach; max one low-key. Use only prose, recaps, known records, Leads, Quests, player description, Carrying items; never thread labels, pressures, secrets, unknown names. Fit PC, stay distinct.",
   "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow optional, live ids only; omit empty; no origins/reasons.",
   '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
   "- Limits: 4 ops/kind, 12 total, 3 Ideas of 240 chars. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
@@ -774,30 +776,65 @@ export function resultText(band: CheckBand, offer: Pick<CheckOffer, "onMiss">): 
 
 export function outcomeDirection(band: CheckBand): string {
   if (band === "critical_success") {
-    return "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Do not reveal a secret, resolve a quest, skip a scene, invent gear, cancel an established danger, or choose for the player.";
+    return "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Otherwise handle it as a success: carry it through and add nothing new to the way ahead. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.";
   }
-  if (band === "success") return "Achieve the stake cleanly.";
+  if (band === "success") {
+    return "Achieve the stake. Carry the action through to where the stake is secured and on to the next real decision, skipping the uneventful steps between; add nothing new to the way ahead. When the action named one step, settle that step and stop there. Do not end on a new threat to this stake.";
+  }
   if (band === "miss") {
-    return "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.";
+    return "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.";
   }
-  return "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. Show what changes, so the player has a new problem or a new way forward; do not write only a failed attempt or demand a new approach.";
+  return "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.";
 }
 
-export const NARRATOR_EARNED_EARLIER_MAX_ITEMS = 3;
-export const NARRATOR_EARNED_EARLIER_STAKE_MAX = 120;
-export const NARRATOR_EARNED_EARLIER_PREFIX = "Earned earlier (keep; do not revoke or devalue): ";
+export const NARRATOR_AFTERMATH_SUFFIX =
+  " Then, if nothing here still needs the player character, cut: say how they leave this place and how much time passes (hours, or days if nothing urgent remains), and end where they are free to act.";
+export const NARRATOR_CORNERED_SUFFIX =
+  " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. The player character keeps everything already held.";
 
-export function earnedEarlierDirectionLine(items: readonly string[] | null | undefined): string {
+export const SECURED_STAKE_MAX = 120;
+export const NARRATOR_SECURED_MAX_ITEMS = 3;
+export const NARRATOR_MISSED_MAX_ITEMS = 2;
+export const NARRATOR_SECURED_PREFIX =
+  "Secured this chapter (keep; do not take back, devalue, or threaten again unless the player character puts it at risk): ";
+export const DECISION_SECURED_PREFIX =
+  "Secured this chapter (stay won unless the player character puts them at risk again): ";
+export const NARRATOR_MISSED_PREFIX =
+  "Missed in this scene (approach closed; if the player repeats it, show it still closed, not success): ";
+export const DECISION_MISSED_PREFIX =
+  "Missed in this scene (no check on a listed approach unless the action tries a new approach or says what changed): ";
+
+function boundedStakeLine(
+  prefix: string,
+  items: readonly string[] | null | undefined,
+  maxItems: number,
+): string {
   if (!items || items.length === 0) return "";
   const bounded: string[] = [];
   for (const item of items) {
-    if (bounded.length >= NARRATOR_EARNED_EARLIER_MAX_ITEMS) break;
+    if (bounded.length >= maxItems) break;
     if (typeof item !== "string") continue;
-    const text = trimAndTruncateModelText(item, NARRATOR_EARNED_EARLIER_STAKE_MAX);
+    const text = trimAndTruncateModelText(item, SECURED_STAKE_MAX);
     if (text.length > 0) bounded.push(text);
   }
   if (bounded.length === 0) return "";
-  return `${NARRATOR_EARNED_EARLIER_PREFIX}${bounded.join("; ")}`;
+  return `${prefix}${bounded.join("; ")}`;
+}
+
+export function securedNarratorLine(items: readonly string[] | null | undefined): string {
+  return boundedStakeLine(NARRATOR_SECURED_PREFIX, items, NARRATOR_SECURED_MAX_ITEMS);
+}
+
+export function securedDecisionLine(items: readonly string[] | null | undefined): string {
+  return boundedStakeLine(DECISION_SECURED_PREFIX, items, NARRATOR_SECURED_MAX_ITEMS);
+}
+
+export function missedNarratorLine(items: readonly string[] | null | undefined): string {
+  return boundedStakeLine(NARRATOR_MISSED_PREFIX, items, NARRATOR_MISSED_MAX_ITEMS);
+}
+
+export function missedDecisionLine(items: readonly string[] | null | undefined): string {
+  return boundedStakeLine(DECISION_MISSED_PREFIX, items, NARRATOR_MISSED_MAX_ITEMS);
 }
 
 function actionLabel(kind: TurnActActionKind): string {
@@ -869,7 +906,11 @@ export interface NarratorPromptInput {
   direction?: TurnDirection | null;
   // Stakes from successful checks earlier in the current chapter, newest first.
   // Derived by the server from stored Turns on the active parent path.
-  earnedEarlier?: readonly string[] | null;
+  secured?: readonly string[] | null;
+  // Miss-band stakes inside the derived current scene window, newest first.
+  missed?: readonly string[] | null;
+  // True when the current scene window already holds a miss-band check.
+  cornered?: boolean;
   // Derived by the server from the active turn chain and plan state.
   openingScenery?: boolean;
 }
@@ -892,7 +933,7 @@ function directionBlock(input: NarratorPromptInput): string {
       closeHow.length > 0
         ? `The player character settled it: ${closeHow}${/[.!?]$/u.test(closeHow) ? "" : "."}`
         : "The player character just settled the main story.";
-    return `DIRECTION (aftermath): ${firstSentence} Show one response from the people this choice touched, and what it sets in motion. Do not reopen the decision or decide the player character's actions.`;
+    return `DIRECTION (aftermath): ${firstSentence} Show one response from the people this choice touched, and what it sets in motion. Do not reopen the decision or decide the player character's actions.${NARRATOR_AFTERMATH_SUFFIX}`;
   }
   const thread = plan.threads.find((entry) => entry.id === direction.threadId);
   if (direction.kind === "closing") {
@@ -933,25 +974,27 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
   const direction = directionBlock(input);
   const appendDirection = (text: string) => (direction ? `${text}\n\n${direction}` : text);
   const withRule = (lines: string[]) => appendDirection([NARRATOR_SECOND_PERSON_RULE, ...lines].join("\n"));
-  const earnedEarlierLine =
-    input.roll && isMissBand(input.roll.result.band) ? earnedEarlierDirectionLine(input.earnedEarlier) : "";
-  const earnedEarlierLines = earnedEarlierLine.length > 0 ? [earnedEarlierLine] : [];
+  const codeFedLines = [securedNarratorLine(input.secured), missedNarratorLine(input.missed)].filter(
+    (line) => line.length > 0,
+  );
+  const resultDirection = (band: CheckBand): string =>
+    `${outcomeDirection(band)}${input.cornered === true && isMissBand(band) ? NARRATOR_CORNERED_SUFFIX : ""}`;
   if (input.roll && input.action) {
     const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
     return withRule([
       actionLine,
       `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
-      ...earnedEarlierLines,
-      `The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
+      ...codeFedLines,
+      `The check was already rolled. Narrate the declared action and this outcome in one turn: the action happens, then this result. ${resultDirection(input.roll.result.band)} Do not mention dice.`,
     ]);
   }
   if (input.roll) {
     return withRule([
       `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
-      ...earnedEarlierLines,
-      `Narrate the outcome. ${outcomeDirection(input.roll.result.band)} Do not mention dice.`,
+      ...codeFedLines,
+      `Narrate the outcome. ${resultDirection(input.roll.result.band)} Do not mention dice.`,
     ]);
   }
   if (input.backOff) {
@@ -964,9 +1007,9 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
       const sentence = /[.!?]$/u.test(cost) ? cost : `${cost}.`;
       lines.push(`Cost of pulling back (established): ${sentence} Include it.`);
     }
-    return withRule(lines);
+    return withRule([...lines, ...codeFedLines]);
   }
-  if (!input.action) return withRule(["Continue the story."]);
+  if (!input.action) return withRule(["Continue the story.", ...codeFedLines]);
   const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
   if (input.checkOffer) {
     const lines = [
@@ -975,9 +1018,9 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
     if (input.checkOffer.backOff === "none") {
       lines.push("The danger is already in motion; the player cannot back away from it.");
     }
-    return withRule(lines);
+    return withRule([...lines, ...codeFedLines]);
   }
-  return withRule([actionLine]);
+  return withRule([actionLine, ...codeFedLines]);
 }
 
 function capNarratorTurnProse(prose: string): string {
@@ -1395,6 +1438,10 @@ export interface DecisionPromptInput {
     prose: string;
   }[];
   action: { kind: TurnActActionKind; text: string };
+  // Stakes from success-band checks earlier in the current chapter, newest first.
+  secured?: readonly string[] | null;
+  // Miss-band stakes inside the derived current scene window, newest first.
+  missed?: readonly string[] | null;
 }
 
 export interface RecordsPromptInput {
@@ -1437,6 +1484,9 @@ function renderDecisionMessages(input: DecisionPromptInput, state: SideCutState)
   const finalSections = [
     records,
     decisionTraitsLine(input.campaign.traits),
+    ...[securedDecisionLine(input.secured), missedDecisionLine(input.missed)].filter(
+      (line) => line.length > 0,
+    ),
     ...(proseLines.length > 0 ? [`Recent turns:\n${proseLines.join("\n\n")}`] : []),
     `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`,
   ];

@@ -2441,11 +2441,7 @@ function checkTurnMove(
     return null;
   }
   if (input === null) {
-    if (
-      (kind === "act" || kind === "roll" || kind === "back_off") &&
-      snapshot !== null &&
-      snapshot.pendingMove !== null
-    ) {
+    if ((kind === "roll" || kind === "back_off") && snapshot !== null && snapshot.pendingMove !== null) {
       errors.push(
         issue("move", "move.pending", "A model turn with a pending move needs a stored move resolution."),
       );

@@ -110,6 +110,8 @@ export interface ReduceSnapshotOptions {
   deliveredPushThreadId?: string | null;
   // The single direction selected after Decision, if any.
   direction?: TurnDirection | null;
+  // Hold the world move this turn: select none and deliver no pending move.
+  moveHold?: boolean;
   // Records failed: exact prose and code-owned effects commit; model ops do not.
   recordsFailed?: boolean;
 }
@@ -413,6 +415,7 @@ export function reduceSnapshotResponse(
         sha256: options.sha256 ?? null,
         turnKind: options.kind,
         skipFrom: options.skipFrom ?? null,
+        moveHold: options.moveHold === true,
       });
       if (!delivered.ok) {
         inputIssues.push(
@@ -724,7 +727,9 @@ export function reduceSnapshotResponse(
       options.kind === "opening" || options.regeneration
         ? null
         : deliveredMove === null
-          ? null
+          ? options.moveHold === true && parent.pendingMove !== null
+            ? clonePendingMove(parent.pendingMove)
+            : null
           : clonePendingMove(deliveredMove),
   };
 
