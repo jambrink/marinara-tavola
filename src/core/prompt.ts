@@ -523,7 +523,11 @@ function renderSideNotes(
     if (options.mode === "records" && !state.dropQuestLinks && quest.threadId !== undefined) {
       parts.push(`thread ${quest.threadId}`);
     }
-    lines.push(parts.join(" | "));
+    const dueSuffix =
+      options.mode === "records" && isOpenQuest(quest.status) && quest.due !== null
+        ? ` (due day ${quest.due.day}, ${quest.due.part})`
+        : "";
+    lines.push(`${parts.join(" | ")}${dueSuffix}`);
   }
   for (const pressure of snapshot.pressures) {
     if (options.mode === "records") {
@@ -551,7 +555,11 @@ function renderSideNotes(
     const details: string[] = [fact.status];
     if (fact.kind !== undefined) details.push(fact.kind);
     if (fact.aboutId !== undefined) details.push(`about ${fact.aboutId}`);
-    lines.push(`- ${fact.id} (${details.join(", ")}): text ${fact.text}`);
+    const dueSuffix =
+      options.mode === "records" && fact.status === "active" && fact.due !== null
+        ? ` (due day ${fact.due.day}, ${fact.due.part})`
+        : "";
+    lines.push(`- ${fact.id} (${details.join(", ")}): text ${fact.text}${dueSuffix}`);
   }
   return lines.join("\n");
 }
