@@ -945,15 +945,14 @@ function directionBlock(input: NarratorPromptInput): string {
       direction.recordKind === "fact"
         ? input.snapshot.facts.find((entry) => entry.id === direction.recordId)
         : input.snapshot.quests.find((entry) => entry.id === direction.recordId);
-    const due = record?.due ?? null;
-    if (!record || due === null) {
-      return "DIRECTION (due): Show the due item coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.";
+    if (!record || record.due === null) {
+      throw new Error("A due direction needs a due record from the parent snapshot.");
     }
     const text =
       direction.recordKind === "fact"
         ? (record as { text: string }).text
         : (record as { title: string }).title;
-    return `DIRECTION (due): ${text}, due day ${due.day}, ${due.part}. Show it coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.`;
+    return `DIRECTION (due): ${text}, due day ${record.due.day}, ${record.due.part}. Show it coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.`;
   }
   const thread = plan.threads.find((entry) => entry.id === direction.threadId);
   if (direction.kind === "closing") {

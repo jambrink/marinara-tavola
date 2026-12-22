@@ -1300,6 +1300,8 @@ export function reduceSnapshotResponse(
       objective: target.objective,
       involvedIds: [],
       threadId: target.id,
+      due: null,
+      dueShownStoryPoint: null,
     });
     operations.quests.push({
       op: "create",

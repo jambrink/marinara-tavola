@@ -143,8 +143,8 @@ export interface WorldQuest {
   involvedIds: string[];
   pressureId?: string;
   threadId?: string;
-  due?: WorldTime | null;
-  dueShownStoryPoint?: number | null;
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export type PressureMoves = [string, string, string, string];
@@ -171,8 +171,8 @@ export interface WorldFact {
   kind: FactKind;
   aboutId?: string;
   status: WorldFactStatus;
-  due?: WorldTime | null;
-  dueShownStoryPoint?: number | null;
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 // The move text a pressure delivers at its next filled clock segment.
@@ -229,6 +229,22 @@ export function compareWorldTime(left: WorldTime, right: WorldTime): number {
   return leftPart < rightPart ? -1 : 1;
 }
 
+export interface DueFactLike {
+  id: string;
+  text: string;
+  status: string;
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
+}
+
+export interface DueQuestLike {
+  id: string;
+  title: string;
+  status: string;
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
+}
+
 export interface DueRecord {
   recordKind: "fact" | "quest";
   recordId: string;
@@ -254,13 +270,13 @@ export function compareDueRecords(left: DueRecord, right: DueRecord): number {
 // Open records with a due time that the Narrator has not shown yet, soonest
 // first.
 export function openDueRecords(snapshot: {
-  facts: readonly WorldFact[];
-  quests: readonly WorldQuest[];
+  facts: readonly DueFactLike[];
+  quests: readonly DueQuestLike[];
 }): DueRecord[] {
   const records: DueRecord[] = [];
   for (const fact of snapshot.facts) {
-    if (fact.status !== "active" || fact.due === null || fact.due === undefined) continue;
-    if ((fact.dueShownStoryPoint ?? null) !== null) continue;
+    if (fact.status !== "active" || fact.due === null) continue;
+    if (fact.dueShownStoryPoint !== null) continue;
     records.push({
       recordKind: "fact",
       recordId: fact.id,
@@ -270,8 +286,8 @@ export function openDueRecords(snapshot: {
   }
   for (const quest of snapshot.quests) {
     if (quest.status !== "offered" && quest.status !== "active") continue;
-    if (quest.due === null || quest.due === undefined) continue;
-    if ((quest.dueShownStoryPoint ?? null) !== null) continue;
+    if (quest.due === null) continue;
+    if (quest.dueShownStoryPoint !== null) continue;
     records.push({
       recordKind: "quest",
       recordId: quest.id,
@@ -285,7 +301,7 @@ export function openDueRecords(snapshot: {
 
 // The soonest open, unshown due record at or before the given time.
 export function selectDueRecord(
-  snapshot: { facts: readonly WorldFact[]; quests: readonly WorldQuest[] },
+  snapshot: { facts: readonly DueFactLike[]; quests: readonly DueQuestLike[] },
   now: WorldTime,
 ): DueRecord | null {
   const due = openDueRecords(snapshot);
@@ -579,19 +595,20 @@ function checkOptionalString(
   checkString(value, path, code, max, errors, 1, false);
 }
 
-// Returns undefined when the key is absent, null for an explicit null, or a
-// validated due time. Older snapshots without the key stay valid.
 function checkRecordDue(
   value: unknown,
   path: string,
   code: string,
   errors: ValidationIssue[],
-): WorldTime | null | undefined {
-  if (value === undefined) return undefined;
+): WorldTime | null {
+  if (value === undefined) {
+    errors.push(issue(path, `${code}.required`, "Due is required and must be null or a valid time."));
+    return null;
+  }
   if (value === null) return null;
   if (!isPlainObject(value)) {
     errors.push(issue(path, `${code}.type`, "Due must be an object or null."));
-    return undefined;
+    return null;
   }
   const recordErrors = unknownKeys(value, TIME_KEYS, path, 16);
   if (!isIntegerInRange(value.day, TIME_DAY_MIN, TIME_DAY_MAX)) {
@@ -602,7 +619,7 @@ function checkRecordDue(
   }
   if (recordErrors.length > 0) {
     for (const entry of recordErrors) errors.push(entry);
-    return undefined;
+    return null;
   }
   return { day: value.day as number, part: value.part as TimePart };
 }
@@ -613,19 +630,24 @@ function checkDueShownStoryPoint(
   code: string,
   snapshotStoryPoint: unknown,
   errors: ValidationIssue[],
-): number | null | undefined {
-  if (value === undefined) return undefined;
+): number | null {
+  if (value === undefined) {
+    errors.push(
+      issue(path, `${code}.required`, "Due shown story point is required and must be null or a number."),
+    );
+    return null;
+  }
   if (value === null) return null;
   if (!isIntegerInRange(value, 1, 1_000_000_000)) {
     errors.push(issue(path, `${code}.invalid`, "Due shown story point must be null or a positive integer."));
-    return undefined;
+    return null;
   }
   if (
     isIntegerInRange(snapshotStoryPoint, 1, 1_000_000_000) &&
     (value as number) > (snapshotStoryPoint as number)
   ) {
     errors.push(issue(path, `${code}.future`, "Due shown story point is in the future."));
-    return undefined;
+    return null;
   }
   return value as number;
 }
@@ -1367,8 +1389,8 @@ export function validateWorldSnapshot(
           involvedIds: Array.isArray(raw.involvedIds) ? (raw.involvedIds as string[]) : [],
           ...(raw.pressureId !== undefined ? { pressureId: raw.pressureId as string } : {}),
           ...(raw.threadId !== undefined ? { threadId: raw.threadId as string } : {}),
-          ...(due !== undefined ? { due } : {}),
-          ...(dueShownStoryPoint !== undefined ? { dueShownStoryPoint } : {}),
+          due,
+          dueShownStoryPoint,
         });
       }
       pushIssues(recordErrors);
@@ -1689,8 +1711,8 @@ export function validateWorldSnapshot(
           kind: raw.kind as FactKind,
           ...(raw.aboutId !== undefined ? { aboutId: raw.aboutId as string } : {}),
           status: raw.status as WorldFactStatus,
-          ...(due !== undefined ? { due } : {}),
-          ...(dueShownStoryPoint !== undefined ? { dueShownStoryPoint } : {}),
+          due,
+          dueShownStoryPoint,
         });
       }
       pushIssues(recordErrors);

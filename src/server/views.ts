@@ -420,8 +420,8 @@ export function plansView(turn: TurnDocument): TurnPlansView {
       kind: fact.kind,
       ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
       status: fact.status,
-      due: fact.due ?? null,
-      dueShownStoryPoint: fact.dueShownStoryPoint ?? null,
+      due: fact.due,
+      dueShownStoryPoint: fact.dueShownStoryPoint,
     })),
     plan: planCopy(snapshot.plan),
     pendingMove:
@@ -523,8 +523,8 @@ function publicQuestView(quest: WorldQuest): PublicQuestView {
     ...(quest.stakes !== undefined ? { stakes: quest.stakes } : {}),
     ...(quest.giverId !== undefined ? { giverId: quest.giverId } : {}),
     involvedIds: [...quest.involvedIds],
-    due: quest.due ?? null,
-    dueShownStoryPoint: quest.dueShownStoryPoint ?? null,
+    due: quest.due,
+    dueShownStoryPoint: quest.dueShownStoryPoint,
   };
 }
 
@@ -537,8 +537,8 @@ function publicFactView(fact: WorldFact): PublicFactView {
       ? { aboutId: fact.aboutId }
       : {}),
     status: fact.status,
-    due: fact.due ?? null,
-    dueShownStoryPoint: fact.dueShownStoryPoint ?? null,
+    due: fact.due,
+    dueShownStoryPoint: fact.dueShownStoryPoint,
   };
 }
 

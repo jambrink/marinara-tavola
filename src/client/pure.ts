@@ -18,9 +18,11 @@ import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/t
 import {
   TIME_PARTS,
   carryingItems,
-  compareWorldTime,
   formatWorldTime,
+  openDueRecords,
   type CarryingFactLike,
+  type DueFactLike,
+  type DueQuestLike,
   type WorldTime,
 } from "../core/world.ts";
 import {
@@ -3041,59 +3043,13 @@ export function dueTimeLabel(time: WorldTime): string {
   return `day ${time.day}, ${time.part}`;
 }
 
-export interface WorldDueFactLike {
-  id: string;
-  text: string;
-  status: string;
-  due?: WorldTime | null;
-  dueShownStoryPoint?: number | null;
-}
-
-export interface WorldDueQuestLike {
-  id: string;
-  title: string;
-  status: string;
-  due?: WorldTime | null;
-  dueShownStoryPoint?: number | null;
-}
-
-function dueRecordNumber(id: string): number {
-  const separator = id.lastIndexOf(":");
-  const numeric = Number(id.slice(separator + 1));
-  return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
-}
-
 // One public World tab line for up to three open, unshown due records,
 // soonest first. Callers pass public snapshot records only.
 export function worldDueLine(snapshot: {
-  facts: readonly WorldDueFactLike[];
-  quests: readonly WorldDueQuestLike[];
+  facts: readonly DueFactLike[];
+  quests: readonly DueQuestLike[];
 }): string | null {
-  const items: Array<{
-    recordKind: "fact" | "quest";
-    recordId: string;
-    text: string;
-    due: WorldTime;
-  }> = [];
-  for (const fact of snapshot.facts) {
-    if (fact.status !== "active" || fact.due === null || fact.due === undefined) continue;
-    if ((fact.dueShownStoryPoint ?? null) !== null) continue;
-    items.push({ recordKind: "fact", recordId: fact.id, text: fact.text, due: fact.due });
-  }
-  for (const quest of snapshot.quests) {
-    if (quest.status !== "offered" && quest.status !== "active") continue;
-    if (quest.due === null || quest.due === undefined) continue;
-    if ((quest.dueShownStoryPoint ?? null) !== null) continue;
-    items.push({ recordKind: "quest", recordId: quest.id, text: quest.title, due: quest.due });
-  }
-  items.sort((left, right) => {
-    const timeCompare = compareWorldTime(left.due, right.due);
-    if (timeCompare !== 0) return timeCompare;
-    const leftNumber = dueRecordNumber(left.recordId);
-    const rightNumber = dueRecordNumber(right.recordId);
-    if (leftNumber !== rightNumber) return leftNumber - rightNumber;
-    return left.recordKind < right.recordKind ? -1 : left.recordKind > right.recordKind ? 1 : 0;
-  });
+  const items = openDueRecords(snapshot);
   if (items.length === 0) return null;
   const shown = items.slice(0, 3).map((item) => `${item.text} (${dueTimeLabel(item.due)})`);
   return `Due: ${shown.join("; ")}${items.length > 3 ? "; …" : ""}`;

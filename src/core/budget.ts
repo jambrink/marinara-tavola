@@ -98,6 +98,8 @@ function closedFactStub(fact: WorldFact): WorldFact {
     kind: fact.kind,
     ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
     status: "closed",
+    due: fact.due,
+    dueShownStoryPoint: fact.dueShownStoryPoint,
   };
 }
 
@@ -109,6 +111,8 @@ function closedQuestStub(quest: WorldQuest): WorldQuest {
     status: quest.status,
     objective: CLOSED_QUEST_STUB_OBJECTIVE,
     involvedIds: [],
+    due: quest.due,
+    dueShownStoryPoint: quest.dueShownStoryPoint,
   };
 }
 

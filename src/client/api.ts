@@ -461,8 +461,8 @@ export interface TurnPlansFact {
   kind: FactKind;
   aboutId?: string;
   status: "active" | "closed";
-  due?: WorldTime | null;
-  dueShownStoryPoint?: number | null;
+  due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export interface TurnPlansCarriedEvent {

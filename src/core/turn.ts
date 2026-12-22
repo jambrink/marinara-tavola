@@ -1819,7 +1819,7 @@ function checkDirection(
               (record as (typeof parent.quests)[number]).status === "active";
         if (!open) {
           recordErrors.push(issue("direction.recordId", "direction.record", "The due record is not open."));
-        } else if (record.due === null || record.due === undefined) {
+        } else if (record.due === null) {
           recordErrors.push(
             issue("direction.recordId", "direction.record", "The due record has no due time."),
           );
@@ -1829,7 +1829,7 @@ function checkDirection(
               issue("direction.recordId", "direction.record", "The due record is not due yet."),
             );
           }
-          if ((record.dueShownStoryPoint ?? null) !== null) {
+          if (record.dueShownStoryPoint !== null) {
             recordErrors.push(
               issue("direction.recordId", "direction.record", "The due record was already shown."),
             );
