@@ -142,7 +142,7 @@ Each thread has three hidden fields:
 
 Every new or revised thread states the player character's personal stake in its player-safe objective. The stake is drawn from the setup: something the player character wants, owes, fears, or lost.
 
-Each thread can also list 0 to 3 people in its `cast`. Each person has a `name`, a `reason`, and an optional `npcId`. The reason says where the person is in this stretch of the story and why. Code trims the name and reason, drops invalid entries with a hidden GM notice, and keeps the first 3 valid entries. Code keeps `npcId` only when that NPC exists. A missing or invalid cast never fails the Plan. The main thread cast stays fixed until the next chapter. A side thread cast changes with its own text. The Narrator receives one People line with up to 4 entries in the thread turn, conclusion, closing, and push directions. The line is omitted when there are no entries. A push adds up to 2 absent linked people with their own want or next action to that line.
+Each thread can also list 0 to 3 people in its `cast`. Each person has a `name`, a `reason`, and an optional `npcId`. The reason says where the person is in this stretch of the story and why. Code trims the name and reason, drops invalid entries with a hidden GM notice, and keeps the first 3 valid entries. Code turns a bare numeric `npcId` into `npc:<n>`. Code keeps `npcId` only when that NPC exists and the cast name matches the NPC name. A missing or invalid cast never fails the Plan. The main thread cast stays fixed until the next chapter. A side thread cast changes with its own text. The Narrator receives one People line with up to 4 entries in the thread turn, conclusion, closing, and push directions. The line is omitted when there are no entries. A push adds up to 2 absent linked people with their own want or next action to that line.
 
 Code owns all plan IDs, clocks, cadence, and arc stages.
 
@@ -306,7 +306,7 @@ When a pressure triggers, its consequence is shown once on-page through the next
 
 Records can set a pressure dormant only when the story clearly sets the threat aside. Dormant pauses the threat briefly. A pressure that Records sets dormant returns to active on the next scene change or after 6 fresh acts. Its clock does not change. Rolls and Back off do not count as acts. A pressure that you set dormant with Correct stays dormant until you change it.
 
-A third idle act can deliver a soft push toward a live thread. Code selects the thread by rotation. The push shows the thread lead and contact, the thread People line, and up to 2 absent linked people with open business. The Narrator shows one concrete opportunity or sign from the thread. If one of those people has a reason to act now, they may bring it, and the scene shows that reason. The Narrator does not decide your actions. A main thread that reaches two pushes resets to zero instead of ending a chapter.
+A third idle act can deliver a soft push toward a live thread. Code selects the thread by rotation. The push shows the thread lead and contact, the thread People line, and up to 2 absent linked people with open business. A person links through a cast `npcId`, the thread contact, or an open linked quest. Closed quests do not link a push person. The Narrator shows one concrete opportunity or sign from the thread. If one of those people has a reason to act now, they may bring it, and the scene shows that reason. The Narrator does not decide your actions. A main thread that reaches two pushes resets to zero instead of ending a chapter.
 
 ## Chapters
 
