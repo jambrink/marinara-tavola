@@ -39,7 +39,7 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - Records accepts a plain-text Idea string with a `Say:` or `Do:` prefix and reads its kind and text. An invalid prefix or empty text drops the Idea with a notice. Object Ideas still work.
 - Records, Replan, and chapter Replan accept a bare numeric thread id only when the exact `thread:N` id exists. A matching value becomes `thread:N` with a normalization notice. An unknown numeric id still drops or fails validation as before.
 - When the main thread is in the finale stage, the Records user message adds one sentence that asks for `finaleHow` when the prose settles the main thread: one sentence of at most 200 characters that says what the player character chose. `finaleHow` is an optional top-level Records key.
-- System message caps are Narrator 5,500, Records 4,500, Decision 3,850, and Plan 3,700 characters. The Replan and chapter Replan caps stay at 3,500.
+- System message caps are Narrator 5,500, Records 5,000, Decision 3,850, and Plan 3,700 characters. The Replan and chapter Replan caps stay at 3,500.
 
 ### Director close, aftermath, and world fallback
 
@@ -53,14 +53,27 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - The chapter card adds `choice`. Play and History show **You chose: <text>** under **Chapter N complete** when `closeHow` is non-null. The line is omitted when `closeHow` is null.
 - `plan.finaleIdleActs` replaces `plan.closingOpportunities`. It is an integer from 0 to 4. It counts consecutive idle fresh acts after the closing direction. An idle fresh act has an applied Records result, no check offer, no delivered pressure move, no main-thread progress, and no present NPC linked to the main thread. Main-thread progress or a present main-linked NPC resets it to zero. A Records failure, a check offer, a Roll, or a Back off leaves it unchanged.
 - At `finaleIdleActs` 4, the next eligible fresh act carries `world_resolves`. The world makes the decision without the player character, and the chapter ends at once.
-- Direction priority on an eligible fresh act is pressure trigger, aftermath, closing, world_resolves, main beat, then ordinary push.
+- Direction priority on an eligible fresh act is pressure trigger, aftermath, closing, world_resolves, due, main beat, then ordinary push.
 - GM notes on the World tab and History show **Finale idle acts** instead of **Closing opportunities**. The plans response includes `closeHow`.
 - Backup import refuses a Replan on a turn whose parent has a pending chapter end. It requires a chapter end to clear `pendingChapterEnd`. It requires a closed main thread to have a pending chapter end or a chapter end. Historical thread operations treat a player close like a pending-check close.
+
+### Things come due
+
+- Records can set a due time on a promise or debt fact, a quest, or a quest update. The prompt adds the `due` line and adds `due` to the fact add, quest create, and quest update shapes. The Records system cap is now 5,000 characters.
+- Records returns `due` as `{days, part}`. `days` is an integer from 0 to 30. `part` is morning, afternoon, evening, or night. Code converts the value to an absolute `{ day, part }` time from the turn-end world time after the same turn's `scene.time` applies.
+- A due time drops with a debug notice and no public notice when it is not valid, is more than 30 days ahead, or is earlier than the turn end. The rest of the fact or quest operation still applies. The Turn never fails for a dropped due time.
+- Facts and quests store `due` and `dueShownStoryPoint`. Both values can be null. A quest update or a correction that changes `due` resets `dueShownStoryPoint` to null. Corrections for facts and quests can set or clear `due` with a day and a part.
+- The `due` direction kind fires on an eligible fresh act with no check offer. It fires when an open record is due at or before the parent world time and `dueShownStoryPoint` is null. An open record is an active fact, or an offered or active quest. Overdue records count. The oldest due time fires first, then the lower ID, one per turn. The hold after a win does not block it. A chapter end does not clear a due time on a record that stays open. A missed due item never fails a quest.
+- The due direction text is `DIRECTION (due): <fact text or quest title>, due day <d>, <part>. Show it coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.`
+- Firing stamps `dueShownStoryPoint` with the Turn story point in the reducer, so replay and regeneration give the same snapshot. Regeneration reuses the stored due direction. The Turn validator checks the record in the parent snapshot: the record must exist, be open, be due at or before the parent time, and have a null `dueShownStoryPoint`. Backup import uses the same path.
+- The Narrator scene notes add `Next due: <text>, day <d>, <part>` for the soonest open, unshown due fact or quest. The line is omitted when no item is due.
+- The World tab adds one line: `Due: <text> (day 3, evening); …`. It lists up to three open, unshown public records, soonest first, and omits the line when none exists. It uses public snapshot records only, so closed facts and other GM-only records stay out.
+- Facts and quests show their due time on their cards. The fact and quest correction forms add **Due day (optional)** and **Due part (choose None to clear)**.
 
 ### Versions and backups
 
 - Package version is 0.3.0-beta.9.
-- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. Turns add the `aftermath` direction. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
+- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. Facts and quests add nullable `due` and `dueShownStoryPoint` fields. Turns add the `aftermath` and `due` directions. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
 - The platform proof scripted flows cover the d20 targets, the natural note, the removal of the partial band, the World traits line, the quoted Say line, the check target in History, backup format 13, refusal of format 12 and 0.3.0-beta.2 format 4, and traits in the backup.
 
 ## 0.3.0-beta.8
