@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Planning Connection for the Story pitch and hidden story plan, and a separate Records Connection. A slow, careful model is fine for the Planning Connection. A fast, inexpensive model is recommended for the Records Connection. Neither Connection needs to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times for promises and quests, Records reliability changes, the player Say line, memory of what people know, and thread casts with reasons. It uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 12 saves and backups from 0.3.0-beta.8 and version 11 saves from 0.3.0-beta.7 are unsupported.
+Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times for promises and quests, Records reliability changes, the player Say line, memory of what people know, thread casts with reasons, and finite stories of 2 to 4 chapters. It uses save version 14 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 13 saves and backups from earlier 0.3.0-beta.9 builds, version 12 saves and backups from 0.3.0-beta.8, and version 11 saves from 0.3.0-beta.7 are unsupported.
 
 ## What you can do
 
@@ -12,7 +12,7 @@ Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four
 - Review a **Story pitch** before turn 1. Approve and start, save it without starting, request a new pitch, or edit setup. You can also type your own Story pitch.
 - Start a durable opening from a saved Story pitch. Reload the page or restart the Engine without losing committed campaign progress.
 - Follow a hidden story plan with live threads and one active pressure. Offered quests appear under **Leads**; active quests stay under **Quests**.
-- Reach a story arc on the main thread, then a finale the player decides. An early Records close waits for the turn beat or the finale. A player close at the finale opens one aftermath turn that shows the response to your choice. The chapter card then shows what you chose. If the main thread stays live for four consecutive idle fresh acts after the closing direction, the world resolves the decision without the player character. Main thread closure ends a chapter with a plain chapter card, public recaps, and a save point named `Chapter N`. The next chapter starts from a chapter Replan with a new main thread that grows from the last decision, and a new pressure.
+- Reach a story arc on the main thread, then a finale the player decides. An early Records close waits for the turn beat or the finale. A player close at the finale opens one aftermath turn that shows the response to your choice. The chapter card then shows what you chose. If the main thread stays live for four consecutive idle fresh acts after the closing direction, the world resolves the decision without the player character. Main thread closure ends a chapter with a plain chapter card, public recaps, and a save point named `Chapter N`. The next chapter starts from a chapter Replan with a new main thread that grows from the last decision, and a new pressure. A story runs for 2 to 4 chapters. The opening Plan chooses the length. In the final chapter, the story reaches its answer. The chapter card then says **Story complete**, and your next action starts a new story in the same world.
 - Choose an optional **Planning model (optional)** for the Story pitch and the hidden story plan, and an optional **Records model (optional)** for checks, records, and Ideas. Both default to **Same as Narrator**.
 - Play with Say and Do actions. Each fresh action runs a Check decision call, a Narrator call, and a Records call. On a Say act, your words appear as the first quoted line above the story. An opening starts with a Plan call, and a fresh act can run a Replan or chapter Replan call under **Planning the story**. The Story pitch and Plan-family calls use the Planning Connection.
 - Checks have five tiers: Routine, Easy, Risky, Hard, and Desperate. All checks roll one d20. The tiers need 3, 6, 11, 14, or 17 or higher. Routine and Easy checks roll at once and show the dice line in the turn. Risky, Hard, and Desperate checks show a panel before you roll. The panel shows your action, the tier, the d20 target, the stake, and separate **Success** and **Miss** rows with whole percentages and the miss text. It can also show what backing off costs. A forced check shows only Roll. There is no partial success band and no cost text. Check text addresses you as **you**.
@@ -68,10 +68,10 @@ Published packages and release notes are available from [GitHub Releases](https:
 
 ### Upgrade from 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x
 
-Tavola 0.3.0-beta.9 uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open, render, migrate, or import saves or backups from Tavola 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x. **Older saves and backups, including version 12, are unsupported.**
+Tavola 0.3.0-beta.9 uses save version 14 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open, render, migrate, or import saves or backups from Tavola 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x, or earlier 0.3.0-beta.9 builds. **Older saves and backups, including version 13 and version 12, are unsupported.**
 
 - Campaigns made with an older save version appear in **Campaigns** as **Made with an older Tavola. Not supported.** Tavola does not change them. Select **Remove** to delete the campaign, its Progress, and its Turns. Remove has a confirmation step.
-- Tavola refuses backups in formats 1 through 12. The import shows an error and writes nothing.
+- Tavola refuses backups in formats 1 through 13. The import shows an error and writes nothing.
 - To keep an older campaign, stay on the older Tavola version and keep that Engine data. An older backup is not usable in 0.3.0-beta.9.
 - Campaigns made with a newer Tavola appear as **Made with a newer Tavola.** They stay read-only in this release.
 
@@ -121,7 +121,8 @@ A fresh opening runs one **Plan** step on the Planning connection and then Narra
 
 Plan writes:
 
-- a hidden hook.
+- a hidden hook: the story's central question and its answer. The final chapter's conclusion reveals the answer.
+- a story length from 2 to 4 chapters. The main thread's turn and conclusion lead to the answer. Later chapters pay it off and do not deepen it.
 - one opening situation with the exact spot where the player character starts.
 - the concrete reason they are at that spot.
 - the first sign of the main thread that they can see or hear from there.
@@ -274,7 +275,7 @@ The campaign tabs contain different parts of the current state:
 
 - **People** shows NPCs and their current status. An unnamed NPC shows its description followed by **(name not known)**. Its **Correct** form has a **Player knows the name** Yes/No select. With GM notes on, each NPC also shows its **Knows** line, and the correction form adds a **Known facts** box with one item per line, at most 8 items of 120 characters each. Clear the box to empty the list. Corrections trim each item, collapse whitespace runs to one space, and skip repeats that differ only by case. The NPC record cap is 70.
 - **Quests** shows offered quests under **Leads** and other quests under **Quests**.
-- **World** shows the scene, the in-world time, the Carrying list, the character traits line, and a **Due** line when an open public record has a due time.
+- **World** shows the scene, the in-world time, the story line, the Carrying list, the character traits line, and a **Due** line when an open public record has a due time. While a story runs, the story line reads `Story N · Chapter M of K`. When the story has ended, it reads `Story N complete. Your next action starts a new story.`
 - **Facts** shows established facts, including possessions and debts. Public Facts hides closed scene facts. Scene facts close at a new scene or after eight active scene facts. At chapter end, Tavola keeps the newest 40 active lasting clue facts. At the active fact cap of 120, Tavola closes the oldest active scene fact. For a lasting fact when no scene fact exists, it closes the oldest active lasting clue.
 - **History** shows turns, versions, branches, and save points.
 
@@ -318,12 +319,18 @@ If the main thread stays live after the closing direction, code counts idle fres
 
 On chapter end:
 
-- Code increments the chapter number and records the chapter card: **Chapter N complete**, up to four public recaps from the chapter's first, turn, conclusion, and closing acts, and, for a player close, **You chose: <text>**. No thread titles appear.
+- Code increments the chapter number, keeps the story counters, and records the chapter card: **Story N · Chapter M**, up to four public recaps from the chapter's first, turn, conclusion, and closing acts, and, for a player close, **You chose: <text>**. When the chapter is the last chapter of the story, the card adds **Story complete** and **The world goes on. Your next action starts a new story.** No thread titles appear.
+- When the final chapter of a story ends, the chapter Replan does not run. The story is complete. The chapter card marks the end, and the World tab shows **Story N complete. Your next action starts a new story.**
+- On the final story chapter, the aftermath direction says that the story ends. It asks for the answer to the hook through the people the choice touched and what it sets in motion. It then asks for a cut forward when nothing here still needs you. A world resolution on the final chapter, and a deferred chapter end that Roll, Back off, or an instant check resolves, adds a `STORY END` line to the Narrator final block. The line asks for the answer to the hook through what happens now and the people it touches.
 - Active pressures, triggered pressures, and pressures that Records set dormant become resolved. A pressure that you set dormant with Correct stays dormant. A pending move is dropped with a notice. Active clue facts linked to a quest of the closed main thread close. If more than 40 lasting clue facts remain active, the oldest lasting clues close to keep the newest 40. The notice shows the total number of closed clue facts. Scene-scoped clues and other fact kinds do not close in this trim.
 - Tavola tries to add a save point named `Chapter N`. If the save-point list is full or the save conflicts, the turn still commits and a notice says the chapter save point was not saved.
 - History marks the chapter end on the turn.
 
-On the next fresh act, one chapter Replan runs on the Planning connection with the closing turn prose and recap, the NPCs present in the chapter, the what-people-know section, and the absent-people section. It sets new thread casts, selects a new main thread, may reuse an in-play side thread at `open`, revises or drops sides, and adds one new pressure. The chapter starts at `open` with a fresh stage clock. Missing pressure leaves the chapter with no new pressure and shows a notice.
+On the next fresh act, one chapter Replan runs on the Planning connection with the closing turn prose and recap, the NPCs present in the chapter, the what-people-know section, the absent-people section, the story phase line, and the choices you made so far in this story. The phase line says how many chapters the story has and whether this is the final chapter. It sets new thread casts, selects a new main thread, may reuse an in-play side thread at `open`, revises or drops sides, and adds one new pressure. The chapter starts at `open` with a fresh stage clock. Missing pressure leaves the chapter with no new pressure and shows a notice.
+
+The chapter Replan can rewrite the story hook to the current truth in 1 to 400 characters. The new text states what is answered, what is still open, and only times still ahead. It never adds a new open question. If the hook is missing or invalid, the old hook stays and a hidden GM notice appears. Cold Replan cannot change the hook.
+
+The chapter Replan can end an in-play side thread with a one-line, player-safe outcome of at most 160 characters. Each omitted or listed in-play side thread closes. The turn shows a public notice: `Left behind: <title>: <outcome>`, or `Left behind: <title>.` without an outcome. An invalid entry is ignored with a hidden GM notice.
 
 Use **Correct** on a record to fix its stored fields. A correction does not call a model.
 
@@ -373,7 +380,7 @@ Open the **Settings** tab to edit the campaign fields, edit character traits, ch
 
 Select **Export backup** in **Setup** for a draft campaign. Select **Export backup** in **Settings** for a started campaign. Tavola downloads a JSON backup file. To import it, open **Campaigns** and select **Import campaign**.
 
-Tavola 0.3.0-beta.9 exports and imports backup format 13. It refuses backup formats 1 through 12 with a message and writes nothing.
+Tavola 0.3.0-beta.9 exports and imports backup format 14. It refuses backup formats 1 through 13 with a message and writes nothing.
 
 A backup file contains hidden GM state, including the Story plan, character traits, pitch history, pressures, NPC plans and knows lists, pre-rolled checks, stored dice, world moves, world time, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Export clears the saved Planning, Records, and Narrator connection ids. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
 
@@ -402,8 +409,8 @@ Tavola permits one active turn job per campaign. Wait for the job or cancel it b
 - **The story moved:** review the current head before you send again.
 - **Records were not updated:** the story is saved. Use Correct in People, Quests, or Facts, or regenerate the turn in History.
 - **Cancel is hidden or refused:** the story is written and records are saving. Wait for the turn to finish.
-- **Old campaign not supported:** Tavola 0.3.0-beta.9 does not open campaigns made with older save versions, including 0.3.0-beta.8 and version 12. Select Remove to delete one, or return to the older Tavola version if you need the old campaign.
-- **Old backup refused:** Tavola 0.3.0-beta.9 does not import backups in formats 1 through 12. Format 12 backups from 0.3.0-beta.8 and older format backups are refused.
+- **Old campaign not supported:** Tavola 0.3.0-beta.9 does not open campaigns made with older save versions, including 0.3.0-beta.8, version 13, and version 12. Select Remove to delete one, or return to the older Tavola version if you need the old campaign.
+- **Old backup refused:** Tavola 0.3.0-beta.9 does not import backups in formats 1 through 13. Format 13, format 12 backups from 0.3.0-beta.8, and older format backups are refused.
 - **Story pitch missing:** enter a Story pitch in Edit setup, or select Continue to pitch to generate one. An opening needs a saved, non-empty Story pitch.
 - **Story pitch locked:** the opening already committed. The Story pitch cannot change after the opening.
 - **Stored data is not valid:** Tavola cannot open or change the campaign. Select Remove to delete it. Do not edit Engine documents by hand. Report the problem to the server administrator.

@@ -2,9 +2,9 @@
 
 ## 0.3.0-beta.9
 
-This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times, Records reliability changes, the player Say line, memory of what people know, and thread casts with reasons.
+This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times, Records reliability changes, the player Say line, memory of what people know, thread casts with reasons, and finite stories of 2 to 4 chapters.
 
-**Save compatibility:** Tavola 0.3.0-beta.9 uses save version 13 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.8 or any older saves and backups, including version 12 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 12 with an older-version message and writes nothing. There is no migration.
+**Save compatibility:** Tavola 0.3.0-beta.9 uses save version 14 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not support 0.3.0-beta.8 or any older saves and backups, including version 13 and version 12 saves. Older campaigns and their Progress, Turns, and snapshots appear as **Made with an older Tavola. Not supported.** Select **Remove** to delete them. Tavola refuses backup formats 1 through 13 with an older-version message and writes nothing. There is no migration.
 
 ### Checks and character traits
 
@@ -95,11 +95,27 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - The knows section in Replan and chapter Replan treats a resolved thread cast entry in the same tier as a thread contact. `plan.finaleIdleActs` also resets when a present NPC resolves from a main-thread cast entry.
 - `PROBE_LIMITS` adds `castMax` 3, `castNameMax` 60, and `castReasonMax` 200. Snapshot validation and backup import enforce the cast bounds and the NPC link. Backup refuses 4 entries, a 61-code-point name, a 201-code-point reason, and an unknown `npcId`.
 
+### Finite stories
+
+- World snapshot plan adds required `story` (integer at least 1), `storyStartChapter` (1 to `chapter`), and `storyChapters` (2 to 4). The empty plan holds `story: 1`, `storyStartChapter: 1`, and `storyChapters: 3`. The story chapter is `chapter - storyStartChapter + 1`. The global chapter never resets.
+- The opening Plan returns optional `storyChapters`. A value that is not an integer from 2 to 4 gives 3. The Plan system text defines the hook as the story's central question and its answer, adds the `storyChapters` shape field, and adds the `storyChapters` rule. The Plan system text is 4,114 characters against the 4,200 cap.
+- Chapter Replan system text may rewrite `hook` (1 to 400 code points). A missing, empty, or invalid hook keeps the old hook with the debug `chapter_hook_ignored` notice. Cold Replan cannot edit the hook.
+- Chapter Replan system text may return `dropped` entries with an `id` and a one-line, player-safe `outcome` of at most 160 code points. Every omitted or listed in-play side thread closes. The Replan turn adds a public `thread_left_behind` notice: `Left behind: <title>: <outcome>` or `Left behind: <title>.`. The whole notice fits 300 characters. An invalid entry, such as an id that is not an in-play side thread or a thread that is also returned, is ignored with the debug `chapter_dropped_ignored` notice.
+- Chapter Replan user messages add the story phase line. The non-final line is `Chapter <m> of <n> in this story: the new main thread answers part of the hook.` The final line is `Final chapter of this story (<m> of <n>): the new main thread's conclusion answers the hook, and its secret is the hook's answer.` The message also adds `Choices so far in this story: chapter <m>: <choice>; …` from chapter cards' `choice` values in the current story, and omits it when none exist.
+- The Chapter Replan system text is 4,287 characters against the 4,350 cap.
+- On the final story chapter, the `aftermath` direction says `DIRECTION (story end): <first sentence> This ends the story. Show the answer to its central question (<hook>) through the people this choice touched and what it sets in motion. Then, if nothing here still needs the player character, cut forward: say where they go and how much time passes (days are fine), and end on a quiet moment where they are free to act. Do not start a new problem or decide the player character's actions.`
+- On the final story chapter, `world_resolves`, and a deferred chapter end resolved by Roll, Back off, or an instant-check act, the Narrator final block adds `STORY END: This turn ends the story. Show the answer to its central question (<hook>) through what happens now and the people it touches. Do not start a new problem or decide the player character's actions.` Regeneration derives the same text from the same parent.
+- The chapter Replan does not run when the story has ended.
+- Chapter cards add required `story`, `storyChapter`, and `storyEnd`. Play and History show `Story <n> · Chapter <m>`. When `storyEnd` is true, they also show **Story complete** and **The world goes on. Your next action starts a new story.**
+- The World tab adds a story line. While a story runs it shows `Story <n> · Chapter <m> of <k>`. When the story has ended, it shows `Story <n> complete. Your next action starts a new story.` It never shows chapter k+1 of k.
+- Backup checks that `storyEnd` matches `storyChapter >= storyChapters` and that the chapter card matches the chapter-end story counters.
+- The platform proof `backup` flow checks format 14 export and import and refuses format 13 and 0.3.0-beta.2 format 4.
+
 ### Versions and backups
 
 - Package version is 0.3.0-beta.9.
-- Save version 13 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 13 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. World snapshot plan threads add the optional `cast` list. World snapshot NPC records add the optional `knows` list. Turns add the `aftermath` and `due` directions, and NPC operations carry an optional `learned` text. Facts and quests add nullable `due` and `dueShownStoryPoint` fields. Chapter cards add the bounded nullable `choice` field. Backup format 13 carries these fields. There is no compatibility code.
-- The platform proof scripted flows cover the d20 targets, the natural note, the removal of the partial band, the World traits line, the quoted Say line, the check target in History, backup format 13, refusal of format 12 and 0.3.0-beta.2 format 4, and traits in the backup.
+- Save version 14 is shared by Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 14 only. Campaign adds the nullable `traits` field. Check offers add `baseTier` and `edge` and drop `costAt` and `onCost`. World snapshot plan adds the nullable `closeHow` field, the required `story`, `storyStartChapter`, and `storyChapters` fields, and replaces `closingOpportunities` with `finaleIdleActs` from 0 to 4. World snapshot plan threads add the optional `cast` list. World snapshot NPC records add the optional `knows` list. Turns add the `aftermath` and `due` directions, and NPC operations carry an optional `learned` text. Facts and quests add nullable `due` and `dueShownStoryPoint` fields. Chapter cards add `story`, `storyChapter`, `storyEnd`, and the bounded nullable `choice` field. Backup format 14 carries these fields. There is no compatibility code.
+- The platform proof scripted flows cover the d20 targets, the natural note, the removal of the partial band, the World traits line, the quoted Say line, the check target in History, backup format 14, refusal of format 13 and 0.3.0-beta.2 format 4, and traits in the backup.
 
 ## 0.3.0-beta.8
 
