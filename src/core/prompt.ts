@@ -776,10 +776,10 @@ export function resultText(band: CheckBand, offer: Pick<CheckOffer, "onMiss">): 
 
 export function outcomeDirection(band: CheckBand): string {
   if (band === "critical_success") {
-    return "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Otherwise handle it as a success: carry it through and add nothing new to the way ahead. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.";
+    return "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Otherwise handle it as a success: carry it through to where the stake is secured and end there, with no new question, doubt, demand, or threat about it. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.";
   }
   if (band === "success") {
-    return "Achieve the stake. Carry the action through to where the stake is secured and on to the next real decision, skipping the uneventful steps between; add nothing new to the way ahead. When the action named one step, settle that step and stop there. Do not end on a new threat to this stake.";
+    return "Achieve the stake. Carry the action through to where the stake is secured, skipping the uneventful steps between, and end there. When the action named one step, settle that step and stop there. Add no new question, doubt, demand, or threat about what was won, and nothing new in the way. No other character moves the player character or chooses for them.";
   }
   if (band === "miss") {
     return "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.";
@@ -790,7 +790,7 @@ export function outcomeDirection(band: CheckBand): string {
 export const NARRATOR_AFTERMATH_SUFFIX =
   " Then, if nothing here still needs the player character, cut: say how they leave this place and how much time passes (hours, or days if nothing urgent remains), and end where they are free to act.";
 export const NARRATOR_CORNERED_SUFFIX =
-  " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. The player character keeps everything already held.";
+  " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. No ally moves the player character or chooses the way out for them; only the stated miss does. The player character keeps everything already held.";
 
 export const SECURED_STAKE_MAX = 120;
 export const NARRATOR_SECURED_MAX_ITEMS = 3;

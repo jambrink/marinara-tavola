@@ -54,7 +54,7 @@ const MISSED_NARRATOR_PREFIX =
 const MISSED_DECISION_PREFIX =
   "Missed in this scene (no check on a listed approach unless the action tries a new approach or says what changed): ";
 const CORNERED_SUFFIX =
-  " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. The player character keeps everything already held.";
+  " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. No ally moves the player character or chooses the way out for them; only the stated miss does. The player character keeps everything already held.";
 
 const seedFor = (tail) => tail.padStart(32, "0");
 
