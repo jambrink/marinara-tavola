@@ -13,7 +13,7 @@ import {
 } from "../src/core/plan.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { fitSnapshotToBudget } from "../src/core/budget.ts";
-import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
+import { canonicalJson, canonicalJsonLength, codePointLength } from "../src/core/canonical.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { applyCorrection } from "../src/core/correction.ts";
 import { actOutcome, checkTierFields, openingOutcome } from "./core-helpers.mjs";
@@ -4317,6 +4317,29 @@ test("Records learned appends to knows, ignores case-insensitive repeats, keeps 
   );
   assert.deepEqual(spaced.reduced.snapshot.npcs[0].knows, ["one", "two", "first line second line"]);
   assert.equal(spaced.reduced.operations.npcs[0].changes.learned, "first line second line");
+
+  const longSentence =
+    "The ferryman watched the stranger carry the ledger across the dock, and the lock keeper called the old night watchman, before the bell.";
+  const cutSentence =
+    "The ferryman watched the stranger carry the ledger across the dock, and the lock keeper called the old night watchman";
+  const shortened = reduceActRaw(
+    parent,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { learned: longSentence } }] }),
+  );
+  assert.deepEqual(shortened.reduced.snapshot.npcs[0].knows, ["one", "two", cutSentence]);
+  assert.equal(shortened.reduced.operations.npcs[0].changes.learned, cutSentence);
+  assert.ok(codePointLength(cutSentence) <= 120, "the cut value fits the Turn bound");
+  assert.equal(
+    longSentence.startsWith(`${cutSentence}, `),
+    true,
+    "the cut ends at a word boundary and trims the comma",
+  );
+  assert.ok(
+    shortened.validation.notices.some(
+      (notice) =>
+        notice.code === "records_item_normalized" && notice.path === "records.npcs[0].changes.learned",
+    ),
+  );
 
   const seven = baseParent({
     counters: { npc: 1, quest: 10, pressure: 0, fact: 20, thread: 3 },

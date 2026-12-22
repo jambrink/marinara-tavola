@@ -2697,7 +2697,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   assert.equal(chapterLines[differentIndex - 1], knowsRule);
 });
 
-test("Narrator and Records show knows on present NPC lines only and keep it out of the decision prompt", () => {
+test("Narrator and Records show knows on present and named NPC lines and keep it out of the decision prompt", () => {
   const state = snapshot();
   state.npcs = [
     {
@@ -2752,7 +2752,156 @@ test("Narrator and Records show knows on present NPC lines only and keep it out 
   assert.equal(decision.includes("ledger proof"), false);
 });
 
-test("Narrator and Records cap total present knows text at 1,000 code points and drop oldest items first", () => {
+test("Narrator and Records show knows for an absent NPC named in the action or parent prose", () => {
+  const state = snapshot();
+  state.npcs = [
+    { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active" },
+    {
+      id: "npc:2",
+      name: "Mara Quell",
+      knownToPlayer: true,
+      status: "active",
+      knows: ["the ledger proof"],
+    },
+  ];
+  state.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  const build = (actionText, parentProse = "") => ({
+    narrator: buildNarratorMessages({
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      recentTurns:
+        parentProse.length > 0
+          ? [{ storyPoint: 4, action: { kind: "do", text: "Wait." }, prose: parentProse, recap: "" }]
+          : [],
+      action: { kind: "say", text: actionText },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+    records: buildRecordsMessages({
+      kind: "records",
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      prose: "Rain falls.",
+      parentProse,
+      action: { kind: "say", text: actionText },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+    decision: buildDecisionMessages({
+      kind: "decision",
+      campaign: campaign(),
+      snapshot: state,
+      recentTurns: [{ storyPoint: 4, action: null, prose: parentProse }],
+      action: { kind: "say", text: actionText },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+  });
+  const fromAction = build("Ask Mara about the ledger.");
+  for (const text of [fromAction.narrator, fromAction.records]) {
+    assert.match(text, /Mara Quell[^\n]*knows: the ledger proof/u);
+  }
+  assert.equal(fromAction.decision.includes("the ledger proof"), false);
+  const fromProse = build("Wait.", "Mara Quell crosses the dock.");
+  for (const text of [fromProse.narrator, fromProse.records]) {
+    assert.match(text, /Mara Quell[^\n]*knows: the ledger proof/u);
+  }
+  assert.equal(fromProse.decision.includes("the ledger proof"), false);
+});
+
+test("knows matching uses whole words, full names, and a first word of at least 3 letters", () => {
+  const state = snapshot();
+  state.npcs = [
+    { id: "npc:1", name: "Ann", knownToPlayer: true, status: "active", knows: ["ANN_SECRET"] },
+    { id: "npc:2", name: "Mara Quell", knownToPlayer: true, status: "active", knows: ["MARA_SECRET"] },
+    { id: "npc:3", name: "Al Brook", knownToPlayer: true, status: "active", knows: ["AL_SECRET"] },
+  ];
+  state.scene = { location: "River dock", presentIds: ["player"] };
+  const texts = (actionText, parentProse = "") => [
+    buildNarratorMessages({
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      recentTurns:
+        parentProse.length > 0
+          ? [{ storyPoint: 4, action: { kind: "do", text: "Wait." }, prose: parentProse, recap: "" }]
+          : [],
+      action: { kind: "say", text: actionText },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+    buildRecordsMessages({
+      kind: "records",
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      prose: "Rain falls.",
+      parentProse,
+      action: { kind: "say", text: actionText },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+  ];
+  for (const text of texts("Check the Annex and the planned route.", "The panel is intact.")) {
+    assert.equal(text.includes("ANN_SECRET"), false);
+    assert.equal(text.includes("MARA_SECRET"), false);
+    assert.equal(text.includes("AL_SECRET"), false);
+  }
+  for (const text of texts("Ask ANN about the dock.", "Mara watches.")) {
+    assert.match(text, /knows: ANN_SECRET/u);
+    assert.match(text, /knows: MARA_SECRET/u);
+    assert.equal(text.includes("AL_SECRET"), false);
+  }
+  for (const text of texts("Ask Al about the dock.")) {
+    assert.equal(text.includes("AL_SECRET"), false);
+  }
+  for (const text of texts("Ask Al Brook about the dock.")) {
+    assert.match(text, /knows: AL_SECRET/u);
+  }
+});
+
+test("knows cap drops named NPC items before present NPC items", () => {
+  const state = snapshot();
+  const presentItems = Array.from({ length: 8 }, (_, index) => `present-${index}-${"p".repeat(50)}`);
+  const namedItems = Array.from({ length: 8 }, (_, index) => `named-${index}-${"n".repeat(100)}`);
+  state.npcs = [
+    { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active", knows: presentItems },
+    { id: "npc:2", name: "Mara Quell", knownToPlayer: true, status: "active", knows: namedItems },
+  ];
+  state.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  for (const text of [
+    buildNarratorMessages({
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "say", text: "Ask Mara about the dock." },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+    buildRecordsMessages({
+      kind: "records",
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      prose: "Rain falls.",
+      action: { kind: "say", text: "Ask Mara about the dock." },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+  ]) {
+    assert.match(text, /present-0-/u);
+    assert.match(text, /named-7-/u);
+    assert.equal(text.includes("named-0-"), false);
+    const knowsTexts = [...text.matchAll(/knows: ([^\n]*)/gu)].map((match) => match[1]);
+    const total = knowsTexts.reduce((sum, entry) => sum + codePointLength(entry), 0);
+    assert.ok(total <= 1000, `${total} <= 1000`);
+  }
+});
+
+test("Narrator and Records cap total knows text at 1,000 code points and drop oldest items first", () => {
   const state = snapshot();
   const first = Array.from({ length: 8 }, (_, index) => `npc1-item-${index}-${"a".repeat(110)}`);
   const second = Array.from({ length: 8 }, (_, index) => `npc2-item-${index}-${"b".repeat(110)}`);
