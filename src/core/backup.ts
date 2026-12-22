@@ -947,6 +947,18 @@ export function validateBackupEnvelope(
           "Pending move deliveries must stay within the rules bound.",
         );
       }
+      if (
+        node.kind === "act" &&
+        turn.move === null &&
+        pending !== null &&
+        (parentSnapshot.pendingMove === null || !sameCanonical(pending, parentSnapshot.pendingMove))
+      ) {
+        add(
+          `turns[${index}].stateAfter.pendingMove`,
+          "backup.move_delivery",
+          "A held act must carry the parent pending move unchanged.",
+        );
+      }
     }
 
     // Rule 12: stored budgets. Schema, caps, and normal Turn budgets were

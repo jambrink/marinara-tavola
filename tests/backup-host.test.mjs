@@ -13,6 +13,7 @@ import {
   createHost,
   decisionCheckReply,
   decisionReply,
+  fixedUuidSequence,
   openCampaign,
   openingRecordsReply,
   progressIdFor,
@@ -268,6 +269,88 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
     .map((record) => record.id);
   assert.equal(importedTurnIds.includes(target.turnId), false);
   assert.equal(importedTurnIds.includes(regen.turnId), false);
+});
+
+test(`format ${SAVE_VERSION} backup round-trips a held act carrying a pending move`, async (t) => {
+  const take = (queue) => {
+    let index = 0;
+    return () => queue[Math.min(index++, queue.length - 1)];
+  };
+  const chat = scriptedChat({
+    decision: take([
+      decisionReply(null),
+      decisionReply(null),
+      decisionReply(null),
+      decisionReply(null),
+      decisionCheckReply({ tier: "easy", stake: "Win it", onMiss: "It closes." }),
+    ]),
+    records: take([
+      openingRecordsReply(),
+      recordsReply({ recap: "One.", advanced: ["thread:1"] }),
+      recordsReply({ recap: "Two." }),
+      recordsReply({ recap: "Three." }),
+      recordsReply({ recap: "Four." }),
+      recordsReply({ recap: "Five." }),
+    ]),
+  });
+  const source = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => "0000000000000000000000000000000a", randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(source);
+  const sourceId = created.campaign.id;
+  const opened = await openCampaign(source, sourceId);
+  let head = opened;
+  const turns = [];
+  for (let index = 0; index < 5; index += 1) {
+    const act = await commitAct(source, sourceId, `req-held-${index + 1}`, head.requestId, {
+      kind: "do",
+      text: `Act ${index + 1}.`,
+    });
+    turns.push(source.documents.peek(act.turnId).data);
+    head = act;
+  }
+  const held = turns[4];
+  const carried = turns[3].stateAfter.pendingMove;
+  assert.ok(["success", "critical_success"].includes(held.roll.band));
+  assert.notEqual(carried, null, "the parent holds a pending move");
+  assert.equal(held.move, null, "the held act stores no move");
+  assert.deepEqual(held.stateAfter.pendingMove, carried, "the held act carries the pending move");
+
+  const exported = await source.invoke("GET", `/campaigns/${sourceId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  const exportedHeld = envelope.turns.find((turn) => turn.requestId === "req-held-5");
+  const exportedParent = envelope.turns.find((turn) => turn.requestId === "req-held-4");
+  assert.equal(exportedHeld.move, null);
+  assert.deepEqual(exportedHeld.stateAfter.pendingMove, exportedParent.stateAfter.pendingMove);
+
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedHeld = importedTurns.find((turn) => turn.requestId === "req-held-5");
+  const importedParent = importedTurns.find((turn) => turn.requestId === "req-held-4");
+  assert.equal(importedHeld.move, null);
+  assert.deepEqual(importedHeld.stateAfter.pendingMove, importedParent.stateAfter.pendingMove);
+
+  const mismatch = structuredClone(envelope);
+  mismatch.turns.find((turn) => turn.requestId === "req-held-5").stateAfter.pendingMove.text =
+    "A different move.";
+  const rejected = await createHost(t, { "conn-1": {} });
+  rejected.documents.resetCalls();
+  const response = await rejected.invoke("POST", "/campaigns/import", mismatch);
+  assert.equal(response.status, 400, JSON.stringify(response.body));
+  assert.equal(response.body.error, "invalid_backup");
+  assert.equal(
+    response.body.issues.some((issue) => issue.code === "backup.move_delivery"),
+    true,
+    JSON.stringify(response.body.issues),
+  );
+  assert.deepEqual(writeCounts(rejected.documents), { create: 0, update: 0, remove: 0 });
 });
 
 test(`format ${SAVE_VERSION} backup round-trips an instant act with Ideas and a forced pending check`, async (t) => {
