@@ -3599,6 +3599,54 @@ test("push adds up to two absent linked people with their own business, avoids d
     true,
   );
   assert.equal(cappedText.includes("Giver Person — wants Collect the toll. "), false);
+
+  const closedQuestPlan = plan({
+    actCount: 10,
+    threads: [
+      planThread("thread:1"),
+      planThread("thread:2", { inPlay: true, lead: "The side lead", contact: undefined }),
+    ],
+  });
+  const closedQuestText = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: {
+      ...snapshot(),
+      plan: closedQuestPlan,
+      npcs: [
+        { id: "npc:1", name: "Present One", knownToPlayer: true, status: "active" },
+        {
+          id: "npc:2",
+          name: "Failed Person",
+          knownToPlayer: true,
+          status: "active",
+          want: "Failed want",
+        },
+      ],
+      quests: [
+        {
+          id: "quest:1",
+          title: "Old work",
+          kind: "side",
+          status: "failed",
+          objective: "Try.",
+          giverId: "npc:2",
+          involvedIds: [],
+          threadId: "thread:2",
+          due: null,
+          dueShownStoryPoint: null,
+        },
+      ],
+      scene: { location: "River dock", presentIds: ["player", "npc:1"] },
+    },
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: closedQuestPlan,
+    pushThreadId: "thread:2",
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(closedQuestText.includes("Failed Person —"), false);
 });
 
 test("Replan and chapter Replan render thread cast and the Absent people section in NPC ID order", () => {
