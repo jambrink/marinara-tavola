@@ -3405,9 +3405,10 @@ export class TurnPipeline {
       }
     }
     // Hold after a win derives from the parent story Turn, skipping corrections.
+    // The opening Turn never counts as a win.
     let holdAfterWin = false;
     const holdAncestor = skipAncestor(ctx.pathNodes, ctx.parentId);
-    if (holdAncestor !== null) {
+    if (holdAncestor !== null && holdAncestor.kind !== "opening") {
       const holdTurn = await readTurnForHistory(holdAncestor.turnId);
       if (holdTurn !== null) {
         const successRoll = holdTurn.roll !== null && isSuccessBand(holdTurn.roll.band);
