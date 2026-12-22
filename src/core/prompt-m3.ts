@@ -32,6 +32,7 @@ export const PLAN_SYSTEM_TEXT = [
   '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
   "- pressures has zero or one entry. Its name is at most 80 characters, goal and sign are at most 300, consequence is at most 400, and moves has four escalating strings of at most 300 characters each.",
   "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
+  "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.",
   "- traits (opening only): {strengths:[2-3 short labels], weakness?} from the player description only, such as charm, stealth, trickery. No numbers.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
@@ -50,6 +51,7 @@ export const REPLAN_SYSTEM_TEXT = [
   "- Use recent recaps and actions to follow the player's interest. Preserve established secrets and events.",
   "- Keep the existing main thread first. Its title, secret, turn, and conclusion stay unchanged. Retain every in-play side thread; an omitted side is restored.",
   "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.",
+  "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.",
   "- When the eligibility reason is cold, retain by id every protected thread listed in the input.",
   "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
   "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
@@ -69,9 +71,11 @@ export const CHAPTER_REPLAN_SYSTEM_TEXT = [
   '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
   "- Grow the next chapter from the closing prose and recap and the NPCs present in the chapter. Choose fresh stakes that fit what the player did.",
   "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.",
+  "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.",
   "- The new main thread is a different problem that grows from the consequence of the last decision, not the open decision of the closing scene.",
   "- pressures has zero or one entry. Its name is at most 80 characters, goal and sign are at most 300, consequence is at most 400, and moves has four escalating strings of at most 300 characters each. Give one new pressure, or omit it when the chapter has no new pressure.",
   "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
+  "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.",
   "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
   "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
@@ -240,6 +244,75 @@ export interface ReplanPromptPresent {
   name?: string | null;
 }
 
+export interface KnowsPromptNpc {
+  id: string;
+  name?: string | null;
+  knows?: readonly string[];
+}
+
+export const PLAN_KNOWS_SECTION_HEADER = "What people know (from records):";
+export const PLAN_KNOWS_MAX_NPCS = 8;
+export const PLAN_KNOWS_MAX_CODE_POINTS = 2000;
+
+function npcNumericId(id: string): number {
+  const value = Number(id.slice(id.lastIndexOf(":") + 1));
+  return Number.isFinite(value) ? value : 0;
+}
+
+// Order: present NPCs first, then NPCs named in a thread contact, then the
+// highest NPC id. Only NPCs with a knows list appear. The section keeps the
+// header and the newest items of each line within 2,000 code points.
+function renderPlanKnowsSection(
+  npcs: readonly KnowsPromptNpc[] | undefined,
+  presentIds: readonly string[],
+  threads: readonly PlanThread[],
+  omitKnows: boolean,
+): string[] {
+  if (omitKnows || !npcs) return [];
+  const present = new Set(presentIds);
+  const contacts = threads
+    .map((thread) => thread.contact?.trim().toLowerCase() ?? "")
+    .filter((entry) => entry.length > 0);
+  const contactMatch = (npc: KnowsPromptNpc): boolean => {
+    const id = npc.id.toLowerCase();
+    const name = npc.name?.trim().toLowerCase() ?? "";
+    return contacts.some((contact) => contact === id || (name.length > 0 && contact.includes(name)));
+  };
+  const selected = npcs
+    .filter((npc) => npc.knows !== undefined && npc.knows.length > 0)
+    .map((npc) => ({
+      npc,
+      tier: present.has(npc.id) ? 0 : contactMatch(npc) ? 1 : 2,
+    }))
+    .sort((left, right) => {
+      if (left.tier !== right.tier) return left.tier - right.tier;
+      return npcNumericId(right.npc.id) - npcNumericId(left.npc.id);
+    })
+    .slice(0, PLAN_KNOWS_MAX_NPCS)
+    .map((entry) => entry.npc);
+  if (selected.length === 0) return [];
+  const lines: string[] = [PLAN_KNOWS_SECTION_HEADER];
+  let length = codePointLength(PLAN_KNOWS_SECTION_HEADER);
+  for (const npc of selected) {
+    const label =
+      npc.name !== undefined && npc.name !== null && npc.name.trim().length > 0 ? npc.name : npc.id;
+    const prefix = `- ${label}: knows: `;
+    const items = npc.knows ?? [];
+    const kept: string[] = [];
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index] as string;
+      const line = `${prefix}${[item, ...kept].join("; ")}`;
+      if (length + 1 + codePointLength(line) > PLAN_KNOWS_MAX_CODE_POINTS) break;
+      kept.unshift(item);
+    }
+    if (kept.length === 0) continue;
+    const line = `${prefix}${kept.join("; ")}`;
+    lines.push(line);
+    length += 1 + codePointLength(line);
+  }
+  return lines.length > 1 ? lines : [];
+}
+
 export interface ReplanPromptQuest {
   id: string;
   title: string;
@@ -254,6 +327,7 @@ export interface ReplanPromptInput {
   trigger: ReplanTrigger;
   protectedThreadIds?: readonly string[];
   scene: { location: string; present: readonly ReplanPromptPresent[] };
+  npcs?: readonly KnowsPromptNpc[];
   openQuests: readonly ReplanPromptQuest[];
   recaps: readonly { storyPoint: number; recap: string }[];
   previousActions?: readonly { kind: TurnActActionKind; text: string }[];
@@ -265,6 +339,7 @@ interface ReplanState {
   recaps: { storyPoint: number; recap: string }[];
   previousActions: { kind: TurnActActionKind; text: string }[];
   presentIdsOnly: boolean;
+  omitKnows: boolean;
   omitLinkedQuests: boolean;
   sideSecretsRemoved: boolean;
   mainSecretRemoved: boolean;
@@ -329,6 +404,13 @@ function renderReplanMessages(input: ReplanPromptInput, state: ReplanState): Pro
     state.presentIdsOnly ? entry.id : entry.name ? `${entry.id}: ${entry.name}` : entry.id,
   );
   sections.push(`Scene: ${input.scene.location}\nPresent: ${present.join(", ") || "(none)"}`);
+  const knowsLines = renderPlanKnowsSection(
+    input.npcs,
+    input.scene.present.map((entry) => entry.id),
+    input.plan.threads,
+    state.omitKnows,
+  );
+  if (knowsLines.length > 0) sections.push(knowsLines.join("\n"));
   const openQuests = input.openQuests
     .filter(
       (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
@@ -371,6 +453,7 @@ function initialReplanState(input: ReplanPromptInput, repair?: PromptBuildOption
     recaps: input.recaps.slice(-4).map((entry) => ({ ...entry })),
     previousActions: (input.previousActions ?? []).slice(-2).map((entry) => ({ ...entry })),
     presentIdsOnly: false,
+    omitKnows: false,
     omitLinkedQuests: false,
     sideSecretsRemoved: false,
     mainSecretRemoved: false,
@@ -390,12 +473,21 @@ export function fitReplanMessages(
   options: PromptBuildOptions = {},
 ): PromptFitResult {
   const state = initialReplanState(input, options.repair);
+  const hasKnows = (input.npcs ?? []).some((npc) => npc.knows !== undefined && npc.knows.length > 0);
   const steps: PromptFitStep<ReplanState>[] = [
     {
       code: "replan:drop_oldest_recap",
       apply: (current) => {
         if (current.recaps.length === 0) return false;
         current.recaps.shift();
+        return true;
+      },
+    },
+    {
+      code: "replan:omit_knows",
+      apply: (current) => {
+        if (!hasKnows || current.omitKnows) return false;
+        current.omitKnows = true;
         return true;
       },
     },
@@ -485,6 +577,7 @@ export interface ChapterReplanPromptInput {
   closing: { prose: string; recap: string };
   chapterNpcs: readonly ChapterReplanPromptNpc[];
   scene: { location: string; present: readonly ReplanPromptPresent[] };
+  npcs?: readonly KnowsPromptNpc[];
   openQuests: readonly ReplanPromptQuest[];
   recaps: readonly { storyPoint: number; recap: string }[];
   previousActions?: readonly { kind: TurnActActionKind; text: string }[];
@@ -497,6 +590,7 @@ interface ChapterReplanState {
   previousActions: { kind: TurnActActionKind; text: string }[];
   closingProseLimit: number | null;
   presentIdsOnly: boolean;
+  omitKnows: boolean;
   omitLinkedQuests: boolean;
   npcIdsOnly: boolean;
   omitThreadDetail: boolean;
@@ -554,6 +648,13 @@ function renderChapterReplanMessages(
     state.presentIdsOnly ? entry.id : entry.name ? `${entry.id}: ${entry.name}` : entry.id,
   );
   sections.push(`Scene: ${input.scene.location}\nPresent: ${present.join(", ") || "(none)"}`);
+  const knowsLines = renderPlanKnowsSection(
+    input.npcs,
+    input.scene.present.map((entry) => entry.id),
+    input.plan.threads,
+    state.omitKnows,
+  );
+  if (knowsLines.length > 0) sections.push(knowsLines.join("\n"));
   const openQuests = input.openQuests
     .filter(
       (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
@@ -600,6 +701,7 @@ function initialChapterReplanState(
     previousActions: (input.previousActions ?? []).slice(-2).map((entry) => ({ ...entry })),
     closingProseLimit: null,
     presentIdsOnly: false,
+    omitKnows: false,
     omitLinkedQuests: false,
     npcIdsOnly: false,
     omitThreadDetail: false,
@@ -616,12 +718,21 @@ export function fitChapterReplanMessages(
   options: PromptBuildOptions = {},
 ): PromptFitResult {
   const state = initialChapterReplanState(input, options.repair);
+  const hasKnows = (input.npcs ?? []).some((npc) => npc.knows !== undefined && npc.knows.length > 0);
   const steps: PromptFitStep<ChapterReplanState>[] = [
     {
       code: "chapter_replan:drop_oldest_recap",
       apply: (current) => {
         if (current.recaps.length === 0) return false;
         current.recaps.shift();
+        return true;
+      },
+    },
+    {
+      code: "chapter_replan:omit_knows",
+      apply: (current) => {
+        if (!hasKnows || current.omitKnows) return false;
+        current.omitKnows = true;
         return true;
       },
     },

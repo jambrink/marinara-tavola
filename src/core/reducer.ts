@@ -448,7 +448,10 @@ export function reduceSnapshotResponse(
   const recordsFailed = options.recordsFailed === true;
   const counters: WorldCounters = { ...parent.counters };
   let plan: WorldPlan = clonePlan(parent.plan);
-  const npcs: WorldNpc[] = parent.npcs.map((entry) => ({ ...entry }));
+  const npcs: WorldNpc[] = parent.npcs.map((entry) => ({
+    ...entry,
+    ...(entry.knows !== undefined ? { knows: [...entry.knows] } : {}),
+  }));
   const quests: WorldQuest[] = parent.quests.map((entry) => ({
     ...entry,
     involvedIds: [...entry.involvedIds],
@@ -856,6 +859,7 @@ export function reduceSnapshotResponse(
           ...(op.want !== undefined ? { want: op.want } : {}),
           ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
           ...(op.status !== undefined ? { status: op.status } : {}),
+          ...(op.learned !== undefined ? { learned: op.learned } : {}),
         };
         operations.npcs.push(created);
         npcs.push({
@@ -869,6 +873,7 @@ export function reduceSnapshotResponse(
           ...(op.want !== undefined ? { want: op.want } : {}),
           ...(op.nextAction !== undefined ? { nextAction: op.nextAction } : {}),
           status: op.status ?? "active",
+          ...(op.learned !== undefined ? { knows: [op.learned] } : {}),
         });
       } else {
         const target = remap(idMap, op.id) as string;
@@ -880,6 +885,17 @@ export function reduceSnapshotResponse(
         const updated: ValidatedNpcUpdate = { op: "update", id: target, changes: { ...op.changes } };
         for (const [key, value] of Object.entries(op.changes)) {
           if (value === undefined) continue;
+          if (key === "learned") {
+            const learned = (value as string).trim();
+            if (learned.length === 0) continue;
+            const existing = record.knows ?? [];
+            const lower = learned.toLowerCase();
+            if (!existing.some((item) => item.trim().toLowerCase() === lower)) {
+              const next = [...existing, learned];
+              record.knows = next.slice(-PROBE_LIMITS.knowsMax);
+            }
+            continue;
+          }
           (record as unknown as Record<string, unknown>)[key] = value;
         }
         operations.npcs.push(updated);

@@ -2754,6 +2754,11 @@ export class TurnPipeline {
       trigger,
       protectedThreadIds,
       scene: { location: ctx.parentSnapshot.scene.location, present },
+      npcs: ctx.parentSnapshot.npcs.map((npc) => ({
+        id: npc.id,
+        name: npc.name,
+        ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
+      })),
       openQuests: ctx.parentSnapshot.quests.map((quest) => ({
         id: quest.id,
         title: quest.title,
@@ -2873,6 +2878,11 @@ export class TurnPipeline {
       closing: closingContext.closing,
       chapterNpcs: closingContext.npcs,
       scene: { location: ctx.parentSnapshot.scene.location, present },
+      npcs: ctx.parentSnapshot.npcs.map((npc) => ({
+        id: npc.id,
+        name: npc.name,
+        ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
+      })),
       openQuests: ctx.parentSnapshot.quests.map((quest) => ({
         id: quest.id,
         title: quest.title,

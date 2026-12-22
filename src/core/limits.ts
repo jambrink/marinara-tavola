@@ -84,6 +84,8 @@ export const PROBE_LIMITS = Object.freeze({
   wantMax: 300,
   nextActionMax: 300,
   statusMax: 120,
+  learnedMax: 120,
+  knowsMax: 8,
   questTitleMax: 120,
   objectiveMax: 300,
   stakesMax: 300,

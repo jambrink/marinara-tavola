@@ -8,7 +8,13 @@ import type { CampaignTraits } from "./traits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
 import { mainThreadOf, type TurnDirection } from "./arcs.ts";
 import type { PlanThread, WorldCarriedEvent, WorldNpc, WorldPlan, WorldSnapshot } from "./world.ts";
-import { carryingLine, isSceneScopedFact, openDueRecords, recordsCarryingLine } from "./world.ts";
+import {
+  capKnowsLists,
+  carryingLine,
+  isSceneScopedFact,
+  openDueRecords,
+  recordsCarryingLine,
+} from "./world.ts";
 export { carryingLine, recordsCarryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
@@ -221,7 +227,8 @@ export const RECORDS_SYSTEM_TEXT = [
   "- In the opening, record carried items from the player description as possession facts.",
   "- Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away, never for a different or untouched item. If some remain, close it and add a new possession fact for the exact remaining items and count.",
   "- If a single-use item is spent, add a condition fact that it is spent and close its possession fact, even unnamed.",
-  "- Items need op. npcs create {op:create,ref:new:npc:N,name,knownToPlayer,role/summary/appearance/speech/want/nextAction/status?}; update {op:update,id:npc:N,changes:{same fields}}. quests create {op:create,ref:new:quest:N,title,kind:main|side,objective,status/stakes/giver/involved/pressureId/threadId/due?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId/due}}. facts add {op:add,text,kind,about?,due?}; close {op:close,id:fact:N}.",
+  "- Items need op. npcs create {op:create,ref:new:npc:N,name,knownToPlayer,role/summary/appearance/speech/want/nextAction/status/learned?}; update {op:update,id:npc:N,changes:{same fields}}. quests create {op:create,ref:new:quest:N,title,kind:main|side,objective,status/stakes/giver/involved/pressureId/threadId/due?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId/due}}. facts add {op:add,text,kind,about?,due?}; close {op:close,id:fact:N}.",
+  "- learned (npc create or update, optional): one sentence, max 120 chars, on what this person learns on screen this turn from the player character or in their presence; code keeps it on the person. summary: their role and situation now, never what they learned.",
   "- scene {location,present,newScene?,time?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for new place/time/encounter; time {part:morning|afternoon|evening|night,days?} if prose shows time passing: part at turn end; days: nights passing this turn; omit if none.",
   "- due {days,part} only on a promise/debt fact or quest when the prose names when it falls due: days ahead (0 = today), part it falls in; map hours and bells to the nearest part. None for vague or event-relative times.",
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
@@ -444,6 +451,9 @@ export const RECORDS_CLOSED_THREAD_LINE =
 export const RECORDS_FINALE_HOW_SENTENCE =
   " If this turn's prose settles the main thread, also return finaleHow: one sentence, at most 200 characters, saying what the player character chose.";
 
+// Present-NPC knows text shared by Narrator and Records user messages.
+export const KNOWS_RENDER_CAP = 1000;
+
 // Records gets only the main thread (marked at the finale) and in-play
 // threads. Arc text, stage metadata, and other hidden plan fields stay out.
 function renderThreadLabels(plan: WorldPlan | null | undefined): string[] {
@@ -479,12 +489,21 @@ function renderSideNotes(
     const threadLines = renderThreadLabels(plan);
     if (threadLines.length > 0) lines.push(...threadLines);
   }
+  const presentKnows =
+    options.mode === "records"
+      ? capKnowsLists(
+          snapshot.npcs.filter((npc) => present.has(npc.id)),
+          KNOWS_RENDER_CAP,
+        )
+      : new Map<string, string[]>();
   for (const npc of snapshot.npcs) {
     const view = shouldOmitNpc(npc, present, state);
     if (view.omit) continue;
     const known = npc.knownToPlayer ? "known" : "not known";
+    const knows = presentKnows.get(npc.id) ?? [];
     if (view.compact) {
-      lines.push(`- ${npc.id}: ${npc.name}`);
+      const knowsPart = knows.length > 0 ? ` | knows: ${knows.join("; ")}` : "";
+      lines.push(`- ${npc.id}: ${npc.name}${knowsPart}`);
       continue;
     }
     const parts: string[] = [`- ${npc.id} (${npc.status}, ${known}): ${npc.name}`];
@@ -496,6 +515,7 @@ function renderSideNotes(
       if (npc.want !== undefined) parts.push(`want ${npc.want}`);
       if (npc.nextAction !== undefined) parts.push(`next ${npc.nextAction}`);
     }
+    if (knows.length > 0) parts.push(`knows: ${knows.join("; ")}`);
     lines.push(parts.join(" | "));
   }
   let activeFactsSkipped = 0;
@@ -628,7 +648,7 @@ function narratorNpcMode(
   return "full";
 }
 
-function narratorNpcLine(npc: WorldNpc, state: NarratorCutState): string {
+function narratorNpcLine(npc: WorldNpc, state: NarratorCutState, knows: readonly string[] = []): string {
   const parts: string[] = [
     `- ${npc.name} (${npc.knownToPlayer ? "known" : "not known"} to the player, status ${npc.status})`,
   ];
@@ -636,6 +656,7 @@ function narratorNpcLine(npc: WorldNpc, state: NarratorCutState): string {
   if (!state.dropNpcSummary && npc.summary !== undefined) parts.push(`summary: ${npc.summary}`);
   if (npc.appearance !== undefined) parts.push(`looks: ${npc.appearance}`);
   if (npc.speech !== undefined) parts.push(`speaks: ${npc.speech}`);
+  if (knows.length > 0) parts.push(`knows: ${knows.join("; ")}`);
   if (!state.dropNpcPlans) {
     if (npc.want !== undefined) parts.push(`wants: ${npc.want}`);
     if (npc.nextAction !== undefined) parts.push(`next: ${npc.nextAction}`);
@@ -695,6 +716,10 @@ function renderNarratorNotes(
     lines.push(OPENING_SCENERY_RULE);
   }
   const peopleLines: string[] = [];
+  const presentKnows = capKnowsLists(
+    snapshot.npcs.filter((npc) => present.has(npc.id)),
+    KNOWS_RENDER_CAP,
+  );
   for (const npc of snapshot.npcs) {
     const mode = narratorNpcMode(npc, present, state);
     if (mode === "omit") continue;
@@ -702,7 +727,9 @@ function renderNarratorNotes(
       peopleLines.push(`- ${npc.name}`);
       continue;
     }
-    peopleLines.push(narratorNpcLine(npc, state));
+    peopleLines.push(
+      narratorNpcLine(npc, state, present.has(npc.id) ? (presentKnows.get(npc.id) ?? []) : []),
+    );
   }
   if (peopleLines.length > 0) {
     lines.push("People:");

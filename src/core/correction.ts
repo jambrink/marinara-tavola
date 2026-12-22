@@ -21,6 +21,7 @@ import {
   type PressureStatus,
   type QuestStatus,
 } from "./limits.ts";
+import { codePointsAtMost } from "./canonical.ts";
 import { clonePendingCheck } from "./check.ts";
 import { pendingPressureIds } from "./reducer.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
@@ -78,6 +79,7 @@ export interface NpcCorrectionChanges {
   want?: string | null;
   nextAction?: string | null;
   status?: string;
+  knows?: string[] | null;
 }
 
 export interface QuestCorrectionChanges {
@@ -167,6 +169,7 @@ const NPC_FIELDS = [
   "status",
   "summary",
   "want",
+  "knows",
 ] as const;
 const QUEST_FIELDS = [
   "due",
@@ -340,6 +343,42 @@ function validateFields(
       fieldCount += 1;
       const value = checkText(rawChanges.status, `${recordPath}.status`, PROBE_LIMITS.statusMax, errors);
       if (value !== undefined) built.status = value;
+    }
+    if ("knows" in rawChanges) {
+      fieldCount += 1;
+      const raw = rawChanges.knows;
+      if (raw === null) {
+        built.knows = null;
+      } else if (!Array.isArray(raw)) {
+        errors.push(issue(`${recordPath}.knows`, "type", "Expected an array of knows items or null."));
+      } else if (raw.length > PROBE_LIMITS.knowsMax) {
+        errors.push(
+          issue(`${recordPath}.knows`, "too_long", `Knows can hold at most ${PROBE_LIMITS.knowsMax} items.`),
+        );
+      } else {
+        const list: string[] = [];
+        let valid = true;
+        raw.forEach((entry, index) => {
+          const entryPath = `${recordPath}.knows[${index}]`;
+          if (typeof entry !== "string") {
+            errors.push(issue(entryPath, "type", "Expected a string."));
+            valid = false;
+            return;
+          }
+          if (entry.trim().length === 0) {
+            errors.push(issue(entryPath, "required", "The value must not be empty."));
+            valid = false;
+            return;
+          }
+          if (!codePointsAtMost(entry, PROBE_LIMITS.learnedMax)) {
+            errors.push(issue(entryPath, "too_long", "The value is too long."));
+            valid = false;
+            return;
+          }
+          list.push(entry);
+        });
+        if (valid) built.knows = list;
+      }
     }
   } else if (kind === "quest") {
     if ("title" in rawChanges) {
@@ -741,7 +780,10 @@ export function applyValidatedCorrection(
   parent: WorldSnapshot,
   edits: readonly CorrectionEdit[],
 ): WorldSnapshot {
-  const npcs = parent.npcs.map((entry) => ({ ...entry }));
+  const npcs = parent.npcs.map((entry) => ({
+    ...entry,
+    ...(entry.knows !== undefined ? { knows: [...entry.knows] } : {}),
+  }));
   const quests = parent.quests.map((entry) => ({ ...entry, involvedIds: [...entry.involvedIds] }));
   const pressures = parent.pressures.map((entry) => ({
     ...entry,
@@ -760,6 +802,11 @@ export function applyValidatedCorrection(
         if (!(key in edit.changes)) continue;
         const value = (edit.changes as Record<string, unknown>)[key];
         if (value === undefined) continue;
+        if (key === "knows") {
+          if (value === null || (Array.isArray(value) && value.length === 0)) delete target.knows;
+          else target.knows = [...(value as string[])];
+          continue;
+        }
         if (value === null) delete target[key];
         else target[key] = value;
       }

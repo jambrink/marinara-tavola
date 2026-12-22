@@ -74,7 +74,10 @@ function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
       ...snapshot.plan,
       threads: snapshot.plan.threads.map((entry) => ({ ...entry })),
     },
-    npcs: snapshot.npcs.map((entry) => ({ ...entry })),
+    npcs: snapshot.npcs.map((entry) => ({
+      ...entry,
+      ...(entry.knows !== undefined ? { knows: [...entry.knows] } : {}),
+    })),
     quests: snapshot.quests.map((entry) => ({ ...entry, involvedIds: [...entry.involvedIds] })),
     pressures: snapshot.pressures.map((entry) => ({
       ...entry,

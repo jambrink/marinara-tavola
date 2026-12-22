@@ -56,6 +56,7 @@ export interface ValidatedNpcCreate {
   want?: string;
   nextAction?: string;
   status?: string;
+  learned?: string;
 }
 
 export interface ValidatedNpcUpdate {
@@ -71,6 +72,7 @@ export interface ValidatedNpcUpdate {
     want?: string;
     nextAction?: string;
     status?: string;
+    learned?: string;
   };
 }
 
@@ -259,6 +261,7 @@ const NPC_CREATE_KEYS = [
   "want",
   "nextAction",
   "status",
+  "learned",
 ] as const;
 const NPC_CHANGE_KEYS = [
   "name",
@@ -270,6 +273,7 @@ const NPC_CHANGE_KEYS = [
   "want",
   "nextAction",
   "status",
+  "learned",
 ] as const;
 const NPC_UPDATE_KEYS = ["op", "id", "changes"] as const;
 const QUEST_CREATE_KEYS = [
@@ -366,6 +370,26 @@ function normalizedRequiredText(value: unknown, path: string, max: number, norm:
   const cut = truncateModelText(value, max);
   norm.normalized(path, "Text was shortened to its code point limit.");
   return cut.trim().length > 0 ? cut : null;
+}
+
+// learned is optional and never fails Records: a blank, non-string, or
+// oversize value drops with a debug notice and the rest of the NPC op applies.
+function parseLearned(raw: unknown, path: string, norm: Normalizer): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    norm.dropped(path, "The learned text is not a string and was dropped.");
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    norm.dropped(path, "The learned text is blank and was dropped.");
+    return undefined;
+  }
+  if (!codePointsAtMost(trimmed, PROBE_LIMITS.learnedMax)) {
+    norm.dropped(path, "The learned text is over the limit and was dropped.");
+    return undefined;
+  }
+  return trimmed;
 }
 
 function normalizedOptionalText(
@@ -612,6 +636,7 @@ function parseNpcOp(
       norm,
     );
     const status = normalizedOptionalText(raw, "status", `${path}.status`, PROBE_LIMITS.statusMax, norm);
+    const learned = parseLearned(raw.learned, `${path}.learned`, norm);
     const fieldResults: Array<[string, { ok: boolean }]> = [
       ["role", role],
       ["summary", summary],
@@ -641,6 +666,7 @@ function parseNpcOp(
       ...(want.value !== undefined ? { want: want.value } : {}),
       ...(nextAction.value !== undefined ? { nextAction: nextAction.value } : {}),
       ...(status.value !== undefined ? { status: status.value } : {}),
+      ...(learned !== undefined ? { learned } : {}),
     };
   }
   if (op === "update") {
@@ -711,6 +737,11 @@ function parseNpcOp(
         built.knownToPlayer = changes.knownToPlayer;
         fieldCount += 1;
       }
+    }
+    const learned = parseLearned(changes.learned, `${path}.changes.learned`, norm);
+    if (learned !== undefined) {
+      built.learned = learned;
+      fieldCount += 1;
     }
     if (fieldCount === 0) {
       norm.dropped(path, "An NPC update has no retained fields.");

@@ -164,6 +164,7 @@ export interface TurnPlansNpc {
   id: string;
   want?: string;
   nextAction?: string;
+  knows?: string[];
 }
 
 export interface TurnPlansPressure {
@@ -394,6 +395,7 @@ export function plansView(turn: TurnDocument): TurnPlansView {
       id: npc.id,
       ...(npc.want !== undefined ? { want: npc.want } : {}),
       ...(npc.nextAction !== undefined ? { nextAction: npc.nextAction } : {}),
+      ...(npc.knows !== undefined ? { knows: [...npc.knows] } : {}),
     })),
     pressures: snapshot.pressures.map((pressure) => ({
       id: pressure.id,
@@ -550,7 +552,7 @@ function publicSceneView(scene: WorldScene, time: WorldTime): PublicSceneView {
   };
 }
 
-const HIDDEN_CORRECTION_FIELDS = new Set(["want", "nextAction", "pressureId"]);
+const HIDDEN_CORRECTION_FIELDS = new Set(["want", "nextAction", "knows", "pressureId"]);
 
 function publicCorrectionView(turn: TurnDocument): TurnCorrectionView | null {
   if (turn.kind !== "correction" || turn.request.kind !== "correction") return null;

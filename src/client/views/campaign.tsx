@@ -77,7 +77,7 @@ function capitalize(value: string): string {
 
 function npcBaseValues(
   npc: PublicNpcView,
-  plan: { want?: string; nextAction?: string } | undefined,
+  plan: { want?: string; nextAction?: string; knows?: string[] } | undefined,
   showPlans: boolean,
 ): Record<string, string> {
   const values: Record<string, string> = {
@@ -92,6 +92,7 @@ function npcBaseValues(
   if (showPlans) {
     values.want = plan?.want ?? "";
     values.nextAction = plan?.nextAction ?? "";
+    values.knows = (plan?.knows ?? []).join("\n");
   }
   return values;
 }
@@ -725,6 +726,10 @@ export function CampaignView({
                       <p>
                         <span className="tavola-label">Next action:</span>{" "}
                         {plan?.nextAction ?? "No plan recorded."}
+                      </p>
+                      <p data-testid="npc-knows">
+                        <span className="tavola-label">Knows:</span>{" "}
+                        {plan?.knows && plan.knows.length > 0 ? plan.knows.join("; ") : "None recorded."}
                       </p>
                     </div>
                   ) : null}

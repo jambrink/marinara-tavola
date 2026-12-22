@@ -3228,6 +3228,14 @@ const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     rows: 2,
     maxLength: PROBE_LIMITS.nextActionMax,
   },
+  {
+    field: "knows",
+    label: "Known facts (one per line; clear to empty)",
+    control: "textarea",
+    optional: true,
+    plan: true,
+    rows: 3,
+  },
 ];
 
 const QUEST_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
@@ -3573,6 +3581,13 @@ export function parseCorrectionIdList(value: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+export function parseKnowsLines(value: string): string[] {
+  return value
+    .split(/\r?\n/u)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
 function sameList(left: readonly string[], right: readonly string[]): boolean {
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
@@ -3603,6 +3618,14 @@ export function buildCorrectionEdit(
       const baseList = parseCorrectionIdList(base);
       const draftList = parseCorrectionIdList(draft);
       if (!sameList(baseList, draftList)) changes[field] = draftList;
+      continue;
+    }
+    if (kind === "npc" && field === "knows") {
+      const baseList = parseKnowsLines(base);
+      const draftList = parseKnowsLines(draft);
+      if (!sameList(baseList, draftList)) {
+        changes[field] = draftList.length > 0 ? draftList : null;
+      }
       continue;
     }
     if (descriptor.control === "select" && descriptor.optional === true) {

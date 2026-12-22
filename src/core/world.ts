@@ -130,6 +130,35 @@ export interface WorldNpc {
   want?: string;
   nextAction?: string;
   status: string;
+  knows?: string[];
+}
+
+// Knows lists oldest item first. This keeps the joined text of all lists within
+// a code-point cap by dropping the oldest item from each list in turn.
+export function capKnowsLists(
+  entries: readonly { id: string; knows?: readonly string[] }[],
+  maxCodePoints: number,
+): Map<string, string[]> {
+  const lists = new Map<string, string[]>();
+  for (const entry of entries) {
+    if (entry.knows !== undefined && entry.knows.length > 0) lists.set(entry.id, [...entry.knows]);
+  }
+  const total = (): number => {
+    let sum = 0;
+    for (const list of lists.values()) sum += codePointLength(list.join("; "));
+    return sum;
+  };
+  while (total() > maxCodePoints) {
+    let dropped = false;
+    for (const list of lists.values()) {
+      if (list.length === 0) continue;
+      list.shift();
+      dropped = true;
+      if (total() <= maxCodePoints) break;
+    }
+    if (!dropped) break;
+  }
+  return lists;
 }
 
 export interface WorldQuest {
@@ -519,6 +548,7 @@ const NPC_KEYS = [
   "want",
   "nextAction",
   "status",
+  "knows",
 ] as const;
 const QUEST_KEYS = [
   "id",
@@ -1264,6 +1294,38 @@ export function validateWorldSnapshot(
         recordErrors,
       );
       checkString(raw.status, `${path}.status`, "npc.status", PROBE_LIMITS.statusMax, recordErrors);
+      let knows: string[] | undefined;
+      if (raw.knows !== undefined) {
+        if (!Array.isArray(raw.knows)) {
+          recordErrors.push(issue(`${path}.knows`, "npc.knows.type", "Knows must be an array of strings."));
+        } else if (raw.knows.length > PROBE_LIMITS.knowsMax) {
+          recordErrors.push(
+            issue(`${path}.knows`, "npc.knows.cap", `Knows can hold at most ${PROBE_LIMITS.knowsMax} items.`),
+          );
+        } else {
+          const items: string[] = [];
+          let valid = true;
+          raw.knows.forEach((entry, knowsIndex) => {
+            if (
+              typeof entry !== "string" ||
+              entry.trim().length === 0 ||
+              !codePointsAtMost(entry, PROBE_LIMITS.learnedMax)
+            ) {
+              recordErrors.push(
+                issue(
+                  `${path}.knows[${knowsIndex}]`,
+                  "npc.knows.item",
+                  "A knows item must be 1 to 120 code points and not blank.",
+                ),
+              );
+              valid = false;
+              return;
+            }
+            items.push(entry);
+          });
+          if (valid) knows = items;
+        }
+      }
       if (recordErrors.length === 0) {
         npcs.push({
           id: raw.id as string,
@@ -1276,6 +1338,7 @@ export function validateWorldSnapshot(
           ...(raw.want !== undefined ? { want: raw.want as string } : {}),
           ...(raw.nextAction !== undefined ? { nextAction: raw.nextAction as string } : {}),
           status: raw.status as string,
+          ...(knows !== undefined ? { knows } : {}),
         });
       }
       pushIssues(recordErrors);

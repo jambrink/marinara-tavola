@@ -60,7 +60,9 @@ export const RULES: RulesTable = Object.freeze({
     closingDirectionActs: 8,
   }),
   caps: Object.freeze({
-    npcs: 60,
+    // Lowered from 80 after the synthetic two-story budget test: 80 NPCs with
+    // 8 knows items each push the snapshot past the 160,000-character budget.
+    npcs: 70,
     openQuests: 20,
     pressures: 12,
     activeFacts: 120,

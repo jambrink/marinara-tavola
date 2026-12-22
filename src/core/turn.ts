@@ -610,6 +610,7 @@ function checkOps(
           "want",
           "nextAction",
           "status",
+          "learned",
         ],
         path,
         errorLimit,
@@ -632,6 +633,7 @@ function checkOps(
       checkOptionalString(raw.want, `${path}.want`, PROBE_LIMITS.wantMax, recordErrors);
       checkOptionalString(raw.nextAction, `${path}.nextAction`, PROBE_LIMITS.nextActionMax, recordErrors);
       checkOptionalString(raw.status, `${path}.status`, PROBE_LIMITS.statusMax, recordErrors);
+      checkOptionalString(raw.learned, `${path}.learned`, PROBE_LIMITS.learnedMax, recordErrors);
       if (recordErrors.length === 0) {
         npcs.push({
           op: "create",
@@ -645,6 +647,7 @@ function checkOps(
           ...(raw.want !== undefined ? { want: raw.want as string } : {}),
           ...(raw.nextAction !== undefined ? { nextAction: raw.nextAction as string } : {}),
           ...(raw.status !== undefined ? { status: raw.status as string } : {}),
+          ...(raw.learned !== undefined ? { learned: raw.learned as string } : {}),
         });
       }
     } else if (raw.op === "update") {
@@ -669,6 +672,7 @@ function checkOps(
           "nextAction",
           "status",
           "knownToPlayer",
+          "learned",
         ];
         addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
         let fieldCount = 0;
@@ -705,7 +709,9 @@ function checkOps(
                         ? PROBE_LIMITS.wantMax
                         : key === "nextAction"
                           ? PROBE_LIMITS.nextActionMax
-                          : PROBE_LIMITS.statusMax;
+                          : key === "learned"
+                            ? PROBE_LIMITS.learnedMax
+                            : PROBE_LIMITS.statusMax;
           if (checkString(value, `${path}.changes.${key}`, max, recordErrors)) {
             built[key] = value;
             fieldCount += 1;

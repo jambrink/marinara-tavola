@@ -375,6 +375,7 @@ export interface TurnPlansNpc {
   id: string;
   want?: string;
   nextAction?: string;
+  knows?: string[];
 }
 
 export interface TurnPlansPressure {
