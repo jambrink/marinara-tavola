@@ -5,7 +5,7 @@ import {
   buildDecisionMessages,
   buildNarratorMessages,
   buildRecordsMessages,
-  chapterPresentNpcIds,
+  recentPresentNpcIds,
   buildGuidedProposeMessages,
   buildGuidedRefineMessages,
   buildPitchMessages,
@@ -2902,7 +2902,7 @@ test("knows cap drops named NPC items before present NPC items", () => {
   }
 });
 
-test("Narrator shows only the newest 2 knows items for a chapter-present NPC and Records omits it", () => {
+test("Narrator shows only the newest 2 knows items for a recent-present NPC and Records omits it", () => {
   const state = snapshot();
   state.npcs = [
     { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active" },
@@ -2921,7 +2921,7 @@ test("Narrator shows only the newest 2 knows items for a chapter-present NPC and
     opening: false,
     recentTurns: [],
     action: { kind: "say", text: "Ask her ladyship about the dock." },
-    chapterPresentIds: ["player", "npc:1", "npc:2"],
+    recentPresentIds: ["player", "npc:1", "npc:2"],
   })
     .map((message) => message.content)
     .join("\n");
@@ -2952,30 +2952,116 @@ test("Narrator shows only the newest 2 knows items for a chapter-present NPC and
   assert.equal(decision.includes("new-1"), false);
 });
 
-test("chapterPresentNpcIds walks the current chapter only and skips corrections", () => {
+test("recentPresentNpcIds includes the last 10 story Turns across a chapter end and stops beyond them", () => {
+  const turns = [];
+  for (let index = 1; index <= 12; index += 1) {
+    turns.push({
+      kind: "act",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 1 }, scene: { presentIds: ["player", `npc:${index}`] } },
+    });
+  }
+  turns.push({
+    kind: "act",
+    chapterEnd: 1,
+    stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:100"] } },
+  });
+  turns.push({
+    kind: "act",
+    chapterEnd: null,
+    stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:200"] } },
+  });
+  const ids = recentPresentNpcIds(turns, 2, ["player", "npc:300"]);
+  assert.equal(ids.includes("player"), false);
+  assert.equal(ids.includes("npc:300"), true);
+  assert.equal(ids.includes("npc:200"), true);
+  assert.equal(ids.includes("npc:100"), true, "a chapter-end turn in the 10-Turn window is included");
+  for (let index = 5; index <= 12; index += 1) {
+    assert.equal(ids.includes(`npc:${index}`), true, `npc:${index} is in the 10-Turn window`);
+  }
+  for (let index = 1; index <= 4; index += 1) {
+    assert.equal(ids.includes(`npc:${index}`), false, `npc:${index} is beyond the 10-Turn window`);
+  }
+});
+
+test("recentPresentNpcIds does not count corrections toward the 10-Turn window", () => {
+  const turns = [];
+  for (let index = 1; index <= 11; index += 1) {
+    turns.push({
+      kind: "act",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 1 }, scene: { presentIds: ["player", `npc:${index}`] } },
+    });
+  }
+  for (let index = 0; index < 5; index += 1) {
+    turns.push({
+      kind: "correction",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 1 }, scene: { presentIds: ["player", `npc:corr-${index}`] } },
+    });
+  }
+  turns.push({
+    kind: "act",
+    chapterEnd: 1,
+    stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player"] } },
+  });
+  turns.push({
+    kind: "act",
+    chapterEnd: null,
+    stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:200"] } },
+  });
+  const ids = recentPresentNpcIds(turns, 2, ["player", "npc:300"]);
+  assert.equal(ids.includes("npc:200"), true);
+  for (let index = 4; index <= 11; index += 1) {
+    assert.equal(ids.includes(`npc:${index}`), true, `npc:${index} stays in the 10 story Turns`);
+  }
+  for (let index = 1; index <= 3; index += 1) {
+    assert.equal(ids.includes(`npc:${index}`), false, `npc:${index} falls past the 10 story Turns`);
+  }
+  assert.equal(
+    ids.some((id) => id.startsWith("npc:corr-")),
+    false,
+  );
+});
+
+test("recentPresentNpcIds keeps a long current chapter beyond the 10-Turn window", () => {
+  const turns = [];
+  for (let index = 1; index <= 12; index += 1) {
+    turns.push({
+      kind: "act",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", `npc:${index}`] } },
+    });
+  }
+  const ids = recentPresentNpcIds(turns, 2, ["player"]);
+  for (let index = 1; index <= 12; index += 1) {
+    assert.equal(ids.includes(`npc:${index}`), true, `npc:${index} is in the current chapter`);
+  }
+});
+
+test("recentPresentNpcIds shows an NPC present 2 Turns before a parent that opens a new chapter", () => {
   const turns = [
     {
-      kind: "opening",
+      kind: "act",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 1 }, scene: { presentIds: ["player", "npc:1"] } },
+    },
+    {
+      kind: "act",
+      chapterEnd: null,
+      stateAfter: { plan: { chapter: 1 }, scene: { presentIds: ["player", "npc:2"] } },
+    },
+    {
+      kind: "act",
       chapterEnd: null,
       stateAfter: { plan: { chapter: 1 }, scene: { presentIds: ["player", "npc:3"] } },
     },
     {
       kind: "act",
       chapterEnd: 1,
-      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:4"] } },
-    },
-    {
-      kind: "correction",
-      chapterEnd: null,
-      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:5"] } },
-    },
-    {
-      kind: "act",
-      chapterEnd: null,
-      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player", "npc:2"] } },
+      stateAfter: { plan: { chapter: 2 }, scene: { presentIds: ["player"] } },
     },
   ];
-  assert.deepEqual(chapterPresentNpcIds(turns, 2, ["player", "npc:1"]), ["npc:1", "npc:2"]);
   const state = snapshot();
   state.npcs = [
     { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active" },
@@ -2984,40 +3070,32 @@ test("chapterPresentNpcIds walks the current chapter only and skips corrections"
       name: "Mara Quell",
       knownToPlayer: true,
       status: "active",
-      knows: ["chapter-newest"],
-    },
-    {
-      id: "npc:3",
-      name: "Old Fisher",
-      knownToPlayer: true,
-      status: "active",
-      knows: ["PREVIOUS_CHAPTER_KNOWS"],
+      knows: ["previous-chapter-a", "previous-chapter-b"],
     },
   ];
-  state.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  state.scene = { location: "Upper stairs", presentIds: ["player"] };
   const narrator = buildNarratorMessages({
     campaign: campaign(),
     snapshot: state,
     opening: false,
     recentTurns: [],
-    action: { kind: "say", text: "Ask her ladyship about the dock." },
-    chapterPresentIds: chapterPresentNpcIds(turns, 2, ["player", "npc:1"]),
+    action: { kind: "say", text: "Ask her ladyship about the stairs." },
+    recentPresentIds: recentPresentNpcIds(turns, 2, ["player"]),
   })
     .map((message) => message.content)
     .join("\n");
-  assert.match(narrator, /Mara Quell[^\n]*knows: chapter-newest/u);
-  assert.equal(narrator.includes("PREVIOUS_CHAPTER_KNOWS"), false);
+  assert.match(narrator, /Mara Quell[^\n]*knows: previous-chapter-a; previous-chapter-b/u);
 });
 
-test("Narrator knows cap drops chapter-present items first, then named, then present", () => {
-  const build = (state, actionText, chapterPresentIds) =>
+test("Narrator knows cap drops recent-present items first, then named, then present", () => {
+  const build = (state, actionText, recentPresentIds) =>
     buildNarratorMessages({
       campaign: campaign(),
       snapshot: state,
       opening: false,
       recentTurns: [],
       action: { kind: "say", text: actionText },
-      chapterPresentIds,
+      recentPresentIds,
     })
       .map((message) => message.content)
       .join("\n");

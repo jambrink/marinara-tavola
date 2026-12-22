@@ -4375,7 +4375,7 @@ test("a due item fires on the next eligible act, shows its direction, and stamps
   assert.equal(afterPrompts[2].includes("Next due:"), false);
 });
 
-test("the Narrator receives chapter-present ids and shows knows after an NPC leaves the scene", async (t) => {
+test("the Narrator receives recent-present ids and shows knows after an NPC leaves the scene", async (t) => {
   const { chat } = makeChat({
     plan: [responseOk(defaultPlan())],
     narrator: [
