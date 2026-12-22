@@ -953,6 +953,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Follow it.",
             involvedIds: [],
             threadId: "thread:1",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1004,6 +1006,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:1",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1054,6 +1058,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Done.",
             involvedIds: [],
             threadId: "thread:1",
+            due: null,
+            dueShownStoryPoint: null,
           },
           {
             id: "quest:2",
@@ -1063,6 +1069,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:1",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1102,6 +1110,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:1",
+            due: null,
+            dueShownStoryPoint: null,
           },
           {
             id: "quest:2",
@@ -1111,6 +1121,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:1",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1138,6 +1150,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:2",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1198,6 +1212,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:3",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1261,6 +1277,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:2",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1289,6 +1307,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           status: "offered",
           objective: "Try.",
           involvedIds: [],
+          due: null,
+          dueShownStoryPoint: null,
         }));
         return parent;
       },
@@ -1316,6 +1336,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Done.",
             involvedIds: [],
             threadId: "thread:2",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1388,16 +1410,86 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
         const parent = baseParent();
         parent.counters.fact = 12;
         parent.facts = [
-          { id: "fact:10", text: "Ten.", kind: "scene", status: "active" },
-          { id: "fact:2", text: "Two.", kind: "scene", status: "active" },
-          { id: "fact:1", text: "One.", kind: "scene", status: "active" },
-          { id: "fact:3", text: "Three.", kind: "scene", status: "active" },
-          { id: "fact:4", text: "Four.", kind: "scene", status: "active" },
-          { id: "fact:5", text: "Five.", kind: "scene", status: "active" },
-          { id: "fact:6", text: "Six.", kind: "scene", status: "active" },
-          { id: "fact:7", text: "Seven.", kind: "scene", status: "active" },
-          { id: "fact:8", text: "Eight.", kind: "scene", status: "active" },
-          { id: "fact:9", text: "Nine.", kind: "scene", status: "active" },
+          {
+            id: "fact:10",
+            text: "Ten.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:2",
+            text: "Two.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:1",
+            text: "One.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:3",
+            text: "Three.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:4",
+            text: "Four.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:5",
+            text: "Five.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:6",
+            text: "Six.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:7",
+            text: "Seven.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:8",
+            text: "Eight.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:9",
+            text: "Nine.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
         ];
         return parent;
       },
@@ -1429,6 +1521,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           text: `Fact ${num}.`,
           kind: "scene",
           status: "active",
+          due: null,
+          dueShownStoryPoint: null,
         }));
         return parent;
       },
@@ -1460,22 +1554,36 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             status: "active",
             objective: "Get a boat.",
             involvedIds: [],
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         parent.facts = [
-          { id: "fact:1", text: "Clue about NPC.", kind: "clue", aboutId: "npc:1", status: "active" },
+          {
+            id: "fact:1",
+            text: "Clue about NPC.",
+            kind: "clue",
+            aboutId: "npc:1",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
           {
             id: "fact:2",
             text: "Clue about quest.",
             kind: "clue",
             aboutId: "quest:1",
             status: "active",
+            due: null,
+            dueShownStoryPoint: null,
           },
           ...Array.from({ length: 8 }, (_, index) => ({
             id: `fact:${index + 3}`,
             text: `Scene ${index + 3}.`,
             kind: "scene",
             status: "active",
+            due: null,
+            dueShownStoryPoint: null,
           })),
         ];
         return parent;
@@ -1505,16 +1613,40 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
         const parent = baseParent();
         parent.counters = { ...parent.counters, fact: 5 };
         parent.facts = [
-          { id: "fact:1", text: "Unlinked clue.", kind: "clue", status: "active" },
-          { id: "fact:2", text: "Player clue.", kind: "clue", aboutId: "player", status: "active" },
+          {
+            id: "fact:1",
+            text: "Unlinked clue.",
+            kind: "clue",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:2",
+            text: "Player clue.",
+            kind: "clue",
+            aboutId: "player",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
           {
             id: "fact:3",
             text: "Fact-linked clue.",
             kind: "clue",
             aboutId: "fact:5",
             status: "active",
+            due: null,
+            dueShownStoryPoint: null,
           },
-          { id: "fact:5", text: "A lasting debt.", kind: "debt", status: "active" },
+          {
+            id: "fact:5",
+            text: "A lasting debt.",
+            kind: "debt",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
         ];
         return parent;
       },
@@ -1559,16 +1691,89 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
         parent.counters = { ...parent.counters, npc: 1, fact: 10 };
         parent.npcs = [{ id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" }];
         const facts = [
-          { id: "fact:10", text: "Ten.", kind: "scene", status: "active" },
-          { id: "fact:5", text: "Five.", kind: "scene", status: "active" },
-          { id: "fact:4", text: "Unlinked clue.", kind: "clue", status: "active" },
-          { id: "fact:2", text: "Player clue.", kind: "clue", aboutId: "player", status: "active" },
-          { id: "fact:8", text: "Eight.", kind: "scene", status: "active" },
-          { id: "fact:1", text: "Linked clue.", kind: "clue", aboutId: "npc:1", status: "active" },
-          { id: "fact:7", text: "Seven.", kind: "scene", status: "active" },
-          { id: "fact:3", text: "Fact-linked clue.", kind: "clue", aboutId: "fact:10", status: "active" },
-          { id: "fact:6", text: "Six.", kind: "scene", status: "active" },
-          { id: "fact:9", text: "Nine.", kind: "scene", status: "active" },
+          {
+            id: "fact:10",
+            text: "Ten.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:5",
+            text: "Five.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:4",
+            text: "Unlinked clue.",
+            kind: "clue",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:2",
+            text: "Player clue.",
+            kind: "clue",
+            aboutId: "player",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:8",
+            text: "Eight.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:1",
+            text: "Linked clue.",
+            kind: "clue",
+            aboutId: "npc:1",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:7",
+            text: "Seven.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:3",
+            text: "Fact-linked clue.",
+            kind: "clue",
+            aboutId: "fact:10",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:6",
+            text: "Six.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+          {
+            id: "fact:9",
+            text: "Nine.",
+            kind: "scene",
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
         ];
         parent.facts = facts;
         return parent;
@@ -1605,6 +1810,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           text: `Fact ${index + 1}.`,
           kind: "scene",
           status: "active",
+          due: null,
+          dueShownStoryPoint: null,
         }));
         parent.plan.idleActs = 1;
         return parent;
@@ -1725,6 +1932,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:2",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1757,6 +1966,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
             objective: "Try.",
             involvedIds: [],
             threadId: "thread:2",
+            due: null,
+            dueShownStoryPoint: null,
           },
         ];
         return parent;
@@ -1786,6 +1997,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           text: `Fact ${index + 1}.`,
           kind: "scene",
           status: "active",
+          due: null,
+          dueShownStoryPoint: null,
         }));
         return parent;
       },
@@ -1818,6 +2031,8 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
           text: `Parent fact ${index + 1}.`,
           kind: "scene",
           status: "active",
+          due: null,
+          dueShownStoryPoint: null,
         }));
         return parent;
       },
@@ -2642,6 +2857,8 @@ test("opening quest backstop create and terminal linked quest leave plan counter
       objective: "Done.",
       involvedIds: [],
       threadId: "thread:1",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   const terminalValidation = validateRecordsResponse(records({ scene: { location: "Dock", present: [] } }), {
@@ -2781,6 +2998,8 @@ test("closed fact stubs keep clue scope so unlinked clues stay hidden and linked
       text: "A".repeat(300),
       kind: "clue",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
     {
       id: "fact:2",
@@ -2788,6 +3007,8 @@ test("closed fact stubs keep clue scope so unlinked clues stay hidden and linked
       kind: "clue",
       aboutId: "npc:1",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   assert.equal(validateWorldSnapshot(snapshot).ok, true);
@@ -2812,6 +3033,8 @@ test("closed fact stubs stay valid through the reducer and a Turn document", () 
       kind: "scene",
       aboutId: "player",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   parent.counters.fact = 1;
@@ -2876,6 +3099,8 @@ function cappedFactParent({ scene = 0, clues = 0, debts = 0 } = {}) {
       text: `Scene ${factNumber}.`,
       kind: "scene",
       status: "active",
+      due: null,
+      dueShownStoryPoint: null,
     });
   }
   for (let index = 0; index < clues; index += 1) {
@@ -2886,6 +3111,8 @@ function cappedFactParent({ scene = 0, clues = 0, debts = 0 } = {}) {
       kind: "clue",
       aboutId: "npc:1",
       status: "active",
+      due: null,
+      dueShownStoryPoint: null,
     });
   }
   for (let index = 0; index < debts; index += 1) {
@@ -2895,6 +3122,8 @@ function cappedFactParent({ scene = 0, clues = 0, debts = 0 } = {}) {
       text: `Debt ${factNumber}.`,
       kind: "debt",
       status: "active",
+      due: null,
+      dueShownStoryPoint: null,
     });
   }
   parent.facts = facts;
@@ -3214,6 +3443,8 @@ test("direct side closes stay ignored at every main stage and on a Roll, while q
       objective: "Try.",
       involvedIds: [],
       threadId: "thread:2",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   const combined = reduceActRaw(
@@ -3288,6 +3519,8 @@ test("direct side closes stay ignored at every main stage and on a Roll, while q
         status: row.from,
         objective: "Try.",
         involvedIds: [],
+        due: null,
+        dueShownStoryPoint: null,
       },
     ];
     const { reduced, validation } = reduceActRaw(
@@ -3331,6 +3564,8 @@ test("Records progress or linked quest activity wakes an idle side thread into t
       objective: "Try.",
       involvedIds: [],
       threadId: "thread:2",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   assert.deepEqual(

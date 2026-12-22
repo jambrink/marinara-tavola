@@ -803,7 +803,14 @@ test("a Records reducer failure takes the prose fallback with the parent records
   snapshot.counters.fact = 0;
   while (snapshot.facts.length < 119) {
     const index = snapshot.facts.length + 1;
-    snapshot.facts.push({ id: `fact:${index}`, text: "f".repeat(300), kind: "condition", status: "active" });
+    snapshot.facts.push({
+      id: `fact:${index}`,
+      text: "f".repeat(300),
+      kind: "condition",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    });
     snapshot.counters.fact = index;
     const length = canonicalJsonLength(snapshot);
     if (length >= 159850) {

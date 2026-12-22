@@ -202,6 +202,8 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
     giverId: `npc:${(index % present) + 1}`,
     involvedIds: [`npc:${(index % present) + 1}`],
     pressureId: `pressure:${(index % pressures) + 1}`,
+    due: null,
+    dueShownStoryPoint: null,
   }));
   base.facts = Array.from({ length: facts }, (_, index) => ({
     id: `fact:${index + 1}`,
@@ -209,6 +211,8 @@ function snapshot({ npcs = 30, quests = 8, facts = 40, pressures = 3, present = 
     kind: "condition",
     aboutId: "player",
     status: "active",
+    due: null,
+    dueShownStoryPoint: null,
   }));
   base.pressures =
     pressures > 1
@@ -1138,6 +1142,8 @@ test("Narrator notes label fact links without raw record ids", () => {
         objective: "Get a boat.",
         giverId: "npc:1",
         involvedIds: [],
+        due: null,
+        dueShownStoryPoint: null,
       },
     ],
     pressures: [
@@ -1163,6 +1169,8 @@ test("Narrator notes label fact links without raw record ids", () => {
         kind: "clue",
         aboutId: "quest:1",
         status: "active",
+        due: null,
+        dueShownStoryPoint: null,
       },
       {
         id: "fact:2",
@@ -1170,6 +1178,8 @@ test("Narrator notes label fact links without raw record ids", () => {
         kind: "condition",
         aboutId: "pressure:1",
         status: "active",
+        due: null,
+        dueShownStoryPoint: null,
       },
       {
         id: "fact:3",
@@ -1177,6 +1187,8 @@ test("Narrator notes label fact links without raw record ids", () => {
         kind: "condition",
         aboutId: "fact:1",
         status: "active",
+        due: null,
+        dueShownStoryPoint: null,
       },
     ],
     scene: { location: "River dock", presentIds: ["player", "npc:1"] },
@@ -1224,6 +1236,8 @@ function capsSnapshot() {
     objective: "o".repeat(120),
     giverId: "npc:1",
     involvedIds: ["npc:1"],
+    due: null,
+    dueShownStoryPoint: null,
   }));
   cap.pressures = cap.pressures.map((pressure) => ({
     ...pressure,
@@ -1694,6 +1708,8 @@ function narratorCoreFixture() {
         stakes: "STAKES_TIED",
         giverId: "npc:1",
         involvedIds: ["npc:1"],
+        due: null,
+        dueShownStoryPoint: null,
       },
       {
         id: "quest:2",
@@ -1703,6 +1719,8 @@ function narratorCoreFixture() {
         objective: "U".repeat(300),
         giverId: "npc:2",
         involvedIds: ["npc:2"],
+        due: null,
+        dueShownStoryPoint: null,
       },
       {
         id: "quest:3",
@@ -1712,6 +1730,8 @@ function narratorCoreFixture() {
         objective: "Offered objective.",
         giverId: "npc:1",
         involvedIds: ["npc:1"],
+        due: null,
+        dueShownStoryPoint: null,
       },
       {
         id: "quest:4",
@@ -1720,13 +1740,44 @@ function narratorCoreFixture() {
         status: "resolved",
         objective: "Closed objective.",
         involvedIds: [],
+        due: null,
+        dueShownStoryPoint: null,
       },
     ],
     facts: [
-      { id: "fact:1", text: "SCENE_FACT_ONE", kind: "scene", status: "active" },
-      { id: "fact:2", text: "LASTING_FACT_OTHER", kind: "condition", status: "active" },
-      { id: "fact:3", text: "LASTING_FACT_PLAYER", kind: "condition", aboutId: "player", status: "active" },
-      { id: "fact:4", text: "CLOSED_FACT", kind: "clue", status: "closed" },
+      {
+        id: "fact:1",
+        text: "SCENE_FACT_ONE",
+        kind: "scene",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:2",
+        text: "LASTING_FACT_OTHER",
+        kind: "condition",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:3",
+        text: "LASTING_FACT_PLAYER",
+        kind: "condition",
+        aboutId: "player",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:4",
+        text: "CLOSED_FACT",
+        kind: "clue",
+        status: "closed",
+        due: null,
+        dueShownStoryPoint: null,
+      },
     ],
     pressures: [
       pressure("pressure:1"),
@@ -2093,10 +2144,38 @@ test("Carrying line is closed, code-built, and kept by Narrator, Records, and de
     scene: { location: "River dock", presentIds: ["player"] },
     time: { day: 2, part: "evening" },
     facts: [
-      { id: "fact:1", text: "Lily carries a lockpick roll", kind: "possession", status: "active" },
-      { id: "fact:2", text: "a dark cloak", kind: "possession", status: "active" },
-      { id: "fact:3", text: "a glass marble", kind: "possession", status: "closed" },
-      { id: "fact:4", text: "The ferryman watches.", kind: "scene", status: "active" },
+      {
+        id: "fact:1",
+        text: "Lily carries a lockpick roll",
+        kind: "possession",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:2",
+        text: "a dark cloak",
+        kind: "possession",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:3",
+        text: "a glass marble",
+        kind: "possession",
+        status: "closed",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:4",
+        text: "The ferryman watches.",
+        kind: "scene",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
     ],
   };
   assert.equal(

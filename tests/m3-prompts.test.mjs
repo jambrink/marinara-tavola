@@ -146,6 +146,8 @@ function snapshot(overrides = {}) {
       objective: "Get across the river.",
       involvedIds: [],
       threadId: "thread:1",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   base.pressures = [
@@ -171,12 +173,16 @@ function snapshot(overrides = {}) {
       text: "ACTIVE_SCENE_FACT",
       kind: "scene",
       status: "active",
+      due: null,
+      dueShownStoryPoint: null,
     },
     {
       id: "fact:2",
       text: "CLOSED_SCENE_FACT",
       kind: "scene",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
     {
       id: "fact:3",
@@ -184,18 +190,24 @@ function snapshot(overrides = {}) {
       kind: "clue",
       aboutId: "npc:1",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
     {
       id: "fact:4",
       text: "Closed fact.",
       kind: "scene",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
     {
       id: "fact:5",
       text: "CLOSED_UNLINKED_CLUE_FACT",
       kind: "clue",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   base.scene = { location: "River dock", presentIds: ["player", "npc:1"] };

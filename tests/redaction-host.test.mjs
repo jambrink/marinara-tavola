@@ -149,18 +149,24 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
     text: "Closed scene fact.",
     kind: "scene",
     status: "closed",
+    due: null,
+    dueShownStoryPoint: null,
   });
   crafted.stateAfter.facts.push({
     id: "fact:100",
     text: "A lasting fact.",
     kind: "debt",
     status: "active",
+    due: null,
+    dueShownStoryPoint: null,
   });
   crafted.stateAfter.facts.push({
     id: "fact:101",
     text: "Closed unlinked clue.",
     kind: "clue",
     status: "closed",
+    due: null,
+    dueShownStoryPoint: null,
   });
   crafted.stateAfter.facts.push({
     id: "fact:102",
@@ -168,6 +174,8 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
     kind: "clue",
     aboutId: "npc:1",
     status: "closed",
+    due: null,
+    dueShownStoryPoint: null,
   });
   crafted.stateAfter.counters.fact = 102;
   crafted.operations.facts.push({ op: "close", id: "fact:99", reason: "fact_cap" });

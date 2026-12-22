@@ -1073,6 +1073,8 @@ test(`format ${SAVE_VERSION} round-trips a closed thread with historical operati
       objective: "Done.",
       involvedIds: [],
       threadId: "thread:1",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   act.stateAfter.counters.quest = 1;
@@ -1084,6 +1086,8 @@ test(`format ${SAVE_VERSION} round-trips a closed thread with historical operati
       status: "resolved",
       objective: "Done.",
       involvedIds: [],
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   act.stateAfter.plan.threads = [];
@@ -1163,6 +1167,8 @@ test("backup rejects any snapshot quest including terminal quests linked to a re
       objective: "Done.",
       involvedIds: [],
       threadId: "thread:1",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   const act = structuredClone(actTurn);
@@ -1176,6 +1182,8 @@ test("backup rejects any snapshot quest including terminal quests linked to a re
       status: "resolved",
       objective: "Done.",
       involvedIds: [],
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   act.operations.threads.closed = ["thread:1"];
@@ -1509,7 +1517,15 @@ test("backup validation checks pitch, operation origins, thread operations, coun
   checkInvalid(
     (envelope) => {
       envelope.turns[0].stateAfter.counters.fact = 1;
-      envelope.turns[0].stateAfter.facts = [{ id: "fact:1", text: "Missing kind.", status: "active" }];
+      envelope.turns[0].stateAfter.facts = [
+        {
+          id: "fact:1",
+          text: "Missing kind.",
+          status: "active",
+          due: null,
+          dueShownStoryPoint: null,
+        },
+      ];
     },
     "turns[0]",
     "fact.kind",
@@ -1521,7 +1537,14 @@ test("backup validation checks pitch, operation origins, thread operations, coun
       (envelope) => {
         envelope.turns[0].stateAfter.counters.fact = 1;
         envelope.turns[0].stateAfter.facts = [
-          { id: "fact:1", text: "Old kind.", kind: oldKind, status: "active" },
+          {
+            id: "fact:1",
+            text: "Old kind.",
+            kind: oldKind,
+            status: "active",
+            due: null,
+            dueShownStoryPoint: null,
+          },
         ];
       },
       "turns[0]",
@@ -1588,11 +1611,25 @@ test("backup validation checks pitch, operation origins, thread operations, coun
   const stubEnvelope = baseEnvelope();
   stubEnvelope.turns[0].stateAfter.counters.fact = 1;
   stubEnvelope.turns[0].stateAfter.facts = [
-    { id: "fact:1", text: "Closed fact.", kind: "scene", status: "closed" },
+    {
+      id: "fact:1",
+      text: "Closed fact.",
+      kind: "scene",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
   ];
   stubEnvelope.turns[1].stateAfter.counters.fact = 1;
   stubEnvelope.turns[1].stateAfter.facts = [
-    { id: "fact:1", text: "Closed fact.", kind: "scene", status: "closed" },
+    {
+      id: "fact:1",
+      text: "Closed fact.",
+      kind: "scene",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
   ];
   const stubResult = validateBackupEnvelope(stubEnvelope, { sha256 });
   assert.equal(stubResult.ok, true, JSON.stringify(stubResult));
@@ -1602,8 +1639,23 @@ test("backup validation checks pitch, operation origins, thread operations, coun
   for (const turn of clueEnvelope.turns) {
     turn.stateAfter.counters.fact = 2;
     turn.stateAfter.facts = [
-      { id: "fact:1", text: "Unlinked clue.", kind: "clue", status: "active" },
-      { id: "fact:2", text: "Linked clue.", kind: "clue", aboutId: "npc:1", status: "active" },
+      {
+        id: "fact:1",
+        text: "Unlinked clue.",
+        kind: "clue",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:2",
+        text: "Linked clue.",
+        kind: "clue",
+        aboutId: "npc:1",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
     ];
   }
   const clueResult = validateBackupEnvelope(clueEnvelope, { sha256 });
@@ -1681,7 +1733,14 @@ test("campaign pitch helpers lock committed pitch and require non-empty pitch fo
 test("Turn validation still rejects an unknown fact close reason", () => {
   const { actTurn } = buildFixture();
   const turn = structuredClone(actTurn);
-  turn.stateAfter.facts.push({ id: "fact:1", text: "Closed detail.", kind: "scene", status: "closed" });
+  turn.stateAfter.facts.push({
+    id: "fact:1",
+    text: "Closed detail.",
+    kind: "scene",
+    status: "closed",
+    due: null,
+    dueShownStoryPoint: null,
+  });
   turn.stateAfter.counters.fact = Math.max(turn.stateAfter.counters.fact, 1);
   turn.operations.facts = [{ op: "close", id: "fact:1", reason: "not_a_reason" }];
   const result = validateTurnDocument(turn);

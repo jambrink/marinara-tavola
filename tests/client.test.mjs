@@ -3869,10 +3869,10 @@ test("setup form validation blocks Continue to pitch on missing, over-limit, and
 
 test("offered quests group under Leads and active quests stay under Quests", () => {
   const quests = [
-    { id: "quest:1", title: "Light the tower", status: "active" },
-    { id: "quest:2", title: "Inspect the chain", status: "offered" },
-    { id: "quest:3", title: "Old debt", status: "resolved" },
-    { id: "quest:4", title: "Clear the stair", status: "offered" },
+    { id: "quest:1", title: "Light the tower", status: "active", due: null, dueShownStoryPoint: null },
+    { id: "quest:2", title: "Inspect the chain", status: "offered", due: null, dueShownStoryPoint: null },
+    { id: "quest:3", title: "Old debt", status: "resolved", due: null, dueShownStoryPoint: null },
+    { id: "quest:4", title: "Clear the stair", status: "offered", due: null, dueShownStoryPoint: null },
   ];
   const groups = groupQuestsByStatus(quests);
   assert.deepEqual(
@@ -4157,10 +4157,38 @@ test("GM prompt size text keeps character and provider token counts separate", (
 test("scene card shows in-world time and Carrying, and scene corrections include Day and Part", () => {
   assert.equal(sceneTimeLabel({ day: 2, part: "evening" }), "Day 2, evening");
   const facts = [
-    { id: "fact:1", text: "a lockpick roll", kind: "possession", status: "active" },
-    { id: "fact:2", text: "a dark cloak", kind: "possession", status: "active" },
-    { id: "fact:3", text: "a glass marble", kind: "possession", status: "closed" },
-    { id: "fact:4", text: "The ferryman watches.", kind: "scene", status: "active" },
+    {
+      id: "fact:1",
+      text: "a lockpick roll",
+      kind: "possession",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:2",
+      text: "a dark cloak",
+      kind: "possession",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:3",
+      text: "a glass marble",
+      kind: "possession",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+    {
+      id: "fact:4",
+      text: "The ferryman watches.",
+      kind: "scene",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    },
   ];
   assert.equal(carryingSummary(facts), "a lockpick roll; a dark cloak");
   assert.equal(playerCarryingLine(facts), "Carrying: a lockpick roll; a dark cloak");

@@ -506,6 +506,8 @@ test("world snapshot time is required, validated, and survives budget cloning", 
       text: "A closed scene fact with text to trim. ".repeat(5),
       kind: "scene",
       status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
     },
   ];
   trimmable.counters.fact = 1;
@@ -514,4 +516,88 @@ test("world snapshot time is required, validated, and survives budget cloning", 
   assert.equal(fitted.ok, true, JSON.stringify(fitted));
   assert.equal(fitted.trimmed, true);
   assert.deepEqual(fitted.snapshot.time, { day: 3, part: "evening" });
+});
+
+test("world snapshot requires due and dueShownStoryPoint on every fact and quest", () => {
+  const snapshot = createEmptyWorldSnapshot({
+    rngKey: RNG,
+    storyPoint: 1,
+    rulesVersion: SAVE_VERSION,
+    location: "River dock",
+  });
+  snapshot.counters.fact = 1;
+  snapshot.facts = [
+    {
+      id: "fact:1",
+      text: "A promise.",
+      kind: "promise",
+      status: "active",
+      due: { day: 3, part: "evening" },
+      dueShownStoryPoint: null,
+    },
+  ];
+  snapshot.counters.quest = 1;
+  snapshot.quests = [
+    {
+      id: "quest:1",
+      title: "A debt.",
+      kind: "side",
+      status: "active",
+      objective: "Pay it.",
+      involvedIds: [],
+      due: { day: 2, part: "morning" },
+      dueShownStoryPoint: null,
+    },
+  ];
+  assert.equal(validateWorldSnapshot(snapshot).ok, true);
+
+  const missingFactDue = structuredClone(snapshot);
+  delete missingFactDue.facts[0].due;
+  const missingFactDueResult = validateWorldSnapshot(missingFactDue);
+  assert.equal(missingFactDueResult.ok, false);
+  assert.ok(
+    missingFactDueResult.errors.some((entry) => entry.code === "fact.due.required"),
+    JSON.stringify(missingFactDueResult.errors),
+  );
+
+  const missingFactShown = structuredClone(snapshot);
+  delete missingFactShown.facts[0].dueShownStoryPoint;
+  const missingFactShownResult = validateWorldSnapshot(missingFactShown);
+  assert.equal(missingFactShownResult.ok, false);
+  assert.ok(
+    missingFactShownResult.errors.some((entry) => entry.code === "fact.dueShownStoryPoint.required"),
+    JSON.stringify(missingFactShownResult.errors),
+  );
+
+  const missingQuestDue = structuredClone(snapshot);
+  delete missingQuestDue.quests[0].due;
+  const missingQuestDueResult = validateWorldSnapshot(missingQuestDue);
+  assert.equal(missingQuestDueResult.ok, false);
+  assert.ok(
+    missingQuestDueResult.errors.some((entry) => entry.code === "quest.due.required"),
+    JSON.stringify(missingQuestDueResult.errors),
+  );
+
+  const missingQuestShown = structuredClone(snapshot);
+  delete missingQuestShown.quests[0].dueShownStoryPoint;
+  const missingQuestShownResult = validateWorldSnapshot(missingQuestShown);
+  assert.equal(missingQuestShownResult.ok, false);
+  assert.ok(
+    missingQuestShownResult.errors.some((entry) => entry.code === "quest.dueShownStoryPoint.required"),
+    JSON.stringify(missingQuestShownResult.errors),
+  );
+
+  for (const badDue of [
+    { day: 0, part: "morning" },
+    { day: 10000, part: "morning" },
+    { day: 1, part: "noon" },
+    "tomorrow",
+  ]) {
+    const bad = structuredClone(snapshot);
+    bad.facts[0].due = badDue;
+    assert.equal(validateWorldSnapshot(bad).ok, false, JSON.stringify(badDue));
+  }
+  const badShown = structuredClone(snapshot);
+  badShown.quests[0].dueShownStoryPoint = 2;
+  assert.equal(validateWorldSnapshot(badShown).ok, false);
 });
