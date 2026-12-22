@@ -719,18 +719,29 @@ export function reduceSnapshotResponse(
     operations.pressures.push({ op: "update", id: pressure.id, changes: { status: "active" } });
   }
 
+  // A regenerated held act stores no move and carries the parent pending move
+  // unchanged. Only a hold reaches this state: an unheld act delivers it.
+  const regeneratedHeldCarry =
+    options.regeneration !== undefined &&
+    options.kind === "act" &&
+    options.regeneration.storedMove === null &&
+    parent.pendingMove !== null
+      ? clonePendingMove(parent.pendingMove)
+      : null;
   const effectState: PressureEffectState = {
     pressures,
     carriedEvents: [],
     causeLog: parent.causeLog.map((entry) => ({ ...entry })),
     pendingMove:
-      options.kind === "opening" || options.regeneration
+      options.kind === "opening"
         ? null
-        : deliveredMove === null
-          ? options.moveHold === true && parent.pendingMove !== null
-            ? clonePendingMove(parent.pendingMove)
-            : null
-          : clonePendingMove(deliveredMove),
+        : options.regeneration !== undefined
+          ? regeneratedHeldCarry
+          : deliveredMove === null
+            ? options.moveHold === true && parent.pendingMove !== null
+              ? clonePendingMove(parent.pendingMove)
+              : null
+            : clonePendingMove(deliveredMove),
   };
 
   // A linked Miss is an established fact resolved before model record

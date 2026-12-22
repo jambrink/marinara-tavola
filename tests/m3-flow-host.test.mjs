@@ -3277,6 +3277,7 @@ test("stored paused Roll successes render Secured lines on offer and Roll turns 
     assert.ok(turn.roll && ["success", "critical_success"].includes(turn.roll.band));
   }
   assert.ok(rolls[2].roll && ["miss", "critical_miss"].includes(rolls[2].roll.band));
+  assert.equal(rolls[0].response.check?.stake, "Paused A");
 
   const prompts = narratorPromptTexts(host);
   assert.equal(prompts.length, 7);
@@ -3696,6 +3697,8 @@ test("cornered applies on the Roll path and after a success in one scene", async
   assert.equal(rolls[0].roll.band, "miss");
   assert.ok(["success", "critical_success"].includes(rolls[1].roll.band));
   assert.equal(rolls[2].roll.band, "miss");
+  assert.equal(rolls[0].response.check?.stake, "Roll one");
+  assert.equal(rolls[1].response.check?.stake, "Roll two");
 
   const prompts = narratorPromptTexts(host);
   assert.equal(prompts.length, 7);
@@ -3851,6 +3854,23 @@ test("a pending move is carried across an instant-success act and delivered on t
   assert.equal(replay.status, 200, JSON.stringify(replay.body));
   assert.equal(replay.body.status, "committed");
   assert.equal(host.models.calls.chatComplete, callsBefore);
+
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-carry-regen",
+    turns[4].id,
+    head.requestId,
+  );
+  const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(regeneratedTurn.move, null, "the regenerated held act keeps a null move");
+  assert.deepEqual(
+    regeneratedTurn.stateAfter.pendingMove,
+    carrying,
+    "the regenerated held act keeps the parent pending move",
+  );
+  assert.deepEqual(regeneratedTurn.roll, turns[4].roll);
+  assert.equal(narratorPromptTexts(host).at(-1).includes("Optional complication"), false);
 });
 
 test("hold after a resolved quest skips push on the next act", async (t) => {

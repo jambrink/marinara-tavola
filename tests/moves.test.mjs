@@ -247,6 +247,31 @@ test("moveHold selects no move and delivers no pending move, and the reducer car
   assert.equal(heldSelectionAct.snapshot.pendingMove, null);
 });
 
+test("regenerating a held act carries the parent pending move unchanged", () => {
+  const pendingMove = {
+    id: moveIdFor(4, "pressure:1"),
+    pressureId: "pressure:1",
+    text: "Send a patrol.",
+    selectedStoryPoint: 4,
+    deliveries: 1,
+  };
+  const parent = snapshot({ storyPoint: 5, pendingMove });
+  const regenerated = evaluateAct(parent, records({ usedComplication: false }), {
+    regeneration: { storedMove: null },
+  });
+  assert.equal(regenerated.ok, true, JSON.stringify(regenerated));
+  assert.equal(regenerated.move, null, "the held regeneration stores no move");
+  assert.deepEqual(regenerated.snapshot.pendingMove, pendingMove);
+  assert.notEqual(regenerated.snapshot.pendingMove, parent.pendingMove, "the carried move is a clone");
+
+  const withoutPending = evaluateAct(snapshot({ storyPoint: 5 }), records({ usedComplication: false }), {
+    regeneration: { storedMove: null },
+  });
+  assert.equal(withoutPending.ok, true, JSON.stringify(withoutPending));
+  assert.equal(withoutPending.move, null);
+  assert.equal(withoutPending.snapshot.pendingMove, null);
+});
+
 test("usedComplication drives shown, deferred, and offscreen outcomes with clocks and carried events", () => {
   const parent = snapshot();
   const shown = evaluateAct(parent, records({ usedComplication: true }));
