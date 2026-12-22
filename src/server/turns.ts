@@ -3179,17 +3179,15 @@ export class TurnPipeline {
     };
     const failed = (failureCode: string, model: TurnModelInfo | null): ReplanStepResult => {
       const outputExhausted = failureCode === PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE;
-      const closedIds = parentPlan.threads.map((thread) => thread.id);
       const failedPlan: WorldPlan = {
         ...cloneWorldPlan(parentPlan),
-        threads: [],
         ...(outputExhausted ? { planOutputExhaustedAct: currentActCount } : {}),
       };
       const copy: ChapterReplanCopy = {
         mode: "failed",
         plan: failedPlan,
         nextThreadCounter: ctx.parentSnapshot.counters.thread,
-        closedIds,
+        closedIds: [],
         pressureCreate: null,
         pressureNotice: null,
         dropped: [],

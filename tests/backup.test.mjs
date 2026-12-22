@@ -2067,13 +2067,12 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
     JSON.stringify(wrongStoryResult.errors),
   );
 
-  // A failed Story Plan keeps the ended story counters and no threads.
+  // A failed Story Plan keeps the ended story counters and the old side threads.
   const failedState = structuredClone(opening.stateAfter);
   failedState.rngKey = RNG_ACT;
   failedState.storyPoint = 2;
   failedState.plan = {
     ...structuredClone(parentPlan),
-    threads: [],
     actCount: 1,
     lastReplanAttemptStoryPoint: 2,
     planOutputExhaustedAct: 1,
@@ -2094,11 +2093,18 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
       failureCode: "output_exhausted",
     },
     direction: null,
+    operations: {
+      npcs: [],
+      quests: [],
+      facts: [],
+      pressures: [],
+      threads: { advanced: [], closed: [] },
+    },
     chapterReplanCopy: {
       mode: "failed",
-      plan: { ...structuredClone(parentPlan), threads: [], actCount: 0 },
+      plan: { ...structuredClone(parentPlan), actCount: 0 },
       nextThreadCounter: 1,
-      closedIds: ["thread:1"],
+      closedIds: [],
       pressureCreate: null,
       pressureNotice: null,
       dropped: [],
@@ -2109,7 +2115,12 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
   const failedTurn = validateTurnDocument(failedTurnRaw, { parentSnapshot: opening.stateAfter });
   assert.equal(failedTurn.ok, true, JSON.stringify(failedTurn.errors));
   const failedEnvelope = backupFor([structuredClone(opening), failedTurn.value]);
-  assert.equal(validateBackupEnvelope(failedEnvelope, { sha256 }).ok, true);
+  const failedValidated = validateBackupEnvelope(failedEnvelope, { sha256 });
+  assert.equal(failedValidated.ok, true, JSON.stringify(failedValidated));
+  assert.deepEqual(
+    failedTurn.value.stateAfter.plan.threads.map((thread) => thread.id),
+    ["thread:1"],
+  );
   const wrongFailed = structuredClone(failedTurn.value);
   wrongFailed.stateAfter.plan.story = 2;
   const wrongFailedResult = validateBackupEnvelope(backupFor([structuredClone(opening), wrongFailed]), {
@@ -2119,6 +2130,17 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
   assert.ok(
     wrongFailedResult.errors.some((entry) => entry.code === "backup.story_counters"),
     JSON.stringify(wrongFailedResult.errors),
+  );
+  const wrongFailedThreads = structuredClone(failedTurn.value);
+  wrongFailedThreads.stateAfter.plan.threads = [];
+  const wrongFailedThreadsResult = validateBackupEnvelope(
+    backupFor([structuredClone(opening), wrongFailedThreads]),
+    { sha256 },
+  );
+  assert.equal(wrongFailedThreadsResult.ok, false);
+  assert.ok(
+    wrongFailedThreadsResult.errors.some((entry) => entry.code === "backup.story_counters"),
+    JSON.stringify(wrongFailedThreadsResult.errors),
   );
 
   // A regenerated story act has a null plan call and reuses the stored copy.

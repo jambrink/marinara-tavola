@@ -5104,7 +5104,6 @@ test("failed Story Plan keeps the ended story, stamps the gap, and retries after
   });
   const failedPlan = {
     ...structuredClone(parentPlan),
-    threads: [],
     lastReplanAttemptStoryPoint: null,
     planOutputExhaustedAct: 9,
   };
@@ -5112,7 +5111,7 @@ test("failed Story Plan keeps the ended story, stamps the gap, and retries after
     mode: "failed",
     plan: failedPlan,
     nextThreadCounter: 4,
-    closedIds: ["thread:2", "thread:3", "thread:4"],
+    closedIds: [],
     pressureCreate: null,
     pressureNotice: null,
     dropped: [],
@@ -5125,13 +5124,22 @@ test("failed Story Plan keeps the ended story, stamps the gap, and retries after
   assert.equal(plan.storyStartChapter, 1);
   assert.equal(plan.storyChapters, 3);
   assert.equal(plan.mainVacant, true);
-  assert.equal(plan.threads.length, 0);
+  assert.deepEqual(
+    plan.threads.map((thread) => thread.id),
+    ["thread:2", "thread:3", "thread:4"],
+    "a failed Story Plan keeps the old side threads in play",
+  );
   assert.equal(storyEnded(plan), true);
   assert.equal(storyChapterOf(plan), 4);
   assert.equal(plan.lastReplanAttemptStoryPoint, 9);
   assert.equal(plan.planOutputExhaustedAct, 9);
-  assert.deepEqual(failed.operations.threads.closed, ["thread:2", "thread:3", "thread:4"]);
-  assert.equal(failed.snapshot.quests[0].threadId, undefined);
+  assert.deepEqual(failed.operations.threads.closed, []);
+  assert.equal(failed.snapshot.quests[0].threadId, "thread:2");
+  assert.equal(
+    failed.notices.some((notice) => notice.code === "thread_left_behind"),
+    false,
+    "the failure emits no left-behind notices",
+  );
   assert.equal(
     worldStoryLine({
       story: {
@@ -5159,12 +5167,54 @@ test("failed Story Plan keeps the ended story, stamps the gap, and retries after
   const plainFailed = reduceArc(parent, arcResponse(), {
     plan: {
       mode: "chapter_replan",
-      copy: { ...copy, plan: { ...structuredClone(parentPlan), threads: [] } },
+      copy: { ...copy, plan: structuredClone(parentPlan) },
     },
   });
   assert.equal(plainFailed.ok, true, JSON.stringify(plainFailed));
   assert.equal(plainFailed.snapshot.plan.planOutputExhaustedAct, null);
   assert.equal(plainFailed.snapshot.plan.lastReplanAttemptStoryPoint, 9);
+
+  // Retry after the 3-story-point gap closes the kept side threads with visible
+  // left-behind notices.
+  const retryParent = { ...failed.snapshot, storyPoint: 11 };
+  const retryParsed = parseStoryPlanResponse(
+    storyPlanReply({
+      dropped: [{ id: "thread:2", outcome: "The road floods." }, { id: "thread:3" }],
+    }),
+    storyParseContext(retryParent.plan, {
+      counters: retryParent.counters,
+      actCount: retryParent.plan.actCount + 1,
+    }),
+  );
+  assert.equal(retryParsed.ok, true, JSON.stringify(retryParsed));
+  const retryApp = retryParsed.application;
+  assert.deepEqual(retryApp.closedIds, ["thread:2", "thread:3", "thread:4"]);
+  const retried = reduceArc(retryParent, arcResponse(), {
+    plan: {
+      mode: "chapter_replan",
+      copy: {
+        mode: "story",
+        plan: retryApp.plan,
+        nextThreadCounter: retryApp.nextThreadCounter,
+        closedIds: retryApp.closedIds,
+        pressureCreate: null,
+        pressureNotice: "missing",
+        dropped: retryApp.dropped,
+      },
+    },
+  });
+  assert.equal(retried.ok, true, JSON.stringify(retried));
+  assert.equal(retried.snapshot.plan.story, 2);
+  assert.equal(retried.snapshot.plan.chapter, 4);
+  assert.equal(storyChapterOf(retried.snapshot.plan), 1);
+  assert.equal(retried.snapshot.plan.lastReplanAttemptStoryPoint, null);
+  assert.equal(retried.snapshot.plan.planOutputExhaustedAct, null);
+  assert.deepEqual(retried.operations.threads.closed, ["thread:2", "thread:3", "thread:4"]);
+  assert.equal(retried.snapshot.quests[0].threadId, undefined);
+  assert.deepEqual(
+    retried.notices.filter((notice) => notice.code === "thread_left_behind").map((notice) => notice.message),
+    ["Left behind: The Side Road: The road floods.", "Left behind: The Inn."],
+  );
 });
 
 test("new_story direction priority, parse, and story copy validation", () => {
