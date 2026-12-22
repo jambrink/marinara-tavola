@@ -4219,3 +4219,194 @@ test("a back off input under a forced none check fails reducer input validation"
   assert.equal(reduced.ok, false);
   assert.equal(reduced.failureCodes.includes("check.back_off_not_allowed"), true);
 });
+
+test("Records learned appends to knows, ignores case-insensitive repeats, keeps the newest 8, and drops invalid values with a notice", () => {
+  const parent = baseParent({
+    counters: { npc: 1, quest: 10, pressure: 0, fact: 20, thread: 3 },
+    npcs: [
+      {
+        id: "npc:1",
+        name: "Isolde",
+        knownToPlayer: true,
+        status: "active",
+        knows: ["one", "two"],
+      },
+    ],
+  });
+  const appended = reduceActRaw(
+    parent,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { learned: "  Reed's name  " } }] }),
+  );
+  assert.deepEqual(appended.reduced.snapshot.npcs[0].knows, ["one", "two", "Reed's name"]);
+  assert.equal(appended.reduced.operations.npcs[0].changes.learned, "Reed's name");
+
+  const repeated = reduceActRaw(
+    appended.reduced.snapshot,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { learned: "TWO" } }] }),
+  );
+  assert.deepEqual(repeated.reduced.snapshot.npcs[0].knows, ["one", "two", "Reed's name"]);
+
+  const blank = reduceActRaw(
+    parent,
+    records({
+      npcs: [{ op: "update", id: "npc:1", changes: { learned: "   ", summary: "Rewritten." } }],
+    }),
+  );
+  assert.deepEqual(blank.reduced.snapshot.npcs[0].knows, ["one", "two"]);
+  assert.equal(blank.reduced.snapshot.npcs[0].summary, "Rewritten.");
+  assert.ok(
+    blank.validation.notices.some(
+      (notice) => notice.code === "records_item_dropped" && notice.path === "records.npcs[0].changes.learned",
+    ),
+  );
+
+  const oversize = reduceActRaw(
+    parent,
+    records({
+      npcs: [{ op: "update", id: "npc:1", changes: { learned: "x".repeat(121), status: "wary" } }],
+    }),
+  );
+  assert.deepEqual(oversize.reduced.snapshot.npcs[0].knows, ["one", "two"]);
+  assert.equal(oversize.reduced.snapshot.npcs[0].status, "wary");
+  assert.ok(
+    oversize.validation.notices.some(
+      (notice) => notice.code === "records_item_dropped" && notice.path === "records.npcs[0].changes.learned",
+    ),
+  );
+
+  const seven = baseParent({
+    counters: { npc: 1, quest: 10, pressure: 0, fact: 20, thread: 3 },
+    npcs: [
+      {
+        id: "npc:1",
+        name: "Isolde",
+        knownToPlayer: true,
+        status: "active",
+        knows: ["k1", "k2", "k3", "k4", "k5", "k6", "k7"],
+      },
+    ],
+  });
+  const eighth = reduceActRaw(
+    seven,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { learned: "k8" } }] }),
+  );
+  assert.deepEqual(eighth.reduced.snapshot.npcs[0].knows, ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"]);
+  const ninth = reduceActRaw(
+    eighth.reduced.snapshot,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { learned: "k9" } }] }),
+  );
+  assert.deepEqual(ninth.reduced.snapshot.npcs[0].knows, ["k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"]);
+
+  const created = reduceActRaw(
+    baseParent({ counters: { npc: 0, quest: 10, pressure: 0, fact: 20, thread: 3 }, npcs: [] }),
+    records({
+      npcs: [
+        {
+          op: "create",
+          ref: "new:npc:1",
+          name: "Ansel",
+          knownToPlayer: true,
+          learned: "Lily sat at Isolde's table.",
+        },
+      ],
+    }),
+  );
+  const ansel = created.reduced.snapshot.npcs.find((entry) => entry.name === "Ansel");
+  assert.deepEqual(ansel.knows, ["Lily sat at Isolde's table."]);
+  assert.equal(created.reduced.operations.npcs[0].learned, "Lily sat at Isolde's table.");
+});
+
+test("NPC corrections edit and clear knows within bounds", () => {
+  const parent = baseParent({
+    counters: { npc: 1, quest: 10, pressure: 0, fact: 20, thread: 3 },
+    npcs: [
+      {
+        id: "npc:1",
+        name: "Isolde",
+        knownToPlayer: true,
+        status: "active",
+        knows: ["one"],
+      },
+    ],
+  });
+  const edited = applyCorrection(parent, [
+    { kind: "npc", id: "npc:1", changes: { knows: ["two", "three"] } },
+  ]);
+  assert.equal(edited.ok, true, JSON.stringify(edited));
+  assert.deepEqual(edited.snapshot.npcs[0].knows, ["two", "three"]);
+  const cleared = applyCorrection(edited.snapshot, [{ kind: "npc", id: "npc:1", changes: { knows: null } }]);
+  assert.equal(cleared.ok, true, JSON.stringify(cleared));
+  assert.equal(cleared.snapshot.npcs[0].knows, undefined);
+  const clearedEmpty = applyCorrection(edited.snapshot, [
+    { kind: "npc", id: "npc:1", changes: { knows: [] } },
+  ]);
+  assert.equal(clearedEmpty.ok, true, JSON.stringify(clearedEmpty));
+  assert.equal(clearedEmpty.snapshot.npcs[0].knows, undefined);
+  assert.equal(
+    applyCorrection(parent, [{ kind: "npc", id: "npc:1", changes: { knows: ["x".repeat(121)] } }]).ok,
+    false,
+  );
+  assert.equal(
+    applyCorrection(parent, [
+      { kind: "npc", id: "npc:1", changes: { knows: ["1", "2", "3", "4", "5", "6", "7", "8", "9"] } },
+    ]).ok,
+    false,
+  );
+});
+
+test("knows survives a summary rewrite and a chapter end clue sweep", () => {
+  const parent = baseParent({
+    counters: { npc: 1, quest: 1, pressure: 0, fact: 1, thread: 3 },
+    npcs: [
+      {
+        id: "npc:1",
+        name: "Isolde",
+        knownToPlayer: true,
+        status: "active",
+        knows: ["Reed's name"],
+      },
+    ],
+    quests: [
+      {
+        id: "quest:1",
+        title: "Find Reed",
+        kind: "main",
+        status: "active",
+        objective: "Find Reed.",
+        involvedIds: [],
+        threadId: "thread:1",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+    facts: [
+      {
+        id: "fact:1",
+        text: "A clue about the quest.",
+        kind: "clue",
+        aboutId: "quest:1",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+  });
+  parent.plan.actCount = 3;
+  parent.plan.threads[0] = planThread("thread:1", {
+    stage: "finale",
+    stageAct: 2,
+    conclusionDeliveredAct: 2,
+  });
+  const rewritten = reduceActRaw(
+    parent,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { summary: "Now wary." } }] }),
+  );
+  assert.deepEqual(rewritten.reduced.snapshot.npcs[0].knows, ["Reed's name"]);
+  const closed = reduceActRaw(rewritten.reduced.snapshot, records({ closedThreads: ["thread:1"] }));
+  assert.equal(closed.reduced.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.deepEqual(closed.reduced.snapshot.npcs[0].knows, ["Reed's name"]);
+  const ended = reduceActRaw(closed.reduced.snapshot, records(), { direction: { kind: "aftermath" } });
+  assert.equal(ended.reduced.chapterEnd, 1);
+  assert.deepEqual(ended.reduced.snapshot.npcs[0].knows, ["Reed's name"]);
+  assert.equal(ended.reduced.snapshot.facts[0].status, "closed");
+});

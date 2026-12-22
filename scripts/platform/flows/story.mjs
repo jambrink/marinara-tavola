@@ -740,8 +740,12 @@ export async function runStoryStep(ctx) {
   await summaryField.fill(editedSummary);
   await wantField.fill(editedWant);
   await ui.capture("platform-story-people.png", '[data-testid="npc-record"][data-record-id="npc:1"]', {
-    block: "start",
-    mustBeVisible: ['[data-testid="npc-plan"]', '[data-testid="correction-details-npc-1"]'],
+    block: "center",
+    mustBeVisible: [
+      '[data-testid="npc-plan"]',
+      '[data-testid="npc-knows"]',
+      '[data-testid="correction-details-npc-1"]',
+    ],
   });
 
   const callsBeforeCorrection = provider.totalCalls();

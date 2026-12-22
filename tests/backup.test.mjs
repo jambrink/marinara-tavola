@@ -1885,3 +1885,32 @@ test("backup Rule 10 refuses a back off child under a forced none check", () => 
     JSON.stringify(result.errors),
   );
 });
+
+test("backup round-trips knows and refuses 9 items or a 121-code-point item", () => {
+  const { openingTurn } = buildFixture();
+  const valid = structuredClone(openingTurn);
+  valid.stateAfter.npcs[0].knows = ["Reed's name", "the satchel proof"];
+  const validated = validateBackupEnvelope(backupFor([valid]), { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  assert.deepEqual(validated.value.turns[0].stateAfter.npcs[0].knows, ["Reed's name", "the satchel proof"]);
+  const nine = structuredClone(valid);
+  nine.stateAfter.npcs[0].knows = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  const nineResult = validateBackupEnvelope(backupFor([nine]), { sha256 });
+  assert.equal(nineResult.ok, false);
+  assert.ok(
+    nineResult.errors.some(
+      (entry) => entry.code.startsWith("npc.knows") || entry.code === "snapshot.invalid",
+    ),
+    JSON.stringify(nineResult.errors),
+  );
+  const long = structuredClone(valid);
+  long.stateAfter.npcs[0].knows = ["x".repeat(121)];
+  const longResult = validateBackupEnvelope(backupFor([long]), { sha256 });
+  assert.equal(longResult.ok, false);
+  assert.ok(
+    longResult.errors.some(
+      (entry) => entry.code.startsWith("npc.knows") || entry.code === "snapshot.invalid",
+    ),
+    JSON.stringify(longResult.errors),
+  );
+});

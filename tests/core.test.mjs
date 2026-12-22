@@ -1342,7 +1342,7 @@ test("caps fixture renders within the shared prompt budget", () => {
   }
 
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(11400) },
+    { ...recordsInput, prose: "w".repeat(11200) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1353,7 +1353,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(11400)),
+      .includes("w".repeat(11200)),
   );
 
   const objectiveBoundaryState = structuredClone(state);

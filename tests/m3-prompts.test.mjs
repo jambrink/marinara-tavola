@@ -8,6 +8,7 @@ import {
   buildGuidedProposeMessages,
   buildGuidedRefineMessages,
   buildPitchMessages,
+  buildChapterReplanMessages,
   buildPlanMessages,
   buildReplanMessages,
   CHILD_SAFETY_RULE,
@@ -21,6 +22,7 @@ import {
   fitNarratorMessages,
   fitPitchMessages,
   fitPlanMessages,
+  fitChapterReplanMessages,
   fitRecordsMessages,
   fitReplanMessages,
   fitSideMessages,
@@ -45,7 +47,7 @@ import {
   truncateUtf16Units,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
 } from "../src/core/prompt.ts";
-import { canonicalJson } from "../src/core/canonical.ts";
+import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { checkTierFields } from "./core-helpers.mjs";
 
@@ -374,10 +376,10 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
   }
   assert.equal(DECISION_SYSTEM_TEXT.length, 3784);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 5000);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
   assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
   assert.equal(PROMPT_SYSTEM_CAPS.plan, 3700);
-  assert.equal(PLAN_SYSTEM_TEXT.length, 3329);
+  assert.equal(PLAN_SYSTEM_TEXT.length, 3517);
   for (const description of [
     '"stake": "what your action tries to get, at most 300 characters"',
     '"onMiss": "what goes wrong and how the situation changes, at most 300 characters"',
@@ -1903,10 +1905,10 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
   );
 });
 
-test("Records system text names Carrying, time, and due and stays under the 5000 cap", () => {
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 5000);
+test("Records system text names Carrying, time, and due and stays under the 5100 cap", () => {
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4718);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4987);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
   const sceneIndex = recordsLines.findIndex((line) => line.startsWith("- scene {location"));
@@ -2595,10 +2597,10 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5367],
     ["decision", DECISION_SYSTEM_TEXT.length, 3784],
-    ["records", RECORDS_SYSTEM_TEXT.length, 4718],
-    ["plan", PLAN_SYSTEM_TEXT.length, 3329],
-    ["replan", REPLAN_SYSTEM_TEXT.length, 2479],
-    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3201],
+    ["records", RECORDS_SYSTEM_TEXT.length, 4987],
+    ["plan", PLAN_SYSTEM_TEXT.length, 3517],
+    ["replan", REPLAN_SYSTEM_TEXT.length, 2588],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3498],
   ];
   for (const [name, actual, expected] of lengths) {
     assert.equal(actual, expected, name);
@@ -2610,6 +2612,8 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   }
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
   assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
+  assert.equal(PROMPT_SYSTEM_CAPS.chapterReplan, 4350);
   for (const text of [
     NARRATOR_SYSTEM_TEMPLATE,
     DECISION_SYSTEM_TEXT,
@@ -2677,14 +2681,304 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
 
   const secretRule =
     "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.";
+  const knowsRule =
+    "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.";
   const replanLines = REPLAN_SYSTEM_TEXT.split("\n");
   const keepIndex = replanLines.findIndex((line) =>
     line.startsWith("- Keep the existing main thread first."),
   );
   assert.equal(replanLines[keepIndex + 1], secretRule);
+  assert.equal(replanLines[keepIndex + 2], knowsRule);
   const chapterLines = CHAPTER_REPLAN_SYSTEM_TEXT.split("\n");
   const differentIndex = chapterLines.findIndex((line) =>
     line.startsWith("- The new main thread is a different problem"),
   );
-  assert.equal(chapterLines[differentIndex - 1], secretRule);
+  assert.equal(chapterLines[differentIndex - 2], secretRule);
+  assert.equal(chapterLines[differentIndex - 1], knowsRule);
+});
+
+test("Narrator and Records show knows on present NPC lines only and keep it out of the decision prompt", () => {
+  const state = snapshot();
+  state.npcs = [
+    {
+      id: "npc:1",
+      name: "Isolde",
+      knownToPlayer: true,
+      status: "active",
+      knows: ["Reed's name", "the satchel proof"],
+    },
+    {
+      id: "npc:2",
+      name: "Ansel",
+      knownToPlayer: true,
+      status: "active",
+      knows: ["ABSENT_KNOWS"],
+    },
+  ];
+  state.scene = { location: "River dock", presentIds: ["player", "npc:1"] };
+  const narrator = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask about the key." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narrator, /knows: Reed's name; the satchel proof/);
+  assert.equal(narrator.includes("ABSENT_KNOWS"), false);
+  const records = buildRecordsMessages({
+    kind: "records",
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    prose: "Rain falls.",
+    action: { kind: "say", text: "Ask about the key." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(records, /knows: Reed's name; the satchel proof/);
+  assert.equal(records.includes("ABSENT_KNOWS"), false);
+  const decision = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaign(),
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask about the key." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(decision.includes("Reed's name"), false);
+  assert.equal(decision.includes("satchel proof"), false);
+});
+
+test("Narrator and Records cap total present knows text at 1,000 code points and drop oldest items first", () => {
+  const state = snapshot();
+  const first = Array.from({ length: 8 }, (_, index) => `npc1-item-${index}-${"a".repeat(110)}`);
+  const second = Array.from({ length: 8 }, (_, index) => `npc2-item-${index}-${"b".repeat(110)}`);
+  state.npcs = [
+    { id: "npc:1", name: "Isolde", knownToPlayer: true, status: "active", knows: first },
+    { id: "npc:2", name: "Ansel", knownToPlayer: true, status: "active", knows: second },
+  ];
+  state.scene = { location: "River dock", presentIds: ["player", "npc:1", "npc:2"] };
+  for (const text of [
+    buildNarratorMessages({
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "say", text: "Ask about the key." },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+    buildRecordsMessages({
+      kind: "records",
+      campaign: campaign(),
+      snapshot: state,
+      opening: false,
+      prose: "Rain falls.",
+      action: { kind: "say", text: "Ask about the key." },
+    })
+      .map((message) => message.content)
+      .join("\n"),
+  ]) {
+    assert.equal(text.includes("npc1-item-0-"), false);
+    assert.equal(text.includes("npc1-item-3-"), false);
+    assert.match(text, /npc1-item-4-/);
+    assert.equal(text.includes("npc2-item-0-"), false);
+    assert.equal(text.includes("npc2-item-3-"), false);
+    assert.match(text, /npc2-item-4-/);
+    const rendered = [...text.matchAll(/knows: ([\s\S]*?)(?=\n|$)/gu)].map((match) =>
+      match[1].replace(/npc\d-item-\d-/gu, "").trim(),
+    );
+    const knowsLength = rendered.reduce((total, entry) => total + codePointLength(entry), 0);
+    assert.ok(knowsLength <= 1000, `${knowsLength} <= 1000`);
+  }
+});
+
+function knowsReplanInput(npcs, planOverride = undefined) {
+  return {
+    campaign: campaign(),
+    plan: planOverride ?? plan(),
+    trigger: "cold",
+    scene: {
+      location: "River dock",
+      present: [
+        { id: "player", name: "Mira" },
+        { id: "npc:2", name: "Present" },
+      ],
+    },
+    npcs,
+    openQuests: [],
+    recaps: [
+      { storyPoint: 1, recap: "Recap one." },
+      { storyPoint: 2, recap: "Recap two." },
+      { storyPoint: 3, recap: "Recap three." },
+      { storyPoint: 4, recap: "Recap four." },
+    ],
+    previousActions: [
+      { kind: "say", text: "Earlier action one." },
+      { kind: "do", text: "Earlier action two." },
+    ],
+    action: { kind: "do", text: "Current action." },
+  };
+}
+
+function knowsChapterReplanInput(npcs, planOverride = undefined) {
+  return {
+    campaign: campaign(),
+    plan: planOverride ?? plan(),
+    closing: { prose: "The main thread closes.", recap: "The main thread closes." },
+    chapterNpcs: [],
+    scene: {
+      location: "River dock",
+      present: [
+        { id: "player", name: "Mira" },
+        { id: "npc:2", name: "Present" },
+      ],
+    },
+    npcs,
+    openQuests: [],
+    recaps: [
+      { storyPoint: 1, recap: "Recap one." },
+      { storyPoint: 2, recap: "Recap two." },
+      { storyPoint: 3, recap: "Recap three." },
+      { storyPoint: 4, recap: "Recap four." },
+    ],
+    previousActions: [
+      { kind: "say", text: "Earlier action one." },
+      { kind: "do", text: "Earlier action two." },
+    ],
+    action: { kind: "do", text: "Current action." },
+  };
+}
+
+test("Replan and chapter Replan list what people know in present, contact, and highest-ID order", () => {
+  const knowsPlan = plan({
+    threads: [
+      planThread("thread:1", { contact: "Contacted" }),
+      planThread("thread:2", { contact: "Nobody" }),
+    ],
+  });
+  const npcs = [
+    { id: "npc:1", name: "Other One", knows: ["other one"] },
+    { id: "npc:9", name: "Contacted", knows: ["contact fact"] },
+    { id: "npc:2", name: "Present", knows: ["present fact"] },
+    { id: "npc:7", name: "Highest", knows: ["highest fact"] },
+    { id: "npc:5", name: "No Knows" },
+  ];
+  for (const messages of [
+    buildReplanMessages(knowsReplanInput(npcs, knowsPlan)),
+    buildChapterReplanMessages(knowsChapterReplanInput(npcs, knowsPlan)),
+  ]) {
+    const user = messages.at(-1).content;
+    const headerIndex = user.indexOf("What people know (from records):\n");
+    assert.ok(headerIndex >= 0, user);
+    const sectionEnd = user.indexOf("\n\n", headerIndex);
+    const section = user.slice(headerIndex, sectionEnd);
+    assert.equal(
+      section,
+      [
+        "What people know (from records):",
+        "- Present: knows: present fact",
+        "- Contacted: knows: contact fact",
+        "- Highest: knows: highest fact",
+        "- Other One: knows: other one",
+      ].join("\n"),
+    );
+  }
+  const many = Array.from({ length: 10 }, (_, index) => ({
+    id: `npc:${index + 1}`,
+    name: `Person ${index + 1}`,
+    knows: [`fact ${index + 1}`],
+  }));
+  for (const user of [
+    buildReplanMessages(knowsReplanInput(many, knowsPlan)).at(-1).content,
+    buildChapterReplanMessages(knowsChapterReplanInput(many, knowsPlan)).at(-1).content,
+  ]) {
+    const headerIndex = user.indexOf("What people know (from records):\n");
+    const sectionEnd = user.indexOf("\n\n", headerIndex);
+    const section = user.slice(headerIndex, sectionEnd);
+    assert.equal(section.split("\n").length, 9, "the header and at most 8 NPC lines");
+    assert.equal(section.includes("- Person 10:"), true);
+    assert.equal(section.includes("- Person 1:"), false);
+  }
+});
+
+test("the Plan-family knows section stays within 2,000 code points and drops after recaps and before thread detail", () => {
+  const knowsPlan = plan();
+  const big = Array.from({ length: 10 }, (_, index) => ({
+    id: `npc:${index + 1}`,
+    name: `Person ${index + 1}`,
+    knows: Array.from({ length: 8 }, (_, itemIndex) => `${index + 1}-${itemIndex}-${"k".repeat(120)}`),
+  }));
+  for (const [builder, input] of [
+    [buildReplanMessages, knowsReplanInput(big, knowsPlan)],
+    [buildChapterReplanMessages, knowsChapterReplanInput(big, knowsPlan)],
+  ]) {
+    const user = builder(input).at(-1).content;
+    const headerIndex = user.indexOf("What people know (from records):");
+    assert.ok(headerIndex >= 0);
+    const sectionEnd = user.indexOf("\n\n", headerIndex);
+    const section = user.slice(headerIndex, sectionEnd);
+    assert.ok(codePointLength(section) <= 2000, `${codePointLength(section)} <= 2000`);
+    assert.ok(section.includes("10-7-"), "newest item of the highest ID stays");
+    assert.equal(section.includes("10-0-"), false, "oldest items drop first");
+    assert.equal(section.includes("1-0-"), false, "more than 8 NPCs are left out");
+  }
+
+  const replanFit = fitReplanMessages(knowsReplanInput(big, knowsPlan), { maxTokens: 1 });
+  assert.equal(replanFit.ok, false);
+  const replanCuts = replanFit.cuts;
+  const replanKnows = replanCuts.indexOf("replan:omit_knows");
+  const replanLastRecap = replanCuts.lastIndexOf("replan:drop_oldest_recap");
+  const replanThreadDetail = replanCuts.findIndex(
+    (cut) => cut === "replan:omit_side_secret_contact" || cut === "replan:omit_main_secret",
+  );
+  assert.ok(
+    replanLastRecap >= 0 && replanKnows > replanLastRecap && replanThreadDetail > replanKnows,
+    JSON.stringify(replanCuts),
+  );
+
+  const chapterFit = fitChapterReplanMessages(knowsChapterReplanInput(big, knowsPlan), {
+    maxTokens: 1,
+  });
+  assert.equal(chapterFit.ok, false);
+  const chapterCuts = chapterFit.cuts;
+  const chapterKnows = chapterCuts.indexOf("chapter_replan:omit_knows");
+  const chapterLastRecap = chapterCuts.lastIndexOf("chapter_replan:drop_oldest_recap");
+  const chapterThreadDetail = chapterCuts.indexOf("chapter_replan:omit_thread_detail");
+  assert.ok(
+    chapterLastRecap >= 0 && chapterKnows > chapterLastRecap && chapterThreadDetail > chapterKnows,
+    JSON.stringify(chapterCuts),
+  );
+});
+
+test("Memory system texts place learned, the pressure rule, and the knows rule exactly", () => {
+  const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
+  const itemsIndex = recordsLines.findIndex((line) => line.startsWith("- Items need op."));
+  assert.equal(
+    recordsLines[itemsIndex + 1],
+    "- learned (npc create or update, optional): one sentence, max 120 chars, on what this person learns on screen this turn from the player character or in their presence; code keeps it on the person. summary: their role and situation now, never what they learned.",
+  );
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("want/nextAction/status/learned?}"), true);
+  const pressureRule =
+    "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.";
+  for (const text of [PLAN_SYSTEM_TEXT, CHAPTER_REPLAN_SYSTEM_TEXT]) {
+    const lines = text.split("\n");
+    const pressureIndex = lines.findIndex((line) => line.startsWith("- A pressure is a world force"));
+    assert.equal(lines[pressureIndex + 1], pressureRule);
+  }
+  const knowsRule =
+    "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.";
+  const replanLines = REPLAN_SYSTEM_TEXT.split("\n");
+  const replanSecretIndex = replanLines.findIndex((line) =>
+    line.startsWith("- Only the main thread's secret"),
+  );
+  assert.equal(replanLines[replanSecretIndex + 1], knowsRule);
+  const chapterLines = CHAPTER_REPLAN_SYSTEM_TEXT.split("\n");
+  const chapterSecretIndex = chapterLines.findIndex((line) =>
+    line.startsWith("- Only the main thread's secret"),
+  );
+  assert.equal(chapterLines[chapterSecretIndex + 1], knowsRule);
 });

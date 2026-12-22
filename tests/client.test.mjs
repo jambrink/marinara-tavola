@@ -4336,3 +4336,39 @@ test("player present label uses the character name or You", () => {
   assert.equal(playerPresentLabel(null), "You");
   assert.equal(playerPresentLabel(undefined), "You");
 });
+
+test("NPC correction edits and clears knows as a line list", () => {
+  assert.equal(
+    correctionFields("npc").some((descriptor) => descriptor.field === "knows"),
+    false,
+  );
+  assert.equal(
+    correctionFields("npc", { showPlans: true }).some((descriptor) => descriptor.field === "knows"),
+    true,
+  );
+  const base = {
+    name: "Isolde",
+    knownToPlayer: "true",
+    role: "",
+    summary: "",
+    appearance: "",
+    speech: "",
+    status: "Calm",
+    knows: "Reed's name\nthe satchel proof",
+  };
+  assert.deepEqual(
+    buildCorrectionEdit(
+      "npc",
+      "npc:1",
+      base,
+      { ...base, knows: "Reed's name\nthe satchel proof\nBrazz's hand" },
+      { showPlans: true },
+    ),
+    { kind: "npc", id: "npc:1", changes: { knows: ["Reed's name", "the satchel proof", "Brazz's hand"] } },
+  );
+  assert.deepEqual(buildCorrectionEdit("npc", "npc:1", base, { ...base, knows: "" }, { showPlans: true }), {
+    kind: "npc",
+    id: "npc:1",
+    changes: { knows: null },
+  });
+});

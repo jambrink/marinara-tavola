@@ -7,6 +7,7 @@ import { cloneWorldPlan } from "../src/core/arcs.ts";
 import { pressureFromDraft } from "../src/core/plan.ts";
 import { canonicalJsonLength } from "../src/core/canonical.ts";
 import { fitSnapshotToBudget } from "../src/core/budget.ts";
+import { RULES } from "../src/core/rules.ts";
 import { createEmptyWorldSnapshot, isSceneScopedFact, validateWorldSnapshot } from "../src/core/world.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { validateProgressDocument } from "../src/core/progress.ts";
@@ -600,4 +601,180 @@ test("world snapshot requires due and dueShownStoryPoint on every fact and quest
   const badShown = structuredClone(snapshot);
   badShown.quests[0].dueShownStoryPoint = 2;
   assert.equal(validateWorldSnapshot(badShown).ok, false);
+});
+
+test("world snapshot knows bounds accept 8 items of 120 code points and refuse 9 items or a 121-code-point item", () => {
+  const snapshot = emptySnapshot();
+  snapshot.counters.npc = 1;
+  const baseNpc = { id: "npc:1", name: "Isolde", knownToPlayer: true, status: "active" };
+  const valid = structuredClone(snapshot);
+  valid.npcs = [{ ...baseNpc, knows: Array.from({ length: 8 }, (_, index) => `${index}`.padEnd(120, "k")) }];
+  const validResult = validateWorldSnapshot(valid);
+  assert.equal(validResult.ok, true, JSON.stringify(validResult.errors));
+  assert.equal(validResult.value.npcs[0].knows.length, 8);
+
+  const astral = structuredClone(snapshot);
+  const astralEmoji = String.fromCodePoint(0x1f600);
+  astral.npcs = [{ ...baseNpc, knows: [astralEmoji.repeat(120)] }];
+  const astralResult = validateWorldSnapshot(astral);
+  assert.equal(astralResult.ok, true, "120 code points count astral characters once");
+  assert.equal(astralResult.value.npcs[0].knows[0], astralEmoji.repeat(120));
+
+  const nine = structuredClone(snapshot);
+  nine.npcs = [{ ...baseNpc, knows: ["1", "2", "3", "4", "5", "6", "7", "8", "9"] }];
+  const nineResult = validateWorldSnapshot(nine);
+  assert.equal(nineResult.ok, false);
+  assert.ok(nineResult.errors.some((entry) => entry.code === "npc.knows.cap"));
+
+  const long = structuredClone(snapshot);
+  long.npcs = [{ ...baseNpc, knows: ["x".repeat(121)] }];
+  const longResult = validateWorldSnapshot(long);
+  assert.equal(longResult.ok, false);
+  assert.ok(longResult.errors.some((entry) => entry.code === "npc.knows.item"));
+
+  const tooMany = structuredClone(snapshot);
+  tooMany.counters.npc = RULES.caps.npcs + 1;
+  tooMany.npcs = Array.from({ length: RULES.caps.npcs + 1 }, (_, index) => ({
+    id: `npc:${index + 1}`,
+    name: `Person ${index + 1}`,
+    knownToPlayer: true,
+    status: "active",
+  }));
+  const capResult = validateWorldSnapshot(tooMany);
+  assert.equal(capResult.ok, false);
+  assert.ok(capResult.errors.some((entry) => entry.code === "npcs.cap"));
+});
+
+test("a synthetic two-story world at the NPC cap with 8 knows items each fits the snapshot budget", () => {
+  assert.equal(RULES.caps.npcs, 70, "80 NPCs at 8 knows items each do not fit the 160,000 budget");
+  const itemLen = 40;
+  const baseNpc = (id) => ({
+    id: `npc:${id}`,
+    name: `Person ${String(id).padStart(3, "0")} name`,
+    knownToPlayer: true,
+    role: "r".repeat(40),
+    summary: "s".repeat(190),
+    appearance: "a".repeat(140),
+    speech: "p".repeat(64),
+    want: "w".repeat(72),
+    nextAction: "n".repeat(64),
+    status: "active",
+  });
+  const baseLength = canonicalJsonLength(baseNpc(1));
+  assert.ok(baseLength >= 700 && baseLength <= 750, `average NPC field size ${baseLength}`);
+  const snapshot = createEmptyWorldSnapshot({
+    rngKey: RNG,
+    storyPoint: 195,
+    rulesVersion: SAVE_VERSION,
+    location: "The old customs house on the flooded quay",
+    time: { day: 12, part: "evening" },
+  });
+  const activeFacts = 120;
+  const closedFacts = 100;
+  snapshot.counters = {
+    npc: RULES.caps.npcs,
+    quest: 12,
+    pressure: 12,
+    fact: activeFacts + closedFacts,
+    thread: 3,
+  };
+  snapshot.plan = {
+    hook: "H".repeat(300),
+    opening: "O".repeat(300),
+    threads: [1, 2, 3].map((n) => ({
+      id: `thread:${n}`,
+      title: "T".repeat(70),
+      objective: "O".repeat(280),
+      lead: "L".repeat(280),
+      contact: "C".repeat(60),
+      secret: "S".repeat(380),
+      turn: "U".repeat(280),
+      conclusion: "N".repeat(280),
+      stage: "open",
+      stageAct: 0,
+      lastPushAct: 0,
+      conclusionDeliveredAct: 0,
+      lastProgressStoryPoint: 0,
+      lastProgressAct: 0,
+      addedAct: 0,
+      pushes: 0,
+      inPlay: n === 1,
+    })),
+    idleActs: 1,
+    actCount: 90,
+    lastReplanAttemptStoryPoint: null,
+    planOutputExhaustedAct: null,
+    chapter: 2,
+    chapterStartAct: 45,
+    mainVacant: false,
+    pendingChapterEnd: null,
+    closeHow: null,
+    closingDirectionAct: 0,
+    finaleIdleActs: 0,
+    mainConclusionDue: false,
+  };
+  snapshot.npcs = Array.from({ length: RULES.caps.npcs }, (_, index) => ({
+    ...baseNpc(index + 1),
+    knows: Array.from({ length: 8 }, (_, knowsIndex) => `${knowsIndex}`.padEnd(itemLen, "k")),
+  }));
+  snapshot.quests = Array.from({ length: 12 }, (_, index) => ({
+    id: `quest:${index + 1}`,
+    title: `Quest title ${index + 1}`.padEnd(60, "q"),
+    kind: index === 0 ? "main" : "side",
+    status: index < 4 ? "offered" : "active",
+    objective: "Q".repeat(200),
+    stakes: "K".repeat(100),
+    giverId: `npc:${(index % RULES.caps.npcs) + 1}`,
+    involvedIds: [`npc:${(index % RULES.caps.npcs) + 1}`],
+    ...(index < 4 ? { threadId: `thread:${(index % 3) + 1}` } : {}),
+    due: null,
+    dueShownStoryPoint: null,
+  }));
+  snapshot.pressures = Array.from({ length: 12 }, (_, index) => ({
+    id: `pressure:${index + 1}`,
+    name: `Pressure ${index + 1}`.padEnd(60, "p"),
+    goal: "G".repeat(200),
+    sign: "I".repeat(200),
+    consequence: "C".repeat(300),
+    status: "active",
+    clock: { segments: 4, filled: 1 },
+    cadence: 4,
+    lastMoveStoryPoint: 12,
+    nudgedStoryPoint: null,
+    moves: ["M".repeat(200), "M".repeat(200), "M".repeat(200), "M".repeat(200)],
+    triggerShown: false,
+    recordsDormantAct: null,
+  }));
+  const facts = [];
+  for (let index = 1; index <= activeFacts; index += 1) {
+    facts.push({
+      id: `fact:${index}`,
+      text: "A".repeat(140),
+      kind: index % 5 === 0 ? "clue" : index % 3 === 0 ? "promise" : "scene",
+      ...(index % 5 === 0 ? { aboutId: `quest:${(index % 6) + 1}` } : {}),
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    });
+  }
+  for (let index = 1; index <= closedFacts; index += 1) {
+    facts.push({
+      id: `fact:${activeFacts + index}`,
+      text: "F".repeat(150),
+      kind: "scene",
+      status: "closed",
+      due: null,
+      dueShownStoryPoint: null,
+    });
+  }
+  snapshot.facts = facts;
+  snapshot.scene = {
+    location: "The old customs house on the flooded quay",
+    presentIds: ["player", "npc:1", "npc:2", "npc:3"],
+  };
+  assert.ok(canonicalJsonLength(snapshot) > 160000, "the fixture starts over budget");
+  const fitted = fitSnapshotToBudget(snapshot);
+  assert.equal(fitted.ok, true, JSON.stringify(fitted));
+  assert.equal(fitted.trimmed, true);
+  assert.ok(fitted.length <= 160000);
 });
