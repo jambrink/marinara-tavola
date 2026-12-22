@@ -135,11 +135,12 @@ export interface WorldNpc {
 
 // Knows lists oldest item first. This keeps the joined text of all lists within
 // a code-point cap by dropping the oldest item from each list in turn. Lists
-// whose id is in preferredIds drop last, after the other lists are empty.
+// with a lower tier drop first, after the higher-tier lists stay whole. A list
+// with no tier entry uses tier 0.
 export function capKnowsLists(
   entries: readonly { id: string; knows?: readonly string[] }[],
   maxCodePoints: number,
-  preferredIds?: ReadonlySet<string>,
+  tiers?: ReadonlyMap<string, number>,
 ): Map<string, string[]> {
   const lists = new Map<string, string[]>();
   for (const entry of entries) {
@@ -161,15 +162,25 @@ export function capKnowsLists(
     }
     return dropped;
   };
-  const preferred: string[] = [];
-  const others: string[] = [];
+  const groups = new Map<number, string[]>();
   for (const id of lists.keys()) {
-    if (preferredIds?.has(id)) preferred.push(id);
-    else others.push(id);
+    const tier = tiers?.get(id) ?? 0;
+    const group = groups.get(tier);
+    if (group) group.push(id);
+    else groups.set(tier, [id]);
   }
+  const orderedGroups = [...groups.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map((entry) => entry[1]);
   while (total() > maxCodePoints) {
-    if (dropRoundRobin(others)) continue;
-    if (!dropRoundRobin(preferred)) break;
+    let dropped = false;
+    for (const group of orderedGroups) {
+      if (dropRoundRobin(group)) {
+        dropped = true;
+        break;
+      }
+    }
+    if (!dropped) break;
   }
   return lists;
 }

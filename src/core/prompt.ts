@@ -451,8 +451,9 @@ export const RECORDS_CLOSED_THREAD_LINE =
 export const RECORDS_FINALE_HOW_SENTENCE =
   " If this turn's prose settles the main thread, also return finaleHow: one sentence, at most 200 characters, saying what the player character chose.";
 
-// Present-NPC and named-NPC knows text shared by Narrator and Records user
-// messages. Present NPCs come first under the cap.
+// Knows text for Narrator and Records user messages. The Narrator adds a
+// chapter-present tier. Under the cap, chapter-present items drop first, then
+// named NPC items, then present NPC items.
 export const KNOWS_RENDER_CAP = 1000;
 const KNOWS_NAME_MIN_FIRST_WORD_LETTERS = 3;
 
@@ -500,6 +501,42 @@ function namedNpcIds(
   return ids;
 }
 
+export interface ChapterPresentTurn {
+  kind?: string;
+  chapterEnd: number | null;
+  stateAfter: {
+    plan: { chapter: number };
+    scene: { presentIds: readonly string[] };
+  };
+}
+
+// NPC ids present earlier in the current chapter on the active path, including
+// the parent snapshot and excluding the player. Turns run oldest first on the
+// active path. The walk skips corrections and stops at a Turn that ended a
+// chapter; a Turn from another chapter is skipped.
+export function chapterPresentNpcIds(
+  turns: readonly ChapterPresentTurn[],
+  currentChapter: number,
+  parentPresentIds: readonly string[],
+): string[] {
+  const ids = new Set<string>();
+  for (const id of parentPresentIds) {
+    if (id !== PLAYER_REF) ids.add(id);
+  }
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const turn = turns[index];
+    if (!turn || turn.kind === "correction") continue;
+    if (turn.chapterEnd !== null) break;
+    if (turn.stateAfter.plan.chapter !== currentChapter) continue;
+    for (const id of turn.stateAfter.scene.presentIds) {
+      if (id !== PLAYER_REF) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
+export const CHAPTER_PRESENT_KNOWS_MAX_ITEMS = 2;
+
 // Records gets only the main thread (marked at the finale) and in-play
 // threads. Arc text, stage metadata, and other hidden plan fields stay out.
 function renderThreadLabels(plan: WorldPlan | null | undefined): string[] {
@@ -542,14 +579,13 @@ function renderSideNotes(
   }
   const knowsByNpc =
     options.mode === "records"
-      ? capKnowsLists(
-          (() => {
-            const named = namedNpcIds(snapshot, present, options.actionText ?? "", options.parentProse ?? "");
-            return snapshot.npcs.filter((npc) => present.has(npc.id) || named.has(npc.id));
-          })(),
-          KNOWS_RENDER_CAP,
-          present,
-        )
+      ? (() => {
+          const named = namedNpcIds(snapshot, present, options.actionText ?? "", options.parentProse ?? "");
+          const entries = snapshot.npcs.filter((npc) => present.has(npc.id) || named.has(npc.id));
+          const tiers = new Map<string, number>();
+          for (const npc of entries) tiers.set(npc.id, present.has(npc.id) ? 1 : 0);
+          return capKnowsLists(entries, KNOWS_RENDER_CAP, tiers);
+        })()
       : new Map<string, string[]>();
   for (const npc of snapshot.npcs) {
     const view = shouldOmitNpc(npc, present, state);
@@ -749,6 +785,7 @@ function renderNarratorNotes(
   openingScenery: boolean,
   actionText: string,
   parentProse: string,
+  chapterPresentIds: readonly string[] | undefined,
 ): string {
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["GM NOTES (hidden from the player)"];
@@ -777,11 +814,19 @@ function renderNarratorNotes(
   }
   const peopleLines: string[] = [];
   const named = namedNpcIds(snapshot, present, actionText, parentProse);
-  const knowsByNpc = capKnowsLists(
-    snapshot.npcs.filter((npc) => present.has(npc.id) || named.has(npc.id)),
-    KNOWS_RENDER_CAP,
-    present,
-  );
+  const chapterIds = new Set(chapterPresentIds ?? []);
+  const knowsEntries: { id: string; knows: readonly string[] }[] = [];
+  const knowsTiers = new Map<string, number>();
+  for (const npc of snapshot.npcs) {
+    const tier = present.has(npc.id) ? 2 : named.has(npc.id) ? 1 : chapterIds.has(npc.id) ? 0 : null;
+    if (tier === null || npc.knows === undefined || npc.knows.length === 0) continue;
+    knowsEntries.push({
+      id: npc.id,
+      knows: tier === 0 ? npc.knows.slice(-CHAPTER_PRESENT_KNOWS_MAX_ITEMS) : npc.knows,
+    });
+    knowsTiers.set(npc.id, tier);
+  }
+  const knowsByNpc = capKnowsLists(knowsEntries, KNOWS_RENDER_CAP, knowsTiers);
   for (const npc of snapshot.npcs) {
     const mode = narratorNpcMode(npc, present, state);
     const knows = knowsByNpc.get(npc.id) ?? [];
@@ -1007,6 +1052,9 @@ export interface NarratorPromptInput {
   backOff?: { offer: CheckOffer } | null;
   plan?: WorldPlan | null;
   pushThreadId?: string | null;
+  // NPC ids present earlier in the current chapter, including the parent
+  // snapshot. The Narrator uses them as the lowest knows tier after named NPCs.
+  chapterPresentIds?: readonly string[];
   direction?: TurnDirection | null;
   // Stakes from successful checks earlier in the current chapter, newest first.
   // Derived by the server from stored Turns on the active parent path.
@@ -1257,6 +1305,7 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorCutSt
     input.openingScenery === true,
     input.action?.text ?? "",
     narratorNewestTurnProse(sortedTurns),
+    input.chapterPresentIds,
   );
   const carried = input.carriedEvents ?? input.snapshot.carriedEvents;
   const rollMissPressure =
@@ -1798,6 +1847,7 @@ function advanceSideCut(
 // Present-NPC and named-NPC knows text is never cut here. It is capped at
 // 1,000 code points before this ladder runs. Named absent NPCs drop oldest
 // items first, then present NPCs. Omitted named NPCs keep a short knows line.
+// The Narrator also shows chapter-present NPCs at the lowest cap tier.
 // Never cut: system message (unit-tested caps: Records 4200, decision 3000),
 // title, premise, player name, full player description, content boundaries,
 // the scene line with time and present IDs, the Carrying line, present and

@@ -62,6 +62,7 @@ import {
   validateCheckDecision,
 } from "../core/decision.ts";
 import {
+  chapterPresentNpcIds,
   fitNarratorMessages,
   fitSideMessages,
   normalizeNarratorProse,
@@ -345,6 +346,7 @@ interface PromptHistory {
   openingScenery: boolean;
   securedChecks: { checkId: string; stake: string }[];
   missedChecks: { checkId: string; stake: string }[];
+  chapterPresentIds: string[];
   holdAfterWin: boolean;
 }
 
@@ -2520,6 +2522,7 @@ export class TurnPipeline {
         backOff: backOffPrompt,
         plan: promptPlan,
         pushThreadId: push?.threadId ?? null,
+        chapterPresentIds: history.chapterPresentIds,
         direction,
         secured,
         missed,
@@ -3403,6 +3406,23 @@ export class TurnPipeline {
       if (stake.length === 0) continue;
       securedChecks.push({ checkId: turn.roll.checkId, stake });
     }
+    // Chapter-present NPC ids from the same chapter walk: turns after the last
+    // chapter end on the active path, current chapter only, plus the parent
+    // snapshot. The Narrator uses them as the lowest knows tier.
+    const chapterTurns: TurnDocument[] = [];
+    for (let index = storyNodes.length - 1; index >= 0; index -= 1) {
+      const node = storyNodes[index];
+      if (!node) continue;
+      if (node.chapterEnd !== null) break;
+      const turn = await readTurnForHistory(node.turnId);
+      if (!turn) continue;
+      chapterTurns.unshift(turn);
+    }
+    const chapterPresentIds = chapterPresentNpcIds(
+      chapterTurns,
+      currentChapter,
+      ctx.parentSnapshot.scene.presentIds,
+    );
     // One scene window walk back from the parent on the active path. It stops
     // at and excludes the first Turn that ended a chapter, applied
     // scene.newScene, or changed world time. A success does not reset it.
@@ -3507,6 +3527,7 @@ export class TurnPipeline {
       openingScenery,
       securedChecks,
       missedChecks,
+      chapterPresentIds,
       holdAfterWin,
     };
   }
