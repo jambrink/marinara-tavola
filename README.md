@@ -14,7 +14,7 @@ Current source version: Tavola 0.3.0-beta.9. This beta adds d20 checks with four
 - Follow a hidden story plan with live threads and one active pressure. Offered quests appear under **Leads**; active quests stay under **Quests**.
 - Reach a story arc on the main thread, then a finale the player decides. An early Records close waits for the turn beat or the finale. A player close at the finale opens one aftermath turn that shows the response to your choice. The chapter card then shows what you chose. If the main thread stays live for four consecutive idle fresh acts after the closing direction, the world resolves the decision without the player character. Main thread closure ends a chapter with a plain chapter card, public recaps, and a save point named `Chapter N`. The next chapter starts from a chapter Replan with a new main thread that grows from the last decision, and a new pressure. A story runs for 2 to 4 chapters. The opening Plan chooses the length. In the final chapter, the story reaches its answer. The chapter card then says **Story complete**, and your next action starts a new story in the same world.
 - Choose an optional **Planning model (optional)** for the Story pitch and the hidden story plan, and an optional **Records model (optional)** for checks, records, and Ideas. Both default to **Same as Narrator**.
-- Play with Say and Do actions. Each fresh action runs a Check decision call, a Narrator call, and a Records call. On a Say act, your words appear as the first quoted line above the story. An opening starts with a Plan call, and a fresh act can run a Replan or chapter Replan call under **Planning the story**. The Story pitch and Plan-family calls use the Planning Connection.
+- Play with Say and Do actions. Each fresh action runs a Check decision call, a Narrator call, and a Records call. On a Say act, your words appear as the first quoted line above the story. An opening starts with a Plan call, and a fresh act can run a Replan, chapter Replan, or Story Plan call under **Planning the story**. The Story pitch and Plan-family calls use the Planning Connection.
 - Checks have five tiers: Routine, Easy, Risky, Hard, and Desperate. All checks roll one d20. The tiers need 3, 6, 11, 14, or 17 or higher. Routine and Easy checks roll at once and show the dice line in the turn. Risky, Hard, and Desperate checks show a panel before you roll. The panel shows your action, the tier, the d20 target, the stake, and separate **Success** and **Miss** rows with whole percentages and the miss text. It can also show what backing off costs. A forced check shows only Roll. There is no partial success band and no cost text. Check text addresses you as **you**.
 - The opening Plan derives 0 to 3 character strengths and an optional weakness from your character description. The World tab shows them on one line, and you can edit them in Settings. A strength eases a check tier by one step, and a weakness hardens it by one step.
 - Use optional Ideas to fill the composer. An Idea never sends an action.
@@ -83,7 +83,7 @@ Tavola 0.3.0-beta.9 uses save version 14 for Campaign, Progress, Turn, world sna
 
    - The Planning help text is **Writes the story pitch and the hidden story plan, and plans each new chapter. It runs rarely, so a slow, careful model is fine.** The Records help text is **Decides when a roll is needed and updates records and ideas. A fast model is fine.**
    - The selections save with the campaign.
-   - The Story pitch, opening Plan, Replan, and chapter Replan calls use the Planning connection.
+   - The Story pitch, opening Plan, Replan, chapter Replan, and Story Plan calls use the Planning connection.
    - Guided setup uses the Narrator connection.
    - The Check decision and Records calls use the Records connection.
    - To use a different reasoning level for one role, make a separate Engine connection with that level and choose it here.
@@ -179,7 +179,7 @@ The Narrator can cut to the next moment that needs you when your goal is won or 
 
 A fresh Say or Do action runs up to three model steps in one Turn:
 
-1. **Planning and Check decision**: When the plan has no live threads, a side thread is cold, or the main is vacant after a chapter end, **Replan** or **chapter Replan** runs first under **Planning the story** on the Planning connection. No Replan runs while a chapter end is pending. The Records model then decides whether the action needs a roll.
+1. **Planning and Check decision**: When the plan has no live threads, a side thread is cold, or the main is vacant after a chapter end, **Replan**, **chapter Replan**, or **Story Plan** runs first under **Planning the story** on the Planning connection. No Replan or Story Plan runs while a chapter end is pending. The Records model then decides whether the action needs a roll.
 2. **Narrator**: the Narrator writes the prose. When a paused check is needed, the prose stops at the uncertain moment. When the check is instant, the Narrator narrates the declared action and the established result in one turn.
 3. **Records**: the Records model updates records and the recap. It offers up to three Ideas unless a paused check is pending.
 
@@ -187,7 +187,7 @@ Tavola publishes one Turn after the final step. If the Records step fails, the s
 
 The opening, Roll, and Back off Turns do not run the Check decision step. A regenerated act copies the stored check with its edge, roll, move, and chapter Replan application from its target and does not run a new Plan, Replan, or Check decision call. It never resolves the Planning connection. Regenerating an instant act shows the copied roll at job start and applies the same dice and linked Miss. Regenerating a closing act recomputes closure as usual. A Replan failure keeps the old plan and the act continues. A chapter Replan failure promotes the most recently pushed side thread. With no side thread, play continues and the chapter Replan retries after the normal gap.
 
-If a Plan or chapter Replan call returns only empty or whitespace replies, Play shows **The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.** The line stays across later acts, reloads, and history moves until a Plan call succeeds. Tavola skips cold Replan calls for the next 8 acts so a failing model does not keep spending money. Chapter Replan calls still run. Other Plan failures do not set or clear the line.
+If a Plan-family call returns only empty or whitespace replies, Play shows **The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.** The line stays across later acts, reloads, and history moves until a Plan call succeeds. Tavola skips cold Replan calls for the next 8 acts so a failing model does not keep spending money. Chapter Replan, Story Plan, and no-thread Replan calls still run. Other Plan failures do not set or clear the line.
 
 Tavola resolves the Planning connection only when a turn makes a Plan-family call. It resolves the connection before the first write. When the Planning connection is not available, the turn stops with **The selected Planning connection is not available. Choose another saved Connection.** and writes nothing. Ordinary acts, Rolls, and Back off succeed and never resolve Planning. A regenerated act or opening reuses its stored plan and succeeds without the Planning connection.
 
@@ -332,13 +332,19 @@ The chapter Replan can rewrite the story hook to the current truth in 1 to 400 c
 
 The chapter Replan can end an in-play side thread with a one-line, player-safe outcome of at most 160 characters. Each omitted or listed in-play side thread closes. The turn shows a public notice: `Left behind: <title>: <outcome>`, or `Left behind: <title>.` without an outcome. An invalid entry is ignored with a hidden GM notice.
 
+After a story ends, the next fresh act runs one Story Plan on the Planning connection, before the decision. It receives the campaign setup and traits, the previous story hook, the choices in that story, up to 12 known people with role and want, the what-people-know section, open quests, up to 20 active lasting facts, the Carrying line, old in-play side threads, the last 4 recaps, the time and scene, and the current action. It returns a new hook and opening (1 to 400 characters each), 1 to 3 new threads, an optional pressure, the new story length (2 to 4 chapters), and one player-safe outcome for each old side thread. Missing hooks or openings get one repair attempt. Invalid optional threads, pressures, and outcomes drop with hidden GM notices.
+
+On a successful Story Plan, every old thread closes and its quest links unlink. Each old in-play side thread shows a public `Left behind: <title>.` or `Left behind: <title>: <outcome>` notice. The new story starts in the current world at `Story n+1 · Chapter 1`. The global chapter keeps counting up. The open quests, NPCs, what they know, facts, due items, time, traits, and history stay. Code removes closed or expired facts that nothing in the new snapshot references, so long campaigns stay within the snapshot size limit. If the Story Plan fails, the story stays complete, the old threads close with no live plan threads, the chapter number stays the same, and a public notice says **The new story plan failed. The next attempt waits for the normal gap.** Tavola retries after 3 story points. Regenerating a Story Plan act reuses its stored copy and makes no Plan call.
+
+On the Story Plan act, the Narrator receives the `new_story` direction. It says a new story begins, answers the player's action first, then shows the first sign of the new main thread at a distance, using the new opening, without showing its people or objects up close.
+
 Use **Correct** on a record to fix its stored fields. A correction does not call a model.
 
 ## Regenerate and branch
 
 Open **History** and select a turn to manage its versions.
 
-- **Regenerate** creates another response from the same parent. Stored dice, check results, instant act rolls, world-move outcomes, and chapter Replan application stay the same. Regenerating a closing act recomputes chapter closure. Regenerating an instant act shows the copied roll at job start and makes no Check decision call.
+- **Regenerate** creates another response from the same parent. Stored dice, check results, instant act rolls, world-move outcomes, chapter Replan application, and Story Plan application stay the same. Regenerating a closing act recomputes chapter closure. Regenerating an instant act shows the copied roll at job start and makes no Check decision call.
 - **Previous version** opens another version of the current head.
 - **Branch from here** makes the selected turn the current head. Later turns remain stored on the old branch.
 - **Branch to this version** opens a version that belongs to a turn on the current path.
@@ -394,7 +400,7 @@ Uninstalling Tavola removes its active interface and routes. It keeps campaign d
 
 ## Model access and content
 
-Tavola sends campaign setup, current story state, and action text to the selected Narrator Connection. The Narrator never receives the Story pitch. It sends setup, current records, recent story context, and the action or story prose to the Records Connection. The Story pitch, opening Plan, Replan, and chapter Replan use the Planning Connection. Guided setup uses the Narrator Connection. If no Planning Connection is selected, Tavola uses the Narrator Connection for the Story pitch and Plan-family calls. If no Records Connection is selected, Tavola uses the Narrator Connection for Records and Check decision calls. Your provider supplies the models and may charge for their use.
+Tavola sends campaign setup, current story state, and action text to the selected Narrator Connection. The Narrator never receives the Story pitch. It sends setup, current records, recent story context, and the action or story prose to the Records Connection. The Story pitch, opening Plan, Replan, chapter Replan, and Story Plan use the Planning Connection. Guided setup uses the Narrator Connection. If no Planning Connection is selected, Tavola uses the Narrator Connection for the Story pitch and Plan-family calls. If no Records Connection is selected, Tavola uses the Narrator Connection for Records and Check decision calls. Your provider supplies the models and may charge for their use.
 
 Do not put credentials or other secrets in campaign text. Keep provider credentials in Marinara Connections, not in campaign fields.
 
