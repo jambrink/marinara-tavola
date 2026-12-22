@@ -3958,3 +3958,352 @@ test("a pressure trigger fires during the hold after an instant success", async 
   assert.ok(prompt.includes("DIRECTION (pressure pressure:1"));
   assert.ok(prompt.includes("The lower district floods."));
 });
+
+test("opening thread progress never holds act 1", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [decisionReply(null)],
+    records: [openingRecordsReply({ advanced: ["thread:1"] }), recordsReply({ recap: "One." })],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const openingTurn = host.documents.peek(opening.turnId).data;
+  assert.equal(openingTurn.operations.threads.advanced.includes("thread:1"), true);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.pressures[0].nudgedStoryPoint = 1;
+  });
+  const act = await commitAct(host, campaignId, "req-opening-hold-1", opening.requestId, {
+    kind: "do",
+    text: "Act one.",
+  });
+  const actTurn = host.documents.peek(act.turnId).data;
+  assert.notEqual(actTurn.move, null, "act 1 is not held by opening thread progress");
+  assert.ok(["deferred", "missing", "shown"].includes(actTurn.move.outcome));
+});
+
+test("thread progress holds the next act move", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [decisionReply(null), decisionReply(null)],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "One.", advanced: ["thread:1"] }),
+      recordsReply({ recap: "Two." }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const first = await commitAct(host, campaignId, "req-thread-hold-1", opening.requestId, {
+    kind: "do",
+    text: "Advance the thread.",
+  });
+  const firstTurn = host.documents.peek(first.turnId).data;
+  assert.equal(firstTurn.operations.threads.advanced.includes("thread:1"), true);
+  await updateStoredTurn(host, first.turnId, (turn) => {
+    turn.stateAfter.pressures[0].nudgedStoryPoint = 2;
+  });
+  const second = await commitAct(host, campaignId, "req-thread-hold-2", first.requestId, {
+    kind: "do",
+    text: "Next act.",
+  });
+  const secondTurn = host.documents.peek(second.turnId).data;
+  assert.equal(secondTurn.move, null, "thread progress holds move selection");
+  assert.equal(secondTurn.stateAfter.pendingMove, null);
+  assert.equal(narratorPromptTexts(host).at(-1).includes("Optional complication"), false);
+});
+
+test("hold after a player main-thread close skips the aftermath act move", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [decisionReply(null), decisionReply(null)],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "Close main.", closedThreads: ["thread:1"] }),
+      recordsReply({ recap: "Aftermath." }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+  });
+  const closing = await commitAct(host, campaignId, "req-close-hold-1", opening.requestId, {
+    kind: "do",
+    text: "Close the main thread.",
+  });
+  const closingTurn = host.documents.peek(closing.turnId).data;
+  assert.equal(closingTurn.stateAfter.plan.pendingChapterEnd, "thread:1");
+  assert.equal(closingTurn.move, null);
+  await updateStoredTurn(host, closing.turnId, (turn) => {
+    turn.stateAfter.pressures[0].nudgedStoryPoint = 2;
+  });
+  const aftermath = await commitAct(host, campaignId, "req-close-hold-2", closing.requestId, {
+    kind: "do",
+    text: "Aftermath.",
+  });
+  const aftermathTurn = host.documents.peek(aftermath.turnId).data;
+  assert.deepEqual(aftermathTurn.direction, { kind: "aftermath" });
+  assert.equal(aftermathTurn.chapterEnd, 1);
+  assert.equal(aftermathTurn.move, null, "the hold after a player close selects no move");
+  assert.equal(aftermathTurn.stateAfter.pendingMove, null);
+  assert.equal(narratorPromptTexts(host).at(-1).includes("Optional complication"), false);
+});
+
+test("no hold after a world_resolves close", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [decisionReply(null), decisionReply(null), decisionReply(null)],
+    replan: [
+      responseOk({
+        threads: [
+          {
+            title: "Chapter two main",
+            objective: "Follow the next clue.",
+            lead: "A fresh clue",
+            secret: "HIDDEN_NEXT_SECRET",
+            turn: "HIDDEN_NEXT_TURN",
+            conclusion: "HIDDEN_NEXT_CONCLUSION",
+          },
+        ],
+        pressures: [],
+      }),
+    ],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "One." }),
+      recordsReply({ recap: "World resolves." }),
+      recordsReply({ recap: "New chapter." }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const first = await commitAct(host, campaignId, "req-world-hold-0", opening.requestId, {
+    kind: "do",
+    text: "First act.",
+  });
+  await updateStoredTurn(host, first.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+    turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 1;
+    turn.stateAfter.plan.closingDirectionAct = 1;
+    turn.stateAfter.plan.finaleIdleActs = 4;
+  });
+  const resolved = await commitAct(host, campaignId, "req-world-hold-1", first.requestId, {
+    kind: "do",
+    text: "Resolve without the player.",
+  });
+  const resolvedTurn = host.documents.peek(resolved.turnId).data;
+  assert.deepEqual(resolvedTurn.direction, { kind: "world_resolves", threadId: "thread:1" });
+  assert.equal(resolvedTurn.chapterEnd, 1);
+  assert.equal(resolvedTurn.stateAfter.plan.pendingChapterEnd, null);
+  await updateStoredTurn(host, resolved.turnId, (turn) => {
+    const pressure = turn.stateAfter.pressures[0];
+    pressure.status = "active";
+    pressure.clock = { segments: 4, filled: 0 };
+    pressure.recordsDormantAct = null;
+    pressure.nudgedStoryPoint = 3;
+  });
+  const next = await commitAct(host, campaignId, "req-world-hold-2", resolved.requestId, {
+    kind: "do",
+    text: "Begin the next chapter.",
+  });
+  const nextTurn = host.documents.peek(next.turnId).data;
+  assert.notEqual(nextTurn.move, null, "a world_resolves close does not hold the next act");
+  assert.equal(narratorPromptTexts(host).at(-1).includes("Optional complication"), true);
+});
+
+test("a scene correction that changes time resets the Missed window", async (t) => {
+  const { chat } = makeChat({
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "Try first", onMiss: "It closes." }),
+      decisionReply(null),
+    ],
+    records: [openingRecordsReply(), recordsReply({ recap: "One." }), recordsReply({ recap: "Two." })],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("31"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const first = await commitAct(host, campaignId, "req-corr-time-1", opening.requestId, {
+    kind: "do",
+    text: "Try first.",
+  });
+  const firstTurn = host.documents.peek(first.turnId).data;
+  assert.equal(firstTurn.roll.band, "miss");
+  const correction = await commitCorrection(host, campaignId, "req-corr-time", first.requestId, [
+    { kind: "scene", changes: { part: "evening" } },
+  ]);
+  const correctionTurn = host.documents.peek(correction.turnId).data;
+  assert.equal(correctionTurn.kind, "correction");
+  assert.equal(correctionTurn.stateAfter.time.part, "evening");
+  await commitAct(host, campaignId, "req-corr-time-2", "req-corr-time", {
+    kind: "do",
+    text: "After the time correction.",
+  });
+  const prompts = narratorPromptTexts(host);
+  assert.equal(prompts[2].includes("Missed in this scene"), false, "the time correction resets the window");
+  assert.equal(prompts[2].includes(CORNERED_SUFFIX), false);
+  const decisions = kindPromptTexts(host, "decision");
+  assert.equal(decisions[1].includes("Missed in this scene"), false);
+});
+
+test("the hold skips back over a correction to the story Turn", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "Win it", onMiss: "It closes." }),
+      decisionReply(null),
+    ],
+    records: [openingRecordsReply(), recordsReply({ recap: "One." }), recordsReply({ recap: "Two." })],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("a"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const win = await commitAct(host, campaignId, "req-hold-corr-1", opening.requestId, {
+    kind: "do",
+    text: "Win the stake.",
+  });
+  const winTurn = host.documents.peek(win.turnId).data;
+  assert.ok(["success", "critical_success"].includes(winTurn.roll.band));
+  await updateStoredTurn(host, win.turnId, (turn) => {
+    turn.stateAfter.pressures[0].nudgedStoryPoint = 2;
+  });
+  const correction = await commitCorrection(host, campaignId, "req-hold-corr", win.requestId, [
+    { kind: "scene", changes: { location: "Dock office" } },
+  ]);
+  const correctionTurn = host.documents.peek(correction.turnId).data;
+  assert.equal(correctionTurn.kind, "correction");
+  assert.equal(correctionTurn.stateAfter.pressures[0].nudgedStoryPoint, 2);
+  const next = await commitAct(host, campaignId, "req-hold-corr-2", "req-hold-corr", {
+    kind: "do",
+    text: "Next act.",
+  });
+  const nextTurn = host.documents.peek(next.turnId).data;
+  assert.equal(nextTurn.move, null, "the hold crosses the correction to the winning act");
+  assert.equal(nextTurn.stateAfter.pendingMove, null);
+  assert.equal(narratorPromptTexts(host).at(-1).includes("Optional complication"), false);
+});
+
+test("a Records-failed Turn inside the scene window still counts its miss", async (t) => {
+  const { chat } = makeChat({
+    decision: [
+      decisionCheckReply({ tier: "easy", stake: "Try first", onMiss: "It closes." }),
+      decisionReply(null),
+    ],
+    records: [
+      openingRecordsReply(),
+      { content: "not json", finishReason: "stop" },
+      { content: "not json", finishReason: "stop" },
+      recordsReply({ recap: "Two." }),
+      recordsReply({ recap: "Two." }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("31"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const failed = await commitAct(host, campaignId, "req-failed-window-1", opening.requestId, {
+    kind: "do",
+    text: "Try first.",
+  });
+  const failedTurn = host.documents.peek(failed.turnId).data;
+  assert.equal(failedTurn.records.status, "failed");
+  assert.equal(failedTurn.roll.band, "miss");
+  assert.equal(failedTurn.response.check?.stake, "Try first");
+  await commitAct(host, campaignId, "req-failed-window-2", failed.requestId, {
+    kind: "do",
+    text: "Next act.",
+  });
+  const prompts = narratorPromptTexts(host);
+  assert.equal(missedLine(prompts[2]), `${MISSED_NARRATOR_PREFIX}Try first`);
+  const decisions = kindPromptTexts(host, "decision");
+  assert.ok(decisions[1].split("\n").includes(`${MISSED_DECISION_PREFIX}Try first`));
+});
+
+test("a chapter end during a hold drops the carried pending move with a notice", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(withPlanPressure(defaultPlan()))],
+    decision: [decisionReply(null), decisionReply(null), decisionReply(null)],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "One.", advanced: ["thread:1"] }),
+      recordsReply({ recap: "Two.", closedThreads: ["thread:1"] }),
+      recordsReply({ recap: "Three." }),
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+    turn.stateAfter.pressures[0].nudgedStoryPoint = 1;
+  });
+  const first = await commitAct(host, campaignId, "req-hold-drop-1", opening.requestId, {
+    kind: "do",
+    text: "Advance and select a move.",
+  });
+  const firstTurn = host.documents.peek(first.turnId).data;
+  assert.notEqual(firstTurn.stateAfter.pendingMove, null);
+  const carrying = firstTurn.stateAfter.pendingMove;
+  const closing = await commitAct(host, campaignId, "req-hold-drop-2", first.requestId, {
+    kind: "do",
+    text: "Close the main thread.",
+  });
+  const closingTurn = host.documents.peek(closing.turnId).data;
+  assert.deepEqual(closingTurn.stateAfter.pendingMove, carrying, "the held act keeps the pending move");
+  assert.equal(closingTurn.stateAfter.plan.pendingChapterEnd, "thread:1");
+  const end = await commitAct(host, campaignId, "req-hold-drop-3", closing.requestId, {
+    kind: "do",
+    text: "Aftermath.",
+  });
+  const endTurn = host.documents.peek(end.turnId).data;
+  assert.deepEqual(endTurn.direction, { kind: "aftermath" });
+  assert.equal(endTurn.chapterEnd, 1);
+  assert.equal(endTurn.move, null);
+  assert.equal(endTurn.stateAfter.pendingMove, null);
+  assert.ok(
+    endTurn.notices.some((notice) => notice.code === "chapter_pending_move_dropped"),
+    JSON.stringify(endTurn.notices),
+  );
+});
