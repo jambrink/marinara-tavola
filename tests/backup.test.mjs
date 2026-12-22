@@ -530,6 +530,74 @@ test("backup round-trips finale idle acts, closeHow, conclusion due, and afterma
   assert.equal(validateBackupEnvelope(badCloseHow, { sha256 }).ok, false);
 });
 
+test("backup round-trips a due direction and refuses a not-due, closed, or already shown record", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  opening.stateAfter.time = { day: 2, part: "morning" };
+  opening.stateAfter.counters.fact = 1;
+  opening.stateAfter.facts = [
+    {
+      id: "fact:1",
+      text: "Bring the lantern.",
+      kind: "promise",
+      status: "active",
+      due: { day: 2, part: "morning" },
+      dueShownStoryPoint: null,
+    },
+  ];
+  const act = structuredClone(actTurn);
+  delete act.response.check;
+  act.checkDecision = { status: "none", model: modelInfo(), failureCode: null };
+  act.stateAfter.pendingCheck = null;
+  act.stateAfter.time = { day: 2, part: "morning" };
+  act.stateAfter.counters.fact = 1;
+  act.stateAfter.facts = [{ ...opening.stateAfter.facts[0], dueShownStoryPoint: 2 }];
+  act.direction = { kind: "due", recordKind: "fact", recordId: "fact:1" };
+
+  const valid = validateBackupEnvelope(backupFor([opening, act]), { sha256 });
+  assert.equal(valid.ok, true, JSON.stringify(valid.errors));
+  let nextTurn = 0;
+  const remapped = remapBackup(valid.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(700 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.deepEqual(remapped.turns[1].direction, {
+    kind: "due",
+    recordKind: "fact",
+    recordId: "fact:1",
+  });
+  assert.deepEqual(remapped.turns[1].stateAfter.facts[0].due, { day: 2, part: "morning" });
+  assert.equal(remapped.turns[1].stateAfter.facts[0].dueShownStoryPoint, 2);
+
+  const notDue = structuredClone(opening);
+  notDue.stateAfter.time = { day: 1, part: "morning" };
+  const notDueResult = validateBackupEnvelope(backupFor([notDue, act]), { sha256 });
+  assert.equal(notDueResult.ok, false);
+  assert.ok(
+    notDueResult.errors.some((entry) => entry.code === "direction.record"),
+    JSON.stringify(notDueResult.errors),
+  );
+
+  const closed = structuredClone(opening);
+  closed.stateAfter.facts[0].status = "closed";
+  const closedResult = validateBackupEnvelope(backupFor([closed, act]), { sha256 });
+  assert.equal(closedResult.ok, false);
+  assert.ok(
+    closedResult.errors.some((entry) => entry.code === "direction.record"),
+    JSON.stringify(closedResult.errors),
+  );
+
+  const shown = structuredClone(opening);
+  shown.stateAfter.facts[0].dueShownStoryPoint = 1;
+  const shownResult = validateBackupEnvelope(backupFor([shown, act]), { sha256 });
+  assert.equal(shownResult.ok, false);
+  assert.ok(
+    shownResult.errors.some((entry) => entry.code === "direction.record"),
+    JSON.stringify(shownResult.errors),
+  );
+});
+
 test("backup round-trips a side close while the main is vacant with a pending chapter end", () => {
   const { openingTurn } = buildFixture();
   const openingSnapshot = structuredClone(openingTurn.stateAfter);

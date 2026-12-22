@@ -3622,3 +3622,336 @@ test("holdAfterWin skips main_beat and push but keeps every other direction", ()
     { kind: "world_resolves", threadId: "thread:1" },
   );
 });
+
+function dueFact(id, due, overrides = {}) {
+  return {
+    id,
+    text: `Fact ${id}.`,
+    kind: "promise",
+    status: "active",
+    due,
+    dueShownStoryPoint: null,
+    ...overrides,
+  };
+}
+
+function dueQuest(id, due, overrides = {}) {
+  return {
+    id,
+    title: `Quest ${id}.`,
+    kind: "side",
+    status: "active",
+    objective: "Finish it.",
+    involvedIds: [],
+    due,
+    dueShownStoryPoint: null,
+    ...overrides,
+  };
+}
+
+test("due direction priority, eligibility, ordering, overdue, closed, shown, and hold", () => {
+  const openPlan = arcPlan({ threads: [fullThread({ stageAct: 0 })], actCount: 5 });
+  const quietBase = {
+    kind: "act",
+    plan: arcPlan({ threads: [fullThread({ stageAct: 0 })], actCount: 0 }),
+    pressures: [],
+    actCount: 1,
+    parentIdleActs: 0,
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+  };
+  assert.equal(selectTurnDirection(quietBase), null);
+  const now = { day: 2, part: "morning" };
+  const overdue = { day: 1, part: "evening" };
+  const future = { day: 3, part: "morning" };
+
+  assert.deepEqual(
+    selectTurnDirection({
+      ...quietBase,
+      time: now,
+      facts: [dueFact("fact:1", overdue)],
+      quests: [],
+    }),
+    { kind: "due", recordKind: "fact", recordId: "fact:1" },
+  );
+  assert.deepEqual(
+    selectTurnDirection({
+      ...quietBase,
+      time: now,
+      facts: [],
+      quests: [dueQuest("quest:1", now)],
+    }),
+    { kind: "due", recordKind: "quest", recordId: "quest:1" },
+  );
+  assert.equal(
+    selectTurnDirection({
+      ...quietBase,
+      time: now,
+      facts: [dueFact("fact:1", future)],
+      quests: [],
+    }),
+    null,
+  );
+  assert.equal(
+    selectTurnDirection({
+      ...quietBase,
+      time: now,
+      facts: [dueFact("fact:1", overdue, { status: "closed" })],
+      quests: [],
+    }),
+    null,
+  );
+  assert.equal(
+    selectTurnDirection({
+      ...quietBase,
+      time: now,
+      facts: [],
+      quests: [dueQuest("quest:1", overdue, { status: "resolved" })],
+    }),
+    null,
+  );
+  assert.equal(
+    selectTurnDirection({
+      ...quietBase,
+      time: now,
+      facts: [dueFact("fact:1", overdue, { dueShownStoryPoint: 3 })],
+      quests: [],
+    }),
+    null,
+  );
+
+  const base = {
+    kind: "act",
+    plan: openPlan,
+    pressures: [],
+    actCount: 6,
+    parentIdleActs: 2,
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+    time: now,
+    facts: [dueFact("fact:1", overdue)],
+    quests: [],
+  };
+  assert.deepEqual(selectTurnDirection(base), {
+    kind: "due",
+    recordKind: "fact",
+    recordId: "fact:1",
+  });
+  assert.deepEqual(selectTurnDirection({ ...base, holdAfterWin: true }), {
+    kind: "due",
+    recordKind: "fact",
+    recordId: "fact:1",
+  });
+  assert.equal(selectTurnDirection({ ...base, hasCheckOffer: true }), null);
+  assert.equal(selectTurnDirection({ ...base, moveDelivered: true }), null);
+  assert.equal(selectTurnDirection({ ...base, kind: "roll" }), null);
+  assert.equal(selectTurnDirection({ ...base, kind: "back_off" }), null);
+  assert.equal(selectTurnDirection({ ...base, kind: "correction" }), null);
+  assert.equal(selectTurnDirection({ ...base, kind: "opening" }), null);
+
+  const beatBase = {
+    ...base,
+    plan: arcPlan({ threads: [fullThread({ stageAct: 0 })], actCount: 11 }),
+    actCount: 12,
+  };
+  assert.deepEqual(selectTurnDirection(beatBase), {
+    kind: "due",
+    recordKind: "fact",
+    recordId: "fact:1",
+  });
+
+  const trigger = arcPressure({ status: "triggered", triggerShown: false });
+  assert.deepEqual(selectTurnDirection({ ...base, pressures: [trigger] }), {
+    kind: "pressure_trigger",
+    pressureId: "pressure:1",
+  });
+  assert.deepEqual(selectTurnDirection({ ...base, plan: arcPlan({ pendingChapterEnd: "thread:1" }) }), {
+    kind: "aftermath",
+  });
+  const finaleThread = fullThread({
+    stage: "finale",
+    stageAct: 22,
+    conclusionDeliveredAct: 22,
+  });
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: arcPlan({ threads: [finaleThread], actCount: 29 }),
+      actCount: 30,
+    }),
+    { kind: "closing", threadId: "thread:1" },
+  );
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: arcPlan({
+        threads: [finaleThread],
+        actCount: 32,
+        closingDirectionAct: 30,
+        finaleIdleActs: 4,
+      }),
+      actCount: 33,
+    }),
+    { kind: "world_resolves", threadId: "thread:1" },
+  );
+
+  const parent = arcSnapshot(arcPlan({ threads: [fullThread({ stageAct: 0 })], actCount: 5 }), {
+    storyPoint: 5,
+    time: now,
+    counters: { fact: 2, quest: 1 },
+    facts: [dueFact("fact:2", now), dueFact("fact:1", now)],
+    quests: [dueQuest("quest:1", overdue)],
+  });
+  const firstDirection = selectTurnDirection({
+    ...quietBase,
+    plan: parent.plan,
+    actCount: 6,
+    parentIdleActs: 0,
+    time: parent.time,
+    facts: parent.facts,
+    quests: parent.quests,
+  });
+  assert.deepEqual(firstDirection, { kind: "due", recordKind: "quest", recordId: "quest:1" });
+  const firstAct = reduceArc(parent, arcResponse(), { direction: firstDirection });
+  assert.equal(firstAct.ok, true, JSON.stringify(firstAct));
+  assert.equal(firstAct.snapshot.quests[0].dueShownStoryPoint, 6);
+  const secondDirection = selectTurnDirection({
+    ...quietBase,
+    plan: firstAct.snapshot.plan,
+    actCount: 6,
+    parentIdleActs: 0,
+    time: firstAct.snapshot.time,
+    facts: firstAct.snapshot.facts,
+    quests: firstAct.snapshot.quests,
+  });
+  assert.deepEqual(secondDirection, { kind: "due", recordKind: "fact", recordId: "fact:1" });
+  const secondAct = reduceArc(firstAct.snapshot, arcResponse(), { direction: secondDirection });
+  assert.equal(secondAct.ok, true, JSON.stringify(secondAct));
+  assert.equal(secondAct.snapshot.facts.find((entry) => entry.id === "fact:1").dueShownStoryPoint, 7);
+  const thirdDirection = selectTurnDirection({
+    ...quietBase,
+    plan: secondAct.snapshot.plan,
+    actCount: 6,
+    parentIdleActs: 0,
+    time: secondAct.snapshot.time,
+    facts: secondAct.snapshot.facts,
+    quests: secondAct.snapshot.quests,
+  });
+  assert.deepEqual(thirdDirection, { kind: "due", recordKind: "fact", recordId: "fact:2" });
+
+  const regenerated = reduceArc(parent, arcResponse(), {
+    direction: { kind: "due", recordKind: "quest", recordId: "quest:1" },
+    regeneration: { copiedCheck: null, storedMove: null },
+  });
+  assert.equal(regenerated.ok, true, JSON.stringify(regenerated));
+  assert.deepEqual(regenerated.snapshot, firstAct.snapshot);
+});
+
+test("due items survive a chapter end and due directions validate against the parent snapshot", () => {
+  const parent = arcSnapshot(
+    arcPlan({
+      actCount: 5,
+      mainVacant: true,
+      pendingChapterEnd: "thread:1",
+      closeHow: "Choice.",
+      threads: [],
+    }),
+    {
+      storyPoint: 5,
+      time: { day: 2, part: "morning" },
+      counters: { quest: 1, fact: 1 },
+      quests: [dueQuest("quest:1", { day: 2, part: "morning" }, { threadId: "thread:1" })],
+      facts: [dueFact("fact:1", { day: 2, part: "morning" })],
+    },
+  );
+  const ended = reduceArc(parent, arcResponse(), { direction: { kind: "aftermath" } });
+  assert.equal(ended.ok, true, JSON.stringify(ended));
+  assert.equal(ended.chapterEnd, 1);
+  assert.deepEqual(ended.snapshot.facts[0].due, { day: 2, part: "morning" });
+  assert.equal(ended.snapshot.facts[0].dueShownStoryPoint, null);
+  assert.deepEqual(ended.snapshot.quests[0].due, { day: 2, part: "morning" });
+  assert.equal(ended.snapshot.quests[0].dueShownStoryPoint, null);
+  assert.equal(ended.snapshot.quests[0].threadId, undefined);
+
+  const dueParent = arcSnapshot(arcPlan({ threads: [fullThread({ stageAct: 0 })], actCount: 5 }), {
+    storyPoint: 5,
+    time: { day: 2, part: "morning" },
+    counters: { fact: 1 },
+    facts: [dueFact("fact:1", { day: 2, part: "morning" })],
+  });
+  const direction = { kind: "due", recordKind: "fact", recordId: "fact:1" };
+  const first = reduceArc(dueParent, arcResponse(), { direction });
+  assert.equal(first.ok, true, JSON.stringify(first));
+
+  const now = "2026-12-17T00:00:00.000Z";
+  const model = {
+    modelName: "fixture",
+    providerImplementation: "fixture",
+    usage: { promptTokens: null, outputTokens: null, reasoningTokens: null },
+    latencyMs: 0,
+    finishReason: "stop",
+    repairAttempted: false,
+    repairSucceeded: false,
+    promptCharacters: 0,
+    promptTokenBudget: null,
+    promptCuts: [],
+    rawOutputs: [],
+  };
+  const request = {
+    kind: "act",
+    parentRequestId: "req-parent",
+    expectedHeadRequestId: "req-parent",
+    regenerateTargetRequestId: null,
+    action: { kind: "do", text: "Wait." },
+  };
+  const turn = {
+    schemaVersion: SAVE_VERSION,
+    id: "tavola:turn:00000000-0000-4000-8000-000000000003",
+    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
+    parentId: "tavola:turn:00000000-0000-4000-8000-000000000002",
+    kind: "act",
+    requestId: "req-act",
+    requestHash: createHash("sha256").update(canonicalJson(request), "utf8").digest("hex"),
+    request,
+    storyPoint: first.snapshot.storyPoint,
+    rulesVersion: SAVE_VERSION,
+    response: { prose: "Prose.", recap: "Recap.", suggestions: [] },
+    roll: null,
+    backOff: null,
+    move: first.move,
+    operations: first.operations,
+    notices: first.notices,
+    model,
+    records: { status: "applied", model, failureCode: null },
+    checkDecision: { status: "none", model, failureCode: null },
+    planCall: null,
+    push: null,
+    direction,
+    chapterEnd: first.chapterEnd,
+    chapterCard: null,
+    chapterReplanCopy: null,
+    timing: { requestedAt: now, startedAt: now, proseReadyAt: now },
+    stateAfter: first.snapshot,
+    createdAt: now,
+  };
+  const valid = validateTurnDocument(turn, { parentSnapshot: dueParent });
+  assert.equal(valid.ok, true, JSON.stringify(valid.errors));
+
+  const notDueParent = structuredClone(dueParent);
+  notDueParent.time = { day: 1, part: "morning" };
+  assert.equal(validateTurnDocument(turn, { parentSnapshot: notDueParent }).ok, false);
+  const closedParent = structuredClone(dueParent);
+  closedParent.facts[0].status = "closed";
+  assert.equal(validateTurnDocument(turn, { parentSnapshot: closedParent }).ok, false);
+  const shownParent = structuredClone(dueParent);
+  shownParent.facts[0].dueShownStoryPoint = 4;
+  assert.equal(validateTurnDocument(turn, { parentSnapshot: shownParent }).ok, false);
+  const missingParent = structuredClone(dueParent);
+  missingParent.facts = [];
+  missingParent.counters.fact = 0;
+  assert.equal(validateTurnDocument(turn, { parentSnapshot: missingParent }).ok, false);
+});

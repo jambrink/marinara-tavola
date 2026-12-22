@@ -45,6 +45,7 @@ function validate(raw, options, opening) {
     opening,
     existing: options.existing ?? existingFromSnapshot(options.parent),
     parentSceneLocation: options.parent.scene?.location ?? "Location not recorded",
+    parentTime: options.parent.time,
     ...(options.playerName !== undefined ? { playerName: options.playerName } : {}),
     ...(options.checkPending !== undefined ? { checkPending: options.checkPending } : {}),
   });

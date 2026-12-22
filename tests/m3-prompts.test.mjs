@@ -362,7 +362,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
   }
   assert.equal(DECISION_SYSTEM_TEXT.length, 3784);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 5000);
   assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
   assert.equal(PROMPT_SYSTEM_CAPS.plan, 3700);
   assert.equal(PLAN_SYSTEM_TEXT.length, 3329);
@@ -1891,11 +1891,24 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
   );
 });
 
-test("Records system text names Carrying and time and stays under the 4500 cap", () => {
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 4500);
+test("Records system text names Carrying, time, and due and stays under the 5000 cap", () => {
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 5000);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4487);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4718);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
+  const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
+  const sceneIndex = recordsLines.findIndex((line) => line.startsWith("- scene {location"));
+  assert.equal(
+    recordsLines[sceneIndex + 1],
+    "- due {days,part} only on a promise/debt fact or quest when the prose names when it falls due: days ahead (0 = today), part it falls in; map hours and bells to the nearest part. None for vague or event-relative times.",
+  );
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("facts add {op:add,text,kind,about?,due?}"), true);
+  assert.equal(
+    RECORDS_SYSTEM_TEXT.includes(
+      "pressureId/threadId/due?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId/due}}",
+    ),
+    true,
+  );
   assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
   assert.equal(
     RECORDS_SYSTEM_TEXT.includes(
@@ -1918,6 +1931,64 @@ test("Records system text names Carrying and time and stays under the 4500 cap",
   assert.match(RECORDS_SYSTEM_TEXT, /scene: the default, used for most details/);
   assert.match(RECORDS_SYSTEM_TEXT, /days: nights passing this turn; omit if none\./);
   assert.equal(RECORDS_SYSTEM_TEXT.includes("total days passed"), false);
+});
+
+test("due direction text is exact and the Narrator Next due note lists only the soonest open unshown item", () => {
+  const state = snapshot();
+  state.time = { day: 2, part: "morning" };
+  state.facts[0].due = { day: 3, part: "evening" };
+  state.facts[0].dueShownStoryPoint = null;
+  state.quests[0].due = { day: 3, part: "morning" };
+  state.quests[0].dueShownStoryPoint = null;
+  const text = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask about the oath." },
+    direction: { kind: "due", recordKind: "fact", recordId: "fact:1" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(
+    text.includes(
+      "DIRECTION (due): ACTIVE_SCENE_FACT, due day 3, evening. Show it coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.",
+    ),
+    true,
+  );
+  assert.equal(text.includes("Next due: Find a boat, day 3, morning"), true);
+  assert.equal(text.includes("Next due: ACTIVE_SCENE_FACT, day 3, evening"), false);
+
+  const shownState = structuredClone(state);
+  shownState.facts[0].dueShownStoryPoint = 5;
+  shownState.quests[0].dueShownStoryPoint = 5;
+  const noDueText = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: shownState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask about the oath." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(noDueText.includes("Next due:"), false);
+
+  const questDirection = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask about the oath." },
+    direction: { kind: "due", recordKind: "quest", recordId: "quest:1" },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(
+    questDirection.includes(
+      "DIRECTION (due): Find a boat, due day 3, morning. Show it coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.",
+    ),
+    true,
+  );
 });
 
 test("dice flow prompt blocks cover instant results, forced checks, back off cost, and Records facts", () => {
@@ -2463,7 +2534,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5367],
     ["decision", DECISION_SYSTEM_TEXT.length, 3784],
-    ["records", RECORDS_SYSTEM_TEXT.length, 4487],
+    ["records", RECORDS_SYSTEM_TEXT.length, 4718],
     ["plan", PLAN_SYSTEM_TEXT.length, 3329],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2479],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 3201],

@@ -90,6 +90,7 @@ function validateFor(parent, raw, options = {}) {
     opening: options.opening ?? false,
     existing: existingFromSnapshot(parent),
     parentSceneLocation: parent.scene.location,
+    parentTime: parent.time,
     playerName: options.playerName ?? "Mira",
     ...(options.checkPending !== undefined ? { checkPending: options.checkPending } : {}),
   });
@@ -3463,6 +3464,169 @@ test("scene correction edits day and part within bounds", () => {
   for (const changes of [{ day: 0 }, { day: 10000 }, { day: 1.5 }, { part: "noon" }]) {
     const bad = applyCorrection(parent, [{ kind: "scene", changes }]);
     assert.equal(bad.ok, false, JSON.stringify(changes));
+  }
+});
+
+test("Records converts relative due times from the turn-end time and drops invalid due values without failing the op", () => {
+  const parent = baseParent({ time: { day: 3, part: "evening" } });
+  const valid = reduceActRaw(
+    parent,
+    records({
+      scene: { location: "Dock", present: [], time: { part: "night" } },
+      facts: [{ op: "add", text: "Bring the lantern.", kind: "promise", due: { days: 1, part: "morning" } }],
+      quests: [
+        {
+          op: "create",
+          ref: "new:quest:0",
+          title: "Pay the debt",
+          kind: "side",
+          objective: "Pay it.",
+          due: { days: 2, part: "evening" },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(valid.reduced.snapshot.time, { day: 3, part: "night" });
+  const fact = valid.reduced.snapshot.facts.find((entry) => entry.text === "Bring the lantern.");
+  assert.deepEqual(fact.due, { day: 4, part: "morning" });
+  assert.equal(fact.dueShownStoryPoint, null);
+  assert.deepEqual(valid.reduced.operations.facts[0].due, { day: 4, part: "morning" });
+  const quest = valid.reduced.snapshot.quests.find((entry) => entry.title === "Pay the debt");
+  assert.deepEqual(quest.due, { day: 5, part: "evening" });
+  assert.equal(quest.dueShownStoryPoint, null);
+
+  const earlier = reduceActRaw(
+    parent,
+    records({
+      scene: { location: "Dock", present: [], time: { part: "night" } },
+      facts: [{ op: "add", text: "Too early.", kind: "promise", due: { days: 0, part: "morning" } }],
+    }),
+  );
+  const earlierFact = earlier.reduced.snapshot.facts.find((entry) => entry.text === "Too early.");
+  assert.equal(earlierFact.due, null);
+  assert.ok(
+    earlier.validation.notices.some(
+      (notice) => notice.code === "records_item_dropped" && notice.path === "records.facts[0].due",
+    ),
+  );
+
+  const tooFar = reduceActRaw(
+    parent,
+    records({
+      scene: { location: "Dock", present: [], time: { part: "night" } },
+      facts: [{ op: "add", text: "Too far.", kind: "promise", due: { days: 31, part: "morning" } }],
+    }),
+  );
+  const tooFarFact = tooFar.reduced.snapshot.facts.find((entry) => entry.text === "Too far.");
+  assert.equal(tooFarFact.due, null);
+  assert.equal(tooFarFact.status, "active", "the fact still applies when its due time is refused");
+  assert.ok(
+    tooFar.validation.notices.some(
+      (notice) => notice.code === "records_item_dropped" && notice.path === "records.facts[0].due",
+    ),
+  );
+
+  const samePart = reduceActRaw(
+    parent,
+    records({
+      scene: { location: "Dock", present: [], time: { part: "night" } },
+      facts: [{ op: "add", text: "Due now.", kind: "promise", due: { days: 0, part: "night" } }],
+    }),
+  );
+  assert.deepEqual(samePart.reduced.snapshot.facts.find((entry) => entry.text === "Due now.").due, {
+    day: 3,
+    part: "night",
+  });
+
+  const updateParent = baseParent({
+    time: { day: 3, part: "morning" },
+    quests: [
+      {
+        id: "quest:1",
+        title: "Pay the debt",
+        kind: "side",
+        status: "active",
+        objective: "Pay it.",
+        involvedIds: [],
+        due: { day: 2, part: "morning" },
+        dueShownStoryPoint: 4,
+      },
+    ],
+  });
+  const updated = reduceActRaw(
+    updateParent,
+    records({
+      quests: [{ op: "update", id: "quest:1", changes: { due: { days: 1, part: "morning" } } }],
+    }),
+  );
+  assert.deepEqual(updated.reduced.snapshot.quests[0].due, { day: 4, part: "morning" });
+  assert.equal(updated.reduced.snapshot.quests[0].dueShownStoryPoint, null);
+  assert.deepEqual(updated.reduced.operations.quests[0].changes.due, { day: 4, part: "morning" });
+
+  const cleared = reduceActRaw(
+    updateParent,
+    records({
+      quests: [{ op: "update", id: "quest:1", changes: { due: null } }],
+    }),
+  );
+  assert.equal(cleared.reduced.snapshot.quests[0].due, null);
+  assert.equal(cleared.reduced.snapshot.quests[0].dueShownStoryPoint, null);
+});
+
+test("fact and quest corrections set and clear due and reset the shown story point", () => {
+  const parent = baseParent({
+    quests: [
+      {
+        id: "quest:1",
+        title: "Pay the debt",
+        kind: "side",
+        status: "active",
+        objective: "Pay it.",
+        involvedIds: [],
+        due: { day: 3, part: "evening" },
+        dueShownStoryPoint: 4,
+      },
+    ],
+    facts: [
+      {
+        id: "fact:1",
+        text: "Bring the lantern.",
+        kind: "promise",
+        status: "active",
+        due: { day: 2, part: "morning" },
+        dueShownStoryPoint: 4,
+      },
+    ],
+  });
+  const changed = applyCorrection(parent, [
+    { kind: "quest", id: "quest:1", changes: { due: { day: 5, part: "morning" } } },
+    { kind: "fact", id: "fact:1", changes: { due: { day: 4, part: "night" } } },
+  ]);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.deepEqual(changed.snapshot.quests[0].due, { day: 5, part: "morning" });
+  assert.equal(changed.snapshot.quests[0].dueShownStoryPoint, null);
+  assert.deepEqual(changed.snapshot.facts[0].due, { day: 4, part: "night" });
+  assert.equal(changed.snapshot.facts[0].dueShownStoryPoint, null);
+
+  const cleared = applyCorrection(parent, [
+    { kind: "quest", id: "quest:1", changes: { due: null } },
+    { kind: "fact", id: "fact:1", changes: { due: null } },
+  ]);
+  assert.equal(cleared.ok, true, JSON.stringify(cleared));
+  assert.equal(cleared.snapshot.quests[0].due, null);
+  assert.equal(cleared.snapshot.quests[0].dueShownStoryPoint, null);
+  assert.equal(cleared.snapshot.facts[0].due, null);
+  assert.equal(cleared.snapshot.facts[0].dueShownStoryPoint, null);
+
+  for (const bad of [
+    { day: 0, part: "morning" },
+    { day: 10000, part: "morning" },
+    { day: 1.5, part: "morning" },
+    { day: 2, part: "noon" },
+    { part: "morning" },
+  ]) {
+    const rejected = applyCorrection(parent, [{ kind: "fact", id: "fact:1", changes: { due: bad } }]);
+    assert.equal(rejected.ok, false, JSON.stringify(bad));
   }
 });
 

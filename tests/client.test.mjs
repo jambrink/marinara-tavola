@@ -26,6 +26,7 @@ import {
   playerPresentLabel,
   playerSayLine,
   sceneTimeLabel,
+  worldDueLine,
   buildSettingsFieldPatch,
   buildSettingsPlanConnectionPatch,
   buildSettingsRecordsConnectionPatch,
@@ -4181,6 +4182,122 @@ test("scene card shows in-world time and Carrying, and scene corrections include
     changes: { day: 3, part: "morning" },
   });
   assert.equal(buildCorrectionEdit("scene", "", base, { ...base }), null);
+});
+
+test("World tab due line lists up to three open unshown public records and omits GM facts", () => {
+  const snapshot = {
+    facts: [
+      {
+        id: "fact:1",
+        text: "Bring the lantern.",
+        status: "active",
+        due: { day: 3, part: "evening" },
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:2",
+        text: "Hidden closed GM fact.",
+        status: "closed",
+        due: { day: 2, part: "morning" },
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:3",
+        text: "Already shown.",
+        status: "active",
+        due: { day: 3, part: "morning" },
+        dueShownStoryPoint: 4,
+      },
+      {
+        id: "fact:4",
+        text: "Pay the toll.",
+        status: "active",
+        due: { day: 2, part: "morning" },
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:5",
+        text: "Fourth due item.",
+        status: "active",
+        due: { day: 4, part: "night" },
+        dueShownStoryPoint: null,
+      },
+    ],
+    quests: [
+      {
+        id: "quest:1",
+        title: "Meet the ferryman.",
+        status: "offered",
+        due: { day: 2, part: "evening" },
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "quest:2",
+        title: "Resolved quest.",
+        status: "resolved",
+        due: { day: 1, part: "morning" },
+        dueShownStoryPoint: null,
+      },
+    ],
+  };
+  assert.equal(
+    worldDueLine(snapshot),
+    "Due: Pay the toll. (day 2, morning); Meet the ferryman. (day 2, evening); Bring the lantern. (day 3, evening); …",
+  );
+  assert.equal(snapshot.facts[1].status, "closed");
+  assert.equal(worldDueLine({ facts: [], quests: [] }), null);
+  assert.equal(
+    worldDueLine({
+      facts: [
+        {
+          id: "fact:1",
+          text: "Shown.",
+          status: "active",
+          due: { day: 1, part: "morning" },
+          dueShownStoryPoint: 2,
+        },
+      ],
+      quests: [],
+    }),
+    null,
+  );
+});
+
+test("fact and quest correction fields set and clear due from day and part inputs", () => {
+  assert.ok(correctionFields("fact").some((field) => field.field === "dueDay"));
+  assert.ok(correctionFields("fact").some((field) => field.field === "duePart" && field.optional === true));
+  assert.ok(correctionFields("quest").some((field) => field.field === "dueDay"));
+  const baseFact = {
+    text: "Bring the lantern.",
+    kind: "promise",
+    status: "active",
+    dueDay: "2",
+    duePart: "morning",
+  };
+  assert.deepEqual(
+    buildCorrectionEdit("fact", "fact:1", baseFact, { ...baseFact, dueDay: "4", duePart: "night" }),
+    { kind: "fact", id: "fact:1", changes: { due: { day: 4, part: "night" } } },
+  );
+  assert.deepEqual(
+    buildCorrectionEdit("fact", "fact:1", baseFact, { ...baseFact, dueDay: "", duePart: "" }),
+    { kind: "fact", id: "fact:1", changes: { due: null } },
+  );
+  const baseQuest = {
+    title: "Pay the debt",
+    objective: "Pay it.",
+    stakes: "",
+    status: "active",
+    giver: "",
+    involved: "",
+    pressureId: "",
+    dueDay: "",
+    duePart: "",
+  };
+  assert.deepEqual(
+    buildCorrectionEdit("quest", "quest:1", baseQuest, { ...baseQuest, dueDay: "3", duePart: "evening" }),
+    { kind: "quest", id: "quest:1", changes: { due: { day: 3, part: "evening" } } },
+  );
+  assert.equal(buildCorrectionEdit("quest", "quest:1", baseQuest, { ...baseQuest }), null);
 });
 
 test("player present label uses the character name or You", () => {

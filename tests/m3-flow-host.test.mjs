@@ -4307,3 +4307,70 @@ test("a chapter end during a hold drops the carried pending move with a notice",
     JSON.stringify(endTurn.notices),
   );
 });
+
+test("a due item fires on the next eligible act, shows its direction, and stamps its story point", async (t) => {
+  const dueChat = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null), decisionReply(null), decisionReply(null)],
+    records: [
+      openingRecordsReply({
+        facts: [
+          {
+            op: "add",
+            text: "Bring the lantern",
+            kind: "promise",
+            due: { days: 0, part: "morning" },
+          },
+        ],
+      }),
+      recordsReply({ recap: "The lantern is due." }),
+      recordsReply({ recap: "The next act." }),
+    ],
+  });
+  const dueHost = await createHost(
+    t,
+    { "conn-1": { chat: dueChat.chat } },
+    {
+      randomSeed: () => "00000000000000000000000000000005",
+      randomUUID: fixedUuidSequence(),
+    },
+  );
+  const dueCreated = await createCampaign(dueHost);
+  const dueId = dueCreated.campaign.id;
+  const dueOpening = await openCampaign(dueHost, dueId);
+  const openedTurn = dueHost.documents.peek(dueOpening.turnId).data;
+  const openedFact = openedTurn.stateAfter.facts.find((fact) => fact.text === "Bring the lantern");
+  assert.deepEqual(openedFact.due, { day: 1, part: "morning" });
+  assert.equal(openedFact.dueShownStoryPoint, null);
+
+  const dueAct = await commitAct(dueHost, dueId, "req-due-act", dueOpening.requestId, {
+    kind: "do",
+    text: "Wait by the dock.",
+  });
+  const dueTurn = dueHost.documents.peek(dueAct.turnId).data;
+  assert.deepEqual(dueTurn.direction, {
+    kind: "due",
+    recordKind: "fact",
+    recordId: openedFact.id,
+  });
+  assert.equal(dueTurn.stateAfter.facts.find((fact) => fact.id === openedFact.id).dueShownStoryPoint, 2);
+  const prompts = narratorPromptTexts(dueHost);
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1].includes("Next due: Bring the lantern, day 1, morning"), prompts[1]);
+  assert.ok(
+    prompts[1].includes(
+      "DIRECTION (due): Bring the lantern, due day 1, morning. Show it coming due now where the player character is: the person it involves arrives or sends word, or the passed time shows a visible effect. Do not decide the player character's actions.",
+    ),
+    prompts[1],
+  );
+
+  const afterAct = await commitAct(dueHost, dueId, "req-after-due", dueAct.requestId, {
+    kind: "do",
+    text: "Keep moving.",
+  });
+  const afterTurn = dueHost.documents.peek(afterAct.turnId).data;
+  assert.equal(afterTurn.direction, null);
+  const afterPrompts = narratorPromptTexts(dueHost);
+  assert.equal(afterPrompts.length, 3);
+  assert.equal(afterPrompts[2].includes("Next due:"), false);
+});

@@ -924,7 +924,7 @@ test("Records prompt and example match validator operation keys, op values, and 
     "id:npc:N",
     "changes:{same fields}",
     "id:quest:N",
-    "changes:{title/objective/stakes/status/pressureId/threadId}",
+    "changes:{title/objective/stakes/status/pressureId/threadId/due}",
     "id:fact:N",
     "present: player, exact npc:N, or new:npc:N from a create here",
   ]) {
@@ -1328,7 +1328,7 @@ test("caps fixture renders within the shared prompt budget", () => {
   }
 
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(11700) },
+    { ...recordsInput, prose: "w".repeat(11400) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1339,7 +1339,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(11700)),
+      .includes("w".repeat(11400)),
   );
 
   const objectiveBoundaryState = structuredClone(state);
