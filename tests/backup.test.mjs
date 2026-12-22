@@ -17,7 +17,11 @@ import { fitTurnDocumentToBudget } from "../src/core/budget.ts";
 import { PITCH_HISTORY_LIMITS, RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
-import { copiedOpeningPlanForTarget, copiedOpeningPressureForTarget } from "../src/core/regenerate.ts";
+import {
+  copiedChapterReplanForTarget,
+  copiedOpeningPlanForTarget,
+  copiedOpeningPressureForTarget,
+} from "../src/core/regenerate.ts";
 import {
   committedPitchIssue,
   isNonEmptyPitch,
@@ -1418,6 +1422,28 @@ test("opening regeneration copy helpers clone plan and pressure data and reject 
   copiedCast.threads[0].cast[0].reason = "Changed";
   assert.equal(withCast.stateAfter.plan.threads[0].cast[0].reason, "At the dock");
   assert.equal(copiedOpeningPlanForTarget(actTurn), null);
+
+  const chapterTurn = structuredClone(actTurn);
+  const chapterPlan = structuredClone(openingTurn.stateAfter.plan);
+  chapterPlan.threads[0].cast = [{ name: "Mara", reason: "At the dock" }];
+  chapterTurn.chapterReplanCopy = {
+    mode: "replan",
+    plan: chapterPlan,
+    nextThreadCounter: 1,
+    closedIds: [],
+    pressureCreate: null,
+    pressureNotice: null,
+  };
+  const copiedChapter = copiedChapterReplanForTarget(chapterTurn);
+  assert.deepEqual(copiedChapter.plan.threads[0].cast, [{ name: "Mara", reason: "At the dock" }]);
+  assert.notEqual(copiedChapter.plan.threads[0].cast, chapterTurn.chapterReplanCopy.plan.threads[0].cast);
+  assert.notEqual(
+    copiedChapter.plan.threads[0].cast[0],
+    chapterTurn.chapterReplanCopy.plan.threads[0].cast[0],
+  );
+  copiedChapter.plan.threads[0].cast[0].reason = "Changed";
+  assert.equal(chapterTurn.chapterReplanCopy.plan.threads[0].cast[0].reason, "At the dock");
+  assert.equal(copiedChapterReplanForTarget(openingTurn), null);
 
   const originalPressure = openingTurn.operations.pressures.find((op) => op.op === "create");
   const copiedPressure = copiedOpeningPressureForTarget(openingTurn);

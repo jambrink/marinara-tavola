@@ -3505,13 +3505,13 @@ test("push adds up to two absent linked people with their own business, avoids d
         inPlay: true,
         lead: "The side lead",
         contact: "npc:3",
-        cast: [{ name: "Mara", reason: "Keeps the gate", npcId: "npc:2" }],
+        cast: [{ name: "Mara Vane", reason: "Keeps the gate" }],
       }),
     ],
   });
   const npcs = [
     { id: "npc:1", name: "Present One", knownToPlayer: true, status: "active", want: "Present want" },
-    { id: "npc:2", name: "Cast Person", knownToPlayer: true, status: "active", want: "Cast want" },
+    { id: "npc:2", name: "Mara Vane", knownToPlayer: true, status: "active", want: "Cast want" },
     {
       id: "npc:3",
       name: "Contact Person",
@@ -3558,11 +3558,15 @@ test("push adds up to two absent linked people with their own business, avoids d
     .map((message) => message.content)
     .join("\n");
   const peopleLine =
-    "People: Mara — Keeps the gate; Contact Person — wants Find the tide chart; next: Visit the lock; Giver Person — wants Collect the toll. ";
+    "People: Mara Vane — Keeps the gate; Contact Person — wants Find the tide chart; next: Visit the lock; Giver Person — wants Collect the toll. ";
   assert.equal(text.includes(`Contact: npc:3. ${peopleLine}Show one concrete`), true, text);
   assert.equal(text.includes("Involved Person —"), false);
   assert.equal(text.includes("Quiet Person —"), false);
-  assert.equal(text.includes("Cast Person —"), false, "a cast person is not repeated as an absent person");
+  assert.equal(
+    text.includes("Mara Vane — wants Cast want"),
+    false,
+    "a cast person resolved by name is not repeated as an absent person",
+  );
   assert.equal(text.includes("Present One —"), false);
 
   const threeCastPlan = plan({
@@ -3600,6 +3604,27 @@ test("push adds up to two absent linked people with their own business, avoids d
   );
   assert.equal(cappedText.includes("Giver Person — wants Collect the toll. "), false);
 
+  const longState = structuredClone(state);
+  longState.npcs[2].want = "w".repeat(200);
+  longState.npcs[2].nextAction = "n".repeat(200);
+  longState.quests = [];
+  const longText = buildNarratorMessages({
+    campaign: campaign(),
+    snapshot: longState,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+    plan: pushPlan,
+    pushThreadId: "thread:2",
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.equal(
+    longText.includes(`Contact Person — wants ${"w".repeat(120)}; next: ${"n".repeat(120)}. `),
+    true,
+  );
+  assert.equal(longText.includes(`wants ${"w".repeat(121)}`), false);
+
   const closedQuestPlan = plan({
     actCount: 10,
     threads: [
@@ -3621,6 +3646,13 @@ test("push adds up to two absent linked people with their own business, avoids d
           status: "active",
           want: "Failed want",
         },
+        {
+          id: "npc:3",
+          name: "Dormant Person",
+          knownToPlayer: true,
+          status: "inactive",
+          want: "Dormant want",
+        },
       ],
       quests: [
         {
@@ -3630,6 +3662,18 @@ test("push adds up to two absent linked people with their own business, avoids d
           status: "failed",
           objective: "Try.",
           giverId: "npc:2",
+          involvedIds: [],
+          threadId: "thread:2",
+          due: null,
+          dueShownStoryPoint: null,
+        },
+        {
+          id: "quest:2",
+          title: "Open work",
+          kind: "side",
+          status: "active",
+          objective: "Try.",
+          giverId: "npc:3",
           involvedIds: [],
           threadId: "thread:2",
           due: null,
@@ -3647,6 +3691,8 @@ test("push adds up to two absent linked people with their own business, avoids d
     .map((message) => message.content)
     .join("\n");
   assert.equal(closedQuestText.includes("Failed Person —"), false);
+  assert.equal(closedQuestText.includes("Dormant Person —"), false);
+  assert.equal(closedQuestText.includes("People: "), false);
 });
 
 test("Replan and chapter Replan render thread cast and the Absent people section in NPC ID order", () => {
@@ -3659,16 +3705,16 @@ test("Replan and chapter Replan render thread cast and the Absent people section
     ],
   });
   const npcs = [
-    { id: "npc:10", name: "Ten", want: "Ten want" },
-    { id: "npc:3", name: "Three", nextAction: "Three next" },
-    { id: "npc:1", name: "Present", want: "Present want" },
-    { id: "npc:2", name: "Two", want: "Two want" },
-    { id: "npc:4", name: "Four", want: "Four want", knows: ["fact"] },
-    { id: "npc:5", name: "Five" },
-    { id: "npc:6", name: "Six" },
-    { id: "npc:7", name: "Seven" },
-    { id: "npc:8", name: "Eight", nextAction: "Eight next" },
-    { id: "npc:9", name: "Nine", want: "Nine want" },
+    { id: "npc:10", name: "Ten", status: "active", want: "Ten want" },
+    { id: "npc:3", name: "Three", status: "active", nextAction: "Three next" },
+    { id: "npc:1", name: "Present", status: "active", want: "Present want" },
+    { id: "npc:2", name: "Two", status: "active", want: "Two want" },
+    { id: "npc:4", name: "Four", status: "inactive", want: "Four want", knows: ["fact"] },
+    { id: "npc:5", name: "Five", status: "active", want: "Five want" },
+    { id: "npc:6", name: "Six", status: "active", nextAction: "Six next" },
+    { id: "npc:7", name: "Seven", status: "active", want: "Seven want" },
+    { id: "npc:8", name: "Eight", status: "active", nextAction: "Eight next" },
+    { id: "npc:9", name: "Nine", status: "active", want: "Nine want" },
   ];
   const openQuests = [
     {
@@ -3712,12 +3758,12 @@ test("Replan and chapter Replan render thread cast and the Absent people section
       "Absent people with open business:",
       "- npc:2: Two — wants Two want",
       "- npc:3: Three — next Three next",
-      "- npc:4: Four — wants Four want",
-      "- npc:5: Five — quest Giver quest",
-      "- npc:6: Six — quest Giver quest",
-      "- npc:7: Seven — promise Owes the toll",
+      "- npc:5: Five — quest Giver quest; wants Five want",
+      "- npc:6: Six — quest Giver quest; next Six next",
+      "- npc:7: Seven — promise Owes the toll; wants Seven want",
       "- npc:8: Eight — next Eight next",
       "- npc:9: Nine — wants Nine want",
+      "- npc:10: Ten — wants Ten want",
     ]);
   }
 
@@ -3791,13 +3837,13 @@ test("cast system texts place the rule, shape, and entrance line exactly", () =>
   );
 });
 
-test("the knows section treats a thread cast npcId like a thread contact", () => {
+test("the knows section treats a thread cast link like a thread contact", () => {
   const castKnowsPlan = plan({
     threads: [
       planThread("thread:1"),
       planThread("thread:2", {
         contact: "Nobody",
-        cast: [{ name: "Linked", reason: "At the dock", npcId: "npc:5" }],
+        cast: [{ name: "Cast Linked", reason: "At the dock" }],
       }),
     ],
   });

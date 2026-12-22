@@ -647,10 +647,11 @@ test("world snapshot knows bounds accept 8 items of 120 code points and refuse 9
 
 test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active facts, and 100 closed-fact stubs fits the 160,000-character budget", () => {
   // Fixture sizes: 70 NPCs with average base fields of 700 to 750 characters
-  // and 8 knows items of 40 characters each, 3 full threads, 12 quests, 12
-  // pressures, 120 active facts of 140 characters, and 100 closed facts that
+  // and 8 knows items of 40 characters each, 3 full threads with a full cast of
+  // 3 entries each (60-character names and 200-character reasons), 12 quests,
+  // 12 pressures, 120 active facts of 140 characters, and 100 closed facts that
   // trim to short stubs. Before trimming the snapshot is over 160,000
-  // characters. After trimming it fits with 16 characters to spare.
+  // characters. After trimming it fits with 55 characters to spare.
   assert.equal(RULES.caps.npcs, 70, "80 NPCs at these knows sizes do not fit the 160,000 budget");
   const itemLen = 40;
   const baseNpc = (id) => ({
@@ -695,6 +696,10 @@ test("a synthetic snapshot with 70 NPCs, 8 knows items of 40 chars, 120 active f
       secret: "S".repeat(380),
       turn: "U".repeat(280),
       conclusion: "N".repeat(280),
+      cast: Array.from({ length: 3 }, (_, castIndex) => ({
+        name: `C${n}${castIndex}`.padEnd(60, "x"),
+        reason: `R${n}${castIndex}`.padEnd(200, "y"),
+      })),
       stage: "open",
       stageAct: 0,
       lastPushAct: 0,

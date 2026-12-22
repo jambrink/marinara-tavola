@@ -36,6 +36,7 @@ import {
   validateGuidedAnswers,
 } from "../src/core/setup.ts";
 import { RULES } from "../src/core/rules.ts";
+import { castNpcIdsForThread } from "../src/core/cast.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { actOutcome, checkTierFields } from "./core-helpers.mjs";
 
@@ -4064,12 +4065,11 @@ test("Plan-family cast parsing is lenient, trims, caps at 3, drops unknown npcId
           cast: [
             { name: "  Mara  ", reason: "  Holds the key  ", npcId: "npc:2" },
             { name: "", reason: "Empty name" },
-            { name: "x".repeat(61), reason: "Too long name" },
-            { name: "Tobin", reason: "y".repeat(201) },
+            { name: "No reason" },
+            "bad",
             { name: "Nell", reason: "Waits by the ferry", npcId: "npc:9" },
             { name: "Fourth", reason: "Extra valid" },
             { name: "Cora", reason: "Over the cap" },
-            "bad",
           ],
         }),
       ],
@@ -4083,12 +4083,12 @@ test("Plan-family cast parsing is lenient, trims, caps at 3, drops unknown npcId
     { name: "Nell", reason: "Waits by the ferry" },
     { name: "Fourth", reason: "Extra valid" },
   ]);
-  assert.ok(parsed.castNotices.length >= 4);
-  assert.ok(parsed.castNotices.every((entry) => entry.code === "cast_dropped"));
-  assert.equal(
-    parsed.castNotices.some((entry) => entry.path === "threads[0].cast[4].npcId"),
-    true,
-  );
+  assert.equal(parsed.castNotices.length, 1);
+  assert.equal(parsed.castNotices[0].code, "cast_dropped");
+  assert.equal(parsed.castNotices[0].path, "threads[0].cast");
+  assert.match(parsed.castNotices[0].message, /3 invalid entries/);
+  assert.match(parsed.castNotices[0].message, /1 extra entry/);
+  assert.match(parsed.castNotices[0].message, /1 NPC link/);
 
   const missing = parsePlanResponse(
     { hook: "Hook", opening: "Opening", threads: [thread()], pressures: [] },
@@ -4267,13 +4267,28 @@ test("finale idle acts reset when a present NPC is linked by a cast npcId", () =
   const absent = reduceArc(absentParent, arcResponse());
   assert.equal(absent.ok, true, JSON.stringify(absent));
   assert.equal(absent.snapshot.plan.finaleIdleActs, 3);
+  const namedPlan = structuredClone(plan);
+  namedPlan.threads[0].cast = [{ name: "Mara", reason: "At the dock" }];
+  const namedPresent = reduceArc(
+    arcSnapshot(namedPlan, {
+      storyPoint: 31,
+      counters: { npc: 1 },
+      npcs,
+      scene: { location: "Dock", presentIds: ["player", "npc:1"] },
+    }),
+    arcResponse(),
+  );
+  assert.equal(namedPresent.ok, true, JSON.stringify(namedPresent));
+  assert.equal(namedPresent.snapshot.plan.finaleIdleActs, 0);
 });
 
 test("cast npc links normalize bare numbers and require a matching NPC name", () => {
   const npcs = [
-    { id: "npc:5", name: "Grey-coated man with folded paper" },
+    { id: "npc:5", name: "Woman in the green hood with a basket" },
     { id: "npc:9", name: "Tobin" },
     { id: "npc:11", name: "Tobin" },
+    { id: "npc:12", name: "Mina the baker" },
+    { id: "npc:13", name: "the boatman" },
   ];
   const parseOne = (cast) =>
     parsePlanResponse(
@@ -4305,18 +4320,157 @@ test("cast npc links normalize bare numbers and require a matching NPC name", ()
   assert.deepEqual(unknownNumeric.draft.threads[0].cast, [{ name: "Tobin", reason: "At the lock" }]);
   assert.equal(unknownNumeric.castNotices.length, 1);
   assert.equal(unknownNumeric.castNotices[0].code, "cast_dropped");
-  assert.equal(unknownNumeric.castNotices[0].path, "threads[0].cast[0].npcId");
+  assert.equal(unknownNumeric.castNotices[0].path, "threads[0].cast");
+  assert.match(unknownNumeric.castNotices[0].message, /1 NPC link/);
 
   const mismatch = parseOne([{ name: "Mara Prue", reason: "At the lock", npcId: "npc:9" }]);
   assert.equal(mismatch.ok, true);
   assert.deepEqual(mismatch.draft.threads[0].cast, [{ name: "Mara Prue", reason: "At the lock" }]);
   assert.equal(mismatch.castNotices.length, 1);
-  assert.equal(mismatch.castNotices[0].path, "threads[0].cast[0].npcId");
+  assert.equal(mismatch.castNotices[0].path, "threads[0].cast");
 
-  const descriptive = parseOne([{ name: "the grey-coated man", reason: "At the lock", npcId: "npc:5" }]);
+  const descriptive = parseOne([
+    { name: "the woman in the green hood", reason: "At the lock", npcId: "npc:5" },
+  ]);
   assert.equal(descriptive.ok, true);
   assert.deepEqual(descriptive.draft.threads[0].cast, [
-    { name: "the grey-coated man", reason: "At the lock", npcId: "npc:5" },
+    { name: "the woman in the green hood", reason: "At the lock", npcId: "npc:5" },
   ]);
   assert.equal(descriptive.castNotices.length, 0);
+
+  for (const [name, npcId] of [
+    ["Mi", "npc:12"],
+    ["Bo", "npc:13"],
+  ]) {
+    const shortName = parseOne([{ name, reason: "At the lock", npcId }]);
+    assert.equal(shortName.ok, true);
+    assert.deepEqual(shortName.draft.threads[0].cast, [{ name, reason: "At the lock" }], name);
+    assert.equal(shortName.castNotices.length, 1, name);
+  }
+});
+
+test("cast text truncates at 60 and 200 code points and junk casts emit one bounded notice", () => {
+  const parseOne = (cast) =>
+    parsePlanResponse(
+      {
+        hook: "Hook",
+        opening: "Opening",
+        threads: [thread({ cast })],
+        pressures: [],
+      },
+      { pitch: PITCH },
+    );
+
+  const truncated = parseOne([{ name: "n".repeat(80), reason: "r".repeat(250) }]);
+  assert.equal(truncated.ok, true);
+  const entry = truncated.draft.threads[0].cast[0];
+  assert.equal(entry.name.length, 60);
+  assert.equal(entry.name.endsWith("…"), true);
+  assert.equal(entry.reason.length, 200);
+  assert.equal(entry.reason.endsWith("…"), true);
+  assert.equal(truncated.castNotices.length, 0);
+
+  const junk = parseOne(Array.from({ length: 80 }, () => "junk"));
+  assert.equal(junk.ok, true);
+  assert.equal(junk.draft.threads[0].cast, undefined);
+  assert.equal(junk.castNotices.length, 1);
+  assert.equal(junk.castNotices[0].code, "cast_dropped");
+  assert.equal(junk.castNotices[0].path, "threads[0].cast");
+  assert.match(junk.castNotices[0].message, /80 invalid entries/);
+});
+
+test("a side cast drops when Replan changes its turn or conclusion without a cast", () => {
+  const oldCast = [{ name: "Tobin", reason: "Old side reason" }];
+  const coldParent = arcPlan({
+    actCount: 3,
+    threads: [fullThread({ id: "thread:1" }), fullThread({ id: "thread:2", inPlay: true, cast: oldCast })],
+  });
+  const cold = parseReplanResponse(
+    {
+      threads: [
+        { id: "thread:1", title: "Main", objective: "Objective", lead: "Lead" },
+        {
+          id: "thread:2",
+          title: "Side 2",
+          objective: "Objective",
+          lead: "Lead",
+          turn: "New side turn",
+        },
+      ],
+    },
+    {
+      plan: coldParent,
+      quests: [],
+      counters: { npc: 1, quest: 0, pressure: 0, fact: 0, thread: 2 },
+      actCount: 4,
+      trigger: "cold",
+      npcs: [{ id: "npc:1", name: "Tobin" }],
+    },
+  );
+  assert.equal(cold.ok, true, JSON.stringify(cold));
+  assert.equal(cold.application.plan.threads[1].cast, undefined);
+  assert.equal(cold.application.notices.length, 1);
+  assert.equal(cold.application.notices[0].code, "cast_dropped");
+  assert.equal(cold.application.notices[0].path, "threads[1].cast");
+  assert.match(cold.application.notices[0].message, /old cast dropped after side text change/);
+
+  const chapterParent = arcPlan({
+    mainVacant: true,
+    actCount: 5,
+    threads: [
+      fullThread({ id: "thread:2", inPlay: true }),
+      fullThread({ id: "thread:3", inPlay: true, cast: oldCast }),
+    ],
+  });
+  const chapter = parseChapterReplanResponse(
+    {
+      threads: [
+        {
+          id: "thread:2",
+          title: "New main",
+          objective: "Objective",
+          lead: "Lead",
+          secret: "Secret",
+          turn: "Turn",
+          conclusion: "Conclusion",
+        },
+        { id: "thread:3", conclusion: "New side conclusion" },
+      ],
+      pressures: [],
+    },
+    {
+      plan: chapterParent,
+      counters: { npc: 1, quest: 0, pressure: 0, fact: 0, thread: 3 },
+      actCount: 6,
+      npcs: [{ id: "npc:1", name: "Tobin" }],
+    },
+  );
+  assert.equal(chapter.ok, true, JSON.stringify(chapter));
+  assert.equal(chapter.application.plan.threads[1].cast, undefined);
+  assert.equal(chapter.application.notices.length, 1);
+  assert.equal(chapter.application.notices[0].path, "threads[1].cast");
+  assert.match(chapter.application.notices[0].message, /old cast dropped after side text change/);
+});
+
+test("castNpcIdsForThread resolves unique strict names, strips articles, and keeps stored ids", () => {
+  const npcs = [
+    { id: "npc:1", name: "Vera Vane" },
+    { id: "npc:2", name: "Woman in the green hood" },
+    { id: "npc:3", name: "Twin" },
+    { id: "npc:4", name: "Twin" },
+    { id: "npc:5", name: "Mina the baker" },
+  ];
+  const resolved = castNpcIdsForThread(
+    {
+      cast: [
+        { name: "Vera", reason: "At the dock" },
+        { name: "the woman in the green hood", reason: "At the dock" },
+        { name: "Twin", reason: "At the dock" },
+        { name: "Twin", reason: "At the dock", npcId: "npc:3" },
+        { name: "Mi", reason: "At the dock" },
+      ],
+    },
+    npcs,
+  );
+  assert.deepEqual(resolved, ["npc:1", "npc:2", null, "npc:3", null]);
 });
