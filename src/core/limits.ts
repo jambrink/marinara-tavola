@@ -45,11 +45,11 @@ export const RAW_OUTPUT_LIMITS = Object.freeze({
 });
 
 export const PITCH_LIMITS = Object.freeze({
-  partMax: 400,
-  renderedMax: 1200,
+  partMax: 600,
+  renderedMax: 2000,
   directionsMin: 2,
   directionsMax: 3,
-  previousRenderedMax: 1200,
+  previousRenderedMax: 2000,
   previousPitchCut: 300,
   feedbackMax: 2000,
   feedbackCut: 500,
@@ -99,7 +99,7 @@ export const PROBE_LIMITS = Object.freeze({
   involvedMax: 8,
   refMax: 200,
   actionTextMax: 2000,
-  pitchMax: 1200,
+  pitchMax: 2000,
   planHookMax: 400,
   chapterHookMax: 600,
   planOpeningMax: 400,

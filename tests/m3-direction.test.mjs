@@ -1024,7 +1024,7 @@ test("Pitch parsing salvage keeps 2-3 directions and bounds rendered plain text"
   assert.deepEqual(parsed.warnings, ["Dropped 1 extra direction."]);
   assert.equal(parsed.rendered, renderPitch(parsed.pitch));
   assert.match(parsed.rendered, /Directions:/);
-  assert.equal(parsed.rendered.length <= 1200, true);
+  assert.equal(parsed.rendered.length <= 2000, true);
   const invalidAndExtra = parsePitchResponse({
     start: "A flooded quay",
     hook: "The locks stay shut.",
@@ -1043,13 +1043,79 @@ test("Pitch parsing salvage keeps 2-3 directions and bounds rendered plain text"
     false,
   );
   const overTotal = parsePitchResponse({
-    start: "x".repeat(400),
-    hook: "y".repeat(400),
-    play: "z".repeat(400),
-    directions: ["a".repeat(400), "b".repeat(400), "c".repeat(400)],
+    start: "x".repeat(600),
+    hook: "y".repeat(600),
+    play: "z".repeat(600),
+    directions: ["a".repeat(600), "b".repeat(600), "c".repeat(600)],
   });
   assert.equal(overTotal.ok, false);
   assert.ok(overTotal.errors.some((entry) => entry.code === "pitch.too_long"));
+});
+
+test("a 1700-code-point pitch is accepted without a cut", () => {
+  const longPart = (label) =>
+    Array.from({ length: 11 }, (_, index) => `${label} sentence ${index + 1} holds the harbor gate.`).join(
+      " ",
+    );
+  const directions = [1, 2, 3].map(
+    (index) =>
+      `Direction ${index} follows the river road past the old mill and the ferry landing before dawn breaks. It climbs toward the ridge at first light.`,
+  );
+  const input = {
+    start: longPart("Start"),
+    hook: longPart("Hook"),
+    play: longPart("Play"),
+    directions,
+  };
+  const before = renderPitch(input);
+  assert.ok(codePointLength(before) >= 1600 && codePointLength(before) <= 1800);
+  const parsed = parsePitchResponse(input);
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  assert.equal(parsed.rendered, before);
+  assert.deepEqual(parsed.pitch, input);
+  assert.deepEqual(parsed.warnings, []);
+});
+
+test("a 2300-code-point pitch fits by cutting parts at sentence ends and keeps all parts", () => {
+  // Shorter sentences keep every part under the 600-code-point part bound.
+  const longPart = (label) =>
+    Array.from({ length: 14 }, (_, index) => `${label} sentence ${index + 1} holds the harbor gate.`).join(
+      " ",
+    );
+  const directions = [1, 2, 3].map(
+    (index) =>
+      `Direction ${index} follows the river road past the old mill and the ferry landing before dawn breaks. It climbs toward the ridge at first light. It waits there for the morning ferry.`,
+  );
+  const input = {
+    start: longPart("Start"),
+    hook: longPart("Hook"),
+    play: longPart("Play"),
+    directions,
+  };
+  const before = renderPitch(input);
+  assert.ok(codePointLength(before) >= 2200 && codePointLength(before) <= 2400);
+  const parsed = parsePitchResponse(input);
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  assert.ok(codePointLength(parsed.rendered) <= 2000);
+  assert.equal(parsed.rendered, renderPitch(parsed.pitch));
+  for (const key of ["start", "hook", "play"]) {
+    assert.ok(parsed.pitch[key].length > 0, key);
+    assert.equal(parsed.pitch[key].endsWith("."), true, key);
+  }
+  assert.deepEqual(parsed.pitch.directions, directions);
+  assert.ok(parsed.warnings.includes("Shortened the Story pitch to fit its limit."));
+});
+
+test("a pitch that cannot fit without cutting below one sentence still repairs", () => {
+  const oneSentence = (word) => `${`${word} `.repeat(70)}`.trimEnd() + ".";
+  const parsed = parsePitchResponse({
+    start: oneSentence("start"),
+    hook: oneSentence("hook"),
+    play: oneSentence("play"),
+    directions: ["a".repeat(600), "b".repeat(600), "c".repeat(600)],
+  });
+  assert.equal(parsed.ok, false);
+  assert.ok(parsed.errors.some((entry) => entry.code === "pitch.too_long"));
 });
 
 test("Guided parsing drops malformed items with bounded warnings and requires 3 characters and 2 questions", () => {

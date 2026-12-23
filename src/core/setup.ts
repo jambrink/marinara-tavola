@@ -2,7 +2,12 @@ import { codePointLength, codePointsAtMost, truncateCodePoints } from "./canonic
 import { CAMPAIGN_LIMITS, type CampaignPatchChange } from "./campaign.ts";
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
 import { PITCH_LIMITS } from "./limits.ts";
-import { cutModelText, cutModelTextAtWordBoundary, trimAndTruncateModelText } from "./text.ts";
+import {
+  cutModelText,
+  cutModelTextAtSentenceEnd,
+  cutModelTextAtWordBoundary,
+  trimAndTruncateModelText,
+} from "./text.ts";
 
 // Pure Pitch and Guided setup parsing, salvage, and Confirm composition.
 // No I/O and no Node imports.
@@ -54,7 +59,7 @@ export interface PitchParseFailure {
 export type PitchParseResult = PitchParseSuccess | PitchParseFailure;
 
 // Plain-text Story pitch rendering. The rendered text is the exact reviewed
-// pitch and is bounded to 1200 code points.
+// pitch and is bounded to 2000 code points.
 export function renderPitch(parts: PitchParts): string {
   return [
     `Start: ${parts.start}`,
@@ -80,6 +85,72 @@ function parsePitchPart(value: unknown, path: string, errors: ValidationIssue[])
     return null;
   }
   return text;
+}
+
+// Fit a pitch whose rendered plain text is over the code-point limit. Cut the
+// longest prose part at its last sentence end at or under the target, else
+// remove its last sentence while keeping at least one sentence. A part with no
+// sentence end falls back to a word boundary. Only after no prose part can be
+// cut does the fit cut the longest direction at a word boundary. Returns null
+// when nothing can be cut further and the rendered text still does not fit.
+function fitPitchRendered(parts: PitchParts, warnings: string[]): PitchParts | null {
+  const current: PitchParts = { ...parts, directions: [...parts.directions] };
+  if (codePointLength(renderPitch(current)) <= PITCH_LIMITS.renderedMax) return current;
+  let shortened = false;
+  const maxSteps = codePointLength(renderPitch(current)) + 1;
+  const proseKeys = ["start", "hook", "play"] as const;
+  for (let step = 0; step < maxSteps; step += 1) {
+    const renderedLength = codePointLength(renderPitch(current));
+    if (renderedLength <= PITCH_LIMITS.renderedMax) break;
+    const overflow = renderedLength - PITCH_LIMITS.renderedMax;
+    let changed = false;
+    const orderedProse = [...proseKeys].sort(
+      (left, right) => codePointLength(current[right]) - codePointLength(current[left]),
+    );
+    for (const key of orderedProse) {
+      const text = current[key];
+      const length = codePointLength(text);
+      if (length <= 1) continue;
+      const target = Math.max(1, length - overflow);
+      let cut = target < length ? cutModelTextAtSentenceEnd(text, target) : null;
+      if (cut === null) {
+        const earlier = cutModelTextAtSentenceEnd(text, length - 1);
+        if (earlier !== null && codePointLength(earlier) < length) cut = earlier;
+      }
+      if (cut === null && cutModelTextAtSentenceEnd(text, length) === null) {
+        const wordCut = cutModelTextAtWordBoundary(text, target);
+        if (wordCut !== null && codePointLength(wordCut) < length) cut = wordCut;
+      }
+      if (cut !== null && cut.trim().length > 0 && codePointLength(cut) < length) {
+        current[key] = cut;
+        shortened = true;
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) {
+      const orderedDirections = current.directions
+        .map((text, index) => ({ text, index }))
+        .sort((left, right) => codePointLength(right.text) - codePointLength(left.text));
+      for (const entry of orderedDirections) {
+        const length = codePointLength(entry.text);
+        if (length <= 1) continue;
+        const target = Math.max(1, length - overflow);
+        if (target >= length) continue;
+        const cut = cutModelTextAtWordBoundary(entry.text, target);
+        if (cut !== null && cut.trim().length > 0 && codePointLength(cut) < length) {
+          current.directions[entry.index] = cut;
+          shortened = true;
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return null;
+  }
+  if (codePointLength(renderPitch(current)) > PITCH_LIMITS.renderedMax) return null;
+  if (shortened) warnings.push("Shortened the Story pitch to fit its limit.");
+  return current;
 }
 
 export function parsePitchResponse(input: unknown): PitchParseResult {
@@ -130,8 +201,8 @@ export function parsePitchResponse(input: unknown): PitchParseResult {
   if (start === null || hook === null || play === null || errors.length > 0) {
     return { ok: false, errors, warnings: boundWarnings(warnings) };
   }
-  const pitch: PitchParts = { start, hook, play, directions };
-  const rendered = renderPitch(pitch);
+  const inputPitch: PitchParts = { start, hook, play, directions };
+  const rendered = renderPitch(inputPitch);
   if (rendered.trim().length === 0) {
     return {
       ok: false,
@@ -139,14 +210,15 @@ export function parsePitchResponse(input: unknown): PitchParseResult {
       warnings: boundWarnings(warnings),
     };
   }
-  if (!codePointsAtMost(rendered, PITCH_LIMITS.renderedMax)) {
+  const pitch = fitPitchRendered(inputPitch, warnings);
+  if (pitch === null) {
     return {
       ok: false,
-      errors: [issue("", "pitch.too_long", "The rendered pitch must fit within 1200 code points.")],
+      errors: [issue("", "pitch.too_long", "The rendered pitch must fit within 2000 code points.")],
       warnings: boundWarnings(warnings),
     };
   }
-  return { ok: true, pitch, rendered, warnings: boundWarnings(warnings) };
+  return { ok: true, pitch, rendered: renderPitch(pitch), warnings: boundWarnings(warnings) };
 }
 
 export interface GuidedFieldChanges {

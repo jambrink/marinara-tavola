@@ -30,7 +30,7 @@ export const CAMPAIGN_LIMITS = Object.freeze({
   playerNameMax: 80,
   playerDescriptionMax: 2000,
   contentBoundariesMax: 2400,
-  openingPlanMax: 1200,
+  openingPlanMax: 2000,
   connectionIdMax: 200,
   savePointsMax: 100,
   savePointNameMax: 80,

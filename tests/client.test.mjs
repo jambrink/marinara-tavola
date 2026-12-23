@@ -3778,7 +3778,7 @@ test("Guided proposal salvage keeps three to four characters and two to three qu
 test("setup scratch storage and job resume stay bounded and keep the latest job ids", () => {
   let scratch = initialSetupScratch();
   scratch = { ...scratch, stage: "guided", request: "r".repeat(2600), guidedFeedback: "f".repeat(2600) };
-  scratch = { ...scratch, pitchFeedback: "p".repeat(2600), pitchDraft: "s".repeat(1500) };
+  scratch = { ...scratch, pitchFeedback: "p".repeat(2600), pitchDraft: "s".repeat(2500) };
   const proposal = parseGuidedJobProposal(guidedProposalFixture());
   assert.ok(proposal);
   scratch = {
@@ -3795,7 +3795,7 @@ test("setup scratch storage and job resume stay bounded and keep the latest job 
   const pitch = parsePitchJobResult(pitchPartsFixture());
   assert.ok(pitch);
   scratch = setupScratchStartPitchJob(scratch, "job-pitch-9", {
-    previousPitch: "x".repeat(1500),
+    previousPitch: "x".repeat(2500),
     feedback: "y".repeat(2600),
   });
   scratch = setupScratchPitchResult(scratch, pitch);
@@ -3806,7 +3806,13 @@ test("setup scratch storage and job resume stay bounded and keep the latest job 
   assert.ok(parsed.request.length <= 2000, "request is bounded");
   assert.ok(parsed.guidedFeedback.length <= 2000, "guided feedback is bounded");
   assert.ok(parsed.pitchFeedback.length <= 2000, "pitch feedback is bounded");
-  assert.ok(parsed.pitchDraft.length <= 1200, "typed pitch draft is bounded");
+  assert.ok(parsed.pitchDraft.length <= 2000, "typed pitch draft is bounded");
+  assert.ok(
+    parsed.pitchAttempt === null ||
+      parsed.pitchAttempt.previousPitch === null ||
+      parsed.pitchAttempt.previousPitch.length <= 2000,
+    "previous pitch is bounded",
+  );
   assert.equal(parsed.answers.length, 2);
   assert.ok(
     parsed.answers.every((answer) => answer.length <= 200),
@@ -3863,10 +3869,11 @@ test("setup form validation blocks Continue to pitch on missing, over-limit, and
   );
   assert.equal(over.ok, false);
   assert.deepEqual(over.overFields, ["premise"]);
-  const pitch = setupFormValidation(fullFields(), "p".repeat(1300), "conn-1");
+  const pitch = setupFormValidation(fullFields(), "p".repeat(2001), "conn-1");
   assert.equal(pitch.ok, false);
   assert.equal(pitch.pitchOver, true);
-  assert.equal(pitch.pitchLength, 1300);
+  assert.equal(pitch.pitchLength, 2001);
+  assert.equal(setupFormValidation(fullFields(), "p".repeat(2000), "conn-1").ok, true);
   const connection = setupFormValidation(fullFields(), "", null);
   assert.equal(connection.ok, false);
   assert.equal(connection.connectionMissing, true);

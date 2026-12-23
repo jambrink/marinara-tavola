@@ -460,6 +460,14 @@ test(`backup format ${SAVE_VERSION} carries pitch history and rejects entry and 
   const validated = validateBackupEnvelope(envelope, { sha256 });
   assert.equal(validated.ok, true, JSON.stringify(validated.errors));
   assert.deepEqual(validated.value.campaign.pitchHistory, [entry]);
+  const longPitch = "p".repeat(2000);
+  const longEnvelope = structuredClone(envelope);
+  longEnvelope.campaign.openingPlan = longPitch;
+  longEnvelope.campaign.pitchHistory = [{ ...entry, pitch: longPitch }];
+  const longValidated = validateBackupEnvelope(longEnvelope, { sha256 });
+  assert.equal(longValidated.ok, true, JSON.stringify(longValidated.errors));
+  assert.equal(longValidated.value.campaign.openingPlan, longPitch);
+  assert.deepEqual(longValidated.value.campaign.pitchHistory, [{ ...entry, pitch: longPitch }]);
   let nextTurn = 0;
   const remapped = remapBackup(validated.value, {
     newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
@@ -478,7 +486,7 @@ test(`backup format ${SAVE_VERSION} carries pitch history and rejects entry and 
     over.campaign.pitchHistory.push({
       at: NOW,
       notes: "n".repeat(2000),
-      pitch: "p".repeat(1200),
+      pitch: "p".repeat(2000),
       model: {
         ...modelInfo(),
         rawOutputs: [
@@ -1753,8 +1761,8 @@ test("Turn budget drops raw output first and never trims story data", () => {
 test("campaign pitch helpers lock committed pitch and require non-empty pitch for an opening", () => {
   assert.equal(isNonEmptyPitch("Start."), true);
   assert.equal(isNonEmptyPitch("   "), false);
-  assert.equal(validateOpeningPlanText("x".repeat(1200)).ok, true);
-  assert.equal(validateOpeningPlanText("x".repeat(1201)).ok, false);
+  assert.equal(validateOpeningPlanText("x".repeat(2000)).ok, true);
+  assert.equal(validateOpeningPlanText("x".repeat(2001)).ok, false);
   assert.equal(validatePitchForOpening({ openingPlan: "" }).ok, false);
   assert.equal(validatePitchForOpening({ openingPlan: "Saved pitch." }).ok, true);
   assert.equal(

@@ -304,9 +304,10 @@ test(`campaign schema ${SAVE_VERSION} PATCH accepts connections and openingPlan 
   assert.equal(patched.storeRawModelOutput, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, recordsConnectionId: "random" }).ok, false);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, planConnectionId: "random" }).ok, false);
-  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(1201) }).ok, false);
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(2001) }).ok, false);
+  assert.equal(validateCampaignPatchInput({ expectedRevision: 1, openingPlan: "x".repeat(2000) }).ok, true);
   assert.equal(validateCampaignPatchInput({ expectedRevision: 1, storeRawModelOutput: "no" }).ok, false);
-  assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 1200);
+  assert.equal(CAMPAIGN_LIMITS.openingPlanMax, 2000);
 });
 
 test("campaign pitch history defaults empty, stays out of views and inputs, and enforces entry and size bounds", () => {
@@ -348,8 +349,14 @@ test("campaign pitch history defaults empty, stays out of views and inputs, and 
     validateCampaignDocument({ ...created, pitchHistory: [entry({ notes: "n".repeat(2001) })] }).ok,
     false,
   );
+  assert.equal(validateCampaignDocument({ ...created, openingPlan: "p".repeat(2000) }).ok, true);
+  assert.equal(validateCampaignDocument({ ...created, openingPlan: "p".repeat(2001) }).ok, false);
   assert.equal(
-    validateCampaignDocument({ ...created, pitchHistory: [entry({ pitch: "p".repeat(1201) })] }).ok,
+    validateCampaignDocument({ ...created, pitchHistory: [entry({ pitch: "p".repeat(2000) })] }).ok,
+    true,
+  );
+  assert.equal(
+    validateCampaignDocument({ ...created, pitchHistory: [entry({ pitch: "p".repeat(2001) })] }).ok,
     false,
   );
   assert.equal(validateCampaignDocument({ ...created, pitchHistory: [entry({ pitch: "   " })] }).ok, false);
@@ -391,7 +398,7 @@ test("campaign pitch history defaults empty, stays out of views and inputs, and 
   const bigEntry = () =>
     entry({
       notes: "n".repeat(2000),
-      pitch: "p".repeat(1200),
+      pitch: "p".repeat(2000),
       model: {
         ...model(),
         rawOutputs: [

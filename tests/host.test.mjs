@@ -214,7 +214,7 @@ test("patch checks expectedRevision and returns a conflict without overwriting",
   );
   const longPlan = await host.invoke("PATCH", `/campaigns/${id}`, {
     expectedRevision: 2,
-    openingPlan: "p".repeat(1201),
+    openingPlan: "p".repeat(2001),
   });
   assert.equal(longPlan.status, 400);
   assert.ok(longPlan.body.issues.some((entry) => entry.code === "openingPlan.too_long"));
