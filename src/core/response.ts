@@ -376,8 +376,9 @@ function normalizedRequiredText(value: unknown, path: string, max: number, norm:
 // learned is optional and never fails Records: a blank or non-string value
 // drops with a debug notice. Internal whitespace runs, including newlines,
 // collapse to one space before the bounds check. Over the limit, the text cuts
-// at the last word boundary at or under the limit with a normalised notice. A
-// single overlong token with no word boundary drops.
+// at the last word boundary at or under the limit with a normalised notice. The
+// cut keeps the final sentence punctuation. A single overlong token with no
+// word boundary drops.
 function parseLearned(raw: unknown, path: string, norm: Normalizer): string | undefined {
   if (raw === undefined) return undefined;
   if (raw === null) {
@@ -394,7 +395,9 @@ function parseLearned(raw: unknown, path: string, norm: Normalizer): string | un
     return undefined;
   }
   if (!codePointsAtMost(text, PROBE_LIMITS.learnedMax)) {
-    const cut = cutModelTextAtWordBoundary(text, PROBE_LIMITS.learnedMax);
+    const cut = cutModelTextAtWordBoundary(text, PROBE_LIMITS.learnedMax, {
+      keepSentencePunctuation: true,
+    });
     if (cut === null) {
       norm.dropped(path, "The learned text is over the limit and was dropped.");
       return undefined;

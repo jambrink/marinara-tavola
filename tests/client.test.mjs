@@ -274,7 +274,9 @@ import {
   setupScratchStartPitchJob,
   setupScratchStorageKey,
   setupStartIntent,
+  storyPitchOverLimitMessage,
 } from "../src/client/pure.ts";
+import { CAMPAIGN_LIMITS } from "../src/core/campaign.ts";
 import { renderPitch } from "../src/core/setup.ts";
 import {
   CHAPTER_CARD_STORY_CONTINUE_TEXT,
@@ -3874,6 +3876,11 @@ test("setup form validation blocks Continue to pitch on missing, over-limit, and
   assert.equal(pitch.pitchOver, true);
   assert.equal(pitch.pitchLength, 2001);
   assert.equal(setupFormValidation(fullFields(), "p".repeat(2000), "conn-1").ok, true);
+  assert.equal(
+    storyPitchOverLimitMessage(),
+    `Story pitch can have at most ${CAMPAIGN_LIMITS.openingPlanMax} characters.`,
+  );
+  assert.match(storyPitchOverLimitMessage(), /2000/);
   const connection = setupFormValidation(fullFields(), "", null);
   assert.equal(connection.ok, false);
   assert.equal(connection.connectionMissing, true);

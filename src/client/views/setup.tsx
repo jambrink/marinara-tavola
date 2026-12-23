@@ -78,6 +78,7 @@ import {
   setupScratchStartPitchJob,
   setupScratchStorageKey,
   setupStartIntent,
+  storyPitchOverLimitMessage,
   STORE_RAW_MODEL_OUTPUT_HELP,
   STORE_RAW_MODEL_OUTPUT_LABEL,
   type CampaignDraftState,
@@ -1864,7 +1865,7 @@ export function SetupView({
                 ) : null}
                 {pitchOver ? (
                   <p className="tavola-error-text" data-testid="field-over-limit-openingPlan">
-                    Story pitch can have at most 1200 characters.
+                    {storyPitchOverLimitMessage()}
                   </p>
                 ) : null}
               </div>

@@ -99,7 +99,6 @@ export const PROBE_LIMITS = Object.freeze({
   involvedMax: 8,
   refMax: 200,
   actionTextMax: 2000,
-  pitchMax: 2000,
   planHookMax: 400,
   chapterHookMax: 600,
   planOpeningMax: 400,

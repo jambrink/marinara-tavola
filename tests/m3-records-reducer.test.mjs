@@ -4368,6 +4368,13 @@ test("Records learned appends to knows, ignores case-insensitive repeats, keeps 
         notice.code === "records_item_normalized" && notice.path === "records.npcs[0].changes.learned",
     ),
   );
+  const periodLearned = "The bell rang. " + "x".repeat(150);
+  const periodShortened = reduceActRaw(
+    parent,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { learned: periodLearned } }] }),
+  );
+  assert.equal(periodShortened.reduced.operations.npcs[0].changes.learned, "The bell rang.");
+  assert.equal(periodShortened.reduced.operations.npcs[0].changes.learned.endsWith("."), true);
 
   const seven = baseParent({
     counters: { npc: 1, quest: 10, pressure: 0, fact: 20, thread: 3 },

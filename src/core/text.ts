@@ -37,6 +37,44 @@ function truncateWordBoundaryRaw(value: string, maxCodePoints: number): string {
 
 const SENTENCE_END_PATTERN = /[.!?]+["'\u2019\u201d)\]]*(?=\s|$)/gu;
 
+// Case-sensitive abbreviations and initials that do not end a sentence.
+const SENTENCE_ABBREVIATIONS = new Set([
+  "Mr",
+  "Mrs",
+  "Ms",
+  "Dr",
+  "St",
+  "Mt",
+  "No",
+  "Lt",
+  "Capt",
+  "Sgt",
+  "Jr",
+  "Sr",
+  "vs",
+  "etc",
+]);
+
+function isSentenceAbbreviation(value: string, matchIndex: number, matchText: string): boolean {
+  if (!matchText.startsWith(".")) return false;
+  let start = matchIndex;
+  while (start > 0 && /\p{L}/u.test(value[start - 1] ?? "")) start -= 1;
+  const token = value.slice(start, matchIndex);
+  if (token.length === 0) return false;
+  if (token.length === 1 && /^\p{Lu}$/u.test(token)) return true;
+  return SENTENCE_ABBREVIATIONS.has(token);
+}
+
+// Return the string index just past the first sentence end, or 0 when none.
+export function firstModelTextSentenceEnd(value: string): number {
+  const pattern = new RegExp(SENTENCE_END_PATTERN.source, "gu");
+  for (let match = pattern.exec(value); match !== null; match = pattern.exec(value)) {
+    if (isSentenceAbbreviation(value, match.index, match[0])) continue;
+    return match.index + match[0].length;
+  }
+  return 0;
+}
+
 // Return the string index just past the last sentence end within the code-point
 // limit, or 0 when the text has no sentence end in range.
 function lastSentenceEndWithin(value: string, maxCodePoints: number): number {
@@ -47,6 +85,7 @@ function lastSentenceEndWithin(value: string, maxCodePoints: number): number {
   for (let match = pattern.exec(value); match !== null; match = pattern.exec(value)) {
     const matchEnd = match.index + match[0].length;
     if (matchEnd > limit) break;
+    if (isSentenceAbbreviation(value, match.index, match[0])) continue;
     end = matchEnd;
   }
   return end;
@@ -62,14 +101,69 @@ export function cutModelTextAtSentenceEnd(value: string, maxCodePoints: number):
   return cut.length > 0 ? cut : null;
 }
 
-function trimTrailingPunctuation(value: string): string {
-  return value.replace(/[\s.,;:!?…\-]+$/u, "");
+function trimTrailingPunctuation(value: string, keepSentencePunctuation: boolean): string {
+  return keepSentencePunctuation ? value.replace(/[\s,;:\-]+$/u, "") : value.replace(/[\s.,;:!?…\-]+$/u, "");
+}
+
+// Trim a dangling opening bracket or quote and everything from it to the cut.
+function trimDanglingOpening(value: string): string {
+  const points = Array.from(value);
+  const stack: { char: string; index: number }[] = [];
+  const closers: Readonly<Record<string, string>> = {
+    ")": "(",
+    "]": "[",
+    "}": "{",
+    "\u201d": "\u201c",
+    "\u2019": "\u2018",
+  };
+  for (let index = 0; index < points.length; index += 1) {
+    const char = points[index] ?? "";
+    if (char === "(" || char === "[" || char === "{" || char === "\u201c" || char === "\u2018") {
+      stack.push({ char, index });
+      continue;
+    }
+    const expected = closers[char];
+    if (expected !== undefined) {
+      const top = stack[stack.length - 1];
+      if (top !== undefined && top.char === expected) stack.pop();
+      continue;
+    }
+    if (char === '"') {
+      const top = stack[stack.length - 1];
+      if (top !== undefined && top.char === '"') stack.pop();
+      else stack.push({ char, index });
+      continue;
+    }
+    if (char === "'") {
+      const top = stack[stack.length - 1];
+      if (top !== undefined && top.char === "'") {
+        stack.pop();
+        continue;
+      }
+      const previous = points[index - 1] ?? "";
+      if (!/[\p{L}\p{N}]/u.test(previous)) stack.push({ char, index });
+    }
+  }
+  if (stack.length === 0) return value;
+  return points
+    .slice(0, stack[0]?.index ?? 0)
+    .join("")
+    .trimEnd();
+}
+
+export interface ModelTextCutOptions {
+  keepSentencePunctuation?: boolean;
 }
 
 // Cut text at the last word boundary at or under the code-point limit, then
-// trim trailing punctuation and spaces. Returns null when the text has no word
-// boundary in range or nothing usable remains.
-export function cutModelTextAtWordBoundary(value: string, maxCodePoints: number): string | null {
+// trim trailing punctuation, spaces, and any dangling opening bracket or quote.
+// Returns null when the text has no word boundary in range or nothing usable
+// remains.
+export function cutModelTextAtWordBoundary(
+  value: string,
+  maxCodePoints: number,
+  options: ModelTextCutOptions = {},
+): string | null {
   if (!(maxCodePoints > 0)) return null;
   const points = Array.from(value);
   let boundary = -1;
@@ -80,7 +174,10 @@ export function cutModelTextAtWordBoundary(value: string, maxCodePoints: number)
     }
   }
   if (boundary <= 0) return null;
-  const cut = trimTrailingPunctuation(points.slice(0, boundary).join(""));
+  const keepSentencePunctuation = options.keepSentencePunctuation === true;
+  const sliced = trimTrailingPunctuation(points.slice(0, boundary).join(""), keepSentencePunctuation);
+  const balanced = trimDanglingOpening(sliced);
+  const cut = trimTrailingPunctuation(balanced, keepSentencePunctuation);
   return cut.length > 0 ? cut : null;
 }
 

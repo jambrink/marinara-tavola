@@ -563,6 +563,43 @@ test("a stored 600-code-point story hook passes snapshot validation and a backup
   assert.equal(validateBackupEnvelope(backupFor([tooLong]), { sha256 }).ok, false);
 });
 
+test("a Chapter Replan hook rewrite of 400 to 600 code points validates and survives a backup round trip", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const rewrite = "H".repeat(500);
+  const turn = structuredClone(actTurn);
+  turn.stateAfter.plan.hook = rewrite;
+  const copyPlan = structuredClone(turn.stateAfter.plan);
+  turn.chapterReplanCopy = {
+    mode: "replan",
+    plan: copyPlan,
+    nextThreadCounter: turn.stateAfter.counters.thread,
+    closedIds: [],
+    pressureCreate: null,
+    pressureNotice: null,
+    dropped: [],
+  };
+  turn.planCall = { status: "replanned", trigger: "chapter", model: modelInfo(), failureCode: null };
+  const validated = validateTurnDocument(turn, { parentSnapshot: openingTurn.stateAfter });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  assert.equal(validated.value.stateAfter.plan.hook, rewrite);
+  assert.equal(validated.value.chapterReplanCopy.plan.hook, rewrite);
+  const envelope = backupFor([structuredClone(openingTurn), validated.value]);
+  const validatedBackup = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validatedBackup.ok, true, JSON.stringify(validatedBackup.errors));
+  let nextTurn = 0;
+  const remapped = remapBackup(validatedBackup.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(900 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.equal(remapped.turns[1].stateAfter.plan.hook, rewrite);
+  assert.equal(remapped.turns[1].chapterReplanCopy.plan.hook, rewrite);
+  const tooLong = structuredClone(turn);
+  tooLong.stateAfter.plan.hook = "H".repeat(601);
+  tooLong.chapterReplanCopy.plan.hook = "H".repeat(601);
+  assert.equal(validateTurnDocument(tooLong, { parentSnapshot: openingTurn.stateAfter }).ok, false);
+});
+
 test("backup round-trips a due direction and refuses a not-due, closed, or already shown record", () => {
   const { openingTurn, actTurn } = buildFixture();
   const opening = structuredClone(openingTurn);

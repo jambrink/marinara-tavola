@@ -38,6 +38,8 @@ import { worldStoryLine } from "../src/client/pure.ts";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import {
   confirmGuidedSetup,
+  GUIDED_LIMITS,
+  PITCH_LIMITS,
   parseGuidedProposal,
   parsePitchResponse,
   renderPitch,
@@ -1012,6 +1014,33 @@ test("Narrator STORY PLAN thread visibility follows the drip-feed transition tab
   }
 });
 
+function fixedLengthText(length, word = "word", punctuation = "") {
+  const unit = `${word} `;
+  let text = unit.repeat(Math.ceil(length / unit.length)).slice(0, length - punctuation.length);
+  if (text.endsWith(" ")) text = `${text.slice(0, -1)}x`;
+  if (text.length < length - punctuation.length) {
+    text += "x".repeat(length - punctuation.length - text.length);
+  }
+  return `${text}${punctuation}`;
+}
+
+function assertPitchFitKeepsParts(parsed, input, { requireHalf = true } = {}) {
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  assert.ok(codePointLength(parsed.rendered) <= PITCH_LIMITS.renderedMax);
+  assert.equal(parsed.rendered, renderPitch(parsed.pitch));
+  for (const key of ["start", "hook", "play"]) {
+    const length = codePointLength(parsed.pitch[key]);
+    assert.ok(length > 0, `${key} is not empty`);
+    if (requireHalf) {
+      assert.ok(
+        length >= Math.ceil(codePointLength(input[key]) / 2),
+        `${key} ${length} keeps at least half of ${codePointLength(input[key])}`,
+      );
+    }
+  }
+  assert.deepEqual(parsed.warnings, ["Shortened the Story pitch to fit its limit."]);
+}
+
 test("Pitch parsing salvage keeps 2-3 directions and bounds rendered plain text", () => {
   const parsed = parsePitchResponse({
     start: "A flooded quay",
@@ -1098,24 +1127,140 @@ test("a 2300-code-point pitch fits by cutting parts at sentence ends and keeps a
   assert.equal(parsed.ok, true, JSON.stringify(parsed));
   assert.ok(codePointLength(parsed.rendered) <= 2000);
   assert.equal(parsed.rendered, renderPitch(parsed.pitch));
+  const reductions = ["start", "hook", "play"].map(
+    (key) => codePointLength(input[key]) - codePointLength(parsed.pitch[key]),
+  );
   for (const key of ["start", "hook", "play"]) {
     assert.ok(parsed.pitch[key].length > 0, key);
     assert.equal(parsed.pitch[key].endsWith("."), true, key);
+    assert.ok(parsed.pitch[key].length < input[key].length, `${key} was cut`);
   }
+  assert.ok(Math.max(...reductions) - Math.min(...reductions) <= 20, "the cut spreads across the parts");
   assert.deepEqual(parsed.pitch.directions, directions);
   assert.ok(parsed.warnings.includes("Shortened the Story pitch to fit its limit."));
 });
 
-test("a pitch that cannot fit without cutting below one sentence still repairs", () => {
-  const oneSentence = (word) => `${`${word} `.repeat(70)}`.trimEnd() + ".";
+test("a single-sentence pitch fits by word-cutting parts and keeps at least half of each", () => {
+  const input = {
+    start: fixedLengthText(420, "word", "."),
+    hook: fixedLengthText(420, "word", "."),
+    play: fixedLengthText(420, "word", "."),
+    directions: [fixedLengthText(250, "dir"), fixedLengthText(250, "dir"), fixedLengthText(250, "dir")],
+  };
+  assert.ok(codePointLength(renderPitch(input)) > 2000);
+  const parsed = parsePitchResponse(input);
+  assertPitchFitKeepsParts(parsed, input);
+  for (const key of ["start", "hook", "play"]) {
+    assert.ok(parsed.pitch[key].length < input[key].length, `${key} was word-cut`);
+  }
+  assert.deepEqual(parsed.pitch.directions, input.directions);
+});
+
+test("pitch fitting spreads cuts for the review probe shapes", () => {
+  const probes = [
+    {
+      name: "three 400-code-point sentences with 300-code-point directions",
+      input: {
+        start: fixedLengthText(400, "word", "."),
+        hook: fixedLengthText(400, "word", "."),
+        play: fixedLengthText(400, "word", "."),
+        directions: [fixedLengthText(300, "dir"), fixedLengthText(300, "dir"), fixedLengthText(300, "dir")],
+      },
+    },
+    {
+      name: "three 560-code-point sentences with 143-code-point directions",
+      input: {
+        start: fixedLengthText(560, "word", "."),
+        hook: fixedLengthText(560, "word", "."),
+        play: fixedLengthText(560, "word", "."),
+        directions: [fixedLengthText(143, "dir"), fixedLengthText(143, "dir"), fixedLengthText(143, "dir")],
+      },
+    },
+    {
+      name: "three 560-code-point run-on parts with 330-code-point directions",
+      input: {
+        start: fixedLengthText(560, "word"),
+        hook: fixedLengthText(560, "word"),
+        play: fixedLengthText(560, "word"),
+        directions: [fixedLengthText(330, "dir"), fixedLengthText(330, "dir"), fixedLengthText(330, "dir")],
+      },
+    },
+  ];
+  for (const probe of probes) {
+    const parsed = parsePitchResponse(probe.input);
+    assertPitchFitKeepsParts(parsed, probe.input);
+    assert.deepEqual(parsed.pitch.directions, probe.input.directions, probe.name);
+  }
+});
+
+test("pitch fitting shapes (a) to (c) spread the cut and keep parts whole", () => {
+  // (a) Three one-sentence parts and short directions.
+  const aInput = {
+    start: fixedLengthText(600, "word", "."),
+    hook: fixedLengthText(600, "word", "."),
+    play: fixedLengthText(600, "word", "."),
+    directions: [fixedLengthText(120, "dir"), fixedLengthText(120, "dir"), fixedLengthText(120, "dir")],
+  };
+  const aParsed = parsePitchResponse(aInput);
+  assertPitchFitKeepsParts(aParsed, aInput);
+  assert.deepEqual(aParsed.pitch.directions, aInput.directions);
+
+  // (b) One long part and two short two-sentence parts.
+  const shortPart = "One short sentence. Another short sentence.";
+  const bInput = {
+    start: fixedLengthText(600, "long", "."),
+    hook: shortPart,
+    play: shortPart,
+    directions: [fixedLengthText(500, "dir"), fixedLengthText(500, "dir"), fixedLengthText(500, "dir")],
+  };
+  const bParsed = parsePitchResponse(bInput);
+  assertPitchFitKeepsParts(bParsed, bInput, { requireHalf: false });
+  assert.ok(
+    bInput.start.length - bParsed.pitch.start.length >
+      bInput.hook.length - bParsed.pitch.hook.length + (bInput.play.length - bParsed.pitch.play.length),
+    "the long part gives most of the cut",
+  );
+  assert.equal(bParsed.pitch.hook, "One short sentence.");
+  assert.equal(bParsed.pitch.play, "One short sentence.");
+  assert.deepEqual(bParsed.pitch.directions, bInput.directions);
+
+  // (c) Many short sentences with an overflow of about 50.
+  const sentence = "The harbor bell rings at dawn.";
+  const manyShortSentences = Array.from({ length: 19 }, () => sentence).join(" ");
+  const cInput = {
+    start: manyShortSentences,
+    hook: manyShortSentences,
+    play: manyShortSentences,
+    directions: [fixedLengthText(80, "dir"), fixedLengthText(80, "dir"), fixedLengthText(80, "dir")],
+  };
+  const beforeSentences = 57;
+  assert.ok(codePointLength(renderPitch(cInput)) > 2000);
+  assert.ok(codePointLength(renderPitch(cInput)) <= 2050);
+  const cParsed = parsePitchResponse(cInput);
+  assertPitchFitKeepsParts(cParsed, cInput);
+  const afterSentences = ["start", "hook", "play"].reduce(
+    (total, key) => total + (cParsed.pitch[key].match(/\./gu) ?? []).length,
+    0,
+  );
+  assert.ok(beforeSentences - afterSentences <= 2, "only one or two sentences are removed");
+  assert.deepEqual(cParsed.pitch.directions, cInput.directions);
+});
+
+test("(d) a pitch that still cannot fit after cuts repairs", () => {
   const parsed = parsePitchResponse({
-    start: oneSentence("start"),
-    hook: oneSentence("hook"),
-    play: oneSentence("play"),
-    directions: ["a".repeat(600), "b".repeat(600), "c".repeat(600)],
+    start: "x".repeat(600),
+    hook: "y".repeat(600),
+    play: "z".repeat(600),
+    directions: [fixedLengthText(600, "dir"), fixedLengthText(600, "dir"), fixedLengthText(600, "dir")],
   });
   assert.equal(parsed.ok, false);
-  assert.ok(parsed.errors.some((entry) => entry.code === "pitch.too_long"));
+  assert.ok(
+    parsed.errors.some(
+      (entry) =>
+        entry.code === "pitch.too_long" &&
+        entry.message === "Shorten each pitch part to two or three sentences.",
+    ),
+  );
 });
 
 test("Guided parsing drops malformed items with bounded warnings and requires 3 characters and 2 questions", () => {
@@ -1210,6 +1355,86 @@ test("Guided parsing cuts overlong fields and keeps the item", () => {
   assert.ok(parsed.warnings.some((warning) => warning.startsWith("Shortened character 1")));
   assert.ok(parsed.warnings.some((warning) => warning.startsWith("Shortened question 1")));
   assert.ok(parsed.warnings.includes("Shortened yourHook to its limit."));
+});
+
+test("Guided parsing orders drop and extra warnings before cut warnings and skips cuts for extra items", () => {
+  const longDescription = `${"Detail ".repeat(100)}tail`;
+  const character = (index, overrides = {}) => ({
+    name: `Char ${index}`,
+    description: longDescription,
+    hook: "Owes a debt.",
+    drive: "Protects the dock.",
+    ...overrides,
+  });
+  const parsed = parseGuidedProposal({
+    fields: {
+      title: "Flooded City",
+      premise: "A river city floods.",
+      tone: "hopeful mystery",
+      contentBoundaries: "No gore.",
+    },
+    characters: [
+      character(1),
+      character(2),
+      { name: "Invalid", description: longDescription },
+      character(3),
+      character(4),
+      character(5),
+    ],
+    questions: [
+      { text: "What do you value?", options: ["One", "Two", "Three"] },
+      { text: "What do you fear?", options: ["One", "Two", "Three"] },
+    ],
+  });
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  assert.deepEqual(
+    parsed.proposal.characters.map((entry) => entry.name),
+    ["Char 1", "Char 2", "Char 3", "Char 4"],
+  );
+  assert.deepEqual(parsed.warnings, [
+    "Ignored forbidden proposal field contentBoundaries.",
+    "Dropped 1 invalid character.",
+    "Dropped 1 extra character.",
+    "Shortened character 1 description to its limit.",
+    "Shortened character 2 description to its limit.",
+    "Shortened character 4 description to its limit.",
+    "Shortened character 5 description to its limit.",
+  ]);
+  assert.equal(
+    parsed.warnings.some((warning) => warning.includes("character 3")),
+    false,
+  );
+  assert.equal(
+    parsed.warnings.some((warning) => warning.includes("character 6")),
+    false,
+  );
+});
+
+test("Guided parsing drops a character whose name has no word boundary over the limit", () => {
+  const character = (index) => ({
+    name: `Char ${index}`,
+    description: "A ferry pilot.",
+    hook: "Owes a debt.",
+    drive: "Protects the dock.",
+  });
+  const parsed = parseGuidedProposal({
+    characters: [
+      { ...character(1), name: "x".repeat(GUIDED_LIMITS.nameMax + 1) },
+      character(2),
+      character(3),
+      character(4),
+    ],
+    questions: [
+      { text: "What do you value?", options: ["One", "Two", "Three"] },
+      { text: "What do you fear?", options: ["One", "Two", "Three"] },
+    ],
+  });
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  assert.deepEqual(
+    parsed.proposal.characters.map((entry) => entry.name),
+    ["Char 2", "Char 3", "Char 4"],
+  );
+  assert.deepEqual(parsed.warnings, ["Dropped 1 invalid character."]);
 });
 
 test("Guided Confirm composes Hook and one Drives line without saving and rejects an over-limit composition", () => {
@@ -2142,6 +2367,16 @@ test("player close stores finaleHow or a bounded recap fallback and ignores Back
   assert.equal(withWordRecap.ok, true, JSON.stringify(withWordRecap));
   assert.equal(withWordRecap.snapshot.plan.closeHow, `${"word ".repeat(40)}`.trimEnd());
   assert.ok(withWordRecap.snapshot.plan.closeHow.length <= 200);
+  const periodRecap = "One. ".repeat(50);
+  const withPeriodRecap = reduceArc(
+    structuredClone(closeParent),
+    arcResponse({
+      recap: periodRecap,
+      changes: { threads: { advanced: [], closed: ["thread:1"] } },
+    }),
+  );
+  assert.equal(withPeriodRecap.snapshot.plan.closeHow, `${"One. ".repeat(40)}`.trimEnd());
+  assert.equal(withPeriodRecap.snapshot.plan.closeHow.endsWith("."), true);
   const withNothing = reduceArc(
     structuredClone(closeParent),
     arcResponse({
@@ -5223,10 +5458,18 @@ test("Story Plan parser assigns new threads, applies story counters, and validat
 
   const noHook = parseStoryPlanResponse(storyPlanReply({ hook: "  " }), storyParseContext(parent));
   assert.equal(noHook.ok, false);
-  assert.ok(noHook.errors.some((entry) => entry.path === "hook"));
+  assert.ok(
+    noHook.errors.some(
+      (entry) => entry.path === "hook" && entry.message === "Make the hook two or three sentences.",
+    ),
+  );
   const noOpening = parseStoryPlanResponse(storyPlanReply({ opening: 7 }), storyParseContext(parent));
   assert.equal(noOpening.ok, false);
-  assert.ok(noOpening.errors.some((entry) => entry.path === "opening"));
+  assert.ok(
+    noOpening.errors.some(
+      (entry) => entry.path === "opening" && entry.message === "Shorten the opening to one short paragraph.",
+    ),
+  );
   for (const field of ["hook", "opening"]) {
     const atLimit = parseStoryPlanResponse(
       storyPlanReply({ [field]: "x".repeat(400) }),

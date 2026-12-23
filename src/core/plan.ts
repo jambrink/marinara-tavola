@@ -1683,12 +1683,10 @@ export function parseStoryPlanResponse(
   const hook = readRequiredText(input.hook, PROBE_LIMITS.planHookMax, "hook");
   const opening = readRequiredText(input.opening, PROBE_LIMITS.planOpeningMax, "opening");
   if (hook === null) {
-    errors.push(issue("hook", "story_plan.hook", "The Story Plan needs a hook of 1 to 400 characters."));
+    errors.push(issue("hook", "story_plan.hook", "Make the hook two or three sentences."));
   }
   if (opening === null) {
-    errors.push(
-      issue("opening", "story_plan.opening", "The Story Plan needs an opening of 1 to 400 characters."),
-    );
+    errors.push(issue("opening", "story_plan.opening", "Shorten the opening to one short paragraph."));
   }
   if (!Array.isArray(input.threads) || input.threads.length === 0) {
     errors.push(

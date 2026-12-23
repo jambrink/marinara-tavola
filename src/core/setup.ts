@@ -6,6 +6,7 @@ import {
   cutModelText,
   cutModelTextAtSentenceEnd,
   cutModelTextAtWordBoundary,
+  firstModelTextSentenceEnd,
   trimAndTruncateModelText,
 } from "./text.ts";
 
@@ -87,45 +88,93 @@ function parsePitchPart(value: unknown, path: string, errors: ValidationIssue[])
   return text;
 }
 
-// Fit a pitch whose rendered plain text is over the code-point limit. Cut the
-// longest prose part at its last sentence end at or under the target, else
-// remove its last sentence while keeping at least one sentence. A part with no
-// sentence end falls back to a word boundary. Only after no prose part can be
-// cut does the fit cut the longest direction at a word boundary. Returns null
-// when nothing can be cut further and the rendered text still does not fit.
+const PITCH_PROSE_KEYS = ["start", "hook", "play"] as const;
+type PitchProseKey = (typeof PITCH_PROSE_KEYS)[number];
+
+// A prose part keeps at least one sentence or half its original length,
+// whichever is shorter.
+function pitchProseFloor(text: string, originalLength: number): number {
+  const firstEnd = firstModelTextSentenceEnd(text);
+  const firstSentenceLength = firstEnd > 0 ? codePointLength(text.slice(0, firstEnd)) : originalLength;
+  return Math.min(firstSentenceLength, Math.ceil(originalLength / 2));
+}
+
+// Cut one pitch item at the last sentence end at or under the target, else at
+// a word boundary. Never cut below the floor.
+function cutPitchItem(text: string, target: number, floor: number): string | null {
+  const length = codePointLength(text);
+  const bound = Math.max(floor, target);
+  if (bound >= length) return null;
+  let cut = cutModelTextAtSentenceEnd(text, bound);
+  if (cut !== null && codePointLength(cut) < floor) cut = null;
+  if (cut === null) {
+    cut = cutModelTextAtWordBoundary(text, bound);
+    if (cut !== null && codePointLength(cut) < floor) cut = null;
+  }
+  if (cut === null) return null;
+  const cutLength = codePointLength(cut);
+  if (cutLength <= 0 || cutLength >= length || cut.trim().length === 0) return null;
+  return cut;
+}
+
+// Fit a pitch whose rendered plain text is over the code-point limit. Spread
+// the overflow across the prose parts in proportion to their length and cut
+// each part at its last sentence end or a word boundary. Carry overflow that a
+// part cannot give to the next part. Only after the prose cannot be cut further
+// cut the longest directions, at a sentence end or word boundary and never
+// below half their length. Returns null when nothing can be cut further and the
+// rendered text still does not fit.
 function fitPitchRendered(parts: PitchParts, warnings: string[]): PitchParts | null {
   const current: PitchParts = { ...parts, directions: [...parts.directions] };
   if (codePointLength(renderPitch(current)) <= PITCH_LIMITS.renderedMax) return current;
+  const proseFloors = {} as Record<PitchProseKey, number>;
+  for (const key of PITCH_PROSE_KEYS) {
+    proseFloors[key] = pitchProseFloor(parts[key], codePointLength(parts[key]));
+  }
+  const directionFloors = parts.directions.map((direction) => Math.ceil(codePointLength(direction) / 2));
   let shortened = false;
-  const maxSteps = codePointLength(renderPitch(current)) + 1;
-  const proseKeys = ["start", "hook", "play"] as const;
+  const maxSteps = codePointLength(renderPitch(current)) * 2 + 1;
   for (let step = 0; step < maxSteps; step += 1) {
     const renderedLength = codePointLength(renderPitch(current));
     if (renderedLength <= PITCH_LIMITS.renderedMax) break;
     const overflow = renderedLength - PITCH_LIMITS.renderedMax;
+    const proseTotal = PITCH_PROSE_KEYS.reduce((total, key) => total + codePointLength(current[key]), 0);
     let changed = false;
-    const orderedProse = [...proseKeys].sort(
-      (left, right) => codePointLength(current[right]) - codePointLength(current[left]),
-    );
-    for (const key of orderedProse) {
-      const text = current[key];
-      const length = codePointLength(text);
-      if (length <= 1) continue;
-      const target = Math.max(1, length - overflow);
-      let cut = target < length ? cutModelTextAtSentenceEnd(text, target) : null;
-      if (cut === null) {
-        const earlier = cutModelTextAtSentenceEnd(text, length - 1);
-        if (earlier !== null && codePointLength(earlier) < length) cut = earlier;
-      }
-      if (cut === null && cutModelTextAtSentenceEnd(text, length) === null) {
-        const wordCut = cutModelTextAtWordBoundary(text, target);
-        if (wordCut !== null && codePointLength(wordCut) < length) cut = wordCut;
-      }
-      if (cut !== null && cut.trim().length > 0 && codePointLength(cut) < length) {
+    let carry = 0;
+    let assigned = 0;
+    if (proseTotal > 0) {
+      for (let index = 0; index < PITCH_PROSE_KEYS.length; index += 1) {
+        if (codePointLength(renderPitch(current)) <= PITCH_LIMITS.renderedMax) break;
+        const key = PITCH_PROSE_KEYS[index] as PitchProseKey;
+        const length = codePointLength(current[key]);
+        const share =
+          index === PITCH_PROSE_KEYS.length - 1
+            ? Math.max(0, overflow - assigned)
+            : Math.ceil((overflow * length) / proseTotal);
+        assigned += share;
+        const desired = share + carry;
+        carry = 0;
+        if (desired <= 0) continue;
+        const floor = proseFloors[key];
+        if (length <= floor) {
+          carry = desired;
+          continue;
+        }
+        const removable = Math.min(desired, length - floor);
+        const cut = cutPitchItem(current[key], length - removable, floor);
+        if (cut === null) {
+          carry = desired;
+          continue;
+        }
+        const removed = length - codePointLength(cut);
+        if (removed <= 0) {
+          carry = desired;
+          continue;
+        }
         current[key] = cut;
         shortened = true;
         changed = true;
-        break;
+        carry = Math.max(0, desired - removed);
       }
     }
     if (!changed) {
@@ -133,17 +182,18 @@ function fitPitchRendered(parts: PitchParts, warnings: string[]): PitchParts | n
         .map((text, index) => ({ text, index }))
         .sort((left, right) => codePointLength(right.text) - codePointLength(left.text));
       for (const entry of orderedDirections) {
+        if (codePointLength(renderPitch(current)) <= PITCH_LIMITS.renderedMax) break;
         const length = codePointLength(entry.text);
-        if (length <= 1) continue;
-        const target = Math.max(1, length - overflow);
-        if (target >= length) continue;
-        const cut = cutModelTextAtWordBoundary(entry.text, target);
-        if (cut !== null && cut.trim().length > 0 && codePointLength(cut) < length) {
-          current.directions[entry.index] = cut;
-          shortened = true;
-          changed = true;
-          break;
-        }
+        const floor = directionFloors[entry.index] ?? Math.ceil(length / 2);
+        if (length <= floor) continue;
+        const remaining = codePointLength(renderPitch(current)) - PITCH_LIMITS.renderedMax;
+        const target = Math.max(floor, length - remaining);
+        const cut = cutPitchItem(entry.text, target, floor);
+        if (cut === null) continue;
+        current.directions[entry.index] = cut;
+        shortened = true;
+        changed = true;
+        break;
       }
     }
     if (!changed) return null;
@@ -214,7 +264,7 @@ export function parsePitchResponse(input: unknown): PitchParseResult {
   if (pitch === null) {
     return {
       ok: false,
-      errors: [issue("", "pitch.too_long", "The rendered pitch must fit within 2000 code points.")],
+      errors: [issue("", "pitch.too_long", "Shorten each pitch part to two or three sentences.")],
       warnings: boundWarnings(warnings),
     };
   }
@@ -328,15 +378,19 @@ function fitGuidedText(value: string, max: number, prose: boolean): { text: stri
   return cut === null ? null : { text: cut, cut: true };
 }
 
-function parseGuidedCharacter(raw: unknown, index: number, warnings: string[]): GuidedCharacter | null {
+function parseGuidedCharacter(
+  raw: unknown,
+  index: number,
+): { character: GuidedCharacter; cuts: string[] } | null {
   if (!isPlainObject(raw)) return null;
+  const cuts: string[] = [];
   const read = (key: keyof GuidedCharacter, max: number, prose: boolean): string | null => {
     const value = raw[key];
     if (typeof value !== "string") return null;
     if (value.trim().length === 0) return null;
     const fitted = fitGuidedText(value, max, prose);
     if (fitted === null) return null;
-    if (fitted.cut) warnings.push(`Shortened character ${index + 1} ${key} to its limit.`);
+    if (fitted.cut) cuts.push(`Shortened character ${index + 1} ${key} to its limit.`);
     return fitted.text;
   };
   const name = read("name", GUIDED_LIMITS.nameMax, false);
@@ -344,16 +398,20 @@ function parseGuidedCharacter(raw: unknown, index: number, warnings: string[]): 
   const hook = read("hook", GUIDED_LIMITS.hookMax, true);
   const drive = read("drive", GUIDED_LIMITS.driveMax, true);
   if (name === null || description === null || hook === null || drive === null) return null;
-  return { name, description, hook, drive };
+  return { character: { name, description, hook, drive }, cuts };
 }
 
-function parseGuidedQuestion(raw: unknown, index: number, warnings: string[]): GuidedQuestion | null {
+function parseGuidedQuestion(
+  raw: unknown,
+  index: number,
+): { question: GuidedQuestion; cuts: string[] } | null {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.text !== "string") return null;
   if (raw.text.trim().length === 0) return null;
+  const cuts: string[] = [];
   const text = fitGuidedText(raw.text, GUIDED_LIMITS.questionMax, true);
   if (text === null) return null;
-  if (text.cut) warnings.push(`Shortened question ${index + 1} text to its limit.`);
+  if (text.cut) cuts.push(`Shortened question ${index + 1} text to its limit.`);
   if (!Array.isArray(raw.options) || raw.options.length !== GUIDED_LIMITS.optionsCount) return null;
   const options: string[] = [];
   for (const [optionIndex, rawOption] of raw.options.entries()) {
@@ -361,10 +419,10 @@ function parseGuidedQuestion(raw: unknown, index: number, warnings: string[]): G
     if (rawOption.trim().length === 0) return null;
     const option = fitGuidedText(rawOption, GUIDED_LIMITS.optionMax, true);
     if (option === null) return null;
-    if (option.cut) warnings.push(`Shortened question ${index + 1} option ${optionIndex + 1} to its limit.`);
+    if (option.cut) cuts.push(`Shortened question ${index + 1} option ${optionIndex + 1} to its limit.`);
     options.push(option.text);
   }
-  return { text: text.text, options: options as [string, string, string] };
+  return { question: { text: text.text, options: options as [string, string, string] }, cuts };
 }
 
 export function parseGuidedProposal(input: unknown): GuidedParseResult {
@@ -376,6 +434,7 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
     };
   }
   const warnings: string[] = [];
+  const cutWarnings: string[] = [];
   for (const key of ["pitch", "plan", "gmPlan", "hiddenPlan", "openingPlan", "contentBoundaries"]) {
     if (Object.prototype.hasOwnProperty.call(input, key)) {
       warnings.push(`Ignored forbidden proposal field ${key}.`);
@@ -385,12 +444,12 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
   const errors: ValidationIssue[] = [];
   const characters: GuidedCharacter[] = [];
   if (!Array.isArray(input.characters)) {
-    errors.push(issue("characters", "guided.characters", "Characters must be an array."));
+    errors.push(issue("characters", "guided.characters", "The character list must be an array."));
   } else {
     let dropped = 0;
     let extra = 0;
     for (const [index, raw] of input.characters.entries()) {
-      const parsed = parseGuidedCharacter(raw, index, warnings);
+      const parsed = parseGuidedCharacter(raw, index);
       if (parsed === null) {
         dropped += 1;
         continue;
@@ -399,14 +458,14 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
         extra += 1;
         continue;
       }
-      characters.push(parsed);
-      if (index < 0) extra += 0;
+      characters.push(parsed.character);
+      cutWarnings.push(...parsed.cuts);
     }
     if (dropped > 0) warnings.push(`Dropped ${dropped} invalid character${dropped === 1 ? "" : "s"}.`);
     if (extra > 0) warnings.push(`Dropped ${extra} extra character${extra === 1 ? "" : "s"}.`);
     if (characters.length < GUIDED_LIMITS.charactersMin) {
       errors.push(
-        issue("characters", "guided.characters_count", "Guided setup needs three or four valid characters."),
+        issue("characters", "guided.characters_count", "Give three or four valid character entries."),
       );
     }
   }
@@ -418,7 +477,7 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
         warnings.push("Ignored invalid yourHook.");
       } else {
         yourHook = fitted.text;
-        if (fitted.cut) warnings.push("Shortened yourHook to its limit.");
+        if (fitted.cut) cutWarnings.push("Shortened yourHook to its limit.");
       }
     } else {
       warnings.push("Ignored invalid yourHook.");
@@ -431,7 +490,7 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
     let dropped = 0;
     let extra = 0;
     for (const [index, raw] of input.questions.entries()) {
-      const parsed = parseGuidedQuestion(raw, index, warnings);
+      const parsed = parseGuidedQuestion(raw, index);
       if (parsed === null) {
         dropped += 1;
         continue;
@@ -440,7 +499,8 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
         extra += 1;
         continue;
       }
-      questions.push(parsed);
+      questions.push(parsed.question);
+      cutWarnings.push(...parsed.cuts);
     }
     if (dropped > 0) warnings.push(`Dropped ${dropped} invalid question${dropped === 1 ? "" : "s"}.`);
     if (extra > 0) warnings.push(`Dropped ${extra} extra question${extra === 1 ? "" : "s"}.`);
@@ -450,7 +510,7 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
       );
     }
   }
-  const boundedWarnings = boundWarnings(warnings);
+  const boundedWarnings = boundWarnings([...warnings, ...cutWarnings]);
   if (errors.length > 0) return { ok: false, errors, warnings: boundedWarnings };
   const proposal: GuidedProposal = {
     ...(fields !== undefined ? { fields } : {}),

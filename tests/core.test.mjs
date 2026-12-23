@@ -15,7 +15,12 @@ import {
 import { canonicalJson } from "../src/core/canonical.ts";
 import { validateRecordsResponse } from "../src/core/response.ts";
 import { PITCH_HISTORY_LIMITS, RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
-import { boundRawOutputText } from "../src/core/text.ts";
+import {
+  boundRawOutputText,
+  cutModelTextAtSentenceEnd,
+  cutModelTextAtWordBoundary,
+  firstModelTextSentenceEnd,
+} from "../src/core/text.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
 import { CHECK_RULES_VERSION, CHECK_TIER_TABLE, shiftedTier } from "../src/core/check.ts";
 import { parsePlanResponse } from "../src/core/plan.ts";
@@ -2126,6 +2131,23 @@ test("side fit keeps full setup fields, puts style text first, and protects Reco
       }
     }
   }
+});
+
+test("sentence-end cuts skip initials and abbreviations and word cuts handle edge cases", () => {
+  const text = "Mr. Vale met Dr. Orr at St. Ives. Then they left.";
+  assert.equal(cutModelTextAtSentenceEnd(text, text.length - 1), "Mr. Vale met Dr. Orr at St. Ives.");
+  assert.equal(cutModelTextAtSentenceEnd("J. Arden left. Next.", 4), null);
+  assert.equal(firstModelTextSentenceEnd("J. Arden left. Next."), "J. Arden left.".length);
+  assert.equal(cutModelTextAtWordBoundary("x".repeat(100), 50), null);
+  assert.equal(cutModelTextAtWordBoundary("hello world, again", 12), "hello world");
+  assert.equal(
+    cutModelTextAtWordBoundary("hello world. again", 12, { keepSentencePunctuation: true }),
+    "hello world.",
+  );
+  assert.equal(cutModelTextAtWordBoundary('She said "hello" again', 17), 'She said "hello"');
+  assert.equal(cutModelTextAtWordBoundary("He said ( hello world", 12), "He said");
+  assert.equal(cutModelTextAtWordBoundary("He waited (for the ferry", 20), "He waited");
+  assert.equal(cutModelTextAtWordBoundary('She said " keep the lantern', 14), "She said");
 });
 
 test("prose normalization strips a stray table or fence, trims, and enforces bounds", () => {

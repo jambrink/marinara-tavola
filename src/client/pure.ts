@@ -4782,6 +4782,10 @@ export interface SetupFormValidation {
 
 const REQUIRED_SETUP_FIELDS: readonly CampaignTextField[] = ["title", "premise", "tone", "playerName"];
 
+export function storyPitchOverLimitMessage(): string {
+  return `Story pitch can have at most ${CAMPAIGN_LIMITS.openingPlanMax} characters.`;
+}
+
 export function setupFormValidation(
   fields: CampaignFieldsShape,
   pitchDraft: string,
