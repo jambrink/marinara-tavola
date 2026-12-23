@@ -1,6 +1,6 @@
 import type { PlanThread } from "./world.ts";
 
-// Pure cast helpers shared by Plan parsing, prompts, and the reducer.
+// Pure cast helpers shared by Plan parsing and prompts.
 
 export interface CastNpcRef {
   id: string;

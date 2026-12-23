@@ -1803,6 +1803,26 @@ function reduceArc(parent, response = arcResponse(), options = {}) {
   });
 }
 
+function runFinaleIdleActs(start, count, { presentId = null, pushActs = [] } = {}) {
+  let head = start;
+  for (let index = 1; index <= count; index += 1) {
+    const push = pushActs.includes(index);
+    const direction = push ? { kind: "push", threadId: head.plan.threads[0].id } : undefined;
+    const next = reduceArc(head, arcResponse(), direction === undefined ? {} : { direction });
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.equal(next.chapterEnd, null);
+    assert.equal(next.snapshot.plan.finaleIdleActs, index);
+    if (push) {
+      assert.equal(next.snapshot.plan.threads[0].lastPushAct, next.snapshot.plan.actCount);
+    }
+    if (presentId !== null) {
+      assert.equal(next.snapshot.scene.presentIds.includes(presentId), true);
+    }
+    head = next.snapshot;
+  }
+  return head;
+}
+
 const ARC_OFFER = {
   count: 1,
   sides: 20,
@@ -2313,13 +2333,7 @@ test("finale idle acts count consecutive idle fresh acts, hold on failures and c
   assert.equal(backOff.ok, true, JSON.stringify(backOff));
   assert.equal(backOff.snapshot.plan.finaleIdleActs, 2);
 
-  let head = closing.snapshot;
-  for (let count = 1; count <= 4; count += 1) {
-    const next = reduceArc(head, arcResponse());
-    assert.equal(next.ok, true, JSON.stringify(next));
-    assert.equal(next.snapshot.plan.finaleIdleActs, count);
-    head = next.snapshot;
-  }
+  const head = runFinaleIdleActs(closing.snapshot, 4);
   assert.deepEqual(
     selectTurnDirection({
       kind: "act",
@@ -4814,15 +4828,7 @@ test("four idle fresh acts after a closing with a present main-cast NPC make wor
   });
   assert.equal(closing.ok, true, JSON.stringify(closing));
   assert.equal(closing.snapshot.plan.finaleIdleActs, 0);
-  let head = closing.snapshot;
-  for (let count = 1; count <= 4; count += 1) {
-    const next = reduceArc(head, arcResponse());
-    assert.equal(next.ok, true, JSON.stringify(next));
-    assert.equal(next.chapterEnd, null);
-    assert.equal(next.snapshot.plan.finaleIdleActs, count);
-    assert.equal(next.snapshot.scene.presentIds.includes("npc:1"), true);
-    head = next.snapshot;
-  }
+  const head = runFinaleIdleActs(closing.snapshot, 4, { presentId: "npc:1" });
   assert.deepEqual(
     selectTurnDirection({
       kind: "act",
@@ -4875,15 +4881,58 @@ test("four idle fresh acts after a closing with a present main-linked quest give
   });
   assert.equal(closing.ok, true, JSON.stringify(closing));
   assert.equal(closing.snapshot.plan.finaleIdleActs, 0);
-  let head = closing.snapshot;
-  for (let count = 1; count <= 4; count += 1) {
-    const next = reduceArc(head, arcResponse());
-    assert.equal(next.ok, true, JSON.stringify(next));
-    assert.equal(next.chapterEnd, null);
-    assert.equal(next.snapshot.plan.finaleIdleActs, count);
-    assert.equal(next.snapshot.scene.presentIds.includes("npc:1"), true);
-    head = next.snapshot;
-  }
+  const head = runFinaleIdleActs(closing.snapshot, 4, { presentId: "npc:1" });
+  assert.deepEqual(
+    selectTurnDirection({
+      kind: "act",
+      plan: head.plan,
+      pressures: [],
+      actCount: head.plan.actCount + 1,
+      parentIdleActs: 2,
+      hasCheckOffer: false,
+      moveDelivered: false,
+      ancestorMoveDelivered: false,
+      pendingMoveOffer: false,
+    }),
+    { kind: "world_resolves", threadId: "thread:1" },
+  );
+  const resolved = reduceArc(head, arcResponse(), {
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  });
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.chapterEnd, 1);
+  assert.equal(resolved.snapshot.plan.mainVacant, true);
+});
+
+test("pushes on the main thread do not reset the finale idle count with a present main-cast NPC", () => {
+  const plan = arcPlan({
+    threads: [
+      fullThread({
+        id: "thread:1",
+        stage: "finale",
+        stageAct: 22,
+        conclusionDeliveredAct: 22,
+        cast: [{ name: "Mara", reason: "At the dock", npcId: "npc:1" }],
+      }),
+    ],
+    actCount: 29,
+  });
+  const npcs = [{ id: "npc:1", name: "Mara", knownToPlayer: true, status: "active" }];
+  const parent = arcSnapshot(plan, {
+    storyPoint: 30,
+    counters: { npc: 1 },
+    npcs,
+    scene: { location: "Dock", presentIds: ["player", "npc:1"] },
+  });
+  const closing = reduceArc(parent, arcResponse(), {
+    direction: { kind: "closing", threadId: "thread:1" },
+  });
+  assert.equal(closing.ok, true, JSON.stringify(closing));
+  assert.equal(closing.snapshot.plan.finaleIdleActs, 0);
+  const head = runFinaleIdleActs(closing.snapshot, 4, {
+    presentId: "npc:1",
+    pushActs: [2, 4],
+  });
   assert.deepEqual(
     selectTurnDirection({
       kind: "act",

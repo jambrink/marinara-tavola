@@ -8,7 +8,7 @@ Chapters now close when the story stalls, even with a companion present. This be
 
 ### Finale idle acts
 
-- After the closing direction, only recorded main-thread progress resets `plan.finaleIdleActs`. A present NPC linked to the main thread by a cast `npcId`, a cast name match, or a main-linked quest giver or involved person no longer resets it. Presence is not progress.
+- After the closing direction, only recorded main-thread progress resets `plan.finaleIdleActs`. A present NPC linked to the main thread no longer resets it. A link is a cast `npcId`, a cast name match, or a main-linked quest giver or involved person. Presence is not progress.
 - Four consecutive idle fresh acts after the closing direction still make `world_resolves` due on the next eligible fresh act.
 - A Records failure, a check offer, a Roll, a Back off, or a delivered pressure move still leaves the count unchanged. A main-thread close still resets it to 0.
 

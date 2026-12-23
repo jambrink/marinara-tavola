@@ -48,7 +48,7 @@ If Tavola is not listed, use the project catalog or ask the server administrator
 
 ### From the Tavola project catalog
 
-The project catalog serves published version 0.3.0-beta.3. The source version is 0.3.0-beta.10. The catalog is available at:
+The project catalog serves the latest published release. The source version is 0.3.0-beta.10. The catalog is available at:
 
 ```text
 https://raw.githubusercontent.com/jambrink/marinara-tavola/catalog/catalog.json
