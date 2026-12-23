@@ -747,21 +747,49 @@ export async function sendActViaUi(page, action) {
   return { status: response.status(), body, requestBody };
 }
 
+// Reads the current turn action and Say lines in one shadow-root snapshot.
+// Locator reads auto-wait for an attached element, so a fast commit that
+// replaces a Say line with a Do line between two locator calls can stall for
+// the Playwright timeout. A single evaluate never waits on a transient node.
+async function readPlayActionLines(page) {
+  return page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    if (!root) return { lines: [], screen: null };
+    const read = (testId) => {
+      const node = root.querySelector(`[data-testid="${testId}"]`);
+      return node ? (node.textContent ?? "").trim() : null;
+    };
+    const screen = root.querySelector('[data-testid="play-screen"]')
+      ? "play"
+      : root.querySelector('[data-testid="campaigns-screen"]')
+        ? "campaigns"
+        : root.querySelector('[data-testid="setup-screen"]')
+          ? "setup"
+          : null;
+    return {
+      lines: [read("turn-action"), read("turn-say")].filter((line) => line !== null),
+      screen,
+    };
+  });
+}
+
 export async function waitForPlayAction(page, expected, timeoutMs = 30_000) {
-  const element = tavolaElement(page);
   const deadline = Date.now() + timeoutMs;
   let last = null;
+  let screen = null;
   while (Date.now() < deadline) {
-    for (const testId of ["turn-action", "turn-say"]) {
-      const action = element.locator(`[data-testid="${testId}"]`);
-      if ((await action.count()) > 0) {
-        last = ((await action.first().textContent()) ?? "").trim();
-        if (last.includes(expected)) return last;
-      }
+    const snapshot = await readPlayActionLines(page);
+    screen = snapshot.screen;
+    for (const line of snapshot.lines) {
+      last = line;
+      if (line.includes(expected)) return line;
     }
     await delay(200);
   }
-  throw new Error(`Play action did not show ${JSON.stringify(expected)}; last ${JSON.stringify(last)}`);
+  throw new Error(
+    `Play action did not show ${JSON.stringify(expected)}; last ${JSON.stringify(last)}; screen ${screen ?? "unknown"}`,
+  );
 }
 
 export async function openCampaignTab(page, tab) {

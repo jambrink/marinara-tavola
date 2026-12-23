@@ -7,11 +7,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { SAVE_VERSION } from "../../src/core/save-version.ts";
 import { runBackupStep } from "./flows/backup.mjs";
+import { runBeta9Step } from "./flows/due-knows.mjs";
 import { runHistoryStep } from "./flows/history.mjs";
 import { runCatalogStep, runInstallStep } from "./flows/install.mjs";
 import { runResponsiveStep } from "./flows/responsive.mjs";
 import { runSetupStep } from "./flows/setup.mjs";
 import { runStoryStep } from "./flows/story.mjs";
+import { runStoryEndStep } from "./flows/story-end.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
 import {
   apiFetch,
@@ -68,6 +70,16 @@ const FLOW_STEPS = [
     id: "backup",
     title: `Scripted provider: format ${SAVE_VERSION} backup export, format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 refusal, hidden import, remap, and play`,
     run: runBackupStep,
+  },
+  {
+    id: "beta9",
+    title: "Scripted provider: World Due line, People knows list, and no-model corrections",
+    run: runBeta9Step,
+  },
+  {
+    id: "finite_story",
+    title: "Scripted provider: finite story end, chapter cards, Story Plan, and a new story",
+    run: runStoryEndStep,
   },
   {
     id: "responsive",
@@ -375,7 +387,13 @@ async function main() {
       env,
       secrets: redactionSecrets,
     });
-    await waitForHealth(engineBase, 90_000);
+    // The first Engine start after a fresh checkout or boot loads the server
+    // modules cold before it logs or listens. Wait on the process and the
+    // health route together; an exited Engine fails fast with its log tail.
+    await waitForHealth(engineBase, 180_000, {
+      engineProcess: ctx.engineProcess,
+      logPath: ctx.engineProcess.logPath,
+    });
     results.preparation = {
       durationMs: Date.now() - prepStarted,
       engineStartupMs: Date.now() - engineStarted,

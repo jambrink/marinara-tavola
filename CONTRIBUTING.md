@@ -148,7 +148,7 @@ npm run test:platform
 
 The script creates a fresh work directory under the OS temporary directory, builds Tavola into fresh directories under that work directory, starts the isolated Engine with a fresh `DATA_DIR`, and stops all processes when the run ends. It does not change the working tree `dist` directory. It fails when any step fails, when the Engine checkout status changes, when the cleanup checks fail, or when the secret scan finds a per-run credential or scripted provider key in the platform evidence directory or in repository files.
 
-The proof has eight steps:
+The proof has ten steps:
 
 1. `catalog`: the local HTTPS catalog lists Tavola with the built artifact URL, hash, and byte length.
 2. `install`: Tavola installs through the Engine install API, becomes active and ready, serves its bundles and routes, and keeps its documents across uninstall and reinstall.
@@ -172,8 +172,10 @@ The proof has eight steps:
 
 5. `history`: the browser starts a campaign with a typed Story pitch and checks that no Pitch call runs. History regenerates an act with a check. The new version has new prose and makes no Plan, Replan, or Check decision call. The browser moves to a previous version, loads a save point, and checks the History check d20 target line and the History GM data block while GM notes are on. The block shows timing, the Story plan call, Narrator, Check decision, and Records status, with prompt characters, prompt token budgets, prompt cuts, and provider prompt tokens shown separately for each available model. Each call shows raw model output in a collapsed section. The block never shows pre-rolled dice. GM notes on the story campaign show its Pitch history row.
 6. `backup`: the browser exports a format 14 backup, refuses a format 13 backup and a format 4 backup from 0.3.0-beta.2 with the older-version message, imports the valid backup through Campaigns, checks the remapped campaign, world time, pitch history, character traits, the cleared Planning connection, and the missing connection state, and plays one Act with Check decision, Narrator, and Records calls.
-7. `responsive`: one Play screen runs at 390 CSS px and at 200% host text size. It checks overflow, labels, removed Try controls, keyboard fill from collapsed Ideas, and keyboard operation.
-8. `secrets_scan`: the final scan checks the platform evidence directory and repository files for the per-run credentials and the scripted provider key.
+7. `beta9`: a scripted Records reply sets a promise due time and NPC `knows` entries. The World tab shows the Due line. People shows both knows lists with GM notes on. No-model corrections change the due day and part and the `npc:1` knows list with no provider call. After a reload, the World tab shows the corrected Due line and People shows the corrected knows list.
+8. `finite_story`: a scripted two-chapter story runs to its story end. The chapter Replan opens chapter 2. The chapter cards mark chapter 2 as the story end. The World tab shows the story-end line. Play shows **Story complete** and the new-story prompt. The next act runs the Story Plan with the `story` call, a `new_story` direction, and a fresh main thread. The story counters move to story 2 at chapter 3. The old quest stays active. The unreferenced resolved pressure is removed, and the new story pressure is created. The World tab shows `Story 2 · Chapter 1 of 2`.
+9. `responsive`: one Play screen runs at 390 CSS px and at 200% host text size. It checks overflow, labels, removed Try controls, keyboard fill from collapsed Ideas, and keyboard operation.
+10. `secrets_scan`: the final scan checks the platform evidence directory and repository files for the per-run credentials and the scripted provider key.
 
 The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, artifact hashes and sizes, step results and timings, cleanup results, and the secrets scan result. It does not contain credentials, prompt text, or model prose.
 
@@ -181,7 +183,9 @@ The script writes `platform-results.json`, `platform-summary.md`, and PNG screen
 
 The evidence directory defaults to `<work>/evidence` in the platform work directory. Set `TAVOLA_PLATFORM_EVIDENCE_DIR` to write the results and screenshots to another directory.
 
-The flow modules are `scripts/platform/flows/install.mjs`, `setup.mjs`, `story.mjs`, `history.mjs`, `backup.mjs`, `responsive.mjs`, and `shared.mjs`. The runner is `scripts/platform/run-platform.mjs`. `scripts/platform/support.mjs` holds the certificate, catalog, proxy, Engine process, and API helpers. `scripts/platform/browser-proof.mjs` holds the Playwright helpers. `scripts/platform/scripted-provider.mjs` is the deterministic loopback OpenAI-compatible provider.
+The flow modules are `scripts/platform/flows/install.mjs`, `setup.mjs`, `story.mjs`, `history.mjs`, `backup.mjs`, `due-knows.mjs`, `story-end.mjs`, `responsive.mjs`, and `shared.mjs`. The runner is `scripts/platform/run-platform.mjs`. `scripts/platform/support.mjs` holds the certificate, catalog, proxy, Engine process, and API helpers. `scripts/platform/browser-proof.mjs` holds the Playwright helpers. `scripts/platform/scripted-provider.mjs` is the deterministic loopback OpenAI-compatible provider.
+
+The runner gives the isolated Engine a port from the registered range, so no local outbound socket takes it during the Engine start. It waits for the health route and fails fast with the Engine log tail when the Engine exits first.
 
 ### Environment overrides
 

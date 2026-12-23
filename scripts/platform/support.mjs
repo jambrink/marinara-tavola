@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSyncSync } from "node:fs";
+import { createHash, randomBytes, randomInt } from "node:crypto";
+import { appendFileSync, existsSync as existsSyncSync, readFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { connect as netConnect, createServer as createNetServer } from "node:net";
@@ -270,7 +270,26 @@ export async function startCatalogServer({ distDir, certs, artifactName }) {
   };
 }
 
+// Ports in the OS dynamic (ephemeral) range can be handed to a transient local
+// socket right after a probe listener closes. The Engine binds its port only
+// after a fresh Node process loads its modules, so an ephemeral probe port can
+// be taken in that window and the Engine then exits on bind. Probe a
+// registered-range port instead; outbound sockets never receive those ports.
+const REGISTERED_PORT_MIN = 20_000;
+const REGISTERED_PORT_MAX = 39_000;
+
 export async function findFreePort(host = "127.0.0.1") {
+  for (let attempt = 0; attempt < 64; attempt += 1) {
+    const candidate = randomInt(REGISTERED_PORT_MIN, REGISTERED_PORT_MAX + 1);
+    const free = await new Promise((resolve) => {
+      const server = createNetServer();
+      server.once("error", () => resolve(false));
+      server.listen(candidate, "0.0.0.0", () => {
+        server.close(() => resolve(true));
+      });
+    });
+    if (free) return candidate;
+  }
   return new Promise((resolve, reject) => {
     const server = createNetServer();
     server.once("error", reject);
@@ -280,6 +299,20 @@ export async function findFreePort(host = "127.0.0.1") {
       server.close(() => resolve(port));
     });
   });
+}
+
+function readLogTail(logPath, lines = 20) {
+  if (!logPath || !existsSyncSync(logPath)) return "";
+  try {
+    const content = readFileSync(logPath, "utf8");
+    return content
+      .split(/\r?\n/u)
+      .filter((line) => line.length > 0)
+      .slice(-lines)
+      .join("\n");
+  } catch {
+    return "";
+  }
 }
 
 export function readGitCommit(engineDir) {
@@ -485,10 +518,18 @@ export async function apiFetch(baseUrl, apiPath, options = {}) {
   return { status: response.status, headers: response.headers, text, json, ok: response.ok };
 }
 
-export async function waitForHealth(baseUrl, timeoutMs = 90_000) {
+export async function waitForHealth(baseUrl, timeoutMs = 90_000, options = {}) {
   const deadline = Date.now() + timeoutMs;
+  const engineProcess = options.engineProcess ?? null;
+  const logPath = options.logPath ?? engineProcess?.logPath ?? null;
   let lastError = "no response";
   while (Date.now() < deadline) {
+    if (engineProcess && engineProcess.child.exitCode !== null) {
+      const tail = readLogTail(logPath);
+      throw new Error(
+        `Engine exited with code ${engineProcess.child.exitCode} before the health check became ready.${tail ? ` Log tail:\n${tail}` : ""}`,
+      );
+    }
     try {
       const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(2_000) });
       if (response.ok) {
@@ -501,7 +542,10 @@ export async function waitForHealth(baseUrl, timeoutMs = 90_000) {
     }
     await delay(300);
   }
-  throw new Error(`Engine health check did not become ready: ${lastError}`);
+  const tail = readLogTail(logPath);
+  throw new Error(
+    `Engine health check did not become ready: ${lastError}${tail ? `; log tail:\n${tail}` : ""}`,
+  );
 }
 
 export async function readBootId(baseUrl) {
@@ -528,7 +572,10 @@ export async function restartEngine(baseUrl, engineProcess) {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
     if (engineProcess.child.exitCode !== null) {
-      throw new Error(`Engine supervisor exited during restart with code ${engineProcess.child.exitCode}.`);
+      const tail = readLogTail(engineProcess.logPath);
+      throw new Error(
+        `Engine supervisor exited during restart with code ${engineProcess.child.exitCode}.${tail ? ` Log tail:\n${tail}` : ""}`,
+      );
     }
     try {
       const health = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(2_000) });
@@ -551,7 +598,10 @@ export async function restartEngine(baseUrl, engineProcess) {
     }
     await delay(300);
   }
-  throw new Error("Engine did not come back after restart with a new bootId.");
+  const tail = readLogTail(engineProcess.logPath);
+  throw new Error(
+    `Engine did not come back after restart with a new bootId.${tail ? ` Log tail:\n${tail}` : ""}`,
+  );
 }
 
 export async function stopEngine(engineProcess, baseUrl) {

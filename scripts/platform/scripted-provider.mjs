@@ -24,6 +24,10 @@ export const SCRIPTED_MARKERS = Object.freeze({
   historyCheck: "[tavola-scripted:history-check]",
   historyFresh: "[tavola-scripted:history-fresh]",
   recordsFail: "[tavola-scripted:records-fail]",
+  dueKnows: "[tavola-scripted:due-knows]",
+  storyIdle: "[tavola-scripted:story-idle]",
+  storyClose: "[tavola-scripted:story-close]",
+  storyNew: "[tavola-scripted:story-new]",
 });
 
 const MARKER_SCENARIOS = new Map([
@@ -42,6 +46,10 @@ const MARKER_SCENARIOS = new Map([
   ["history-check", "historyCheck"],
   ["history-fresh", "historyFresh"],
   ["records-fail", "recordsFail"],
+  ["due-knows", "dueKnows"],
+  ["story-idle", "storyIdle"],
+  ["story-close", "storyClose"],
+  ["story-new", "storyNew"],
 ]);
 
 export const SCRIPTED_PLAN = Object.freeze({
@@ -86,7 +94,72 @@ export const SCRIPTED_PLAN = Object.freeze({
     strengths: ["charm", "stealth", "trickery"],
     weakness: "brawling",
   },
+  storyChapters: 2,
 });
+
+export const SCRIPTED_STORY_PLAN = Object.freeze({
+  hook: "The bell under the quay rings only when the tide turns. Someone waits at the old landing for an answer.",
+  opening: "Across the harbor the bell rings once, and a lantern moves along the east quay.",
+  storyChapters: 2,
+  threads: [
+    {
+      title: "Answer the harbor bell",
+      objective: "Find who rings the bell under the quay before dawn.",
+      lead: "The east quay landing",
+      contact: "Nerissa Vale",
+      secret: "HIDDEN_NEW_STORY_SECRET The bell rope runs to the old landing under the east quay.",
+      turn: "HIDDEN_NEW_STORY_TURN The landing holds a hidden bell rope and fresh footprints.",
+      conclusion:
+        "HIDDEN_NEW_STORY_CONCLUSION The bell keeper offers the passage under the quay if the rope stays still.",
+    },
+  ],
+  pressures: [
+    {
+      name: "The East Quay Watch",
+      goal: "Clear the east quay before the next bell.",
+      sign: "Lanterns gather along the east quay.",
+      consequence: "The east quay closes and the landing is sealed.",
+      moves: [
+        "Lanterns gather on the east quay.",
+        "The landing gate swings shut.",
+        "Boats are turned from the east quay.",
+        "The east quay closes and the landing is sealed.",
+      ],
+    },
+  ],
+});
+
+export const SCRIPTED_CHAPTER_PLAN = Object.freeze({
+  hook: "The warden's brother doused the lantern to hide a landing under the quay. The next chapter follows the landing.",
+  threads: [
+    {
+      title: "Hold the harbor through the night",
+      objective: "Keep the lower streets and the tower stair safe until dawn.",
+      lead: "The lock house at the harbor mouth",
+      contact: "Bram Ostrin",
+      secret: "HIDDEN_CHAPTER_SECRET Bram loosened the gate chain to slow the surge.",
+      turn: "HIDDEN_CHAPTER_TURN Bram shows the hidden sluice under the lock house.",
+      conclusion:
+        "HIDDEN_CHAPTER_CONCLUSION Bram offers to seal the sluice if the player guards the chain until dawn.",
+    },
+  ],
+  pressures: [
+    {
+      name: "The Harbor Watch",
+      goal: "Close the quay before the next tide.",
+      sign: "Watch lanterns gather at the harbor mouth.",
+      consequence: "The quay closes and the harbor is sealed.",
+      moves: [
+        "Watch lanterns line the quay.",
+        "The harbor gate closes.",
+        "Boats are held at the mole.",
+        "The quay closes and the harbor is sealed.",
+      ],
+    },
+  ],
+});
+
+export const SCRIPTED_STORY_CLOSE_HOW = "The tower light stays lit until dawn.";
 
 export const SCRIPTED_PITCH = Object.freeze({
   primary: Object.freeze({
@@ -264,6 +337,14 @@ export const SCRIPTED_PROSE = Object.freeze({
     "The ferry casts off into the fog and the quay lanterns shrink behind you.\n\nThe water carries the boat out past the breakwater while the dark tower stands silent on the shore.",
   recordsFail:
     "The tide gauge needle sticks at the high mark.\n\nThe lower steps vanish under the gray water while the lantern tower waits above.",
+  dueKnows:
+    "The warden writes the promise in the harbor ledger while Sister Halden takes her place at the tower foot.\n\nA lantern moves along the quay as the fog thins.",
+  storyIdle:
+    "The lantern burns steady over the harbor while the tide works against the quay.\n\nAlong the breakwater, the watch keeps its post.",
+  storyClose:
+    "The harbor settles into the choice made at the tower door.\n\nA bell rings once over the water.",
+  storyNew:
+    "The bell rings again across the harbor, and a lantern moves along the east quay.\n\nMara turns toward the sound.",
 });
 
 const OPENING_RECORDS = {
@@ -573,6 +654,82 @@ const HISTORY_FRESH_RECORDS = {
   suggestions: [{ kind: "do", text: "Watch the harbor from the water." }],
 };
 
+const DUE_KNOWS_RECORDS = {
+  recap: "Sister Halden joins the watch, and the warden sets a deadline for the lantern.",
+  usedComplication: false,
+  scene: {
+    location: "The Lantern Ledger harbor at low moon",
+    present: ["npc:1", "new:npc:0", "player"],
+  },
+  npcs: [
+    {
+      op: "update",
+      id: "npc:1",
+      changes: { learned: "Saw a hooded lantern climb the tower." },
+    },
+    {
+      op: "create",
+      ref: "new:npc:0",
+      name: "Sister Halden",
+      knownToPlayer: true,
+      role: "Tower Keeper",
+      summary: "Watches the lantern tower door.",
+      want: "Keep the tower door sealed until dawn.",
+      nextAction: "Check the lock chain at the tower foot.",
+      learned: "Keeps the spare key at the tower foot.",
+    },
+  ],
+  quests: [],
+  facts: [
+    {
+      op: "add",
+      text: "Mara promised the warden a lantern before dawn.",
+      kind: "promise",
+      about: "npc:1",
+      due: { days: 1, part: "morning" },
+    },
+  ],
+  pressures: [],
+  suggestions: [
+    { kind: "say", text: "Nerissa, what else did the window show?" },
+    { kind: "do", text: "Walk the quay toward the tower foot." },
+  ],
+};
+
+const STORY_IDLE_RECORDS = {
+  recap: "The harbor holds its breath while the lantern stays lit.",
+  usedComplication: false,
+  scene: { location: "The Lantern Tide harbor", present: ["npc:1", "player"] },
+  npcs: [],
+  quests: [],
+  facts: [],
+  pressures: [],
+  suggestions: [],
+};
+
+const STORY_CLOSE_RECORDS = {
+  recap: "The player decides how the tower light ends.",
+  usedComplication: false,
+  scene: { location: "The Lantern Tide harbor", present: ["npc:1", "player"] },
+  npcs: [],
+  quests: [],
+  facts: [],
+  pressures: [],
+  suggestions: [],
+  finaleHow: SCRIPTED_STORY_CLOSE_HOW,
+};
+
+const STORY_NEW_RECORDS = {
+  recap: "The bell under the quay calls the player toward the east quay.",
+  usedComplication: false,
+  scene: { location: "The east quay", present: ["npc:1", "player"] },
+  npcs: [],
+  quests: [],
+  facts: [],
+  pressures: [],
+  suggestions: [],
+};
+
 export const SCRIPTED_RECORDS = Object.freeze({
   opening: OPENING_RECORDS,
   act1: ACT1_RECORDS,
@@ -585,6 +742,10 @@ export const SCRIPTED_RECORDS = Object.freeze({
   historyCheck: HISTORY_CHECK_RECORDS,
   historyRegenerate: HISTORY_REGENERATE_RECORDS,
   historyFresh: HISTORY_FRESH_RECORDS,
+  dueKnows: DUE_KNOWS_RECORDS,
+  storyIdle: STORY_IDLE_RECORDS,
+  storyClose: STORY_CLOSE_RECORDS,
+  storyNew: STORY_NEW_RECORDS,
 });
 
 const INVALID_RECORDS_TEXT = JSON.stringify({ recap: "Incomplete records response." });
@@ -668,17 +829,21 @@ function isOpeningNarratorPrompt(messages) {
 
 function scenarioFor({ callKind, marker, resolution, messages }) {
   if (resolution) return resolution.kind === "roll" ? "rollResolution" : "backOffResolution";
+  if (callKind === "plan") {
+    return systemText(messages).includes("\nNEW STORY\n") ? "storyPlan" : "opening";
+  }
+  if (callKind === "replan") {
+    return systemText(messages).includes("You begin the next chapter") ? "chapterReplan" : "replan";
+  }
   if (marker && MARKER_SCENARIOS.has(marker)) return MARKER_SCENARIOS.get(marker);
   if (callKind === "narrator" && isOpeningNarratorPrompt(messages)) {
     return "opening";
   }
   if (callKind === "records" && joinedPrompt(messages).includes("Turn type: opening")) return "opening";
-  if (callKind === "plan") return "opening";
   if (callKind === "pitch") return "pitchDefault";
   if (callKind === "guided") {
     return joinedPrompt(messages).includes("Revise the setup proposal") ? "guidedRefine" : "guidedPropose";
   }
-  if (callKind === "replan") return "replan";
   return "unknown";
 }
 
@@ -785,14 +950,38 @@ function pitchOutputFor(scenario) {
   };
 }
 
+function promptSection(prompt, header) {
+  const index = prompt.indexOf(header);
+  if (index === -1) return "";
+  const rest = prompt.slice(index + header.length).replace(/^\s*\n?/u, "");
+  const end = rest.indexOf("\n\n");
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+// Updates the ids and text of existing live threads so a cold Replan is a
+// no-op and never changes titles. Keeps the existing thread text when found.
+function liveThreadEntries(prompt, header) {
+  const entries = [];
+  for (const line of promptSection(prompt, header).split(/\r?\n/u)) {
+    const match = /^- (thread:\d+): (.*?) \| objective: (.*?) \| lead: (.*?)(?: \||$)/u.exec(line);
+    if (!match) continue;
+    if (entries.some((entry) => entry.id === match[1])) continue;
+    entries.push({
+      id: match[1],
+      title: match[2],
+      objective: match[3],
+      lead: match[4],
+      inPlay: line.includes("| inPlay: yes"),
+      raw: line,
+    });
+  }
+  return entries;
+}
+
 function replanOutputFor(messages) {
   const prompt = lastUserText(messages);
-  const ids = [];
-  for (const match of prompt.matchAll(/^- (thread:\d+):/gmu)) {
-    const id = match[1];
-    if (id && !ids.includes(id) && ids.length < 3) ids.push(id);
-  }
-  if (ids.length === 0) {
+  const entries = liveThreadEntries(prompt, "Live threads:");
+  if (entries.length === 0) {
     return {
       threads: [
         {
@@ -821,18 +1010,63 @@ function replanOutputFor(messages) {
     };
   }
   return {
-    threads: ids.map((id, index) => ({
-      id,
-      title: index === 0 ? "Main harbor thread" : `Side harbor thread ${index}`,
-      objective: "Follow the open clues in the harbor.",
-      lead: index === 0 ? "The harbor warden at the quay" : "A notice at the lock house",
+    threads: entries.slice(0, 3).map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      objective: entry.objective,
+      lead: entry.lead,
     })),
   };
 }
 
+function chapterReplanPayload(messages) {
+  const oldSides = liveThreadEntries(lastUserText(messages), "Live side threads:").filter(
+    (entry) => entry.inPlay,
+  );
+  return {
+    hook: SCRIPTED_CHAPTER_PLAN.hook,
+    threads: SCRIPTED_CHAPTER_PLAN.threads.map((thread) => ({ ...thread })),
+    pressures: SCRIPTED_CHAPTER_PLAN.pressures.map((pressure) => ({
+      ...pressure,
+      moves: [...pressure.moves],
+    })),
+    dropped: oldSides.map((entry) => ({ id: entry.id, outcome: "The lock chain holds through the night." })),
+  };
+}
+
+function storyPlanPayload(messages) {
+  const oldSides = liveThreadEntries(lastUserText(messages), "Old side threads:");
+  return {
+    hook: SCRIPTED_STORY_PLAN.hook,
+    opening: SCRIPTED_STORY_PLAN.opening,
+    storyChapters: SCRIPTED_STORY_PLAN.storyChapters,
+    threads: SCRIPTED_STORY_PLAN.threads.map((thread) => ({ ...thread })),
+    pressures: SCRIPTED_STORY_PLAN.pressures.map((pressure) => ({
+      ...pressure,
+      moves: [...pressure.moves],
+    })),
+    dropped: oldSides.map((entry) => ({ id: entry.id, outcome: "That harbor thread settles for now." })),
+  };
+}
+
+function storyCloseRecords(messages) {
+  const section = promptSection(lastUserText(messages), "Live threads (lookup labels only):");
+  const match = /^- (thread:\d+):/mu.exec(section);
+  return {
+    ...STORY_CLOSE_RECORDS,
+    ...(match ? { closedThreads: [match[1]] } : {}),
+  };
+}
+
 function responseContentFor({ callKind, scenario, kindIndex, resolution, messages }) {
-  if (callKind === "plan") return JSON.stringify(SCRIPTED_PLAN);
-  if (callKind === "replan") return JSON.stringify(replanOutputFor(messages));
+  if (callKind === "plan") {
+    return JSON.stringify(scenario === "storyPlan" ? storyPlanPayload(messages) : SCRIPTED_PLAN);
+  }
+  if (callKind === "replan") {
+    return JSON.stringify(
+      scenario === "chapterReplan" ? chapterReplanPayload(messages) : replanOutputFor(messages),
+    );
+  }
   if (callKind === "pitch") return JSON.stringify(pitchOutputFor(scenario));
   if (callKind === "guided") {
     return JSON.stringify(scenario === "guidedRefine" ? SCRIPTED_GUIDED.refine : SCRIPTED_GUIDED.propose);
@@ -907,6 +1141,30 @@ function responseContentFor({ callKind, scenario, kindIndex, resolution, message
     if (callKind === "decision") return decisionContent(null);
     if (callKind === "narrator") return SCRIPTED_PROSE.recordsFail;
     if (callKind === "records") return INVALID_RECORDS_TEXT;
+    return null;
+  }
+  if (scenario === "dueKnows") {
+    if (callKind === "decision") return decisionContent(null);
+    if (callKind === "narrator") return SCRIPTED_PROSE.dueKnows;
+    if (callKind === "records") return JSON.stringify(DUE_KNOWS_RECORDS);
+    return null;
+  }
+  if (scenario === "storyIdle") {
+    if (callKind === "decision") return decisionContent(null);
+    if (callKind === "narrator") return SCRIPTED_PROSE.storyIdle;
+    if (callKind === "records") return JSON.stringify(STORY_IDLE_RECORDS);
+    return null;
+  }
+  if (scenario === "storyClose") {
+    if (callKind === "decision") return decisionContent(null);
+    if (callKind === "narrator") return SCRIPTED_PROSE.storyClose;
+    if (callKind === "records") return JSON.stringify(storyCloseRecords(messages));
+    return null;
+  }
+  if (scenario === "storyNew") {
+    if (callKind === "decision") return decisionContent(null);
+    if (callKind === "narrator") return SCRIPTED_PROSE.storyNew;
+    if (callKind === "records") return JSON.stringify(STORY_NEW_RECORDS);
     return null;
   }
   return null;

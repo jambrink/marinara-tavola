@@ -59,6 +59,12 @@ export async function readCampaignDetail(ctx, campaignId) {
   return response.json;
 }
 
+export async function readCampaignPlans(ctx, campaignId) {
+  const response = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/plans`);
+  assert.equal(response.status, 200, `campaign plans status: ${response.status}`);
+  return response.json;
+}
+
 export async function waitForCampaignDetail(ctx, campaignId, predicate, label, timeoutMs = 25_000) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
