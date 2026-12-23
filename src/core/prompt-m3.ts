@@ -106,10 +106,9 @@ export const STORY_PLAN_SYSTEM_BLOCK = [
   "- The last story is complete. Return a new hook, opening, threads, pressures, and storyChapters for a new story in the same world with the same player character. Omit traits.",
   "- Where this block differs from the rules above, follow this block. This includes the opening and title rules: titles may use names the player already knows.",
   "- Grow it from the current scene, people with open business, loose ends, and the player's current action. Do not reopen the answered hook; the new main thread is a different problem.",
-  "- The new main thread is not an open quest from the last story; open quests stay quests.",
   "- opening is where the player character is after the current action, and the first sign of the new main thread they can see or hear from there. It never overrides the current action.",
   "- The player character stays where the current action leaves them; the opening never moves them elsewhere.",
-  "- Reuse listed people before inventing new ones. Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know. Open quests carry over; do not restate them as threads.",
+  "- Reuse listed people before inventing new ones. Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know. Open quests carry over.",
   '- Add "dropped":[{"id":string,"outcome":string}] with one entry for each listed old side thread: a one-sentence, player-safe outcome. Every old thread closes.',
 ].join("\n");
 

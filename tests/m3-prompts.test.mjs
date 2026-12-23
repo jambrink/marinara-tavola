@@ -4008,8 +4008,8 @@ test("story-end texts appear on aftermath, world_resolves, Roll, Back off, and i
 });
 
 test("Story Plan system text keeps one child-safety line, exact lengths, and the new_story direction text", () => {
-  assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1275);
-  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5374);
+  assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1154);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5253);
   assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5450);
   assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5500);
   assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
@@ -4023,10 +4023,7 @@ test("Story Plan system text keeps one child-safety line, exact lengths, and the
   const growIndex = blockLines.findIndex((line) =>
     line.endsWith("the new main thread is a different problem."),
   );
-  assert.equal(
-    blockLines[growIndex + 1],
-    "- The new main thread is not an open quest from the last story; open quests stay quests.",
-  );
+  assert.equal(blockLines[growIndex + 1].startsWith("- opening is where the player character is"), true);
   const openingIndex = blockLines.findIndex((line) =>
     line.startsWith("- opening is where the player character is"),
   );
@@ -4034,6 +4031,12 @@ test("Story Plan system text keeps one child-safety line, exact lengths, and the
     blockLines[openingIndex + 1],
     "- The player character stays where the current action leaves them; the opening never moves them elsewhere.",
   );
+  const peopleIndex = blockLines.findIndex((line) =>
+    line.startsWith("- Reuse listed people before inventing new ones."),
+  );
+  assert.equal(blockLines[peopleIndex].endsWith("Open quests carry over."), true);
+  assert.equal(STORY_PLAN_SYSTEM_BLOCK.includes("not an open quest from the last story"), false);
+  assert.equal(STORY_PLAN_SYSTEM_BLOCK.includes("do not restate them as threads"), false);
 
   assert.equal(NEW_STORY_DIRECTION_PREFIX.length + NEW_STORY_DIRECTION_SUFFIX.length, 281);
   const exactDirection =
