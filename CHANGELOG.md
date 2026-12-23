@@ -126,8 +126,9 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - System text lengths are Narrator 5,436, Decision 3,768, Records 4,970, Plan 4,097, Replan 2,885, chapter Replan 4,271, Story Plan 5,374, Pitch 936, and Guided 1,397 characters.
 - Story Plan hook and opening cut at the last sentence end or word boundary with the debug `story_plan_cut` notice. A missing, empty, or unusable value still gives the repair error.
 - Guided parsing cuts overlong character and question prose at the last sentence end or word boundary, and character names at a word boundary. It keeps the item and adds a warning. A required value with nothing usable after the cut still drops the item.
-- Decision `stake` and `onMiss` over 300 code points still fail the decision, because a cut stake would change what the roll is for. An overlong `onBackOff` cuts at the last sentence end or word boundary. A rendered Story pitch over 1200 code points still gives the `pitch.too_long` repair error.
+- Decision `stake` and `onMiss` over 300 code points still fail the decision, because a cut stake would change what the roll is for. An overlong `onBackOff` cuts at the last sentence end or word boundary. A rendered Story pitch over 2000 code points cuts the longest of `start`, `hook`, and `play` at its last sentence end, else drops its last sentence while keeping at least one sentence; a run-on part cuts at a word boundary. After the prose parts cannot be cut, it cuts the longest direction at a word boundary as the last resort. Every part and direction stays, and a warning says the pitch was shortened. The `pitch.too_long` repair error stays only when the pitch still cannot fit or a required part would become empty.
 - The Records failure recap from prose cuts at the last sentence end or word boundary. Records response text keeps its existing sentence-end or word-boundary cuts with debug notices.
+- Pitch limits increase: each pitch part is at most 600 code points (was 400), and the rendered pitch, the previous pitch copy, the stored Story pitch field, and a pitch-history entry are at most 2000 code points (was 1200). The pitch-history canonical JSON bound stays 262,144 characters, so fewer maximum-size entries fit. Save version 14 stays.
 
 ### Versions and backups
 
@@ -357,7 +358,7 @@ This beta release adds campaign direction, a shared guided and manual setup flow
 ### Story direction
 
 - The opening runs one **Plan** call on the Narrator Connection before the Narrator. It makes one hidden hook, one opening situation, one to three live threads, and zero or one active world pressure with four escalating moves. Code owns thread and pressure IDs, the pressure clock, and cadence.
-- A **Story pitch** previews the start, visible hook, intended experience, and two or three directions before turn 1. The Campaign field `openingPlan` is labelled **Story pitch**, holds at most 1200 code points, and is saved with the campaign. It locks after the opening commits.
+- A **Story pitch** previews the start, visible hook, intended experience, and two or three directions before turn 1. The Campaign field `openingPlan` is labelled **Story pitch**, holds at most 2000 code points, and is saved with the campaign. It locks after the opening commits.
 - A saved non-empty Story pitch is required to start an opening. Normal routes and notices never include the hidden plan, thread operations, push, plan call, or model metrics.
 - When the live plan has no threads or a cold thread, a fresh act runs **Replan** before the Check decision under the **Planning the story** phase. Replan failure keeps the old plan, records a gap, and the act continues. Regeneration makes no Plan, Replan, or Check decision call.
 - Quests can start as **offered** and become active after explicit commitment. Offered quests appear under **Leads** and active quests under **Quests**.
