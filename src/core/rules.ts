@@ -38,7 +38,7 @@ export interface RulesTable {
   readonly budgets: RulesBudgets;
 }
 
-// The only rules set in 0.3.0-beta.9. There is one save version and one rules
+// The only rules set in 0.3.0-beta.10. There is one save version and one rules
 // version. The main arc gaps target about 34 acts per time-driven chapter:
 // 12 acts to the turn beat, 10 to the conclusion beat, and 8 to the closing
 // direction. After the closing direction, four consecutive idle fresh acts make

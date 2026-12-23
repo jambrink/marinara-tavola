@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0-beta.10
+
+Chapters now close when the story stalls, even with a companion present. This beta also raises the decision stake and miss text limit.
+
+**Save compatibility:** Tavola 0.3.0-beta.10 uses save version 14 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. No save change: 0.3.0-beta.9 campaigns and backups keep working. Older saves and backups from 0.3.0-beta.8 and earlier, including version 13 and version 12, remain unsupported. There is no migration.
+
+### Finale idle acts
+
+- After the closing direction, only recorded main-thread progress resets `plan.finaleIdleActs`. A present NPC linked to the main thread by a cast `npcId`, a cast name match, or a main-linked quest giver or involved person no longer resets it. Presence is not progress.
+- Four consecutive idle fresh acts after the closing direction still make `world_resolves` due on the next eligible fresh act.
+- A Records failure, a check offer, a Roll, a Back off, or a delivered pressure move still leaves the count unchanged. A main-thread close still resets it to 0.
+
+### Decision text limit
+
+- Decision `stake` and `onMiss` text allow up to 500 code points. A value over 500 code points still fails the decision.
+- An overlong `onBackOff` still cuts at the last sentence end or word boundary, within the same 500-code-point limit.
+- Stored check offer text in Turns and backups allows up to 500 code points for `stake`, `onMiss`, and `onBackOff`. Values over 500 fail validation.
+
+### Versions and backups
+
+- Package version is 0.3.0-beta.10.
+- Save version stays 14. No document, rule, or backup schema changes.
+
 ## 0.3.0-beta.9
 
 This beta adds d20 checks with four narrative bands, character traits and edges, a player closing turn with an aftermath, a four-act world fallback, due times, Records reliability changes, the player Say line, memory of what people know, thread casts with reasons, and finite stories of 2 to 4 chapters.
