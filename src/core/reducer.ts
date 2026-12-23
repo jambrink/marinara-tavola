@@ -76,7 +76,6 @@ import {
   type ReplanApplication,
 } from "./plan.ts";
 import { cloneWorldPlan, type ChapterReplanCopy, type TurnDirection } from "./arcs.ts";
-import { castNpcIdsForThread } from "./cast.ts";
 
 export type ReduceSnapshotKind = "opening" | "act" | "roll" | "back_off";
 
@@ -1401,22 +1400,6 @@ export function reduceSnapshotResponse(
     thread.pushes = Math.min(2, thread.pushes + 1) as 0 | 1 | 2;
   };
 
-  const hasLinkedMainNpcPresent = (mainId: string): boolean => {
-    const present = new Set(scene.presentIds);
-    const mainThread = plan.threads.find((entry) => entry.id === mainId);
-    if (mainThread !== undefined) {
-      for (const id of castNpcIdsForThread(mainThread, npcs)) {
-        if (id !== null && present.has(id)) return true;
-      }
-    }
-    return quests.some(
-      (quest) =>
-        quest.threadId === mainId &&
-        ((quest.giverId !== undefined && present.has(quest.giverId)) ||
-          quest.involvedIds.some((id) => present.has(id))),
-    );
-  };
-
   const parentMain = parent.plan.mainVacant ? null : (parent.plan.threads[0] ?? null);
   const parentMainId = parentMain?.id ?? null;
   const parentMainStage = parentMain?.stage ?? null;
@@ -1613,7 +1596,8 @@ export function reduceSnapshotResponse(
     }
     // Consecutive idle fresh acts after the closing direction. A Records
     // failure, a check-offer act, a Roll, or a Back off leaves the count
-    // unchanged. Main-thread progress or a present main-linked NPC resets it.
+    // unchanged. Recorded main-thread progress resets it. NPC presence is not
+    // progress.
     const mainLiveAfter = plan.mainVacant ? null : (plan.threads[0] ?? null);
     if (closedMainId !== null) {
       plan.finaleIdleActs = 0;
@@ -1630,7 +1614,7 @@ export function reduceSnapshotResponse(
     ) {
       const mainProgress =
         progressedIds.has(mainLiveAfter.id) || (currentMainId !== null && progressedIds.has(currentMainId));
-      if (mainProgress || hasLinkedMainNpcPresent(mainLiveAfter.id)) {
+      if (mainProgress) {
         plan.finaleIdleActs = 0;
       } else {
         plan.finaleIdleActs = Math.min(4, parent.plan.finaleIdleActs + 1) as 0 | 1 | 2 | 3 | 4;

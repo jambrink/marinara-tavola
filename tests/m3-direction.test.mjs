@@ -2192,7 +2192,7 @@ test("check offers, Rolls, Back off, and pressure-move turns do not consume elig
   assert.equal(freshAct.chapterEnd, null);
 });
 
-test("finale idle acts count consecutive idle fresh acts, hold on failures and checks, reset on progress or linked NPCs, and resolve the world at four", () => {
+test("finale idle acts count consecutive idle fresh acts, hold on failures and checks, reset on main progress, and resolve the world at four", () => {
   const closingParent = arcSnapshot(
     arcPlan({
       threads: [fullThread({ stage: "finale", stageAct: 22, conclusionDeliveredAct: 22 })],
@@ -2269,15 +2269,19 @@ test("finale idle acts count consecutive idle fresh acts, hold on failures and c
   linkedParent.scene = { location: "Dock", presentIds: ["player", "npc:1"] };
   const giverPresent = reduceArc(linkedParent, arcResponse());
   assert.equal(giverPresent.ok, true, JSON.stringify(giverPresent));
-  assert.equal(giverPresent.snapshot.plan.finaleIdleActs, 0, "a present main quest giver resets the counter");
+  assert.equal(
+    giverPresent.snapshot.plan.finaleIdleActs,
+    3,
+    "a present main quest giver does not reset the counter",
+  );
   const involvedParent = structuredClone(linkedParent);
   involvedParent.scene = { location: "Dock", presentIds: ["player", "npc:2"] };
   const involvedPresent = reduceArc(involvedParent, arcResponse());
   assert.equal(involvedPresent.ok, true, JSON.stringify(involvedPresent));
   assert.equal(
     involvedPresent.snapshot.plan.finaleIdleActs,
-    0,
-    "a present involved person resets the counter",
+    3,
+    "a present involved person does not reset the counter",
   );
   const unrelatedParent = structuredClone(linkedParent);
   unrelatedParent.scene = { location: "Dock", presentIds: ["player", "npc:2"] };
@@ -4785,7 +4789,124 @@ test("cold Replan freezes the main cast and revises or keeps side casts; chapter
   assert.equal(chapterThreads[0].title, "New main");
 });
 
-test("finale idle acts reset when a present NPC is linked by a cast npcId", () => {
+test("four idle fresh acts after a closing with a present main-cast NPC make world_resolves due", () => {
+  const plan = arcPlan({
+    threads: [
+      fullThread({
+        id: "thread:1",
+        stage: "finale",
+        stageAct: 22,
+        conclusionDeliveredAct: 22,
+        cast: [{ name: "Mara", reason: "At the dock", npcId: "npc:1" }],
+      }),
+    ],
+    actCount: 29,
+  });
+  const npcs = [{ id: "npc:1", name: "Mara", knownToPlayer: true, status: "active" }];
+  const parent = arcSnapshot(plan, {
+    storyPoint: 30,
+    counters: { npc: 1 },
+    npcs,
+    scene: { location: "Dock", presentIds: ["player", "npc:1"] },
+  });
+  const closing = reduceArc(parent, arcResponse(), {
+    direction: { kind: "closing", threadId: "thread:1" },
+  });
+  assert.equal(closing.ok, true, JSON.stringify(closing));
+  assert.equal(closing.snapshot.plan.finaleIdleActs, 0);
+  let head = closing.snapshot;
+  for (let count = 1; count <= 4; count += 1) {
+    const next = reduceArc(head, arcResponse());
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.equal(next.chapterEnd, null);
+    assert.equal(next.snapshot.plan.finaleIdleActs, count);
+    assert.equal(next.snapshot.scene.presentIds.includes("npc:1"), true);
+    head = next.snapshot;
+  }
+  assert.deepEqual(
+    selectTurnDirection({
+      kind: "act",
+      plan: head.plan,
+      pressures: [],
+      actCount: head.plan.actCount + 1,
+      parentIdleActs: 2,
+      hasCheckOffer: false,
+      moveDelivered: false,
+      ancestorMoveDelivered: false,
+      pendingMoveOffer: false,
+    }),
+    { kind: "world_resolves", threadId: "thread:1" },
+  );
+  const resolved = reduceArc(head, arcResponse(), {
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  });
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.chapterEnd, 1);
+  assert.equal(resolved.snapshot.plan.mainVacant, true);
+});
+
+test("four idle fresh acts after a closing with a present main-linked quest giver make world_resolves due", () => {
+  const plan = arcPlan({
+    threads: [fullThread({ id: "thread:1", stage: "finale", stageAct: 22, conclusionDeliveredAct: 22 })],
+    actCount: 29,
+  });
+  const parent = arcSnapshot(plan, {
+    storyPoint: 30,
+    counters: { npc: 1, quest: 1 },
+    npcs: [{ id: "npc:1", name: "Giver", knownToPlayer: true, status: "active" }],
+    quests: [
+      {
+        id: "quest:1",
+        title: "Main link",
+        kind: "side",
+        status: "active",
+        objective: "Try.",
+        giverId: "npc:1",
+        involvedIds: [],
+        threadId: "thread:1",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+    scene: { location: "Dock", presentIds: ["player", "npc:1"] },
+  });
+  const closing = reduceArc(parent, arcResponse(), {
+    direction: { kind: "closing", threadId: "thread:1" },
+  });
+  assert.equal(closing.ok, true, JSON.stringify(closing));
+  assert.equal(closing.snapshot.plan.finaleIdleActs, 0);
+  let head = closing.snapshot;
+  for (let count = 1; count <= 4; count += 1) {
+    const next = reduceArc(head, arcResponse());
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.equal(next.chapterEnd, null);
+    assert.equal(next.snapshot.plan.finaleIdleActs, count);
+    assert.equal(next.snapshot.scene.presentIds.includes("npc:1"), true);
+    head = next.snapshot;
+  }
+  assert.deepEqual(
+    selectTurnDirection({
+      kind: "act",
+      plan: head.plan,
+      pressures: [],
+      actCount: head.plan.actCount + 1,
+      parentIdleActs: 2,
+      hasCheckOffer: false,
+      moveDelivered: false,
+      ancestorMoveDelivered: false,
+      pendingMoveOffer: false,
+    }),
+    { kind: "world_resolves", threadId: "thread:1" },
+  );
+  const resolved = reduceArc(head, arcResponse(), {
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  });
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.chapterEnd, 1);
+  assert.equal(resolved.snapshot.plan.mainVacant, true);
+});
+
+test("present main-linked NPCs do not reset the finale idle count", () => {
   const plan = arcPlan({
     threads: [
       fullThread({
@@ -4809,7 +4930,7 @@ test("finale idle acts reset when a present NPC is linked by a cast npcId", () =
   });
   const present = reduceArc(presentParent, arcResponse());
   assert.equal(present.ok, true, JSON.stringify(present));
-  assert.equal(present.snapshot.plan.finaleIdleActs, 0);
+  assert.equal(present.snapshot.plan.finaleIdleActs, 3);
   const absentParent = arcSnapshot(plan, {
     storyPoint: 31,
     counters: { npc: 1 },
@@ -4831,7 +4952,7 @@ test("finale idle acts reset when a present NPC is linked by a cast npcId", () =
     arcResponse(),
   );
   assert.equal(namedPresent.ok, true, JSON.stringify(namedPresent));
-  assert.equal(namedPresent.snapshot.plan.finaleIdleActs, 0);
+  assert.equal(namedPresent.snapshot.plan.finaleIdleActs, 3);
   const nearNamePlan = structuredClone(plan);
   nearNamePlan.threads[0].cast = [{ name: "the innkeeper's daughter", reason: "At the inn" }];
   const nearName = reduceArc(
