@@ -127,7 +127,7 @@ test("check tiers are 1d20 rows and offer validation matches a tier exactly", ()
       count: 0,
       sides: 1,
       successAt: 1,
-      stake: "x".repeat(301),
+      stake: "x".repeat(501),
     }).ok,
     false,
   );
@@ -575,8 +575,17 @@ test("check offer validation covers backOff and onBackOff for stored offers", ()
   assert.equal(accepted.value.onBackOff, "Lose the lantern.");
   assert.equal(validateCheckOffer({ ...risky, backOff: "none" }).ok, true);
   assert.equal(validateCheckOffer({ ...risky, backOff: "none", onBackOff: "Cost." }).ok, false);
-  assert.equal(validateCheckOffer({ ...risky, onBackOff: "x".repeat(301) }).ok, false);
+  assert.equal(validateCheckOffer({ ...risky, onBackOff: "x".repeat(501) }).ok, false);
   assert.equal(validateCheckOffer({ ...risky, onBackOff: "" }).ok, false);
+  const longRisky = checkTierFields("risky", {
+    stake: "S".repeat(500),
+    onMiss: "M".repeat(500),
+    onBackOff: "C".repeat(500),
+  });
+  assert.equal(validateCheckOffer(longRisky).ok, true);
+  assert.equal(validateCheckOffer({ ...longRisky, stake: "S".repeat(501) }).ok, false);
+  assert.equal(validateCheckOffer({ ...longRisky, onMiss: "M".repeat(501) }).ok, false);
+  assert.equal(validateCheckOffer({ ...longRisky, onBackOff: "C".repeat(501) }).ok, false);
   assert.equal(validateCheckOffer({ ...risky, backOff: "sometimes" }).ok, false);
   assert.equal(validateCheckOffer(easy).ok, true);
   assert.equal(validateCheckOffer({ ...easy, backOff: "none" }).ok, false);

@@ -613,7 +613,7 @@ test("Check decision validation covers check, none, failed rules, and shape repa
   for (const bad of [
     { check: { tier: "legendary", stake: "a", onCost: "b", onMiss: "c" } },
     { check: { tier: "easy", stake: "", onCost: "b", onMiss: "c" } },
-    { check: { tier: "easy", stake: "x".repeat(301), onCost: "b", onMiss: "c" } },
+    { check: { tier: "easy", stake: "x".repeat(501), onCost: "b", onMiss: "c" } },
     { check: { tier: "easy", stake: "Pressure pressure:1", onCost: "b", onMiss: "c" } },
   ]) {
     const result = validateCheckDecision(bad);
@@ -822,10 +822,23 @@ test("Check decision edge matching shifts the tier and gates routine Say offers"
   assert.equal("onBackOff" in forcedToInstant.offer, false);
   assert.equal(forcedToInstant.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
 
-  for (const onMiss of [undefined, "", "x".repeat(301), "The pressure:1 moves."]) {
+  for (const length of [344, 500]) {
+    const text = "x".repeat(length);
+    const longCheck = validateCheckDecision({
+      check: { ...baseCheck, stake: text, onMiss: text },
+    });
+    assert.equal(longCheck.status, "check", `length ${length}`);
+    assert.equal(longCheck.offer.stake, text);
+    assert.equal(longCheck.offer.onMiss, text);
+  }
+  for (const onMiss of [undefined, "", "x".repeat(501), "The pressure:1 moves."]) {
     const failed = validateCheckDecision({ check: { ...baseCheck, onMiss } });
     assert.equal(failed.status, "failed", String(onMiss));
   }
+  const overlongStake = validateCheckDecision({
+    check: { ...baseCheck, stake: "x".repeat(501) },
+  });
+  assert.equal(overlongStake.status, "failed");
   const strayOnCost = validateCheckDecision({
     check: { ...baseCheck, onCost: "Ignored stray key" },
   });
@@ -856,7 +869,7 @@ test("Check decision validation defaults and drops back off values without losin
   assert.equal(easyCost.status, "check");
   assert.equal(easyCost.offer.onBackOff, undefined);
 
-  for (const badOnBackOff of ["", "x".repeat(301), "The pressure:1 closes in."]) {
+  for (const badOnBackOff of ["", "x".repeat(501), "The pressure:1 closes in."]) {
     const dropped = validateCheckDecision({
       check: { tier: "risky", ...base, backOff: "allowed", onBackOff: badOnBackOff },
     });
@@ -869,7 +882,7 @@ test("Check decision validation defaults and drops back off values without losin
       tier: "risky",
       ...base,
       backOff: "allowed",
-      onBackOff: "The rope slips. " + "word ".repeat(80),
+      onBackOff: "The rope slips. " + "word ".repeat(120),
     },
   });
   assert.equal(cutBackOff.status, "check");

@@ -71,8 +71,8 @@ export const PROBE_LIMITS = Object.freeze({
   checkCountMax: 12,
   checkSidesMin: 2,
   checkSidesMax: 100,
-  // Stake, onMiss, back-off, and check decision text use at most 300 Unicode code points.
-  checkTextMax: 300,
+  // Stake, onMiss, back-off, and check decision text use at most 500 Unicode code points.
+  checkTextMax: 500,
   moveIdMax: 120,
   opsPerKindMax: 4,
   opsTotalMax: 12,

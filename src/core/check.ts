@@ -54,8 +54,8 @@ export const CHECK_OFFER_KEYS = [
 export const CHECK_BACK_OFF_VALUES = ["allowed", "none"] as const;
 export type CheckBackOff = (typeof CHECK_BACK_OFF_VALUES)[number];
 
-// Text fields use Unicode code points. The bound matches the existing check
-// text limit of 300.
+// Text fields use Unicode code points. The bound is the shared check text
+// limit of 500.
 export const CHECK_LIMITS = Object.freeze({
   countMin: PROBE_LIMITS.checkCountMin,
   countMax: PROBE_LIMITS.checkCountMax,

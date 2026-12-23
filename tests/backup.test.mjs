@@ -542,6 +542,32 @@ test("backup round-trips finale idle acts, closeHow, conclusion due, and afterma
   assert.equal(validateBackupEnvelope(badCloseHow, { sha256 }).ok, false);
 });
 
+test("a stored 500-code-point check text passes Turn and backup validation and 501 fails", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const turn = structuredClone(actTurn);
+  const stake = "S".repeat(500);
+  const onMiss = "M".repeat(500);
+  const onBackOff = "C".repeat(500);
+  turn.response.check.stake = stake;
+  turn.response.check.onMiss = onMiss;
+  turn.response.check.onBackOff = onBackOff;
+  turn.stateAfter.pendingCheck.offer.stake = stake;
+  turn.stateAfter.pendingCheck.offer.onMiss = onMiss;
+  turn.stateAfter.pendingCheck.offer.onBackOff = onBackOff;
+  const validated = validateTurnDocument(turn, { parentSnapshot: openingTurn.stateAfter });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  const envelope = backupFor([structuredClone(openingTurn), validated.value]);
+  const validatedBackup = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validatedBackup.ok, true, JSON.stringify(validatedBackup.errors));
+  const tooLong = structuredClone(turn);
+  tooLong.response.check.onMiss = "M".repeat(501);
+  assert.equal(validateTurnDocument(tooLong, { parentSnapshot: openingTurn.stateAfter }).ok, false);
+  const tooLongBackup = structuredClone(envelope);
+  tooLongBackup.turns[1].response.check.stake = "S".repeat(501);
+  tooLongBackup.turns[1].stateAfter.pendingCheck.offer.stake = "S".repeat(501);
+  assert.equal(validateBackupEnvelope(tooLongBackup, { sha256 }).ok, false);
+});
+
 test("a stored 600-code-point story hook passes snapshot validation and a backup round trip", () => {
   const { openingTurn } = buildFixture();
   const opening = structuredClone(openingTurn);
