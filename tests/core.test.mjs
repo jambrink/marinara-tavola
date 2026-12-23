@@ -850,13 +850,23 @@ test("Check decision validation defaults and drops back off values without losin
     assert.equal(dropped.offer.backOff, "allowed");
     assert.equal(dropped.offer.onBackOff, undefined);
   }
+  const cutBackOff = validateCheckDecision({
+    check: {
+      tier: "risky",
+      ...base,
+      backOff: "allowed",
+      onBackOff: "The rope slips. " + "word ".repeat(80),
+    },
+  });
+  assert.equal(cutBackOff.status, "check");
+  assert.equal(cutBackOff.offer.onBackOff, "The rope slips.");
   const kept = validateCheckDecision({
     check: { tier: "risky", ...base, backOff: "allowed", onBackOff: "Lose the deposit." },
   });
   assert.equal(kept.status, "check");
   assert.equal(kept.offer.onBackOff, "Lose the deposit.");
 
-  assert.equal(DECISION_SYSTEM_TEXT.length, 3784);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 3768);
   assert.equal(DECISION_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.decision, true);
   assert.match(DECISION_SYSTEM_TEXT, /"tier": "routine\|easy\|risky\|hard\|desperate"/);
   assert.match(DECISION_SYSTEM_TEXT, /"backOff": "allowed\|none"/);
@@ -2123,6 +2133,7 @@ test("prose normalization strips a stray table or fence, trims, and enforces bou
   assert.equal(normalizeNarratorProse("x".repeat(12000)).ok, true);
   assert.equal(recapFromProse("One sentence. Two sentence."), "One sentence.");
   assert.equal(recapFromProse("x".repeat(400)).length, 300);
+  assert.equal(recapFromProse(`${"word ".repeat(80)}tail`), `${"word ".repeat(60)}`.trimEnd());
   const shortRepair = repairTurn("records", "short", []);
   assert.equal(shortRepair.content.includes("Previous reply:\nshort"), true);
   assert.equal(shortRepair.content.endsWith(CHILD_SAFETY_RULE), true);

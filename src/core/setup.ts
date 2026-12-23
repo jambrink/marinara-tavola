@@ -2,7 +2,7 @@ import { codePointLength, codePointsAtMost, truncateCodePoints } from "./canonic
 import { CAMPAIGN_LIMITS, type CampaignPatchChange } from "./campaign.ts";
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
 import { PITCH_LIMITS } from "./limits.ts";
-import { trimAndTruncateModelText } from "./text.ts";
+import { cutModelText, cutModelTextAtWordBoundary, trimAndTruncateModelText } from "./text.ts";
 
 // Pure Pitch and Guided setup parsing, salvage, and Confirm composition.
 // No I/O and no Node imports.
@@ -245,37 +245,54 @@ function parseGuidedFields(raw: unknown, warnings: string[]): GuidedFieldChanges
   return count > 0 ? fields : undefined;
 }
 
-function parseGuidedCharacter(raw: unknown): GuidedCharacter | null {
+// Overlong Guided model text cuts at the last sentence end at or under the
+// limit for prose, or at the last word boundary for labels. Returns null when
+// nothing usable remains.
+function fitGuidedText(value: string, max: number, prose: boolean): { text: string; cut: boolean } | null {
+  if (codePointsAtMost(value, max)) return { text: value, cut: false };
+  const trimmed = value.trim();
+  if (codePointsAtMost(trimmed, max)) return { text: trimmed, cut: false };
+  const cut = prose ? cutModelText(trimmed, max) : cutModelTextAtWordBoundary(trimmed, max);
+  return cut === null ? null : { text: cut, cut: true };
+}
+
+function parseGuidedCharacter(raw: unknown, index: number, warnings: string[]): GuidedCharacter | null {
   if (!isPlainObject(raw)) return null;
-  const read = (key: keyof GuidedCharacter, max: number): string | null => {
+  const read = (key: keyof GuidedCharacter, max: number, prose: boolean): string | null => {
     const value = raw[key];
     if (typeof value !== "string") return null;
     if (value.trim().length === 0) return null;
-    if (!codePointsAtMost(value, max)) return null;
-    return value;
+    const fitted = fitGuidedText(value, max, prose);
+    if (fitted === null) return null;
+    if (fitted.cut) warnings.push(`Shortened character ${index + 1} ${key} to its limit.`);
+    return fitted.text;
   };
-  const name = read("name", GUIDED_LIMITS.nameMax);
-  const description = read("description", GUIDED_LIMITS.descriptionMax);
-  const hook = read("hook", GUIDED_LIMITS.hookMax);
-  const drive = read("drive", GUIDED_LIMITS.driveMax);
+  const name = read("name", GUIDED_LIMITS.nameMax, false);
+  const description = read("description", GUIDED_LIMITS.descriptionMax, true);
+  const hook = read("hook", GUIDED_LIMITS.hookMax, true);
+  const drive = read("drive", GUIDED_LIMITS.driveMax, true);
   if (name === null || description === null || hook === null || drive === null) return null;
   return { name, description, hook, drive };
 }
 
-function parseGuidedQuestion(raw: unknown): GuidedQuestion | null {
+function parseGuidedQuestion(raw: unknown, index: number, warnings: string[]): GuidedQuestion | null {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.text !== "string") return null;
   if (raw.text.trim().length === 0) return null;
-  if (!codePointsAtMost(raw.text, GUIDED_LIMITS.questionMax)) return null;
+  const text = fitGuidedText(raw.text, GUIDED_LIMITS.questionMax, true);
+  if (text === null) return null;
+  if (text.cut) warnings.push(`Shortened question ${index + 1} text to its limit.`);
   if (!Array.isArray(raw.options) || raw.options.length !== GUIDED_LIMITS.optionsCount) return null;
   const options: string[] = [];
-  for (const rawOption of raw.options) {
+  for (const [optionIndex, rawOption] of raw.options.entries()) {
     if (typeof rawOption !== "string") return null;
     if (rawOption.trim().length === 0) return null;
-    if (!codePointsAtMost(rawOption, GUIDED_LIMITS.optionMax)) return null;
-    options.push(rawOption);
+    const option = fitGuidedText(rawOption, GUIDED_LIMITS.optionMax, true);
+    if (option === null) return null;
+    if (option.cut) warnings.push(`Shortened question ${index + 1} option ${optionIndex + 1} to its limit.`);
+    options.push(option.text);
   }
-  return { text: raw.text, options: options as [string, string, string] };
+  return { text: text.text, options: options as [string, string, string] };
 }
 
 export function parseGuidedProposal(input: unknown): GuidedParseResult {
@@ -301,7 +318,7 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
     let dropped = 0;
     let extra = 0;
     for (const [index, raw] of input.characters.entries()) {
-      const parsed = parseGuidedCharacter(raw);
+      const parsed = parseGuidedCharacter(raw, index, warnings);
       if (parsed === null) {
         dropped += 1;
         continue;
@@ -323,12 +340,14 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
   }
   let yourHook: string | undefined;
   if (input.yourHook !== undefined && input.yourHook !== null) {
-    if (
-      typeof input.yourHook === "string" &&
-      input.yourHook.trim().length > 0 &&
-      codePointsAtMost(input.yourHook, GUIDED_LIMITS.yourHookMax)
-    ) {
-      yourHook = input.yourHook;
+    if (typeof input.yourHook === "string" && input.yourHook.trim().length > 0) {
+      const fitted = fitGuidedText(input.yourHook, GUIDED_LIMITS.yourHookMax, true);
+      if (fitted === null) {
+        warnings.push("Ignored invalid yourHook.");
+      } else {
+        yourHook = fitted.text;
+        if (fitted.cut) warnings.push("Shortened yourHook to its limit.");
+      }
     } else {
       warnings.push("Ignored invalid yourHook.");
     }
@@ -339,8 +358,8 @@ export function parseGuidedProposal(input: unknown): GuidedParseResult {
   } else {
     let dropped = 0;
     let extra = 0;
-    for (const raw of input.questions) {
-      const parsed = parseGuidedQuestion(raw);
+    for (const [index, raw] of input.questions.entries()) {
+      const parsed = parseGuidedQuestion(raw, index, warnings);
       if (parsed === null) {
         dropped += 1;
         continue;

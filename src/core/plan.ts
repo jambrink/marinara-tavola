@@ -13,7 +13,12 @@ import { castNameMatchesNpc } from "./cast.ts";
 import { NOTICE_LIMITS, makeNotice, type Notice } from "./notices.ts";
 import { RULES, type RulesTable } from "./rules.ts";
 import { codePointLength, truncateCodePoints } from "./canonical.ts";
-import { cutModelTextAtSentenceEnd, cutModelTextAtWordBoundary, trimAndTruncateModelText } from "./text.ts";
+import {
+  cutModelText,
+  cutModelTextAtSentenceEnd,
+  cutModelTextAtWordBoundary,
+  trimAndTruncateModelText,
+} from "./text.ts";
 import {
   emptyWorldPlan,
   clonePlanThreadCast,
@@ -1635,6 +1640,7 @@ export type StoryPlanParseResult =
   { ok: true; application: StoryPlanApplication } | { ok: false; errors: ValidationIssue[] };
 
 export const STORY_DROPPED_IGNORED_NOTICE_CODE = "story_dropped_ignored";
+export const STORY_PLAN_CUT_NOTICE_CODE = "story_plan_cut";
 
 export function parseStoryPlanResponse(
   input: unknown,
@@ -1659,14 +1665,23 @@ export function parseStoryPlanResponse(
   let droppedCount = 0;
   const errors: ValidationIssue[] = [];
 
-  const readRequiredText = (value: unknown, max: number): string | null => {
+  // Required Story Plan prose: over the limit cuts at the last sentence end
+  // at or under the limit, else at the last word boundary, with a debug notice.
+  // A value that is missing, empty, or unusable after the cut still repairs.
+  const readRequiredText = (value: unknown, max: number, path: "hook" | "opening"): string | null => {
     if (typeof value !== "string") return null;
     const text = value.trim();
-    if (text.length === 0 || codePointLength(text) > max) return null;
-    return text;
+    if (text.length === 0) return null;
+    if (codePointLength(text) <= max) return text;
+    const cut = cutModelText(text, max);
+    if (cut === null) return null;
+    notices.push(
+      makeNotice(STORY_PLAN_CUT_NOTICE_CODE, path, `The Story Plan ${path} was cut to its limit.`),
+    );
+    return cut;
   };
-  const hook = readRequiredText(input.hook, PROBE_LIMITS.planHookMax);
-  const opening = readRequiredText(input.opening, PROBE_LIMITS.planOpeningMax);
+  const hook = readRequiredText(input.hook, PROBE_LIMITS.planHookMax, "hook");
+  const opening = readRequiredText(input.opening, PROBE_LIMITS.planOpeningMax, "opening");
   if (hook === null) {
     errors.push(issue("hook", "story_plan.hook", "The Story Plan needs a hook of 1 to 400 characters."));
   }

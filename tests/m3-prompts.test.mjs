@@ -387,15 +387,15 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     assert.ok(text.length <= cap, `${name} ${text.length} <= ${cap}`);
     assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
   }
-  assert.equal(DECISION_SYSTEM_TEXT.length, 3784);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 3768);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
   assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
   assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
   assert.equal(PROMPT_SYSTEM_CAPS.plan, 4200);
-  assert.equal(PLAN_SYSTEM_TEXT.length, 4114);
+  assert.equal(PLAN_SYSTEM_TEXT.length, 4097);
   for (const description of [
-    '"stake": "what your action tries to get, at most 300 characters"',
-    '"onMiss": "what goes wrong and how the situation changes, at most 300 characters"',
+    '"stake": "what your action tries to get, one short sentence"',
+    '"onMiss": "what goes wrong and how the situation changes, one or two sentences"',
     '"edge": "listed strength or weakness, optional"',
   ]) {
     assert.ok(DECISION_SYSTEM_TEXT.includes(description), description);
@@ -1640,7 +1640,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.equal(recordsText.includes("thread:3"), false);
   assert.match(
     recordsText,
-    /Put only the main thread in closedThreads, and only when this turn's prose settles it\. Never activate the main quest\. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it\. If this turn's prose settles the main thread, also return finaleHow: one sentence, at most 200 characters, saying what the player character chose\./,
+    /Put only the main thread in closedThreads, and only when this turn's prose settles it\. Never activate the main quest\. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it\. If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose\./,
   );
   const nonFinaleRecords = buildRecordsMessages({
     kind: "records",
@@ -1929,7 +1929,7 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 test("Records system text names Carrying, time, and due and stays under the 5100 cap", () => {
   assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4987);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 4970);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
   const sceneIndex = recordsLines.findIndex((line) => line.startsWith("- scene {location"));
@@ -2617,11 +2617,11 @@ test("Decision recent turns render each stored player action before its prose", 
 test("E1 pace system texts have exact lengths, line placement, and the child-safety rule last", () => {
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5436],
-    ["decision", DECISION_SYSTEM_TEXT.length, 3784],
-    ["records", RECORDS_SYSTEM_TEXT.length, 4987],
-    ["plan", PLAN_SYSTEM_TEXT.length, 4114],
-    ["replan", REPLAN_SYSTEM_TEXT.length, 2887],
-    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4329],
+    ["decision", DECISION_SYSTEM_TEXT.length, 3768],
+    ["records", RECORDS_SYSTEM_TEXT.length, 4970],
+    ["plan", PLAN_SYSTEM_TEXT.length, 4097],
+    ["replan", REPLAN_SYSTEM_TEXT.length, 2885],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4271],
   ];
   for (const [name, actual, expected] of lengths) {
     assert.equal(actual, expected, name);
@@ -2716,7 +2716,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   );
   assert.equal(
     chapterLines[differentIndex - 1],
-    "- To end an in-play side thread, list it in dropped with a one-line, player-safe outcome of at most 160 characters. An omitted side thread closes with no outcome.",
+    "- To end an in-play side thread, list it in dropped with a one-sentence, player-safe outcome. An omitted side thread closes with no outcome.",
   );
   assert.equal(chapterLines[differentIndex - 3], secretRule);
   assert.equal(chapterLines[differentIndex - 2], knowsRule);
@@ -3430,7 +3430,7 @@ test("Memory system texts place learned, the pressure rule, and the knows rule e
   const itemsIndex = recordsLines.findIndex((line) => line.startsWith("- Items need op."));
   assert.equal(
     recordsLines[itemsIndex + 1],
-    "- learned (npc create or update, optional): one sentence, max 120 chars, on what this person learns on screen this turn from the player character or in their presence; code keeps it on the person. summary: their role and situation now, never what they learned.",
+    "- learned (npc create or update, optional): one short sentence on what this person learns on screen this turn from the player character or in their presence; code keeps it on the person. summary: their role and situation now, never what they learned.",
   );
   assert.equal(RECORDS_SYSTEM_TEXT.includes("want/nextAction/status/learned?}"), true);
   const pressureRule =
@@ -4008,8 +4008,8 @@ test("story-end texts appear on aftermath, world_resolves, Roll, Back off, and i
 });
 
 test("Story Plan system text keeps one child-safety line, exact lengths, and the new_story direction text", () => {
-  assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1297);
-  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5413);
+  assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1275);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5374);
   assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5450);
   assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5500);
   assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);

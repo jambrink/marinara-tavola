@@ -1042,15 +1042,14 @@ test("Pitch parsing salvage keeps 2-3 directions and bounds rendered plain text"
     }).ok,
     false,
   );
-  assert.equal(
-    parsePitchResponse({
-      start: "x".repeat(400),
-      hook: "y".repeat(400),
-      play: "z".repeat(400),
-      directions: ["a".repeat(400), "b".repeat(400), "c".repeat(400)],
-    }).ok,
-    false,
-  );
+  const overTotal = parsePitchResponse({
+    start: "x".repeat(400),
+    hook: "y".repeat(400),
+    play: "z".repeat(400),
+    directions: ["a".repeat(400), "b".repeat(400), "c".repeat(400)],
+  });
+  assert.equal(overTotal.ok, false);
+  assert.ok(overTotal.errors.some((entry) => entry.code === "pitch.too_long"));
 });
 
 test("Guided parsing drops malformed items with bounded warnings and requires 3 characters and 2 questions", () => {
@@ -1096,6 +1095,55 @@ test("Guided parsing drops malformed items with bounded warnings and requires 3 
     }).ok,
     false,
   );
+});
+
+test("Guided parsing cuts overlong fields and keeps the item", () => {
+  const character = (overrides) => ({
+    name: "Mira",
+    description: "A ferry pilot.",
+    hook: "Owes the guild a debt.",
+    drive: "Protect the lower district.",
+    ...overrides,
+  });
+  const question = (overrides) => ({
+    text: "What do you value?",
+    options: ["One", "Two", "Three"],
+    ...overrides,
+  });
+  const parsed = parseGuidedProposal({
+    characters: [
+      character({
+        name: `${"Long ".repeat(20)}name`,
+        description: `${"Detail ".repeat(100)}tail`,
+        hook: "Owes a debt. ".repeat(25).trimEnd(),
+        drive: `${"drive ".repeat(50)}tail`,
+      }),
+      character(),
+      character(),
+    ],
+    yourHook: "Keep the ferry afloat. ".repeat(16).trimEnd(),
+    questions: [
+      question({
+        text: `${"word ".repeat(60)}tail`,
+        options: [`${"option ".repeat(40)}tail`, "Two", "Three"],
+      }),
+      question(),
+    ],
+  });
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  const cut = parsed.proposal.characters[0];
+  assert.equal(cut.name, `${"Long ".repeat(16)}`.trimEnd());
+  assert.equal(cut.description, `${"Detail ".repeat(85)}`.trimEnd());
+  assert.ok(codePointLength(cut.hook) <= 300);
+  assert.ok(cut.hook.endsWith("Owes a debt."));
+  assert.equal(cut.drive, `${"drive ".repeat(33)}`.trimEnd());
+  assert.ok(codePointLength(parsed.proposal.yourHook) <= 300);
+  assert.ok(parsed.proposal.yourHook.endsWith("Keep the ferry afloat."));
+  assert.ok(codePointLength(parsed.proposal.questions[0].text) <= 240);
+  assert.ok(codePointLength(parsed.proposal.questions[0].options[0]) <= 200);
+  assert.ok(parsed.warnings.some((warning) => warning.startsWith("Shortened character 1")));
+  assert.ok(parsed.warnings.some((warning) => warning.startsWith("Shortened question 1")));
+  assert.ok(parsed.warnings.includes("Shortened yourHook to its limit."));
 });
 
 test("Guided Confirm composes Hook and one Drives line without saving and rejects an over-limit composition", () => {
@@ -5129,6 +5177,25 @@ test("Story Plan parser assigns new threads, applies story counters, and validat
       JSON.stringify(overLimit.errors),
     );
   }
+  const longHook = "The old lock is open. ".repeat(20);
+  const cutHook = parseStoryPlanResponse(storyPlanReply({ hook: longHook }), storyParseContext(parent));
+  assert.equal(cutHook.ok, true, JSON.stringify(cutHook));
+  assert.equal(cutHook.application.plan.hook, "The old lock is open. ".repeat(18).trimEnd());
+  assert.ok(
+    cutHook.application.notices.some((notice) => notice.code === "story_plan_cut" && notice.path === "hook"),
+  );
+  const longOpening = `${"word ".repeat(90)}tail`;
+  const cutOpening = parseStoryPlanResponse(
+    storyPlanReply({ opening: longOpening }),
+    storyParseContext(parent),
+  );
+  assert.equal(cutOpening.ok, true, JSON.stringify(cutOpening));
+  assert.equal(cutOpening.application.plan.opening, `${"word ".repeat(80)}`.trimEnd());
+  assert.ok(
+    cutOpening.application.notices.some(
+      (notice) => notice.code === "story_plan_cut" && notice.path === "opening",
+    ),
+  );
   const badMain = parseStoryPlanResponse(
     storyPlanReply({ threads: [{ title: "Broken" }] }),
     storyParseContext(parent),

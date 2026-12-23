@@ -31,7 +31,7 @@ import {
   type PromptMessage,
 } from "./prompt-base.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
-import { trimAndTruncateModelText } from "./text.ts";
+import { cutModelText, trimAndTruncateModelText } from "./text.ts";
 import { PLAN_ABSENT_REASON_MAX_CODE_POINTS } from "./prompt-m3.ts";
 
 export {
@@ -220,7 +220,7 @@ export const DECISION_SYSTEM_TEXT = [
   "",
   "Return exactly one of these shapes:",
   '{"check": null}',
-  '{"check": {"tier": "routine|easy|risky|hard|desperate", "stake": "what your action tries to get, at most 300 characters", "onMiss": "what goes wrong and how the situation changes, at most 300 characters", "backOff": "allowed|none", "onBackOff": "what backing off costs you, optional, at most 300 characters", "edge": "listed strength or weakness, optional", "pressureId": "pressure id, optional"}}',
+  '{"check": {"tier": "routine|easy|risky|hard|desperate", "stake": "what your action tries to get, one short sentence", "onMiss": "what goes wrong and how the situation changes, one or two sentences", "backOff": "allowed|none", "onBackOff": "what backing off costs you, optional, one sentence", "edge": "listed strength or weakness, optional", "pressureId": "pressure id, optional"}}',
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -239,15 +239,15 @@ export const RECORDS_SYSTEM_TEXT = [
   "- Close a possession fact only for the exact item the prose says was used up, broken, lost, sold, or given away, never for a different or untouched item. If some remain, close it and add a new possession fact for the exact remaining items and count.",
   "- If a single-use item is spent, add a condition fact that it is spent and close its possession fact, even unnamed.",
   "- Items need op. npcs create {op:create,ref:new:npc:N,name,knownToPlayer,role/summary/appearance/speech/want/nextAction/status/learned?}; update {op:update,id:npc:N,changes:{same fields}}. quests create {op:create,ref:new:quest:N,title,kind:main|side,objective,status/stakes/giver/involved/pressureId/threadId/due?}; update {op:update,id:quest:N,changes:{title/objective/stakes/status/pressureId/threadId/due}}. facts add {op:add,text,kind,about?,due?}; close {op:close,id:fact:N}.",
-  "- learned (npc create or update, optional): one sentence, max 120 chars, on what this person learns on screen this turn from the player character or in their presence; code keeps it on the person. summary: their role and situation now, never what they learned.",
+  "- learned (npc create or update, optional): one short sentence on what this person learns on screen this turn from the player character or in their presence; code keeps it on the person. summary: their role and situation now, never what they learned.",
   "- scene {location,present,newScene?,time?}: present: player, exact npc:N, or new:npc:N from a create here; newScene only for new place/time/encounter; time {part:morning|afternoon|evening|night,days?} if prose shows time passing: part at turn end; days: nights passing this turn; omit if none.",
   "- due {days,part} only on a promise/debt fact or quest when the prose names when it falls due: days ahead (0 = today), part it falls in; map hours and bells to the nearest part. None for vague or event-relative times.",
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
-  "- Recap: 1-2 plain sentences on what changed, max 300 chars; usedComplication true only if shown.",
+  "- Recap: 1-2 plain sentences on what changed; usedComplication true only if shown.",
   "- suggestions: 2-3 Ideas, kind say/do, unless a roll is pending. Say Ideas: text is exact first-person dialogue, max 30 words. Do Ideas: text is a short first-person action starting with I. Never put a label in text. Ideas aim at goals, not steps: at least one goes all the way to the current goal (reaches its person or place, or gets the thing) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key. Use only prose, recaps, known records, Leads, Quests, player description, Carrying items; never thread labels, pressures, secrets, unknown names. Fit PC, stay distinct.",
   "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow optional, live ids only; omit empty; no origins/reasons.",
   '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
-  "- Limits: 4 ops/kind, 12 total, 3 Ideas of 240 chars. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
+  "- Limits: 4 ops/kind, 12 total, 3 Ideas of one sentence each. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -265,7 +265,11 @@ function firstSentence(text: string): string {
   if (trimmed.length === 0) return "";
   const match = /^[\s\S]*?[.!?](?=\s|$)/u.exec(trimmed);
   const sentence = match ? match[0].trim() : trimmed;
-  return truncateCodePoints(sentence, PROBE_LIMITS.recapMax);
+  if (codePointLength(sentence) <= PROBE_LIMITS.recapMax) return sentence;
+  return (
+    cutModelText(sentence, PROBE_LIMITS.recapMax) ??
+    truncateCodePoints(sentence, PROBE_LIMITS.recapMax).trim()
+  );
 }
 
 export function recapFromProse(prose: string): string {
@@ -456,7 +460,7 @@ export const RECORDS_CLOSED_THREAD_LINE =
   "Put only the main thread in closedThreads, and only when this turn's prose settles it. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
 
 export const RECORDS_FINALE_HOW_SENTENCE =
-  " If this turn's prose settles the main thread, also return finaleHow: one sentence, at most 200 characters, saying what the player character chose.";
+  " If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.";
 
 // Knows text for Narrator and Records user messages. The Narrator adds a
 // lowest tier for NPCs present earlier in the current chapter or in the last

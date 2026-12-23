@@ -11,6 +11,7 @@ import {
 import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
 import { PRESSURE_ID_PATTERN, PROBE_LIMITS, type TurnActActionKind } from "./limits.ts";
 import { matchTraitEdge, type CampaignTraits } from "./traits.ts";
+import { cutModelText } from "./text.ts";
 
 // Pure validation for the Check decision call. Shape failures get the one
 // repair; semantic rule failures play the action without a roll and say so.
@@ -32,12 +33,21 @@ export type CheckDecisionValidation =
   | { ok: true; status: "failed"; failureCode: string }
   | { ok: false; formatErrors: ValidationIssue[] };
 
+// Stake and miss text reject an overlong value: a cut stake could change what
+// the roll is for. Optional back-off cost text cuts instead.
 function failedText(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (trimmed.length === 0) return null;
   if (!codePointsAtMost(trimmed, PROBE_LIMITS.checkTextMax)) return null;
   return trimmed;
+}
+
+function backOffText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  return cutModelText(trimmed, PROBE_LIMITS.checkTextMax);
 }
 
 function pressureLinkDropped(context: CheckDecisionContext, raw: unknown): boolean {
@@ -131,7 +141,7 @@ export function validateCheckDecision(
   const pressureId =
     !linkDropped && typeof rawCheck.pressureId === "string" ? rawCheck.pressureId : undefined;
   const backOff: CheckBackOff = instant || rawCheck.backOff !== "none" ? "allowed" : "none";
-  const rawOnBackOff = backOff === "none" ? null : failedText(rawCheck.onBackOff);
+  const rawOnBackOff = backOff === "none" ? null : backOffText(rawCheck.onBackOff);
   const onBackOff =
     !instant && rawOnBackOff !== null && !PRESSURE_ID_IN_TEXT.test(rawOnBackOff) ? rawOnBackOff : undefined;
   return {

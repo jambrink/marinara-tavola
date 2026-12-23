@@ -365,6 +365,23 @@ test("Records normalization applies bounded deterministic changes with GM-only n
       },
     },
     {
+      name: "overlong Idea text cuts at a word boundary",
+      raw: records({
+        suggestions: [{ kind: "do", text: `${"step ".repeat(60)}tail` }],
+      }),
+      existing: {},
+      assert: (value, notices) => {
+        assert.equal(value.suggestions.length, 1);
+        assert.ok(value.suggestions[0].text.length <= 240);
+        assert.ok(
+          notices.some(
+            (notice) =>
+              notice.code === "records_item_normalized" && notice.path === "records.suggestions[0].text",
+          ),
+        );
+      },
+    },
+    {
       name: "overlong recap cuts at the last sentence end within the limit",
       raw: records({
         recap: `Tamsin reads the sketch. ${"Voss says the copies came from the same plate and cannot amend what is already nailed to the market board ".repeat(4)}`,

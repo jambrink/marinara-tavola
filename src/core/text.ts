@@ -84,6 +84,15 @@ export function cutModelTextAtWordBoundary(value: string, maxCodePoints: number)
   return cut.length > 0 ? cut : null;
 }
 
+// Cut overlong model prose at the last sentence end at or under the limit,
+// else at the last word boundary. Returns null when nothing usable remains.
+export function cutModelText(value: string, maxCodePoints: number): string | null {
+  if (codePointLength(value) <= maxCodePoints) return value;
+  const sentenceCut = cutModelTextAtSentenceEnd(value, maxCodePoints);
+  if (sentenceCut !== null) return sentenceCut;
+  return cutModelTextAtWordBoundary(value, maxCodePoints);
+}
+
 // Truncate overlong model text at the last sentence end within the code-point
 // limit. Without a sentence end, cut at a word boundary and add an ellipsis
 // within the limit. A single overlong token is hard-cut before the ellipsis.
