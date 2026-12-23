@@ -83,7 +83,7 @@ export const CHAPTER_REPLAN_SYSTEM_TEXT = [
   "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
   '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
   "- Grow the next chapter from the closing prose, recap, and chapter NPCs. Its main thread covers the next part of the story (a place or a day), not the next minutes. Choose stakes that fit what the player did.",
-  "- hook (optional, at most 400): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Never add an open question the old hook did not have. Omit it to keep the hook.",
+  "- hook (optional, at most 400): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Drop settled parts; stay under the limit. Never add an open question the old hook did not have. Omit it to keep the hook.",
   "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.",
   "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.",
   "- To end an in-play side thread, list it in dropped with a one-line, player-safe outcome of at most 160 characters. An omitted side thread closes with no outcome.",
@@ -106,7 +106,9 @@ export const STORY_PLAN_SYSTEM_BLOCK = [
   "- The last story is complete. Return a new hook, opening, threads, pressures, and storyChapters for a new story in the same world with the same player character. Omit traits.",
   "- Where this block differs from the rules above, follow this block. This includes the opening and title rules: titles may use names the player already knows.",
   "- Grow it from the current scene, people with open business, loose ends, and the player's current action. Do not reopen the answered hook; the new main thread is a different problem.",
+  "- The new main thread is not an open quest from the last story; open quests stay quests.",
   "- opening is where the player character is after the current action, and the first sign of the new main thread they can see or hear from there. It never overrides the current action.",
+  "- The player character stays where the current action leaves them; the opening never moves them elsewhere.",
   "- Reuse listed people before inventing new ones. Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know. Open quests carry over; do not restate them as threads.",
   '- Add "dropped":[{"id":string,"outcome":string}] with one entry for each listed old side thread: a one-line, player-safe outcome of at most 160 characters. Every old thread closes.',
 ].join("\n");

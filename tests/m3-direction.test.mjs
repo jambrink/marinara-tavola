@@ -322,7 +322,71 @@ test("Replan and chapter Replan accept a bare numeric thread id only when thread
       rules: RULES,
     },
   );
-  assert.equal(chapterMissing.ok, false);
+  assert.equal(chapterMissing.ok, true, JSON.stringify(chapterMissing));
+  assert.equal(chapterMissing.application.reusedMainId, null);
+  assert.equal(chapterMissing.application.plan.threads[0].id, "thread:3");
+  assert.deepEqual(chapterMissing.application.newIds, ["thread:3"]);
+  assert.ok(
+    chapterMissing.application.notices.some(
+      (notice) => notice.code === "chapter_main_id_ignored" && notice.path === "threads[0].id",
+    ),
+  );
+});
+
+test("chapter Replan ignores a main id that is not an in-play side and assigns a new code id", () => {
+  const parentPlan = arcPlan({
+    actCount: 10,
+    chapter: 2,
+    mainVacant: true,
+    threads: [
+      fullThread({ id: "thread:2", title: "In-play side", inPlay: true }),
+      fullThread({ id: "thread:3", title: "Unplayed side", inPlay: false }),
+    ],
+  });
+  const context = {
+    plan: parentPlan,
+    counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 3 },
+    actCount: 11,
+    rules: RULES,
+  };
+  const mainReply = (id) => ({
+    threads: [
+      {
+        id,
+        title: "Next main",
+        objective: "Next objective",
+        lead: "Next lead",
+        secret: "Next secret",
+        turn: "Next turn",
+        conclusion: "Next conclusion",
+      },
+    ],
+  });
+  const ignoredRows = [
+    ["unknown id", "thread:9"],
+    ["old closed main id", "thread:1"],
+    ["not in-play side id", "thread:3"],
+  ];
+  for (const [name, id] of ignoredRows) {
+    const parsed = parseChapterReplanResponse(mainReply(id), context);
+    assert.equal(parsed.ok, true, `${name}: ${JSON.stringify(parsed)}`);
+    assert.equal(parsed.application.reusedMainId, null, name);
+    assert.equal(parsed.application.plan.threads[0].id, "thread:4", name);
+    assert.deepEqual(parsed.application.newIds, ["thread:4"], name);
+    assert.ok(
+      parsed.application.notices.some((notice) => notice.code === "chapter_main_id_ignored"),
+      name,
+    );
+  }
+  const reused = parseChapterReplanResponse(mainReply("thread:2"), context);
+  assert.equal(reused.ok, true, JSON.stringify(reused));
+  assert.equal(reused.application.reusedMainId, "thread:2");
+  assert.equal(reused.application.plan.threads[0].id, "thread:2");
+  assert.deepEqual(reused.application.newIds, []);
+  assert.equal(
+    reused.application.notices.some((notice) => notice.code === "chapter_main_id_ignored"),
+    false,
+  );
 });
 
 test("Replan keeps and revises existing ids, preserves omitted optional text, initializes new threads, and closes unlisted threads", () => {
@@ -2923,7 +2987,13 @@ test("chapter Replan parser reuses an in-play side, restarts it at open, and rep
     },
     context,
   );
-  assert.equal(notInPlay.ok, false, "only an in-play side can be reused as main");
+  assert.equal(notInPlay.ok, true, JSON.stringify(notInPlay));
+  assert.equal(notInPlay.application.reusedMainId, null);
+  assert.equal(notInPlay.application.plan.threads[0].id, "thread:4");
+  assert.ok(
+    notInPlay.application.notices.some((notice) => notice.code === "chapter_main_id_ignored"),
+    "a non-in-play id is ignored and the main gets a new code id",
+  );
 });
 
 test("chapter Replan retains id-only and partial existing side threads with cold Replan field merging", () => {
@@ -4945,6 +5015,34 @@ test("Story Plan parser assigns new threads, applies story counters, and validat
     ],
   );
 
+  const withIds = parseStoryPlanResponse(
+    storyPlanReply({
+      threads: [
+        { ...storyPlanReply().threads[0], id: "thread:2" },
+        {
+          id: "thread:99",
+          title: "Side one",
+          objective: "O",
+          lead: "L",
+          secret: "S",
+          turn: "T",
+          conclusion: "C",
+        },
+      ],
+    }),
+    storyParseContext(parent),
+  );
+  assert.equal(withIds.ok, true, JSON.stringify(withIds));
+  assert.deepEqual(
+    withIds.application.plan.threads.map((entry) => entry.id),
+    ["thread:5", "thread:6"],
+    "model-supplied Story Plan ids are ignored and threads get fresh code ids",
+  );
+  assert.equal(
+    withIds.application.notices.some((notice) => notice.code === "chapter_main_id_ignored"),
+    false,
+  );
+
   for (const value of [1, 5, "3", 3.5, undefined]) {
     const parsedChapters = parseStoryPlanResponse(
       storyPlanReply({ storyChapters: value }),
@@ -5140,7 +5238,7 @@ test("Story Plan copy applies counters, closures, left-behind notices, pressure 
     npcs: parent.npcs,
     quests: parent.quests,
     pressures: Array.from({ length: 12 }, (_, index) =>
-      arcPressure({ id: `pressure:${index + 1}`, status: "resolved" }),
+      arcPressure({ id: `pressure:${index + 1}`, status: "active" }),
     ),
     facts: parent.facts,
   });
@@ -5166,6 +5264,135 @@ test("Story Plan copy applies counters, closures, left-behind notices, pressure 
   });
   assert.equal(missing.ok, true, JSON.stringify(missing));
   assert.ok(missing.notices.some((notice) => notice.code === "chapter_pressure_missing"));
+});
+
+test("Story Plan removes unreferenced resolved pressures before the pressure cap check", () => {
+  const parentPlan = storyEndedParent({ actCount: 40 });
+  const parent = arcSnapshot(parentPlan, {
+    storyPoint: 40,
+    counters: { npc: 1, quest: 1, pressure: 4, fact: 1, thread: 4 },
+    pressures: [
+      arcPressure({ id: "pressure:1", status: "resolved" }),
+      arcPressure({ id: "pressure:2", status: "resolved" }),
+      arcPressure({ id: "pressure:3", status: "active" }),
+      arcPressure({ id: "pressure:4", status: "resolved" }),
+    ],
+    facts: [
+      {
+        id: "fact:1",
+        text: "An old note about [pressure:2].",
+        kind: "clue",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+    quests: [
+      {
+        id: "quest:1",
+        title: "Keep the harbor",
+        kind: "side",
+        status: "active",
+        objective: "Hold it.",
+        involvedIds: [],
+        pressureId: "pressure:4",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+  });
+  assert.equal(validateWorldSnapshot(parent).ok, true);
+  const parsed = parseStoryPlanResponse(
+    storyPlanReply(),
+    storyParseContext(parentPlan, { counters: parent.counters }),
+  );
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  const app = parsed.application;
+  const copy = {
+    mode: "story",
+    plan: app.plan,
+    nextThreadCounter: app.nextThreadCounter,
+    closedIds: app.closedIds,
+    pressureCreate: null,
+    pressureNotice: null,
+    dropped: app.dropped,
+  };
+  const reduced = reduceArc(parent, arcResponse(), { plan: { mode: "chapter_replan", copy } });
+  assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  assert.deepEqual(
+    reduced.snapshot.pressures.map((entry) => entry.id),
+    ["pressure:2", "pressure:3", "pressure:4"],
+    "the unreferenced resolved pressure is removed; referenced and active ones stay",
+  );
+  assert.deepEqual(reduced.snapshot.counters, { ...parent.counters, thread: 5 });
+  assert.equal(
+    reduced.snapshot.counters.pressure,
+    parent.counters.pressure,
+    "the pressure counter is unchanged",
+  );
+  assert.equal(parent.pressures.length, 4, "the parent snapshot stays unchanged");
+  assert.equal(reduced.snapshot.facts[0].id, "fact:1");
+
+  const twelvePressures = Array.from({ length: 12 }, (_, index) =>
+    arcPressure({ id: `pressure:${index + 1}`, status: index >= 10 ? "resolved" : "active" }),
+  );
+  const parentWith12 = arcSnapshot(parentPlan, {
+    storyPoint: 40,
+    counters: { npc: 1, quest: 1, pressure: 12, fact: 0, thread: 4 },
+    pressures: twelvePressures,
+    facts: [],
+    quests: [],
+  });
+  assert.equal(validateWorldSnapshot(parentWith12).ok, true);
+  const storm = {
+    name: "Storm",
+    goal: "Break the wall.",
+    sign: "The sky turns green.",
+    consequence: "The harbor floods.",
+    moves: ["Rain.", "Crack.", "Quay floods.", "Harbor floods."],
+  };
+  const parsed12 = parseStoryPlanResponse(
+    storyPlanReply({ pressures: [storm] }),
+    storyParseContext(parentPlan, { counters: parentWith12.counters }),
+  );
+  assert.equal(parsed12.ok, true, JSON.stringify(parsed12));
+  const app12 = parsed12.application;
+  const reduced12 = reduceArc(parentWith12, arcResponse(), {
+    plan: {
+      mode: "chapter_replan",
+      copy: {
+        mode: "story",
+        plan: app12.plan,
+        nextThreadCounter: app12.nextThreadCounter,
+        closedIds: app12.closedIds,
+        pressureCreate: {
+          op: "create",
+          id: "pressure:13",
+          name: storm.name,
+          goal: storm.goal,
+          sign: storm.sign,
+          consequence: storm.consequence,
+          moves: [...storm.moves],
+          status: "active",
+          clock: { segments: 4, filled: 0 },
+          cadence: 4,
+          lastMoveStoryPoint: 41,
+          nudgedStoryPoint: null,
+        },
+        pressureNotice: null,
+        dropped: app12.dropped,
+      },
+    },
+  });
+  assert.equal(reduced12.ok, true, JSON.stringify(reduced12));
+  assert.equal(reduced12.snapshot.pressures.length, 11);
+  assert.equal(reduced12.snapshot.pressures.filter((entry) => entry.id === "pressure:13").length, 1);
+  assert.equal(reduced12.snapshot.counters.pressure, 13);
+  assert.equal(
+    reduced12.notices.some((notice) => notice.code === "chapter_pressure_limit"),
+    false,
+    "two removed resolved pressures free room for the new story pressure",
+  );
 });
 
 test("failed Story Plan keeps the ended story, stamps the gap, and retries after three story points", () => {
@@ -5382,8 +5609,10 @@ test("new_story direction priority, parse, and story copy validation", () => {
   const parentPlan = storyEndedParent({ actCount: 5 });
   const parent = arcSnapshot(parentPlan, {
     storyPoint: 5,
-    counters: { pressure: 0, thread: 4 },
+    counters: { pressure: 1, thread: 4 },
+    pressures: [arcPressure({ id: "pressure:1", status: "resolved" })],
   });
+  assert.equal(validateWorldSnapshot(parent).ok, true);
   const parsed = parseStoryPlanResponse(
     storyPlanReply(),
     storyParseContext(parentPlan, { counters: parent.counters }),
@@ -5405,6 +5634,7 @@ test("new_story direction priority, parse, and story copy validation", () => {
     direction,
   });
   assert.equal(reduced.ok, true, JSON.stringify(reduced));
+  assert.deepEqual(reduced.snapshot.pressures, [], "the unreferenced resolved pressure is removed");
   const now = "2026-12-17T00:00:00.000Z";
   const model = {
     modelName: "fixture",
@@ -5463,6 +5693,35 @@ test("new_story direction priority, parse, and story copy validation", () => {
   const turn = makeTurn();
   const valid = validateTurnDocument(turn, { parentSnapshot: parent });
   assert.equal(valid.ok, true, JSON.stringify(valid.errors));
+  const nonStoryRemoval = validateTurnDocument(
+    makeTurn({
+      fields: {
+        planCall: { status: "replanned", trigger: "chapter", model, failureCode: null },
+        chapterReplanCopy: { ...copy, mode: "replan" },
+      },
+    }),
+    { parentSnapshot: parent },
+  );
+  assert.equal(nonStoryRemoval.ok, false);
+  assert.ok(
+    nonStoryRemoval.errors.some(
+      (entry) => entry.path === "stateAfter.pressures" && entry.code === "pressure.removed",
+    ),
+    "pressure removal is accepted only on a Story Plan copy",
+  );
+  const activeParent = arcSnapshot(parentPlan, {
+    storyPoint: 5,
+    counters: { pressure: 1, thread: 4 },
+    pressures: [arcPressure({ id: "pressure:1", status: "active" })],
+  });
+  const activeRemoval = validateTurnDocument(turn, { parentSnapshot: activeParent });
+  assert.equal(activeRemoval.ok, false);
+  assert.ok(
+    activeRemoval.errors.some(
+      (entry) => entry.path === "stateAfter.pressures" && entry.code === "pressure.removed",
+    ),
+    "a Story Plan copy removes only resolved pressures",
+  );
   assert.equal(
     validateTurnDocument(turn, { parentSnapshot: arcSnapshot(arcPlan({ chapter: 4 })) }).ok,
     false,

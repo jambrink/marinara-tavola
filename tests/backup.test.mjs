@@ -1896,6 +1896,7 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
   parentPlan.threads[0] = { ...parentPlan.threads[0], id: "thread:1", title: "Old main", inPlay: true };
   opening.stateAfter.counters.fact = 3;
   opening.stateAfter.counters.thread = 1;
+  opening.stateAfter.pressures[0].status = "resolved";
   opening.stateAfter.facts = [
     {
       id: "fact:1",
@@ -1989,6 +1990,7 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
   storyState.storyPoint = 2;
   storyState.plan = newPlan;
   storyState.counters.thread = 2;
+  storyState.pressures = [];
   storyState.facts = storyState.facts.filter((fact) => fact.id !== "fact:1");
   const storyTurnRaw = {
     schemaVersion: SAVE_VERSION,
@@ -2041,9 +2043,39 @@ test("backup round-trips a Story Plan copy with stub removal, validates story co
     validated.value.turns[1].stateAfter.facts.map((fact) => fact.id),
     ["fact:2", "fact:3"],
   );
+  assert.deepEqual(
+    validated.value.turns[1].stateAfter.pressures,
+    [],
+    "resolved pressure removal survives the backup",
+  );
+  assert.equal(
+    validated.value.turns[0].stateAfter.pressures.length,
+    1,
+    "the earlier Turn keeps its pressure",
+  );
   assert.deepEqual(validated.value.turns[1].stateAfter.plan, {
     ...newPlan,
   });
+  let remapTurn = 0;
+  const newCampaignId = "tavola:campaign:00000000-0000-4000-8000-000000000002";
+  const remappedStory = remapBackup(validated.value, {
+    newCampaignId,
+    newTurnId: () =>
+      `tavola:turn:00000000-0000-4000-8000-${String(500 + (remapTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.deepEqual(remappedStory.turns[1].stateAfter.pressures, []);
+  const remappedTurns = [remappedStory.turns[0], remappedStory.turns[1]];
+  const remappedValidated = validateBackupEnvelope(
+    buildBackupEnvelope({
+      campaign: { ...campaignDoc(), id: newCampaignId },
+      progress: { ...progressFor(remappedTurns), campaignId: newCampaignId },
+      turns: remappedTurns,
+      exportedAt: NOW,
+    }),
+    { sha256 },
+  );
+  assert.equal(remappedValidated.ok, true, JSON.stringify(remappedValidated.errors));
 
   // A story plan call needs an ended story in the parent plan.
   const notEnded = structuredClone(openingTurn);

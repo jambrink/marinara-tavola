@@ -174,6 +174,22 @@ function addFactIdTokens(value: unknown, into: Set<string>): void {
   }
 }
 
+const PRESSURE_ID_TOKEN_PATTERN = /\bpressure:(?:0|[1-9]\d{0,5})\b/gu;
+
+function addPressureIdTokens(value: unknown, into: Set<string>): void {
+  if (typeof value === "string") {
+    for (const match of value.matchAll(PRESSURE_ID_TOKEN_PATTERN)) into.add(match[0]);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) addPressureIdTokens(entry, into);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const entry of Object.values(value)) addPressureIdTokens(entry, into);
+  }
+}
+
 // Story Plan stub removal: drop every non-active fact that no other record
 // references, so long multi-story campaigns stay within the snapshot budget.
 // A reference is an exact fact:N token in any remaining snapshot text or id
@@ -213,6 +229,31 @@ export function removeUnreferencedClosedFacts(snapshot: WorldSnapshot): WorldSna
   const facts = snapshot.facts.filter((fact) => fact.status === "active" || kept.has(fact.id));
   if (facts.length === snapshot.facts.length) return snapshot;
   return { ...snapshot, facts };
+}
+
+// Story Plan pressure removal: drop every resolved pressure that no other
+// record references. A reference is an exact pressure:N token in any
+// remaining snapshot value, structured or text, so dangling ids never remain.
+// Active, dormant, and triggered pressures stay. Ids and counters never change.
+export function removeUnreferencedResolvedPressures(snapshot: WorldSnapshot): WorldSnapshot {
+  const candidates = snapshot.pressures.filter((pressure) => pressure.status === "resolved");
+  if (candidates.length === 0) return snapshot;
+  const candidateIds = new Set(candidates.map((pressure) => pressure.id));
+  const nonPressureRecords: Record<string, unknown> = { ...snapshot };
+  delete nonPressureRecords.pressures;
+  const referenced = new Set<string>();
+  addPressureIdTokens(nonPressureRecords, referenced);
+  const pressures = snapshot.pressures.filter(
+    (pressure) => !candidateIds.has(pressure.id) || referenced.has(pressure.id),
+  );
+  if (pressures.length === snapshot.pressures.length) return snapshot;
+  return { ...snapshot, pressures };
+}
+
+// Story Plan snapshot cleanup shared by the reducer and the prompt snapshot:
+// remove unreferenced closed facts first, then unreferenced resolved pressures.
+export function pruneStorySnapshot(snapshot: WorldSnapshot): WorldSnapshot {
+  return removeUnreferencedResolvedPressures(removeUnreferencedClosedFacts(snapshot));
 }
 
 // Deterministic trimming, in order:

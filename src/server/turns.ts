@@ -124,8 +124,8 @@ import {
   checkCorrectionCommitBudget,
   fitSnapshotToBudget,
   fitTurnDocumentToBudget,
+  pruneStorySnapshot,
   recordIdsIn,
-  removeUnreferencedClosedFacts,
   snapshotBudgetCharacters,
 } from "../core/budget.ts";
 import { PLAYER_REF, PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
@@ -3093,13 +3093,37 @@ export class TurnPipeline {
     rules: RulesTable,
     draft: PressureDraft | null,
     missing: boolean,
+    story?: { plan: WorldPlan; closedIds: readonly string[]; nextThreadCounter: number },
   ): {
     pressureCreate: ValidatedPressureCreate | null;
     pressureNotice: "missing" | "limit" | null;
   } {
     if (missing) return { pressureCreate: null, pressureNotice: "missing" };
     if (draft === null) return { pressureCreate: null, pressureNotice: null };
-    if (ctx.parentSnapshot.pressures.length >= rules.caps.pressures) {
+    // A Story Plan removes unreferenced resolved pressures when it applies, so
+    // the cap check counts the pressures that survive that removal.
+    let existingPressures = ctx.parentSnapshot.pressures;
+    if (story !== undefined) {
+      const closedIds = new Set(story.closedIds);
+      const storySnapshot = {
+        ...ctx.parentSnapshot,
+        counters: {
+          ...ctx.parentSnapshot.counters,
+          thread: Math.max(ctx.parentSnapshot.counters.thread, story.nextThreadCounter),
+        },
+        plan: { ...story.plan, actCount: ctx.parentSnapshot.plan.actCount + 1 },
+        quests: ctx.parentSnapshot.quests.map((quest) => {
+          const involvedIds = [...quest.involvedIds];
+          if (quest.threadId !== undefined && closedIds.has(quest.threadId)) {
+            const { threadId: _closedLink, ...rest } = quest;
+            return { ...rest, involvedIds };
+          }
+          return { ...quest, involvedIds };
+        }),
+      };
+      existingPressures = pruneStorySnapshot(storySnapshot).pressures;
+    }
+    if (existingPressures.length >= rules.caps.pressures) {
       return { pressureCreate: null, pressureNotice: "limit" };
     }
     let nextNumber = ctx.parentSnapshot.counters.pressure + 1;
@@ -3261,6 +3285,11 @@ export class TurnPipeline {
         rules,
         application.pressure,
         application.pressureMissing,
+        {
+          plan: application.plan,
+          closedIds: application.closedIds,
+          nextThreadCounter: application.nextThreadCounter,
+        },
       );
       const copy: ChapterReplanCopy = {
         mode: "story",
@@ -3515,9 +3544,27 @@ export class TurnPipeline {
     } else {
       return ctx.parentSnapshot;
     }
-    const pressures = [...ctx.parentSnapshot.pressures];
-    if (pressureCreate !== null && !pressures.some((entry) => entry.id === pressureCreate.id)) {
-      pressures.push({
+    let built: WorldSnapshot = {
+      ...ctx.parentSnapshot,
+      plan: promptPlan,
+      pressures: [...ctx.parentSnapshot.pressures],
+      quests: ctx.parentSnapshot.quests.map((quest) => {
+        const involvedIds = [...quest.involvedIds];
+        if (quest.threadId !== undefined && closedIds.has(quest.threadId)) {
+          const { threadId: _closedLink, ...rest } = quest;
+          return { ...rest, involvedIds };
+        }
+        return { ...quest, involvedIds };
+      }),
+    };
+    // A Story Plan removes unreferenced closed-fact stubs and resolved
+    // pressures on apply; the prompts for that act read the same trimmed
+    // snapshot. The new pressure is added after the trim so both paths match.
+    if (planOption.mode === "chapter_replan" && planOption.copy.mode === "story") {
+      built = pruneStorySnapshot(built);
+    }
+    if (pressureCreate !== null && !built.pressures.some((entry) => entry.id === pressureCreate.id)) {
+      built.pressures.push({
         id: pressureCreate.id,
         name: pressureCreate.name,
         goal: pressureCreate.goal,
@@ -3533,24 +3580,7 @@ export class TurnPipeline {
         recordsDormantAct: null,
       });
     }
-    const built: WorldSnapshot = {
-      ...ctx.parentSnapshot,
-      plan: promptPlan,
-      pressures,
-      quests: ctx.parentSnapshot.quests.map((quest) => {
-        const involvedIds = [...quest.involvedIds];
-        if (quest.threadId !== undefined && closedIds.has(quest.threadId)) {
-          const { threadId: _closedLink, ...rest } = quest;
-          return { ...rest, involvedIds };
-        }
-        return { ...quest, involvedIds };
-      }),
-    };
-    // A Story Plan removes unreferenced closed-fact stubs on apply; the prompts
-    // for that act read the same trimmed snapshot.
-    return planOption.mode === "chapter_replan" && planOption.copy.mode === "story"
-      ? removeUnreferencedClosedFacts(built)
-      : built;
+    return built;
   }
 
   private buildDecisionInput(

@@ -18,7 +18,7 @@ import type {
 import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
-import { fitSnapshotToBudget, recordIdsIn, removeUnreferencedClosedFacts } from "./budget.ts";
+import { fitSnapshotToBudget, pruneStorySnapshot, recordIdsIn } from "./budget.ts";
 import {
   checkIdFor,
   cloneCheckOffer,
@@ -679,6 +679,26 @@ export function reduceSnapshotResponse(
       unlinkQuestsFromThread(closedId, "A quest link to a closed thread was removed.");
     }
     if (copy.mode === "replan" || copy.mode === "story") {
+      if (copy.mode === "story") {
+        // Story Plan applies in the same world: remove closed or expired fact
+        // stubs and resolved pressures that nothing in the new snapshot
+        // references. This runs before the pressure cap check so freed room
+        // accepts a new story pressure. Ids and earlier Turns keep their own
+        // snapshots.
+        const pruned = pruneStorySnapshot({
+          ...parent,
+          counters,
+          plan,
+          npcs,
+          quests,
+          pressures,
+          facts,
+          scene,
+          time,
+        });
+        facts.splice(0, facts.length, ...pruned.facts);
+        pressures.splice(0, pressures.length, ...pruned.pressures);
+      }
       if (copy.pressureCreate !== null) addPressureCreate(copy.pressureCreate);
       if (copy.pressureNotice === "missing") {
         notices.push(makeNotice("chapter_pressure_missing", "planCall", "The chapter has no pressure."));
@@ -704,23 +724,6 @@ export function reduceSnapshotResponse(
             threadLeftBehindMessage(thread.title, outcome),
           ),
         );
-      }
-      if (copy.mode === "story") {
-        // Story Plan applies in the same world: remove closed or expired fact
-        // stubs that nothing in the new snapshot references. Ids and earlier
-        // Turns keep their own snapshots.
-        const pruned = removeUnreferencedClosedFacts({
-          ...parent,
-          counters,
-          plan,
-          npcs,
-          quests,
-          pressures,
-          facts,
-          scene,
-          time,
-        });
-        facts.splice(0, facts.length, ...pruned.facts);
       }
     } else if (copy.mode === "promote") {
       notices.push(

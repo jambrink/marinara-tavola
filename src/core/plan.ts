@@ -1237,23 +1237,16 @@ export function parseChapterReplanResponse(
     false,
   );
   let reusedMainId: string | null = null;
+  let ignoredMainId = false;
   if (mainRaw.id !== undefined && mainRaw.id !== null) {
     const normalizedId = normalizeThreadIdReference(mainRaw.id, new Set(existingById.keys()));
-    if (normalizedId === null) {
-      mainErrors.push(issue("threads[0].id", "chapter_replan.main_invalid", "Main thread id is not valid."));
+    const existing = normalizedId === null ? undefined : existingById.get(normalizedId);
+    if (existing !== undefined && existing.inPlay) {
+      reusedMainId = normalizedId;
     } else {
-      const existing = existingById.get(normalizedId);
-      if (!existing || !existing.inPlay) {
-        mainErrors.push(
-          issue(
-            "threads[0].id",
-            "chapter_replan.main_invalid",
-            "The reused main must be an in-play side thread.",
-          ),
-        );
-      } else {
-        reusedMainId = normalizedId;
-      }
+      // An id that does not name an in-play side thread is ignored and the
+      // first thread becomes a new main with a code-assigned id.
+      ignoredMainId = true;
     }
   }
   if (
@@ -1275,6 +1268,9 @@ export function parseChapterReplanResponse(
     };
   }
 
+  if (ignoredMainId) {
+    notices.push(makeNotice("chapter_main_id_ignored", "threads[0].id", "The main thread id was ignored."));
+  }
   let nextThreadCounter = context.counters.thread;
   const newIds: string[] = [];
   let mainId: string;

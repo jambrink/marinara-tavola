@@ -2621,7 +2621,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
     ["records", RECORDS_SYSTEM_TEXT.length, 4987],
     ["plan", PLAN_SYSTEM_TEXT.length, 4114],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2887],
-    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4287],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4329],
   ];
   for (const [name, actual, expected] of lengths) {
     assert.equal(actual, expected, name);
@@ -2634,7 +2634,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
   assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
   assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
-  assert.equal(PROMPT_SYSTEM_CAPS.chapterReplan, 4350);
+  assert.equal(PROMPT_SYSTEM_CAPS.chapterReplan, 4400);
   for (const text of [
     NARRATOR_SYSTEM_TEMPLATE,
     DECISION_SYSTEM_TEXT,
@@ -2722,7 +2722,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   assert.equal(chapterLines[differentIndex - 2], knowsRule);
   assert.equal(
     chapterLines[differentIndex - 4],
-    "- hook (optional, at most 400): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Never add an open question the old hook did not have. Omit it to keep the hook.",
+    "- hook (optional, at most 400): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Drop settled parts; stay under the limit. Never add an open question the old hook did not have. Omit it to keep the hook.",
   );
 });
 
@@ -4008,10 +4008,10 @@ test("story-end texts appear on aftermath, world_resolves, Roll, Back off, and i
 });
 
 test("Story Plan system text keeps one child-safety line, exact lengths, and the new_story direction text", () => {
-  assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1101);
-  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5217);
-  assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5250);
-  assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5300);
+  assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1297);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5413);
+  assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5450);
+  assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5500);
   assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
   assert.equal(STORY_PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
   assert.equal(STORY_PLAN_SYSTEM_TEXT.endsWith(`\n\n${CHILD_SAFETY_RULE}`), true);
@@ -4019,6 +4019,21 @@ test("Story Plan system text keeps one child-safety line, exact lengths, and the
   assert.equal(STORY_PLAN_SYSTEM_TEXT, `${core}\n\n${STORY_PLAN_SYSTEM_BLOCK}\n\n${CHILD_SAFETY_RULE}`);
   assert.equal(STORY_PLAN_SYSTEM_TEXT.startsWith(core), true);
   assert.equal(STORY_PLAN_SYSTEM_BLOCK.startsWith("NEW STORY\n- The last story is complete."), true);
+  const blockLines = STORY_PLAN_SYSTEM_BLOCK.split("\n");
+  const growIndex = blockLines.findIndex((line) =>
+    line.endsWith("the new main thread is a different problem."),
+  );
+  assert.equal(
+    blockLines[growIndex + 1],
+    "- The new main thread is not an open quest from the last story; open quests stay quests.",
+  );
+  const openingIndex = blockLines.findIndex((line) =>
+    line.startsWith("- opening is where the player character is"),
+  );
+  assert.equal(
+    blockLines[openingIndex + 1],
+    "- The player character stays where the current action leaves them; the opening never moves them elsewhere.",
+  );
 
   assert.equal(NEW_STORY_DIRECTION_PREFIX.length + NEW_STORY_DIRECTION_SUFFIX.length, 281);
   const exactDirection =

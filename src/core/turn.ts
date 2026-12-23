@@ -3003,6 +3003,30 @@ export function validateTurnDocument(
           }
         }
       }
+      const parentPressures = options.parentSnapshot?.pressures ?? null;
+      if (parentPressures !== null) {
+        const afterPressureIds = new Set(snapshot.pressures.map((entry) => entry.id));
+        const removedPressures = parentPressures.filter((entry) => !afterPressureIds.has(entry.id));
+        if (removedPressures.length > 0) {
+          if (chapterReplanCopy?.mode !== "story") {
+            errors.push(
+              issue(
+                "stateAfter.pressures",
+                "pressure.removed",
+                "Only a Story Plan copy can remove a pressure.",
+              ),
+            );
+          } else if (removedPressures.some((entry) => entry.status !== "resolved")) {
+            errors.push(
+              issue(
+                "stateAfter.pressures",
+                "pressure.removed",
+                "A Story Plan copy removes only resolved pressures.",
+              ),
+            );
+          }
+        }
+      }
     }
   }
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };

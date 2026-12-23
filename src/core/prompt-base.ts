@@ -20,9 +20,9 @@ export const PROMPT_SYSTEM_CAPS = Object.freeze({
   records: 5100,
   decision: 3850,
   plan: 4200,
-  storyPlan: 5300,
+  storyPlan: 5500,
   replan: 3500,
-  chapterReplan: 4350,
+  chapterReplan: 4400,
   pitch: 2000,
   guided: 4000,
 });
