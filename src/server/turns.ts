@@ -127,6 +127,7 @@ import {
   pruneStorySnapshot,
   recordIdsIn,
   snapshotBudgetCharacters,
+  storyPlanPruneSnapshot,
 } from "../core/budget.ts";
 import { PLAYER_REF, PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
 import {
@@ -3104,24 +3105,15 @@ export class TurnPipeline {
     // the cap check counts the pressures that survive that removal.
     let existingPressures = ctx.parentSnapshot.pressures;
     if (story !== undefined) {
-      const closedIds = new Set(story.closedIds);
-      const storySnapshot = {
-        ...ctx.parentSnapshot,
-        counters: {
-          ...ctx.parentSnapshot.counters,
-          thread: Math.max(ctx.parentSnapshot.counters.thread, story.nextThreadCounter),
-        },
-        plan: { ...story.plan, actCount: ctx.parentSnapshot.plan.actCount + 1 },
-        quests: ctx.parentSnapshot.quests.map((quest) => {
-          const involvedIds = [...quest.involvedIds];
-          if (quest.threadId !== undefined && closedIds.has(quest.threadId)) {
-            const { threadId: _closedLink, ...rest } = quest;
-            return { ...rest, involvedIds };
-          }
-          return { ...quest, involvedIds };
+      existingPressures = pruneStorySnapshot(
+        storyPlanPruneSnapshot({
+          parent: ctx.parentSnapshot,
+          plan: story.plan,
+          counters: ctx.parentSnapshot.counters,
+          closedIds: story.closedIds,
+          nextThreadCounter: story.nextThreadCounter,
         }),
-      };
-      existingPressures = pruneStorySnapshot(storySnapshot).pressures;
+      ).pressures;
     }
     if (existingPressures.length >= rules.caps.pressures) {
       return { pressureCreate: null, pressureNotice: "limit" };
@@ -3535,6 +3527,40 @@ export class TurnPipeline {
     if (planOption.mode === "replan") {
       closedIds = new Set(planOption.application.closedIds);
     } else if (planOption.mode === "chapter_replan") {
+      if (planOption.copy.mode === "story") {
+        // The Story Plan prompt reads the same trimmed snapshot the reducer
+        // applies: closed-fact stubs and unreferenced resolved pressures with
+        // their own causeLog entries are removed before the new pressure.
+        const copy = planOption.copy;
+        const built = pruneStorySnapshot(
+          storyPlanPruneSnapshot({
+            parent: ctx.parentSnapshot,
+            plan: effectivePlan,
+            counters: ctx.parentSnapshot.counters,
+            closedIds: copy.closedIds,
+            nextThreadCounter: copy.nextThreadCounter,
+          }),
+        );
+        const pressureCreate = copy.pressureCreate;
+        if (pressureCreate !== null && !built.pressures.some((entry) => entry.id === pressureCreate.id)) {
+          built.pressures.push({
+            id: pressureCreate.id,
+            name: pressureCreate.name,
+            goal: pressureCreate.goal,
+            sign: pressureCreate.sign,
+            consequence: pressureCreate.consequence,
+            status: pressureCreate.status,
+            clock: { ...pressureCreate.clock },
+            cadence: pressureCreate.cadence,
+            lastMoveStoryPoint: pressureCreate.lastMoveStoryPoint,
+            nudgedStoryPoint: pressureCreate.nudgedStoryPoint,
+            moves: [...pressureCreate.moves] as [string, string, string, string],
+            triggerShown: false,
+            recordsDormantAct: null,
+          });
+        }
+        return built;
+      }
       closedIds = new Set(planOption.copy.closedIds);
       pressureCreate = planOption.copy.pressureCreate;
       // The effective copy keeps the parent act count for the reducer. The
@@ -3544,7 +3570,7 @@ export class TurnPipeline {
     } else {
       return ctx.parentSnapshot;
     }
-    let built: WorldSnapshot = {
+    const built: WorldSnapshot = {
       ...ctx.parentSnapshot,
       plan: promptPlan,
       pressures: [...ctx.parentSnapshot.pressures],
@@ -3557,12 +3583,6 @@ export class TurnPipeline {
         return { ...quest, involvedIds };
       }),
     };
-    // A Story Plan removes unreferenced closed-fact stubs and resolved
-    // pressures on apply; the prompts for that act read the same trimmed
-    // snapshot. The new pressure is added after the trim so both paths match.
-    if (planOption.mode === "chapter_replan" && planOption.copy.mode === "story") {
-      built = pruneStorySnapshot(built);
-    }
     if (pressureCreate !== null && !built.pressures.some((entry) => entry.id === pressureCreate.id)) {
       built.pressures.push({
         id: pressureCreate.id,

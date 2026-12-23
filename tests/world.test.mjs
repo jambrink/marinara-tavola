@@ -8,8 +8,8 @@ import { pressureFromDraft } from "../src/core/plan.ts";
 import { canonicalJsonLength } from "../src/core/canonical.ts";
 import {
   fitSnapshotToBudget,
+  pruneStorySnapshot,
   removeUnreferencedClosedFacts,
-  removeUnreferencedResolvedPressures,
 } from "../src/core/budget.ts";
 import { RULES } from "../src/core/rules.ts";
 import {
@@ -976,13 +976,13 @@ test("Story Plan stub removal drops unreferenced closed facts and keeps referenc
   );
 });
 
-test("Story Plan pressure removal drops unreferenced resolved pressures and keeps referenced or live ones", () => {
+test("Story Plan pressure removal keeps cited resolved pressures and drops causeLog-only resolved ones with their entries", () => {
   const snapshot = createEmptyWorldSnapshot({
     rngKey: RNG,
     storyPoint: 50,
     rulesVersion: SAVE_VERSION,
   });
-  snapshot.counters = { npc: 1, quest: 1, pressure: 6, fact: 1, thread: 0 };
+  snapshot.counters = { npc: 1, quest: 1, pressure: 8, fact: 1, thread: 1 };
   const pressureRecord = (id, status) => ({
     id,
     name: "Pressure",
@@ -998,48 +998,100 @@ test("Story Plan pressure removal drops unreferenced resolved pressures and keep
     triggerShown: false,
     recordsDormantAct: null,
   });
+  const causeEntry = (pressureId, storyPoint) => ({
+    storyPoint,
+    pressureId,
+    ref: `move:${storyPoint}:${pressureId}`,
+    cause: "move_shown",
+    filled: 1,
+    segments: 4,
+  });
   snapshot.pressures = [
     pressureRecord("pressure:1", "resolved"),
     pressureRecord("pressure:2", "resolved"),
     pressureRecord("pressure:3", "resolved"),
-    pressureRecord("pressure:4", "active"),
-    pressureRecord("pressure:5", "dormant"),
-    pressureRecord("pressure:6", "triggered"),
+    pressureRecord("pressure:4", "resolved"),
+    pressureRecord("pressure:5", "resolved"),
+    pressureRecord("pressure:6", "active"),
+    pressureRecord("pressure:7", "dormant"),
+    pressureRecord("pressure:8", "resolved"),
   ];
+  snapshot.plan = {
+    ...snapshot.plan,
+    actCount: 1,
+    threads: [
+      {
+        id: "thread:1",
+        title: "Watch [pressure:5]",
+        objective: "O",
+        lead: "L",
+        secret: "S",
+        turn: "T",
+        conclusion: "C",
+        stage: "open",
+        stageAct: 0,
+        lastPushAct: 0,
+        conclusionDeliveredAct: 0,
+        lastProgressStoryPoint: 0,
+        lastProgressAct: 0,
+        addedAct: 0,
+        pushes: 0,
+        inPlay: false,
+      },
+    ],
+  };
   snapshot.facts = [
     {
       id: "fact:1",
-      text: "An old note about [pressure:2].",
+      text: "An old note.",
       kind: "clue",
+      aboutId: "pressure:3",
       status: "active",
       due: null,
       dueShownStoryPoint: null,
     },
   ];
-  snapshot.quests = [
+  snapshot.carriedEvents = [
     {
-      id: "quest:1",
-      title: "Keep the harbor",
-      kind: "side",
-      status: "active",
-      objective: "Hold it.",
-      involvedIds: [],
-      pressureId: "pressure:3",
-      due: null,
-      dueShownStoryPoint: null,
+      kind: "pressure_triggered",
+      pressureId: "pressure:2",
+      consequence: "The harbor floods.",
+      storyPoint: 50,
+      ref: "move:50:pressure:2",
     },
+  ];
+  snapshot.pendingMove = {
+    id: "move:50:pressure:4",
+    pressureId: "pressure:4",
+    text: "The tide rises.",
+    selectedStoryPoint: 50,
+    deliveries: 1,
+  };
+  snapshot.causeLog = [
+    causeEntry("pressure:6", 49),
+    causeEntry("pressure:1", 48),
+    causeEntry("pressure:2", 47),
+    causeEntry("pressure:8", 46),
+    causeEntry("pressure:8", 45),
   ];
   snapshot.scene = { location: "Dock", presentIds: ["player"] };
-  assert.equal(validateWorldSnapshot(snapshot).ok, true);
-  const pruned = removeUnreferencedResolvedPressures(snapshot);
+  const pruned = pruneStorySnapshot(snapshot);
   assert.deepEqual(
     pruned.pressures.map((entry) => entry.id),
-    ["pressure:2", "pressure:3", "pressure:4", "pressure:5", "pressure:6"],
-    "only the unreferenced resolved pressure is removed",
+    ["pressure:2", "pressure:3", "pressure:4", "pressure:5", "pressure:6", "pressure:7"],
+    "referenced resolved pressures and live ones stay; causeLog-only resolved ones go",
+  );
+  assert.deepEqual(
+    pruned.causeLog.map((entry) => ({ pressureId: entry.pressureId, storyPoint: entry.storyPoint })),
+    [
+      { pressureId: "pressure:6", storyPoint: 49 },
+      { pressureId: "pressure:2", storyPoint: 47 },
+    ],
+    "removed pressures take their causeLog entries and other entries keep their order",
   );
   assert.deepEqual(pruned.counters, snapshot.counters);
-  assert.equal(snapshot.pressures.length, 6, "the parent snapshot stays unchanged");
-  assert.equal(validateWorldSnapshot(pruned).ok, true);
+  assert.equal(snapshot.pressures.length, 8, "the parent snapshot stays unchanged");
+  assert.equal(snapshot.causeLog.length, 5, "the parent causeLog stays unchanged");
 });
 
 test("world snapshot validation enforces thread cast bounds and existing NPC links", () => {

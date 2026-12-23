@@ -18,7 +18,7 @@ import type {
 import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
-import { fitSnapshotToBudget, pruneStorySnapshot, recordIdsIn } from "./budget.ts";
+import { fitSnapshotToBudget, pruneStorySnapshot, recordIdsIn, storyPlanPruneSnapshot } from "./budget.ts";
 import {
   checkIdFor,
   cloneCheckOffer,
@@ -587,6 +587,7 @@ export function reduceSnapshotResponse(
   };
 
   // Plan/Replan code-owned effects apply before Records effects.
+  let storyCauseLog: WorldSnapshot["causeLog"] | null = null;
   if (options.kind === "opening" && options.plan?.mode === "opening") {
     const opening = options.plan;
     const built = openingPlanFromDraft(opening.draft, counters.thread + 1);
@@ -681,23 +682,22 @@ export function reduceSnapshotResponse(
     if (copy.mode === "replan" || copy.mode === "story") {
       if (copy.mode === "story") {
         // Story Plan applies in the same world: remove closed or expired fact
-        // stubs and resolved pressures that nothing in the new snapshot
-        // references. This runs before the pressure cap check so freed room
-        // accepts a new story pressure. Ids and earlier Turns keep their own
-        // snapshots.
-        const pruned = pruneStorySnapshot({
-          ...parent,
-          counters,
-          plan,
-          npcs,
-          quests,
-          pressures,
-          facts,
-          scene,
-          time,
-        });
+        // stubs, resolved pressures that nothing in the new snapshot
+        // references, and those pressures' causeLog entries. This runs before
+        // the pressure cap check so freed room accepts a new story pressure.
+        // Ids and earlier Turns keep their own snapshots.
+        const pruned = pruneStorySnapshot(
+          storyPlanPruneSnapshot({
+            parent,
+            plan,
+            counters,
+            closedIds: copy.closedIds,
+            nextThreadCounter: copy.nextThreadCounter,
+          }),
+        );
         facts.splice(0, facts.length, ...pruned.facts);
         pressures.splice(0, pressures.length, ...pruned.pressures);
+        storyCauseLog = pruned.causeLog;
       }
       if (copy.pressureCreate !== null) addPressureCreate(copy.pressureCreate);
       if (copy.pressureNotice === "missing") {
@@ -784,7 +784,7 @@ export function reduceSnapshotResponse(
   const effectState: PressureEffectState = {
     pressures,
     carriedEvents: [],
-    causeLog: parent.causeLog.map((entry) => ({ ...entry })),
+    causeLog: (storyCauseLog ?? parent.causeLog).map((entry) => ({ ...entry })),
     pendingMove:
       options.kind === "opening"
         ? null

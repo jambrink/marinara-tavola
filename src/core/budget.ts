@@ -6,7 +6,9 @@ import type { TurnDocument, TurnModelInfo } from "./turn.ts";
 import {
   clonePendingMove,
   validateWorldSnapshot,
+  type WorldCounters,
   type WorldFact,
+  type WorldPlan,
   type WorldQuest,
   type WorldSnapshot,
 } from "./world.ts";
@@ -234,26 +236,80 @@ export function removeUnreferencedClosedFacts(snapshot: WorldSnapshot): WorldSna
 // Story Plan pressure removal: drop every resolved pressure that no other
 // record references. A reference is an exact pressure:N token in any
 // remaining snapshot value, structured or text, so dangling ids never remain.
-// Active, dormant, and triggered pressures stay. Ids and counters never change.
+// A resolved pressure's own causeLog entries are its history, not a reference;
+// they are removed with it. Active, dormant, and triggered pressures stay. Ids
+// and counters never change.
 export function removeUnreferencedResolvedPressures(snapshot: WorldSnapshot): WorldSnapshot {
   const candidates = snapshot.pressures.filter((pressure) => pressure.status === "resolved");
   if (candidates.length === 0) return snapshot;
   const candidateIds = new Set(candidates.map((pressure) => pressure.id));
   const nonPressureRecords: Record<string, unknown> = { ...snapshot };
   delete nonPressureRecords.pressures;
+  delete nonPressureRecords.causeLog;
   const referenced = new Set<string>();
   addPressureIdTokens(nonPressureRecords, referenced);
-  const pressures = snapshot.pressures.filter(
-    (pressure) => !candidateIds.has(pressure.id) || referenced.has(pressure.id),
+  const removedIds = new Set(
+    candidates.filter((pressure) => !referenced.has(pressure.id)).map((pressure) => pressure.id),
   );
-  if (pressures.length === snapshot.pressures.length) return snapshot;
-  return { ...snapshot, pressures };
+  if (removedIds.size === 0) return snapshot;
+  const pressures = snapshot.pressures.filter((pressure) => !removedIds.has(pressure.id));
+  const causeLog = snapshot.causeLog.filter((entry) => !removedIds.has(entry.pressureId));
+  return { ...snapshot, pressures, causeLog };
 }
 
 // Story Plan snapshot cleanup shared by the reducer and the prompt snapshot:
-// remove unreferenced closed facts first, then unreferenced resolved pressures.
+// remove unreferenced closed facts first, then unreferenced resolved pressures
+// and their own causeLog entries.
 export function pruneStorySnapshot(snapshot: WorldSnapshot): WorldSnapshot {
   return removeUnreferencedResolvedPressures(removeUnreferencedClosedFacts(snapshot));
+}
+
+export interface StoryPlanPruneSnapshotInput {
+  parent: WorldSnapshot;
+  plan: WorldPlan;
+  counters: WorldCounters;
+  closedIds: readonly string[];
+  nextThreadCounter: number;
+}
+
+// The single Story Plan snapshot shape before trimming, shared by the pressure
+// cap check, the prompt snapshot, and the reducer. It applies the new plan and
+// thread counter, unlinks quests from closed threads, and keeps the parent
+// records.
+export function storyPlanPruneSnapshot(input: StoryPlanPruneSnapshotInput): WorldSnapshot {
+  const closedIds = new Set(input.closedIds);
+  return {
+    ...input.parent,
+    counters: {
+      ...input.counters,
+      thread: Math.max(input.counters.thread, input.nextThreadCounter),
+    },
+    plan: { ...input.plan, actCount: input.parent.plan.actCount + 1 },
+    quests: input.parent.quests.map((quest) => {
+      const involvedIds = [...quest.involvedIds];
+      if (quest.threadId !== undefined && closedIds.has(quest.threadId)) {
+        const { threadId: _closedLink, ...rest } = quest;
+        return { ...rest, involvedIds };
+      }
+      return { ...quest, involvedIds };
+    }),
+    pressures: [...input.parent.pressures],
+    facts: [...input.parent.facts],
+    causeLog: [...input.parent.causeLog],
+  };
+}
+
+// Resolved pressure ids that a story Turn removed from its parent snapshot.
+export function removedResolvedPressureIds(
+  parentSnapshot: WorldSnapshot,
+  afterSnapshot: WorldSnapshot,
+): Set<string> {
+  const afterIds = new Set(afterSnapshot.pressures.map((pressure) => pressure.id));
+  return new Set(
+    parentSnapshot.pressures
+      .filter((pressure) => pressure.status === "resolved" && !afterIds.has(pressure.id))
+      .map((pressure) => pressure.id),
+  );
 }
 
 // Deterministic trimming, in order:

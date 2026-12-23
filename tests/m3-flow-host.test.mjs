@@ -4595,6 +4595,206 @@ test("a scripted host flow runs a Story Plan after story end with the new_story 
   assert.deepEqual(regenTurn.direction, { kind: "new_story" });
 });
 
+test("a Story Plan frees causeLog-only resolved pressure slots and survives a backup round trip", async (t) => {
+  const plan = defaultPlan({ storyChapters: 2 });
+  const planCalls = [];
+  const storyPlanRaw = {
+    hook: "HIDDEN_STORY_TWO_HOOK",
+    opening: "A bell rings across the water.",
+    storyChapters: 3,
+    threads: [
+      {
+        title: "Second story main",
+        objective: "Follow the bell.",
+        lead: "A bell tower",
+        contact: "The ferryman",
+        secret: "HIDDEN_STORY_TWO_SECRET",
+        turn: "HIDDEN_STORY_TWO_TURN",
+        conclusion: "HIDDEN_STORY_TWO_CONCLUSION",
+      },
+    ],
+    pressures: [
+      {
+        name: "NEW_STORY_PRESSURE",
+        goal: "Flood the lower town.",
+        sign: "The river rises.",
+        consequence: "The lower town floods.",
+        moves: ["Rain falls.", "The quay floods.", "The bridge closes.", "The lower town floods."],
+      },
+    ],
+    dropped: [],
+  };
+  const records = autoFinaleRecords({
+    normalRecap: "The ferryman looks up.",
+    closeRecap: "The chapter ends.",
+  });
+  const narrator = (messages) => {
+    const user = lastUser(messages);
+    if (/^# Your job\n\nOPENING$/mu.test(user)) return proseReply("Rain falls on the river city.");
+    if (user.includes("DIRECTION (new story):")) return proseReply("A new story begins.");
+    return proseReply("The ferryman looks up.");
+  };
+  const { chat } = makeChat({
+    plan: [
+      responseOk(plan),
+      (messages) => {
+        planCalls.push(messages);
+        return responseOk(storyPlanRaw);
+      },
+    ],
+    replan: [
+      () =>
+        responseOk({
+          threads: [
+            {
+              title: "Chapter two main",
+              objective: "Follow the storm.",
+              lead: "A harbor bell",
+              contact: "The ferryman",
+              secret: "HIDDEN_CHAPTER_TWO_SECRET",
+              turn: "HIDDEN_CHAPTER_TWO_TURN",
+              conclusion: "HIDDEN_CHAPTER_TWO_CONCLUSION",
+            },
+          ],
+          pressures: [],
+        }),
+    ],
+    records: [records],
+    narrator: [narrator],
+    decision: [decisionReply(null)],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const chapterOne = await commitUntilChapterEnd(host, campaignId, opening, "req-slot-c1", {
+    actionText: "Finish chapter one.",
+  });
+  const chapterTwoStart = await commitAct(host, campaignId, "req-slot-c2", chapterOne.act.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const chapterTwo = await commitUntilChapterEnd(host, campaignId, chapterTwoStart, "req-slot-c2-end", {
+    actionText: "Finish chapter two.",
+  });
+  assert.equal(chapterTwo.turn.chapterEnd, 2);
+  assert.equal(storyEnded(chapterTwo.turn.stateAfter.plan), true);
+
+  const headRecord = host.documents.peek(chapterTwo.act.turnId);
+  const headData = structuredClone(headRecord.data);
+  const headSnapshot = headData.stateAfter;
+  const headStoryPoint = headSnapshot.storyPoint;
+  const pressureRecord = (index, status) => ({
+    id: `pressure:${index}`,
+    name:
+      index === 11
+        ? "REMOVED_TIDE_PRESSURE"
+        : index === 12
+          ? "REMOVED_FOG_PRESSURE"
+          : `Kept pressure ${index}`,
+    goal: "Goal",
+    sign: "Sign",
+    consequence: "Consequence",
+    status,
+    clock: { segments: 4, filled: 1 },
+    cadence: 4,
+    lastMoveStoryPoint: headStoryPoint,
+    nudgedStoryPoint: null,
+    moves: ["One.", "Two.", "Three.", "Four."],
+    triggerShown: false,
+    recordsDormantAct: null,
+  });
+  headSnapshot.counters.pressure = 12;
+  headSnapshot.pressures = Array.from({ length: 12 }, (_, index) =>
+    pressureRecord(index + 1, index + 1 >= 11 ? "resolved" : "active"),
+  );
+  headSnapshot.causeLog = [1, 11, 12].map((index) => ({
+    storyPoint: headStoryPoint,
+    pressureId: `pressure:${index}`,
+    ref: `move:${headStoryPoint}:pressure:${index}`,
+    cause: "move_shown",
+    filled: 1,
+    segments: 4,
+  }));
+  const updatedHead = await host.documents.store.update({
+    id: chapterTwo.act.turnId,
+    packageId: "tavola",
+    expectedRevision: headRecord.revision,
+    name: headRecord.name,
+    description: headRecord.description,
+    data: headData,
+    updatedAt: headRecord.updatedAt,
+  });
+  assert.notEqual(updatedHead, null);
+
+  const storyAct = await commitAct(host, campaignId, "req-slot-story", chapterTwo.act.requestId, {
+    kind: "do",
+    text: "Begin a new story.",
+  });
+  assert.equal(planCalls.length, 1);
+  const storyTurn = host.documents.peek(storyAct.turnId).data;
+  assert.equal(storyTurn.planCall.status, "replanned");
+  assert.equal(storyTurn.planCall.trigger, "story");
+  assert.equal(storyTurn.chapterReplanCopy?.mode, "story");
+  assert.equal(storyTurn.chapterReplanCopy?.pressureCreate?.id, "pressure:13");
+  assert.equal(storyTurn.chapterReplanCopy?.pressureNotice, null);
+  const storyState = storyTurn.stateAfter;
+  assert.deepEqual(
+    storyState.pressures.map((entry) => entry.id),
+    [
+      "pressure:1",
+      "pressure:2",
+      "pressure:3",
+      "pressure:4",
+      "pressure:5",
+      "pressure:6",
+      "pressure:7",
+      "pressure:8",
+      "pressure:9",
+      "pressure:10",
+      "pressure:13",
+    ],
+  );
+  assert.equal(storyState.pressures.find((entry) => entry.id === "pressure:13")?.name, "NEW_STORY_PRESSURE");
+  assert.equal(
+    storyState.causeLog.some(
+      (entry) => entry.pressureId === "pressure:11" || entry.pressureId === "pressure:12",
+    ),
+    false,
+  );
+  assert.deepEqual(
+    storyState.causeLog.map((entry) => entry.pressureId),
+    ["pressure:1"],
+  );
+  assert.equal(storyState.counters.pressure, 13);
+  assert.equal(
+    storyTurn.notices.some((notice) => notice.code === "chapter_pressure_limit"),
+    false,
+  );
+  const narratorPrompt = narratorPromptTexts(host).at(-1);
+  assert.equal(narratorPrompt.includes("REMOVED_TIDE_PRESSURE"), false);
+  assert.equal(narratorPrompt.includes("REMOVED_FOG_PRESSURE"), false);
+  assert.equal(narratorPrompt.includes("NEW_STORY_PRESSURE"), true);
+
+  const exported = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const targetHost = await createHost(t, { "conn-1": {} });
+  const imported = await targetHost.invoke("POST", "/campaigns/import", structuredClone(exported.body));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedStoryTurn = [...targetHost.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data)
+    .find((turn) => turn.requestId === "req-slot-story");
+  assert.deepEqual(
+    importedStoryTurn.stateAfter.pressures.map((entry) => entry.id),
+    storyState.pressures.map((entry) => entry.id),
+  );
+  assert.deepEqual(
+    importedStoryTurn.stateAfter.causeLog.map((entry) => entry.pressureId),
+    ["pressure:1"],
+  );
+});
+
 test("a regenerated chapter Replan act keeps the same left-behind notices from the stored copy", async (t) => {
   const plan = twoThreadPlan();
   const replanCalls = [];

@@ -1,4 +1,8 @@
-import { checkCorrectionCommitBudget, checkTurnDocumentBudget } from "./budget.ts";
+import {
+  checkCorrectionCommitBudget,
+  checkTurnDocumentBudget,
+  removedResolvedPressureIds,
+} from "./budget.ts";
 import {
   isValidCampaignId,
   isValidCampaignSeed,
@@ -944,7 +948,15 @@ export function validateBackupEnvelope(
             "A correction must copy carried events unchanged.",
           );
         }
-        if (!isOldestFirstSuffix(turn.stateAfter.causeLog, parentSnapshot.causeLog)) {
+        const removedPressureIds =
+          turn.chapterReplanCopy?.mode === "story"
+            ? removedResolvedPressureIds(parentSnapshot, turn.stateAfter)
+            : new Set<string>();
+        const expectedCauseLog =
+          removedPressureIds.size > 0
+            ? parentSnapshot.causeLog.filter((entry) => !removedPressureIds.has(entry.pressureId))
+            : parentSnapshot.causeLog;
+        if (!isOldestFirstSuffix(turn.stateAfter.causeLog, expectedCauseLog)) {
           add(
             `turns[${index}].stateAfter.causeLog`,
             "backup.correction_copied",
