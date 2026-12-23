@@ -2722,7 +2722,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   assert.equal(chapterLines[differentIndex - 2], knowsRule);
   assert.equal(
     chapterLines[differentIndex - 4],
-    "- hook (optional, at most 400): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Drop settled parts; stay under the limit. Never add an open question the old hook did not have. Omit it to keep the hook.",
+    "- hook (optional): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Keep it to two or three sentences; drop settled parts. Never add an open question the old hook did not have. Omit it to keep the hook.",
   );
 });
 

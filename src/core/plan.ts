@@ -13,7 +13,7 @@ import { castNameMatchesNpc } from "./cast.ts";
 import { NOTICE_LIMITS, makeNotice, type Notice } from "./notices.ts";
 import { RULES, type RulesTable } from "./rules.ts";
 import { codePointLength, truncateCodePoints } from "./canonical.ts";
-import { trimAndTruncateModelText } from "./text.ts";
+import { cutModelTextAtSentenceEnd, cutModelTextAtWordBoundary, trimAndTruncateModelText } from "./text.ts";
 import {
   emptyWorldPlan,
   clonePlanThreadCast,
@@ -1098,14 +1098,25 @@ export interface ChapterReplanApplication {
 export type ChapterReplanParseResult =
   { ok: true; application: ChapterReplanApplication } | { ok: false; errors: ValidationIssue[] };
 
-// A chapter Replan may rewrite the hook to 1-400 code points. Any missing,
-// empty, non-string, or overlong value keeps the old hook.
-function parseChapterReplanHook(raw: unknown, oldHook: string): { hook: string; valid: boolean } {
-  if (typeof raw !== "string") return { hook: oldHook, valid: false };
+// A chapter Replan may rewrite the hook to 1-600 code points. Any missing,
+// empty, or non-string value keeps the old hook. Over 600 code points cuts at
+// the last sentence end, else at the last word boundary; nothing usable keeps
+// the old hook.
+function parseChapterReplanHook(
+  raw: unknown,
+  oldHook: string,
+): { hook: string; status: "ok" | "cut" | "ignored" } {
+  if (typeof raw !== "string") return { hook: oldHook, status: "ignored" };
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return { hook: oldHook, valid: false };
-  if (codePointLength(trimmed) > PROBE_LIMITS.planHookMax) return { hook: oldHook, valid: false };
-  return { hook: trimmed, valid: true };
+  if (trimmed.length === 0) return { hook: oldHook, status: "ignored" };
+  if (codePointLength(trimmed) <= PROBE_LIMITS.chapterHookMax) {
+    return { hook: trimmed, status: "ok" };
+  }
+  const sentenceCut = cutModelTextAtSentenceEnd(trimmed, PROBE_LIMITS.chapterHookMax);
+  if (sentenceCut !== null) return { hook: sentenceCut, status: "cut" };
+  const wordCut = cutModelTextAtWordBoundary(trimmed, PROBE_LIMITS.chapterHookMax);
+  if (wordCut !== null) return { hook: wordCut, status: "cut" };
+  return { hook: oldHook, status: "ignored" };
 }
 
 export function parseChapterReplanResponse(
@@ -1560,8 +1571,10 @@ export function parseChapterReplanResponse(
     .filter((thread) => thread.id !== mainId && !usedIds.has(thread.id))
     .map((thread) => thread.id);
   const hookRead = parseChapterReplanHook(input.hook, context.plan.hook);
-  if (!hookRead.valid) {
+  if (hookRead.status === "ignored") {
     notices.push(makeNotice("chapter_hook_ignored", "hook", "The chapter Replan hook was ignored."));
+  } else if (hookRead.status === "cut") {
+    notices.push(makeNotice("chapter_hook_cut", "hook", "The chapter Replan hook was cut to its limit."));
   }
   const plan: WorldPlan = {
     ...context.plan,

@@ -16,7 +16,7 @@ import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { fitTurnDocumentToBudget } from "../src/core/budget.ts";
 import { PITCH_HISTORY_LIMITS, RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
-import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
 import {
   copiedChapterReplanForTarget,
   copiedOpeningPlanForTarget,
@@ -532,6 +532,27 @@ test("backup round-trips finale idle acts, closeHow, conclusion due, and afterma
   const badCloseHow = structuredClone(envelope);
   badCloseHow.turns[1].stateAfter.plan.pendingChapterEnd = null;
   assert.equal(validateBackupEnvelope(badCloseHow, { sha256 }).ok, false);
+});
+
+test("a stored 600-code-point story hook passes snapshot validation and a backup round trip", () => {
+  const { openingTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  const hook = "H".repeat(600);
+  opening.stateAfter.plan.hook = hook;
+  assert.equal(validateWorldSnapshot(opening.stateAfter).ok, true);
+  const validated = validateBackupEnvelope(backupFor([opening]), { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(800 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.equal(remapped.turns[0].stateAfter.plan.hook, hook);
+  const tooLong = structuredClone(opening);
+  tooLong.stateAfter.plan.hook = "H".repeat(601);
+  assert.equal(validateWorldSnapshot(tooLong.stateAfter).ok, false);
+  assert.equal(validateBackupEnvelope(backupFor([tooLong]), { sha256 }).ok, false);
 });
 
 test("backup round-trips a due direction and refuses a not-due, closed, or already shown record", () => {

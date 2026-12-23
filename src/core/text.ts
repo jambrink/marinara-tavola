@@ -52,6 +52,38 @@ function lastSentenceEndWithin(value: string, maxCodePoints: number): number {
   return end;
 }
 
+// Cut text at the last sentence end at or under the code-point limit. Returns
+// null when the text has no sentence end in range.
+export function cutModelTextAtSentenceEnd(value: string, maxCodePoints: number): string | null {
+  if (!(maxCodePoints > 0)) return null;
+  const sentenceEnd = lastSentenceEndWithin(value, maxCodePoints);
+  if (sentenceEnd <= 0) return null;
+  const cut = value.slice(0, sentenceEnd).trimEnd();
+  return cut.length > 0 ? cut : null;
+}
+
+function trimTrailingPunctuation(value: string): string {
+  return value.replace(/[\s.,;:!?…\-]+$/u, "");
+}
+
+// Cut text at the last word boundary at or under the code-point limit, then
+// trim trailing punctuation and spaces. Returns null when the text has no word
+// boundary in range or nothing usable remains.
+export function cutModelTextAtWordBoundary(value: string, maxCodePoints: number): string | null {
+  if (!(maxCodePoints > 0)) return null;
+  const points = Array.from(value);
+  let boundary = -1;
+  for (let index = Math.min(maxCodePoints, points.length - 1); index >= 0; index -= 1) {
+    if (/\s/u.test(points[index] ?? "")) {
+      boundary = index;
+      break;
+    }
+  }
+  if (boundary <= 0) return null;
+  const cut = trimTrailingPunctuation(points.slice(0, boundary).join(""));
+  return cut.length > 0 ? cut : null;
+}
+
 // Truncate overlong model text at the last sentence end within the code-point
 // limit. Without a sentence end, cut at a word boundary and add an ellipsis
 // within the limit. A single overlong token is hard-cut before the ellipsis.

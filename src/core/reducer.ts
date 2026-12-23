@@ -19,6 +19,7 @@ import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 import { fitSnapshotToBudget, pruneStorySnapshot, recordIdsIn, storyPlanPruneSnapshot } from "./budget.ts";
+import { cutModelTextAtWordBoundary } from "./text.ts";
 import {
   checkIdFor,
   cloneCheckOffer,
@@ -307,14 +308,17 @@ function numericFactId(id: string): number {
 }
 
 // A player close stores finaleHow when present; otherwise the turn recap cut
-// to the closeHow bound, or null.
+// to the closeHow bound at a word boundary with trailing punctuation trimmed,
+// or a hard cut when no word boundary exists, or null.
 function closeHowFromResponse(response: ProbeResponse): string | null {
   const finaleHow = typeof response.finaleHow === "string" ? response.finaleHow.trim() : "";
   if (finaleHow.length > 0) return finaleHow;
   const recap = typeof response.recap === "string" ? response.recap.trim() : "";
   if (recap.length === 0) return null;
   if (codePointLength(recap) <= PROBE_LIMITS.closeHowMax) return recap;
-  const cut = truncateCodePoints(recap, PROBE_LIMITS.closeHowMax).trim();
+  const cut =
+    cutModelTextAtWordBoundary(recap, PROBE_LIMITS.closeHowMax) ??
+    truncateCodePoints(recap, PROBE_LIMITS.closeHowMax).trim();
   return cut.length > 0 ? cut : null;
 }
 

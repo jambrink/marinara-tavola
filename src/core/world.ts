@@ -828,7 +828,7 @@ export function validateWorldSnapshot(
     const opening = typeof rawPlan.opening === "string" ? rawPlan.opening : "";
     if (typeof rawPlan.hook !== "string") {
       pushError(issue("plan.hook", "plan.hook.type", "Plan hook must be a string."));
-    } else if (!codePointsAtMost(hook, PROBE_LIMITS.planHookMax)) {
+    } else if (!codePointsAtMost(hook, PROBE_LIMITS.chapterHookMax)) {
       pushError(issue("plan.hook", "plan.hook.too_long", "Plan hook is too long."));
     }
     if (typeof rawPlan.opening !== "string") {

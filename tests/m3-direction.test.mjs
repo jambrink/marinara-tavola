@@ -45,7 +45,7 @@ import {
 } from "../src/core/setup.ts";
 import { RULES } from "../src/core/rules.ts";
 import { castNameStrictlyMatches, castNpcIdsForThread } from "../src/core/cast.ts";
-import { canonicalJson } from "../src/core/canonical.ts";
+import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
 import { actOutcome, checkTierFields } from "./core-helpers.mjs";
 
 const PITCH = "A flooded river city where the locks stay shut while the tide rises.";
@@ -2017,6 +2017,17 @@ test("player close stores finaleHow or a bounded recap fallback and ignores Back
   assert.equal(withRecap.ok, true, JSON.stringify(withRecap));
   assert.equal(withRecap.snapshot.plan.closeHow.length, 200);
   assert.equal(withRecap.snapshot.plan.closeHow, "R".repeat(200));
+  const wordRecap = `${"word ".repeat(60)}tail`;
+  const withWordRecap = reduceArc(
+    structuredClone(closeParent),
+    arcResponse({
+      recap: wordRecap,
+      changes: { threads: { advanced: [], closed: ["thread:1"] } },
+    }),
+  );
+  assert.equal(withWordRecap.ok, true, JSON.stringify(withWordRecap));
+  assert.equal(withWordRecap.snapshot.plan.closeHow, `${"word ".repeat(40)}`.trimEnd());
+  assert.ok(withWordRecap.snapshot.plan.closeHow.length <= 200);
   const withNothing = reduceArc(
     structuredClone(closeParent),
     arcResponse({
@@ -4700,7 +4711,7 @@ test("chapter Replan rewrites or keeps the hook, and cold Replan ignores the hoo
     rewritten.application.notices.some((notice) => notice.code === "chapter_hook_ignored"),
     false,
   );
-  for (const hook of [undefined, "", "   ", "x".repeat(401), 7]) {
+  for (const hook of [undefined, "", "   ", "x".repeat(601), 7]) {
     const kept = parseChapterReplanResponse({ hook, threads: [main], pressures: [] }, context);
     assert.equal(kept.ok, true, JSON.stringify(kept));
     assert.equal(kept.application.plan.hook, parent.hook);
@@ -4710,6 +4721,46 @@ test("chapter Replan rewrites or keeps the hook, and cold Replan ignores the hoo
       ),
     );
   }
+
+  const exact = "H".repeat(600);
+  const exactParsed = parseChapterReplanResponse({ hook: exact, threads: [main], pressures: [] }, context);
+  assert.equal(exactParsed.ok, true, JSON.stringify(exactParsed));
+  assert.equal(exactParsed.application.plan.hook, exact);
+  assert.equal(
+    exactParsed.application.notices.some((notice) => notice.code === "chapter_hook_cut"),
+    false,
+  );
+  assert.equal(
+    exactParsed.application.notices.some((notice) => notice.code === "chapter_hook_ignored"),
+    false,
+  );
+
+  const sentenceA = `${"A".repeat(200)}. `;
+  const sentenceB = `${"B".repeat(300)}! `;
+  const sentenceHook = `${sentenceA}${sentenceB}${"C".repeat(150)}?`;
+  assert.ok(codePointLength(sentenceHook) > 600);
+  const sentenceParsed = parseChapterReplanResponse(
+    { hook: sentenceHook, threads: [main], pressures: [] },
+    context,
+  );
+  assert.equal(sentenceParsed.ok, true, JSON.stringify(sentenceParsed));
+  assert.equal(sentenceParsed.application.plan.hook, `${sentenceA}${sentenceB}`.trimEnd());
+  assert.ok(
+    sentenceParsed.application.notices.some(
+      (notice) => notice.code === "chapter_hook_cut" && notice.path === "hook",
+    ),
+  );
+
+  const wordHook = `${"word ".repeat(119)}tail, ${"x".repeat(50)}`;
+  assert.ok(codePointLength(wordHook) > 600);
+  const wordParsed = parseChapterReplanResponse({ hook: wordHook, threads: [main], pressures: [] }, context);
+  assert.equal(wordParsed.ok, true, JSON.stringify(wordParsed));
+  assert.equal(wordParsed.application.plan.hook, `${"word ".repeat(119)}tail`);
+  assert.ok(
+    wordParsed.application.notices.some(
+      (notice) => notice.code === "chapter_hook_cut" && notice.path === "hook",
+    ),
+  );
 
   const coldParent = arcPlan({
     chapter: 1,

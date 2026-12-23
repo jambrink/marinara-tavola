@@ -24,6 +24,7 @@ import { boundNotices, makeNotice, type Notice } from "./notices.ts";
 import type { CheckOffer } from "./check.ts";
 import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
 import {
+  cutModelTextAtWordBoundary,
   isPlayerReference,
   isSayCommand,
   normalizeEnumToken,
@@ -372,25 +373,6 @@ function normalizedRequiredText(value: unknown, path: string, max: number, norm:
   return cut.trim().length > 0 ? cut : null;
 }
 
-// Cut learned text at the last word boundary at or under the code-point limit.
-// Returns null when the text has no word boundary in range (one long token).
-function cutLearnedAtWordBoundary(text: string, maxCodePoints: number): string | null {
-  const points = Array.from(text);
-  let boundary = -1;
-  for (let index = Math.min(maxCodePoints, points.length - 1); index >= 0; index -= 1) {
-    if (/\s/u.test(points[index] ?? "")) {
-      boundary = index;
-      break;
-    }
-  }
-  if (boundary <= 0) return null;
-  const cut = points
-    .slice(0, boundary)
-    .join("")
-    .replace(/[\s,;:\-]+$/u, "");
-  return cut.length > 0 ? cut : null;
-}
-
 // learned is optional and never fails Records: a blank or non-string value
 // drops with a debug notice. Internal whitespace runs, including newlines,
 // collapse to one space before the bounds check. Over the limit, the text cuts
@@ -412,7 +394,7 @@ function parseLearned(raw: unknown, path: string, norm: Normalizer): string | un
     return undefined;
   }
   if (!codePointsAtMost(text, PROBE_LIMITS.learnedMax)) {
-    const cut = cutLearnedAtWordBoundary(text, PROBE_LIMITS.learnedMax);
+    const cut = cutModelTextAtWordBoundary(text, PROBE_LIMITS.learnedMax);
     if (cut === null) {
       norm.dropped(path, "The learned text is over the limit and was dropped.");
       return undefined;
