@@ -31,7 +31,11 @@ function truncateWordBoundaryRaw(value: string, maxCodePoints: number): string {
     index += width;
     count += 1;
   }
-  if (lastWhitespaceEnd > 0) return value.slice(0, lastWhitespaceEnd).trimEnd();
+  if (lastWhitespaceEnd > 0) {
+    const sliced = value.slice(0, lastWhitespaceEnd).trimEnd();
+    const balanced = trimDanglingOpening(sliced);
+    return balanced.length > 0 ? balanced : sliced;
+  }
   return truncateCodePoints(value, maxCodePoints);
 }
 
@@ -153,10 +157,14 @@ function trimDanglingOpening(value: string): string {
 
 export interface ModelTextCutOptions {
   keepSentencePunctuation?: boolean;
+  // When set, a word cut that would land under this many code points moves
+  // forward to the first word boundary at or above it, removing less text.
+  minCodePoints?: number;
 }
 
 // Cut text at the last word boundary at or under the code-point limit, then
 // trim trailing punctuation, spaces, and any dangling opening bracket or quote.
+// A dangling opener at the start of the cut keeps the untrimmed word cut.
 // Returns null when the text has no word boundary in range or nothing usable
 // remains.
 export function cutModelTextAtWordBoundary(
@@ -166,6 +174,15 @@ export function cutModelTextAtWordBoundary(
 ): string | null {
   if (!(maxCodePoints > 0)) return null;
   const points = Array.from(value);
+  const keepSentencePunctuation = options.keepSentencePunctuation === true;
+  const buildCut = (boundary: number): string | null => {
+    if (boundary <= 0) return null;
+    const sliced = trimTrailingPunctuation(points.slice(0, boundary).join(""), keepSentencePunctuation);
+    const balanced = trimDanglingOpening(sliced);
+    const trimmed = trimTrailingPunctuation(balanced, keepSentencePunctuation);
+    const cut = trimmed.length > 0 ? trimmed : sliced;
+    return cut.length > 0 ? cut : null;
+  };
   let boundary = -1;
   for (let index = Math.min(maxCodePoints, points.length - 1); index >= 0; index -= 1) {
     if (/\s/u.test(points[index] ?? "")) {
@@ -173,12 +190,19 @@ export function cutModelTextAtWordBoundary(
       break;
     }
   }
+  const minCodePoints = Math.min(Math.max(0, options.minCodePoints ?? 0), maxCodePoints);
+  if (minCodePoints > 0) {
+    const downward = buildCut(boundary);
+    if (downward !== null && codePointLength(downward) >= minCodePoints) return downward;
+    for (let index = minCodePoints; index < points.length; index += 1) {
+      if (!/\s/u.test(points[index] ?? "")) continue;
+      const forward = buildCut(index);
+      if (forward !== null && codePointLength(forward) >= minCodePoints) return forward;
+    }
+    return null;
+  }
   if (boundary <= 0) return null;
-  const keepSentencePunctuation = options.keepSentencePunctuation === true;
-  const sliced = trimTrailingPunctuation(points.slice(0, boundary).join(""), keepSentencePunctuation);
-  const balanced = trimDanglingOpening(sliced);
-  const cut = trimTrailingPunctuation(balanced, keepSentencePunctuation);
-  return cut.length > 0 ? cut : null;
+  return buildCut(boundary);
 }
 
 // Cut overlong model prose at the last sentence end at or under the limit,

@@ -3877,6 +3877,10 @@ test("setup form validation blocks Continue to pitch on missing, over-limit, and
   assert.equal(pitch.pitchLength, 2001);
   assert.equal(setupFormValidation(fullFields(), "p".repeat(2000), "conn-1").ok, true);
   assert.equal(
+    pitch.message,
+    `Shorten the Story pitch to ${CAMPAIGN_LIMITS.openingPlanMax} characters or fewer.`,
+  );
+  assert.equal(
     storyPitchOverLimitMessage(),
     `Story pitch can have at most ${CAMPAIGN_LIMITS.openingPlanMax} characters.`,
   );

@@ -108,7 +108,7 @@ function cutPitchItem(text: string, target: number, floor: number): string | nul
   let cut = cutModelTextAtSentenceEnd(text, bound);
   if (cut !== null && codePointLength(cut) < floor) cut = null;
   if (cut === null) {
-    cut = cutModelTextAtWordBoundary(text, bound);
+    cut = cutModelTextAtWordBoundary(text, bound, { minCodePoints: floor });
     if (cut !== null && codePointLength(cut) < floor) cut = null;
   }
   if (cut === null) return null;
@@ -264,7 +264,13 @@ export function parsePitchResponse(input: unknown): PitchParseResult {
   if (pitch === null) {
     return {
       ok: false,
-      errors: [issue("", "pitch.too_long", "Shorten each pitch part to two or three sentences.")],
+      errors: [
+        issue(
+          "",
+          "pitch.too_long",
+          "Shorten each pitch part to two or three sentences and each direction to one short sentence.",
+        ),
+      ],
       warnings: boundWarnings(warnings),
     };
   }

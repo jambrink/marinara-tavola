@@ -48,6 +48,7 @@ import {
 import { RULES } from "../src/core/rules.ts";
 import { castNameStrictlyMatches, castNpcIdsForThread } from "../src/core/cast.ts";
 import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
+import { firstModelTextSentenceEnd } from "../src/core/text.ts";
 import { actOutcome, checkTierFields } from "./core-helpers.mjs";
 
 const PITCH = "A flooded river city where the locks stay shut while the tide rises.";
@@ -1246,19 +1247,83 @@ test("pitch fitting shapes (a) to (c) spread the cut and keep parts whole", () =
   assert.deepEqual(cParsed.pitch.directions, cInput.directions);
 });
 
+test("pitch fitting cuts at the first word boundary at or above the floor", () => {
+  const cases = [
+    {
+      name: "run-on start with short parts and long run-on directions",
+      input: {
+        start: fixedLengthText(560, "word"),
+        hook: "h",
+        play: "p",
+        directions: [fixedLengthText(600, "dir"), fixedLengthText(600, "dir"), fixedLengthText(600, "dir")],
+      },
+    },
+    {
+      name: "single-sentence start with short two-sentence parts and long run-on directions",
+      input: {
+        start: fixedLengthText(560, "word", "."),
+        hook: "One. Two.",
+        play: "Three. Four.",
+        directions: [fixedLengthText(600, "dir"), fixedLengthText(600, "dir"), fixedLengthText(600, "dir")],
+      },
+    },
+    {
+      name: "three run-on parts with long run-on directions",
+      input: {
+        start: fixedLengthText(560, "word"),
+        hook: fixedLengthText(560, "word"),
+        play: fixedLengthText(560, "word"),
+        directions: [fixedLengthText(400, "dir"), fixedLengthText(400, "dir"), fixedLengthText(400, "dir")],
+      },
+    },
+    {
+      name: "three single-sentence parts with long run-on directions",
+      input: {
+        start: fixedLengthText(560, "word", "."),
+        hook: fixedLengthText(560, "word", "."),
+        play: fixedLengthText(560, "word", "."),
+        directions: [fixedLengthText(400, "dir"), fixedLengthText(400, "dir"), fixedLengthText(400, "dir")],
+      },
+    },
+  ];
+  for (const row of cases) {
+    assert.ok(codePointLength(renderPitch(row.input)) > PITCH_LIMITS.renderedMax, row.name);
+    const parsed = parsePitchResponse(row.input);
+    assert.equal(parsed.ok, true, `${row.name}: ${JSON.stringify(parsed)}`);
+    assert.ok(codePointLength(parsed.rendered) <= PITCH_LIMITS.renderedMax, row.name);
+    assert.equal(parsed.rendered, renderPitch(parsed.pitch), row.name);
+    for (const key of ["start", "hook", "play"]) {
+      const original = row.input[key];
+      const firstEnd = firstModelTextSentenceEnd(original);
+      const firstSentenceLength =
+        firstEnd > 0 ? codePointLength(original.slice(0, firstEnd)) : codePointLength(original);
+      const floor = Math.min(firstSentenceLength, Math.ceil(codePointLength(original) / 2));
+      const length = codePointLength(parsed.pitch[key]);
+      assert.ok(length >= floor, `${row.name}: ${key} ${length} keeps the floor ${floor}`);
+    }
+    for (let index = 0; index < row.input.directions.length; index += 1) {
+      const floor = Math.ceil(codePointLength(row.input.directions[index]) / 2);
+      const length = codePointLength(parsed.pitch.directions[index]);
+      assert.ok(length >= floor, `${row.name}: direction ${index + 1} ${length} keeps the floor ${floor}`);
+    }
+    assert.ok(parsed.warnings.includes("Shortened the Story pitch to fit its limit."), row.name);
+  }
+});
+
 test("(d) a pitch that still cannot fit after cuts repairs", () => {
   const parsed = parsePitchResponse({
     start: "x".repeat(600),
     hook: "y".repeat(600),
     play: "z".repeat(600),
-    directions: [fixedLengthText(600, "dir"), fixedLengthText(600, "dir"), fixedLengthText(600, "dir")],
+    directions: ["a".repeat(600), "b".repeat(600), "c".repeat(600)],
   });
   assert.equal(parsed.ok, false);
   assert.ok(
     parsed.errors.some(
       (entry) =>
         entry.code === "pitch.too_long" &&
-        entry.message === "Shorten each pitch part to two or three sentences.",
+        entry.message ===
+          "Shorten each pitch part to two or three sentences and each direction to one short sentence.",
     ),
   );
 });
@@ -2367,6 +2432,19 @@ test("player close stores finaleHow or a bounded recap fallback and ignores Back
   assert.equal(withWordRecap.ok, true, JSON.stringify(withWordRecap));
   assert.equal(withWordRecap.snapshot.plan.closeHow, `${"word ".repeat(40)}`.trimEnd());
   assert.ok(withWordRecap.snapshot.plan.closeHow.length <= 200);
+  const quotedRecap = `\u201c${"waves ".repeat(45)}end.`;
+  const withQuotedRecap = reduceArc(
+    structuredClone(closeParent),
+    arcResponse({
+      recap: quotedRecap,
+      changes: { threads: { advanced: [], closed: ["thread:1"] } },
+    }),
+  );
+  assert.equal(withQuotedRecap.ok, true, JSON.stringify(withQuotedRecap));
+  assert.equal(codePointLength(quotedRecap), 275);
+  assert.equal(withQuotedRecap.snapshot.plan.closeHow, quotedRecap.slice(0, 198));
+  assert.equal(codePointLength(withQuotedRecap.snapshot.plan.closeHow), 198);
+  assert.ok(quotedRecap.startsWith(`${withQuotedRecap.snapshot.plan.closeHow} `));
   const periodRecap = "One. ".repeat(50);
   const withPeriodRecap = reduceArc(
     structuredClone(closeParent),

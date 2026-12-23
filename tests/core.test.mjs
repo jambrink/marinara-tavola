@@ -20,6 +20,8 @@ import {
   cutModelTextAtSentenceEnd,
   cutModelTextAtWordBoundary,
   firstModelTextSentenceEnd,
+  trimAndTruncateModelText,
+  truncateModelText,
 } from "../src/core/text.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
 import { CHECK_RULES_VERSION, CHECK_TIER_TABLE, shiftedTier } from "../src/core/check.ts";
@@ -2148,6 +2150,25 @@ test("sentence-end cuts skip initials and abbreviations and word cuts handle edg
   assert.equal(cutModelTextAtWordBoundary("He said ( hello world", 12), "He said");
   assert.equal(cutModelTextAtWordBoundary("He waited (for the ferry", 20), "He waited");
   assert.equal(cutModelTextAtWordBoundary('She said " keep the lantern', 14), "She said");
+  assert.equal(
+    cutModelTextAtWordBoundary("\u201cI will never set foot in the Salt Row again", 24),
+    "\u201cI will never set foot",
+    "a dangling opener at the start keeps the untrimmed word cut",
+  );
+  assert.equal(
+    cutModelTextAtWordBoundary("word word word word", 8),
+    "word",
+    "without a floor the cut stays at or under the limit",
+  );
+  assert.equal(
+    cutModelTextAtWordBoundary("word word word word", 8, { minCodePoints: 5 }),
+    "word word",
+    "a floor moves the cut forward to the first word boundary at or above it",
+  );
+  assert.equal(cutModelTextAtWordBoundary("abcdefghij", 8, { minCodePoints: 5 }), null);
+  assert.equal(truncateModelText("He waited (for the ferry", 15), "He waited\u2026");
+  assert.equal(truncateModelText("\u201cquoted words here and more", 12), "\u201cquoted\u2026");
+  assert.equal(trimAndTruncateModelText("  He waited (for the ferry  ", 15), "He waited\u2026");
 });
 
 test("prose normalization strips a stray table or fence, trims, and enforces bounds", () => {
@@ -2161,6 +2182,9 @@ test("prose normalization strips a stray table or fence, trims, and enforces bou
   assert.equal(normalizeNarratorProse("x".repeat(12001)).ok, false);
   assert.equal(normalizeNarratorProse("x".repeat(12000)).ok, true);
   assert.equal(recapFromProse("One sentence. Two sentence."), "One sentence.");
+  assert.equal(recapFromProse("Mr. Vale is dead. The bell rings\u2026"), "Mr. Vale is dead.");
+  assert.equal(recapFromProse("Capt. Orr left. Then silence."), "Capt. Orr left.");
+  assert.equal(recapFromProse("J. Arden left. Next."), "J. Arden left.");
   assert.equal(recapFromProse("x".repeat(400)).length, 300);
   assert.equal(recapFromProse(`${"word ".repeat(80)}tail`), `${"word ".repeat(60)}`.trimEnd());
   const shortRepair = repairTurn("records", "short", []);

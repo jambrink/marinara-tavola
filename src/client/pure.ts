@@ -4799,7 +4799,8 @@ export function setupFormValidation(
   let message: string | null = null;
   if (missingFields.length > 0) message = "Fill the required fields before you continue.";
   else if (overFields.length > 0) message = "Shorten the fields that are over their limit.";
-  else if (pitchOver) message = "Shorten the Story pitch to 2000 characters or fewer.";
+  else if (pitchOver)
+    message = `Shorten the Story pitch to ${CAMPAIGN_LIMITS.openingPlanMax} characters or fewer.`;
   else if (connectionMissing) message = "Choose a Narrator connection before you continue.";
   return {
     ok: message === null,

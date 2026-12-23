@@ -4375,6 +4375,23 @@ test("Records learned appends to knows, ignores case-insensitive repeats, keeps 
   );
   assert.equal(periodShortened.reduced.operations.npcs[0].changes.learned, "The bell rang.");
   assert.equal(periodShortened.reduced.operations.npcs[0].changes.learned.endsWith("."), true);
+  const quotedLearned =
+    "\u201cI will never ever in my life set foot in the Salt Row again, not as long as I draw breath, and neither will my children,\u201d he said.";
+  const quotedCut =
+    "\u201cI will never ever in my life set foot in the Salt Row again, not as long as I draw breath, and neither will my";
+  const quotedShortened = reduceActRaw(
+    parent,
+    records({ npcs: [{ op: "update", id: "npc:1", changes: { learned: quotedLearned } }] }),
+  );
+  assert.deepEqual(quotedShortened.reduced.snapshot.npcs[0].knows, ["one", "two", quotedCut]);
+  assert.equal(quotedShortened.reduced.operations.npcs[0].changes.learned, quotedCut);
+  assert.ok(codePointLength(quotedCut) <= 120);
+  assert.ok(
+    quotedShortened.validation.notices.some(
+      (notice) =>
+        notice.code === "records_item_normalized" && notice.path === "records.npcs[0].changes.learned",
+    ),
+  );
 
   const seven = baseParent({
     counters: { npc: 1, quest: 10, pressure: 0, fact: 20, thread: 3 },

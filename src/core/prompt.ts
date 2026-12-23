@@ -31,7 +31,7 @@ import {
   type PromptMessage,
 } from "./prompt-base.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
-import { cutModelText, trimAndTruncateModelText } from "./text.ts";
+import { cutModelText, firstModelTextSentenceEnd, trimAndTruncateModelText } from "./text.ts";
 import { PLAN_ABSENT_REASON_MAX_CODE_POINTS } from "./prompt-m3.ts";
 
 export {
@@ -263,8 +263,9 @@ function systemMessage(content: string): PromptMessage {
 function firstSentence(text: string): string {
   const trimmed = text.trim();
   if (trimmed.length === 0) return "";
-  const match = /^[\s\S]*?[.!?](?=\s|$)/u.exec(trimmed);
-  const sentence = match ? match[0].trim() : trimmed;
+  const sentenceEnd = firstModelTextSentenceEnd(trimmed);
+  const match = sentenceEnd > 0 ? null : /^[\s\S]*?[.!?](?=\s|$)/u.exec(trimmed);
+  const sentence = sentenceEnd > 0 ? trimmed.slice(0, sentenceEnd).trim() : match ? match[0].trim() : trimmed;
   if (codePointLength(sentence) <= PROBE_LIMITS.recapMax) return sentence;
   return (
     cutModelText(sentence, PROBE_LIMITS.recapMax) ??
