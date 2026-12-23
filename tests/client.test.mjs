@@ -26,6 +26,8 @@ import {
   playerPresentLabel,
   playerSayLine,
   sceneTimeLabel,
+  storyPlanCastLine,
+  storyPlanThreadStartedLabel,
   worldDueLine,
   worldStoryLine,
   buildSettingsFieldPatch,
@@ -170,6 +172,7 @@ import {
   mapImportBackupError,
   newCampaignDraftStorageKey,
   normalizeBackupError,
+  npcDisplayLabel,
   npcPeopleName,
   parseBackupFileText,
   nextCorrectionRequestId,
@@ -1856,6 +1859,11 @@ test("People mark unknown NPC names and correction edits knownToPlayer as Yes or
     "Cloaked figure (name not known)",
   );
   assert.equal(npcPeopleName({ name: "Odile", knownToPlayer: true }), "Odile");
+  assert.equal(
+    npcDisplayLabel({ id: "npc:1", name: "Guildhall clerk", knownToPlayer: false }),
+    "Guildhall clerk (name not known) (npc:1)",
+  );
+  assert.equal(npcDisplayLabel({ id: "npc:2", name: "Odile", knownToPlayer: true }), "Odile (npc:2)");
   const base = {
     name: "Cloaked figure",
     knownToPlayer: "false",
@@ -4220,6 +4228,31 @@ test("scene card shows in-world time and Carrying, and scene corrections include
   assert.equal(playerCarryingLine(facts), "Carrying: a lockpick roll; a dark cloak");
   assert.equal(carryingSummary([facts[2]]), "nothing");
   assert.equal(playerCarryingLine([facts[2]]), "Carrying: nothing");
+  const punctuated = [
+    { text: "Tamsin carries a scarred leather map case.", kind: "possession", status: "active" },
+    { text: "Tamsin carries a brass compass!  ", kind: "possession", status: "active" },
+    { text: 'Tamsin carries a note that says "run."', kind: "possession", status: "active" },
+    { text: "(Tamsin carries a lantern?)", kind: "possession", status: "active" },
+  ];
+  assert.equal(
+    carryingSummary(punctuated),
+    'Tamsin carries a scarred leather map case; Tamsin carries a brass compass; Tamsin carries a note that says "run"; (Tamsin carries a lantern)',
+  );
+  assert.equal(
+    playerCarryingLine(punctuated),
+    'Carrying: Tamsin carries a scarred leather map case; Tamsin carries a brass compass; Tamsin carries a note that says "run"; (Tamsin carries a lantern)',
+  );
+  assert.equal(
+    storyPlanCastLine([
+      { name: "Tamsin", reason: "Knows the tower.", npcId: "npc:1" },
+      { name: "Guildhall clerk", reason: "Watches the door." },
+    ]),
+    "Cast: Tamsin — Knows the tower. [npc:1]; Guildhall clerk — Watches the door.",
+  );
+  assert.equal(storyPlanCastLine(undefined), null);
+  assert.equal(storyPlanCastLine([]), null);
+  assert.equal(storyPlanThreadStartedLabel(true), "started");
+  assert.equal(storyPlanThreadStartedLabel(false), "not started yet");
   const fields = correctionFields("scene");
   assert.equal(fields.find((field) => field.field === "day")?.label, "Day");
   const partField = fields.find((field) => field.field === "part");

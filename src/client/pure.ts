@@ -1208,6 +1208,11 @@ export function npcPeopleName(npc: { name: string; knownToPlayer?: boolean }): s
   return npc.knownToPlayer === true ? name : `${name} (name not known)`;
 }
 
+// The People list and the World Present line use the same NPC label.
+export function npcDisplayLabel(npc: { id: string; name: string; knownToPlayer?: boolean }): string {
+  return `${npcPeopleName(npc)} (${npc.id})`;
+}
+
 export function playerPresentLabel(playerName: string | null | undefined): string {
   const name = typeof playerName === "string" ? playerName.trim() : "";
   return name.length > 0 ? name : "You";
@@ -3090,9 +3095,62 @@ export function worldStoryLine(
   return `Story ${number} · Chapter ${Math.min(chapter as number, chapters as number)} of ${chapters}`;
 }
 
+const CARRYING_CLOSERS = "\"')]}\u2019\u201d\u00bb";
+
+function stripCarryingSentenceEnd(text: string): string {
+  let value = text.trimEnd();
+  for (;;) {
+    if (value.length === 0) return value;
+    const last = value[value.length - 1];
+    if (last === "." || last === "!" || last === "?") {
+      value = value.slice(0, -1).trimEnd();
+      continue;
+    }
+    let closerStart = value.length;
+    while (closerStart > 0 && CARRYING_CLOSERS.includes(value[closerStart - 1] ?? "")) {
+      closerStart -= 1;
+    }
+    if (closerStart === value.length) return value;
+    const beforeCloser = value[closerStart - 1];
+    if (beforeCloser === "." || beforeCloser === "!" || beforeCloser === "?") {
+      value = (value.slice(0, closerStart - 1) + value.slice(closerStart)).trimEnd();
+      continue;
+    }
+    return value;
+  }
+}
+
+// The World tab joins items with sentence punctuation removed. Prompts keep the
+// core carryingLine text unchanged.
 export function carryingSummary(facts: readonly CarryingFactLike[]): string {
-  const items = carryingItems(facts);
+  const items = carryingItems(facts).map((item) => {
+    const stripped = stripCarryingSentenceEnd(item);
+    return stripped.length > 0 ? stripped : item.trim();
+  });
   return items.length > 0 ? items.join("; ") : "nothing";
+}
+
+export interface StoryPlanCastEntryLike {
+  name: string;
+  reason: string;
+  npcId?: string;
+}
+
+// The GM Story plan card shows each cast entry as name — reason with the link
+// id when the thread has one. Prompts keep their own core cast line.
+export function storyPlanCastLine(cast: readonly StoryPlanCastEntryLike[] | undefined): string | null {
+  if (!cast || cast.length === 0) return null;
+  const entries = cast.map((entry) => {
+    const tag = entry.npcId !== undefined ? ` [${entry.npcId}]` : "";
+    return `${entry.name} — ${entry.reason}${tag}`;
+  });
+  return `Cast: ${entries.join("; ")}`;
+}
+
+// inPlay marks a thread the story has started with a beat, a push, or
+// progress. A fresh main thread is not started yet while Main vacant is no.
+export function storyPlanThreadStartedLabel(inPlay: boolean): string {
+  return inPlay ? "started" : "not started yet";
 }
 
 export function playerCarryingLine(facts: readonly CarryingFactLike[]): string {

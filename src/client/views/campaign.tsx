@@ -36,7 +36,7 @@ import {
   groupQuestsByStatus,
   keepsPendingCorrectionRequest,
   nextCorrectionRequestId,
-  npcPeopleName,
+  npcDisplayLabel,
   parseCorrectionDrafts,
   plansForHead,
   playerPresentLabel,
@@ -46,6 +46,8 @@ import {
   recentCauseEntries,
   serializeCorrectionDrafts,
   staleDraftRows,
+  storyPlanCastLine,
+  storyPlanThreadStartedLabel,
   turnMoveLine,
   withoutPlanFields,
   type CorrectionDraft,
@@ -402,7 +404,7 @@ export function CampaignView({
   const npcLabel = (id: string): string => {
     if (id === "player") return playerPresentLabel(playerName);
     const npc = snapshot.npcs.find((entry) => entry.id === id);
-    return npc ? `${npc.name} (${npc.id})` : id;
+    return npc ? npcDisplayLabel(npc) : id;
   };
 
   const pressureLabel = (id: string): string => {
@@ -413,7 +415,7 @@ export function CampaignView({
 
   const factAboutLabel = (id: string): string => {
     const npc = snapshot.npcs.find((entry) => entry.id === id);
-    if (npc) return `${npc.name} (${npc.id})`;
+    if (npc) return npcDisplayLabel(npc);
     const pressure = currentPlans?.pressures.find((entry) => entry.id === id);
     if (pressure) return `${pressure.name} (${pressure.id})`;
     const quest = snapshot.quests.find((entry) => entry.id === id);
@@ -459,7 +461,7 @@ export function CampaignView({
     if (descriptor.optionSource === "giver") {
       return [
         { value: "", label: "None" },
-        ...snapshot.npcs.map((npc) => ({ value: npc.id, label: `${npc.name} (${npc.id})` })),
+        ...snapshot.npcs.map((npc) => ({ value: npc.id, label: npcDisplayLabel(npc) })),
       ];
     }
     if (descriptor.optionSource === "pressureId") {
@@ -699,9 +701,7 @@ export function CampaignView({
               const baseValues = npcBaseValues(npc, plan, showPlans);
               return (
                 <li className="tavola-card" key={npc.id} data-testid="npc-record" data-record-id={npc.id}>
-                  <h4>
-                    {npcPeopleName(npc)} <span className="tavola-muted">({npc.id})</span>
-                  </h4>
+                  <h4>{npcDisplayLabel(npc)}</h4>
                   <span className="tavola-label" data-testid="npc-presence">
                     {present ? "In the scene" : "Not in the scene"}
                   </span>
@@ -1021,11 +1021,16 @@ export function CampaignView({
                               <p>Secret: {thread.secret}</p>
                               {thread.turn ? <p>Turn: {thread.turn}</p> : null}
                               {thread.conclusion ? <p>Conclusion: {thread.conclusion}</p> : null}
+                              {storyPlanCastLine(thread.cast) !== null ? (
+                                <p data-testid={`story-plan-cast-${thread.id}`}>
+                                  {storyPlanCastLine(thread.cast)}
+                                </p>
+                              ) : null}
                               <p className="tavola-muted">
                                 Progress: story point {thread.lastProgressStoryPoint} · act{" "}
                                 {thread.lastProgressAct} · pushes {thread.pushes} ·{" "}
-                                {thread.inPlay ? "in play" : "not in play"} · stage {thread.stage ?? "open"} ·
-                                stage act {thread.stageAct ?? 0} · last push {thread.lastPushAct ?? 0} ·
+                                {storyPlanThreadStartedLabel(thread.inPlay)} · stage {thread.stage ?? "open"}{" "}
+                                · stage act {thread.stageAct ?? 0} · last push {thread.lastPushAct ?? 0} ·
                                 conclusion act {thread.conclusionDeliveredAct ?? 0}
                               </p>
                             </li>

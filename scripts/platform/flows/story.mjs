@@ -840,7 +840,7 @@ export async function runStoryStep(ctx) {
   assert.equal(await ui.textOf("scene-time"), "Time: Day 1, evening", "World shows the scene time");
   assert.equal(
     await ui.textOf("carrying-line"),
-    "Carrying: The player carries a brass harbor key from the ferry pilot.; Sister Halden keeps the spare key to the lantern tower door.",
+    "Carrying: The player carries a brass harbor key from the ferry pilot; Sister Halden keeps the spare key to the lantern tower door",
     "World shows the Carrying list",
   );
   assert.equal(

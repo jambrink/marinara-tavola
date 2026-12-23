@@ -435,6 +435,12 @@ export interface TurnPlansQuest {
   threadId?: string | null;
 }
 
+export interface TurnPlansCastEntry {
+  name: string;
+  reason: string;
+  npcId?: string;
+}
+
 export interface TurnPlansThread {
   id: string;
   title: string;
@@ -444,6 +450,7 @@ export interface TurnPlansThread {
   secret: string;
   turn?: string;
   conclusion?: string;
+  cast?: TurnPlansCastEntry[];
   stage?: "open" | "turned" | "finale" | string;
   stageAct?: number;
   lastPushAct?: number;

@@ -120,6 +120,12 @@ This beta adds d20 checks with four narrative bands, character traits and edges,
 - Backup checks that `storyEnd` matches `storyChapter >= storyChapters`, that the chapter card matches the chapter-end story counters, that a story copy starts the next story in the current chapter with a live main, and that a failed Story Plan keeps the ended story counters on the played state while its stored copy keeps the parent threads and no closed ids. Historical thread operations accept chapter-copy and story-copy closes, and pressure removal is accepted only on a story copy and only for resolved pressures.
 - The platform proof `backup` flow checks format 14 export and import and refuses format 13 and 0.3.0-beta.2 format 4.
 
+### Display details
+
+- The World tab Carrying line strips trailing sentence punctuation (`.`, `!`, `?`, and trailing spaces) from each item before it joins the items with `; `. Closing quotes and brackets stay. The Narrator, Records, and decision prompt Carrying line text does not change.
+- The GM Story plan card shows each thread cast as `Cast: <name> — <reason> [npcId]; …` with the link id when present. The thread progress line shows `started` or `not started yet` instead of `in play` or `not in play`. `inPlay` marks a thread the story has started with a beat, a push, or progress, so a new main thread is not started yet while **Main vacant** is no.
+- The People list and the World Present line use one NPC label helper. An NPC with `knownToPlayer` false shows `<name> (name not known) (<id>)` in both views.
+
 ### Shape guidance and code cuts
 
 - The Decision, Records, Plan, Replan, chapter Replan, Story Plan, Pitch, and Guided system texts describe field shapes instead of character counts. System caps do not change. Narrator and Records word-count phrases stay.
