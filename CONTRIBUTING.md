@@ -37,224 +37,150 @@ npm run release:prepare -- --tag v0.3.0-beta.10
 
 ### Limits, ID patterns, and shared values
 
-Not every numeric limit measures text. `RULES.caps` and item maxima count records or items. Dice limits count dice and sides, and Replan gaps count acts or story points. Token budgets count tokens. Byte limits count UTF-8 bytes.
+Bounds use different units by layer:
 
-Text and length units differ by layer:
-
-- Field text validators count Unicode code points. `checkString` in `src/core/turn.ts` and `src/core/world.ts`, `checkText` in `src/core/correction.ts`, and `validateCheckOffer` in `src/core/check.ts` use `codePointLength` or `codePointsAtMost` from `src/core/canonical.ts`.
-- Use `codePointsAtMost` for a new field text bound in core. Use `utf16Length` in the same file when you want UTF-16 code units.
-- A few checks still read `.length` directly, such as `pendingMove.text` in `src/core/world.ts` and string slices in `makeNotice` in `src/core/notices.ts`. Check the local code before you assume a unit.
-- Prompt character metrics and system caps count UTF-16 code units. `promptCharactersOf` and `largestPromptCharacters` in `src/core/prompt-base.ts` sum `.length`. Tests check system text `.length` against `PROMPT_SYSTEM_CAPS`.
-- Prompt fitting compares tokens, not characters. `fitPromptBySteps` in `src/core/prompt-base.ts` compares `estimatePromptTokens` against `maxTokens` from `promptTokenBudget` or another caller value.
-- Client `maxLength` attributes count UTF-16 code units. This covers correction descriptors and `maxLength` inputs in `src/client/views/`. A code point above U+FFFF takes two UTF-16 code units. For such characters, browser `maxLength` stops input before the server code-point limit.
-- Route action text counts UTF-16 code units. `validateActBody` in `src/server/turns.ts` checks `trimmed.length > PROBE_LIMITS.actionTextMax` on the trimmed action text.
-- Stored Turn action text uses code points. `request.action.text` in `src/core/turn.ts` goes through `checkString`. Text that passes the route UTF-16 limit also passes this code-point limit.
-- Canonical JSON budgets count UTF-16 code units of serialized JSON. `canonicalJsonLength` in `src/core/canonical.ts` returns `.length`. `RULES.budgets` and `PITCH_HISTORY_LIMITS.charactersMax` use this measure.
-- HTTP body caps and `BACKUP_MAX_BYTES` count bytes. `jsonByteLength` in `src/server/http.ts` uses `Buffer.byteLength(text, "utf8")`.
+- Code points: field text validators use `codePointLength` or `codePointsAtMost` (`src/core/canonical.ts`). Examples are `checkString` (`src/core/turn.ts`, `src/core/world.ts`), `checkText` (`src/core/correction.ts`), and `validateCheckOffer` (`src/core/check.ts`).
+- New field bounds: use `codePointsAtMost` for a new field text bound in core. Use `utf16Length` from `src/core/canonical.ts` for UTF-16 units.
+- Direct `.length` reads: a few checks still read `.length`, such as `pendingMove.text` (`src/core/world.ts`) and `makeNotice` slices (`src/core/notices.ts`). Check the local code before you assume a unit.
+- UTF-16 prompt metrics and caps: `promptCharactersOf` and `largestPromptCharacters` sum `.length`, and tests check system text `.length` against `PROMPT_SYSTEM_CAPS`.
+- UTF-16 client input caps: client `maxLength` attributes count UTF-16 units. An astral character takes two units, so browser `maxLength` stops input before a code-point limit on those characters. Client setup counters in `campaignFieldLimitState` count code points.
+- UTF-16 route action text: `validateActBody` (`src/server/turns.ts`) checks `trimmed.length > PROBE_LIMITS.actionTextMax` on trimmed text.
+- Code-point Turn action text: `request.action.text` in `src/core/turn.ts` uses `checkString`, so text inside the route limit also fits.
+- UTF-16 canonical JSON budgets: `canonicalJsonLength` returns `.length`, and `RULES.budgets` and `PITCH_HISTORY_LIMITS.charactersMax` use it.
+- Tokens: `fitPromptBySteps` compares `estimatePromptTokens` against `maxTokens` (`promptTokenBudget` or a caller value).
+- Counts: `RULES.caps` and item maxima count records or items. Dice bounds count dice and sides, and Replan gaps count acts or story points.
+- Bytes: HTTP body caps and `BACKUP_MAX_BYTES` count UTF-8 bytes through `jsonByteLength` (`src/server/http.ts`).
 
 Limit tables and their owners:
 
-| File                                                | Exports                                                                                                                         | What the bounds measure                                                                                                                                  |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/core/limits.ts`                                | `PROBE_LIMITS`                                                                                                                  | Text code points plus item, dice, and operation counts. `checkTextMax` is the shared check text bound.                                                   |
-| `src/core/limits.ts`                                | `NPC_TEXT_LIMITS`, `QUEST_TEXT_LIMITS`                                                                                          | NPC and quest text field code points. Both maps read values from `PROBE_LIMITS`. Edit `PROBE_LIMITS` to change a value.                                  |
-| `src/core/limits.ts`                                | `NPC_TEXT_FIELDS`, `QUEST_TEXT_FIELDS`                                                                                          | Key lists from `Object.keys` on the two maps above.                                                                                                      |
-| `src/core/limits.ts`                                | `PITCH_LIMITS`, `PITCH_HISTORY_LIMITS`                                                                                          | Pitch text maxima in code points and cut sizes, plus the pitch-history canonical JSON bound.                                                             |
-| `src/core/limits.ts`                                | `RAW_OUTPUT_LIMITS`                                                                                                             | Raw model output code points, attempt count, and truncation marker.                                                                                      |
-| `src/core/limits.ts`                                | `PROTECTED_FIELDS`                                                                                                              | Field names that models and corrections cannot set. This is a name set, not a numeric limit.                                                             |
-| `src/core/campaign.ts`                              | `CAMPAIGN_LIMITS`                                                                                                               | Setup text code points plus connection ID and save point bounds. `CAMPAIGN_FIELD_LIMITS` in `src/client/pure.ts` maps setup field names to these values. |
-| `src/core/setup.ts`                                 | `GUIDED_LIMITS`                                                                                                                 | Guided text code points, cut sizes, and character or question counts. This module also re-exports `PITCH_LIMITS`.                                        |
-| `src/core/check.ts`                                 | `CHECK_LIMITS`, `CHECK_TIER_TABLE`                                                                                              | Dice count and side bounds, `textCodePointsMax` for offer text, and tier thresholds with `instant` flags.                                                |
-| `src/core/traits.ts`                                | `TRAIT_LIMITS`                                                                                                                  | Strength count and trait label code-point cap.                                                                                                           |
-| `src/core/notices.ts`                               | `NOTICE_LIMITS`                                                                                                                 | Notice count and string slice lengths. `makeNotice` slices by UTF-16 code units.                                                                         |
-| `src/core/progress.ts`                              | `PROGRESS_LIMITS`                                                                                                               | Interrupted and lost Turn ID list counts.                                                                                                                |
-| `src/core/backup.ts`                                | `BACKUP_MAX_BYTES`, `BACKUP_ERROR_LIMIT`, `BACKUP_LOST_TURN_IDS_MAX`                                                            | Backup byte size and issue or ID count caps.                                                                                                             |
-| `src/core/rules.ts`                                 | `RULES`                                                                                                                         | `caps` record counts, `budgets` canonical JSON sizes, and `direction` gaps. `clockSegments` and `pressureCadence` bound pressure clocks.                 |
-| `src/core/prompt-base.ts`                           | `PROMPT_SYSTEM_CAPS`, `PROMPT_CUT_LIMITS`                                                                                       | UTF-16 system text caps and cut summary bounds. The fitter never cuts a system message.                                                                  |
-| `src/core/prompt-base.ts`                           | `MAX_OUTPUT_TOKENS`, `PLAN_MAX_OUTPUT_TOKENS`, `PLAN_LARGE_MAX_OUTPUT_TOKENS`, `UNKNOWN_PROMPT_TOKEN_BUDGET`                    | Token output and prompt budgets. `promptTokenBudget`, `planOutputTokenCap`, and `recordsOutputTokenCap` derive call budgets.                             |
-| `src/core/prompt-shared.ts`                         | `REPAIR_PACKET_LIMITS`                                                                                                          | Repair packet text bounds in UTF-16 code units through `truncateUtf16Units`.                                                                             |
-| `src/server/service.ts`, `src/server/setup-jobs.ts` | `CAMPAIGN_BODY_MAX_BYTES`, `OPENING_BODY_MAX_BYTES`, `TURN_BODY_MAX_BYTES`, `CORRECTION_BODY_MAX_BYTES`, `SETUP_BODY_MAX_BYTES` | Request JSON body caps in bytes.                                                                                                                         |
+| Source                                              | Exports                                                                                                                                                 | Bounds                                                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `src/core/limits.ts`                                | `PROBE_LIMITS`, `NPC_TEXT_LIMITS`, `QUEST_TEXT_LIMITS`, `NPC_TEXT_FIELDS`, `QUEST_TEXT_FIELDS`                                                          | Text code-point limits and field lists from `Object.keys`. NPC and quest maps read `PROBE_LIMITS`. |
+| `src/core/limits.ts`                                | `PITCH_LIMITS`, `PITCH_HISTORY_LIMITS`, `RAW_OUTPUT_LIMITS`, `PROTECTED_FIELDS`                                                                         | Pitch code points and history JSON bound, raw output bounds, and protected names.                  |
+| `src/core/campaign.ts`, `src/core/setup.ts`         | `CAMPAIGN_LIMITS`, `GUIDED_LIMITS`                                                                                                                      | Setup and Guided text and count bounds. `src/core/setup.ts` re-exports `PITCH_LIMITS`.             |
+| `src/core/check.ts`, `src/core/traits.ts`           | `CHECK_LIMITS`, `CHECK_TIER_TABLE`, `TRAIT_LIMITS`                                                                                                      | Dice bounds, offer `textCodePointsMax`, tier rows, and trait bounds.                               |
+| `src/core/notices.ts`, `src/core/progress.ts`       | `NOTICE_LIMITS`, `PROGRESS_LIMITS`                                                                                                                      | Notice count and UTF-16 slice bounds, and Turn ID list counts.                                     |
+| `src/core/backup.ts`, `src/core/rules.ts`           | `BACKUP_MAX_BYTES`, `BACKUP_ERROR_LIMIT`, `BACKUP_LOST_TURN_IDS_MAX`, `RULES`                                                                           | Backup byte and count bounds, and `RULES` caps, budgets, and gaps.                                 |
+| `src/core/prompt-base.ts`                           | `PROMPT_SYSTEM_CAPS`, `PROMPT_CUT_LIMITS`, `MAX_OUTPUT_TOKENS`, `PLAN_MAX_OUTPUT_TOKENS`, `PLAN_LARGE_MAX_OUTPUT_TOKENS`, `UNKNOWN_PROMPT_TOKEN_BUDGET` | UTF-16 system caps and token budgets. `fitPromptBySteps` never cuts a system message.              |
+| `src/core/prompt-shared.ts`                         | `REPAIR_PACKET_LIMITS`                                                                                                                                  | Repair packet bounds in UTF-16 units.                                                              |
+| `src/server/service.ts`, `src/server/setup-jobs.ts` | `CAMPAIGN_BODY_MAX_BYTES`, `OPENING_BODY_MAX_BYTES`, `TURN_BODY_MAX_BYTES`, `CORRECTION_BODY_MAX_BYTES`, `SETUP_BODY_MAX_BYTES`                         | Request JSON body byte caps.                                                                       |
 
-Tests pin several limit values and maps. `tests/act.test.mjs` checks `NPC_TEXT_LIMITS`, `QUEST_TEXT_LIMITS`, and the derived field lists. `tests/m3-prompts.test.mjs` pins `PROMPT_SYSTEM_CAPS` values. Update these pins when you change a pinned limit. Client NPC and quest `maxLength` values read the shared maps directly.
+ID patterns and sources:
 
-ID and pattern sources:
+- `src/core/limits.ts` holds record and reference patterns: `RECORD_ID_PATTERN`, `NPC_ID_PATTERN`, `QUEST_ID_PATTERN`, `PRESSURE_ID_PATTERN`, `FACT_ID_PATTERN`, `MOVE_ID_PATTERN`, `THREAD_ID_PATTERN`, `LOCAL_REF_PATTERN`, and `LOCAL_REF_PATTERNS`.
+- The same file holds key and bare ID values: `SAFE_REQUEST_ID_PATTERN`, `SHA256_HEX_PATTERN`, `RNG_KEY_PATTERN`, `BARE_NUMERIC_ID_MAX` (999,999), `BARE_NUMERIC_THREAD_ID_PATTERN`, and `bareNumericId`.
+- `src/core/ids.ts` holds document prefixes, `CAMPAIGN_ID_PATTERN`, `isValidTurnId`, and `isValidCampaignDocumentId`.
+- `src/core/check.ts` holds `CHECK_ID_PATTERN` and `checkIdFor`. `src/server/identity.ts` re-exports `SAFE_REQUEST_ID_PATTERN` as `REQUEST_ID_PATTERN`.
 
-- `src/core/limits.ts` holds record ID patterns: `RECORD_ID_PATTERN`, `NPC_ID_PATTERN`, `QUEST_ID_PATTERN`, `PRESSURE_ID_PATTERN`, `FACT_ID_PATTERN`, and `MOVE_ID_PATTERN`.
-- The same file holds reference and key patterns: `LOCAL_REF_PATTERN`, `LOCAL_REF_PATTERNS`, `THREAD_ID_PATTERN`, `SAFE_REQUEST_ID_PATTERN`, `SHA256_HEX_PATTERN`, and `RNG_KEY_PATTERN`.
-- `src/core/limits.ts` also holds `BARE_NUMERIC_ID_MAX` (999,999), `BARE_NUMERIC_THREAD_ID_PATTERN`, and `bareNumericId` for bare numeric model IDs. `REQUEST_ID_PATTERN` in `src/server/identity.ts` re-exports `SAFE_REQUEST_ID_PATTERN`.
-- `src/core/ids.ts` holds document ID prefixes and `CAMPAIGN_ID_PATTERN` plus `isValidTurnId` and `isValidCampaignDocumentId`. `src/core/check.ts` holds `CHECK_ID_PATTERN` and `checkIdFor`.
+Shared code and values:
 
-Shared code and value definitions:
-
-- `src/core/codes.ts` owns `NOTICE_CODES`, `FAILURE_CODES`, and `ROUTE_ERROR_CODES` plus their public and internal lists. Wire values must stay stable. Use these constants in `src/` instead of string literals. `tests/client.test.mjs` checks emitters, client labels, and bare code literals.
-- `src/core/transitions.ts` owns `QUEST_STATUS_TRANSITIONS`, `PRESSURE_STATUS_TRANSITIONS`, and status predicates such as `isOpenQuestStatus` and `isClosedQuestStatus`. Use `isAllowedQuestTransition` and `isAllowedPressureTransition` for transition checks. `isLivePressureStatus` treats every status except `resolved` as live, including world-only `triggered`.
-- Status and kind lists live in `src/core/limits.ts` (`QUEST_STATUSES`, `PRESSURE_STATUSES`, `FACT_KINDS`, `ACT_ACTION_KINDS`). Check tiers and bands live in `src/core/check.ts` (`CHECK_TIERS`, `CHECK_BANDS`). Turn direction kinds live in `src/core/arcs.ts` (`TURN_DIRECTION_KINDS`).
+- Wire codes live in `src/core/codes.ts` (`NOTICE_CODES`, `FAILURE_CODES`, `ROUTE_ERROR_CODES`, and public and internal lists). Wire values must stay stable. Use these constants in `src/` instead of string literals. `tests/client.test.mjs` checks emitters, labels, and bare literals.
+- Status transitions live in `src/core/transitions.ts` (`QUEST_STATUS_TRANSITIONS`, `PRESSURE_STATUS_TRANSITIONS`, `isAllowedQuestTransition`, `isAllowedPressureTransition`). Predicates include `isOpenQuestStatus`, `isClosedQuestStatus`, and `isLivePressureStatus`, which treats `triggered` as live.
+- Status and kind lists live in `src/core/limits.ts` (`QUEST_STATUSES`, `PRESSURE_STATUSES`, `FACT_KINDS`, `ACT_ACTION_KINDS`), `src/core/check.ts` (`CHECK_TIERS`, `CHECK_BANDS`), and `src/core/arcs.ts` (`TURN_DIRECTION_KINDS`).
+- Tests pin limits: `tests/act.test.mjs` pins NPC and quest maps and lists, and `tests/m3-prompts.test.mjs` pins `PROMPT_SYSTEM_CAPS`. Update pins when you change a pinned limit.
 
 ### How a record field flows
 
-This flow follows an NPC or quest text field from a Records reply to the correction form. Other record kinds follow the same stages through their own tables.
+This flow follows an NPC or quest text field from a Records reply to the correction form. Other records use their own tables along the same stages.
 
-1. In response parse, `validateRecordsResponse` in `src/core/response.ts` parses the Records JSON. The `parseNpcOp` and `parseQuestOp` helpers check keys through `NPC_TEXT_FIELDS` and `QUEST_TEXT_FIELDS`. They bound text in code points through `NPC_TEXT_LIMITS` and `QUEST_TEXT_LIMITS`. The `normalizedRequiredText` helper cuts overlong text at a word boundary and adds a normalized notice. Valid fields become `ValidatedChanges` inside a `ProbeResponse`.
-2. The `TurnPipeline` class in `src/server/turns.ts` runs `reduceSnapshotResponse` in `src/core/reducer.ts` for model turns. The wrappers `reduceOpening`, `reduceAct`, `reduceRollResponse`, and `reduceBackOffResponse` call this reducer too. The reducer applies `response.changes` and returns `snapshot` and `operations`. The server stores `operations` on the Turn as `turn.operations`.
-3. The `validateTurnDocument` validator in `src/core/turn.ts` checks each stored Turn. Its `checkOps` helper checks `turn.operations` text in code points and matches record references against `stateAfter`. The validator also checks `stateAfter` through `validateWorldSnapshot`.
-4. The `validateWorldSnapshot` validator in `src/core/world.ts` checks snapshot text in code points with the shared limit maps. It checks ID patterns, `RULES.caps`, and `pendingCheck` through `validatePendingCheck`. It also checks the canonical JSON budget against `RULES.budgets.snapshotCharacters` unless `enforceBudget` is false.
-5. The `validateCorrectionEdits` and `canonicalizeCorrectionEdits` functions in `src/core/correction.ts` share `parseEdits`. Its `checkText` helper uses `codePointsAtMost` with `NPC_TEXT_LIMITS` and `QUEST_TEXT_LIMITS`. The `KIND_FIELDS` list holds editable keys, and `CORRECTION_PROTECTED_FIELDS` blocks code-owned keys.
-6. The `turnView` function in `src/server/views.ts` returns `stateAfter` from `publicSnapshotView` and a summary from `publicCorrectionView`. Its `publicNpcView` and `publicQuestView` helpers omit GM-only fields. The `plansView` function returns GM fields such as `want`, `nextAction`, `knows`, and `pressureId`. The plans route and `?gm=1` serve hidden data to the GM notes view. `publicCorrectionView` omits `HIDDEN_CORRECTION_FIELDS` and pressure edits.
-7. The `correctionFields` helper in `src/client/pure.ts` returns `CorrectionFieldDescriptor` objects from per-kind tables. Examples are `NPC_CORRECTION_FIELDS` and `QUEST_CORRECTION_FIELDS`. Their `maxLength` values come from `NPC_TEXT_LIMITS`, `QUEST_TEXT_LIMITS`, and `PROBE_LIMITS`. A descriptor with `plan: true` only appears when `showPlans` is true.
-8. The `CampaignView` component in `src/client/views/campaign.tsx` renders four record tabs from `headTurn.stateAfter`. These tabs are People, Quests, World, and Facts. When GM notes are on, it loads GM values through `getPlans` and ties them to the head Turn. The `CorrectionForm` component in the same file renders `correctionFields(kind, { showPlans })`. It sets `maxLength={descriptor.maxLength}` on each `<input>` or `<textarea>`.
+1. Parse: `validateRecordsResponse` (`src/core/response.ts`) bounds fields through `NPC_TEXT_LIMITS` and `QUEST_TEXT_LIMITS`. Overlong text cuts at a word boundary with a notice.
+2. Reduce: `reduceSnapshotResponse` (`src/core/reducer.ts`) applies `response.changes` and returns `snapshot` and `operations`. `TurnPipeline` (`src/server/turns.ts`) saves `operations` as `turn.operations`.
+3. Validate Turn: `validateTurnDocument` (`src/core/turn.ts`) checks `turn.operations` text in code points and references through `checkOps`. It also validates `stateAfter` with `validateWorldSnapshot`.
+4. Validate world: `validateWorldSnapshot` (`src/core/world.ts`) checks text bounds, ID patterns, `RULES.caps`, `pendingCheck`, and the canonical JSON budget in `RULES.budgets`.
+5. Correct: `validateCorrectionEdits` and `canonicalizeCorrectionEdits` (`src/core/correction.ts`) share `parseEdits` and `checkText` with `codePointsAtMost`. `KIND_FIELDS` lists editable keys, and `CORRECTION_PROTECTED_FIELDS` blocks code-owned keys.
+6. Serve views: `turnView` (`src/server/views.ts`) returns `publicSnapshotView` and `publicCorrectionView` without GM fields. `plansView` returns GM fields such as `want` and `knows` for the plans route and `?gm=1`.
+7. Build descriptors: `correctionFields` (`src/client/pure.ts`) builds descriptors from `NPC_CORRECTION_FIELDS` and `QUEST_CORRECTION_FIELDS` with `maxLength` from the shared limit maps.
+8. Render form: `CampaignView` (`src/client/views/campaign.tsx`) renders record tabs from `headTurn.stateAfter`. `CorrectionForm` renders `correctionFields(kind, { showPlans })` with `maxLength={descriptor.maxLength}`.
 
 Keep these invariants along the flow:
 
-- NPC `learned` is an operation input, not a snapshot field. The reducer folds `learned` into snapshot `knows` and keeps `learned` in `turn.operations` `changes`.
-- The `canonicalizeCorrectionEdits` function checks structure only. The `validateCorrectionEdits` function also takes a snapshot for record existence and status transitions. The `applyCorrection` function validates the candidate with `validateWorldSnapshot`. A correction Turn stores edits in `request.edits` and the corrected snapshot in `stateAfter`.
-- Descriptor `field` names match `CorrectionEdit` change keys, not always snapshot keys. For example `giver` maps to `giverId`, `involved` maps to `involvedIds`, and `dueDay` with `duePart` maps to `due`.
-- `plan` descriptors follow GM notes visibility. The `saveCorrection` function in `src/client/views/campaign.tsx` calls `buildCorrectionEdit` with `showPlans`. That helper skips `plan: true` fields when `showPlans` is false. The `withoutPlanFields` helper removes them when GM notes turn off.
-- Two different exports share the name `CampaignView`. The `CampaignView` type in `src/core/campaign.ts` describes a Campaign document without `seed` or `pitchHistory`. The `campaignView` function in that file returns this view. The `CampaignView` component in `src/client/views/campaign.tsx` renders record tabs and correction forms.
+- NPC `learned` is an operation input, not a snapshot field. The reducer folds `learned` into `knows` and keeps `learned` in `turn.operations`.
+- `canonicalizeCorrectionEdits` checks structure only, and `validateCorrectionEdits` also checks record existence and transitions against a snapshot. `applyCorrection` validates the result with `validateWorldSnapshot`.
+- Descriptor `field` names match `CorrectionEdit` keys, not always snapshot keys. Examples are `giver` to `giverId`, `involved` to `involvedIds`, and `dueDay` plus `duePart` to `due`.
+- Fields with `plan: true` appear only when `showPlans` is true. `buildCorrectionEdit` skips them and `withoutPlanFields` removes them when GM notes turn off.
+- Two exports share the name `CampaignView`. The type in `src/core/campaign.ts` omits `seed` and `pitchHistory`. The component in `src/client/views/campaign.tsx` renders record tabs and correction forms.
 
 ### Add or change a prompt rule
 
-System texts live in two modules. `src/core/prompt.ts` holds `NARRATOR_SYSTEM_TEMPLATE`, `DECISION_SYSTEM_TEXT`, and `RECORDS_SYSTEM_TEXT`. `src/core/prompt-m3.ts` holds `PLAN_SYSTEM_TEXT`, `REPLAN_SYSTEM_TEXT`, `CHAPTER_REPLAN_SYSTEM_TEXT`, `STORY_PLAN_SYSTEM_TEXT`, `PITCH_SYSTEM_TEXT`, and `GUIDED_SYSTEM_TEXT`. Several Plan-family rules use shared line constants at the top of `src/core/prompt-m3.ts`. Check each prompt array before you edit a constant. Some prompts keep an inline line instead of the matching constant.
+`src/core/prompt.ts` holds `NARRATOR_SYSTEM_TEMPLATE`, `DECISION_SYSTEM_TEXT`, and `RECORDS_SYSTEM_TEXT`. `src/core/prompt-m3.ts` holds the Plan, Replan, chapter Replan, Story Plan, Pitch, and Guided system texts plus shared line constants. Check each prompt array before you edit a constant, because some prompts keep inline copies.
 
-Classifiers and test hooks match prompt openings and markers:
+Classifiers and tests match prompt openings and markers:
 
-- `callKindOf` in `tests/fake-host.mjs` classifies model calls with `system.startsWith` on opening phrases such as `"You decide one thing only"`.
-- `classifyCall` in `scripts/platform/scripted-provider.mjs` uses `system.includes` on the same openings. `scenarioFor` in that file also checks `"\nNEW STORY\n"` for Story Plan and `"You begin the next chapter"` for chapter Replan.
-- Host tests also filter calls with `content.startsWith` on opening phrases. Examples are `tests/turns-host.test.mjs`, `tests/history-host.test.mjs`, `tests/opening-host.test.mjs`, `tests/m3-flow-host.test.mjs`, and `tests/m3-setup-host.test.mjs`.
-- `scripts/platform/flows/backup.mjs` pins prompt opening samples in its negative check that a backup contains no prompt text.
-- `scripts/platform/scripted-provider.mjs` matches user-message headers and markers in `isOpeningNarratorPrompt`, `scenarioFor`, and `promptSignals`. `repairTurn` or `buildRepairMessage` changes can affect the repair marker check in `promptSignals`.
+- `callKindOf` in `tests/fake-host.mjs` uses `system.startsWith` on opening phrases. `classifyCall` in `scripts/platform/scripted-provider.mjs` uses `system.includes` on the same openings.
+- `scenarioFor` in `scripts/platform/scripted-provider.mjs` also matches `"\nNEW STORY\n"` and `"You begin the next chapter"`. Its `isOpeningNarratorPrompt` and `promptSignals` match user headers, markers, and the repair marker.
+- Host tests filter calls with `content.startsWith` (`tests/turns-host.test.mjs`, `tests/history-host.test.mjs`, `tests/opening-host.test.mjs`, `tests/m3-flow-host.test.mjs`, `tests/m3-setup-host.test.mjs`). `scripts/platform/flows/backup.mjs` pins prompt openings for its no-prompt-in-backup check.
 
-Caps and exact pins:
+Caps, safety rule, and pins:
 
-- `PROMPT_SYSTEM_CAPS` in `src/core/prompt-base.ts` holds the UTF-16 system caps. `fitPromptBySteps` never cuts the system message. A core prompt over budget fails with `FAILURE_CODES.promptCapacity` (`prompt_capacity`).
-- The `CHILD_SAFETY_RULE` constant from `src/core/prompt-base.ts` ends every system message and every `buildRepairMessage` repair message. The tests in `tests/m3-prompts.test.mjs` check this ending and a single Plan-family occurrence.
-- `tests/m3-prompts.test.mjs` pins the `PROMPT_SYSTEM_CAPS` object in a `deepEqual`. It pins exact `.length` values for Narrator, Decision, Records, Plan, Replan, and chapter Replan. It also pins `STORY_PLAN_SYSTEM_BLOCK.length`, `STORY_PLAN_SYSTEM_TEXT.length`, and the fixed `new_story` direction length.
-- `tests/core.test.mjs` pins `DECISION_SYSTEM_TEXT.length` and checks caps and `CHILD_SAFETY_RULE` endings for Narrator, Decision, and Records.
-- Rule line assertions and direction strings appear in `tests/core.test.mjs` and `tests/m3-prompts.test.mjs`. Direction strings also appear in `tests/m3-flow-host.test.mjs`.
-
-`npm test` and `npm run test:platform` use pure code, scripted doubles, or a scripted provider. They prove that code, parsers, and flows agree with a prompt. They cannot prove that a real model follows new wording. Test wording changes with real model calls in a lab before you ship them. Use a lab harness that records settings, raw replies, usage, and cost per cell. Reuse fixtures across lab runs.
-
-Follow these steps:
-
-1. Edit the rule text or shared line constant in `src/core/prompt.ts` or `src/core/prompt-m3.ts`.
-2. Update each prompt array that needs the change, including inline copies that do not use the shared constant.
-3. Keep `CHILD_SAFETY_RULE` as the last line of each system message.
-4. Strip the old safety line from a base text, append the new block, and append `CHILD_SAFETY_RULE` once.
-5. If you change a system prompt opening phrase, update `callKindOf` in `tests/fake-host.mjs` and `classifyCall` in `scripts/platform/scripted-provider.mjs`.
-6. If you change the `NEW STORY` header or chapter Replan opening phrase, update `scenarioFor` in `scripts/platform/scripted-provider.mjs`.
-7. If you change a system prompt opening phrase, update direct `startsWith` filters in host tests and prompt samples in `scripts/platform/flows/backup.mjs`.
-8. If you change user-message headers or markers, update `isOpeningNarratorPrompt`, `scenarioFor`, and `promptSignals` in `scripts/platform/scripted-provider.mjs`.
-9. If you change a system text length on purpose, update the exact `.length` pins in `tests/m3-prompts.test.mjs` and `tests/core.test.mjs`.
-10. If you change a system cap on purpose, update `PROMPT_SYSTEM_CAPS` and its `deepEqual` pin in `tests/m3-prompts.test.mjs`.
-11. Update rule text and direction assertions in `tests/core.test.mjs`, `tests/m3-prompts.test.mjs`, and `tests/m3-flow-host.test.mjs`.
-
-For the lab comparison:
-
-1. Run baseline and candidate wording on the same lab fixtures.
-2. Keep the model, reasoning effort, and output token caps identical between runs.
-3. Change one prompt variable per lab comparison.
-4. Score lab replies through Tavola core validators and reducers instead of `JSON.parse` alone.
-5. Use an isolated test Engine and test connections for live checks, and keep prompt labs off live campaigns.
-
-### Test file map
-
-`package.json` lists test files explicitly. `npm test` runs `scripts.test`, and `npm run test:host` runs `scripts["test:host"]`. Both scripts pass explicit file paths to `node --test`. A new `*.test.mjs` file runs only after you add its path to the matching script in `package.json`.
-
-Core and rules (run with `npm test`):
-
-- `tests/core.test.mjs`: Campaign schema, `SAVE_VERSION` links, `validateCheckDecision`, Narrator and Decision prompts, prompt fitting, repair packets.
-- `tests/world.test.mjs`: world snapshot schema and bounds, unknown NPCs, `knows` limits, world time, raw version reads.
-- `tests/act.test.mjs`: reduction order, pure reducers, limit and status contracts, correction code points, correction Turns.
-- `tests/check.test.mjs`: check tiers, `validateCheckOffer`, result validation, d20 rolls, Turn check rules.
-- `tests/moves.test.mjs`: move selection and skip rules, pending move delivery, `moveHold`, held-act regeneration.
-- `tests/history.test.mjs`: version groups from `src/core/history.ts` and copy helpers from `src/core/regenerate.ts`.
-- `tests/backup.test.mjs`: pure backup build, `validateBackupEnvelope`, `remapBackup`, format refusal, history rules.
-- `tests/m3-direction.test.mjs`: Plan-family and setup parsers, Replan eligibility, finale and due rules, parent-dependent checks.
-- `tests/m3-records-reducer.test.mjs`: Records normalization and notices, reducer transitions, `knows`, due times, pressure rules.
-- `tests/m3-prompts.test.mjs`: system texts, cap and length pins, `CHILD_SAFETY_RULE` checks, prompt builders, cut ladders.
-
-Client and build (run with `npm test`):
-
-- `tests/client.test.mjs`: `src/client/pure.ts` helpers, API errors, correction descriptors and drafts, labels, wire code emitters and labels.
-- `tests/build.test.mjs`: build and release scripts, `scripts/lib/` helpers, manifest and catalog checks, deterministic ZIP output, `--out` guards.
-
-Host routes (run with `npm run test:host`, all against the fake host facade in `tests/fake-host.mjs`):
-
-- `tests/host.test.mjs`: activation, Campaign routes and revisions, oversized bodies, invalid inputs, job faults.
-- `tests/opening-host.test.mjs`: opening phases and persistence, Records failure, connection resolution, cancel and abort.
-- `tests/turns-host.test.mjs`: acts, Roll and Back off, corrections, replay conflicts, prompt budgets, job capacity races.
-- `tests/history-host.test.mjs`: regeneration routes, versions and save points, head moves, `plans` and `pitchHistory` views.
-- `tests/backup-host.test.mjs`: `BackupManager` routes, older format refusal, remap, refused imports writing nothing.
-- `tests/redaction-host.test.mjs`: view redaction across normal routes, `?gm=1`, and `/plans`, hidden Turn keys.
-- `tests/m3-flow-host.test.mjs`: Plan-family flows, finale and story-end directions, failure markers, regeneration.
-- `tests/m3-setup-host.test.mjs`: setup jobs, Guided and Pitch flows, cancel and expiry, pitch history, draft saves.
-
-Shared test helpers (imported by tests, never listed in `package.json`):
-
-- `tests/fake-host.mjs`: fake host facade and model doubles plus `callKindOf`, `narratorCalls`, and `decisionCalls`.
-- `tests/host-kit.mjs`: shared host fixtures and setup helpers such as `createHost` and `waitSetup`.
-- `tests/core-helpers.mjs`: helpers that drive `validateRecordsResponse` and pure reducers in validation-then-reduction order.
-- `tests/hash.mjs`: the shared `sha256` test helper.
-
-Platform proof (run with `npm run test:platform`):
-
-See [Stock-Engine platform proof](#stock-engine-platform-proof) for Engine setup and environment overrides. `scripts/platform/run-platform.mjs` runs the flow steps and finishes with `secrets_scan`.
-
-- `scripts/platform/flows/install.mjs`: `catalog` and `install` steps.
-- `scripts/platform/flows/setup.mjs`: `setup` step.
-- `scripts/platform/flows/story.mjs`: `story` step.
-- `scripts/platform/flows/history.mjs`: `history` step.
-- `scripts/platform/flows/backup.mjs`: `backup` step.
-- `scripts/platform/flows/due-knows.mjs`: `beta9` step for due items, NPC `knows`, and their corrections.
-- `scripts/platform/flows/story-end.mjs`: `finite_story` step.
-- `scripts/platform/flows/responsive.mjs`: `responsive` step.
-- `scripts/platform/flows/shared.mjs`: assertions and helpers shared by flow modules.
-
-Platform support and release-check modules:
-
-- `scripts/platform/support.mjs` holds Engine process, certificate, proxy, and API helpers.
-- `scripts/platform/browser-proof.mjs` holds Playwright browser helpers.
-- `scripts/platform/scripted-provider.mjs` holds the scripted model provider.
-- `scripts/platform/post-publish-check.mjs` checks published release URLs separately. It does not run under `npm run test:platform`.
-
-### Add a Turn invariant
-
-Choose the validator that owns the scope of the rule. Do not copy rules from one validator into another.
-
-- `validateCheckOffer` in `src/core/check.ts` owns self-contained invariants of one stored check offer. These cover allowed keys (`CHECK_OFFER_KEYS`), dice bounds, and exact tier row match through `checkTierFor`. They also cover `baseTier` and `edge` shape and label rules and final tier equal to `shiftedTier(baseTier, edge.kind)`. Text bounds (`stake`, `onMiss`, `onBackOff` at `CHECK_LIMITS.textCodePointsMax` code points) belong here too. So do `backOff` and `onBackOff` pairing, instant-offer back-off rules, and `pressureId` syntax. `allowLocalPressure` allows `new:pressure:` refs by default, and stored Turn and pending-check callers pass `false`.
-- `validateCheckDecision` in `src/core/decision.ts` owns model Check decision JSON, not stored offers. It applies model-facing failure or cut rules and builds a `CheckOffer` with `offerForCheckTier`. Unit tests for it live in `tests/core.test.mjs`.
-- `validateTurnDocument` in `src/core/turn.ts` owns whole-Turn invariants. These cover schema and rules versions, IDs and patterns, `parentId` by `kind`, `storyPoint` bounds, and the request tuple through `parseRequestTuple`. They also cover cross-field links among `kind`, `request`, `response`, and `operations` (`checkOps`). They link `roll`, `backOff`, `checkDecision`, `planCall`, `direction`, `move`, and `push` together. The fields `chapterEnd`, `chapterCard`, and `chapterReplanCopy` also cross-check against `stateAfter`. Examples are a paused `response.check` matching `stateAfter.pendingCheck.offer` and an instant offer carrying `roll` with no `pendingCheck`.
-- The `validateWorldSnapshot` function in `src/core/world.ts` owns snapshot record field bounds and `RULES.caps` caps.
-- The `validatePendingCheck` function in `src/core/check.ts` owns pending-check ID derivation and result fields. It calls `validateCheckOffer` with `allowLocalPressure: false`.
-- The `validateCorrectionEdits` function in `src/core/correction.ts` owns correction allowlists and snapshot-dependent edit rules.
-- Do not duplicate these rules inside `validateTurnDocument`.
-
-Parent and call-site limits:
-
-- The `validateTurnDocument` validator reads `options.parentSnapshot` for only three checks. They cover `due` record state, story-copy pressure removal, and parent `storyEnded` for a `"story"` plan call trigger.
-- Callers that omit `parentSnapshot` skip those three checks. Examples are `TavolaDocumentStore.createTurn` and the correction pre-write call in `src/server/turns.ts`. The publication path in `TurnPipeline` passes `parentSnapshot`. The `validateBackupEnvelope` validator passes the `stateAfter` of each indexed parent.
-
-Backup and regeneration coverage:
-
-- `validateBackupEnvelope` in `src/core/backup.ts` runs `readCampaign`, `validateProgressDocument`, and `validateTurnDocument` on each Turn. It then checks cross-document rules that no single-Turn validator owns.
-- Backup cross-document rules include node correspondence through `progressNodeFromTurn`, node and Turn order, parent links, and story point progression. They include `rngKey` rules and `requestHash` equal to `sha256(canonicalJson(request))`.
-- The `validateBackupEnvelope` validator also checks regeneration targets against target Turns and nodes. A target must be an earlier non-correction sibling of the same kind and parent. It must keep the target action, `planOutputExhaustedAct`, and `rngKey`. An earlier node must not have revealed the target check.
-- Other backup rules cover historical thread operations, Plan failure markers, chapter and story counters, and pending chapter ends.
-- They cover correction parent-copy rules, `applyCorrection` on `request.edits`, and parent pending checks for Roll or Back off. World move bounds and correction budgets through `checkCorrectionCommitBudget` complete this group.
-- The `BackupManager` class in `src/server/backup.ts` calls `validateBackupEnvelope` on export as a self-check and again before import writes.
-- The copy helpers in `src/core/regenerate.ts` define what regeneration copies. Examples are `copiedCheckForTarget`, `copiedMoveForTarget`, and `copiedChapterReplanForTarget`. The `TurnPipeline` class builds a `RegenerationPolicy` from the target Turn and passes it to the reducer. The Turn validator checks local regeneration statuses. The backup validator checks target links and key equality on import.
+- `PROMPT_SYSTEM_CAPS` (`src/core/prompt-base.ts`) holds the UTF-16 system caps. `fitPromptBySteps` never cuts a system message.
+- Only a Narrator core prompt over budget fails with `prompt_capacity` (`runNarratorStep` in `src/server/turns.ts`).
+- A Plan-family fit failure records `capacity` instead. The opening Plan fails its job with `capacity`. Replan, chapter Replan, and Story Plan record `capacity` in `planCall.failureCode` on the Turn and continue play.
+- Decision and Records fit failures also record `capacity` on the Turn and continue with their fallbacks. Fit results carry `prompt_capacity` in `code`, and callers map `!fitted.ok` to these outcomes.
+- `CHILD_SAFETY_RULE` (`src/core/prompt-base.ts`) ends every system message and every `buildRepairMessage` text. Plan-family system texts contain it once as the last line.
+- `tests/m3-prompts.test.mjs` pins `PROMPT_SYSTEM_CAPS`, exact `.length` values for system texts, `STORY_PLAN_SYSTEM_BLOCK.length`, and the fixed `new_story` direction length.
+- `tests/core.test.mjs` pins `DECISION_SYSTEM_TEXT.length` and checks caps and safety endings. Rule lines and direction strings appear in `tests/core.test.mjs`, `tests/m3-prompts.test.mjs`, and `tests/m3-flow-host.test.mjs`.
 
 Steps:
 
-1. Put a self-contained check offer rule in `validateCheckOffer` in `src/core/check.ts`.
-2. If you add a check offer field, update `CheckOffer`, `CHECK_OFFER_KEYS`, and `cloneCheckOffer` in `src/core/check.ts`.
-3. If the Check decision model supplies the field, update `validateCheckDecision` and `offerForCheckTier` in `src/core/decision.ts`.
-4. Put a cross-field Turn rule in `validateTurnDocument` or one of its field helpers in `src/core/turn.ts`.
-5. Put a snapshot record field bound in `validateWorldSnapshot` instead of duplicating it in `validateTurnDocument`.
-6. Guard a parent-dependent check for a non-null `options.parentSnapshot` inside `validateTurnDocument`.
-7. Pass `parentSnapshot` to `validateTurnDocument` at any call site that must enforce a parent-dependent rule.
-8. Add a cross-Turn history, target equality, or request-hash rule to `validateBackupEnvelope` in `src/core/backup.ts`.
-9. If a rule changes copied regeneration data, update `src/core/regenerate.ts` and the `RegenerationPolicy` build in `src/server/turns.ts`.
-10. Add unit and backup tests in the matching files from the test file map above.
+1. Edit the rule text in `src/core/prompt.ts` or `src/core/prompt-m3.ts`.
+2. Update each prompt array that needs the change, including inline copies of a shared line.
+3. Keep `CHILD_SAFETY_RULE` as the last line of every system message.
+4. When you build a system text from parts, strip any base safety line and append `CHILD_SAFETY_RULE` once.
+5. If you change a system opening phrase, update `callKindOf`, `classifyCall`, host test `startsWith` filters, and `backup.mjs` samples.
+6. If you change `NEW STORY` or chapter Replan markers, update `scenarioFor` in `scripts/platform/scripted-provider.mjs`.
+7. If you change user headers or markers, update `isOpeningNarratorPrompt`, `scenarioFor`, and `promptSignals`.
+8. If you change a system text length on purpose, update the `.length` pins in `tests/m3-prompts.test.mjs` and `tests/core.test.mjs`.
+9. If you change a system cap on purpose, update `PROMPT_SYSTEM_CAPS` and its `deepEqual` pin in `tests/m3-prompts.test.mjs`.
+10. Update rule and direction assertions in `tests/core.test.mjs`, `tests/m3-prompts.test.mjs`, and `tests/m3-flow-host.test.mjs`.
+
+`npm test` and `npm run test:platform` use pure code or scripted model doubles. They prove that code and flows agree with a prompt, not that a real model follows new wording. Before you ship prompt wording changes, test them in a real-model lab.
+
+### Test file map
+
+`package.json` lists test files explicitly. `npm test` runs `scripts.test` and `npm run test:host` runs `scripts["test:host"]` through `node --test`. A new `*.test.mjs` file runs only after you add its path to the matching script in `package.json`.
+
+- Core and rules (`npm test`, in `tests/`): `core.test.mjs`, `world.test.mjs`, `act.test.mjs`, `check.test.mjs`, `moves.test.mjs`, `history.test.mjs`, `backup.test.mjs`, `m3-direction.test.mjs`, `m3-records-reducer.test.mjs`, and `m3-prompts.test.mjs`.
+- Client and build (`npm test`, in `tests/`): `client.test.mjs` and `build.test.mjs`.
+- Host routes (`npm run test:host`, in `tests/`): `host.test.mjs`, `opening-host.test.mjs`, `turns-host.test.mjs`, `history-host.test.mjs`, `backup-host.test.mjs`, `redaction-host.test.mjs`, `m3-flow-host.test.mjs`, and `m3-setup-host.test.mjs`. All run against `tests/fake-host.mjs`.
+- Shared host helpers (never in `package.json`): `tests/fake-host.mjs` (`callKindOf`, `narratorCalls`, `decisionCalls`) and `tests/host-kit.mjs` (`createHost`).
+- Shared pure helpers (never in `package.json`): `tests/core-helpers.mjs` and `tests/hash.mjs` (`sha256`).
+- Platform proof (`npm run test:platform`): `scripts/platform/run-platform.mjs` runs steps from `scripts/platform/flows/`. See [Stock-Engine platform proof](#stock-engine-platform-proof) for flow filenames, support modules, and setup.
+
+### Add a Turn invariant
+
+Choose the validator that owns the rule scope, and do not copy rules between validators.
+
+- `validateCheckOffer` (`src/core/check.ts`) owns stored offer rules for one offer: `CHECK_OFFER_KEYS` allowlist, dice bounds, and tier match. It also checks `baseTier` and `edge` shift, text caps, `backOff` pairing, and `pressureId` syntax.
+- Stored Turn and pending-check callers pass `allowLocalPressure: false` to `validateCheckOffer`, so `new:pressure:` refs fail there.
+- `validateCheckDecision` (`src/core/decision.ts`) owns model Check decision JSON, not stored offers, and builds offers with `offerForCheckTier`.
+- `validateTurnDocument` (`src/core/turn.ts`) owns whole-Turn rules and links among `kind`, `request`, `response`, and `operations` (`checkOps`). It also links `roll`, `backOff`, `direction`, `move`, and chapter fields against `stateAfter`.
+- `validateWorldSnapshot` (`src/core/world.ts`) owns snapshot record bounds and `RULES.caps`. `validatePendingCheck` (`src/core/check.ts`) owns pending-check IDs and result fields. `validateCorrectionEdits` (`src/core/correction.ts`) owns correction allowlists and edit rules. Do not duplicate these in `validateTurnDocument`.
+
+`parentSnapshot` limits:
+
+- `validateTurnDocument` reads `options.parentSnapshot` for only three checks. They check `due` record state in parent, story-copy pressure removal against parent, and parent `storyEnded` for a `"story"` trigger.
+- Callers that omit `parentSnapshot` skip those three checks. The store create path (`TavolaDocumentStore.createTurn`) and correction pre-write omit it. Publication in `TurnPipeline` passes it, and `validateBackupEnvelope` passes each parent `stateAfter`.
+
+Backup and regeneration coverage:
+
+- The backup validator `validateBackupEnvelope` (`src/core/backup.ts`) runs `readCampaign`, `validateProgressDocument`, and `validateTurnDocument` on each Turn. It then checks cross-document rules that no single-Turn validator owns.
+- Cross-document rules cover node correspondence and order, parent links, story points, `rngKey`, and `requestHash`. The `requestHash` must equal `sha256(canonicalJson(request))`.
+- Backup also checks regeneration targets and historical rules. A regeneration target must be an earlier non-correction sibling of the same kind and parent.
+- It must keep the target action, `planOutputExhaustedAct`, and `rngKey`, and no earlier node may reveal its check. Export and import both call `validateBackupEnvelope` through `BackupManager` (`src/server/backup.ts`).
+- Regeneration copies come from `src/core/regenerate.ts` and `RegenerationPolicy` in `src/server/turns.ts`. The Turn validator checks local statuses, and backup checks target links on import.
+
+Steps:
+
+1. Put a self-contained offer rule in `validateCheckOffer` (`src/core/check.ts`).
+2. If you add a stored offer field, update `CheckOffer`, `CHECK_OFFER_KEYS`, and `cloneCheckOffer` together.
+3. If the model supplies the field, update `validateCheckDecision` and `offerForCheckTier` in `src/core/decision.ts`.
+4. Put a cross-field Turn rule in `validateTurnDocument` or a field helper in `src/core/turn.ts`.
+5. Put a snapshot field bound in `validateWorldSnapshot` instead of `validateTurnDocument`.
+6. Guard a parent-dependent rule for a non-null `options.parentSnapshot`.
+7. Pass `parentSnapshot` at every call site that must enforce that rule.
+8. Add a cross-Turn, target equality, or hash rule to `validateBackupEnvelope` in `src/core/backup.ts`.
+9. If a rule changes copied data, update `src/core/regenerate.ts` and `RegenerationPolicy` in `src/server/turns.ts` together.
+10. Add unit and backup tests in the matching files from the test file map.
 11. If a rule affects regeneration routes or backup import, add cases in `tests/history-host.test.mjs` and `tests/backup-host.test.mjs`.
 12. Add any new test file path to the matching script in `package.json`.
 

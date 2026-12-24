@@ -17,6 +17,7 @@ import {
   repairTurn,
 } from "../src/core/prompt.ts";
 import { planOutputTokenCap, promptTokenBudget, recordsOutputTokenCap } from "../src/core/prompt-base.ts";
+import { RULES } from "../src/core/rules.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
@@ -24,6 +25,7 @@ import {
   computeMaxTokens,
   generateWithRepair,
 } from "../src/server/generator.ts";
+import { TurnPipeline } from "../src/server/turns.ts";
 import {
   commitAct,
   commitBackOff,
@@ -43,7 +45,9 @@ import {
   responseOk,
   scriptedChat,
   startAct,
+  startBackOff,
   startRegenerate,
+  startRoll,
 } from "./host-kit.mjs";
 
 const NOW = "2026-12-17T00:00:00.000Z";
@@ -2893,5 +2897,290 @@ test("job capacity race during inflight write cleans up marker and restores head
     const after = host.documents.peek(progressId).data;
     assert.equal(after.inflight, null, `${mode}: inflight marker cleared after race failure`);
     assert.equal(after.headTurnId, expectedHeadTurnId, `${mode}: head restored after race failure`);
+  }
+});
+
+test("opening job capacity race during inflight write clears marker and can retry same request id", async (t) => {
+  let clock = 1_000_000;
+  const host = await createHost(
+    t,
+    { "conn-1": {} },
+    { jobManagerOptions: { maxJobs: 1, ttlMs: 50, now: () => clock } },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const progressId = progressIdFor(campaignId);
+  let inflightWritesDuringRace = 0;
+  let injected = false;
+  const onWrite = async (input) => {
+    if (input.id !== progressId || !input.data?.inflight) return;
+    inflightWritesDuringRace += 1;
+    if (injected) return;
+    injected = true;
+    // Occupy the last job slot while the inflight write is in flight.
+    const filler = host.service.jobs.createTurnJob({
+      jobId: "race-filler-opening",
+      campaignId: "race-filler-campaign-opening",
+      requestId: "race-filler-request-opening",
+      requestHash: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      turnId: "tavola:turn:00000000-0000-4000-8000-000000009998",
+      kind: "act",
+      execute: async () => {},
+    });
+    assert.equal(filler.ok, true, JSON.stringify(filler));
+  };
+  host.documents.hooks.beforeCreate = onWrite;
+  host.documents.hooks.beforeUpdate = onWrite;
+
+  const rejected = await host.invoke("POST", `/campaigns/${campaignId}/opening`, {
+    requestId: "req-race-opening",
+    expectedHeadRequestId: null,
+  });
+  host.documents.hooks.beforeCreate = null;
+  host.documents.hooks.beforeUpdate = null;
+
+  assert.equal(rejected.status, 429, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.error, "busy");
+  assert.equal(inflightWritesDuringRace, 1);
+  const after = host.documents.peek(progressId).data;
+  assert.equal(after.inflight, null, "inflight marker cleared after race failure");
+  assert.equal(after.headTurnId, null, "opening race leaves head unset");
+  assert.equal(host.service.jobs.findTurnJobByRequest(campaignId, "req-race-opening"), null);
+
+  clock += 100;
+  const opened = await openCampaign(host, campaignId, "req-race-opening");
+  assert.equal(host.documents.peek(opened.turnId).data.kind, "opening");
+});
+
+test("roll and back off refuse full job capacity before writing inflight and keep pending check", async (t) => {
+  let clock = 1_000_000;
+  const { chat } = queueChat({ decision: [decisionCheckReply({ tier: "risky" })] });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat } },
+    { jobManagerOptions: { maxJobs: 3, ttlMs: 50, now: () => clock } },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const offering = await commitAct(host, campaignId, "req-cap-rb-offer", opened.requestId, {
+    kind: "do",
+    text: "Force the gate.",
+  });
+  const pending = host.documents.peek(offering.turnId).data.stateAfter.pendingCheck;
+  assert.ok(pending, "risky check offer pauses for a decision");
+  await host.invoke("GET", `/campaigns/${campaignId}`);
+  await fillFinishedJobSlot(host.service.jobs, "roll-backoff", 1);
+  assert.equal(host.service.jobs.activeJobForCampaign(campaignId), null);
+  assert.equal(host.service.jobs.checkCreateCapacity(campaignId, "fresh-job-id")?.code, "too_many_jobs");
+
+  const progressId = progressIdFor(campaignId);
+  const watch = watchProgressWrites(host.documents, campaignId);
+  const rejectedRoll = await startRoll(host, campaignId, "req-capacity-roll", offering.requestId, pending.id);
+  const rejectedBackOff = await startBackOff(
+    host,
+    campaignId,
+    "req-capacity-backoff",
+    offering.requestId,
+    pending.id,
+  );
+  watch.stop();
+
+  for (const [label, rejected, requestId] of [
+    ["roll", rejectedRoll, "req-capacity-roll"],
+    ["back off", rejectedBackOff, "req-capacity-backoff"],
+  ]) {
+    assert.equal(rejected.status, 429, `${label}: ${JSON.stringify(rejected.body)}`);
+    assert.equal(rejected.body.error, "busy");
+    assert.equal(rejected.body.message, "Too many jobs. Try again after a job expires.");
+    assert.equal(host.service.jobs.findTurnJobByRequest(campaignId, requestId), null);
+  }
+  assert.deepEqual(watch.stats, { writes: 0, inflightWrites: 0 });
+  const progress = host.documents.peek(progressId).data;
+  assert.equal(progress.inflight, null);
+  assert.equal(progress.headTurnId, offering.turnId);
+  assert.equal(progress.nodes.length, 2, "no Roll or Back off node added");
+
+  clock += 100;
+  const rolled = await commitRoll(host, campaignId, "req-capacity-roll", offering.requestId, pending.id);
+  assert.equal(host.documents.peek(rolled.turnId).data.kind, "roll");
+});
+
+function planBoundaryContext(campaign, planModel) {
+  const snapshot = createEmptyWorldSnapshot({
+    rngKey: "0123456789abcdef0123456789abcdef",
+    storyPoint: 2,
+    rulesVersion: SAVE_VERSION,
+  });
+  snapshot.plan = { ...snapshot.plan, mainVacant: false, threads: [] };
+  const ctx = {
+    campaignId: campaign.id,
+    campaign,
+    parentSnapshot: snapshot,
+    planModel,
+    action: { kind: "do", text: "Test the plan boundary." },
+    storyPoint: 2,
+    pathNodes: [],
+  };
+  const history = { replanRecaps: [], replanPreviousActions: [], storyChoices: [] };
+  return { ctx, history };
+}
+
+function planBoundarySteps(pipeline) {
+  return [
+    {
+      name: "opening Plan",
+      trigger: "opening",
+      run: (ctx, signal, history, timing) => pipeline.runPlanStep(ctx, signal, timing),
+    },
+    {
+      name: "Replan",
+      trigger: "no_thread",
+      run: (ctx, signal, history, timing) => pipeline.runReplanStep(ctx, signal, history, RULES, timing),
+    },
+    {
+      name: "chapter Replan",
+      trigger: "chapter",
+      run: (ctx, signal, history, timing) =>
+        pipeline.runChapterReplanStep(ctx, signal, history, RULES, timing),
+    },
+    {
+      name: "Story Plan",
+      trigger: "story",
+      run: (ctx, signal, history, timing) => pipeline.runStoryPlanStep(ctx, signal, history, RULES, timing),
+    },
+  ];
+}
+
+test("Plan-family initial fit throws propagate before try while fit and generation failures fall back", async (t) => {
+  const host = await createHost(t, { "conn-1": {} });
+  const created = await createCampaign(host);
+  const campaign = created.campaign;
+  const pipeline = new TurnPipeline({
+    store: null,
+    queue: null,
+    jobs: null,
+    languageModels: null,
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    now: () => NOW,
+    uuid: () => "00000000-0000-4000-8000-000000000001",
+    nextSeed: () => "0123456789abcdef0123456789abcdef",
+  });
+  const steps = planBoundarySteps(pipeline);
+  const signal = new AbortController().signal;
+  const boom = new Error("unexpected preparation failure");
+
+  const budgetThrowModel = {
+    get maxContext() {
+      throw boom;
+    },
+    maxOutputTokens: 8192,
+  };
+  for (const step of steps) {
+    const { ctx, history } = planBoundaryContext(campaign, budgetThrowModel);
+    const timing = { startedAt: null };
+    await assert.rejects(
+      step.run(ctx, signal, history, timing),
+      (error) => error === boom,
+      `${step.name}: budget throw escapes step`,
+    );
+    assert.equal(timing.startedAt, null, `${step.name}: budget throw starts no timing`);
+  }
+
+  for (const step of steps) {
+    const fitThrowCampaign = {
+      ...campaign,
+      get premise() {
+        throw boom;
+      },
+    };
+    const model = {
+      name: "Fake",
+      model: "fake",
+      maxContext: 64_000,
+      maxOutputTokens: 8192,
+    };
+    const { ctx, history } = planBoundaryContext(fitThrowCampaign, model);
+    const timing = { startedAt: null };
+    await assert.rejects(
+      step.run(ctx, signal, history, timing),
+      (error) => error === boom,
+      `${step.name}: initial fit throw escapes step`,
+    );
+    assert.equal(timing.startedAt, null, `${step.name}: initial fit throw starts no timing`);
+  }
+
+  const passThroughFit = (messages, options) => ({
+    messages,
+    maxTokens: options?.maxTokens ?? 1,
+    estimatedTokensBefore: 10,
+    estimatedTokensAfter: 10,
+    trimmed: false,
+  });
+  let tinyChatCalls = 0;
+  const tinyModel = {
+    name: "Fake",
+    model: "fake",
+    maxContext: 1000,
+    maxOutputTokens: 800,
+    fitContext: passThroughFit,
+    chatComplete: async () => {
+      tinyChatCalls += 1;
+      throw new Error("tiny context must not reach chatComplete");
+    },
+  };
+  for (const step of steps) {
+    const { ctx, history } = planBoundaryContext(campaign, tinyModel);
+    const timing = { startedAt: null };
+    if (step.trigger === "opening") {
+      await assert.rejects(
+        step.run(ctx, signal, history, timing),
+        (error) => error instanceof GenerationError && error.code === "capacity",
+      );
+    } else {
+      const result = await step.run(ctx, signal, history, timing);
+      assert.equal(result.planCall.status, "failed", step.name);
+      assert.equal(result.planCall.trigger, step.trigger, step.name);
+      assert.equal(result.planCall.failureCode, "capacity", step.name);
+      assert.equal(result.planCall.model, null, step.name);
+      if (step.trigger === "no_thread") {
+        assert.equal(result.planOption.mode, "replan_failed");
+        assert.equal(result.chapterReplanCopy, null);
+      } else {
+        assert.equal(result.chapterReplanCopy.mode, "failed", step.name);
+      }
+    }
+    assert.equal(timing.startedAt, null, `${step.name}: capacity fit starts no timing`);
+  }
+  assert.equal(tinyChatCalls, 0, "initial fit failures make no model calls");
+
+  const chatCallsByName = new Map();
+  for (const step of steps) {
+    const model = {
+      name: "Fake",
+      model: "fake",
+      maxContext: 64_000,
+      maxOutputTokens: 8192,
+      fitContext: passThroughFit,
+      chatComplete: async () => {
+        chatCallsByName.set(step.name, (chatCallsByName.get(step.name) ?? 0) + 1);
+        throw new Error("provider offline");
+      },
+    };
+    const { ctx, history } = planBoundaryContext(campaign, model);
+    const timing = { startedAt: null };
+    if (step.trigger === "opening") {
+      await assert.rejects(
+        step.run(ctx, signal, history, timing),
+        (error) => error instanceof GenerationError && error.code === "provider_error",
+      );
+    } else {
+      const result = await step.run(ctx, signal, history, timing);
+      assert.equal(result.planCall.status, "failed", step.name);
+      assert.equal(result.planCall.failureCode, "provider_error", step.name);
+      assert.ok(result.planCall.model !== null, `${step.name}: generation failure keeps model metrics`);
+    }
+    assert.equal(timing.startedAt, NOW, `${step.name}: timing started`);
+    assert.equal(chatCallsByName.get(step.name), 1, `${step.name}: one model call before failure`);
   }
 });

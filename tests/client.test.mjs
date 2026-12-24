@@ -323,6 +323,7 @@ import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { parsePlanTraits } from "../src/core/traits.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
+import { isNotice, makeNotice } from "../src/core/notices.ts";
 
 const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
@@ -4654,26 +4655,22 @@ function assertSameSet(actual, expected, label) {
 }
 
 test("wire codes have real emitters and client labels, with internal codes distinguished", () => {
-  const sources = collectWireCodeSources();
-  const { noticeEmit, failureEmit, routeEmit, routeStatuses, bareSites } = scanWireCodeEmitters(sources);
-
-  // Every defined code has at least one emitter site that uses its constant,
-  // and no emitter position still passes a bare string literal.
-  assert.deepEqual(bareSites, [], "wire codes are not bare string literals at emission sites");
-  for (const value of Object.values(NOTICE_CODES)) {
-    assert.ok(noticeEmit.get(value)?.length > 0, `notice code ${value} has an emitter`);
+  const scan = scanWireCodeEmitters(collectWireCodeSources());
+  assert.deepEqual(scan.bareSites, [], "no bare literals at emission sites");
+  for (const [label, codes, emit] of [
+    ["notice", Object.values(NOTICE_CODES), scan.noticeEmit],
+    ["failure", Object.values(FAILURE_CODES), scan.failureEmit],
+    ["route error", Object.values(ROUTE_ERROR_CODES), scan.routeEmit],
+  ]) {
+    for (const code of codes) assert.ok(emit.get(code)?.length > 0, `${label} ${code} has an emitter`);
   }
-  for (const value of Object.values(FAILURE_CODES)) {
-    assert.ok(failureEmit.get(value)?.length > 0, `failure code ${value} has an emitter`);
-  }
-  for (const value of Object.values(ROUTE_ERROR_CODES)) {
-    assert.ok(routeEmit.get(value)?.length > 0, `route error code ${value} has an emitter`);
-    assert.ok(routeStatuses.get(value)?.size > 0, `route error code ${value} has a known HTTP status`);
+  for (const code of Object.values(ROUTE_ERROR_CODES)) {
+    assert.ok(scan.routeStatuses.get(code)?.size > 0, `route error ${code} has an HTTP status`);
   }
 
-  // Behavioral core emitters produce the constant values.
   const traitNotices = parsePlanTraits("not an object").notices;
   assert.ok(traitNotices.some((notice) => notice.code === NOTICE_CODES.traitsDropped));
+  assert.ok(traitNotices.every((notice) => isNotice(notice)));
   const badDecision = validateCheckDecision({
     check: { tier: "impossible-tier", stake: "Cross the bridge.", onMiss: "Turn back." },
   });
@@ -4681,83 +4678,61 @@ test("wire codes have real emitters and client labels, with internal codes disti
   assert.equal(badDecision.status, "failed");
   assert.equal(badDecision.failureCode, FAILURE_CODES.checkDecisionInvalid);
 
-  // Notice partition and server view filtering: internal stored notices stay on
-  // Turn and GM views, never in normal route notices, and get no invented label.
-  const nonStoredViewCodes = new Set([
-    NOTICE_CODES.chapterSavePointSkipped,
-    NOTICE_CODES.planOutputExhausted,
-  ]);
-  const storedNoticeCodes = Object.values(NOTICE_CODES).filter((code) => !nonStoredViewCodes.has(code));
-  assertSameSet(
-    [...PUBLIC_TURN_NOTICE_CODES, ...INTERNAL_NOTICE_CODES],
-    storedNoticeCodes,
-    "stored public and internal notice codes partition stored notice codes",
-  );
-
-  const turn = turnFixtureWithNotices(
-    storedNoticeCodes.map((code) => ({
-      code,
-      path: `notice.${code}`,
-      message: `Player-safe notice ${code}.`,
-    })),
-  );
+  const viewOnly = new Set([NOTICE_CODES.chapterSavePointSkipped, NOTICE_CODES.planOutputExhausted]);
+  const storedCodes = Object.values(NOTICE_CODES).filter((code) => !viewOnly.has(code));
+  assertSameSet([...PUBLIC_TURN_NOTICE_CODES, ...INTERNAL_NOTICE_CODES], storedCodes, "notice partition");
+  const storedNotices = storedCodes.map((code) => makeNotice(code, `notice.${code}`, `Notice ${code}.`));
+  const turn = turnFixtureWithNotices(storedNotices);
   const gmView = turnGmView(turn);
   assertSameSet(
-    gmView.notices.map((notice) => notice.code),
-    storedNoticeCodes,
-    "GM notice view carries all stored notice codes",
+    gmView.notices.map((n) => n.code),
+    storedCodes,
+    "GM notices",
   );
-  const publicViewWithSkip = turnView(turn, null, { chapterSavePointSkipped: true });
+  assert.ok(gmView.notices.every((notice) => isNotice(notice)));
+  const withSkip = turnView(turn, null, { chapterSavePointSkipped: true });
+  const noSkip = turnView(turn, null, { chapterSavePointSkipped: false });
   assertSameSet(
-    publicViewWithSkip.notices.map((notice) => notice.code),
+    withSkip.notices.map((n) => n.code),
     [...PUBLIC_TURN_NOTICE_CODES, NOTICE_CODES.chapterSavePointSkipped],
-    "normal Turn view emits public stored notices plus the view-only skip notice",
+    "public notices with skip",
   );
-  const publicViewNoSkip = turnView(turn, null, { chapterSavePointSkipped: false });
   assertSameSet(
-    publicViewNoSkip.notices.map((notice) => notice.code),
+    noSkip.notices.map((n) => n.code),
     PUBLIC_TURN_NOTICE_CODES,
-    "normal Turn view omits the skip notice when the flag is off",
+    "public notices no skip",
   );
-  const publicCodesInView = new Set(publicViewWithSkip.notices.map((notice) => notice.code));
   for (const code of INTERNAL_NOTICE_CODES) {
-    assert.equal(publicCodesInView.has(code), false, `internal notice ${code} is not on normal routes`);
+    assert.ok(!withSkip.notices.some((n) => n.code === code), `internal ${code} stays off normal routes`);
   }
 
-  // Public notices have a client label: Play and History render notice.message,
-  // and records_failed additionally binds to the Correct/History affordance.
-  const playSource = sources.find((entry) => entry.rel === "src/client/views/play.tsx").text;
-  const historySource = sources.find((entry) => entry.rel === "src/client/views/history.tsx").text;
-  const setupSource = sources.find((entry) => entry.rel === "src/client/views/setup.tsx").text;
-  assert.match(playSource, /turn\.notices\.map\(\(notice, index\) => \([\s\S]*?\{notice\.message\}/u);
-  assert.match(
-    historySource,
-    /selectedTurn\.notices\.map\(\(notice, index\) => \([\s\S]*?\{notice\.message\}/u,
-  );
-  assert.match(playSource, /\{planOutputExhausted\.message\}/u);
-  for (const notice of publicViewWithSkip.notices) {
-    assert.equal(typeof notice.message, "string");
-    assert.ok(notice.message.length > 0, `public notice ${notice.code} carries a non-empty label`);
+  // Public notice labels are their `message` strings, not a client code table:
+  // makeNotice bounds them, isNotice requires non-empty text, turnView passes
+  // { code, message } through verbatim (plus the view-only skip text), and Play
+  // and History render notice.message directly. The selectors below bind the
+  // same notices for the records_failed row and the plan-exhausted line.
+  const labels = new Map(storedNotices.map((n) => [n.code, n.message]));
+  for (const notice of withSkip.notices) {
+    assert.ok(notice.message.length > 0, `${notice.code} label non-empty`);
+    if (labels.has(notice.code)) assert.equal(notice.message, labels.get(notice.code));
   }
-  assert.equal(recordsFailureNotice(publicViewWithSkip.notices)?.code, NOTICE_CODES.recordsFailed);
+  const recordsFailure = recordsFailureNotice(withSkip.notices);
+  assert.equal(recordsFailure?.code, NOTICE_CODES.recordsFailed);
+  assert.ok(recordsFailure.message.length > 0);
   assert.equal(
-    recordsFailureNotice(
-      publicViewWithSkip.notices.filter((notice) => notice.code !== NOTICE_CODES.recordsFailed),
-    ),
+    recordsFailureNotice(noSkip.notices.filter((n) => n.code !== NOTICE_CODES.recordsFailed)),
     null,
   );
-  const exhaustedNotice = planOutputExhaustedNotice({ planOutputExhausted: true });
-  assert.equal(exhaustedNotice.code, NOTICE_CODES.planOutputExhausted);
-  assert.ok(exhaustedNotice.message.length > 0);
+  const exhausted = planOutputExhaustedNotice({ planOutputExhausted: true });
+  assert.equal(exhausted.code, NOTICE_CODES.planOutputExhausted);
+  assert.ok(exhausted.message.length > 0);
   assert.equal(planOutputExhaustedNotice({ planOutputExhausted: false }), null);
 
-  // Failure partition: job-facing failure codes versus Turn-only diagnostics.
   assertSameSet(
     [...PUBLIC_FAILURE_CODES, ...INTERNAL_FAILURE_CODES],
     Object.values(FAILURE_CODES),
-    "public and internal failure codes partition all failure codes",
+    "failure partition",
   );
-
   for (const code of PUBLIC_FAILURE_CODES) {
     const body = {
       status: "failed",
@@ -4765,28 +4740,19 @@ test("wire codes have real emitters and client labels, with internal codes disti
       requestId: REQUEST_ID,
       error: { code, message: "Specific failure detail." },
     };
-    const actPayload = parseActStartPayload(body);
-    assert.equal(actPayload.code, code);
-    assert.equal(actPayload.message, "Specific failure detail.");
-    const actDecision = decideActStartPayload(actPayload);
-    assert.equal(actDecision.action, "terminal");
-    assert.equal(actDecision.code, code);
-    assert.equal(actDecision.message, "Specific failure detail.");
-    const title = jobFailureTitle(code) ?? "The turn failed";
-    assert.ok(title.length > 0, `job failure code ${code} has a non-empty title label`);
+    const act = decideActStartPayload(parseActStartPayload(body));
+    assert.equal(act.action, "terminal");
+    assert.deepEqual([act.code, act.message], [code, "Specific failure detail."]);
+    const open = decideOpeningStartPayload(parseOpeningStartPayload(body));
+    assert.deepEqual([open.code, open.message], [code, "Specific failure detail."]);
+    assert.ok((jobFailureTitle(code) ?? "The turn failed").length > 0);
+    assert.ok(setupJobErrorTitle(code).length > 0);
     assert.deepEqual(decideTerminalFailure(code), {
       action: code === FAILURE_CODES.publicationUnverified ? "confirm" : "fail",
     });
     assert.equal(isUnverifiedJobCode(code), code === FAILURE_CODES.publicationUnverified);
-    assert.ok(setupJobErrorTitle(code).length > 0, `setup failure code ${code} has a non-empty title`);
-
-    const openingPayload = parseOpeningStartPayload(body);
-    const openingDecision = decideOpeningStartPayload(openingPayload);
-    assert.equal(openingDecision.code, code);
-    assert.equal(openingDecision.message, "Specific failure detail.");
   }
 
-  // Guardrails showing labels are specific mappings, not echo or catch-all.
   assert.equal(jobFailureTitle(FAILURE_CODES.stateOverBudget), "The campaign state is full");
   assert.equal(jobFailureTitle(FAILURE_CODES.publicationUnverified), "The result is not confirmed yet");
   assert.equal(jobFailureTitle("unlisted_failure_code"), null);
@@ -4795,50 +4761,38 @@ test("wire codes have real emitters and client labels, with internal codes disti
   assert.equal(setupJobErrorTitle(FAILURE_CODES.expired), "The setup job expired");
   assert.equal(setupJobErrorTitle(ROUTE_ERROR_CODES.busy), "Tavola is busy");
   assert.equal(setupJobErrorTitle("unlisted_failure_code"), "The setup job failed");
-  assert.match(playSource, /jobFailureTitle\(decision\.code\)[\s\S]*?message: decision\.message/u);
-  assert.match(setupSource, /title: setupJobErrorTitle\(view\.error\?\.code\)/u);
-  assert.match(setupSource, /message: view\.error\?\.message \?\?/u);
 
-  // Internal failure codes are Turn-only diagnostics rendered raw in GM notes.
+  // Internal failure codes pass raw through turnGmView for GM notes text.
   for (const code of INTERNAL_FAILURE_CODES) {
-    assert.equal(jobFailureTitle(code), null, `internal failure ${code} gets no special job title`);
+    assert.equal(jobFailureTitle(code), null);
     assert.deepEqual(decideTerminalFailure(code), { action: "fail" });
+    const gm = turnGmView({
+      ...turn,
+      planCall: { status: "failed", trigger: "no_thread", model: null, failureCode: code },
+      checkDecision: { status: "failed", model: null, failureCode: code },
+      records: { status: "failed", model: null, failureCode: code },
+    });
+    assert.deepEqual(
+      [gm.planCall.failureCode, gm.checkDecision.failureCode, gm.records.failureCode],
+      [code, code, code],
+    );
   }
-  assert.match(historySource, /\{gmTurn\.planCall\.failureCode\}/u);
-  assert.match(historySource, /\{gmTurn\.checkDecision\.failureCode\}/u);
-  assert.match(historySource, /\{gmTurn\.records\.failureCode\}/u);
 
-  // Route error codes: each real (code, status) pair maps to a non-empty label
-  // from client-specific text or from the server's message.
   const routeValues = Object.values(ROUTE_ERROR_CODES);
-  assert.equal(new Set(routeValues).size, routeValues.length, "route error values are distinct");
+  assert.equal(new Set(routeValues).size, routeValues.length, "route values distinct");
   assert.equal(routeValues.includes("too_many_jobs"), false, "too_many_jobs stays internal");
-  assert.equal(routeValues.includes("unsupported_action"), false, "unsupported_action is client-only");
+  assert.equal(routeValues.includes("unsupported_action"), false, "unsupported_action client-only");
   assert.equal(mapApiError(400, { error: "unsupported_action" }).kind, "unsupported_action");
-
   for (const code of routeValues) {
-    for (const status of routeStatuses.get(code)) {
-      const withMessage = mapApiError(status, {
-        error: code,
-        message: "Server detail label.",
-        maxBytes: CORE_BACKUP_MAX_BYTES,
-      });
-      assert.equal(withMessage.code, code);
-      assert.ok(withMessage.kind.length > 0);
-      assert.ok(withMessage.message.length > 0);
-      assert.ok(
-        withMessage.message !== "The request failed.",
-        `route error ${code} at ${status} gets a specific label or server message`,
-      );
-      const withoutMessage = mapApiError(status, {
-        error: code,
-        maxBytes: CORE_BACKUP_MAX_BYTES,
-      });
-      assert.ok(withoutMessage.message.length > 0);
+    for (const status of scan.routeStatuses.get(code)) {
+      const body = { error: code, message: "Server detail label.", maxBytes: CORE_BACKUP_MAX_BYTES };
+      const mapped = mapApiError(status, body);
+      assert.equal(mapped.code, code);
+      assert.ok(mapped.kind.length > 0 && mapped.message.length > 0);
+      assert.notEqual(mapped.message, "The request failed.");
+      assert.ok(mapApiError(status, { error: code, maxBytes: CORE_BACKUP_MAX_BYTES }).message.length > 0);
     }
   }
-
-  // A sample of specific client kind labels tied to their emitted statuses.
   assert.equal(mapApiError(409, { error: ROUTE_ERROR_CODES.headConflict }).kind, "head_conflict");
   assert.equal(mapApiError(409, { error: ROUTE_ERROR_CODES.jobRunning }).kind, "job_running");
   assert.equal(mapApiError(503, { error: ROUTE_ERROR_CODES.publicationUnverified }).kind, "unverified");

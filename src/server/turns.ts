@@ -2700,25 +2700,43 @@ export class TurnPipeline {
     return ctx.planModel;
   }
 
-  // Shared Plan-family output-cap, prompt-budget, fit, timing, and
-  // generateWithRepair wiring. An initial fit failure returns { ok: false }
-  // before timing starts so each caller applies its own capacity policy.
-  // Generation errors (including repair-fit capacity and cancellation) throw
-  // unchanged so callers keep their distinct failure and fallback behavior.
-  private async generatePlanFamilyCall<TValue>(options: {
-    ctx: ModelJobContext;
-    planModel: CapabilityResolvedLanguageModel;
-    signal: AbortSignal;
-    timing: TimingState;
-    fit: (fitOptions: PromptBuildOptions) => PromptFitResult;
-    parse: (raw: unknown) => { ok: true; value: TValue } | { ok: false; errors: ValidationIssue[] };
-  }): Promise<{ ok: true; value: TValue; modelInfo: TurnModelInfo } | { ok: false }> {
-    const { ctx, planModel, signal, timing, fit, parse } = options;
+  // Shared Plan-family budget and initial prompt fit. Callers run this before
+  // their try blocks so an unexpected throw here still fails the job. An
+  // initial fit failure returns { ok: false } before timing starts.
+  private preparePlanFamilyPrompt(
+    planModel: CapabilityResolvedLanguageModel,
+    timing: TimingState,
+    fit: (fitOptions: PromptBuildOptions) => PromptFitResult,
+  ):
+    | {
+        ok: true;
+        outputTokenCap: number;
+        maxTokens: number;
+        fitted: Extract<PromptFitResult, { ok: true }>;
+      }
+    | { ok: false } {
     const outputTokenCap = planOutputTokenCap(planModel);
     const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const fitted = fit({ maxTokens });
     if (!fitted.ok) return { ok: false };
     if (timing.startedAt === null) timing.startedAt = this.now();
+    return { ok: true, outputTokenCap, maxTokens, fitted };
+  }
+
+  // Shared Plan-family generateWithRepair wiring. Generation errors (including
+  // repair-fit capacity and cancellation) throw unchanged so callers keep their
+  // own failure and fallback behavior inside their try blocks.
+  private async generatePlanFamilyCall<TValue>(options: {
+    ctx: ModelJobContext;
+    planModel: CapabilityResolvedLanguageModel;
+    signal: AbortSignal;
+    outputTokenCap: number;
+    maxTokens: number;
+    fitted: Extract<PromptFitResult, { ok: true }>;
+    fit: (fitOptions: PromptBuildOptions) => PromptFitResult;
+    parse: (raw: unknown) => { ok: true; value: TValue } | { ok: false; errors: ValidationIssue[] };
+  }): Promise<{ value: TValue; modelInfo: TurnModelInfo }> {
+    const { ctx, planModel, signal, outputTokenCap, maxTokens, fitted, fit, parse } = options;
     const outcome = await generateWithRepair<TValue>({
       model: planModel,
       signal,
@@ -2747,7 +2765,6 @@ export class TurnPipeline {
       },
     });
     return {
-      ok: true,
       value: outcome.result,
       modelInfo: modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput),
     };
@@ -2760,12 +2777,17 @@ export class TurnPipeline {
   ): Promise<PlanStepResult> {
     const planModel = this.requirePlanModel(ctx);
     const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
+    const fit = (fitOptions: PromptBuildOptions) => fitPlanMessages(input, fitOptions);
+    const prepared = this.preparePlanFamilyPrompt(planModel, timing, fit);
+    if (!prepared.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
     const run = await this.generatePlanFamilyCall<PlanCallValue>({
       ctx,
       planModel,
       signal,
-      timing,
-      fit: (fitOptions) => fitPlanMessages(input, fitOptions),
+      outputTokenCap: prepared.outputTokenCap,
+      maxTokens: prepared.maxTokens,
+      fitted: prepared.fitted,
+      fit,
       parse: (raw) => {
         const parsed: PlanSalvageResult = parsePlanResponse(raw, {
           pitch: ctx.campaign.openingPlan,
@@ -2784,7 +2806,6 @@ export class TurnPipeline {
         };
       },
     });
-    if (!run.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
     const draft = run.value.draft;
     return {
       info: { status: "created", trigger: "opening", model: run.modelInfo, failureCode: null },
@@ -2896,13 +2917,18 @@ export class TurnPipeline {
       chapterReplanCopy: null,
     });
     const planModel = this.requirePlanModel(ctx);
+    const fit = (fitOptions: PromptBuildOptions) => fitReplanMessages(input, fitOptions);
+    const prepared = this.preparePlanFamilyPrompt(planModel, timing, fit);
+    if (!prepared.ok) return failed(FAILURE_CODES.capacity, null);
     try {
       const run = await this.generatePlanFamilyCall<ReplanCallValue>({
         ctx,
         planModel,
         signal,
-        timing,
-        fit: (fitOptions) => fitReplanMessages(input, fitOptions),
+        outputTokenCap: prepared.outputTokenCap,
+        maxTokens: prepared.maxTokens,
+        fitted: prepared.fitted,
+        fit,
         parse: (raw) => {
           const parsed = parseReplanResponse(raw, {
             plan: parentPlan,
@@ -2917,7 +2943,6 @@ export class TurnPipeline {
           return { ok: true, value: { application: parsed.application } };
         },
       });
-      if (!run.ok) return failed(FAILURE_CODES.capacity, null);
       return {
         planCall: { status: "replanned", trigger, model: run.modelInfo, failureCode: null },
         planOption: { mode: "replan", application: run.value.application },
@@ -3033,13 +3058,18 @@ export class TurnPipeline {
       };
     };
     const planModel = this.requirePlanModel(ctx);
+    const fit = (fitOptions: PromptBuildOptions) => fitChapterReplanMessages(input, fitOptions);
+    const prepared = this.preparePlanFamilyPrompt(planModel, timing, fit);
+    if (!prepared.ok) return failed(FAILURE_CODES.capacity, null);
     try {
       const run = await this.generatePlanFamilyCall<ChapterReplanCallValue>({
         ctx,
         planModel,
         signal,
-        timing,
-        fit: (fitOptions) => fitChapterReplanMessages(input, fitOptions),
+        outputTokenCap: prepared.outputTokenCap,
+        maxTokens: prepared.maxTokens,
+        fitted: prepared.fitted,
+        fit,
         parse: (raw) => {
           const parsed = parseChapterReplanResponse(raw, {
             plan: parentPlan,
@@ -3052,7 +3082,6 @@ export class TurnPipeline {
           return { ok: true, value: { application: parsed.application } };
         },
       });
-      if (!run.ok) return failed(FAILURE_CODES.capacity, null);
       const application = run.value.application;
       const { pressureCreate, pressureNotice } = this.resolvePlanPressure(
         ctx,
@@ -3217,13 +3246,18 @@ export class TurnPipeline {
       };
     };
     const planModel = this.requirePlanModel(ctx);
+    const fit = (fitOptions: PromptBuildOptions) => fitStoryPlanMessages(input, fitOptions);
+    const prepared = this.preparePlanFamilyPrompt(planModel, timing, fit);
+    if (!prepared.ok) return failed(FAILURE_CODES.capacity, null);
     try {
       const run = await this.generatePlanFamilyCall<StoryPlanCallValue>({
         ctx,
         planModel,
         signal,
-        timing,
-        fit: (fitOptions) => fitStoryPlanMessages(input, fitOptions),
+        outputTokenCap: prepared.outputTokenCap,
+        maxTokens: prepared.maxTokens,
+        fitted: prepared.fitted,
+        fit,
         parse: (raw) => {
           const parsed = parseStoryPlanResponse(raw, {
             plan: parentPlan,
@@ -3236,7 +3270,6 @@ export class TurnPipeline {
           return { ok: true, value: { application: parsed.application } };
         },
       });
-      if (!run.ok) return failed(FAILURE_CODES.capacity, null);
       const application = run.value.application;
       const { pressureCreate, pressureNotice } = this.resolvePlanPressure(
         ctx,
