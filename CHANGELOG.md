@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Core modules now hold single copies of limits, ID patterns, wire codes, and status predicates.
+- Server, parser, test, and build scripts now share common helpers. Prompt text, save version 14, and backup format 14 do not change.
+- Fixed correction character counting. Corrections now count characters like the rest of Tavola. An emoji in a correction field counts as one character, not two.
+
 ## 0.3.0-beta.10
 
 Chapters now close when the story stalls, even with a companion present. This beta also raises the decision stake and miss text limit.

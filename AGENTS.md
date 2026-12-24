@@ -34,6 +34,16 @@ Keep the platform proof free of private paths, private addresses, credentials, a
 - `tests/`: Node test runner suites for pure code, client logic, build output, and the fake host facade.
 - `assets/`: local package icons.
 
+## Codebase reference
+
+See [CONTRIBUTING.md](CONTRIBUTING.md#codebase-reference) for developer reference on limits, data flow, prompts, tests, and validators:
+
+- [Limits, ID patterns, and shared values](CONTRIBUTING.md#limits-id-patterns-and-shared-values): units, limit tables, ID patterns, and wire codes.
+- [How a record field flows](CONTRIBUTING.md#how-a-record-field-flows): the path from Records parse to the client Campaign view.
+- [Add or change a prompt rule](CONTRIBUTING.md#add-or-change-a-prompt-rule): classifier hooks, safety rule, length pins, and lab checks.
+- [Test file map](CONTRIBUTING.md#test-file-map): test files by area and the explicit test lists in `package.json`.
+- [Add a Turn invariant](CONTRIBUTING.md#add-a-turn-invariant): validator ownership and backup and regeneration checks.
+
 ## Architecture invariants
 
 - The client calls routes below `/api/tavola` with `credentials: "same-origin"` and the Engine CSRF header. It reads host props from `capabilityProps` and the `marinara-capability-props` event.
