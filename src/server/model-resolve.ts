@@ -1,4 +1,5 @@
 import { RESERVED_CONNECTION_IDS, type Campaign } from "../core/campaign.ts";
+import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import type {
   CapabilityLanguageModelHost,
   CapabilityResolvedLanguageModel,
@@ -27,7 +28,7 @@ export async function resolveNarratorConnection(
       result: {
         status: 400,
         body: {
-          error: "connection_missing",
+          error: ROUTE_ERROR_CODES.connectionMissing,
           message: "Choose a Narrator connection for this campaign.",
         },
       },
@@ -43,7 +44,7 @@ export async function resolveNarratorConnection(
       result: {
         status: 409,
         body: {
-          error: "connection_unavailable",
+          error: ROUTE_ERROR_CODES.connectionUnavailable,
           message: "The selected Narrator connection is not available. Choose another saved Connection.",
         },
       },
@@ -94,7 +95,7 @@ export async function resolveRoleModel(
       result: {
         status: 409,
         body: {
-          error: "connection_unavailable",
+          error: ROUTE_ERROR_CODES.connectionUnavailable,
           message: `The selected ${selection.role} connection is not available. Choose another saved Connection.`,
         },
       },

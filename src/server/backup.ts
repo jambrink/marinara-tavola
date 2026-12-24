@@ -1,4 +1,6 @@
+import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import {
+  BACKUP_ERROR_LIMIT,
   BACKUP_FORMAT,
   BACKUP_FORMAT_VERSION,
   BACKUP_LOST_TURN_IDS_MAX,
@@ -44,12 +46,10 @@ function isDuplicateError(error: unknown): boolean {
   return /unique|duplicate|constraint|already exists/i.test(message);
 }
 
-const BACKUP_ISSUE_LIMIT = 20;
-
 function backupIssues(
   errors: readonly { path: string; code: string }[],
 ): Array<{ path: string; code: string }> {
-  return errors.slice(0, BACKUP_ISSUE_LIMIT).map((entry) => ({
+  return errors.slice(0, BACKUP_ERROR_LIMIT).map((entry) => ({
     path: entry.path,
     code: entry.code,
   }));
@@ -57,28 +57,28 @@ function backupIssues(
 
 function safeIssueCodes(errors: readonly { code: string }[]): string {
   const codes = new Set<string>();
-  for (const entry of errors.slice(0, BACKUP_ISSUE_LIMIT)) codes.add(entry.code);
+  for (const entry of errors.slice(0, BACKUP_ERROR_LIMIT)) codes.add(entry.code);
   return [...codes].join(",");
 }
 
 function notReady(): RouteResult {
   return {
     status: 409,
-    body: { error: "not_ready", message: "This campaign is not ready to start." },
+    body: { error: ROUTE_ERROR_CODES.notReady, message: "This campaign is not ready to start." },
   };
 }
 
 function importFailed(): RouteResult {
   return {
     status: 500,
-    body: { error: "import_failed", message: "The campaign could not be imported." },
+    body: { error: ROUTE_ERROR_CODES.importFailed, message: "The campaign could not be imported." },
   };
 }
 
 function conflictResult(): RouteResult {
   return {
     status: 409,
-    body: { error: "conflict", message: "A campaign with this id already exists." },
+    body: { error: ROUTE_ERROR_CODES.conflict, message: "A campaign with this id already exists." },
   };
 }
 
@@ -88,18 +88,18 @@ export const BACKUP_UNSUPPORTED_NEWER_MESSAGE =
   "This backup was made with a newer Tavola and can't be imported into this version.";
 
 function notRemovable(message: string): RouteResult {
-  return { status: 409, body: { error: "not_removable", message } };
+  return { status: 409, body: { error: ROUTE_ERROR_CODES.notRemovable, message } };
 }
 
 function removeFailed(): RouteResult {
   return {
     status: 500,
-    body: { error: "remove_failed", message: "The campaign could not be removed. Try again." },
+    body: { error: ROUTE_ERROR_CODES.removeFailed, message: "The campaign could not be removed. Try again." },
   };
 }
 
 function backupUnsupported(message: string): RouteResult {
-  return { status: 400, body: { error: "backup_unsupported", message } };
+  return { status: 400, body: { error: ROUTE_ERROR_CODES.backupUnsupported, message } };
 }
 
 // Export, hidden import writing, interrupted-import cleanup, and Remove. Export,
@@ -142,7 +142,7 @@ export class BackupManager {
     const read = await this.store.readCampaignRecord(campaignId);
     if (!read.ok) {
       if (read.reason === "not_found") {
-        return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
       }
       return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, campaignId, read.reason));
     }
@@ -184,7 +184,7 @@ export class BackupManager {
       return {
         status: 409,
         body: {
-          error: "backup_incomplete",
+          error: ROUTE_ERROR_CODES.backupIncomplete,
           message: "The campaign backup is incomplete because some stored turns are missing or invalid.",
           lostTurnIds: lostTurnIds.slice(0, BACKUP_LOST_TURN_IDS_MAX),
           count: lostTurnIds.length,
@@ -208,7 +208,7 @@ export class BackupManager {
       return {
         status: 500,
         body: {
-          error: "backup_invalid",
+          error: ROUTE_ERROR_CODES.backupInvalid,
           message: "The campaign backup could not be validated.",
           issues: backupIssues(selfCheck.errors),
         },
@@ -222,7 +222,7 @@ export class BackupManager {
       return {
         status: 500,
         body: {
-          error: "backup_invalid",
+          error: ROUTE_ERROR_CODES.backupInvalid,
           message: "The campaign backup could not be validated.",
           issues: [],
         },
@@ -233,7 +233,7 @@ export class BackupManager {
       return {
         status: 413,
         body: {
-          error: "backup_too_large",
+          error: ROUTE_ERROR_CODES.backupTooLarge,
           message: "The campaign backup is too large to export.",
           bytes,
           maxBytes: this.maxBytes,
@@ -268,7 +268,7 @@ export class BackupManager {
       return {
         status: 400,
         body: {
-          error: "invalid_backup",
+          error: ROUTE_ERROR_CODES.invalidBackup,
           issues: backupIssues(validation.errors),
         },
       };
@@ -526,7 +526,7 @@ export class BackupManager {
       if (!marked) {
         return {
           status: 409,
-          body: { error: "conflict", message: "The campaign changed. Try again." },
+          body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
         };
       }
     }

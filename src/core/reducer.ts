@@ -1,3 +1,4 @@
+import { FAILURE_CODES, NOTICE_CODES } from "./codes.ts";
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
 import { codePointLength, truncateCodePoints } from "./canonical.ts";
 import { PLAYER_REF, PROBE_LIMITS, RNG_KEY_PATTERN, THREAD_ID_PATTERN } from "./limits.ts";
@@ -71,7 +72,6 @@ import {
   pressureFromDraft,
   isTerminalQuestStatus,
   threadLeftBehindMessage,
-  THREAD_LEFT_BEHIND_NOTICE_CODE,
   type PlanDraft,
   type ReplanApplication,
 } from "./plan.ts";
@@ -445,7 +445,7 @@ export function reduceSnapshotResponse(
   if (inputIssues.length > 0 || !rules) {
     return {
       ok: false,
-      code: "invalid_input",
+      code: FAILURE_CODES.invalidInput,
       failureCodes: inputIssues.map((entry) => entry.code),
       notices: boundNotices(notices),
       issues: inputIssues,
@@ -505,15 +505,17 @@ export function reduceSnapshotResponse(
   const isChapterReplanPressure = (pressure: WorldPressure): boolean =>
     chapterReplanPressureId !== null && pressure.id === chapterReplanPressureId;
   const reject = (path: string, code: string, message: string) => {
-    notices.push(makeNotice("operation_rejected", path, message));
+    notices.push(makeNotice(NOTICE_CODES.operationRejected, path, message));
     reducerIssues.push(issue(path, code, message));
   };
   const dropOptionalLink = (path: string) => {
-    notices.push(makeNotice("optional_ref_dropped", path, "An unknown optional reference was removed."));
+    notices.push(
+      makeNotice(NOTICE_CODES.optionalRefDropped, path, "An unknown optional reference was removed."),
+    );
     reducerIssues.push(issue(path, "optional_ref_unknown", "An unknown optional reference was removed."));
   };
   const dropModelItem = (path: string, message: string) => {
-    notices.push(makeNotice("records_item_dropped", path, message));
+    notices.push(makeNotice(NOTICE_CODES.recordsItemDropped, path, message));
   };
   const resolveOfferPressureLink = (source: CheckOffer): CheckOffer => {
     if (source.pressureId === undefined) return source;
@@ -521,7 +523,11 @@ export function reduceSnapshotResponse(
     if (linked && (linked.status === "active" || linked.status === "dormant")) return source;
     const { pressureId: _dropped, ...rest } = source;
     notices.push(
-      makeNotice("check_link_dropped", "checkDecision.pressureId", "An inactive pressure link was removed."),
+      makeNotice(
+        NOTICE_CODES.checkLinkDropped,
+        "checkDecision.pressureId",
+        "An inactive pressure link was removed.",
+      ),
     );
     reducerIssues.push(
       issue(
@@ -549,7 +555,7 @@ export function reduceSnapshotResponse(
         changes: { threadId: null },
         origin: "thread_closed",
       });
-      notices.push(makeNotice("thread_closed", `quests.${quest.id}`, message));
+      notices.push(makeNotice(NOTICE_CODES.threadClosed, `quests.${quest.id}`, message));
     }
   };
 
@@ -557,7 +563,7 @@ export function reduceSnapshotResponse(
     if (pressures.length >= rules.caps.pressures) {
       notices.push(
         makeNotice(
-          "chapter_pressure_limit",
+          NOTICE_CODES.chapterPressureLimit,
           "pressures",
           "The resolved pressure limit prevented a new chapter pressure.",
         ),
@@ -598,14 +604,14 @@ export function reduceSnapshotResponse(
     plan = built.plan;
     counters.thread = built.nextThreadCounter;
     if (opening.salvageSummary) {
-      notices.push(makeNotice("plan_salvaged", "plan", opening.salvageSummary));
+      notices.push(makeNotice(NOTICE_CODES.planSalvaged, "plan", opening.salvageSummary));
     }
     const pressureDraft = opening.draft.pressures[0];
     if (pressureDraft !== undefined) {
       if (pressures.length >= rules.caps.pressures) {
         notices.push(
           makeNotice(
-            "lead_cap_skipped",
+            NOTICE_CODES.leadCapSkipped,
             "pressures",
             "The pressure cap prevented opening pressure creation.",
           ),
@@ -643,7 +649,7 @@ export function reduceSnapshotResponse(
       if (pressures.length >= rules.caps.pressures) {
         notices.push(
           makeNotice(
-            "lead_cap_skipped",
+            NOTICE_CODES.leadCapSkipped,
             "pressures",
             "The pressure cap prevented opening pressure creation.",
           ),
@@ -664,7 +670,7 @@ export function reduceSnapshotResponse(
       for (const reinsertedId of application.reinsertedIds) {
         notices.push(
           makeNotice(
-            "replan_thread_restored",
+            NOTICE_CODES.replanThreadRestored,
             "plan.threads",
             `Replan omission restored thread ${reinsertedId}.`,
           ),
@@ -705,11 +711,13 @@ export function reduceSnapshotResponse(
       }
       if (copy.pressureCreate !== null) addPressureCreate(copy.pressureCreate);
       if (copy.pressureNotice === "missing") {
-        notices.push(makeNotice("chapter_pressure_missing", "planCall", "The chapter has no pressure."));
+        notices.push(
+          makeNotice(NOTICE_CODES.chapterPressureMissing, "planCall", "The chapter has no pressure."),
+        );
       } else if (copy.pressureNotice === "limit") {
         notices.push(
           makeNotice(
-            "chapter_pressure_limit",
+            NOTICE_CODES.chapterPressureLimit,
             "pressures",
             "The resolved pressure limit prevented a new chapter pressure.",
           ),
@@ -723,7 +731,7 @@ export function reduceSnapshotResponse(
         const outcome = copy.dropped.find((entry) => entry.id === thread.id)?.outcome ?? null;
         notices.push(
           makeNotice(
-            THREAD_LEFT_BEHIND_NOTICE_CODE,
+            NOTICE_CODES.threadLeftBehind,
             `plan.threads.${thread.id}`,
             threadLeftBehindMessage(thread.title, outcome),
           ),
@@ -732,7 +740,7 @@ export function reduceSnapshotResponse(
     } else if (copy.mode === "promote") {
       notices.push(
         makeNotice(
-          "chapter_replan_failed",
+          NOTICE_CODES.chapterReplanFailed,
           "planCall",
           "The chapter Replan failed. A side thread was promoted to main.",
         ),
@@ -742,7 +750,7 @@ export function reduceSnapshotResponse(
       if (storyEnded(plan)) {
         notices.push(
           makeNotice(
-            "story_plan_failed",
+            NOTICE_CODES.storyPlanFailed,
             "planCall",
             "The new story plan failed. The next attempt waits for the normal gap.",
           ),
@@ -750,7 +758,7 @@ export function reduceSnapshotResponse(
       } else {
         notices.push(
           makeNotice(
-            "chapter_replan_failed",
+            NOTICE_CODES.chapterReplanFailed,
             "planCall",
             "The chapter Replan failed. The next attempt waits for the normal gap.",
           ),
@@ -855,7 +863,7 @@ export function reduceSnapshotResponse(
       ) {
         return {
           ok: false,
-          code: "invalid_input",
+          code: FAILURE_CODES.invalidInput,
           failureCodes: ["roll.copy_mismatch"],
           notices: boundNotices(notices),
           issues: [issue("roll", "roll.copy_mismatch", "A regenerated act roll must match its copied roll.")],
@@ -1266,7 +1274,7 @@ export function reduceSnapshotResponse(
     if (factCapClosedIds.length > 0) {
       notices.push(
         makeNotice(
-          "fact_cap_recycled",
+          NOTICE_CODES.factCapRecycled,
           "facts",
           `Closed ${factCapClosedIds.length} old facts to make room for new ones.`,
         ),
@@ -1286,7 +1294,9 @@ export function reduceSnapshotResponse(
             dropOptionalLink(`changes.scene.present[${entryIndex}]`);
           }
         });
-        if (present.length > 12) present = present.slice(0, 12);
+        if (present.length > PROBE_LIMITS.scenePresentMax) {
+          present = present.slice(0, PROBE_LIMITS.scenePresentMax);
+        }
       }
       const sceneOp: ValidatedSceneChange = {
         location: response.changes.scene.location,
@@ -1306,7 +1316,7 @@ export function reduceSnapshotResponse(
           if (next === null) {
             notices.push(
               makeNotice(
-                "time_invalid",
+                NOTICE_CODES.timeInvalid,
                 "changes.scene.time",
                 "The time change passed Day 9999 and was dropped.",
               ),
@@ -1356,7 +1366,7 @@ export function reduceSnapshotResponse(
     if (openQuestCount() >= rules.caps.openQuests) {
       notices.push(
         makeNotice(
-          "lead_cap_skipped",
+          NOTICE_CODES.leadCapSkipped,
           "quests",
           "The open quest cap prevented a fallback Lead; no record was evicted.",
         ),
@@ -1452,7 +1462,7 @@ export function reduceSnapshotResponse(
         closedRaw = closedRaw.filter((id) => id !== currentMainId);
         notices.push(
           makeNotice(
-            "main_close_ignored",
+            NOTICE_CODES.mainCloseIgnored,
             "records.closedThreads",
             "Records closed the main thread before its turn. The close was ignored.",
           ),
@@ -1462,7 +1472,7 @@ export function reduceSnapshotResponse(
         plan.mainConclusionDue = true;
         notices.push(
           makeNotice(
-            "main_conclusion_due",
+            NOTICE_CODES.mainConclusionDue,
             "records.closedThreads",
             "Records closed the main thread at the turn. The conclusion is due on the next main beat.",
           ),
@@ -1491,7 +1501,7 @@ export function reduceSnapshotResponse(
     if (mainCloseIgnored) {
       notices.push(
         makeNotice(
-          "main_close_ignored",
+          NOTICE_CODES.mainCloseIgnored,
           "records.closedThreads",
           actLeavesPausedCheck
             ? "Records closed the main thread while a check is pending. The close was ignored."
@@ -1506,7 +1516,7 @@ export function reduceSnapshotResponse(
     if (ignoredSides.length > 0) {
       notices.push(
         makeNotice(
-          "side_close_ignored",
+          NOTICE_CODES.sideCloseIgnored,
           "records.closedThreads",
           "Records closed a side thread. The close was ignored.",
         ),
@@ -1519,7 +1529,7 @@ export function reduceSnapshotResponse(
     if (worldResolvesClosed.length > 0) {
       notices.push(
         makeNotice(
-          "world_resolves",
+          NOTICE_CODES.worldResolves,
           "plan.threads",
           "The world resolved the main thread without the player character.",
         ),
@@ -1675,7 +1685,7 @@ export function reduceSnapshotResponse(
   if (closedSceneFactIds.length > 0) {
     notices.push(
       makeNotice(
-        "scene_facts_closed",
+        NOTICE_CODES.sceneFactsClosed,
         "facts",
         `Closed ${closedSceneFactIds.length} scene fact${closedSceneFactIds.length === 1 ? "" : "s"} automatically.`,
       ),
@@ -1805,7 +1815,11 @@ export function reduceSnapshotResponse(
       }
       if (closedClues > 0) {
         notices.push(
-          makeNotice("chapter_facts_closed", "facts", `Closed ${closedClues} clue facts at the chapter end.`),
+          makeNotice(
+            NOTICE_CODES.chapterFactsClosed,
+            "facts",
+            `Closed ${closedClues} clue facts at the chapter end.`,
+          ),
         );
       }
       for (const pressure of pressures) {
@@ -1833,7 +1847,7 @@ export function reduceSnapshotResponse(
         }
         notices.push(
           makeNotice(
-            "chapter_pending_move_dropped",
+            NOTICE_CODES.chapterPendingMoveDropped,
             "pendingMove",
             "The pending pressure move was dropped because the chapter ended.",
           ),
@@ -1855,7 +1869,7 @@ export function reduceSnapshotResponse(
   if (options.kind === "opening" && scene.location.trim().length === 0) {
     return {
       ok: false,
-      code: "incomplete_opening",
+      code: FAILURE_CODES.incompleteOpening,
       failureCodes: ["no_scene_location"],
       notices: boundNotices(notices),
       issues: [],
@@ -1887,7 +1901,7 @@ export function reduceSnapshotResponse(
     const capFailure = validation.errors.some((entry) => entry.code.endsWith(".cap"));
     return {
       ok: false,
-      code: capFailure ? "snapshot_over_cap" : "invalid_input",
+      code: capFailure ? FAILURE_CODES.snapshotOverCap : FAILURE_CODES.invalidInput,
       failureCodes: validation.errors.map((entry) => entry.code),
       notices: boundNotices(notices),
       issues: validation.errors,
@@ -1902,7 +1916,7 @@ export function reduceSnapshotResponse(
   if (!fitted.ok) {
     return {
       ok: false,
-      code: "snapshot_over_budget",
+      code: FAILURE_CODES.snapshotOverBudget,
       failureCodes: ["snapshot.too_large"],
       notices: boundNotices(notices),
       issues: [issue("", "snapshot.too_large", "The snapshot exceeds the character budget.")],

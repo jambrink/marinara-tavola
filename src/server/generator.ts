@@ -1,3 +1,4 @@
+import { FAILURE_CODES } from "../core/codes.ts";
 import type { ValidationIssue } from "../core/issues.ts";
 import {
   MAX_OUTPUT_TOKENS,
@@ -38,14 +39,14 @@ export const STATE_OVER_BUDGET_ERROR_MESSAGE =
   "The campaign state is too large or full to record this turn. Close or remove older records and try again.";
 
 export type GenerationErrorCode =
-  | "cancelled"
-  | "capacity"
-  | "prompt_capacity"
-  | "format_invalid"
-  | "provider_error"
-  | "provider_declined"
-  | "semantic_invalid"
-  | "state_over_budget";
+  | typeof FAILURE_CODES.cancelled
+  | typeof FAILURE_CODES.capacity
+  | typeof FAILURE_CODES.promptCapacity
+  | typeof FAILURE_CODES.formatInvalid
+  | typeof FAILURE_CODES.providerError
+  | typeof FAILURE_CODES.providerDeclined
+  | typeof FAILURE_CODES.semanticInvalid
+  | typeof FAILURE_CODES.stateOverBudget;
 
 export interface GenerationMetrics {
   latencyMs: number;
@@ -249,7 +250,9 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
 
   const fail = (code: GenerationErrorCode, message: string): never => {
     metrics.noUsableText =
-      (code === "format_invalid" || code === "capacity") && receivedCompletion && !receivedText;
+      (code === FAILURE_CODES.formatInvalid || code === FAILURE_CODES.capacity) &&
+      receivedCompletion &&
+      !receivedText;
     throw new GenerationError(code, message, snapshot());
   };
 
@@ -298,7 +301,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
       model.maxContext === null &&
       fit.estimatedTokensBefore + requestedMaxTokens > unknownContextTotalBudgetTokens;
     if (fit.trimmed || changed || reducedOutput || overUnknownBudget) {
-      fail("capacity", CAPACITY_ERROR_MESSAGE);
+      fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
     }
     return { messages: fit.messages, maxTokens: fit.maxTokens ?? requestedMaxTokens };
   };
@@ -308,14 +311,14 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     maxTokens: number,
     attempt: TurnRawOutput["attempt"],
   ): Promise<CapabilityLanguageModelCompletion> => {
-    if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
+    if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
     let completion: CapabilityLanguageModelCompletion;
     try {
       const completionOptions: CapabilityLanguageModelCompletionOptions = { maxTokens, signal };
       completion = await model.chatComplete(messages, completionOptions);
     } catch {
-      if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
-      fail("provider_error", PROVIDER_ERROR_MESSAGE);
+      if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+      fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE);
       throw new Error("unreachable");
     }
     receivedCompletion = true;
@@ -325,17 +328,17 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     if (captureRawOutput) {
       recordRawOutput(metrics.rawOutputs, attempt, completion.content ?? null);
     }
-    if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
+    if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
     metrics.finishReason = typeof completion.finishReason === "string" ? completion.finishReason : null;
     recordUsage(completion);
     if (isCapacityFinishReason(completion.finishReason)) {
-      fail("capacity", CAPACITY_ERROR_MESSAGE);
+      fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
     }
     if (isProviderDeclineFinishReason(completion.finishReason)) {
-      fail("provider_declined", PROVIDER_DECLINED_ERROR_MESSAGE);
+      fail(FAILURE_CODES.providerDeclined, PROVIDER_DECLINED_ERROR_MESSAGE);
     }
-    if (completion.finishReason === "abort") fail("cancelled", CANCELLED_ERROR_MESSAGE);
-    if (completion.finishReason === "error") fail("provider_error", PROVIDER_ERROR_MESSAGE);
+    if (completion.finishReason === "abort") fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+    if (completion.finishReason === "error") fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE);
     snapshot();
     return completion;
   };
@@ -353,7 +356,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     }
     if (evaluation.failure === "state_capacity") {
       // The stored state cannot take this response. A repair call would not change that.
-      return fail("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
+      return fail(FAILURE_CODES.stateOverBudget, STATE_OVER_BUDGET_ERROR_MESSAGE);
     }
     firstRepairIssues = evaluation.repairIssues;
   } else {
@@ -380,18 +383,18 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
   const repairExtraction = extractJsonObject(repairCompletion.content);
   if (!repairExtraction.ok) {
     metrics.repairSucceeded = false;
-    return fail("format_invalid", FORMAT_ERROR_MESSAGE);
+    return fail(FAILURE_CODES.formatInvalid, FORMAT_ERROR_MESSAGE);
   }
   const repairEvaluation = request.evaluate(repairExtraction.value);
   if (!repairEvaluation.ok) {
     metrics.repairSucceeded = false;
     if (repairEvaluation.failure === "format") {
-      return fail("format_invalid", FORMAT_ERROR_MESSAGE);
+      return fail(FAILURE_CODES.formatInvalid, FORMAT_ERROR_MESSAGE);
     }
     if (repairEvaluation.failure === "state_capacity") {
-      return fail("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
+      return fail(FAILURE_CODES.stateOverBudget, STATE_OVER_BUDGET_ERROR_MESSAGE);
     }
-    return fail("semantic_invalid", SEMANTIC_INVALID_ERROR_MESSAGE);
+    return fail(FAILURE_CODES.semanticInvalid, SEMANTIC_INVALID_ERROR_MESSAGE);
   }
   metrics.repairSucceeded = true;
   return { result: repairEvaluation.value, metrics: snapshot() };
@@ -472,32 +475,32 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
     model.maxContext === null &&
     fit.estimatedTokensBefore + requestedMaxTokens > UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS;
   if (fit.trimmed || changed || reducedOutput || overUnknownBudget) {
-    fail("capacity", CAPACITY_ERROR_MESSAGE);
+    fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
   }
   const maxTokens = fit.maxTokens ?? requestedMaxTokens;
-  if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
+  if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
   let completion: CapabilityLanguageModelCompletion;
   try {
     const completionOptions: CapabilityLanguageModelCompletionOptions = { maxTokens, signal };
     completion = await model.chatComplete(fit.messages, completionOptions);
   } catch {
-    if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
-    fail("provider_error", PROVIDER_ERROR_MESSAGE);
+    if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+    fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE);
     throw new Error("unreachable");
   }
   if (captureRawOutput) {
     recordRawOutput(metrics.rawOutputs, "first", completion.content ?? null);
   }
-  if (signal.aborted) fail("cancelled", CANCELLED_ERROR_MESSAGE);
+  if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
   metrics.finishReason = typeof completion.finishReason === "string" ? completion.finishReason : null;
   recordUsage(completion);
   if (isCapacityFinishReason(completion.finishReason)) {
-    fail("capacity", CAPACITY_ERROR_MESSAGE);
+    fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
   }
   if (isProviderDeclineFinishReason(completion.finishReason)) {
-    fail("provider_declined", PROVIDER_DECLINED_ERROR_MESSAGE);
+    fail(FAILURE_CODES.providerDeclined, PROVIDER_DECLINED_ERROR_MESSAGE);
   }
-  if (completion.finishReason === "abort") fail("cancelled", CANCELLED_ERROR_MESSAGE);
-  if (completion.finishReason === "error") fail("provider_error", PROVIDER_ERROR_MESSAGE);
+  if (completion.finishReason === "abort") fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+  if (completion.finishReason === "error") fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE);
   return { content: completion.content ?? "", metrics: snapshot() };
 }

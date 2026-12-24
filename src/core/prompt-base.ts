@@ -1,3 +1,4 @@
+import { FAILURE_CODES } from "./codes.ts";
 import type { ValidationIssue } from "./issues.ts";
 
 // Shared prompt measurement, fitting, and repair-packet helpers. Character
@@ -137,7 +138,7 @@ export type PromptFitResult =
     }
   | {
       ok: false;
-      code: "prompt_capacity";
+      code: typeof FAILURE_CODES.promptCapacity;
       tokens: number;
       maxTokens: number;
       characters: number;
@@ -249,7 +250,7 @@ export function fitPromptBySteps<T>(input: FitPromptByStepsInput<T>): PromptFitR
   if (tokens > input.maxTokens) {
     return {
       ok: false,
-      code: "prompt_capacity",
+      code: FAILURE_CODES.promptCapacity,
       tokens,
       maxTokens: input.maxTokens,
       characters,

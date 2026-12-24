@@ -1,4 +1,5 @@
 import { BACKUP_MAX_BYTES } from "../core/backup.ts";
+import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import type {
   CapabilityRouteApp,
   CapabilityRouteHandler,
@@ -25,7 +26,7 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
         service.reportInternalError(error);
         send(reply, {
           status: 500,
-          body: { error: "internal", message: "The request failed." },
+          body: { error: ROUTE_ERROR_CODES.internal, message: "The request failed." },
         });
       }
     };

@@ -1,10 +1,13 @@
+import { FAILURE_CODES, NOTICE_CODES } from "./codes.ts";
 import type { ValidationIssue } from "./issues.ts";
 import { issue, isPlainObject } from "./issues.ts";
 import {
+  BARE_NUMERIC_THREAD_ID_PATTERN,
   FACT_KINDS,
   NPC_ID_PATTERN,
   PROBE_LIMITS,
   THREAD_ID_PATTERN,
+  bareNumericId,
   type FactKind,
   type QuestStatus,
 } from "./limits.ts";
@@ -71,7 +74,7 @@ export function parseStoryChapters(value: unknown): 2 | 3 | 4 {
 }
 
 export const THREAD_LEFT_BEHIND_OUTCOME_MAX = 160;
-export const THREAD_LEFT_BEHIND_NOTICE_CODE = "thread_left_behind";
+export const THREAD_LEFT_BEHIND_NOTICE_CODE = NOTICE_CODES.threadLeftBehind;
 
 export function threadLeftBehindMessage(title: string, outcome: string | null): string {
   const base =
@@ -106,10 +109,8 @@ function buildSalvageSummary(notes: string[], droppedCount: number): string | nu
   return `Plan salvage: ${parts.join("; ")}.`;
 }
 
-const CAST_NOTICE_CODE = "cast_dropped";
-
 function castNotice(path: string, message: string): Notice {
-  return makeNotice(CAST_NOTICE_CODE, path, message);
+  return makeNotice(NOTICE_CODES.castDropped, path, message);
 }
 
 interface CastParseSummary {
@@ -153,8 +154,9 @@ function pushCastNotice(path: string, summary: CastParseSummary, notices: Notice
 // value must be an existing npc:N id.
 function normalizeNpcIdReference(raw: unknown, npcs: ReadonlyMap<string, string | undefined>): string | null {
   if (typeof raw === "number") {
-    if (!Number.isInteger(raw) || raw < 0 || raw > 999_999) return null;
-    const candidate = `npc:${raw}`;
+    const numeric = bareNumericId(raw, 0);
+    if (numeric === null) return null;
+    const candidate = `npc:${numeric}`;
     return npcs.has(candidate) ? candidate : null;
   }
   if (typeof raw !== "string") return null;
@@ -162,8 +164,8 @@ function normalizeNpcIdReference(raw: unknown, npcs: ReadonlyMap<string, string 
   if (trimmed.length === 0) return null;
   if (NPC_ID_PATTERN.test(trimmed)) return npcs.has(trimmed) ? trimmed : null;
   if (!/^\d+$/u.test(trimmed)) return null;
-  const numeric = Number(trimmed);
-  if (!Number.isSafeInteger(numeric) || numeric < 0 || numeric > 999_999) return null;
+  const numeric = bareNumericId(Number(trimmed), 0);
+  if (numeric === null) return null;
   const candidate = `npc:${numeric}`;
   return npcs.has(candidate) ? candidate : null;
 }
@@ -559,14 +561,15 @@ export function pressureFromDraft(
 // exists in the live plan.
 function normalizeThreadIdReference(rawId: unknown, existingIds: ReadonlySet<string>): string | null {
   if (typeof rawId === "number") {
-    if (!Number.isInteger(rawId) || rawId < 1 || rawId > 999_999) return null;
-    const candidate = `thread:${rawId}`;
+    const numeric = bareNumericId(rawId, 1);
+    if (numeric === null) return null;
+    const candidate = `thread:${numeric}`;
     return existingIds.has(candidate) ? candidate : null;
   }
   if (typeof rawId !== "string") return null;
   const trimmed = rawId.trim();
   if (THREAD_ID_PATTERN.test(trimmed)) return trimmed;
-  if (/^[1-9]\d{0,5}$/u.test(trimmed)) {
+  if (BARE_NUMERIC_THREAD_ID_PATTERN.test(trimmed)) {
     const candidate = `thread:${trimmed}`;
     return existingIds.has(candidate) ? candidate : null;
   }
@@ -575,7 +578,7 @@ function normalizeThreadIdReference(rawId: unknown, existingIds: ReadonlySet<str
 
 export type ReplanTrigger = "no_thread" | "cold" | "chapter" | "story";
 
-export const PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE = "output_exhausted";
+export const PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE = FAILURE_CODES.outputExhausted;
 export const COLD_REPLAN_PAUSE_ACTS = 8;
 
 export type ReplanEligibility =
@@ -1285,7 +1288,9 @@ export function parseChapterReplanResponse(
   }
 
   if (ignoredMainId) {
-    notices.push(makeNotice("chapter_main_id_ignored", "threads[0].id", "The main thread id was ignored."));
+    notices.push(
+      makeNotice(NOTICE_CODES.chapterMainIdIgnored, "threads[0].id", "The main thread id was ignored."),
+    );
   }
   let nextThreadCounter = context.counters.thread;
   const newIds: string[] = [];
@@ -1524,7 +1529,11 @@ export function parseChapterReplanResponse(
   if (input.dropped !== undefined && input.dropped !== null) {
     if (!Array.isArray(input.dropped)) {
       notices.push(
-        makeNotice("chapter_dropped_ignored", "dropped", "The chapter Replan dropped list was ignored."),
+        makeNotice(
+          NOTICE_CODES.chapterDroppedIgnored,
+          "dropped",
+          "The chapter Replan dropped list was ignored.",
+        ),
       );
     } else {
       for (let index = 0; index < input.dropped.length; index += 1) {
@@ -1532,7 +1541,11 @@ export function parseChapterReplanResponse(
         const path = `dropped[${index}]`;
         const invalid = () =>
           notices.push(
-            makeNotice("chapter_dropped_ignored", path, "An invalid dropped thread entry was ignored."),
+            makeNotice(
+              NOTICE_CODES.chapterDroppedIgnored,
+              path,
+              "An invalid dropped thread entry was ignored.",
+            ),
           );
         if (!isPlainObject(rawEntry)) {
           invalid();
@@ -1577,9 +1590,11 @@ export function parseChapterReplanResponse(
     .map((thread) => thread.id);
   const hookRead = parseChapterReplanHook(input.hook, context.plan.hook);
   if (hookRead.status === "ignored") {
-    notices.push(makeNotice("chapter_hook_ignored", "hook", "The chapter Replan hook was ignored."));
+    notices.push(makeNotice(NOTICE_CODES.chapterHookIgnored, "hook", "The chapter Replan hook was ignored."));
   } else if (hookRead.status === "cut") {
-    notices.push(makeNotice("chapter_hook_cut", "hook", "The chapter Replan hook was cut to its limit."));
+    notices.push(
+      makeNotice(NOTICE_CODES.chapterHookCut, "hook", "The chapter Replan hook was cut to its limit."),
+    );
   }
   const plan: WorldPlan = {
     ...context.plan,
@@ -1639,8 +1654,8 @@ export interface StoryPlanApplication {
 export type StoryPlanParseResult =
   { ok: true; application: StoryPlanApplication } | { ok: false; errors: ValidationIssue[] };
 
-export const STORY_DROPPED_IGNORED_NOTICE_CODE = "story_dropped_ignored";
-export const STORY_PLAN_CUT_NOTICE_CODE = "story_plan_cut";
+export const STORY_DROPPED_IGNORED_NOTICE_CODE = NOTICE_CODES.storyDroppedIgnored;
+export const STORY_PLAN_CUT_NOTICE_CODE = NOTICE_CODES.storyPlanCut;
 
 export function parseStoryPlanResponse(
   input: unknown,
@@ -1675,9 +1690,7 @@ export function parseStoryPlanResponse(
     if (codePointLength(text) <= max) return text;
     const cut = cutModelText(text, max);
     if (cut === null) return null;
-    notices.push(
-      makeNotice(STORY_PLAN_CUT_NOTICE_CODE, path, `The Story Plan ${path} was cut to its limit.`),
-    );
+    notices.push(makeNotice(NOTICE_CODES.storyPlanCut, path, `The Story Plan ${path} was cut to its limit.`));
     return cut;
   };
   const hook = readRequiredText(input.hook, PROBE_LIMITS.planHookMax, "hook");
@@ -1760,7 +1773,7 @@ export function parseStoryPlanResponse(
   if (input.dropped !== undefined && input.dropped !== null) {
     if (!Array.isArray(input.dropped)) {
       notices.push(
-        makeNotice(STORY_DROPPED_IGNORED_NOTICE_CODE, "dropped", "The Story Plan dropped list was ignored."),
+        makeNotice(NOTICE_CODES.storyDroppedIgnored, "dropped", "The Story Plan dropped list was ignored."),
       );
     } else {
       for (let index = 0; index < input.dropped.length; index += 1) {
@@ -1769,7 +1782,7 @@ export function parseStoryPlanResponse(
         const invalid = () =>
           notices.push(
             makeNotice(
-              STORY_DROPPED_IGNORED_NOTICE_CODE,
+              NOTICE_CODES.storyDroppedIgnored,
               path,
               "An invalid dropped thread entry was ignored.",
             ),

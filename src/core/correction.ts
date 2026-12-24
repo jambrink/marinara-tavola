@@ -202,7 +202,7 @@ function checkText(value: unknown, path: string, max: number, errors: Validation
     errors.push(issue(path, "required", "The value must not be empty."));
     return undefined;
   }
-  if (value.length > max) {
+  if (!codePointsAtMost(value, max)) {
     errors.push(issue(path, "too_long", "The value is too long."));
     return undefined;
   }

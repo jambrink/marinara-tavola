@@ -1,4 +1,6 @@
 import { canonicalJsonLength } from "./canonical.ts";
+import { FAILURE_CODES } from "./codes.ts";
+import { RECORD_ID_PATTERN } from "./limits.ts";
 import type { ValidationOptions } from "./issues.ts";
 import { clonePendingCheck } from "./check.ts";
 import { RULES, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
@@ -127,8 +129,6 @@ function closedQuestStub(quest: WorldQuest): WorldQuest {
 function isClosedQuest(quest: WorldQuest): boolean {
   return quest.status === "resolved" || quest.status === "failed" || quest.status === "abandoned";
 }
-
-const RECORD_ID_PATTERN = /^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u;
 
 // Collects every record id string found anywhere in a value. This is
 // deliberately conservative: a matching string in free text also protects that
@@ -330,7 +330,7 @@ export function fitSnapshotToBudget(
 ): SnapshotBudgetResult {
   const initialLength = canonicalJsonLength(snapshot);
   if (initialLength === null) {
-    return { ok: false, code: "snapshot_over_budget", length: 0, maxCharacters };
+    return { ok: false, code: FAILURE_CODES.snapshotOverBudget, length: 0, maxCharacters };
   }
   if (initialLength <= maxCharacters) {
     return { ok: true, snapshot, trimmed: false, length: initialLength };
@@ -375,17 +375,17 @@ export function fitSnapshotToBudget(
   }
 
   if (length > maxCharacters) {
-    return { ok: false, code: "snapshot_over_budget", length, maxCharacters };
+    return { ok: false, code: FAILURE_CODES.snapshotOverBudget, length, maxCharacters };
   }
   const validation = validateWorldSnapshot(working, { enforceBudget: false, ...options });
   if (!validation.ok) {
-    return { ok: false, code: "snapshot_over_budget", length, maxCharacters };
+    return { ok: false, code: FAILURE_CODES.snapshotOverBudget, length, maxCharacters };
   }
   const finalLength = canonicalJsonLength(validation.value);
   if (finalLength === null || finalLength > maxCharacters) {
     return {
       ok: false,
-      code: "snapshot_over_budget",
+      code: FAILURE_CODES.snapshotOverBudget,
       length: finalLength ?? length,
       maxCharacters,
     };
@@ -401,10 +401,10 @@ export function checkTurnDocumentBudget(
   const maxCharacters = turnBudgetCharacters(rulesVersion);
   const length = canonicalJsonLength(turn);
   if (length === null) {
-    return { ok: false, code: "turn.serialization", length: null, maxCharacters };
+    return { ok: false, code: FAILURE_CODES.turnSerialization, length: null, maxCharacters };
   }
   if (length > maxCharacters) {
-    return { ok: false, code: "turn_over_budget", length, maxCharacters };
+    return { ok: false, code: FAILURE_CODES.turnOverBudget, length, maxCharacters };
   }
   return { ok: true, length };
 }
@@ -450,7 +450,7 @@ export function fitTurnDocumentToBudget(
 ): TurnBudgetFitResult {
   const initial = checkTurnDocumentBudget(turn, rulesVersion);
   if (initial.ok) return { ...initial, turn, droppedRawOutput: false };
-  if (initial.code !== "turn_over_budget") return initial;
+  if (initial.code !== FAILURE_CODES.turnOverBudget) return initial;
   const dropped = dropTurnRawOutput(turn);
   if (canonicalJsonLength(dropped) === canonicalJsonLength(turn)) return initial;
   const recheck = checkTurnDocumentBudget(dropped, rulesVersion);
@@ -497,7 +497,7 @@ export function checkCorrectionCommitBudget(
   if (snapshotLength === null || turnLength === null) {
     return {
       ok: false,
-      code: snapshotLength === null ? "snapshot_over_budget" : "turn.serialization",
+      code: snapshotLength === null ? FAILURE_CODES.snapshotOverBudget : FAILURE_CODES.turnSerialization,
       snapshotLength,
       turnLength,
       maxSnapshotCharacters,
@@ -513,7 +513,7 @@ export function checkCorrectionCommitBudget(
   if (snapshotLength > maxSnapshotCharacters && !closingException) {
     return {
       ok: false,
-      code: "snapshot_over_budget",
+      code: FAILURE_CODES.snapshotOverBudget,
       snapshotLength,
       turnLength,
       maxSnapshotCharacters,
@@ -523,7 +523,7 @@ export function checkCorrectionCommitBudget(
   if (turnLength > maxTurnCharacters) {
     return {
       ok: false,
-      code: "turn_over_budget",
+      code: FAILURE_CODES.turnOverBudget,
       snapshotLength,
       turnLength,
       maxSnapshotCharacters,

@@ -1,7 +1,7 @@
 import { codePointLength, truncateCodePoints } from "./canonical.ts";
 import type { Campaign } from "./campaign.ts";
 import type { ValidationIssue } from "./issues.ts";
-import type { FactKind, QuestStatus, TurnActActionKind } from "./limits.ts";
+import { PITCH_LIMITS, type FactKind, type QuestStatus, type TurnActActionKind } from "./limits.ts";
 import {
   CHILD_SAFETY_RULE,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
@@ -13,7 +13,7 @@ import {
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
 import { castNpcIdsForThread } from "./cast.ts";
 import type { ReplanTrigger } from "./plan.ts";
-import type { GuidedCharacter, GuidedProposal, GuidedSelection } from "./setup.ts";
+import { GUIDED_LIMITS, type GuidedCharacter, type GuidedProposal, type GuidedSelection } from "./setup.ts";
 import { traitsPromptLine } from "./traits.ts";
 import {
   carryingLine,
@@ -1424,8 +1424,8 @@ export function fitPitchMessages(input: PitchPromptInput, options: PromptBuildOp
       code: "pitch:cut_previous_pitch_300",
       apply: (current) => {
         if (current.previousPitch === null) return false;
-        if (codePointLength(current.previousPitch) <= 300) return false;
-        const cut = truncateCodePoints(current.previousPitch, 300);
+        if (codePointLength(current.previousPitch) <= PITCH_LIMITS.previousPitchCut) return false;
+        const cut = truncateCodePoints(current.previousPitch, PITCH_LIMITS.previousPitchCut);
         if (cut === current.previousPitch) return false;
         current.previousPitch = cut;
         return true;
@@ -1443,8 +1443,8 @@ export function fitPitchMessages(input: PitchPromptInput, options: PromptBuildOp
       code: "pitch:cut_feedback_500",
       apply: (current) => {
         if (current.feedback === null) return false;
-        if (codePointLength(current.feedback) <= 500) return false;
-        const cut = truncateCodePoints(current.feedback, 500);
+        if (codePointLength(current.feedback) <= PITCH_LIMITS.feedbackCut) return false;
+        const cut = truncateCodePoints(current.feedback, PITCH_LIMITS.feedbackCut);
         if (cut === current.feedback) return false;
         current.feedback = cut;
         return true;
@@ -1514,8 +1514,8 @@ export function fitGuidedProposeMessages(
       code: "guided:cut_request_500",
       apply: (current) => {
         if (current.request === null) return false;
-        if (codePointLength(current.request) <= 500) return false;
-        const cut = truncateCodePoints(current.request, 500);
+        if (codePointLength(current.request) <= GUIDED_LIMITS.requestCut) return false;
+        const cut = truncateCodePoints(current.request, GUIDED_LIMITS.requestCut);
         if (cut === current.request) return false;
         current.request = cut;
         return true;
@@ -1726,8 +1726,8 @@ export function fitGuidedRefineMessages(
     {
       code: "guided:cut_previous_selected_description_300",
       apply: (current) => {
-        if (current.selectedDescriptionLimit === 300) return false;
-        current.selectedDescriptionLimit = 300;
+        if (current.selectedDescriptionLimit === GUIDED_LIMITS.selectedDescriptionCut) return false;
+        current.selectedDescriptionLimit = GUIDED_LIMITS.selectedDescriptionCut;
         return true;
       },
     },
@@ -1747,8 +1747,8 @@ export function fitGuidedRefineMessages(
       code: "guided:cut_feedback_500",
       apply: (current) => {
         if (current.feedback === null) return false;
-        if (codePointLength(current.feedback) <= 500) return false;
-        const cut = truncateCodePoints(current.feedback, 500);
+        if (codePointLength(current.feedback) <= GUIDED_LIMITS.feedbackCut) return false;
+        const cut = truncateCodePoints(current.feedback, GUIDED_LIMITS.feedbackCut);
         if (cut === current.feedback) return false;
         current.feedback = cut;
         return true;

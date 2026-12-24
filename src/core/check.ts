@@ -10,7 +10,13 @@ import {
   type ValidationIssue,
   type ValidationOptions,
 } from "./issues.ts";
-import { LOCAL_REF_PATTERN, PRESSURE_ID_PATTERN, PROBE_LIMITS, RNG_KEY_PATTERN } from "./limits.ts";
+import {
+  LOCAL_REF_PATTERNS,
+  PRESSURE_ID_PATTERN,
+  PROBE_LIMITS,
+  RNG_KEY_PATTERN,
+  SHA256_HEX_PATTERN,
+} from "./limits.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { normalizeTraitLabel, type TraitEdge, type TraitEdgeKind } from "./traits.ts";
 
@@ -66,7 +72,6 @@ export const CHECK_LIMITS = Object.freeze({
 
 // Accept a same-response pressure reference. Response validation resolves it
 // after record operations. Stored offers keep only a resolved pressure:N.
-const LOCAL_PRESSURE_PATTERN = /^new:pressure:(?:0|[1-9]\d{0,5})$/u;
 const MAX_CHECK_TOTAL = CHECK_LIMITS.countMax * CHECK_LIMITS.sidesMax;
 
 export interface CheckOffer {
@@ -420,10 +425,7 @@ export function validateCheckOffer(
     } else if (raw.trim().length === 0) {
       // An empty optional reference is omitted.
     } else {
-      const local =
-        options.allowLocalPressure !== false &&
-        LOCAL_REF_PATTERN.test(raw) &&
-        LOCAL_PRESSURE_PATTERN.test(raw);
+      const local = options.allowLocalPressure !== false && LOCAL_REF_PATTERNS.pressure.test(raw);
       if (!PRESSURE_ID_PATTERN.test(raw) && !local) {
         errors.push(issue(`${path}.pressureId`, "check.pressureId", "Pressure id is not valid."));
         valid = false;
@@ -623,7 +625,6 @@ export function validatePendingCheck(
 
 const UINT32_MODULUS = 0x1_0000_0000;
 const UINT32_MAX = 0xffff_ffff;
-const HASH_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 // A SHA-256 digest is 32 bytes, which holds 8 big-endian uint32 values.
 const UINT32_PER_HASH = 8;
 
@@ -649,7 +650,7 @@ export function createHashUint32Stream(material: string, sha256: CheckSha256): C
   return () => {
     if (offset >= UINT32_PER_HASH) {
       const next = sha256(`${material}|${blockIndex}`);
-      if (typeof next !== "string" || !HASH_HEX_PATTERN.test(next)) {
+      if (typeof next !== "string" || !SHA256_HEX_PATTERN.test(next)) {
         throw new Error("The hash function must return 64 lowercase hex characters.");
       }
       block = next;

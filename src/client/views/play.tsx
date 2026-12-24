@@ -129,6 +129,7 @@ import { CampaignView, type CampaignTab } from "./campaign.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { SettingsView } from "./settings.tsx";
 import { ErrorBox, StoryProse, useConnectionModel } from "./shared.tsx";
+import { ROUTE_ERROR_CODES } from "../../core/codes.ts";
 
 function WaitingDetails({
   elapsedMs,
@@ -271,7 +272,7 @@ function outcomeForStartError(error: MappedError): PlayOutcome {
       message: error.message,
     };
   }
-  if (error.code === "connection_missing") {
+  if (error.code === ROUTE_ERROR_CODES.connectionMissing) {
     return {
       reason: "connection_missing",
       title: "Choose a Narrator connection",

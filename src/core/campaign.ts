@@ -11,14 +11,14 @@ import {
 } from "./issues.ts";
 import { canonicalJsonLength, codePointsAtMost } from "./canonical.ts";
 import { PITCH_HISTORY_LIMITS, PITCH_LIMITS, RNG_KEY_PATTERN } from "./limits.ts";
-import { isValidTurnId } from "./ids.ts";
+import { CAMPAIGN_ID_PATTERN, isValidTurnId } from "./ids.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { cloneCampaignTraits, validateCampaignTraits, type CampaignTraits } from "./traits.ts";
 import { parseModelInfo, type TurnModelInfo } from "./turn.ts";
 
 export const CAMPAIGN_SCHEMA_VERSION = SAVE_VERSION;
 export const CAMPAIGN_DOCUMENT_KIND = "campaign";
-export const CAMPAIGN_ID_PREFIX = "tavola:campaign:";
+export { CAMPAIGN_ID_PREFIX } from "./ids.ts";
 export const CAMPAIGN_RULES_VERSION = SAVE_VERSION;
 export type CampaignRulesVersion = typeof CAMPAIGN_RULES_VERSION;
 
@@ -40,9 +40,6 @@ export const CAMPAIGN_LIMITS = Object.freeze({
 
 export const CAMPAIGN_LIFECYCLES = ["ready", "importing"] as const;
 export type CampaignLifecycle = (typeof CAMPAIGN_LIFECYCLES)[number];
-
-const CAMPAIGN_ID_PATTERN =
-  /^tavola:campaign:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 // Engine pseudo connection ids that do not name one saved Connection.
 export const RESERVED_CONNECTION_IDS = Object.freeze(["random", "__local_sidecar__"]);

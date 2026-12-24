@@ -1,4 +1,5 @@
 import type { CheckBand, CheckEdge, CheckTier } from "../core/check.ts";
+import { FAILURE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { GenerationError } from "./generator.ts";
 
 export type TurnJobStatus = "running" | "committing" | "committed" | "failed" | "cancelled";
@@ -60,7 +61,7 @@ export interface CreateTurnJobInput {
 
 export type CreateJobResult =
   | { ok: true; jobId: string; promise: Promise<void> }
-  | { ok: false; code: "job_running"; activeJobId: string }
+  | { ok: false; code: typeof ROUTE_ERROR_CODES.jobRunning; activeJobId: string }
   | { ok: false; code: "too_many_jobs" };
 
 export interface TurnJobLookup {
@@ -204,7 +205,7 @@ export class JobManager {
   private prepareCreate(campaignId: string, jobId: string): CreateJobResult | null {
     this.prune();
     const active = this.activeJobForCampaign(campaignId);
-    if (active) return { ok: false, code: "job_running", activeJobId: active };
+    if (active) return { ok: false, code: ROUTE_ERROR_CODES.jobRunning, activeJobId: active };
     if (this.jobs.size >= this.maxJobs) return { ok: false, code: "too_many_jobs" };
     if (this.jobs.has(jobId)) return { ok: false, code: "too_many_jobs" };
     return null;
@@ -248,18 +249,18 @@ export class JobManager {
       .then(() => {
         if (this.isActive(job)) {
           job.status = "failed";
-          job.error = { code: "internal", message: `The ${job.kind} job did not finish.` };
+          job.error = { code: FAILURE_CODES.internal, message: `The ${job.kind} job did not finish.` };
           this.finish(job);
         }
       })
       .catch((error: unknown) => {
         if (!this.isActive(job)) return;
         if (error instanceof GenerationError) {
-          job.status = error.code === "cancelled" ? "cancelled" : "failed";
+          job.status = error.code === FAILURE_CODES.cancelled ? "cancelled" : "failed";
           job.error = { code: error.code, message: error.message };
         } else {
           job.status = "failed";
-          job.error = { code: "internal", message: `The ${job.kind} failed.` };
+          job.error = { code: FAILURE_CODES.internal, message: `The ${job.kind} failed.` };
         }
         this.finish(job);
       });
@@ -354,7 +355,7 @@ export class JobManager {
       job.controller.abort();
       job.status = "cancelled";
       job.error = {
-        code: "cancelled",
+        code: FAILURE_CODES.cancelled,
         message: cancelMessageFor(job.kind),
       };
       this.finish(job);
@@ -384,7 +385,7 @@ export class JobManager {
       job.controller.abort();
       job.status = "failed";
       job.error = {
-        code: "interrupted",
+        code: FAILURE_CODES.interrupted,
         message: interruptedMessageFor(job.kind),
       };
       this.finish(job);

@@ -1,3 +1,5 @@
+import { BACKUP_MAX_BYTES } from "../core/backup.ts";
+import { FAILURE_CODES, NOTICE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
 import { codePointLength, codePointsAtMost, truncateCodePoints } from "../core/canonical.ts";
 import {
@@ -13,7 +15,13 @@ import {
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { traitsLineText, type CampaignTraits } from "../core/traits.ts";
-import { FACT_KINDS, PROBE_LIMITS, RAW_OUTPUT_LIMITS, type ActActionKind } from "../core/limits.ts";
+import {
+  FACT_KINDS,
+  PROBE_LIMITS,
+  RAW_OUTPUT_LIMITS,
+  SAFE_REQUEST_ID_PATTERN,
+  type ActActionKind,
+} from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
 import {
   TIME_PARTS,
@@ -40,7 +48,7 @@ export const POLL_INTERVAL_MS = 1000;
 export const POLL_BACKOFF_MS = Object.freeze([1000, 2000, 5000]);
 export const DISPLAY_ERROR_MAX = 300;
 export const SESSION_KEY_PREFIX = "tavola:v1:";
-export const BACKUP_MAX_BYTES = 128 * 1024 * 1024;
+export { BACKUP_MAX_BYTES };
 export const BACKUP_ISSUE_DISPLAY_LIMIT = 3;
 export const BACKUP_SLUG_MAX = 60;
 
@@ -853,16 +861,14 @@ export function clearSavedStoreRawOutputEdit(
   return hasPendingSettingsEdits(next) ? next : null;
 }
 
-const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
-
 export function isValidRequestId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_ID_PATTERN.test(value);
+  return typeof value === "string" && SAFE_REQUEST_ID_PATTERN.test(value);
 }
 
 export function parseStoredJobId(raw: string | null): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  return SAFE_ID_PATTERN.test(trimmed) ? trimmed : null;
+  return SAFE_REQUEST_ID_PATTERN.test(trimmed) ? trimmed : null;
 }
 
 export function campaignDraftStorageKey(campaignId: string): string {
@@ -1160,14 +1166,14 @@ export function ideasControlVisible(input: { turnKind: string; pendingCheckPrese
   return input.turnKind !== "correction";
 }
 
-export const RECORDS_FAILURE_NOTICE_CODE = "records_failed";
+export const RECORDS_FAILURE_NOTICE_CODE = NOTICE_CODES.recordsFailed;
 
 export function recordsFailureNotice<T extends { code: string }>(notices: readonly T[]): T | null {
   if (!Array.isArray(notices)) return null;
-  return notices.find((notice) => notice.code === RECORDS_FAILURE_NOTICE_CODE) ?? null;
+  return notices.find((notice) => notice.code === NOTICE_CODES.recordsFailed) ?? null;
 }
 
-export const PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE = "plan_output_exhausted";
+export const PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE = NOTICE_CODES.planOutputExhausted;
 export const PLAN_OUTPUT_EXHAUSTED_NOTICE_MESSAGE =
   "The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.";
 
@@ -1178,7 +1184,7 @@ export function planOutputExhaustedNotice(
 ): { code: string; message: string } | null {
   if (snapshot?.planOutputExhausted !== true) return null;
   return {
-    code: PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE,
+    code: NOTICE_CODES.planOutputExhausted,
     message: PLAN_OUTPUT_EXHAUSTED_NOTICE_MESSAGE,
   };
 }
@@ -1559,12 +1565,12 @@ export type OpeningStartPayload =
       code: string | null;
     };
 
-export const UNVERIFIED_JOB_CODE = "publication_unverified";
-export const STATE_OVER_BUDGET_CODE = "state_over_budget";
+export const UNVERIFIED_JOB_CODE = FAILURE_CODES.publicationUnverified;
+export const STATE_OVER_BUDGET_CODE = FAILURE_CODES.stateOverBudget;
 
 // A job whose publication outcome is unknown. It is not a definite failure.
 export function isUnverifiedJobCode(code: string | null | undefined): boolean {
-  return code === UNVERIFIED_JOB_CODE;
+  return code === FAILURE_CODES.publicationUnverified;
 }
 
 // "confirm" keeps the stored request id and offers a check with the same id.
@@ -1576,8 +1582,8 @@ export function decideTerminalFailure(code: string | null): { action: "confirm" 
 // A short title for failure codes that need a specific explanation. Null means
 // the caller uses its generic title.
 export function jobFailureTitle(code: string | null | undefined): string | null {
-  if (code === STATE_OVER_BUDGET_CODE) return "The campaign state is full";
-  if (code === UNVERIFIED_JOB_CODE) return "The result is not confirmed yet";
+  if (code === FAILURE_CODES.stateOverBudget) return "The campaign state is full";
+  if (code === FAILURE_CODES.publicationUnverified) return "The result is not confirmed yet";
   return null;
 }
 
@@ -1819,7 +1825,7 @@ export function backupFileName(title: string, date: Date | string = new Date()):
 // to a clear too-large message for backup flows.
 export function normalizeBackupError(error: MappedError): MappedError {
   if (error.kind === "backup_too_large") return error;
-  if (error.status === 413 || error.code === "body_too_large") {
+  if (error.status === 413 || error.code === ROUTE_ERROR_CODES.bodyTooLarge) {
     const limit = formatByteLimit(BACKUP_MAX_BYTES);
     const message = error.message.includes("size limit")
       ? error.message
@@ -1849,7 +1855,8 @@ export function mapApiError(status: number, body: unknown, network = false): Map
     typeof record.currentRevision === "number" && Number.isFinite(record.currentRevision)
       ? record.currentRevision
       : null;
-  const jobId = typeof record.jobId === "string" && SAFE_ID_PATTERN.test(record.jobId) ? record.jobId : null;
+  const jobId =
+    typeof record.jobId === "string" && SAFE_REQUEST_ID_PATTERN.test(record.jobId) ? record.jobId : null;
   const base = { status, issues, currentRevision, jobId, code };
 
   if (network) {
@@ -1867,7 +1874,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       message: "Sign in to Marinara Engine or use an admin grant to use Tavola.",
     };
   }
-  if (status === 409 && code === "conflict") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.conflict) {
     return {
       ...base,
       kind: "conflict",
@@ -1877,7 +1884,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
           : (serverMessage ?? "This campaign changed elsewhere. Reload the latest version."),
     };
   }
-  if (status === 409 && code === "backup_incomplete") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.backupIncomplete) {
     const count =
       typeof record.count === "number" && Number.isFinite(record.count) && record.count > 0
         ? Math.floor(record.count)
@@ -1891,21 +1898,21 @@ export function mapApiError(status: number, body: unknown, network = false): Map
           : "The backup is incomplete. Some stored turns are missing or invalid.",
     };
   }
-  if (status === 409 && code === "job_running") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.jobRunning) {
     return {
       ...base,
       kind: "job_running",
       message: "A turn is already running for this campaign.",
     };
   }
-  if (status === 409 && code === "cancel_blocked") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.cancelBlocked) {
     return {
       ...base,
       kind: "cancel_blocked",
       message: serverMessage ?? "The story is written; records are being saved.",
     };
   }
-  if (status === 409 && code === "connection_unavailable") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.connectionUnavailable) {
     return {
       ...base,
       kind: "connection_unavailable",
@@ -1914,154 +1921,154 @@ export function mapApiError(status: number, body: unknown, network = false): Map
         "The selected Narrator connection is not available. Choose another saved Connection.",
     };
   }
-  if (status === 409 && code === "interrupted") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.interrupted) {
     return {
       ...base,
       kind: "interrupted",
       message: serverMessage ?? "This request was interrupted before it finished. Start again.",
     };
   }
-  if (status === 409 && code === "request_mismatch") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.requestMismatch) {
     return {
       ...base,
       kind: "request_mismatch",
       message: serverMessage ?? "This request id was used for a different request. Start again.",
     };
   }
-  if (status === 409 && code === "head_conflict") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.headConflict) {
     return {
       ...base,
       kind: "head_conflict",
       message: "The story moved. The campaign head changed.",
     };
   }
-  if (status === 409 && code === "over_budget") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.overBudget) {
     return {
       ...base,
       kind: "over_budget",
       message: serverMessage ?? "The correction would exceed the stored document limit.",
     };
   }
-  if (status === 409 && code === "no_opening") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.noOpening) {
     return {
       ...base,
       kind: "no_opening",
       message: serverMessage ?? "Start the opening before playing a turn.",
     };
   }
-  if (status === 409 && code === "check_pending") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.checkPending) {
     return {
       ...base,
       kind: "check_pending",
       message: serverMessage ?? "Resolve the pending check before playing another action.",
     };
   }
-  if (status === 409 && code === "check_not_pending") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.checkNotPending) {
     return {
       ...base,
       kind: "check_not_pending",
       message: serverMessage ?? "The requested check is not pending on the current head.",
     };
   }
-  if (status === 409 && code === "back_off_not_allowed") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.backOffNotAllowed) {
     return {
       ...base,
       kind: "back_off_not_allowed",
       message: serverMessage ?? "This check cannot be avoided. Roll to resolve it.",
     };
   }
-  if (status === 409 && code === "not_draft") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.notDraft) {
     return {
       ...base,
       kind: "not_draft",
       message: serverMessage ?? "This campaign already has a committed opening. Continue in Play.",
     };
   }
-  if (status === 409 && code === "pitch_locked") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.pitchLocked) {
     return {
       ...base,
       kind: "pitch_locked",
       message: serverMessage ?? "The Story pitch is locked after the opening.",
     };
   }
-  if (status === 409 && code === "pitch_required") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.pitchRequired) {
     return {
       ...base,
       kind: "pitch_required",
       message: serverMessage ?? "An opening needs a saved, non-empty Story pitch.",
     };
   }
-  if (status === 409 && code === "not_ready") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.notReady) {
     return {
       ...base,
       kind: "not_ready",
       message: serverMessage ?? "This campaign is not ready to start.",
     };
   }
-  if (status === 409 && code === "unsupported") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.unsupported) {
     return {
       ...base,
       kind: "unsupported",
       message: serverMessage ?? "This campaign is not supported by this version of Tavola.",
     };
   }
-  if (status === 409 && code === "turn_lost") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.turnLost) {
     return {
       ...base,
       kind: "turn_lost",
       message: serverMessage ?? "The stored turn for this request was lost.",
     };
   }
-  if (status === 409 && code === "regenerate_correction") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.regenerateCorrection) {
     return {
       ...base,
       kind: "regenerate_correction",
       message: "A correction turn cannot be regenerated.",
     };
   }
-  if (status === 409 && code === "regenerate_lost") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.regenerateLost) {
     return {
       ...base,
       kind: "regenerate_lost",
       message: "This turn was lost and cannot be regenerated.",
     };
   }
-  if (status === 409 && code === "regenerate_revealed") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.regenerateRevealed) {
     return {
       ...base,
       kind: "regenerate_revealed",
       message: "A version of this turn already revealed its check result, so it cannot be regenerated.",
     };
   }
-  if (status === 409 && code === "not_in_version_group") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.notInVersionGroup) {
     return {
       ...base,
       kind: "not_in_version_group",
       message: "The turn is not another version of the current head.",
     };
   }
-  if (status === 409 && code === "save_points_full") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.savePointsFull) {
     return {
       ...base,
       kind: "save_points_full",
       message: "A campaign can keep at most 100 save points.",
     };
   }
-  if (status === 409 && code === "turn_not_indexed") {
+  if (status === 409 && code === ROUTE_ERROR_CODES.turnNotIndexed) {
     return {
       ...base,
       kind: "turn_not_indexed",
       message: "The turn is not in campaign history.",
     };
   }
-  if (status === 404 && code === "save_point_not_found") {
+  if (status === 404 && code === ROUTE_ERROR_CODES.savePointNotFound) {
     return {
       ...base,
       kind: "save_point_not_found",
       message: "Save point not found.",
     };
   }
-  if (status === 503 && code === "publication_unverified") {
+  if (status === 503 && code === ROUTE_ERROR_CODES.publicationUnverified) {
     return {
       ...base,
       kind: "unverified",
@@ -2069,14 +2076,14 @@ export function mapApiError(status: number, body: unknown, network = false): Map
         "The result is not known yet. Save again to check it. The same request is reused, so the correction is not applied twice.",
     };
   }
-  if (status === 400 && code === "backup_unsupported") {
+  if (status === 400 && code === ROUTE_ERROR_CODES.backupUnsupported) {
     return {
       ...base,
       kind: "backup_unsupported",
       message: serverMessage ?? "This backup was made with another version of Tavola and can't be imported.",
     };
   }
-  if (status === 400 && code === "invalid_backup") {
+  if (status === 400 && code === ROUTE_ERROR_CODES.invalidBackup) {
     const summary = backupIssueSummary(issues);
     return {
       ...base,
@@ -2085,7 +2092,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       message: summary ? `The backup is not valid. Issues: ${summary}.` : "The backup is not valid.",
     };
   }
-  if (status === 400 && code === "invalid_input") {
+  if (status === 400 && code === ROUTE_ERROR_CODES.invalidInput) {
     return {
       ...base,
       kind: "validation",
@@ -2099,7 +2106,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       message: serverMessage ?? "The action is not supported.",
     };
   }
-  if (status === 400 && code === "connection_missing") {
+  if (status === 400 && code === ROUTE_ERROR_CODES.connectionMissing) {
     return {
       ...base,
       kind: "request",
@@ -2116,7 +2123,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
   if (status === 404) {
     return { ...base, kind: "not_found", message: serverMessage ?? "The requested item was not found." };
   }
-  if (status === 413 && code === "backup_too_large") {
+  if (status === 413 && code === ROUTE_ERROR_CODES.backupTooLarge) {
     const maxBytes =
       typeof record.maxBytes === "number" && Number.isFinite(record.maxBytes) && record.maxBytes > 0
         ? Math.floor(record.maxBytes)
@@ -2127,7 +2134,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       message: `The backup is too large to export. The size limit is ${formatByteLimit(maxBytes ?? BACKUP_MAX_BYTES)}.`,
     };
   }
-  if (status === 413 || code === "body_too_large") {
+  if (status === 413 || code === ROUTE_ERROR_CODES.bodyTooLarge) {
     return {
       ...base,
       kind: "request",
@@ -2137,7 +2144,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
   if (status === 429) {
     return { ...base, kind: "busy", message: serverMessage ?? "Tavola is busy. Try again shortly." };
   }
-  if (status === 500 && code === "import_failed") {
+  if (status === 500 && code === ROUTE_ERROR_CODES.importFailed) {
     return {
       ...base,
       kind: "import_failed",
@@ -2719,7 +2726,7 @@ export function jobCancelAvailable(
 }
 
 export function cancelBlockedError(error: MappedError): boolean {
-  return error.kind === "cancel_blocked" || error.code === "cancel_blocked";
+  return error.kind === "cancel_blocked" || error.code === ROUTE_ERROR_CODES.cancelBlocked;
 }
 
 export interface WaitingJobInfo {
@@ -5105,10 +5112,10 @@ export function isSetupJobTerminal(status: string | null | undefined): boolean {
 }
 
 export function setupJobErrorTitle(code: string | null | undefined): string {
-  if (code === "cancelled") return "The setup job was cancelled";
-  if (code === "capacity") return "The setup job did not fit the model context";
-  if (code === "expired") return "The setup job expired";
-  if (code === "busy") return "Tavola is busy";
+  if (code === FAILURE_CODES.cancelled) return "The setup job was cancelled";
+  if (code === FAILURE_CODES.capacity) return "The setup job did not fit the model context";
+  if (code === FAILURE_CODES.expired) return "The setup job expired";
+  if (code === ROUTE_ERROR_CODES.busy) return "Tavola is busy";
   return "The setup job failed";
 }
 

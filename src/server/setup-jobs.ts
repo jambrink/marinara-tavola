@@ -48,6 +48,7 @@ import type {
   CapabilityResolvedLanguageModel,
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
+import { FAILURE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { bodyTooLarge, invalidInput, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
 import { REQUEST_ID_PATTERN } from "./identity.ts";
 import type { JobManager } from "./jobs.ts";
@@ -203,7 +204,7 @@ export class SetupJobManager {
       if (job.status === "running" && now - job.startedMs > this.ttlMs) {
         job.controller.abort();
         job.status = "failed";
-        job.error = { code: "expired", message: "The setup job expired." };
+        job.error = { code: FAILURE_CODES.expired, message: "The setup job expired." };
         this.finish(job);
       }
     }
@@ -253,12 +254,12 @@ export class SetupJobManager {
       .catch((error: unknown) => {
         if (job.status !== "running") return;
         if (error instanceof GenerationError) {
-          job.status = error.code === "cancelled" ? "cancelled" : "failed";
+          job.status = error.code === FAILURE_CODES.cancelled ? "cancelled" : "failed";
           job.error = boundError({ code: error.code, message: error.message });
           if (error.metrics) job.metrics = metricsView(error.metrics);
         } else {
           job.status = "failed";
-          job.error = boundError({ code: "internal", message: "The setup job failed." });
+          job.error = boundError({ code: FAILURE_CODES.internal, message: "The setup job failed." });
         }
         this.finish(job);
       });
@@ -296,7 +297,7 @@ export class SetupJobManager {
     if (job.status === "running") {
       job.controller.abort();
       job.status = "cancelled";
-      job.error = { code: "cancelled", message: "The setup job was cancelled." };
+      job.error = { code: FAILURE_CODES.cancelled, message: "The setup job was cancelled." };
       this.finish(job);
     }
     return this.view(job);
@@ -307,7 +308,7 @@ export class SetupJobManager {
       if (job.status !== "running") continue;
       job.controller.abort();
       job.status = "cancelled";
-      job.error = { code: "cancelled", message: "The setup job was cancelled." };
+      job.error = { code: FAILURE_CODES.cancelled, message: "The setup job was cancelled." };
       this.finish(job);
     }
     this.jobs.clear();
@@ -455,7 +456,7 @@ function campaignRequired(): RouteResult {
   return {
     status: 400,
     body: {
-      error: "campaign_required",
+      error: ROUTE_ERROR_CODES.campaignRequired,
       message: "Save the campaign before you start the Story pitch.",
     },
   };
@@ -600,7 +601,10 @@ export class SetupJobService {
         ok: false,
         result: {
           status: 400,
-          body: { error: "connection_missing", message: "Choose a Narrator connection for setup." },
+          body: {
+            error: ROUTE_ERROR_CODES.connectionMissing,
+            message: "Choose a Narrator connection for setup.",
+          },
         },
       };
     }
@@ -668,7 +672,10 @@ export class SetupJobService {
     if (!resolved.ok) return resolveConnectionError(resolved.result);
     const jobId = this.uuid();
     if (!REQUEST_ID_PATTERN.test(jobId)) {
-      return { status: 500, body: { error: "internal", message: "Could not create a setup job id." } };
+      return {
+        status: 500,
+        body: { error: ROUTE_ERROR_CODES.internal, message: "Could not create a setup job id." },
+      };
     }
     const campaign = setupCampaign(fields.fields, resolved.connectionId, this.now());
     const started = this.manager.start({
@@ -680,7 +687,7 @@ export class SetupJobService {
         if (mode === "propose") {
           const input = { campaign, request };
           const fitted = fitGuidedProposeMessages(input, { maxTokens });
-          if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          if (!fitted.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
           const outcome = await generateWithRepair<{ proposal: GuidedProposal; warnings: string[] }>({
             model: resolved.model,
             signal,
@@ -690,7 +697,7 @@ export class SetupJobService {
                 maxTokens,
                 repair: { previousOutput, formatErrors },
               });
-              if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+              if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
               return hostMessages(repair.messages);
             },
             evaluate: (raw) => {
@@ -730,7 +737,7 @@ export class SetupJobService {
           feedback,
         };
         const fitted = fitGuidedRefineMessages(input, { maxTokens });
-        if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+        if (!fitted.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
         const outcome = await generateWithRepair<{ proposal: GuidedProposal; warnings: string[] }>({
           model: resolved.model,
           signal,
@@ -740,7 +747,7 @@ export class SetupJobService {
               maxTokens,
               repair: { previousOutput, formatErrors },
             });
-            if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+            if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
             return hostMessages(repair.messages);
           },
           evaluate: (raw) => {
@@ -774,7 +781,10 @@ export class SetupJobService {
     if (!started.ok) {
       return {
         status: 429,
-        body: { error: "busy", message: "Too many setup jobs. Try again after a job expires." },
+        body: {
+          error: ROUTE_ERROR_CODES.busy,
+          message: "Too many setup jobs. Try again after a job expires.",
+        },
       };
     }
     return { status: 202, body: { jobId, kind: "guided", mode } };
@@ -854,7 +864,7 @@ export class SetupJobService {
     if (campaignRead.record.revision !== body.expectedRevision) {
       return {
         status: 409,
-        body: { error: "conflict", currentRevision: campaignRead.record.revision },
+        body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: campaignRead.record.revision },
       };
     }
     const debugAtStart = campaignRead.campaign.storeRawModelOutput;
@@ -874,7 +884,10 @@ export class SetupJobService {
     if (!planned.ok) return resolveConnectionError(planned.result);
     const jobId = this.uuid();
     if (!REQUEST_ID_PATTERN.test(jobId)) {
-      return { status: 500, body: { error: "internal", message: "Could not create a setup job id." } };
+      return {
+        status: 500,
+        body: { error: ROUTE_ERROR_CODES.internal, message: "Could not create a setup job id." },
+      };
     }
     const campaign = setupCampaign(fields.fields, resolvedNarrator.connectionId, this.now());
     const input = {
@@ -891,7 +904,7 @@ export class SetupJobService {
       execute: async (signal) => {
         const maxTokens = promptTokenBudget(planned.model);
         const fitted = fitPitchMessages(input, { maxTokens });
-        if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+        if (!fitted.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
         const outcome = await generateWithRepair<{ pitch: PitchParts; rendered: string; warnings: string[] }>(
           {
             model: planned.model,
@@ -905,7 +918,7 @@ export class SetupJobService {
                 maxTokens,
                 repair: { previousOutput, formatErrors },
               });
-              if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+              if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
               return hostMessages(repair.messages);
             },
             evaluate: (raw) => {
@@ -962,7 +975,10 @@ export class SetupJobService {
     if (!started.ok) {
       return {
         status: 429,
-        body: { error: "busy", message: "Too many setup jobs. Try again after a job expires." },
+        body: {
+          error: ROUTE_ERROR_CODES.busy,
+          message: "Too many setup jobs. Try again after a job expires.",
+        },
       };
     }
     return { status: 202, body: { jobId, kind: "pitch", mode: "pitch" } };
@@ -973,7 +989,8 @@ export class SetupJobService {
       return invalidInput([issue("jobId", "jobId.invalid")]);
     }
     const view = this.manager.get(jobId);
-    if (!view) return { status: 404, body: { error: "not_found", message: "Setup job not found." } };
+    if (!view)
+      return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Setup job not found." } };
     return { status: 200, body: view };
   }
 
@@ -982,7 +999,8 @@ export class SetupJobService {
       return invalidInput([issue("jobId", "jobId.invalid")]);
     }
     const view = this.manager.cancel(jobId);
-    if (!view) return { status: 404, body: { error: "not_found", message: "Setup job not found." } };
+    if (!view)
+      return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Setup job not found." } };
     return { status: 200, body: view };
   }
 

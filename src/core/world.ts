@@ -20,6 +20,7 @@ import {
   QUEST_ID_PATTERN,
   QUEST_KINDS,
   QUEST_STATUSES,
+  RECORD_ID_PATTERN,
   RNG_KEY_PATTERN,
   THREAD_ID_PATTERN,
   type FactKind,
@@ -1923,8 +1924,7 @@ export function validateWorldSnapshot(
       if (raw.aboutId !== undefined) {
         if (
           typeof raw.aboutId !== "string" ||
-          (raw.aboutId !== PLAYER_REF &&
-            !/^(?:npc|quest|pressure|fact):(?:0|[1-9]\d{0,5})$/u.test(raw.aboutId))
+          (raw.aboutId !== PLAYER_REF && !RECORD_ID_PATTERN.test(raw.aboutId))
         ) {
           recordErrors.push(
             issue(`${path}.aboutId`, "fact.aboutId.invalid", "Fact about must be a record id or player."),

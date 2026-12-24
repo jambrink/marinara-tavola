@@ -16,6 +16,7 @@ import {
   type SetupJobView,
 } from "../api.ts";
 import { codePointLength } from "../../core/canonical.ts";
+import { FAILURE_CODES } from "../../core/codes.ts";
 import { CAMPAIGN_LIMITS } from "../../core/campaign.ts";
 import { GUIDED_LIMITS, PITCH_LIMITS, confirmGuidedSetup } from "../../core/setup.ts";
 import type { TavolaCapabilityProps } from "../props.ts";
@@ -957,7 +958,7 @@ export function SetupView({
       if (isPitch) {
         setScratch((previous) => setupScratchPitchFailure(previous));
         setPitchError({
-          title: setupJobErrorTitle(view.error?.code ?? "cancelled"),
+          title: setupJobErrorTitle(view.error?.code ?? FAILURE_CODES.cancelled),
           message: view.error?.message ?? "The Story pitch was cancelled.",
         });
         setPitchJob(null);
@@ -966,7 +967,7 @@ export function SetupView({
       } else {
         setScratch((previous) => setupScratchGuidedFailure(previous));
         setGuidedError({
-          title: setupJobErrorTitle(view.error?.code ?? "cancelled"),
+          title: setupJobErrorTitle(view.error?.code ?? FAILURE_CODES.cancelled),
           message: view.error?.message ?? "The setup job was cancelled.",
         });
         setGuidedJob(null);

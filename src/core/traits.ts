@@ -1,4 +1,5 @@
 import { codePointLength } from "./canonical.ts";
+import { NOTICE_CODES } from "./codes.ts";
 import { isPlainObject, issue, type ValidationIssue } from "./issues.ts";
 import { makeNotice, type Notice } from "./notices.ts";
 
@@ -119,7 +120,7 @@ export function parsePlanTraits(input: unknown): { traits: CampaignTraits | null
   if (!isPlainObject(input)) {
     notices.push(
       makeNotice(
-        "traits_dropped",
+        NOTICE_CODES.traitsDropped,
         "traits",
         "Proposed character traits were not an object and were ignored.",
       ),
@@ -132,7 +133,7 @@ export function parsePlanTraits(input: unknown): { traits: CampaignTraits | null
     if (!Array.isArray(input.strengths)) {
       notices.push(
         makeNotice(
-          "traits_dropped",
+          NOTICE_CODES.traitsDropped,
           "traits.strengths",
           "Proposed strengths were not a list and were ignored.",
         ),
@@ -143,7 +144,7 @@ export function parsePlanTraits(input: unknown): { traits: CampaignTraits | null
         if (label === null) {
           notices.push(
             makeNotice(
-              "traits_dropped",
+              NOTICE_CODES.traitsDropped,
               `traits.strengths[${index}]`,
               "An invalid strength label was dropped.",
             ),
@@ -154,7 +155,7 @@ export function parsePlanTraits(input: unknown): { traits: CampaignTraits | null
         if (seen.has(folded)) {
           notices.push(
             makeNotice(
-              "traits_dropped",
+              NOTICE_CODES.traitsDropped,
               `traits.strengths[${index}]`,
               "A duplicate strength label was dropped.",
             ),
@@ -164,7 +165,7 @@ export function parsePlanTraits(input: unknown): { traits: CampaignTraits | null
         if (strengths.length >= TRAIT_LIMITS.strengthsMax) {
           notices.push(
             makeNotice(
-              "traits_dropped",
+              NOTICE_CODES.traitsDropped,
               `traits.strengths[${index}]`,
               "An extra strength label was dropped.",
             ),
@@ -180,11 +181,13 @@ export function parsePlanTraits(input: unknown): { traits: CampaignTraits | null
   if (input.weakness !== undefined && input.weakness !== null) {
     const label = normalizeTraitLabel(input.weakness);
     if (label === null) {
-      notices.push(makeNotice("traits_dropped", "traits.weakness", "An invalid weakness label was dropped."));
+      notices.push(
+        makeNotice(NOTICE_CODES.traitsDropped, "traits.weakness", "An invalid weakness label was dropped."),
+      );
     } else if (seen.has(label.toLowerCase())) {
       notices.push(
         makeNotice(
-          "traits_dropped",
+          NOTICE_CODES.traitsDropped,
           "traits.weakness",
           "A weakness label that repeats a strength was dropped.",
         ),

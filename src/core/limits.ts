@@ -197,8 +197,27 @@ export const QUEST_ID_PATTERN = /^quest:(?:0|[1-9]\d{0,5})$/u;
 export const PRESSURE_ID_PATTERN = /^pressure:(?:0|[1-9]\d{0,5})$/u;
 export const FACT_ID_PATTERN = /^fact:(?:0|[1-9]\d{0,5})$/u;
 export const LOCAL_REF_PATTERN = /^new:(?:npc|quest|pressure):(?:0|[1-9]\d{0,5})$/u;
+
+// Per-kind local reference patterns for response dispatch.
+export const LOCAL_REF_PATTERNS: Record<"npc" | "quest" | "pressure", RegExp> = {
+  npc: /^new:npc:(?:0|[1-9]\d{0,5})$/u,
+  quest: /^new:quest:(?:0|[1-9]\d{0,5})$/u,
+  pressure: /^new:pressure:(?:0|[1-9]\d{0,5})$/u,
+};
 export const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
 export const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 export const RNG_KEY_PATTERN = /^[0-9a-f]{32}$/u;
 export const MOVE_ID_PATTERN = /^move:[1-9]\d{0,9}:pressure:(?:0|[1-9]\d{0,5})$/u;
 export const THREAD_ID_PATTERN = /^thread:(?:[1-9]\d{0,5})$/u;
+
+// Bare numeric ids stay inside the six-digit record id space.
+export const BARE_NUMERIC_ID_MAX = 999_999;
+export const BARE_NUMERIC_THREAD_ID_PATTERN = /^[1-9]\d{0,5}$/u;
+
+// A bare numeric id is an integer within the record id space, at or above min.
+export function bareNumericId(value: unknown, min: number): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > BARE_NUMERIC_ID_MAX) {
+    return null;
+  }
+  return value;
+}

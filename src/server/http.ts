@@ -1,3 +1,4 @@
+import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import type { ValidationIssue } from "../core/issues.ts";
 
 export interface RouteResult {
@@ -13,7 +14,7 @@ export function invalidInput(issues: ValidationIssue[]): RouteResult {
   return {
     status: 400,
     body: {
-      error: "invalid_input",
+      error: ROUTE_ERROR_CODES.invalidInput,
       issues: issues.slice(0, 20).map((entry) => ({ path: entry.path, code: entry.code })),
     },
   };
@@ -26,13 +27,13 @@ export function unsupportedCampaign(reason: "older" | "newer" | "invalid"): Rout
       : reason === "newer"
         ? "This campaign was made with a newer Tavola. It is read only."
         : "This campaign's stored data is not valid. It is not supported.";
-  return { status: 409, body: { error: "unsupported", message } };
+  return { status: 409, body: { error: ROUTE_ERROR_CODES.unsupported, message } };
 }
 
 export function bodyTooLarge(): RouteResult {
   return {
     status: 413,
-    body: { error: "body_too_large", message: "The request body is too large." },
+    body: { error: ROUTE_ERROR_CODES.bodyTooLarge, message: "The request body is too large." },
   };
 }
 

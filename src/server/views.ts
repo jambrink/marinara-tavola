@@ -1,4 +1,5 @@
 import type { Notice } from "../core/notices.ts";
+import { NOTICE_CODES, PUBLIC_TURN_NOTICE_CODES } from "../core/codes.ts";
 import { chapterCardTitle, type ChapterReplanCopy, type TurnDirection } from "../core/arcs.ts";
 import type { ActActionKind, FactKind } from "../core/limits.ts";
 import { PRESSURE_ID_PATTERN } from "../core/limits.ts";
@@ -594,13 +595,7 @@ function publicCorrectionView(turn: TurnDocument): TurnCorrectionView | null {
 
 // Only these notices stay public. Every Records outcome except records_failed
 // is GM-only, and code-origin notices never appear in normal routes.
-const PUBLIC_NOTICE_CODES = new Set([
-  "records_failed",
-  "check_decision_failed",
-  "correction_applied",
-  "thread_left_behind",
-  "story_plan_failed",
-]);
+const PUBLIC_NOTICE_CODES = new Set<string>(PUBLIC_TURN_NOTICE_CODES);
 
 function publicNotices(notices: readonly Notice[]): PublicNoticeView[] {
   const result: PublicNoticeView[] = [];
@@ -703,7 +698,7 @@ export function turnView(
       ...(turn.chapterEnd !== null && options.chapterSavePointSkipped === true
         ? [
             {
-              code: "chapter_save_point_skipped",
+              code: NOTICE_CODES.chapterSavePointSkipped,
               message: `The Chapter ${turn.chapterEnd} save point was not saved.`,
             },
           ]

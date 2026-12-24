@@ -1,4 +1,5 @@
 import { codePointsAtMost } from "./canonical.ts";
+import { FAILURE_CODES } from "./codes.ts";
 import {
   CHECK_TIER_TABLE,
   CHECK_TIERS,
@@ -15,7 +16,7 @@ import { cutModelText } from "./text.ts";
 
 // Pure validation for the Check decision call. Shape failures get the one
 // repair; semantic rule failures play the action without a roll and say so.
-export const CHECK_DECISION_FAILED_FAILURE_CODE = "check_decision_invalid";
+export const CHECK_DECISION_FAILED_FAILURE_CODE = FAILURE_CODES.checkDecisionInvalid;
 export const CHECK_DECISION_FAILED_NOTICE_MESSAGE =
   "The GM could not decide on a roll; this action was played without one";
 

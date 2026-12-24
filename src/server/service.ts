@@ -19,6 +19,7 @@ import {
   type CampaignSavePoint,
 } from "../core/campaign.ts";
 import { BACKUP_MAX_BYTES } from "../core/backup.ts";
+import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { isNodeInVersionGroup } from "../core/history.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { isPlainObject, isPositiveInteger, type ValidationIssue } from "../core/issues.ts";
@@ -66,7 +67,6 @@ export const CAMPAIGN_BODY_MAX_BYTES = 32 * 1024;
 export const OPENING_BODY_MAX_BYTES = 16 * 1024;
 export const TURN_BODY_MAX_BYTES = 16 * 1024;
 export const CORRECTION_BODY_MAX_BYTES = 32 * 1024;
-export const ACTION_TEXT_MAX = 2000;
 
 const CAMPAIGN_SUMMARY_LIMIT = 200;
 const CAMPAIGN_SUMMARY_TITLE_MAX = 120;
@@ -258,14 +258,14 @@ function isValidSavePointIdParam(value: unknown): value is string {
 function storedInvalid(): RouteResult {
   return {
     status: 500,
-    body: { error: "stored_invalid", message: "The stored campaign document is not valid." },
+    body: { error: ROUTE_ERROR_CODES.storedInvalid, message: "The stored campaign document is not valid." },
   };
 }
 
 function campaignNotReady(): RouteResult {
   return {
     status: 409,
-    body: { error: "not_ready", message: "This campaign is not ready to start." },
+    body: { error: ROUTE_ERROR_CODES.notReady, message: "This campaign is not ready to start." },
   };
 }
 
@@ -568,13 +568,16 @@ export class TavolaService {
     if (!validation.ok) return invalidInput(validation.errors);
     const id = `${CAMPAIGN_ID_PREFIX}${this.uuid()}`;
     if (!isValidCampaignId(id)) {
-      return { status: 500, body: { error: "internal", message: "Could not create a campaign id." } };
+      return {
+        status: 500,
+        body: { error: ROUTE_ERROR_CODES.internal, message: "Could not create a campaign id." },
+      };
     }
     const existing = await this.store.readCampaignRecord(id);
     if (!(!existing.ok && existing.reason === "not_found")) {
       return {
         status: 409,
-        body: { error: "conflict", message: "A campaign with this id already exists." },
+        body: { error: ROUTE_ERROR_CODES.conflict, message: "A campaign with this id already exists." },
       };
     }
     const now = this.nowIso();
@@ -586,7 +589,7 @@ export class TavolaService {
       if (isDuplicateError(error)) {
         return {
           status: 409,
-          body: { error: "conflict", message: "A campaign with this id already exists." },
+          body: { error: ROUTE_ERROR_CODES.conflict, message: "A campaign with this id already exists." },
         };
       }
       throw error;
@@ -602,13 +605,13 @@ export class TavolaService {
       const read = await this.store.readCampaignRecord(id);
       if (!read.ok) {
         if (read.reason === "not_found") {
-          return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
         }
         return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, id, read.reason));
       }
       const campaign = read.campaign;
       if (campaign.lifecycle === "importing") {
-        return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
       }
       const recovered = await this.recoverFirstTouchWithCampaign(campaign);
       if (!recovered.ok) return recovered.result;
@@ -682,7 +685,7 @@ export class TavolaService {
       const read = await this.store.readCampaignRecord(id);
       if (!read.ok) {
         if (read.reason === "not_found") {
-          return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
         }
         return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, id, read.reason));
       }
@@ -693,7 +696,7 @@ export class TavolaService {
       if (read.record.revision !== validation.value.expectedRevision) {
         return {
           status: 409,
-          body: { error: "conflict", currentRevision: read.record.revision },
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: read.record.revision },
         };
       }
       if (validation.value.changes.openingPlan !== undefined) {
@@ -716,7 +719,7 @@ export class TavolaService {
           return {
             status: 409,
             body: {
-              error: "pitch_locked",
+              error: ROUTE_ERROR_CODES.pitchLocked,
               message: "The Story pitch is locked after the opening.",
             },
           };
@@ -736,11 +739,17 @@ export class TavolaService {
         const latest = await this.store.readCampaignRecord(current.id);
         if (!latest.ok) {
           if (latest.reason === "not_found") {
-            return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+            return {
+              status: 404,
+              body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." },
+            };
           }
           return storedInvalid();
         }
-        return { status: 409, body: { error: "conflict", currentRevision: latest.record.revision } };
+        return {
+          status: 409,
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: latest.record.revision },
+        };
       }
       return {
         status: 200,
@@ -871,7 +880,10 @@ export class TavolaService {
       if (read.reason === "not_found") {
         return {
           ok: false,
-          result: { status: 404, body: { error: "not_found", message: "Campaign not found." } },
+          result: {
+            status: 404,
+            body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." },
+          },
         };
       }
       return {
@@ -904,11 +916,14 @@ export class TavolaService {
       const latest = await this.store.readCampaignRecord(current.id);
       if (!latest.ok) {
         if (latest.reason === "not_found") {
-          return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
         }
         return storedInvalid();
       }
-      return { status: 409, body: { error: "conflict", currentRevision: latest.record.revision } };
+      return {
+        status: 409,
+        body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: latest.record.revision },
+      };
     }
     return {
       status: 200,
@@ -930,14 +945,14 @@ export class TavolaService {
       if (loaded.record.revision !== validation.expectedRevision) {
         return {
           status: 409,
-          body: { error: "conflict", currentRevision: loaded.record.revision },
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: loaded.record.revision },
         };
       }
       if (loaded.campaign.savePoints.length >= CAMPAIGN_LIMITS.savePointsMax) {
         return {
           status: 409,
           body: {
-            error: "save_points_full",
+            error: ROUTE_ERROR_CODES.savePointsFull,
             message: "A campaign can keep at most 100 save points.",
           },
         };
@@ -949,7 +964,7 @@ export class TavolaService {
         return {
           status: 409,
           body: {
-            error: "turn_not_indexed",
+            error: ROUTE_ERROR_CODES.turnNotIndexed,
             message: "The turn is not in campaign history.",
           },
         };
@@ -957,12 +972,15 @@ export class TavolaService {
       if (node.lost === true) {
         return {
           status: 409,
-          body: { error: "turn_lost", message: "The saved turn was lost." },
+          body: { error: ROUTE_ERROR_CODES.turnLost, message: "The saved turn was lost." },
         };
       }
       const savePointId = `tavola:savepoint:${this.uuid()}`;
       if (!isValidSavePointIdParam(savePointId)) {
-        return { status: 500, body: { error: "internal", message: "Could not create a save point id." } };
+        return {
+          status: 500,
+          body: { error: ROUTE_ERROR_CODES.internal, message: "Could not create a save point id." },
+        };
       }
       return this.persistCampaignMutation(loaded.campaign, validation.expectedRevision, (prepared, now) => {
         const savePoint: CampaignSavePoint = {
@@ -1001,12 +1019,15 @@ export class TavolaService {
       if (loaded.record.revision !== validation.expectedRevision) {
         return {
           status: 409,
-          body: { error: "conflict", currentRevision: loaded.record.revision },
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: loaded.record.revision },
         };
       }
       const found = loaded.campaign.savePoints.some((entry) => entry.id === savePointId);
       if (!found) {
-        return { status: 404, body: { error: "save_point_not_found", message: "Save point not found." } };
+        return {
+          status: 404,
+          body: { error: ROUTE_ERROR_CODES.savePointNotFound, message: "Save point not found." },
+        };
       }
       return this.persistCampaignMutation(loaded.campaign, validation.expectedRevision, (prepared, now) => ({
         ...prepared,
@@ -1039,12 +1060,15 @@ export class TavolaService {
       if (loaded.record.revision !== validation.expectedRevision) {
         return {
           status: 409,
-          body: { error: "conflict", currentRevision: loaded.record.revision },
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: loaded.record.revision },
         };
       }
       const found = loaded.campaign.savePoints.some((entry) => entry.id === savePointId);
       if (!found) {
-        return { status: 404, body: { error: "save_point_not_found", message: "Save point not found." } };
+        return {
+          status: 404,
+          body: { error: ROUTE_ERROR_CODES.savePointNotFound, message: "Save point not found." },
+        };
       }
       return this.persistCampaignMutation(loaded.campaign, validation.expectedRevision, (prepared, now) => ({
         ...prepared,
@@ -1065,7 +1089,10 @@ export class TavolaService {
         ok: false,
         result: {
           status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+          body: {
+            error: ROUTE_ERROR_CODES.storedInvalid,
+            message: "The stored progress document is not valid.",
+          },
         },
       };
     }
@@ -1088,7 +1115,7 @@ export class TavolaService {
         result: {
           status: 409,
           body: {
-            error: "conflict",
+            error: ROUTE_ERROR_CODES.conflict,
             currentRevision: latest.ok && latest.record ? latest.record.revision : undefined,
           },
         },
@@ -1111,7 +1138,7 @@ export class TavolaService {
       if (campaign.lifecycle === "importing") return campaignNotReady();
       const active = this.jobs.activeJobForCampaign(campaignId);
       if (active) {
-        return { status: 409, body: { error: "job_running", jobId: active } };
+        return { status: 409, body: { error: ROUTE_ERROR_CODES.jobRunning, jobId: active } };
       }
       const progressRead = await this.store.readProgress(campaignId);
       if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
@@ -1124,12 +1151,15 @@ export class TavolaService {
           if (recovered.reason === "invalid_progress") {
             return {
               status: 500,
-              body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+              body: {
+                error: ROUTE_ERROR_CODES.storedInvalid,
+                message: "The stored progress document is not valid.",
+              },
             };
           }
           return {
             status: 409,
-            body: { error: "conflict", message: "The campaign changed. Try again." },
+            body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
           };
         }
         progress = recovered.progress;
@@ -1138,7 +1168,7 @@ export class TavolaService {
       const headConflictNull = {
         status: 409,
         body: {
-          error: "head_conflict",
+          error: ROUTE_ERROR_CODES.headConflict,
           message: "The campaign head changed. Refresh and try again.",
           headTurnId: null,
           headRequestId: null,
@@ -1153,14 +1183,17 @@ export class TavolaService {
         if (!headNode) {
           return {
             status: 500,
-            body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+            body: {
+              error: ROUTE_ERROR_CODES.storedInvalid,
+              message: "The stored progress document is not valid.",
+            },
           };
         }
         if (validation.expectedHeadRequestId !== headNode.requestId) {
           return {
             status: 409,
             body: {
-              error: "head_conflict",
+              error: ROUTE_ERROR_CODES.headConflict,
               message: "The campaign head changed. Refresh and try again.",
               headTurnId: headNode.turnId,
               headRequestId: headNode.requestId,
@@ -1181,7 +1214,7 @@ export class TavolaService {
         if (!headNode) return headConflictNull;
         targetNode = progress.nodes.find((entry) => entry.turnId === validation.turnId);
         if (!targetNode) {
-          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
         }
         if (
           targetNode.turnId !== headNode.turnId &&
@@ -1190,7 +1223,7 @@ export class TavolaService {
           return {
             status: 409,
             body: {
-              error: "not_in_version_group",
+              error: ROUTE_ERROR_CODES.notInVersionGroup,
               message: "The turn is not another version of the current head.",
             },
           };
@@ -1198,14 +1231,14 @@ export class TavolaService {
       } else if (validation.mode === "branch") {
         targetNode = progress.nodes.find((entry) => entry.turnId === validation.turnId);
         if (!targetNode) {
-          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
         }
       } else {
         const savePoint = campaign.savePoints.find((entry) => entry.id === validation.savePointId);
         if (!savePoint) {
           return {
             status: 404,
-            body: { error: "save_point_not_found", message: "Save point not found." },
+            body: { error: ROUTE_ERROR_CODES.savePointNotFound, message: "Save point not found." },
           };
         }
         targetNode = progress.nodes.find((entry) => entry.turnId === savePoint.turnId);
@@ -1213,14 +1246,14 @@ export class TavolaService {
           return {
             status: 409,
             body: {
-              error: "turn_lost",
+              error: ROUTE_ERROR_CODES.turnLost,
               message: "The saved turn is missing from campaign history.",
             },
           };
         }
       }
       if (targetNode.lost === true) {
-        return { status: 409, body: { error: "turn_lost", message: "This turn was lost." } };
+        return { status: 409, body: { error: ROUTE_ERROR_CODES.turnLost, message: "This turn was lost." } };
       }
       const targetRead = await this.store.readTurn(targetNode.turnId);
       if (!targetRead.ok) {
@@ -1234,17 +1267,23 @@ export class TavolaService {
               if (recovered.reason === "invalid_progress") {
                 return {
                   status: 500,
-                  body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+                  body: {
+                    error: ROUTE_ERROR_CODES.storedInvalid,
+                    message: "The stored progress document is not valid.",
+                  },
                 };
               }
               return {
                 status: 409,
-                body: { error: "conflict", message: "The campaign changed. Try again." },
+                body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
               };
             }
             return {
               status: 409,
-              body: { error: "turn_lost", message: "The turn body is missing and was marked lost." },
+              body: {
+                error: ROUTE_ERROR_CODES.turnLost,
+                message: "The turn body is missing and was marked lost.",
+              },
             };
           }
           const marked = await this.markProgressNodeLost(
@@ -1256,7 +1295,10 @@ export class TavolaService {
           if (!marked.ok) return marked.result;
           return {
             status: 409,
-            body: { error: "turn_lost", message: "The turn body is missing and was marked lost." },
+            body: {
+              error: ROUTE_ERROR_CODES.turnLost,
+              message: "The turn body is missing and was marked lost.",
+            },
           };
         }
         return unsupportedCampaign(targetRead.reason);
@@ -1264,7 +1306,7 @@ export class TavolaService {
       if (targetRead.turn.campaignId !== campaignId) {
         return {
           status: 500,
-          body: { error: "stored_invalid", message: "The stored turn document is not valid." },
+          body: { error: ROUTE_ERROR_CODES.storedInvalid, message: "The stored turn document is not valid." },
         };
       }
       if (headNode !== null && targetNode.turnId === headNode.turnId) {
@@ -1283,7 +1325,10 @@ export class TavolaService {
       if (!progressRecord) {
         return {
           status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+          body: {
+            error: ROUTE_ERROR_CODES.storedInvalid,
+            message: "The stored progress document is not valid.",
+          },
         };
       }
       const nextProgress: Progress = { ...progress, headTurnId: targetNode.turnId };
@@ -1293,7 +1338,7 @@ export class TavolaService {
         return {
           status: 409,
           body: {
-            error: "conflict",
+            error: ROUTE_ERROR_CODES.conflict,
             currentRevision: latest.ok && latest.record ? latest.record.revision : undefined,
           },
         };
@@ -1371,7 +1416,7 @@ export class TavolaService {
       const read = await this.store.readCampaignRecord(campaignId);
       if (!read.ok) {
         if (read.reason === "not_found") {
-          return { status: 404, body: { error: "not_found", message: "Campaign not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
         }
         return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, campaignId, read.reason));
       }
@@ -1406,16 +1451,16 @@ export class TavolaService {
       const node = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
       const turnRead = await this.store.readTurn(progress.headTurnId);
       if (!node) {
-        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
       }
       if (!turnRead.ok) {
         if (turnRead.reason === "not_found") {
-          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
         }
         return unsupportedCampaign(turnRead.reason);
       }
       if (turnRead.turn.campaignId !== campaignId) {
-        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
       }
       const view = plansView(turnRead.turn);
       return {
@@ -1458,33 +1503,33 @@ export class TavolaService {
       const read = await this.store.readCampaignRecord(cid);
       if (!read.ok) {
         if (read.reason === "not_found") {
-          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
         }
         return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, cid, read.reason));
       }
       if (read.campaign.lifecycle === "importing") {
-        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
       }
       const recovered = await this.recoverFirstTouchWithCampaign(read.campaign);
       if (!recovered.ok) return recovered.result;
       const progressRead = await this.store.readProgress(cid);
       if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
       if (!progressRead.progress) {
-        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
       }
       const node = progressRead.progress.nodes.find((entry) => entry.turnId === tid);
       if (!node) {
-        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
       }
       const turnRead = await this.store.readTurn(tid);
       if (!turnRead.ok) {
         if (turnRead.reason === "not_found") {
-          return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+          return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
         }
         return unsupportedCampaign(turnRead.reason);
       }
       if (turnRead.turn.campaignId !== cid) {
-        return { status: 404, body: { error: "not_found", message: "Turn not found." } };
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
       }
       const body: Record<string, unknown> = {
         turn: turnView(turnRead.turn, await this.checkActionForTurn(progressRead.progress, turnRead.turn), {
@@ -1517,7 +1562,7 @@ export class TavolaService {
   handleGetJob(jobId: unknown): RouteResult {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const view = this.jobs.getJob(jobId);
-    if (!view) return { status: 404, body: { error: "not_found", message: "Job not found." } };
+    if (!view) return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Job not found." } };
     return { status: 200, body: view };
   }
 
@@ -1540,11 +1585,15 @@ export class TavolaService {
   async handleCancelJob(jobId: unknown): Promise<RouteResult> {
     if (!isValidJobId(jobId)) return invalidInput([issue("jobId", "jobId.invalid")]);
     const cancelled = this.jobs.cancel(jobId);
-    if (!cancelled) return { status: 404, body: { error: "not_found", message: "Job not found." } };
+    if (!cancelled)
+      return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Job not found." } };
     if (cancelled.blocked) {
       return {
         status: 409,
-        body: { error: "cancel_blocked", message: "The story is written; records are being saved." },
+        body: {
+          error: ROUTE_ERROR_CODES.cancelBlocked,
+          message: "The story is written; records are being saved.",
+        },
       };
     }
     if (cancelled.changed && cancelled.requestId) {
@@ -1557,7 +1606,7 @@ export class TavolaService {
       );
     }
     const view = this.jobs.getJob(jobId);
-    if (!view) return { status: 404, body: { error: "not_found", message: "Job not found." } };
+    if (!view) return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Job not found." } };
     return { status: 200, body: view };
   }
 

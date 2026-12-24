@@ -15,6 +15,7 @@ import { reduceBackOffResponse } from "../src/core/check-turns.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
+import { PROBE_LIMITS } from "../src/core/limits.ts";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
@@ -325,6 +326,19 @@ test("corrections validate allowlists, protected fields, and canonical edits", (
   ]);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.edits[0].kind, "npc");
+});
+
+test("correction text limits count code points, so astral characters fit their field limit", () => {
+  const open = opening();
+  const atLimit = applyCorrection(open.snapshot, [
+    { kind: "npc", id: "npc:1", changes: { name: "\u{1F600}".repeat(PROBE_LIMITS.nameMax) } },
+  ]);
+  assert.equal(atLimit.ok, true, JSON.stringify(atLimit));
+  const overLimit = applyCorrection(open.snapshot, [
+    { kind: "npc", id: "npc:1", changes: { name: "\u{1F600}".repeat(PROBE_LIMITS.nameMax + 1) } },
+  ]);
+  assert.equal(overLimit.ok, false);
+  assert.ok(overLimit.errors.some((entry) => entry.code === "too_long"));
 });
 
 test(`a correction Turn validates with schema ${SAVE_VERSION} timing and a null model`, () => {

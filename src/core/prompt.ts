@@ -30,6 +30,7 @@ import {
   type PromptFitResult,
   type PromptMessage,
 } from "./prompt-base.ts";
+import { FAILURE_CODES } from "./codes.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
 import { cutModelText, firstModelTextSentenceEnd, trimAndTruncateModelText } from "./text.ts";
 import { PLAN_ABSENT_REASON_MAX_CODE_POINTS } from "./prompt-m3.ts";
@@ -2039,7 +2040,7 @@ export function fitSideMessages(input: SidePromptInput, options: SideFitOptions)
   if (tokens > maxTokens) {
     return {
       ok: false,
-      code: "prompt_capacity",
+      code: FAILURE_CODES.promptCapacity,
       tokens,
       maxTokens,
       characters,

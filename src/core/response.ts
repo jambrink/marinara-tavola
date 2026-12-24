@@ -1,9 +1,12 @@
 import { codePointLength, codePointsAtMost } from "./canonical.ts";
+import { NOTICE_CODES } from "./codes.ts";
 import { isIntegerInRange, isPlainObject, issue, type ValidationIssue } from "./issues.ts";
 import {
+  BARE_NUMERIC_THREAD_ID_PATTERN,
   FACT_ID_PATTERN,
   FACT_KINDS,
   LOCAL_REF_PATTERN,
+  LOCAL_REF_PATTERNS,
   NPC_ID_PATTERN,
   PLAYER_REF,
   PRESSURE_ID_PATTERN,
@@ -12,8 +15,10 @@ import {
   QUEST_ID_PATTERN,
   QUEST_KINDS,
   RECORD_ID_PATTERN,
+  SAFE_REQUEST_ID_PATTERN,
   SUGGESTION_KINDS,
   THREAD_ID_PATTERN,
+  bareNumericId,
   type FactKind,
   type PressureStatus,
   type QuestKind,
@@ -221,15 +226,8 @@ export type RecordsValidationResult =
       notices: Notice[];
     };
 
-const RECORD_ID_TOKEN = /^[A-Za-z0-9._-]{1,80}$/u;
-const LOCAL_REF_PATTERNS: Record<"npc" | "quest" | "pressure", RegExp> = {
-  npc: /^new:npc:(?:0|[1-9]\d{0,5})$/u,
-  quest: /^new:quest:(?:0|[1-9]\d{0,5})$/u,
-  pressure: /^new:pressure:(?:0|[1-9]\d{0,5})$/u,
-};
-
 export function assignRecordId(kind: RecordKind, probeId: string, opIndex: number): string {
-  if (!RECORD_ID_TOKEN.test(probeId)) {
+  if (!SAFE_REQUEST_ID_PATTERN.test(probeId)) {
     throw new Error("Probe id must be 1 to 80 safe characters.");
   }
   if (!Number.isInteger(opIndex) || opIndex < 0) {
@@ -357,9 +355,10 @@ interface Normalizer {
 function makeNormalizer(notices: Notice[]): Normalizer {
   return {
     notices,
-    normalized: (path, message) => notices.push(makeNotice("records_item_normalized", path, message)),
-    dropped: (path, message) => notices.push(makeNotice("records_item_dropped", path, message)),
-    droppedLink: (path, message) => notices.push(makeNotice("records_item_dropped", path, message)),
+    normalized: (path, message) =>
+      notices.push(makeNotice(NOTICE_CODES.recordsItemNormalized, path, message)),
+    dropped: (path, message) => notices.push(makeNotice(NOTICE_CODES.recordsItemDropped, path, message)),
+    droppedLink: (path, message) => notices.push(makeNotice(NOTICE_CODES.recordsItemDropped, path, message)),
   };
 }
 
@@ -448,8 +447,9 @@ function resolveRequiredRef(
   path: string,
 ): string | null {
   if (typeof rawRef === "number") {
-    if (!Number.isInteger(rawRef) || rawRef < 0 || rawRef > 999_999) return null;
-    const candidate = `${kind}:${rawRef}`;
+    const numeric = bareNumericId(rawRef, 0);
+    if (numeric === null) return null;
+    const candidate = `${kind}:${numeric}`;
     if (!stores[kind].records.has(candidate)) return null;
     norm.normalized(path, "A bare numeric id was normalized to its exact record id.");
     return candidate;
@@ -831,7 +831,7 @@ function resolveThreadLink(
   path: string,
 ): string | undefined {
   if (typeof rawRef === "number") {
-    if (Number.isInteger(rawRef) && rawRef >= 1 && rawRef <= 999_999) {
+    if (bareNumericId(rawRef, 1) !== null) {
       const candidate = `thread:${rawRef}`;
       if (stores.quest.threadIds.has(candidate)) {
         norm.normalized(path, "A bare numeric thread id was normalized to its exact thread id.");
@@ -850,7 +850,7 @@ function resolveThreadLink(
     if (ref !== rawRef) norm.normalized(path, "The thread reference was trimmed.");
     return ref;
   }
-  if (/^[1-9]\d{0,5}$/u.test(ref)) {
+  if (BARE_NUMERIC_THREAD_ID_PATTERN.test(ref)) {
     const candidate = `thread:${ref}`;
     if (stores.quest.threadIds.has(candidate)) {
       norm.normalized(path, "A bare numeric thread id was normalized to its exact thread id.");
@@ -1367,7 +1367,7 @@ function parseScene(
   let newScene: boolean | undefined;
   let time: ValidatedSceneTime | undefined;
   const rejectTime = (path: string, message: string) => {
-    norm.notices.push(makeNotice("time_invalid", path, message));
+    norm.notices.push(makeNotice(NOTICE_CODES.timeInvalid, path, message));
   };
   if (isPlainObject(raw)) {
     if (hasProtectedKey(raw, SCENE_KEYS)) {
@@ -1552,7 +1552,7 @@ function parseThreadList(
     }
     let candidate: string | null = null;
     if (typeof entry === "number") {
-      if (Number.isInteger(entry) && entry >= 1 && entry <= 999_999) {
+      if (bareNumericId(entry, 1) !== null) {
         const numericId = `thread:${entry}`;
         if (threadIds.has(numericId)) {
           candidate = numericId;
@@ -1564,7 +1564,7 @@ function parseThreadList(
       if (THREAD_ID_PATTERN.test(trimmed)) {
         candidate = trimmed;
         if (trimmed !== entry) norm.normalized(entryPath, "The thread id was trimmed.");
-      } else if (/^[1-9]\d{0,5}$/u.test(trimmed)) {
+      } else if (BARE_NUMERIC_THREAD_ID_PATTERN.test(trimmed)) {
         const numericId = `thread:${trimmed}`;
         if (threadIds.has(numericId)) {
           candidate = numericId;

@@ -43,6 +43,7 @@ import {
   responseOk,
   scriptedChat,
   startAct,
+  startRegenerate,
 } from "./host-kit.mjs";
 
 const NOW = "2026-12-17T00:00:00.000Z";
@@ -2705,4 +2706,237 @@ test("Back off prompts and Records facts include onBackOff when present and omit
     .messages.map((message) => message.content)
     .join("\n");
   assert.equal(recordsTwo.includes("Cost of pulling back"), false);
+});
+
+async function fillFinishedJobSlot(jobs, label, index) {
+  const created = jobs.createTurnJob({
+    jobId: `filler-job-${label}-${index}`,
+    campaignId: `campaign-filler-${label}-${index}`,
+    requestId: `filler-request-${label}-${index}`,
+    requestHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    turnId: `tavola:turn:00000000-0000-4000-8000-${String(index + 900000).padStart(12, "0")}`,
+    kind: "act",
+    execute: async () => {},
+  });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  await created.promise;
+}
+
+// Records every Progress create/update for one campaign and how many carried a
+// non-null inflight marker, so tests can tell pre-marker refusal apart from a
+// write-then-cleanup refusal.
+function watchProgressWrites(documents, campaignId) {
+  const progressId = progressIdFor(campaignId);
+  const stats = { writes: 0, inflightWrites: 0 };
+  documents.hooks.beforeCreate = async (input) => {
+    if (input.id !== progressId) return;
+    stats.writes += 1;
+    if (input.data?.inflight) stats.inflightWrites += 1;
+  };
+  documents.hooks.beforeUpdate = async (input) => {
+    if (input.id !== progressId) return;
+    stats.writes += 1;
+    if (input.data?.inflight) stats.inflightWrites += 1;
+  };
+  return {
+    stats,
+    stop() {
+      documents.hooks.beforeCreate = null;
+      documents.hooks.beforeUpdate = null;
+    },
+  };
+}
+
+test("opening refuses full job capacity before writing an inflight marker and can retry the same request id", async (t) => {
+  let clock = 1_000_000;
+  const host = await createHost(
+    t,
+    { "conn-1": {} },
+    { jobManagerOptions: { maxJobs: 1, ttlMs: 50, now: () => clock } },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  await host.invoke("GET", `/campaigns/${campaignId}`);
+  await fillFinishedJobSlot(host.service.jobs, "open", 1);
+  assert.equal(host.service.jobs.activeJobForCampaign(campaignId), null);
+  assert.equal(host.service.jobs.checkCreateCapacity(campaignId, "fresh-job-id")?.code, "too_many_jobs");
+
+  const progressId = progressIdFor(campaignId);
+  const before = host.documents.peek(progressId);
+  const watch = watchProgressWrites(host.documents, campaignId);
+  const rejected = await host.invoke("POST", `/campaigns/${campaignId}/opening`, {
+    requestId: "req-capacity-opening",
+    expectedHeadRequestId: null,
+  });
+  watch.stop();
+
+  assert.equal(rejected.status, 429, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.error, "busy");
+  assert.equal(rejected.body.message, "Too many jobs. Try again after a job expires.");
+  assert.deepEqual(watch.stats, { writes: 0, inflightWrites: 0 });
+  assert.equal(host.documents.peek(progressId)?.revision ?? null, before?.revision ?? null);
+  assert.equal(host.documents.peek(progressId)?.data?.inflight ?? null, null);
+  assert.equal(host.service.jobs.findTurnJobByRequest(campaignId, "req-capacity-opening"), null);
+
+  clock += 100;
+  const opened = await openCampaign(host, campaignId, "req-capacity-opening");
+  assert.equal(host.documents.peek(opened.turnId).data.kind, "opening");
+});
+
+test("act refuses full job capacity before writing an inflight marker and can retry the same request id", async (t) => {
+  let clock = 1_000_000;
+  const host = await createHost(
+    t,
+    { "conn-1": {} },
+    { jobManagerOptions: { maxJobs: 2, ttlMs: 50, now: () => clock } },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  await host.invoke("GET", `/campaigns/${campaignId}`);
+  await fillFinishedJobSlot(host.service.jobs, "act", 1);
+  assert.equal(host.service.jobs.activeJobForCampaign(campaignId), null);
+
+  const progressId = progressIdFor(campaignId);
+  const before = host.documents.peek(progressId);
+  const watch = watchProgressWrites(host.documents, campaignId);
+  const rejected = await startAct(host, campaignId, "req-capacity-act", opened.requestId, {
+    kind: "do",
+    text: "Push the door.",
+  });
+  watch.stop();
+
+  assert.equal(rejected.status, 429, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.error, "busy");
+  assert.equal(rejected.body.message, "Too many jobs. Try again after a job expires.");
+  assert.deepEqual(watch.stats, { writes: 0, inflightWrites: 0 });
+  assert.equal(host.documents.peek(progressId).revision, before.revision);
+  assert.equal(host.documents.peek(progressId).data.inflight, null);
+  assert.equal(host.documents.peek(progressId).data.headTurnId, opened.turnId);
+  assert.equal(host.service.jobs.findTurnJobByRequest(campaignId, "req-capacity-act"), null);
+
+  clock += 100;
+  const committed = await commitAct(host, campaignId, "req-capacity-act", opened.requestId, {
+    kind: "do",
+    text: "Push the door.",
+  });
+  assert.notEqual(committed.turnId, opened.turnId);
+});
+
+test("regenerate refuses full job capacity without rewinding head or writing inflight", async (t) => {
+  let clock = 1_000_000;
+  const host = await createHost(
+    t,
+    { "conn-1": {} },
+    { jobManagerOptions: { maxJobs: 4, ttlMs: 50, now: () => clock } },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act1 = await commitAct(host, campaignId, "req-cap-regen-act1", opened.requestId, {
+    kind: "say",
+    text: "First line.",
+  });
+  const act2 = await commitAct(host, campaignId, "req-cap-regen-act2", act1.requestId, {
+    kind: "do",
+    text: "Second step.",
+  });
+  await host.invoke("GET", `/campaigns/${campaignId}`);
+  await fillFinishedJobSlot(host.service.jobs, "regen", 1);
+  assert.equal(host.service.jobs.activeJobForCampaign(campaignId), null);
+
+  const progressId = progressIdFor(campaignId);
+  const before = host.documents.peek(progressId);
+  assert.equal(before.data.headTurnId, act2.turnId);
+  const watch = watchProgressWrites(host.documents, campaignId);
+  const rejected = await startRegenerate(
+    host,
+    campaignId,
+    "req-capacity-regenerate",
+    act1.turnId,
+    act2.requestId,
+  );
+  watch.stop();
+
+  assert.equal(rejected.status, 429, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.error, "busy");
+  assert.equal(rejected.body.message, "Too many jobs. Try again after a job expires.");
+  assert.deepEqual(watch.stats, { writes: 0, inflightWrites: 0 });
+  assert.equal(host.documents.peek(progressId).revision, before.revision);
+  assert.equal(host.documents.peek(progressId).data.inflight, null);
+  assert.equal(host.documents.peek(progressId).data.headTurnId, act2.turnId);
+  assert.equal(host.service.jobs.findTurnJobByRequest(campaignId, "req-capacity-regenerate"), null);
+
+  clock += 100;
+  const regen = await commitRegenerate(
+    host,
+    campaignId,
+    "req-capacity-regenerate",
+    act1.turnId,
+    act2.requestId,
+  );
+  assert.equal(host.documents.peek(progressId).data.headTurnId, regen.turnId);
+});
+
+test("job capacity race during inflight write cleans up marker and restores head for act and regenerate", async (t) => {
+  for (const mode of ["act", "regenerate"]) {
+    const maxJobs = mode === "act" ? 2 : 4;
+    const host = await createHost(t, { "conn-1": {} }, { jobManagerOptions: { maxJobs } });
+    const created = await createCampaign(host);
+    const campaignId = created.campaign.id;
+    const opened = await openCampaign(host, campaignId);
+    let targetTurnId = opened.turnId;
+    let expectedHeadRequestId = opened.requestId;
+    let expectedHeadTurnId = opened.turnId;
+    if (mode === "regenerate") {
+      const act1 = await commitAct(host, campaignId, `req-race-act1-${mode}`, opened.requestId, {
+        kind: "say",
+        text: "First.",
+      });
+      const act2 = await commitAct(host, campaignId, `req-race-act2-${mode}`, act1.requestId, {
+        kind: "do",
+        text: "Second.",
+      });
+      targetTurnId = act1.turnId;
+      expectedHeadRequestId = act2.requestId;
+      expectedHeadTurnId = act2.turnId;
+    }
+
+    const progressId = progressIdFor(campaignId);
+    let inflightWritesDuringRace = 0;
+    let injected = false;
+    host.documents.hooks.beforeUpdate = async (input) => {
+      if (input.id !== progressId || !input.data?.inflight) return;
+      inflightWritesDuringRace += 1;
+      if (injected) return;
+      injected = true;
+      // Occupy the last job slot while the inflight write is in flight.
+      const filler = host.service.jobs.createTurnJob({
+        jobId: `race-filler-${mode}`,
+        campaignId: `race-filler-campaign-${mode}`,
+        requestId: `race-filler-request-${mode}`,
+        requestHash: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        turnId: "tavola:turn:00000000-0000-4000-8000-000000009999",
+        kind: "act",
+        execute: async () => {},
+      });
+      assert.equal(filler.ok, true, JSON.stringify(filler));
+    };
+
+    const rejected =
+      mode === "act"
+        ? await startAct(host, campaignId, `req-race-${mode}`, expectedHeadRequestId, {
+            kind: "do",
+            text: "Try during race.",
+          })
+        : await startRegenerate(host, campaignId, `req-race-${mode}`, targetTurnId, expectedHeadRequestId);
+    host.documents.hooks.beforeUpdate = null;
+
+    assert.equal(rejected.status, 429, `${mode}: ${JSON.stringify(rejected.body)}`);
+    assert.equal(rejected.body.error, "busy");
+    assert.equal(inflightWritesDuringRace, 1, `${mode}: marker was written once before create failed`);
+    const after = host.documents.peek(progressId).data;
+    assert.equal(after.inflight, null, `${mode}: inflight marker cleared after race failure`);
+    assert.equal(after.headTurnId, expectedHeadTurnId, `${mode}: head restored after race failure`);
+  }
 });

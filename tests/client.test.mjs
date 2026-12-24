@@ -306,6 +306,23 @@ import {
   startRoll,
   toMappedError,
 } from "../src/client/api.ts";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  FAILURE_CODES,
+  INTERNAL_FAILURE_CODES,
+  INTERNAL_NOTICE_CODES,
+  NOTICE_CODES,
+  PUBLIC_FAILURE_CODES,
+  PUBLIC_TURN_NOTICE_CODES,
+  ROUTE_ERROR_CODES,
+} from "../src/core/codes.ts";
+import { turnGmView, turnView } from "../src/server/views.ts";
+import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { SAVE_VERSION } from "../src/core/save-version.ts";
+import { parsePlanTraits } from "../src/core/traits.ts";
+import { validateCheckDecision } from "../src/core/decision.ts";
 
 const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
@@ -4454,4 +4471,379 @@ test("NPC correction edits and clears knows as a line list", () => {
     id: "npc:1",
     changes: { knows: null },
   });
+});
+
+function collectWireCodeSources() {
+  const srcRoot = fileURLToPath(new URL("../src/", import.meta.url));
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(?:ts|tsx)$/u.test(entry.name)) files.push(full);
+    }
+  };
+  walk(srcRoot);
+
+  const sources = [];
+  for (const file of files) {
+    const rel = path.relative(srcRoot, file).split(path.sep).join("/");
+    if (rel === "core/codes.ts") continue;
+    const text = readFileSync(file, "utf8");
+    const consts = new Map();
+    for (const m of text.matchAll(
+      /\b(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=\s*((?:NOTICE_CODES|FAILURE_CODES|ROUTE_ERROR_CODES)\.\w+|"[^"]+")/gu,
+    )) {
+      consts.set(m[1], m[2]);
+    }
+    sources.push({ rel: `src/${rel}`, text, consts });
+  }
+  return sources;
+}
+
+function scanWireCodeEmitters(sources) {
+  const refToVal = new Map();
+  for (const [group, table] of [
+    ["NOTICE_CODES", NOTICE_CODES],
+    ["FAILURE_CODES", FAILURE_CODES],
+    ["ROUTE_ERROR_CODES", ROUTE_ERROR_CODES],
+  ]) {
+    for (const [key, value] of Object.entries(table)) refToVal.set(`${group}.${key}`, value);
+  }
+  const noticeVals = new Set(Object.values(NOTICE_CODES));
+  const failureVals = new Set(Object.values(FAILURE_CODES));
+  const routeVals = new Set(Object.values(ROUTE_ERROR_CODES));
+
+  const resolveToken = (token, entry, depth = 0) => {
+    if (depth > 6) return null;
+    if (token.startsWith('"')) return token.slice(1, -1);
+    if (refToVal.has(token)) return refToVal.get(token);
+    if (entry.consts.has(token)) return resolveToken(entry.consts.get(token), entry, depth + 1);
+    return null;
+  };
+
+  const noticeEmit = new Map();
+  const failureEmit = new Map();
+  const routeEmit = new Map();
+  const routeStatuses = new Map();
+  const bareSites = [];
+  const add = (map, value, site) => {
+    if (value === null || value === undefined) return;
+    if (!map.has(value)) map.set(value, []);
+    map.get(value).push(site);
+  };
+
+  for (const entry of sources) {
+    const { rel, text } = entry;
+    text.split("\n").forEach((line, index) => {
+      const lineNo = index + 1;
+      if (/\bmakeNotice\(\s*"/u.test(line)) bareSites.push(`${rel}:${lineNo} makeNotice literal`);
+      if (/\bfailureCode:\s*"/u.test(line)) bareSites.push(`${rel}:${lineNo} failureCode literal`);
+      if (/\bnew GenerationError\(\s*"/u.test(line)) {
+        bareSites.push(`${rel}:${lineNo} GenerationError literal`);
+      }
+      if (rel === "src/server/generator.ts" && /\bfail\(\s*"/u.test(line)) {
+        bareSites.push(`${rel}:${lineNo} fail literal`);
+      }
+      if (rel.startsWith("src/server/") && /\berror:\s*"/u.test(line)) {
+        bareSites.push(`${rel}:${lineNo} route error literal`);
+      }
+    });
+
+    for (const m of text.matchAll(/\bmakeNotice\(\s*("[^"]+"|[A-Za-z_$][\w$.]*)/gu)) {
+      const value = resolveToken(m[1], entry);
+      if (value !== null && noticeVals.has(value)) add(noticeEmit, value, `${rel} makeNotice`);
+    }
+
+    for (const m of text.matchAll(/\b(code|failureCode):\s*/gu)) {
+      const start = m.index + m[0].length;
+      const nextLineBreak = text.indexOf("\n", start);
+      const restOfLine = text.slice(start, nextLineBreak === -1 ? text.length : nextLineBreak);
+      const commaIndex = restOfLine.indexOf(",");
+      const expr = commaIndex === -1 ? restOfLine : restOfLine.slice(0, commaIndex);
+      if (expr.includes("typeof") || /\|\s*"/u.test(expr)) continue;
+      for (const rm of expr.matchAll(/(?:NOTICE_CODES|FAILURE_CODES)\.\w+/gu)) {
+        const value = refToVal.get(rm[0]);
+        if (noticeVals.has(value)) add(noticeEmit, value, `${rel} ${m[1]}`);
+        if (failureVals.has(value)) add(failureEmit, value, `${rel} ${m[1]}`);
+      }
+      if (m[1] === "failureCode") {
+        const firstToken = expr.trim().split(/\s+/u)[0] ?? "";
+        const value = resolveToken(firstToken, entry);
+        if (value !== null && failureVals.has(value)) add(failureEmit, value, `${rel} failureCode`);
+      }
+    }
+
+    for (const m of text.matchAll(/\bnew GenerationError\(\s*("[^"]+"|[A-Za-z_$][\w$.]*)/gu)) {
+      const value = resolveToken(m[1], entry);
+      if (value !== null && failureVals.has(value)) add(failureEmit, value, `${rel} GenerationError`);
+    }
+    if (rel === "src/server/generator.ts") {
+      for (const m of text.matchAll(/\bfail\(\s*("[^"]+"|[A-Za-z_$][\w$.]*)/gu)) {
+        const value = resolveToken(m[1], entry);
+        if (value !== null && failureVals.has(value)) add(failureEmit, value, `${rel} fail()`);
+      }
+    }
+    if (rel === "src/server/turns.ts") {
+      for (const m of text.matchAll(/\breturn\s+(FAILURE_CODES\.\w+)/gu)) {
+        add(failureEmit, refToVal.get(m[1]), `${rel} planFailureCode return`);
+      }
+    }
+    if (rel.startsWith("src/server/")) {
+      for (const m of text.matchAll(/\berror:\s*(ROUTE_ERROR_CODES\.\w+)/gu)) {
+        const value = refToVal.get(m[1]);
+        if (!routeVals.has(value)) continue;
+        add(routeEmit, value, rel);
+        const before = text.slice(Math.max(0, m.index - 200), m.index);
+        const statuses = [...before.matchAll(/status:\s*(\d+)/gu)].map((s) => Number(s[1]));
+        if (statuses.at(-1) !== undefined) {
+          if (!routeStatuses.has(value)) routeStatuses.set(value, new Set());
+          routeStatuses.get(value).add(statuses.at(-1));
+        }
+      }
+    }
+  }
+
+  return { noticeEmit, failureEmit, routeEmit, routeStatuses, bareSites };
+}
+
+function turnFixtureWithNotices(notices) {
+  return {
+    schemaVersion: SAVE_VERSION,
+    id: "tavola:turn:00000000-0000-4000-8000-000000000011",
+    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000011",
+    parentId: "tavola:turn:00000000-0000-4000-8000-000000000012",
+    kind: "act",
+    requestId: "req-codes-fixture",
+    requestHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    storyPoint: 2,
+    rulesVersion: SAVE_VERSION,
+    request: { kind: "act", action: { kind: "say", text: "Open the gate." } },
+    response: { prose: "The gate opens.", recap: "The gate opened.", suggestions: [] },
+    roll: null,
+    backOff: null,
+    move: null,
+    push: null,
+    direction: null,
+    checkDecision: null,
+    records: null,
+    planCall: null,
+    chapterReplanCopy: null,
+    model: null,
+    chapterEnd: 2,
+    chapterCard: null,
+    operations: { npcs: [], quests: [], facts: [], pressures: [], threads: { advanced: [], closed: [] } },
+    stateAfter: createEmptyWorldSnapshot({
+      rngKey: "0123456789abcdef0123456789abcdef",
+      storyPoint: 2,
+      rulesVersion: SAVE_VERSION,
+    }),
+    timing: {
+      requestedAt: "2026-12-24T00:00:00.000Z",
+      startedAt: "2026-12-24T00:00:01.000Z",
+      proseReadyAt: "2026-12-24T00:00:02.000Z",
+    },
+    createdAt: "2026-12-24T00:00:03.000Z",
+    notices,
+  };
+}
+
+function assertSameSet(actual, expected, label) {
+  assert.deepEqual([...new Set(actual)].sort(), [...new Set(expected)].sort(), label);
+  assert.equal(actual.length, new Set(expected).size, `${label} has no duplicates`);
+}
+
+test("wire codes have real emitters and client labels, with internal codes distinguished", () => {
+  const sources = collectWireCodeSources();
+  const { noticeEmit, failureEmit, routeEmit, routeStatuses, bareSites } = scanWireCodeEmitters(sources);
+
+  // Every defined code has at least one emitter site that uses its constant,
+  // and no emitter position still passes a bare string literal.
+  assert.deepEqual(bareSites, [], "wire codes are not bare string literals at emission sites");
+  for (const value of Object.values(NOTICE_CODES)) {
+    assert.ok(noticeEmit.get(value)?.length > 0, `notice code ${value} has an emitter`);
+  }
+  for (const value of Object.values(FAILURE_CODES)) {
+    assert.ok(failureEmit.get(value)?.length > 0, `failure code ${value} has an emitter`);
+  }
+  for (const value of Object.values(ROUTE_ERROR_CODES)) {
+    assert.ok(routeEmit.get(value)?.length > 0, `route error code ${value} has an emitter`);
+    assert.ok(routeStatuses.get(value)?.size > 0, `route error code ${value} has a known HTTP status`);
+  }
+
+  // Behavioral core emitters produce the constant values.
+  const traitNotices = parsePlanTraits("not an object").notices;
+  assert.ok(traitNotices.some((notice) => notice.code === NOTICE_CODES.traitsDropped));
+  const badDecision = validateCheckDecision({
+    check: { tier: "impossible-tier", stake: "Cross the bridge.", onMiss: "Turn back." },
+  });
+  assert.equal(badDecision.ok, true);
+  assert.equal(badDecision.status, "failed");
+  assert.equal(badDecision.failureCode, FAILURE_CODES.checkDecisionInvalid);
+
+  // Notice partition and server view filtering: internal stored notices stay on
+  // Turn and GM views, never in normal route notices, and get no invented label.
+  const nonStoredViewCodes = new Set([
+    NOTICE_CODES.chapterSavePointSkipped,
+    NOTICE_CODES.planOutputExhausted,
+  ]);
+  const storedNoticeCodes = Object.values(NOTICE_CODES).filter((code) => !nonStoredViewCodes.has(code));
+  assertSameSet(
+    [...PUBLIC_TURN_NOTICE_CODES, ...INTERNAL_NOTICE_CODES],
+    storedNoticeCodes,
+    "stored public and internal notice codes partition stored notice codes",
+  );
+
+  const turn = turnFixtureWithNotices(
+    storedNoticeCodes.map((code) => ({
+      code,
+      path: `notice.${code}`,
+      message: `Player-safe notice ${code}.`,
+    })),
+  );
+  const gmView = turnGmView(turn);
+  assertSameSet(
+    gmView.notices.map((notice) => notice.code),
+    storedNoticeCodes,
+    "GM notice view carries all stored notice codes",
+  );
+  const publicViewWithSkip = turnView(turn, null, { chapterSavePointSkipped: true });
+  assertSameSet(
+    publicViewWithSkip.notices.map((notice) => notice.code),
+    [...PUBLIC_TURN_NOTICE_CODES, NOTICE_CODES.chapterSavePointSkipped],
+    "normal Turn view emits public stored notices plus the view-only skip notice",
+  );
+  const publicViewNoSkip = turnView(turn, null, { chapterSavePointSkipped: false });
+  assertSameSet(
+    publicViewNoSkip.notices.map((notice) => notice.code),
+    PUBLIC_TURN_NOTICE_CODES,
+    "normal Turn view omits the skip notice when the flag is off",
+  );
+  const publicCodesInView = new Set(publicViewWithSkip.notices.map((notice) => notice.code));
+  for (const code of INTERNAL_NOTICE_CODES) {
+    assert.equal(publicCodesInView.has(code), false, `internal notice ${code} is not on normal routes`);
+  }
+
+  // Public notices have a client label: Play and History render notice.message,
+  // and records_failed additionally binds to the Correct/History affordance.
+  const playSource = sources.find((entry) => entry.rel === "src/client/views/play.tsx").text;
+  const historySource = sources.find((entry) => entry.rel === "src/client/views/history.tsx").text;
+  const setupSource = sources.find((entry) => entry.rel === "src/client/views/setup.tsx").text;
+  assert.match(playSource, /turn\.notices\.map\(\(notice, index\) => \([\s\S]*?\{notice\.message\}/u);
+  assert.match(
+    historySource,
+    /selectedTurn\.notices\.map\(\(notice, index\) => \([\s\S]*?\{notice\.message\}/u,
+  );
+  assert.match(playSource, /\{planOutputExhausted\.message\}/u);
+  for (const notice of publicViewWithSkip.notices) {
+    assert.equal(typeof notice.message, "string");
+    assert.ok(notice.message.length > 0, `public notice ${notice.code} carries a non-empty label`);
+  }
+  assert.equal(recordsFailureNotice(publicViewWithSkip.notices)?.code, NOTICE_CODES.recordsFailed);
+  assert.equal(
+    recordsFailureNotice(
+      publicViewWithSkip.notices.filter((notice) => notice.code !== NOTICE_CODES.recordsFailed),
+    ),
+    null,
+  );
+  const exhaustedNotice = planOutputExhaustedNotice({ planOutputExhausted: true });
+  assert.equal(exhaustedNotice.code, NOTICE_CODES.planOutputExhausted);
+  assert.ok(exhaustedNotice.message.length > 0);
+  assert.equal(planOutputExhaustedNotice({ planOutputExhausted: false }), null);
+
+  // Failure partition: job-facing failure codes versus Turn-only diagnostics.
+  assertSameSet(
+    [...PUBLIC_FAILURE_CODES, ...INTERNAL_FAILURE_CODES],
+    Object.values(FAILURE_CODES),
+    "public and internal failure codes partition all failure codes",
+  );
+
+  for (const code of PUBLIC_FAILURE_CODES) {
+    const body = {
+      status: "failed",
+      jobId: "job-wire-codes",
+      requestId: REQUEST_ID,
+      error: { code, message: "Specific failure detail." },
+    };
+    const actPayload = parseActStartPayload(body);
+    assert.equal(actPayload.code, code);
+    assert.equal(actPayload.message, "Specific failure detail.");
+    const actDecision = decideActStartPayload(actPayload);
+    assert.equal(actDecision.action, "terminal");
+    assert.equal(actDecision.code, code);
+    assert.equal(actDecision.message, "Specific failure detail.");
+    const title = jobFailureTitle(code) ?? "The turn failed";
+    assert.ok(title.length > 0, `job failure code ${code} has a non-empty title label`);
+    assert.deepEqual(decideTerminalFailure(code), {
+      action: code === FAILURE_CODES.publicationUnverified ? "confirm" : "fail",
+    });
+    assert.equal(isUnverifiedJobCode(code), code === FAILURE_CODES.publicationUnverified);
+    assert.ok(setupJobErrorTitle(code).length > 0, `setup failure code ${code} has a non-empty title`);
+
+    const openingPayload = parseOpeningStartPayload(body);
+    const openingDecision = decideOpeningStartPayload(openingPayload);
+    assert.equal(openingDecision.code, code);
+    assert.equal(openingDecision.message, "Specific failure detail.");
+  }
+
+  // Guardrails showing labels are specific mappings, not echo or catch-all.
+  assert.equal(jobFailureTitle(FAILURE_CODES.stateOverBudget), "The campaign state is full");
+  assert.equal(jobFailureTitle(FAILURE_CODES.publicationUnverified), "The result is not confirmed yet");
+  assert.equal(jobFailureTitle("unlisted_failure_code"), null);
+  assert.equal(setupJobErrorTitle(FAILURE_CODES.cancelled), "The setup job was cancelled");
+  assert.equal(setupJobErrorTitle(FAILURE_CODES.capacity), "The setup job did not fit the model context");
+  assert.equal(setupJobErrorTitle(FAILURE_CODES.expired), "The setup job expired");
+  assert.equal(setupJobErrorTitle(ROUTE_ERROR_CODES.busy), "Tavola is busy");
+  assert.equal(setupJobErrorTitle("unlisted_failure_code"), "The setup job failed");
+  assert.match(playSource, /jobFailureTitle\(decision\.code\)[\s\S]*?message: decision\.message/u);
+  assert.match(setupSource, /title: setupJobErrorTitle\(view\.error\?\.code\)/u);
+  assert.match(setupSource, /message: view\.error\?\.message \?\?/u);
+
+  // Internal failure codes are Turn-only diagnostics rendered raw in GM notes.
+  for (const code of INTERNAL_FAILURE_CODES) {
+    assert.equal(jobFailureTitle(code), null, `internal failure ${code} gets no special job title`);
+    assert.deepEqual(decideTerminalFailure(code), { action: "fail" });
+  }
+  assert.match(historySource, /\{gmTurn\.planCall\.failureCode\}/u);
+  assert.match(historySource, /\{gmTurn\.checkDecision\.failureCode\}/u);
+  assert.match(historySource, /\{gmTurn\.records\.failureCode\}/u);
+
+  // Route error codes: each real (code, status) pair maps to a non-empty label
+  // from client-specific text or from the server's message.
+  const routeValues = Object.values(ROUTE_ERROR_CODES);
+  assert.equal(new Set(routeValues).size, routeValues.length, "route error values are distinct");
+  assert.equal(routeValues.includes("too_many_jobs"), false, "too_many_jobs stays internal");
+  assert.equal(routeValues.includes("unsupported_action"), false, "unsupported_action is client-only");
+  assert.equal(mapApiError(400, { error: "unsupported_action" }).kind, "unsupported_action");
+
+  for (const code of routeValues) {
+    for (const status of routeStatuses.get(code)) {
+      const withMessage = mapApiError(status, {
+        error: code,
+        message: "Server detail label.",
+        maxBytes: CORE_BACKUP_MAX_BYTES,
+      });
+      assert.equal(withMessage.code, code);
+      assert.ok(withMessage.kind.length > 0);
+      assert.ok(withMessage.message.length > 0);
+      assert.ok(
+        withMessage.message !== "The request failed.",
+        `route error ${code} at ${status} gets a specific label or server message`,
+      );
+      const withoutMessage = mapApiError(status, {
+        error: code,
+        maxBytes: CORE_BACKUP_MAX_BYTES,
+      });
+      assert.ok(withoutMessage.message.length > 0);
+    }
+  }
+
+  // A sample of specific client kind labels tied to their emitted statuses.
+  assert.equal(mapApiError(409, { error: ROUTE_ERROR_CODES.headConflict }).kind, "head_conflict");
+  assert.equal(mapApiError(409, { error: ROUTE_ERROR_CODES.jobRunning }).kind, "job_running");
+  assert.equal(mapApiError(503, { error: ROUTE_ERROR_CODES.publicationUnverified }).kind, "unverified");
+  assert.equal(mapApiError(413, { error: ROUTE_ERROR_CODES.backupTooLarge }).kind, "backup_too_large");
+  assert.equal(mapApiError(400, { error: ROUTE_ERROR_CODES.invalidInput }).kind, "validation");
+  assert.equal(mapApiError(500, { error: ROUTE_ERROR_CODES.importFailed }).kind, "import_failed");
+  assert.equal(mapApiError(429, { error: ROUTE_ERROR_CODES.busy }).kind, "busy");
 });

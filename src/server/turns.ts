@@ -137,6 +137,7 @@ import {
   type ProgressInflight,
   type ProgressNode,
 } from "../core/progress.ts";
+import { FAILURE_CODES, NOTICE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
@@ -164,6 +165,7 @@ import {
 } from "./identity.ts";
 import {
   JobManager,
+  type CreateJobResult,
   type JobError,
   type JobRollView,
   type TurnJobKind,
@@ -640,35 +642,35 @@ function withOpeningRetry(message: string, kind: TurnJobKind): string {
 
 function planFailureCode(error: unknown): string {
   if (error instanceof GenerationError) {
-    if (error.metrics?.noUsableText === true) return PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE;
+    if (error.metrics?.noUsableText === true) return FAILURE_CODES.outputExhausted;
     return error.code;
   }
-  return "internal";
+  return FAILURE_CODES.internal;
 }
 
 function mapGenerationError(error: unknown, kind: TurnJobKind): JobError {
   if (error instanceof GenerationError) {
-    if (error.code === "cancelled") {
+    if (error.code === FAILURE_CODES.cancelled) {
       return {
-        code: "cancelled",
+        code: FAILURE_CODES.cancelled,
         message: kind === "opening" ? "The opening was cancelled." : `The ${kindLabel(kind)} was cancelled.`,
       };
     }
-    if (error.code === "prompt_capacity") {
-      return { code: "prompt_capacity", message: error.message };
+    if (error.code === FAILURE_CODES.promptCapacity) {
+      return { code: FAILURE_CODES.promptCapacity, message: error.message };
     }
-    if (error.code === "semantic_invalid") {
+    if (error.code === FAILURE_CODES.semanticInvalid) {
       const base =
         error.message.trim().length > 0
           ? error.message
           : kind === "opening"
             ? "The model response could not establish a playable opening after one repair attempt."
             : "The model response could not be committed after one repair attempt.";
-      return { code: "semantic_invalid", message: withOpeningRetry(base, kind) };
+      return { code: FAILURE_CODES.semanticInvalid, message: withOpeningRetry(base, kind) };
     }
     return { code: error.code, message: withOpeningRetry(error.message, kind) };
   }
-  return { code: "internal", message: withOpeningRetry(`The ${kindLabel(kind)} failed.`, kind) };
+  return { code: FAILURE_CODES.internal, message: withOpeningRetry(`The ${kindLabel(kind)} failed.`, kind) };
 }
 
 function settingsSnapshotOf(campaign: Campaign): Campaign {
@@ -917,13 +919,129 @@ export class TurnPipeline {
         ) {
           return {
             status: 409,
-            body: { error: "request_mismatch", message: "This request id was used for a different request." },
+            body: {
+              error: ROUTE_ERROR_CODES.requestMismatch,
+              message: "This request id was used for a different request.",
+            },
           };
         }
         return this.replayLookup(campaignId, requestId, committedNode.requestHash, progress);
       }
     }
     return null;
+  }
+
+  // Maps a rejected job creation to its route response. The pre-flight check
+  // and the create call share this mapping so both report the same error.
+  private jobCapacityResult(rejected: Extract<CreateJobResult, { ok: false }>): RouteResult {
+    if (rejected.code === ROUTE_ERROR_CODES.jobRunning) {
+      return {
+        status: 409,
+        body: { error: ROUTE_ERROR_CODES.jobRunning, jobId: rejected.activeJobId },
+      };
+    }
+    return {
+      status: 429,
+      body: { error: ROUTE_ERROR_CODES.busy, message: "Too many jobs. Try again after a job expires." },
+    };
+  }
+
+  // Pre-flight capacity check before the inflight marker is written. The create
+  // call still enforces capacity under races, but a marker must never be
+  // written for a job that cannot start.
+  private preflightJobCapacity(campaignId: string, jobId: string): RouteResult | null {
+    const rejected = this.jobs.checkCreateCapacity(campaignId, jobId);
+    return rejected ? this.jobCapacityResult(rejected) : null;
+  }
+
+  // Shared prologue for job-backed turns (regenerate, opening, act, roll, and
+  // back off). It mints identities, checks job capacity before writing the
+  // inflight marker (and before any regenerate head rewind), stores the marker,
+  // and creates the in-memory job. createTurnJob still enforces capacity if
+  // another campaign fills the last slots during the marker write; on that
+  // rejection the marker and original head are restored.
+  private async beginTurn(input: {
+    campaignId: string;
+    requestId: string;
+    requestHash: string;
+    seed: string | null;
+    progress: Progress | null;
+    progressRecord: CapabilityDocumentRecord | null;
+    versionKey?: string;
+    identityFailureMessage: string;
+    storeFailureMessage: string;
+    regenerateTargetId?: string;
+    rewindHeadId?: string;
+    restoreHeadTurnId?: string | null;
+    initialPhase: TurnJobPhase;
+    initialRoll?: JobRollView;
+    makeContext: (parts: {
+      jobId: string;
+      turnId: string;
+      rngKey: string;
+      startedAt: string;
+    }) => Omit<ModelJobContext, "jobId" | "turnId" | "rngKey" | "requestedAt">;
+    onStarted: () => void;
+  }): Promise<RouteResult> {
+    const { campaignId, requestId, requestHash, seed } = input;
+    const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
+    const jobId = this.uuid();
+    if (!isValidTurnId(turnId) || !REQUEST_ID_PATTERN.test(jobId) || !seed) {
+      return {
+        status: 500,
+        body: { error: ROUTE_ERROR_CODES.internal, message: input.identityFailureMessage },
+      };
+    }
+    const capacityFailure = this.preflightJobCapacity(campaignId, jobId);
+    if (capacityFailure) return capacityFailure;
+    const rngKey = input.versionKey ?? deriveRngKey(seed, turnId);
+    const startedAt = this.now();
+    const contextFields = input.makeContext({ jobId, turnId, rngKey, startedAt });
+    const inflight: ProgressInflight = {
+      requestId,
+      requestHash,
+      turnId,
+      kind: contextFields.kind,
+      parentId: contextFields.parentId,
+      guardHeadTurnId: contextFields.guardHeadTurnId,
+      regenerateTargetId: input.regenerateTargetId ?? null,
+      startedAt,
+    };
+    const inflightFailure = await this.storeInflight(
+      campaignId,
+      input.progress,
+      input.progressRecord,
+      inflight,
+      startedAt,
+      input.storeFailureMessage,
+      input.rewindHeadId,
+    );
+    if (inflightFailure) return inflightFailure;
+
+    const context: ModelJobContext = {
+      ...contextFields,
+      jobId,
+      turnId,
+      rngKey,
+      requestedAt: startedAt,
+    };
+    const created = this.jobs.createTurnJob({
+      jobId,
+      campaignId,
+      requestId,
+      requestHash,
+      turnId,
+      kind: contextFields.kind,
+      initialPhase: input.initialPhase,
+      ...(input.initialRoll !== undefined ? { initialRoll: input.initialRoll } : {}),
+      execute: (signal) => this.runModelJob(context, signal),
+    });
+    if (!created.ok) {
+      await clearInflightForRequest(this.store, campaignId, requestId, this.now, input.restoreHeadTurnId);
+      return this.jobCapacityResult(created);
+    }
+    input.onStarted();
+    return { status: 202, body: { jobId, turnId, requestId } };
   }
 
   private async admitRegenerate(
@@ -938,7 +1056,7 @@ export class TurnPipeline {
     if (!progress) {
       return {
         status: 404,
-        body: { error: "not_found", message: "The regenerate target turn was not found." },
+        body: { error: ROUTE_ERROR_CODES.notFound, message: "The regenerate target turn was not found." },
       };
     }
     const replay = await this.replayRegenerateBeforeTarget({
@@ -953,19 +1071,22 @@ export class TurnPipeline {
     if (!targetNode) {
       return {
         status: 404,
-        body: { error: "not_found", message: "The regenerate target turn was not found." },
+        body: { error: ROUTE_ERROR_CODES.notFound, message: "The regenerate target turn was not found." },
       };
     }
     if (targetNode.kind === "correction") {
       return {
         status: 409,
-        body: { error: "regenerate_correction", message: "A correction turn cannot be regenerated." },
+        body: {
+          error: ROUTE_ERROR_CODES.regenerateCorrection,
+          message: "A correction turn cannot be regenerated.",
+        },
       };
     }
     if (targetNode.lost === true) {
       return {
         status: 409,
-        body: { error: "regenerate_lost", message: "The regenerate target turn was lost." },
+        body: { error: ROUTE_ERROR_CODES.regenerateLost, message: "The regenerate target turn was lost." },
       };
     }
     const targetRead = await this.store.readTurn(targetTurnId);
@@ -973,7 +1094,10 @@ export class TurnPipeline {
       if (targetRead.reason === "not_found") {
         return {
           status: 409,
-          body: { error: "regenerate_lost", message: "The regenerate target turn could not be loaded." },
+          body: {
+            error: ROUTE_ERROR_CODES.regenerateLost,
+            message: "The regenerate target turn could not be loaded.",
+          },
         };
       }
       return unsupportedCampaign(targetRead.reason);
@@ -989,7 +1113,10 @@ export class TurnPipeline {
     if (!built.ok) {
       return {
         status: 500,
-        body: { error: "stored_invalid", message: "The regenerate target turn does not match progress." },
+        body: {
+          error: ROUTE_ERROR_CODES.storedInvalid,
+          message: "The regenerate target turn does not match progress.",
+        },
       };
     }
     const requestTuple = built.tuple;
@@ -997,7 +1124,7 @@ export class TurnPipeline {
 
     const active = this.jobs.activeJobForCampaign(campaignId);
     if (active) {
-      return { status: 409, body: { error: "job_running", jobId: active } };
+      return { status: 409, body: { error: ROUTE_ERROR_CODES.jobRunning, jobId: active } };
     }
 
     const headResult = this.headNodeFor(progress);
@@ -1006,7 +1133,7 @@ export class TurnPipeline {
         return {
           status: 409,
           body: {
-            error: "head_conflict",
+            error: ROUTE_ERROR_CODES.headConflict,
             message: "The campaign head changed. Refresh and try again.",
             headTurnId: null,
             headRequestId: null,
@@ -1023,7 +1150,7 @@ export class TurnPipeline {
       return {
         status: 409,
         body: {
-          error: "regenerate_revealed",
+          error: ROUTE_ERROR_CODES.regenerateRevealed,
           message: "A version of this turn already revealed its check result.",
         },
       };
@@ -1053,7 +1180,10 @@ export class TurnPipeline {
       if (parentId === null) {
         return {
           status: 500,
-          body: { error: "stored_invalid", message: "The regenerate target has no parent turn." },
+          body: {
+            error: ROUTE_ERROR_CODES.storedInvalid,
+            message: "The regenerate target has no parent turn.",
+          },
         };
       }
       const parentRead = await this.store.readTurn(parentId);
@@ -1062,7 +1192,7 @@ export class TurnPipeline {
         return {
           status: 409,
           body: {
-            error: "regenerate_lost",
+            error: ROUTE_ERROR_CODES.regenerateLost,
             message: "The parent turn for this regenerate target could not be loaded.",
           },
         };
@@ -1071,7 +1201,7 @@ export class TurnPipeline {
         return {
           status: 409,
           body: {
-            error: "regenerate_lost",
+            error: ROUTE_ERROR_CODES.regenerateLost,
             message: "The parent turn for this regenerate target could not be loaded.",
           },
         };
@@ -1118,46 +1248,7 @@ export class TurnPipeline {
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
 
-    const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
-    const jobId = this.uuid();
-    if (!isValidTurnId(turnId) || !REQUEST_ID_PATTERN.test(jobId) || !settingsSnapshot.seed) {
-      return { status: 500, body: { error: "internal", message: "Could not create the turn identity." } };
-    }
-    // Check job capacity before rewinding the head. The create call below still
-    // enforces capacity under races and restores the original head on failure.
-    const capacity = this.jobs.checkCreateCapacity(campaignId, jobId);
-    if (capacity) {
-      if (capacity.code === "job_running") {
-        return { status: 409, body: { error: "job_running", jobId: capacity.activeJobId } };
-      }
-      return {
-        status: 429,
-        body: { error: "busy", message: "Too many jobs. Try again after a job expires." },
-      };
-    }
-    const startedAt = this.now();
     const kind = targetNode.kind;
-    const inflight: ProgressInflight = {
-      requestId,
-      requestHash,
-      turnId,
-      kind,
-      parentId,
-      guardHeadTurnId,
-      regenerateTargetId: targetNode.turnId,
-      startedAt,
-    };
-    const inflightFailure = await this.storeInflight(
-      campaignId,
-      progress,
-      recovery.record,
-      inflight,
-      startedAt,
-      "Could not store the turn marker.",
-      rewindHeadId,
-    );
-    if (inflightFailure) return inflightFailure;
-
     const regeneration: RegenerationPolicy = {
       ...(kind === "act"
         ? {
@@ -1181,59 +1272,50 @@ export class TurnPipeline {
             pressureCreate: copiedOpeningPressureForTarget(targetTurn),
           }
         : undefined;
-    const context: ModelJobContext = {
-      jobId,
-      campaignId,
-      requestId,
-      requestHash,
-      requestTuple,
-      turnId,
-      rngKey,
-      storyPoint,
-      rulesVersion,
-      parentId,
-      guardHeadTurnId,
-      campaign: settingsSnapshot,
-      model: resolved.model,
-      recordsModel: resolvedRecords.model,
-      planModel: null,
-      requestedAt: startedAt,
-      kind,
-      parentSnapshot,
-      parentChapterReplanPressureId,
-      action,
-      pathNodes,
-      regeneration,
-      ...(openingCopy !== undefined ? { openingCopy } : {}),
-    };
-
     const initialRoll =
       regeneration.copiedActRoll != null
         ? jobRollView(regeneration.copiedActRoll.offer, regeneration.copiedActRoll.roll, "instant")
         : undefined;
-    const created = this.jobs.createTurnJob({
-      jobId,
+    return this.beginTurn({
       campaignId,
       requestId,
       requestHash,
-      turnId,
-      kind,
+      seed: settingsSnapshot.seed,
+      progress,
+      progressRecord: recovery.record,
+      versionKey: rngKey,
+      identityFailureMessage: "Could not create the turn identity.",
+      storeFailureMessage: "Could not store the turn marker.",
+      regenerateTargetId: targetNode.turnId,
+      rewindHeadId,
+      restoreHeadTurnId: headNode.turnId,
       initialPhase: "writing",
       ...(initialRoll !== undefined ? { initialRoll } : {}),
-      execute: (signal) => this.runModelJob(context, signal),
+      makeContext: () => ({
+        campaignId,
+        requestId,
+        requestHash,
+        requestTuple,
+        storyPoint,
+        rulesVersion,
+        parentId,
+        guardHeadTurnId,
+        campaign: settingsSnapshot,
+        model: resolved.model,
+        recordsModel: resolvedRecords.model,
+        planModel: null,
+        kind,
+        parentSnapshot,
+        parentChapterReplanPressureId,
+        action,
+        pathNodes,
+        regeneration,
+        ...(openingCopy !== undefined ? { openingCopy } : {}),
+      }),
+      onStarted: () => {
+        this.logger.info("Tavola %s regenerate started for campaign %s", kind, campaignId);
+      },
     });
-    if (!created.ok) {
-      await clearInflightForRequest(this.store, campaignId, requestId, this.now, headNode.turnId);
-      if (created.code === "job_running") {
-        return { status: 409, body: { error: "job_running", jobId: created.activeJobId } };
-      }
-      return {
-        status: 429,
-        body: { error: "busy", message: "Too many jobs. Try again after a job expires." },
-      };
-    }
-    this.logger.info("Tavola %s regenerate started for campaign %s", kind, campaignId);
-    return { status: 202, body: { jobId, turnId, requestId } };
   }
 
   private async loadAdmissionBase(campaignId: string): Promise<
@@ -1251,7 +1333,10 @@ export class TurnPipeline {
       if (read.reason === "not_found") {
         return {
           ok: false,
-          result: { status: 404, body: { error: "not_found", message: "Campaign not found." } },
+          result: {
+            status: 404,
+            body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." },
+          },
         };
       }
       return {
@@ -1266,7 +1351,7 @@ export class TurnPipeline {
         ok: false,
         result: {
           status: 409,
-          body: { error: "not_ready", message: "This campaign is not ready to start." },
+          body: { error: ROUTE_ERROR_CODES.notReady, message: "This campaign is not ready to start." },
         },
       };
     }
@@ -1282,13 +1367,19 @@ export class TurnPipeline {
           ok: false,
           result: {
             status: 500,
-            body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+            body: {
+              error: ROUTE_ERROR_CODES.storedInvalid,
+              message: "The stored progress document is not valid.",
+            },
           },
         };
       }
       return {
         ok: false,
-        result: { status: 409, body: { error: "conflict", message: "The campaign changed. Try again." } },
+        result: {
+          status: 409,
+          body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
+        },
       };
     }
     return { ok: true, campaign, read, recovery, progress: recovery.progress };
@@ -1309,7 +1400,7 @@ export class TurnPipeline {
 
     const active = this.jobs.activeJobForCampaign(campaignId);
     if (active) {
-      return { status: 409, body: { error: "job_running", jobId: active } };
+      return { status: 409, body: { error: ROUTE_ERROR_CODES.jobRunning, jobId: active } };
     }
 
     if (requestTuple.kind === "opening") {
@@ -1359,7 +1450,10 @@ export class TurnPipeline {
       if (existingJob.requestHash !== requestHash) {
         return {
           status: 409,
-          body: { error: "request_mismatch", message: "This request id was used for a different request." },
+          body: {
+            error: ROUTE_ERROR_CODES.requestMismatch,
+            message: "This request id was used for a different request.",
+          },
         };
       }
       return {
@@ -1375,14 +1469,17 @@ export class TurnPipeline {
       if (committedNode.requestHash !== requestHash) {
         return {
           status: 409,
-          body: { error: "request_mismatch", message: "This request id was used for a different request." },
+          body: {
+            error: ROUTE_ERROR_CODES.requestMismatch,
+            message: "This request id was used for a different request.",
+          },
         };
       }
       // A lost node's Turn body is gone, so there is no result to point at.
       if (committedNode.lost === true) {
         return {
           status: 409,
-          body: { error: "turn_lost", message: "The stored turn for this request was lost." },
+          body: { error: ROUTE_ERROR_CODES.turnLost, message: "The stored turn for this request was lost." },
         };
       }
       // The node is indexed, but its body may have been removed. Read it by its
@@ -1391,19 +1488,22 @@ export class TurnPipeline {
       try {
         body = await this.store.readTurn(committedNode.turnId);
       } catch {
-        return { status: 500, body: { error: "internal", message: "The stored turn could not be checked." } };
+        return {
+          status: 500,
+          body: { error: ROUTE_ERROR_CODES.internal, message: "The stored turn could not be checked." },
+        };
       }
       if (!body.ok && body.reason === "not_found") {
         return {
           status: 409,
-          body: { error: "turn_lost", message: "The stored turn for this request was lost." },
+          body: { error: ROUTE_ERROR_CODES.turnLost, message: "The stored turn for this request was lost." },
         };
       }
       if (!body.ok) return unsupportedCampaign(body.reason);
       if (body.turn.campaignId !== campaignId) {
         return {
           status: 500,
-          body: { error: "stored_invalid", message: "The stored turn document is not valid." },
+          body: { error: ROUTE_ERROR_CODES.storedInvalid, message: "The stored turn document is not valid." },
         };
       }
       return { status: 200, body: { status: "committed", turnId: committedNode.turnId } };
@@ -1411,11 +1511,14 @@ export class TurnPipeline {
 
     // An unverified job is not a result. Progress decides the replay: a landed
     // node is committed above, and a missing one is interrupted after recovery.
-    if (existingJob && existingJob.error?.code !== "publication_unverified") {
+    if (existingJob && existingJob.error?.code !== FAILURE_CODES.publicationUnverified) {
       if (existingJob.requestHash !== requestHash) {
         return {
           status: 409,
-          body: { error: "request_mismatch", message: "This request id was used for a different request." },
+          body: {
+            error: ROUTE_ERROR_CODES.requestMismatch,
+            message: "This request id was used for a different request.",
+          },
         };
       }
       if (existingJob.status === "committed") {
@@ -1424,11 +1527,11 @@ export class TurnPipeline {
           body: { status: "committed", turnId: existingJob.committedTurnId ?? existingJob.turnId },
         };
       }
-      if (existingJob.error?.code === "interrupted") {
+      if (existingJob.error?.code === FAILURE_CODES.interrupted) {
         return {
           status: 409,
           body: {
-            error: "interrupted",
+            error: ROUTE_ERROR_CODES.interrupted,
             message: "This request was interrupted before it finished. Start a new request.",
           },
         };
@@ -1448,13 +1551,16 @@ export class TurnPipeline {
       if (progress.inflight.requestHash !== requestHash) {
         return {
           status: 409,
-          body: { error: "request_mismatch", message: "This request id was used for a different request." },
+          body: {
+            error: ROUTE_ERROR_CODES.requestMismatch,
+            message: "This request id was used for a different request.",
+          },
         };
       }
       return {
         status: 409,
         body: {
-          error: "interrupted",
+          error: ROUTE_ERROR_CODES.interrupted,
           message: "This request was interrupted before it finished. Start a new request.",
         },
       };
@@ -1465,13 +1571,16 @@ export class TurnPipeline {
       if (interrupted.requestHash !== requestHash) {
         return {
           status: 409,
-          body: { error: "request_mismatch", message: "This request id was used for a different request." },
+          body: {
+            error: ROUTE_ERROR_CODES.requestMismatch,
+            message: "This request id was used for a different request.",
+          },
         };
       }
       return {
         status: 409,
         body: {
-          error: "interrupted",
+          error: ROUTE_ERROR_CODES.interrupted,
           message: "This request was interrupted before it finished. Start a new request.",
         },
       };
@@ -1492,7 +1601,7 @@ export class TurnPipeline {
         ok: false,
         result: {
           status: 500,
-          body: { error: "internal", message: "Could not prepare the campaign document." },
+          body: { error: ROUTE_ERROR_CODES.internal, message: "Could not prepare the campaign document." },
         },
       };
     }
@@ -1509,7 +1618,7 @@ export class TurnPipeline {
         result: {
           status: 409,
           body: {
-            error: "conflict",
+            error: ROUTE_ERROR_CODES.conflict,
             currentRevision: latest.ok ? latest.record.revision : read.record.revision,
           },
         },
@@ -1551,14 +1660,14 @@ export class TurnPipeline {
           return {
             status: 409,
             body: {
-              error: "conflict",
+              error: ROUTE_ERROR_CODES.conflict,
               currentRevision: latest.ok && latest.record ? latest.record.revision : undefined,
             },
           };
         }
       }
     } catch {
-      return { status: 500, body: { error: "internal", message: failureMessage } };
+      return { status: 500, body: { error: ROUTE_ERROR_CODES.internal, message: failureMessage } };
     }
     return null;
   }
@@ -1602,7 +1711,7 @@ export class TurnPipeline {
       return {
         status: 409,
         body: {
-          error: "not_draft",
+          error: ROUTE_ERROR_CODES.notDraft,
           message: "This campaign already has a committed opening. Start a new turn instead.",
         },
       };
@@ -1612,7 +1721,7 @@ export class TurnPipeline {
       return {
         status: 409,
         body: {
-          error: "pitch_required",
+          error: ROUTE_ERROR_CODES.pitchRequired,
           message: "An opening needs a saved, non-empty Story pitch.",
         },
       };
@@ -1648,81 +1757,40 @@ export class TurnPipeline {
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
 
-    const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
-    const jobId = this.uuid();
-    if (!isValidTurnId(turnId) || !REQUEST_ID_PATTERN.test(jobId) || !settingsSnapshot.seed) {
-      return { status: 500, body: { error: "internal", message: "Could not create the opening identity." } };
-    }
-    const rngKey = deriveRngKey(settingsSnapshot.seed, turnId);
-    const startedAt = this.now();
     const guardHeadTurnId = progress?.headTurnId ?? null;
-    const inflight: ProgressInflight = {
+    return this.beginTurn({
+      campaignId,
       requestId,
       requestHash,
-      turnId,
-      kind: "opening",
-      parentId: null,
-      guardHeadTurnId,
-      regenerateTargetId: null,
-      startedAt,
-    };
-
-    const inflightFailure = await this.storeInflight(
-      campaignId,
+      seed: settingsSnapshot.seed,
       progress,
-      recovery.record,
-      inflight,
-      startedAt,
-      "Could not store the opening marker.",
-    );
-    if (inflightFailure) return inflightFailure;
-
-    const context: ModelJobContext = {
-      jobId,
-      campaignId,
-      requestId,
-      requestHash,
-      requestTuple,
-      turnId,
-      rngKey,
-      storyPoint: 1,
-      rulesVersion: RULES_VERSION,
-      parentId: null,
-      guardHeadTurnId,
-      campaign: settingsSnapshot,
-      model: resolved.model,
-      recordsModel: resolvedRecords.model,
-      planModel: resolvedPlanning.model,
-      requestedAt: startedAt,
-      kind: "opening",
-      parentSnapshot: createEmptyWorldSnapshot({ rngKey, storyPoint: 1, rulesVersion: RULES_VERSION }),
-      parentChapterReplanPressureId: null,
-      action: null,
-      pathNodes: [],
-    };
-
-    const created = this.jobs.createTurnJob({
-      jobId,
-      campaignId,
-      requestId,
-      requestHash,
-      turnId,
-      kind: "opening",
+      progressRecord: recovery.record,
+      identityFailureMessage: "Could not create the opening identity.",
+      storeFailureMessage: "Could not store the opening marker.",
       initialPhase: "planning",
-      execute: (signal) => this.runModelJob(context, signal),
+      makeContext: ({ rngKey }) => ({
+        campaignId,
+        requestId,
+        requestHash,
+        requestTuple,
+        storyPoint: 1,
+        rulesVersion: RULES_VERSION,
+        parentId: null,
+        guardHeadTurnId,
+        campaign: settingsSnapshot,
+        model: resolved.model,
+        recordsModel: resolvedRecords.model,
+        planModel: resolvedPlanning.model,
+        kind: "opening",
+        parentSnapshot: createEmptyWorldSnapshot({ rngKey, storyPoint: 1, rulesVersion: RULES_VERSION }),
+        parentChapterReplanPressureId: null,
+        action: null,
+        pathNodes: [],
+      }),
+      onStarted: () => {
+        this.logger.info("Tavola opening started for campaign %s", campaignId);
+      },
     });
-    if (!created.ok) {
-      await clearInflightForRequest(this.store, campaignId, requestId, this.now);
-      if (created.code === "job_running") {
-        return { status: 409, body: { error: "job_running", jobId: created.activeJobId } };
-      }
-      return {
-        status: 429,
-        body: { error: "busy", message: "Too many jobs. Try again after a job expires." },
-      };
-    }
-    this.logger.info("Tavola opening started for campaign %s", campaignId);
-    return { status: 202, body: { jobId, turnId, requestId } };
   }
 
   private headNodeFor(
@@ -1733,7 +1801,7 @@ export class TurnPipeline {
         ok: false,
         result: {
           status: 409,
-          body: { error: "no_opening", message: "Start the opening before playing a turn." },
+          body: { error: ROUTE_ERROR_CODES.noOpening, message: "Start the opening before playing a turn." },
         },
       };
     }
@@ -1743,7 +1811,10 @@ export class TurnPipeline {
         ok: false,
         result: {
           status: 500,
-          body: { error: "stored_invalid", message: "The stored progress document is not valid." },
+          body: {
+            error: ROUTE_ERROR_CODES.storedInvalid,
+            message: "The stored progress document is not valid.",
+          },
         },
       };
     }
@@ -1754,7 +1825,7 @@ export class TurnPipeline {
     return {
       status: 409,
       body: {
-        error: "head_conflict",
+        error: ROUTE_ERROR_CODES.headConflict,
         message: "The campaign head changed. Refresh and try again.",
         headTurnId: headNode.turnId,
         headRequestId: headNode.requestId,
@@ -1782,7 +1853,10 @@ export class TurnPipeline {
           ok: false,
           result: {
             status: 500,
-            body: { error: "stored_invalid", message: "The ancestor turn document is not valid." },
+            body: {
+              error: ROUTE_ERROR_CODES.storedInvalid,
+              message: "The ancestor turn document is not valid.",
+            },
           },
         };
       }
@@ -1796,7 +1870,7 @@ export class TurnPipeline {
           ok: false,
           result: {
             status: 500,
-            body: { error: "internal", message: "The stored turn could not be checked." },
+            body: { error: ROUTE_ERROR_CODES.internal, message: "The stored turn could not be checked." },
           },
         };
       }
@@ -1806,7 +1880,10 @@ export class TurnPipeline {
           ok: false,
           result: {
             status: 500,
-            body: { error: "stored_invalid", message: "The ancestor turn document is not valid." },
+            body: {
+              error: ROUTE_ERROR_CODES.storedInvalid,
+              message: "The ancestor turn document is not valid.",
+            },
           },
         };
       }
@@ -1815,7 +1892,10 @@ export class TurnPipeline {
           ok: false,
           result: {
             status: 500,
-            body: { error: "stored_invalid", message: "The ancestor turn document is not valid." },
+            body: {
+              error: ROUTE_ERROR_CODES.storedInvalid,
+              message: "The ancestor turn document is not valid.",
+            },
           },
         };
       }
@@ -1835,7 +1915,7 @@ export class TurnPipeline {
         ok: false,
         result: {
           status: 500,
-          body: { error: "stored_invalid", message: "The head turn document is not valid." },
+          body: { error: ROUTE_ERROR_CODES.storedInvalid, message: "The head turn document is not valid." },
         },
       };
     }
@@ -1844,7 +1924,7 @@ export class TurnPipeline {
         ok: false,
         result: {
           status: 500,
-          body: { error: "stored_invalid", message: "The head turn document is not valid." },
+          body: { error: ROUTE_ERROR_CODES.storedInvalid, message: "The head turn document is not valid." },
         },
       };
     }
@@ -1873,7 +1953,7 @@ export class TurnPipeline {
     if (!progress) {
       return {
         status: 409,
-        body: { error: "no_opening", message: "Start the opening before playing a turn." },
+        body: { error: ROUTE_ERROR_CODES.noOpening, message: "Start the opening before playing a turn." },
       };
     }
     const pendingCheck = headTurn.stateAfter.pendingCheck;
@@ -1882,7 +1962,7 @@ export class TurnPipeline {
         return {
           status: 409,
           body: {
-            error: "check_pending",
+            error: ROUTE_ERROR_CODES.checkPending,
             message: "Resolve the pending check before playing another action.",
             checkId: pendingCheck.id,
           },
@@ -1892,7 +1972,7 @@ export class TurnPipeline {
       return {
         status: 409,
         body: {
-          error: "check_not_pending",
+          error: ROUTE_ERROR_CODES.checkNotPending,
           message: "The requested check is not pending on the current head.",
         },
       };
@@ -1900,7 +1980,7 @@ export class TurnPipeline {
       return {
         status: 409,
         body: {
-          error: "back_off_not_allowed",
+          error: ROUTE_ERROR_CODES.backOffNotAllowed,
           message: "This check cannot be avoided. Roll to resolve it.",
         },
       };
@@ -1957,59 +2037,7 @@ export class TurnPipeline {
     if (!persisted.ok) return persisted.result;
     const settingsSnapshot = settingsSnapshotOf(persisted.campaign);
 
-    const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
-    const jobId = this.uuid();
-    if (!isValidTurnId(turnId) || !REQUEST_ID_PATTERN.test(jobId) || !settingsSnapshot.seed) {
-      return { status: 500, body: { error: "internal", message: "Could not create the turn identity." } };
-    }
-    const rngKey = deriveRngKey(settingsSnapshot.seed, turnId);
-    const startedAt = this.now();
     const guardHeadTurnId = headNode.turnId;
-    const inflight: ProgressInflight = {
-      requestId,
-      requestHash,
-      turnId,
-      kind,
-      parentId: headNode.turnId,
-      guardHeadTurnId,
-      regenerateTargetId: null,
-      startedAt,
-    };
-
-    const inflightFailure = await this.storeInflight(
-      campaignId,
-      progress,
-      recovery.record,
-      inflight,
-      startedAt,
-      "Could not store the turn marker.",
-    );
-    if (inflightFailure) return inflightFailure;
-
-    const context: ModelJobContext = {
-      jobId,
-      campaignId,
-      requestId,
-      requestHash,
-      requestTuple,
-      turnId,
-      rngKey,
-      storyPoint,
-      rulesVersion,
-      parentId: headNode.turnId,
-      guardHeadTurnId,
-      campaign: settingsSnapshot,
-      model: resolved.model,
-      recordsModel: resolvedRecords.model,
-      planModel,
-      requestedAt: startedAt,
-      kind,
-      parentSnapshot: headTurn.stateAfter,
-      parentChapterReplanPressureId,
-      action: requestTuple.kind === "act" ? requestTuple.action : null,
-      pathNodes,
-    };
-
     const initialRoll =
       kind === "roll" && pendingCheck !== null
         ? jobRollView(
@@ -2023,29 +2051,40 @@ export class TurnPipeline {
             "paused",
           )
         : undefined;
-    const created = this.jobs.createTurnJob({
-      jobId,
+    return this.beginTurn({
       campaignId,
       requestId,
       requestHash,
-      turnId,
-      kind,
+      seed: settingsSnapshot.seed,
+      progress,
+      progressRecord: recovery.record,
+      identityFailureMessage: "Could not create the turn identity.",
+      storeFailureMessage: "Could not store the turn marker.",
       initialPhase,
       ...(initialRoll !== undefined ? { initialRoll } : {}),
-      execute: (signal) => this.runModelJob(context, signal),
+      makeContext: () => ({
+        campaignId,
+        requestId,
+        requestHash,
+        requestTuple,
+        storyPoint,
+        rulesVersion,
+        parentId: headNode.turnId,
+        guardHeadTurnId,
+        campaign: settingsSnapshot,
+        model: resolved.model,
+        recordsModel: resolvedRecords.model,
+        planModel,
+        kind,
+        parentSnapshot: headTurn.stateAfter,
+        parentChapterReplanPressureId,
+        action: requestTuple.kind === "act" ? requestTuple.action : null,
+        pathNodes,
+      }),
+      onStarted: () => {
+        this.logger.info("Tavola %s started for campaign %s", kind, campaignId);
+      },
     });
-    if (!created.ok) {
-      await clearInflightForRequest(this.store, campaignId, requestId, this.now);
-      if (created.code === "job_running") {
-        return { status: 409, body: { error: "job_running", jobId: created.activeJobId } };
-      }
-      return {
-        status: 429,
-        body: { error: "busy", message: "Too many jobs. Try again after a job expires." },
-      };
-    }
-    this.logger.info("Tavola %s started for campaign %s", kind, campaignId);
-    return { status: 202, body: { jobId, turnId, requestId } };
   }
 
   private async admitCorrection(
@@ -2070,7 +2109,7 @@ export class TurnPipeline {
     if (!progress) {
       return {
         status: 409,
-        body: { error: "no_opening", message: "Start the opening before playing a turn." },
+        body: { error: ROUTE_ERROR_CODES.noOpening, message: "Start the opening before playing a turn." },
       };
     }
 
@@ -2088,7 +2127,10 @@ export class TurnPipeline {
 
     const turnId = `${TURN_ID_PREFIX}${this.uuid()}`;
     if (!isValidTurnId(turnId)) {
-      return { status: 500, body: { error: "internal", message: "Could not create the turn identity." } };
+      return {
+        status: 500,
+        body: { error: ROUTE_ERROR_CODES.internal, message: "Could not create the turn identity." },
+      };
     }
     const createdAt = this.now();
     const recap = headTurn.response.recap;
@@ -2118,7 +2160,7 @@ export class TurnPipeline {
         pressures: [],
         threads: { advanced: [], closed: [] },
       },
-      notices: boundNotices([makeNotice("correction_applied", "", "Player correction applied.")]),
+      notices: boundNotices([makeNotice(NOTICE_CODES.correctionApplied, "", "Player correction applied.")]),
       model: null,
       records: null,
       checkDecision: null,
@@ -2148,7 +2190,7 @@ export class TurnPipeline {
       return {
         status: 409,
         body: {
-          error: "over_budget",
+          error: ROUTE_ERROR_CODES.overBudget,
           code: budget.code,
           message: "The correction exceeds the document budget.",
         },
@@ -2158,7 +2200,7 @@ export class TurnPipeline {
     if (!turnValidation.ok) {
       return {
         status: 500,
-        body: { error: "internal", message: "Could not prepare the correction turn." },
+        body: { error: ROUTE_ERROR_CODES.internal, message: "Could not prepare the correction turn." },
       };
     }
 
@@ -2195,11 +2237,17 @@ export class TurnPipeline {
         return { status: 200, body: { status: "committed", turnId } };
       case "interrupted":
       case "rejected":
-        return { status: 409, body: { error: "conflict", message: "The campaign changed. Try again." } };
+        return {
+          status: 409,
+          body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
+        };
       case "unpublished":
         return {
           status: 500,
-          body: { error: "publication_failed", message: "The correction could not be published." },
+          body: {
+            error: ROUTE_ERROR_CODES.publicationFailed,
+            message: "The correction could not be published.",
+          },
         };
       case "ambiguous":
         // The Progress write may have landed. The Turn body and inflight marker
@@ -2208,7 +2256,7 @@ export class TurnPipeline {
         return {
           status: 503,
           body: {
-            error: "publication_unverified",
+            error: ROUTE_ERROR_CODES.publicationUnverified,
             retry: "same_request_id",
             message: "The correction outcome could not be verified. Send the same request again.",
           },
@@ -2638,7 +2686,7 @@ export class TurnPipeline {
         } catch {
           try {
             this.jobs.markFailed(ctx.jobId, {
-              code: "publication_failed",
+              code: FAILURE_CODES.publicationFailed,
               message: "The turn could not be published.",
             });
           } catch {
@@ -2668,7 +2716,7 @@ export class TurnPipeline {
     const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
     const fitted = fitPlanMessages(input, { maxTokens });
-    if (!fitted.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+    if (!fitted.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
     if (timing.startedAt === null) timing.startedAt = this.now();
     const outcome = await generateWithRepair<PlanCallValue>({
       model: planModel,
@@ -2682,7 +2730,7 @@ export class TurnPipeline {
           maxTokens,
           repair: { previousOutput, formatErrors },
         });
-        if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+        if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
         return this.hostMessages(repair.messages);
       },
       captureRawOutput: ctx.campaign.storeRawModelOutput,
@@ -2826,7 +2874,11 @@ export class TurnPipeline {
       },
       effectivePlan: parentPlan,
       notices: [
-        makeNotice("plan_failed", "planCall", "The story plan was not revised. The current plan continues."),
+        makeNotice(
+          NOTICE_CODES.planFailed,
+          "planCall",
+          "The story plan was not revised. The current plan continues.",
+        ),
       ],
       chapterReplanCopy: null,
     });
@@ -2834,7 +2886,7 @@ export class TurnPipeline {
     const outputTokenCap = planOutputTokenCap(planModel);
     const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const fitted = fitReplanMessages(input, { maxTokens });
-    if (!fitted.ok) return failed("capacity", null);
+    if (!fitted.ok) return failed(FAILURE_CODES.capacity, null);
     if (timing.startedAt === null) timing.startedAt = this.now();
     try {
       const outcome = await generateWithRepair<ReplanCallValue>({
@@ -2849,7 +2901,7 @@ export class TurnPipeline {
             maxTokens,
             repair: { previousOutput, formatErrors },
           });
-          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
           return this.hostMessages(repair.messages);
         },
         captureRawOutput: ctx.campaign.storeRawModelOutput,
@@ -2894,7 +2946,7 @@ export class TurnPipeline {
         chapterReplanCopy: null,
       };
     } catch (error) {
-      if (error instanceof GenerationError && error.code === "cancelled") throw error;
+      if (error instanceof GenerationError && error.code === FAILURE_CODES.cancelled) throw error;
       const failureCode = planFailureCode(error);
       const model =
         error instanceof GenerationError && error.metrics
@@ -3004,7 +3056,7 @@ export class TurnPipeline {
     const outputTokenCap = planOutputTokenCap(planModel);
     const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const fitted = fitChapterReplanMessages(input, { maxTokens });
-    if (!fitted.ok) return failed("capacity", null);
+    if (!fitted.ok) return failed(FAILURE_CODES.capacity, null);
     if (timing.startedAt === null) timing.startedAt = this.now();
     try {
       const outcome = await generateWithRepair<ChapterReplanCallValue>({
@@ -3019,7 +3071,7 @@ export class TurnPipeline {
             maxTokens,
             repair: { previousOutput, formatErrors },
           });
-          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
           return this.hostMessages(repair.messages);
         },
         captureRawOutput: ctx.campaign.storeRawModelOutput,
@@ -3078,7 +3130,7 @@ export class TurnPipeline {
         chapterReplanCopy: copy,
       };
     } catch (error) {
-      if (error instanceof GenerationError && error.code === "cancelled") throw error;
+      if (error instanceof GenerationError && error.code === FAILURE_CODES.cancelled) throw error;
       const failureCode = planFailureCode(error);
       const model =
         error instanceof GenerationError && error.metrics
@@ -3221,7 +3273,7 @@ export class TurnPipeline {
     const outputTokenCap = planOutputTokenCap(planModel);
     const maxTokens = promptTokenBudget(planModel, outputTokenCap);
     const fitted = fitStoryPlanMessages(input, { maxTokens });
-    if (!fitted.ok) return failed("capacity", null);
+    if (!fitted.ok) return failed(FAILURE_CODES.capacity, null);
     if (timing.startedAt === null) timing.startedAt = this.now();
     try {
       const outcome = await generateWithRepair<StoryPlanCallValue>({
@@ -3236,7 +3288,7 @@ export class TurnPipeline {
             maxTokens,
             repair: { previousOutput, formatErrors },
           });
-          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
           return this.hostMessages(repair.messages);
         },
         captureRawOutput: ctx.campaign.storeRawModelOutput,
@@ -3300,7 +3352,7 @@ export class TurnPipeline {
         chapterReplanCopy: copy,
       };
     } catch (error) {
-      if (error instanceof GenerationError && error.code === "cancelled") throw error;
+      if (error instanceof GenerationError && error.code === FAILURE_CODES.cancelled) throw error;
       const failureCode = planFailureCode(error);
       const model =
         error instanceof GenerationError && error.metrics
@@ -3505,7 +3557,7 @@ export class TurnPipeline {
   }
 
   private async throwIfAborted(signal: AbortSignal): Promise<void> {
-    if (signal.aborted) throw new GenerationError("cancelled", "The request was cancelled.");
+    if (signal.aborted) throw new GenerationError(FAILURE_CODES.cancelled, "The request was cancelled.");
   }
 
   private resolvingCheckId(ctx: ModelJobContext): string {
@@ -3849,7 +3901,7 @@ export class TurnPipeline {
     const fitted = fitSideMessages(input, { maxTokens });
     if (!fitted.ok) {
       return {
-        info: { status: "failed", model: null, failureCode: "capacity" },
+        info: { status: "failed", model: null, failureCode: FAILURE_CODES.capacity },
         offer: null,
         notices: [this.checkDecisionFailedNotice()],
       };
@@ -3867,7 +3919,7 @@ export class TurnPipeline {
             maxTokens,
             repair: { previousOutput, formatErrors },
           });
-          if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+          if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
           return this.hostMessages(repair.messages);
         },
         captureRawOutput: ctx.campaign.storeRawModelOutput,
@@ -3919,7 +3971,7 @@ export class TurnPipeline {
         if (value.linkDropped) {
           notices.push(
             makeNotice(
-              "check_link_dropped",
+              NOTICE_CODES.checkLinkDropped,
               "checkDecision.pressureId",
               "An inactive pressure link was removed.",
             ),
@@ -3928,7 +3980,7 @@ export class TurnPipeline {
         if (value.edgeDropped) {
           notices.push(
             makeNotice(
-              "check_edge_dropped",
+              NOTICE_CODES.checkEdgeDropped,
               "checkDecision.edge",
               "An unknown character trait label was ignored.",
             ),
@@ -3945,7 +3997,13 @@ export class TurnPipeline {
           info: { status: "none", model: modelInfo, failureCode: null },
           offer: null,
           notices: value.checkDropped
-            ? [makeNotice("check_dropped", "checkDecision.tier", "A routine Say check was dropped.")]
+            ? [
+                makeNotice(
+                  NOTICE_CODES.checkDropped,
+                  "checkDecision.tier",
+                  "A routine Say check was dropped.",
+                ),
+              ]
             : [],
         };
       }
@@ -3959,8 +4017,8 @@ export class TurnPipeline {
         notices: [this.checkDecisionFailedNotice()],
       };
     } catch (error) {
-      if (error instanceof GenerationError && error.code === "cancelled") throw error;
-      const failureCode = error instanceof GenerationError ? error.code : "internal";
+      if (error instanceof GenerationError && error.code === FAILURE_CODES.cancelled) throw error;
+      const failureCode = error instanceof GenerationError ? error.code : FAILURE_CODES.internal;
       const model =
         error instanceof GenerationError && error.metrics
           ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)
@@ -3974,7 +4032,11 @@ export class TurnPipeline {
   }
 
   private checkDecisionFailedNotice(): Notice {
-    return makeNotice("check_decision_failed", "checkDecision", CHECK_DECISION_FAILED_NOTICE_MESSAGE);
+    return makeNotice(
+      NOTICE_CODES.checkDecisionFailed,
+      "checkDecision",
+      CHECK_DECISION_FAILED_NOTICE_MESSAGE,
+    );
   }
 
   // Opening Plan traits are a best-effort queued write after the opening Turn
@@ -4008,7 +4070,7 @@ export class TurnPipeline {
     const maxTokens = promptTokenBudget(ctx.model);
     const fitted = fitNarratorMessages(input, maxTokens);
     if (!fitted.ok) {
-      throw new GenerationError("prompt_capacity", NARRATOR_PROMPT_CAPACITY_MESSAGE);
+      throw new GenerationError(FAILURE_CODES.promptCapacity, NARRATOR_PROMPT_CAPACITY_MESSAGE);
     }
     if (timing.startedAt === null) timing.startedAt = this.now();
     const outcome = await generateText({
@@ -4022,7 +4084,7 @@ export class TurnPipeline {
     const normalized = normalizeNarratorProse(outcome.content);
     if (!normalized.ok) {
       throw new GenerationError(
-        "semantic_invalid",
+        FAILURE_CODES.semanticInvalid,
         "The story prose was empty or too long.",
         outcome.metrics,
       );
@@ -4091,7 +4153,7 @@ export class TurnPipeline {
     const fitted = fitSideMessages(input, { maxTokens });
     if (!fitted.ok) {
       return this.recordsFailure(ctx, context, {
-        failureCode: "capacity",
+        failureCode: FAILURE_CODES.capacity,
         model: null,
         baseNotices: [],
       });
@@ -4111,7 +4173,7 @@ export class TurnPipeline {
               maxTokens,
               repair: { previousOutput, formatErrors },
             });
-            if (!repair.ok) throw new GenerationError("capacity", CAPACITY_ERROR_MESSAGE);
+            if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
             return this.hostMessages(repair.messages);
           },
           captureRawOutput: ctx.campaign.storeRawModelOutput,
@@ -4149,7 +4211,7 @@ export class TurnPipeline {
         } catch (error) {
           const emptyExhaustion =
             error instanceof GenerationError &&
-            error.code === "capacity" &&
+            error.code === FAILURE_CODES.capacity &&
             error.metrics?.noUsableText === true;
           if (!retriedEmptyExhaustion && emptyExhaustion) {
             retriedEmptyExhaustion = true;
@@ -4204,8 +4266,8 @@ export class TurnPipeline {
         roll: reduced.roll,
       };
     } catch (error) {
-      if (error instanceof GenerationError && error.code === "cancelled") throw error;
-      const failureCode = error instanceof GenerationError ? error.code : "internal";
+      if (error instanceof GenerationError && error.code === FAILURE_CODES.cancelled) throw error;
+      const failureCode = error instanceof GenerationError ? error.code : FAILURE_CODES.internal;
       const model =
         error instanceof GenerationError && error.metrics
           ? modelInfoFromMetrics(error.metrics, ctx.campaign.storeRawModelOutput)
@@ -4254,7 +4316,7 @@ export class TurnPipeline {
       }),
     );
     if (!reduced.ok) {
-      throw new GenerationError("state_over_budget", STATE_OVER_BUDGET_ERROR_MESSAGE);
+      throw new GenerationError(FAILURE_CODES.stateOverBudget, STATE_OVER_BUDGET_ERROR_MESSAGE);
     }
     const responseCheck =
       reduced.resolvedOffer !== null
@@ -4270,7 +4332,7 @@ export class TurnPipeline {
       ...(responseCheck !== undefined ? { check: cloneCheckOffer(responseCheck) } : {}),
     };
     const failedNotice = makeNotice(
-      "records_failed",
+      NOTICE_CODES.recordsFailed,
       "records",
       "Story saved. Records were not updated for this turn. Use Correct in People, Quests, or Facts, or regenerate the turn in History.",
     );
@@ -4290,10 +4352,10 @@ export class TurnPipeline {
   private async handleJobError(ctx: ModelJobContext, error: unknown, signal: AbortSignal): Promise<void> {
     const current = this.jobs.getJob(ctx.jobId);
     if (current?.status === "cancelled") return;
-    const abortError = error instanceof GenerationError && error.code === "cancelled";
+    const abortError = error instanceof GenerationError && error.code === FAILURE_CODES.cancelled;
     if (signal.aborted || abortError) {
       this.jobs.markFailed(ctx.jobId, {
-        code: "interrupted",
+        code: FAILURE_CODES.interrupted,
         message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
       });
       return;
@@ -4301,7 +4363,7 @@ export class TurnPipeline {
     const mapped =
       error instanceof GenerationError
         ? mapGenerationError(error, ctx.kind)
-        : { code: "internal", message: `The ${kindLabel(ctx.kind)} failed.` };
+        : { code: FAILURE_CODES.internal, message: `The ${kindLabel(ctx.kind)} failed.` };
     this.jobs.markFailed(ctx.jobId, mapped);
     this.logger.warn("Tavola %s failed (%s)", ctx.kind, mapped.code);
     await scheduleClearInflight(this.queue, this.store, ctx.campaignId, ctx.requestId, this.now);
@@ -4326,7 +4388,7 @@ export class TurnPipeline {
     }
     try {
       this.jobs.markFailed(ctx.jobId, {
-        code: "publication_failed",
+        code: FAILURE_CODES.publicationFailed,
         message: "The turn could not be published.",
       });
     } catch {
@@ -4346,7 +4408,7 @@ export class TurnPipeline {
   ): Promise<void> {
     if (signal.aborted) {
       this.jobs.markFailed(ctx.jobId, {
-        code: "interrupted",
+        code: FAILURE_CODES.interrupted,
         message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
       });
       return;
@@ -4423,7 +4485,7 @@ export class TurnPipeline {
     }
     if (signal.aborted) {
       this.jobs.markFailed(ctx.jobId, {
-        code: "interrupted",
+        code: FAILURE_CODES.interrupted,
         message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
       });
       return;
@@ -4453,14 +4515,14 @@ export class TurnPipeline {
         return;
       case "interrupted":
         this.jobs.markFailed(ctx.jobId, {
-          code: "interrupted",
+          code: FAILURE_CODES.interrupted,
           message: `The ${kindLabel(ctx.kind)} was interrupted before publication.`,
         });
         this.logger.warn("Tavola %s publication stopped because the inflight marker changed.", ctx.kind);
         return;
       case "ambiguous":
         this.jobs.markFailed(ctx.jobId, {
-          code: "publication_unverified",
+          code: FAILURE_CODES.publicationUnverified,
           message: UNVERIFIED_PUBLICATION_MESSAGE,
         });
         this.logger.warn(
@@ -4472,7 +4534,7 @@ export class TurnPipeline {
       case "rejected":
       case "unpublished":
         this.jobs.markFailed(ctx.jobId, {
-          code: "publication_failed",
+          code: FAILURE_CODES.publicationFailed,
           message: "The turn could not be published.",
         });
         this.logger.warn("Tavola %s publication failed for campaign %s", ctx.kind, ctx.campaignId);
