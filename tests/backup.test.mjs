@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
 import {
   BACKUP_FORMAT,
   BACKUP_FORMAT_VERSION,
@@ -11,6 +10,7 @@ import {
 } from "../src/core/backup.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
+import { sha256 } from "./hash.mjs";
 import { checkTierFields, openingOutcome, actOutcome, rollOutcome } from "./core-helpers.mjs";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { fitTurnDocumentToBudget } from "../src/core/budget.ts";
@@ -42,7 +42,6 @@ const TURN_IDS = [
 const RNG_OPEN = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
 const RNG_ACT = "cccccccccccc3333dddddddddddd4444";
 const RNG_ROLL = "eeeeeeeeeeee5555ffffffffffff6666";
-const sha256 = (value) => createHash("sha256").update(value, "utf8").digest("hex");
 const hashTuple = (tuple) => sha256(canonicalJson(tuple));
 
 function modelInfo() {

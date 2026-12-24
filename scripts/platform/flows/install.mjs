@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readStoredDocument, parseStoredData, waitForCondition } from "./shared.mjs";
 import {
+  apiInstallPackage,
+  apiInstalledPackage,
   CATALOG_BASE_PATH,
   CATALOG_BASE_URL,
   CATALOG_URL,
@@ -47,9 +49,9 @@ export async function runCatalogStep(ctx) {
 
 export async function runInstallStep(ctx) {
   const { manifest, artifactSha } = ctx;
-  const install = await ctx.api(`/api/capability-packages/${PACKAGE_ID}/install`, {
-    method: "POST",
-    body: { expectedVersion: manifest.version, expectedArtifactSha256: artifactSha, locale: "en" },
+  const install = await apiInstallPackage(ctx.engineBase, PACKAGE_ID, {
+    expectedVersion: manifest.version,
+    expectedArtifactSha256: artifactSha,
     timeoutMs: 60_000,
   });
   assert.equal(install.status, 200, `install HTTP status: ${install.status} ${install.text.slice(0, 200)}`);
@@ -66,9 +68,11 @@ export async function runInstallStep(ctx) {
   delete restart.bootIdBefore;
   delete restart.bootIdAfter;
 
-  const installedResponse = await ctx.api("/api/capability-packages/installed");
+  const { response: installedResponse, installed: installedTavola } = await apiInstalledPackage(
+    ctx.engineBase,
+    PACKAGE_ID,
+  );
   assert.equal(installedResponse.status, 200, "installed list status");
-  const installedTavola = installedResponse.json?.find((entry) => entry.id === PACKAGE_ID);
   assert.ok(installedTavola, "tavola in installed list");
   assert.equal(installedTavola.status, "active", "installed status");
   assert.equal(installedTavola.readiness, "ready", "installed readiness");
@@ -171,9 +175,9 @@ export async function runInstallStep(ctx) {
     "probe row data remains on disk after uninstall",
   );
 
-  const reinstall = await ctx.api(`/api/capability-packages/${PACKAGE_ID}/install`, {
-    method: "POST",
-    body: { expectedVersion: manifest.version, expectedArtifactSha256: artifactSha, locale: "en" },
+  const reinstall = await apiInstallPackage(ctx.engineBase, PACKAGE_ID, {
+    expectedVersion: manifest.version,
+    expectedArtifactSha256: artifactSha,
     timeoutMs: 60_000,
   });
   assert.equal(reinstall.status, 200, `reinstall HTTP status: ${reinstall.status}`);
@@ -183,8 +187,7 @@ export async function runInstallStep(ctx) {
   delete reinstallRestart.bootIdBefore;
   delete reinstallRestart.bootIdAfter;
 
-  const installedAfterReinstall = await ctx.api("/api/capability-packages/installed");
-  const reinstalled = installedAfterReinstall.json?.find((entry) => entry.id === PACKAGE_ID);
+  const { installed: reinstalled } = await apiInstalledPackage(ctx.engineBase, PACKAGE_ID);
   assert.equal(reinstalled?.status, "active", "reinstalled active");
   assert.equal(reinstalled?.readiness, "ready", "reinstalled ready");
   const campaignsAfter = await ctx.api(`/api/${PACKAGE_ID}/campaigns`);

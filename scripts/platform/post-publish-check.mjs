@@ -1,19 +1,19 @@
 // Post-publication acceptance check against the real GitHub catalog and release asset URLs.
 // It starts an isolated stock Engine without certificate or proxy interception.
-import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "../lib/args.mjs";
 import { resolveReleaseConfig } from "../lib/release.mjs";
 import { manifestMeta } from "../../src/manifest-meta.mjs";
 import {
   apiFetch,
+  apiInstallPackage,
+  apiInstalledPackage,
   createEngineProcess,
   findFreePort,
-  PINNED_ENGINE_COMMIT,
-  readGitCommit,
+  precheckIsolatedEngine,
   readGitStatus,
   restartEngine,
   sanitizedParentEnv,
@@ -22,24 +22,17 @@ import {
   waitForHealth,
 } from "./support.mjs";
 
-function parseArgs(argv) {
-  const options = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === "--help") {
-      options.help = true;
-      continue;
-    }
-    if (!["--engine-dir", "--tag", "--owner", "--repo", "--branch", "--out"].includes(arg)) {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-    const value = argv[index + 1];
-    if (!value || value.startsWith("--")) throw new Error(`${arg} needs a value.`);
-    options[arg.slice(2).replace(/-([a-z])/gu, (_match, letter) => letter.toUpperCase())] = value;
-    index += 1;
-  }
-  return options;
-}
+const POST_PUBLISH_ARG_SPEC = {
+  valueFlags: [
+    ["--engine-dir", "engineDir"],
+    ["--tag", "tag"],
+    ["--owner", "owner"],
+    ["--repo", "repo"],
+    ["--branch", "branch"],
+    ["--out", "out"],
+  ],
+  booleanFlags: [["--help", "help"]],
+};
 
 function usage() {
   return [
@@ -129,7 +122,7 @@ async function verifyPublicUrls(config) {
 }
 
 async function main() {
-  const options = parseArgs(process.argv.slice(2));
+  const options = parseArgs(process.argv.slice(2), POST_PUBLISH_ARG_SPEC);
   if (options.help) {
     console.log(usage());
     return;
@@ -138,17 +131,7 @@ async function main() {
   if (!options.engineDir && !process.env.TAVOLA_ENGINE_DIR) {
     throw new Error("Set TAVOLA_ENGINE_DIR or pass --engine-dir.");
   }
-  if (!existsSync(engineDir)) throw new Error("The Engine directory does not exist.");
-  const serverEntry = path.join(engineDir, "packages", "server", "dist", "index.js");
-  const clientEntry = path.join(engineDir, "packages", "client", "dist", "index.html");
-  if (!existsSync(serverEntry) || !existsSync(clientEntry)) {
-    throw new Error("The Engine checkout is not built.");
-  }
-  const commit = readGitCommit(engineDir);
-  if (commit !== PINNED_ENGINE_COMMIT) {
-    throw new Error(`Engine HEAD is ${commit}; expected ${PINNED_ENGINE_COMMIT}.`);
-  }
-  const statusBefore = readGitStatus(engineDir);
+  const { commit, statusBefore } = precheckIsolatedEngine(engineDir);
   const config = resolveReleaseConfig({
     version: manifestMeta.version,
     id: manifestMeta.id,
@@ -211,13 +194,9 @@ async function main() {
     if (entry.artifact.url !== config.artifactUrl) {
       throw new Error("Engine catalog artifact URL does not match the published release asset URL.");
     }
-    const install = await apiFetch(baseUrl, `/api/capability-packages/${config.id}/install`, {
-      method: "POST",
-      body: {
-        expectedVersion: entry.manifest.version,
-        expectedArtifactSha256: entry.artifact.sha256,
-        locale: "en",
-      },
+    const install = await apiInstallPackage(baseUrl, config.id, {
+      expectedVersion: entry.manifest.version,
+      expectedArtifactSha256: entry.artifact.sha256,
       timeoutMs: 90_000,
     });
     if (install.status !== 200 || install.json?.id !== config.id) {
@@ -227,8 +206,7 @@ async function main() {
       throw new Error(`Engine install status was ${install.json.status}; expected restart-required.`);
     }
     await restartEngine(baseUrl, engineProcess);
-    const installedResponse = await apiFetch(baseUrl, "/api/capability-packages/installed");
-    const installed = installedResponse.json?.find((candidate) => candidate.id === config.id);
+    const { installed } = await apiInstalledPackage(baseUrl, config.id);
     if (!installed || installed.status !== "active" || installed.readiness !== "ready") {
       throw new Error("Tavola did not become active and ready after the restart.");
     }

@@ -19,38 +19,30 @@ import {
   publicCheckView,
   rollCheck,
 } from "../../../src/core/check.ts";
-import { offerForCheckTier } from "../../../src/core/decision.ts";
-
-function offerForScriptedDecision(decision) {
-  return offerForCheckTier({
-    baseTier: decision.tier,
-    edge: null,
-    stake: decision.stake,
-    onMiss: decision.onMiss,
-    ...(decision.backOff !== undefined ? { backOff: decision.backOff } : {}),
-    ...(decision.onBackOff !== undefined ? { onBackOff: decision.onBackOff } : {}),
-    ...(decision.pressureId !== undefined ? { pressureId: decision.pressureId } : {}),
-  });
-}
-
-function d20FaceText(die) {
-  return die === 1 || die === 20 ? `natural ${die} on d20` : `${die} on d20`;
-}
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { delay, restartEngine, sha256Hex } from "../support.mjs";
 import {
+  HIDDEN_CHECK_KEYS,
+  assertIso,
   assertNoHiddenKeys,
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
+  offerForScriptedDecision,
   openActiveCampaign,
   readCampaignDetail,
+  readGmTurn,
   readRawCampaignSeed,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
 
+function d20FaceText(die) {
+  return die === 1 || die === 20 ? `natural ${die} on d20` : `${die} on d20`;
+}
+
+// Normal turn views in Story hide both turn metadata and world snapshot internals.
 const HIDDEN_TURN_KEYS = [
   "rngKey",
   "want",
@@ -81,12 +73,6 @@ const HIDDEN_TURN_KEYS = [
   "promptCuts",
   "rawOutputs",
 ];
-const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
-const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];
-
-function assertIso(value, label) {
-  assert.ok(typeof value === "string" && !Number.isNaN(Date.parse(value)), `${label} is an ISO timestamp`);
-}
 
 async function assertPublicCheckResponses(ctx, campaignId, jobId, turnId, label) {
   const responses = [
@@ -108,16 +94,6 @@ async function assertPublicCheckResponses(ctx, campaignId, jobId, turnId, label)
       assert.equal(response.text.includes(literal), false, `${label} ${name} hides ${literal}`);
     }
   }
-}
-
-async function readGmTurn(ctx, campaignId, turnId, label) {
-  const response = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}?gm=1`,
-  );
-  assert.equal(response.status, 200, `${label} gm turn status`);
-  assert.ok(response.json?.gm && typeof response.json.gm === "object", `${label} gm block present`);
-  assertNoHiddenKeys(response.json.gm, HIDDEN_GM_KEYS, `${label} gm block`);
-  return response.json;
 }
 
 async function waitForActPhase(element, phase, label, timeoutMs = 15_000) {

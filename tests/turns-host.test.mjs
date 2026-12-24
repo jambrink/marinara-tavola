@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
+import { sha256 } from "./hash.mjs";
+import { callKindOf, decisionCalls, narratorCalls, waitForCondition } from "./fake-host.mjs";
 import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
@@ -23,7 +24,6 @@ import {
   computeMaxTokens,
   generateWithRepair,
 } from "../src/server/generator.ts";
-import { waitForCondition } from "./fake-host.mjs";
 import {
   commitAct,
   commitBackOff,
@@ -52,14 +52,7 @@ const SEED = "0123456789abcdef0123456789abcdef";
 function queueChat(queues = {}) {
   const counters = { decision: 0, narrator: 0, records: 0 };
   const chat = (messages, options, callNumber) => {
-    const system = messages.find((message) => message.role === "system")?.content ?? "";
-    const kind = system.startsWith("You decide one thing only")
-      ? "decision"
-      : system.startsWith("You are the narrator and game master")
-        ? "narrator"
-        : system.startsWith("You read one finished turn")
-          ? "records"
-          : "other";
+    const kind = callKindOf(messages);
     const queue = queues[kind];
     if (Array.isArray(queue) && queue.length > 0) {
       const index = counters[kind];
@@ -132,9 +125,9 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
     true,
   );
 
-  const decisionPrompts = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))
-    .map((call) => call.messages.map((message) => message.content).join("\n"));
+  const decisionPrompts = decisionCalls(host).map((call) =>
+    call.messages.map((message) => message.content).join("\n"),
+  );
   assert.match(decisionPrompts.at(-1), /Campaign setup:/);
   assert.match(decisionPrompts.at(-1), /Ask about the tide\./);
   assert.match(decisionPrompts.at(-1), /Current records \(use these exact ids/);
@@ -151,8 +144,7 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
   assert.ok(doTurnData.stateAfter.pendingCheck);
   assert.equal(doTurnData.response.check.id, undefined);
   assert.deepEqual(doTurnData.response.suggestions, [], "Ideas are dropped on an act offering a check");
-  const doDecisionPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))
+  const doDecisionPrompt = decisionCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -160,22 +152,14 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
     doDecisionPrompt,
     /Turn 2:\nPLAYER ACTION \(Say\): Ask about the tide\.\nYou ask about the tide\./,
   );
-  const lastNarratorPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const lastNarratorPrompt = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
   assert.match(lastNarratorPrompt, /ROLL NEEDED: Force the gate/);
   assert.match(lastNarratorPrompt, /PLAYER ACTION \(Do\): Force the gate\./);
   assert.equal(/\b(?:npc|pressure|quest|fact):\d+\b/u.test(lastNarratorPrompt), false);
-  assert.equal(
-    /[{}]/.test(
-      host.models.calls.chatInputs
-        .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
-        .at(-1).messages[0].content,
-    ),
-    false,
-  );
+  assert.equal(/[{}]/.test(narratorCalls(host).at(-1).messages[0].content), false);
   const pendingCheck = doTurnData.stateAfter.pendingCheck;
   const recordsPrompt = host.models.calls.chatInputs
     .filter((call) => call.messages[0].content.startsWith("You read one finished turn"))
@@ -193,8 +177,7 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
   assert.equal(rollData.roll.band, pendingCheck.result.band);
   assert.equal(rollData.response.check.stake, pendingCheck.offer.stake);
   assert.deepEqual(rollData.response.suggestions, [{ kind: "do", text: "Push the gate." }]);
-  const rollPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const rollPrompt = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -221,8 +204,7 @@ test("main story flow: Say and Do decisions, Roll and Back off, Ideas by kind, c
   assert.equal(backOffData.response.check, undefined);
   assert.deepEqual(backOffData.response.suggestions, [{ kind: "say", text: "Walk away." }]);
   assert.equal(backOffData.stateAfter.pendingCheck, null);
-  const backOffPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const backOffPrompt = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -467,10 +449,7 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
     if (entry.repair) {
       assert.equal(turn.checkDecision.model?.repairAttempted, true, entry.name);
     }
-    const narratorCalls = host.models.calls.chatInputs.filter((call) =>
-      call.messages[0].content.startsWith("You are the narrator and game master"),
-    );
-    const lastPrompt = narratorCalls
+    const lastPrompt = narratorCalls(host)
       .at(-1)
       .messages.map((message) => message.content)
       .join("\n");
@@ -858,7 +837,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
     parentId: null,
     kind: "opening",
     requestId: "req-seed-open",
-    requestHash: createHash("sha256").update(canonicalJson(openingRequest)).digest("hex"),
+    requestHash: sha256(canonicalJson(openingRequest)),
     request: openingRequest,
     storyPoint: 1,
     rulesVersion: SAVE_VERSION,
@@ -1311,17 +1290,6 @@ test("generateWithRepair detects empty or whitespace replies with raw output cap
   assert.equal(providerFailure.metrics.noUsableText, false);
 });
 
-function chatKindOf(messages) {
-  const system = messages.find((message) => message.role === "system")?.content ?? "";
-  if (system.startsWith("You create a hidden story plan")) return "plan";
-  if (system.startsWith("You revise the hidden live thread set")) return "replan";
-  if (system.startsWith("You begin the next chapter")) return "replan";
-  if (system.startsWith("You decide one thing only")) return "decision";
-  if (system.startsWith("You are the narrator and game master")) return "narrator";
-  if (system.startsWith("You read one finished turn")) return "records";
-  return "other";
-}
-
 function lastUserOf(messages) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index]?.role === "user") return messages[index].content;
@@ -1488,11 +1456,9 @@ test("a long campaign fitted at the full 16K budget passes the fake host fitCont
   assert.equal(narratorGate.rejections, 0, "the fake host gate did not trim a fitted Narrator prompt");
   assert.ok(narratorGate.checks > 0);
   assert.equal(planningGate.rejections, 0, "the fake host gate did not trim a fitted Plan prompt");
-  const narratorCalls = host.models.calls.chatInputs.filter((call) =>
-    call.messages[0].content.startsWith("You are the narrator and game master"),
-  );
-  assert.ok(narratorCalls.length > 14);
-  assert.ok(gateEstimate(narratorCalls.at(-1).messages) <= 16384 - 8192 - gateReserve);
+  const narratorInputs = narratorCalls(host);
+  assert.ok(narratorInputs.length > 14);
+  assert.ok(gateEstimate(narratorInputs.at(-1).messages) <= 16384 - 8192 - gateReserve);
 });
 
 test("Narrator core over budget fails with prompt_capacity and the fixed message before any Narrator call", async (t) => {
@@ -1519,14 +1485,10 @@ test("Narrator core over budget fails with prompt_capacity and the fixed message
   const job = host.service.jobs.getJob(started.body.jobId);
   assert.equal(job.error.code, "prompt_capacity");
   assert.equal(job.error.message, NARRATOR_PROMPT_CAPACITY_MESSAGE);
-  const planCalls = host.models.calls.chatInputs.filter((call) =>
-    call.messages[0].content.startsWith("You create a hidden story plan"),
-  );
+  const planCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "plan");
   assert.equal(planCalls.length, 1, "earlier calls in the job may already have run");
   assert.equal(
-    host.models.calls.chatInputs.some((call) =>
-      call.messages[0].content.startsWith("You are the narrator and game master"),
-    ),
+    host.models.calls.chatInputs.some((call) => callKindOf(call.messages) === "narrator"),
     false,
     "no Narrator model call runs when the core is over budget",
   );
@@ -1695,7 +1657,7 @@ test("Planning connection runs opening, cold Replan, no-thread Replan, and chapt
   const openingTurn = host.documents.peek(opened.turnId).data;
   const openingCalls = host.models.calls.chatInputs.slice();
   assert.deepEqual(
-    openingCalls.map((call) => chatKindOf(call.messages)),
+    openingCalls.map((call) => callKindOf(call.messages)),
     ["plan", "narrator", "records"],
   );
   assert.deepEqual(
@@ -1724,7 +1686,7 @@ test("Planning connection runs opening, cold Replan, no-thread Replan, and chapt
   assert.equal(coldTurn.records.model.modelName, "records-model");
   const coldCalls = host.models.calls.chatInputs.slice(beforeCold);
   assert.deepEqual(
-    coldCalls.map((call) => chatKindOf(call.messages)),
+    coldCalls.map((call) => callKindOf(call.messages)),
     ["replan", "decision", "narrator", "records"],
   );
   assert.deepEqual(
@@ -1747,7 +1709,7 @@ test("Planning connection runs opening, cold Replan, no-thread Replan, and chapt
   assert.equal(noThreadTurn.planCall.model.modelName, "planning-model");
   const noThreadCalls = host.models.calls.chatInputs.slice(beforeNoThread);
   assert.deepEqual(
-    noThreadCalls.map((call) => chatKindOf(call.messages)),
+    noThreadCalls.map((call) => callKindOf(call.messages)),
     ["replan", "decision", "narrator", "records"],
   );
   assert.deepEqual(
@@ -1770,7 +1732,7 @@ test("Planning connection runs opening, cold Replan, no-thread Replan, and chapt
   assert.equal(chapterTurn.chapterReplanCopy?.mode, "replan");
   const chapterCalls = host.models.calls.chatInputs.slice(beforeChapter);
   assert.deepEqual(
-    chapterCalls.map((call) => chatKindOf(call.messages)),
+    chapterCalls.map((call) => callKindOf(call.messages)),
     ["replan", "decision", "narrator", "records"],
   );
   assert.deepEqual(
@@ -1893,7 +1855,7 @@ test("Planning unavailability blocks Plan-family admission without writes and sk
   );
   assert.equal(
     optionalHost.models.calls.chatInputs.some((call) =>
-      ["plan", "replan"].includes(chatKindOf(call.messages)),
+      ["plan", "replan"].includes(callKindOf(call.messages)),
     ),
     false,
     "ordinary acts, Roll, and Back off never make a Plan-family call",
@@ -1980,7 +1942,7 @@ test("Planning unavailability blocks Plan-family admission without writes and sk
     false,
   );
   assert.deepEqual(
-    regenHost.models.calls.chatInputs.map((call) => chatKindOf(call.messages)),
+    regenHost.models.calls.chatInputs.map((call) => callKindOf(call.messages)),
     ["narrator", "records"],
   );
 
@@ -2028,7 +1990,7 @@ test("Planning unavailability blocks Plan-family admission without writes and sk
     false,
   );
   assert.deepEqual(
-    chapterHost.models.calls.chatInputs.map((call) => chatKindOf(call.messages)),
+    chapterHost.models.calls.chatInputs.map((call) => callKindOf(call.messages)),
     ["narrator", "records"],
   );
 });
@@ -2098,8 +2060,7 @@ test("an instant easy act rolls once, shows the job roll before the Narrator cal
   assert.deepEqual(turn.response.suggestions, [{ kind: "do", text: "Slip into the crowd." }]);
   assert.equal(turn.direction, null);
   assert.equal(turn.push, null);
-  const narratorPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const narratorPrompt = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -2259,8 +2220,7 @@ test("regenerating an instant act copies the roll, makes no decision call, and a
   assert.equal(regen.stateAfter.causeLog.at(-1).ref, target.roll.checkId);
   assert.equal(regen.stateAfter.causeLog.at(-1).cause, "check_miss");
   assert.deepEqual(regen.response.suggestions, [{ kind: "do", text: "Hide." }]);
-  const narratorPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const narratorPrompt = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -2302,8 +2262,7 @@ test("a forced check shows Roll only, rejects Back off with 409, and exposes pub
   const pending = turn.stateAfter.pendingCheck;
   assert.ok(pending);
   assert.equal(pending.offer.backOff, "none");
-  const narratorPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const narratorPrompt = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -2423,8 +2382,7 @@ test("edge traits shift stored checks, routine Say offers drop with a debug noti
   assert.equal(sayDetail.body.headTurn.check, null);
   const sayGm = await host.invoke("GET", `/campaigns/${campaignId}/turns/${say.turnId}?gm=1`);
   assert.ok(sayGm.body.gm.notices.some((notice) => notice.code === "check_dropped"));
-  const decisionPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))
+  const decisionPrompt = decisionCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -2560,8 +2518,7 @@ test("chosen natural 20 sets the instant job roll before the Narrator call and r
   assert.equal(turn.roll.band, "critical_success");
   assert.equal(turn.response.check.baseTier, "easy");
   assert.equal(turn.response.check.edge, null);
-  const narratorPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const narratorPrompt = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -2671,8 +2628,7 @@ test("Back off prompts and Records facts include onBackOff when present and omit
     first.requestId,
     firstPending.id,
   );
-  const narratorOne = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const narratorOne = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -2694,8 +2650,7 @@ test("Back off prompts and Records facts include onBackOff when present and omit
   const secondPending = host.documents.peek(second.turnId).data.stateAfter.pendingCheck;
   assert.equal(secondPending.offer.onBackOff, undefined);
   await commitBackOff(host, campaignId, "req-backoff-two-resolve", second.requestId, secondPending.id);
-  const narratorTwo = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const narratorTwo = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");

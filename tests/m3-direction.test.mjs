@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   deriveReplanEligibility,
   isPushTurnEligible,
@@ -49,6 +48,7 @@ import { RULES } from "../src/core/rules.ts";
 import { castNameStrictlyMatches, castNpcIdsForThread } from "../src/core/cast.ts";
 import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
 import { firstModelTextSentenceEnd } from "../src/core/text.ts";
+import { sha256 } from "./hash.mjs";
 import { actOutcome, checkTierFields } from "./core-helpers.mjs";
 
 const PITCH = "A flooded river city where the locks stay shut while the tide rises.";
@@ -1683,7 +1683,6 @@ test("Guided Confirm keepMine keeps existing Hook and Drives when the proposal a
 
 const ARC_SEED = "0123456789abcdef0123456789abcdef";
 const ARC_RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
-const arcSha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 function fullThread(overrides = {}) {
   return {
@@ -1798,7 +1797,7 @@ function reduceArc(parent, response = arcResponse(), options = {}) {
     storyPoint: parent.storyPoint + 1,
     rulesVersion: SAVE_VERSION,
     seed: ARC_SEED,
-    sha256: arcSha256,
+    sha256,
     ...options,
   });
 }
@@ -3035,7 +3034,7 @@ test("chapter-end move drops leave a valid Turn for deferred and missing stored 
       parentId: "tavola:turn:00000000-0000-4000-8000-000000000002",
       kind: "act",
       requestId: "req-act",
-      requestHash: createHash("sha256").update(canonicalJson(request), "utf8").digest("hex"),
+      requestHash: sha256(canonicalJson(request)),
       request,
       storyPoint: reduced.snapshot.storyPoint,
       rulesVersion: SAVE_VERSION,
@@ -3082,7 +3081,7 @@ test("chapter-end move drops leave a valid Turn for deferred and missing stored 
     storyPoint: 6,
     rulesVersion: SAVE_VERSION,
     seed: ARC_SEED,
-    sha256: arcSha256,
+    sha256,
     decidedCheck: easy,
   });
   validateReduced(target, "superseded");
@@ -3094,7 +3093,7 @@ test("chapter-end move drops leave a valid Turn for deferred and missing stored 
     storyPoint: 6,
     rulesVersion: SAVE_VERSION,
     seed: ARC_SEED,
-    sha256: arcSha256,
+    sha256,
     regeneration: {
       copiedCheck: null,
       copiedActRoll: { offer: target.response.check, roll: target.roll },
@@ -3179,7 +3178,7 @@ test("world_resolves direction and new plan state survive validation, regenerati
     parentId: "tavola:turn:00000000-0000-4000-8000-000000000002",
     kind: "act",
     requestId: "req-act",
-    requestHash: createHash("sha256").update(canonicalJson(request), "utf8").digest("hex"),
+    requestHash: sha256(canonicalJson(request)),
     request,
     storyPoint: first.snapshot.storyPoint,
     rulesVersion: SAVE_VERSION,
@@ -4560,7 +4559,7 @@ test("due items survive a chapter end and due directions validate against the pa
     parentId: "tavola:turn:00000000-0000-4000-8000-000000000002",
     kind: "act",
     requestId: "req-act",
-    requestHash: createHash("sha256").update(canonicalJson(request), "utf8").digest("hex"),
+    requestHash: sha256(canonicalJson(request)),
     request,
     storyPoint: first.snapshot.storyPoint,
     rulesVersion: SAVE_VERSION,
@@ -6340,7 +6339,7 @@ test("new_story direction priority, parse, and story copy validation", () => {
       parentId: "tavola:turn:00000000-0000-4000-8000-000000000002",
       kind: "act",
       requestId: "req-story",
-      requestHash: createHash("sha256").update(canonicalJson(request), "utf8").digest("hex"),
+      requestHash: sha256(canonicalJson(request)),
       request,
       storyPoint: reduced.snapshot.storyPoint,
       rulesVersion: SAVE_VERSION,
@@ -6459,9 +6458,7 @@ test("new_story direction priority, parse, and story copy validation", () => {
   // The helper spreads overrides.request only into the tuple; rebuild hash for it.
   assert.equal(regenerated.request.regenerateTargetRequestId, "req-parent");
   delete regenerated.requestHash;
-  regenerated.requestHash = createHash("sha256")
-    .update(canonicalJson(regenerated.request), "utf8")
-    .digest("hex");
+  regenerated.requestHash = sha256(canonicalJson(regenerated.request));
   const regenValid = validateTurnDocument(regenerated, { parentSnapshot: parent });
   assert.equal(regenValid.ok, true, JSON.stringify(regenValid.errors));
   const copied = copiedChapterReplanForTarget(valid.value);

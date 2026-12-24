@@ -1,5 +1,6 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { walkFiles } from "../lib/walk.mjs";
 import { escapeRegExp } from "./support.mjs";
 
 const TEXT_EXTENSIONS = new Set([
@@ -20,19 +21,6 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 const MAX_SCAN_BYTES = 5 * 1024 * 1024;
-
-async function walkFiles(directory, skipNames, relative = "") {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    if (skipNames.has(entry.name)) continue;
-    const childRelative = relative ? `${relative}/${entry.name}` : entry.name;
-    const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...(await walkFiles(full, skipNames, childRelative)));
-    else if (entry.isFile()) files.push({ full, relative: childRelative });
-  }
-  return files;
-}
 
 function jsonContainsStringValue(value, target) {
   if (typeof value === "string") return value === target;
@@ -64,18 +52,18 @@ export async function scanForSecrets({ roots, secrets }) {
     shortGenericKeys: "keys shorter than 8 characters are not matched as bare prose tokens",
   };
   for (const root of roots) {
-    const files = await walkFiles(root.dir, root.skipNames ?? new Set());
-    for (const file of files) {
+    const files = await walkFiles(root.dir, { skipNames: root.skipNames ?? new Set() });
+    for (const relative of files) {
       let buffer;
       try {
-        buffer = await readFile(file.full);
+        buffer = await readFile(path.join(root.dir, relative));
       } catch {
         continue;
       }
       if (buffer.length > MAX_SCAN_BYTES) continue;
       scannedFiles += 1;
       const text = buffer.includes(0) ? null : buffer.toString("utf8");
-      const lowerPath = file.relative.toLowerCase();
+      const lowerPath = relative.toLowerCase();
       const extension = path.extname(lowerPath);
       let parsedJson = null;
       if (extension === ".json" && text !== null) {
@@ -101,7 +89,7 @@ export async function scanForSecrets({ roots, secrets }) {
         if (matched) {
           failures.push({
             root: root.label,
-            file: file.relative,
+            file: relative,
             secret: secret.label,
           });
         }

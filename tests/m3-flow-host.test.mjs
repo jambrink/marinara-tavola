@@ -4,7 +4,7 @@ import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER, outcomeDirection } from "../
 import { carryingLine, storyEnded } from "../src/core/world.ts";
 import { estimatePromptTokens, planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
-import { waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
+import { callKindOf, decisionCalls, waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
 import {
   commitAct,
   commitBackOff,
@@ -25,18 +25,6 @@ import {
   startRoll,
   writeCounts,
 } from "./host-kit.mjs";
-
-function kindForSystem(system) {
-  if (system.startsWith("You decide one thing only")) return "decision";
-  if (system.startsWith("You create a hidden story plan")) return "plan";
-  if (system.startsWith("You revise the hidden live thread set")) return "replan";
-  if (system.startsWith("You begin the next chapter")) return "replan";
-  if (system.startsWith("You write one player-safe Story pitch")) return "pitch";
-  if (system.startsWith("You help the player prepare")) return "guided";
-  if (system.startsWith("You are the narrator and game master")) return "narrator";
-  if (system.startsWith("You read one finished turn")) return "records";
-  return "other";
-}
 
 function lastUser(messages) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -60,7 +48,7 @@ const seedFor = (tail) => tail.padStart(32, "0");
 
 function kindPromptTexts(host, kind) {
   return host.models.calls.chatInputs
-    .filter((call) => kindForSystem(call.messages[0].content) === kind)
+    .filter((call) => callKindOf(call.messages) === kind)
     .map((call) => call.messages.map((message) => message.content).join("\n"));
 }
 
@@ -89,7 +77,7 @@ function securedDecisionLine(prompt) {
 function makeChat(queues = {}) {
   const counts = { plan: 0, replan: 0, decision: 0, narrator: 0, records: 0 };
   const chat = (messages, options) => {
-    const kind = kindForSystem(messages[0]?.content ?? "");
+    const kind = callKindOf(messages);
     if (kind in counts) {
       const queue = queues[kind];
       if (Array.isArray(queue) && queue.length > 0) {
@@ -320,9 +308,7 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
   const opened = await openCampaign(host, campaignId);
   const turn = host.documents.peek(opened.turnId).data;
 
-  const planCalls = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "plan",
-  );
+  const planCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "plan");
   assert.equal(planCalls.length, 1);
   assert.equal(planCalls[0].maxTokens, 8192);
   assert.equal(planCalls[0].reasoningEffort, undefined);
@@ -421,12 +407,8 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
   );
   assert.equal(gm.body.gm.operations.threads.advanced.length, 1);
 
-  const narratorCall = host.models.calls.chatInputs.find(
-    (call) => kindForSystem(call.messages[0].content) === "narrator",
-  );
-  const recordsCall = host.models.calls.chatInputs.find(
-    (call) => kindForSystem(call.messages[0].content) === "records",
-  );
+  const narratorCall = host.models.calls.chatInputs.find((call) => callKindOf(call.messages) === "narrator");
+  const recordsCall = host.models.calls.chatInputs.find((call) => callKindOf(call.messages) === "records");
   const narratorText = narratorCall.messages.map((message) => message.content).join("\n");
   assert.equal(narratorText.includes(pitch), false);
   assert.equal(narratorText.includes("the player read the pitch"), false);
@@ -447,7 +429,7 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
   assert.equal(turn.model.promptCharacters, messagesCharacters(narratorCall.messages));
   assert.equal(turn.records.model.promptCharacters, messagesCharacters(recordsCall.messages));
   assert.equal(
-    host.models.calls.chatInputs.some((call) => kindForSystem(call.messages[0].content) === "decision"),
+    host.models.calls.chatInputs.some((call) => callKindOf(call.messages) === "decision"),
     false,
   );
 });
@@ -482,7 +464,7 @@ test("opening Plan repair, invalid main, provider, capacity, and Narrator failur
     ["first", "repair"],
   );
   const planInputs = repairHost.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "plan",
+    (call) => callKindOf(call.messages) === "plan",
   );
   assert.equal(planInputs.length, 2);
   assert.equal(
@@ -542,12 +524,10 @@ test("opening Plan repair, invalid main, provider, capacity, and Narrator failur
     assert.equal(settled.body.status, "failed", scenario.name);
     assert.equal(settled.body.error.code, scenario.expectedCode, scenario.name);
     assert.match(settled.body.error.message, /Retry plans the story again\./u, scenario.name);
-    const planCalls = host.models.calls.chatInputs.filter(
-      (call) => kindForSystem(call.messages[0].content) === "plan",
-    );
+    const planCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "plan");
     assert.equal(planCalls.length, scenario.expectedPlanCalls, scenario.name);
     assert.equal(
-      host.models.calls.chatInputs.some((call) => kindForSystem(call.messages[0].content) === "narrator"),
+      host.models.calls.chatInputs.some((call) => callKindOf(call.messages) === "narrator"),
       false,
       scenario.name,
     );
@@ -593,12 +573,12 @@ test("opening Plan repair, invalid main, provider, capacity, and Narrator failur
   assert.equal(turnDocuments(host).length, 0);
   assert.equal(host.documents.peek(progressIdFor(campaignId)).data.inflight, null);
   const planCallsBeforeRetry = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "plan",
+    (call) => callKindOf(call.messages) === "plan",
   ).length;
   assert.equal(planCallsBeforeRetry, 1);
   const retried = await openCampaign(host, campaignId, "req-retry-open");
   const retriedPlanCalls = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "plan",
+    (call) => callKindOf(call.messages) === "plan",
   ).length;
   assert.equal(retriedPlanCalls, 2, "Retry plans the story again with no cached draft");
   assert.equal(host.documents.peek(retried.turnId).data.planCall.status, "created");
@@ -619,7 +599,7 @@ test("opening regeneration copies plan and pressure without plan calls or replay
   const pitch = created.campaign.openingPlan;
   const opened = await openCampaign(host, campaignId, "req-open");
   const openingNarrator = host.models.calls.chatInputs
-    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .filter((call) => callKindOf(call.messages) === "narrator")
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -636,7 +616,7 @@ test("opening regeneration copies plan and pressure without plan calls or replay
   );
   assert.equal(counts.plan, 1);
   const planCallsBefore = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "plan",
+    (call) => callKindOf(call.messages) === "plan",
   ).length;
   const regen = await commitRegenerate(
     host,
@@ -647,7 +627,7 @@ test("opening regeneration copies plan and pressure without plan calls or replay
   );
   const regenTurn = host.documents.peek(regen.turnId).data;
   const regenNarrator = host.models.calls.chatInputs
-    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .filter((call) => callKindOf(call.messages) === "narrator")
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -658,7 +638,7 @@ test("opening regeneration copies plan and pressure without plan calls or replay
   );
   assert.match(regenNarrator, /# Your job\n\nOPENING\n- Write the first scene of the story/u);
   const planCallsAfter = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "plan",
+    (call) => callKindOf(call.messages) === "plan",
   ).length;
   assert.equal(planCallsAfter, planCallsBefore, "regenerated opening makes no Plan call");
   assert.deepEqual(regenTurn.planCall, {
@@ -741,7 +721,7 @@ test("closing a side thread does not trigger Replan while a non-cold thread rema
   assert.equal(nextTurn.planCall, null, "a side closure alone never requests Replan");
   assert.equal(counts.replan, 0);
   assert.equal(
-    host.models.calls.chatInputs.some((call) => kindForSystem(call.messages[0].content) === "replan"),
+    host.models.calls.chatInputs.some((call) => callKindOf(call.messages) === "replan"),
     false,
   );
 });
@@ -808,9 +788,7 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   assert.equal(closedTurn.chapterEnd, 1);
   assert.equal(closedTurn.stateAfter.plan.mainVacant, true);
   assert.equal(closedTurn.stateAfter.plan.chapter, 2);
-  const decisionCallsBefore = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "decision",
-  ).length;
+  const decisionCallsBefore = decisionCalls(host).length;
   const fitCountBeforeReplan = fitMaxTokens.length;
   const nextActCount = closedTurn.stateAfter.plan.actCount + 1;
 
@@ -820,7 +798,7 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   });
   assert.equal(started.status, 202, JSON.stringify(started.body));
   await waitForCondition(
-    () => host.models.calls.chatInputs.some((call) => kindForSystem(call.messages[0].content) === "replan"),
+    () => host.models.calls.chatInputs.some((call) => callKindOf(call.messages) === "replan"),
     "replan call",
   );
   const planning = await host.invoke("GET", `/jobs/${started.body.jobId}`);
@@ -842,9 +820,7 @@ test("a fresh act runs derived Replan before Decision under the planning label a
     }),
   );
   await waitForCondition(
-    () =>
-      host.models.calls.chatInputs.filter((call) => kindForSystem(call.messages[0].content) === "decision")
-        .length > decisionCallsBefore,
+    () => decisionCalls(host).length > decisionCallsBefore,
     "decision call after replan",
   );
   const deciding = await host.invoke("GET", `/jobs/${started.body.jobId}`);
@@ -883,9 +859,9 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   assert.equal(turn.stateAfter.counters.thread, 3);
 
   const calls = host.models.calls.chatInputs;
-  const replanIndex = calls.findIndex((call) => kindForSystem(call.messages[0].content) === "replan");
+  const replanIndex = calls.findIndex((call) => callKindOf(call.messages) === "replan");
   const decisionIndex = calls.findIndex(
-    (call, index) => index > replanIndex && kindForSystem(call.messages[0].content) === "decision",
+    (call, index) => index > replanIndex && callKindOf(call.messages) === "decision",
   );
   assert.ok(replanIndex >= 0 && decisionIndex > replanIndex, "Replan runs before Decision");
   const replanInput = calls[replanIndex];
@@ -896,7 +872,7 @@ test("a fresh act runs derived Replan before Decision under the planning label a
       promptTokenBudget({ maxContext: 32768, maxOutputTokens: null }, PLAN_MAX_OUTPUT_TOKENS),
   );
   for (const call of calls) {
-    const kind = kindForSystem(call.messages[0].content);
+    const kind = callKindOf(call.messages);
     assert.equal(
       call.maxTokens,
       kind === "plan" || kind === "replan" ? PLAN_MAX_OUTPUT_TOKENS : 8192,
@@ -909,13 +885,13 @@ test("a fresh act runs derived Replan before Decision under the planning label a
   const decisionText = calls[decisionIndex].messages.map((message) => message.content).join("\n");
   assert.equal(decisionText.includes("New lead"), false, "Decision prompt gets no plan");
   const narratorText = calls
-    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .filter((call) => callKindOf(call.messages) === "narrator")
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
   assert.match(narratorText, /thread:3: New lead/u);
   const recordsText = calls
-    .filter((call) => kindForSystem(call.messages[0].content) === "records")
+    .filter((call) => callKindOf(call.messages) === "records")
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -957,8 +933,7 @@ test("Opening Plan uses the larger Plan-only output allowance and its matching p
   const created = await createCampaign(host, { openingPlan: pitch });
   const opened = await openCampaign(host, created.campaign.id);
   const turn = host.documents.peek(opened.turnId).data;
-  const callFor = (kind) =>
-    host.models.calls.chatInputs.find((call) => kindForSystem(call.messages[0].content) === kind);
+  const callFor = (kind) => host.models.calls.chatInputs.find((call) => callKindOf(call.messages) === kind);
   const planCall = callFor("plan");
   const narratorCall = callFor("narrator");
   const recordsCall = callFor("records");
@@ -1062,12 +1037,8 @@ test("opening Plan, cold Replan, and chapter Replan share the large-context outp
   const chapterTurn = host.documents.peek(chapterAct.turnId).data;
   assert.equal(chapterTurn.planCall.trigger, "chapter");
 
-  const planCalls = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "plan",
-  );
-  const replanCalls = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "replan",
-  );
+  const planCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "plan");
+  const replanCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "replan");
   assert.equal(planCalls.length, 1);
   assert.equal(replanCalls.length, 2);
   for (const call of [...planCalls, ...replanCalls]) {
@@ -1099,9 +1070,7 @@ test("Records uses the large-context output cap and retries once only for an emp
   const turn = host.documents.peek(act.turnId).data;
   assert.equal(turn.records.status, "applied");
   assert.equal(turn.response.recap, "Retried.");
-  const recordsCalls = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "records",
-  );
+  const recordsCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "records");
   assert.equal(recordsCalls.length, 3, "opening plus one empty failure and its retry");
   assert.equal(recordsCalls[0].maxTokens, 32768);
   assert.equal(recordsCalls[1].maxTokens, 32768);
@@ -1136,7 +1105,7 @@ test("Records uses the large-context output cap and retries once only for an emp
   assert.equal(failedTurn.records.status, "failed");
   assert.equal(failedTurn.records.failureCode, "capacity");
   const failedRecordsCalls = noRetryHost.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "records",
+    (call) => callKindOf(call.messages) === "records",
   );
   assert.equal(failedRecordsCalls.length, 2, "a non-empty capacity failure makes no retry");
 });
@@ -1491,7 +1460,7 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
   const failedTurn = host2.documents.peek(failedAct.turnId).data;
   assert.equal(replanCalls.length, 2, "Chapter Replan gets one repair");
   const replanChatCalls = host2.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "replan",
+    (call) => callKindOf(call.messages) === "replan",
   );
   assert.equal(replanChatCalls.length, 2);
   assert.deepEqual(
@@ -1526,7 +1495,7 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
     true,
   );
   const replanCountAfterFailure = host2.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "replan",
+    (call) => callKindOf(call.messages) === "replan",
   ).length;
 
   const gapOne = await commitAct(host2, campaignId2, "req-gap-1", failedAct.requestId, {
@@ -1543,7 +1512,7 @@ test("Replan failure keeps the old plan, stamps the gap, and skips within three 
     assert.equal(data.stateAfter.plan.lastReplanAttemptStoryPoint, failedTurn.storyPoint);
   }
   const replanCountDuringGap = host2.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "replan",
+    (call) => callKindOf(call.messages) === "replan",
   ).length;
   assert.equal(replanCountDuringGap, replanCountAfterFailure);
 });
@@ -1669,9 +1638,7 @@ test("cancel during Replan planning writes no Turn and clears the inflight marke
   const closedChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-close");
   assert.equal(closedChapter.turn.chapterEnd, 1);
   const turnsBefore = turnDocuments(host).length;
-  const decisionCallsBefore = host.models.calls.chatInputs.filter(
-    (call) => kindForSystem(call.messages[0].content) === "decision",
-  ).length;
+  const decisionCallsBefore = decisionCalls(host).length;
   const started = await startAct(host, campaignId, "req-cancel-replan", closedChapter.act.requestId, {
     kind: "do",
     text: "Replan then cancel.",
@@ -1704,11 +1671,7 @@ test("cancel during Replan planning writes no Turn and clears the inflight marke
   );
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(turnDocuments(host).length, turnsBefore);
-  assert.equal(
-    host.models.calls.chatInputs.filter((call) => kindForSystem(call.messages[0].content) === "decision")
-      .length,
-    decisionCallsBefore,
-  );
+  assert.equal(decisionCalls(host).length, decisionCallsBefore);
 });
 
 test("main cold is absorbed and cold Replan keeps the main while restoring an omitted in-play side", async (t) => {
@@ -1797,9 +1760,7 @@ test("main cold is absorbed and cold Replan keeps the main while restoring an om
   });
   const coldTurn = host.documents.peek(coldAct.turnId).data;
   assert.equal(replanInputs.length, 1);
-  const coldReplanCall = host.models.calls.chatInputs.find(
-    (call) => kindForSystem(call.messages[0].content) === "replan",
-  );
+  const coldReplanCall = host.models.calls.chatInputs.find((call) => callKindOf(call.messages) === "replan");
   assert.equal(coldReplanCall.maxTokens, PLAN_MAX_OUTPUT_TOKENS);
   assert.equal(fitMaxTokens[fitBeforeColdReplan], PLAN_MAX_OUTPUT_TOKENS);
   assert.ok(
@@ -1853,7 +1814,7 @@ test("push follows progress selection and is spaced from moves and check offers"
   assert.deepEqual(turn3.push, { threadId: "thread:1" });
   assert.equal(turn3.move, null);
   const pushPrompt = host.models.calls.chatInputs
-    .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+    .filter((call) => callKindOf(call.messages) === "narrator")
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -2033,8 +1994,7 @@ test("ROLL and Back off suppress push, and cancelling during deciding leaves no 
   await waitForCondition(
     () =>
       host.models.calls.chatInputs.some(
-        (call) =>
-          kindForSystem(call.messages[0].content) === "decision" && messagesCharacters(call.messages) > 0,
+        (call) => callKindOf(call.messages) === "decision" && messagesCharacters(call.messages) > 0,
       ),
     "deciding call",
   );
@@ -2074,7 +2034,7 @@ test("opening-area scenery follows the active branch: acts 1 to 10, Rolls, and B
   let head = await openCampaign(host, campaignId);
   const narratorText = () =>
     host.models.calls.chatInputs
-      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .filter((call) => callKindOf(call.messages) === "narrator")
       .at(-1)
       .messages.map((message) => message.content)
       .join("\n");
@@ -2169,7 +2129,7 @@ test("chapter 2 omits opening-area scenery when chapter 1 closes in the first te
   assert.notEqual(updatedOpening, null);
   const narratorText = () =>
     host.models.calls.chatInputs
-      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .filter((call) => callKindOf(call.messages) === "narrator")
       .at(-1)
       .messages.map((message) => message.content)
       .join("\n");
@@ -2549,7 +2509,7 @@ test("an unreadable active-branch ancestor suppresses opening-area scenery while
   const opening = await openCampaign(host, campaignId);
   const narratorText = () =>
     host.models.calls.chatInputs
-      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .filter((call) => callKindOf(call.messages) === "narrator")
       .at(-1)
       .messages.map((message) => message.content)
       .join("\n");
@@ -2596,7 +2556,7 @@ test("a committed newScene after the opening ends opening-area scenery", async (
   const opening = await openCampaign(host, campaignId);
   const narratorText = () =>
     host.models.calls.chatInputs
-      .filter((call) => kindForSystem(call.messages[0].content) === "narrator")
+      .filter((call) => callKindOf(call.messages) === "narrator")
       .at(-1)
       .messages.map((message) => message.content)
       .join("\n");
@@ -2964,7 +2924,7 @@ test("chapter Replan failure with no side retries after the gap, and failure wit
   );
   const chapterReplanCallCount = host.models.calls.chatInputs.filter(
     (call) =>
-      kindForSystem(call.messages[0].content) === "replan" &&
+      callKindOf(call.messages) === "replan" &&
       call.messages.some((message) => message.content.includes("Chapter Replan:")),
   ).length;
   assert.equal(chapterReplanCallCount, 2, "failed chapter Replan gets one repair");

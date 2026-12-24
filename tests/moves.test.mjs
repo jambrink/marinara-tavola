@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
 import { buildNarratorMessages } from "../src/core/prompt.ts";
 import { skipAncestor } from "../src/core/history.ts";
+import { sha256 } from "./hash.mjs";
 import { openingOutcome, actOutcome } from "./core-helpers.mjs";
 import {
   applyStoredMoveOutcome,
@@ -17,7 +17,6 @@ import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
 const NEXT_RNG = "cccccccccccc3333dddddddddddd4444";
-const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 function records(overrides = {}) {
   return {

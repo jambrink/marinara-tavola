@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
 import {
   DEFAULT_OPENING_PLAN,
   checkTierFields,
@@ -28,12 +27,12 @@ import { cloneWorldPlan } from "../src/core/arcs.ts";
 import { escapePatternText } from "../src/core/text.ts";
 import { numericIdSuffix } from "../src/core/ids.ts";
 import { contactMatchesNpc } from "../src/core/cast.ts";
+import { sha256 } from "./hash.mjs";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
 const RNG2 = "cccccccccccc3333dddddddddddd4444";
 const NOW = "2026-12-15T00:00:00.000Z";
-const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 function records(overrides = {}) {
   return {

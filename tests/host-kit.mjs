@@ -69,6 +69,16 @@ export async function openCampaign(host, campaignId, requestId = "req-open") {
   return { jobId: started.body.jobId, turnId: started.body.turnId, requestId };
 }
 
+export async function waitSetup(host, jobId, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await host.invoke("GET", `/setup-jobs/${jobId}`);
+    if (response.status === 200 && response.body.status !== "running") return response;
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
+  throw new Error("Setup job did not settle in time.");
+}
+
 export function actBody(requestId, expectedHeadRequestId, action) {
   return { requestId, expectedHeadRequestId, action };
 }

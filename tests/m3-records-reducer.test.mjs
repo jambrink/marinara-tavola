@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
 import { validateRecordsResponse } from "../src/core/response.ts";
 import { existingFromSnapshot, reduceSnapshotResponse } from "../src/core/reducer.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
@@ -16,12 +15,12 @@ import { fitSnapshotToBudget } from "../src/core/budget.ts";
 import { canonicalJson, canonicalJsonLength, codePointLength } from "../src/core/canonical.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { applyCorrection } from "../src/core/correction.ts";
+import { sha256 } from "./hash.mjs";
 import { actOutcome, checkTierFields, openingOutcome } from "./core-helpers.mjs";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
 const RNG2 = "cccccccccccc3333dddddddddddd4444";
-const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 function records(overrides = {}) {
   return {

@@ -28,8 +28,8 @@ import {
   PACKAGE_ID,
   PINNED_ENGINE_COMMIT,
   platformBuildDir,
+  precheckIsolatedEngine,
   randomCredential,
-  readGitCommit,
   readGitStatus,
   runCommand,
   sha256Hex,
@@ -274,19 +274,14 @@ async function main() {
       throw new Error(`Set TAVOLA_ENGINE_DIR to a built Engine checkout at commit ${PINNED_ENGINE_COMMIT}.`);
     }
     const prepStarted = Date.now();
-    if (!existsSync(engineDir)) throw new Error("TAVOLA_ENGINE_DIR does not exist.");
-    const serverEntry = path.join(engineDir, "packages", "server", "dist", "index.js");
-    const clientEntry = path.join(engineDir, "packages", "client", "dist", "index.html");
-    if (!existsSync(serverEntry) || !existsSync(clientEntry)) {
-      throw new Error(
+    const { commit: engineCommit, statusBefore } = precheckIsolatedEngine(engineDir, {
+      missingDirMessage: "TAVOLA_ENGINE_DIR does not exist.",
+      notBuiltMessage:
         "The Engine checkout is not built. Run corepack pnpm install --frozen-lockfile and corepack pnpm build in the Engine directory.",
-      );
-    }
-    const engineCommit = readGitCommit(engineDir);
-    if (engineCommit !== PINNED_ENGINE_COMMIT) {
-      throw new Error(`Engine HEAD is ${engineCommit}; expected pinned commit ${PINNED_ENGINE_COMMIT}.`);
-    }
-    engineStatusBefore = readGitStatus(engineDir);
+      headMismatchMessage: (commit) =>
+        `Engine HEAD is ${commit}; expected pinned commit ${PINNED_ENGINE_COMMIT}.`,
+    });
+    engineStatusBefore = statusBefore;
     const engineMetaScript = `const m = await import(${JSON.stringify(
       pathToFileURL(path.join(engineDir, "packages", "shared", "dist", "index.js")).href,
     )}); console.log(JSON.stringify({ version: m.APP_VERSION, capabilityApi: m.supportedCapabilityApi }));`;

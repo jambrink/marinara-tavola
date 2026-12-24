@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { parseArgs } from "./args.mjs";
+import { sha256Hex } from "./hash.mjs";
 
 export const DEFAULT_RELEASE_OWNER = "jambrink";
 export const DEFAULT_RELEASE_REPO = "marinara-tavola";
@@ -69,25 +70,20 @@ export function resolveReleaseConfig({
   };
 }
 
+const RELEASE_VALUE_FLAGS = [
+  ["--tag", "tag"],
+  ["--mirror", "mirror"],
+  ["--owner", "owner"],
+  ["--repo", "repo"],
+  ["--branch", "branch"],
+  ["--out", "out"],
+];
+
 export function parseReleasePrepareArgs(argv, env = process.env) {
-  const options = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (!["--tag", "--mirror", "--owner", "--repo", "--branch", "--out"].includes(arg)) {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-    const value = argv[index + 1];
-    if (!value || value.startsWith("--")) throw new Error(`${arg} needs a value.`);
-    const key = arg.slice(2);
-    options[key] = value;
-    index += 1;
-  }
-  return { ...options, env };
+  return { ...parseArgs(argv, { valueFlags: RELEASE_VALUE_FLAGS }), env };
 }
 
 export function releaseChecksumLines(files) {
   const sorted = [...files].sort((left, right) => left.name.localeCompare(right.name));
-  return sorted
-    .map((file) => `${createHash("sha256").update(file.data).digest("hex")}  ${file.name}\n`)
-    .join("");
+  return sorted.map((file) => `${sha256Hex(file.data)}  ${file.name}\n`).join("");
 }

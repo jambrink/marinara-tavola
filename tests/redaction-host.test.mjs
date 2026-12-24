@@ -13,7 +13,7 @@ import {
   recordsReply,
   scriptedChat,
 } from "./host-kit.mjs";
-import { responseOk } from "./fake-host.mjs";
+import { callKindOf, decisionCalls, narratorCalls, responseOk } from "./fake-host.mjs";
 
 const HIDDEN_KEYS = [
   "plan",
@@ -433,7 +433,7 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   );
 
   const recordsPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You read one finished turn"))
+    .filter((call) => callKindOf(call.messages) === "records")
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -451,8 +451,7 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   }
   assert.match(recordsPrompt, /- thread:1: Open the river/u);
 
-  const openingNarrator = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const openingNarrator = narratorCalls(host)
     .at(0)
     .messages.map((message) => message.content)
     .join("\n");
@@ -464,8 +463,7 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
     openingNarrator,
     /## Opening location \(the whole area; most of it is not seen yet\)\nYou stand at the river dock\./u,
   );
-  const actNarrator = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You are the narrator and game master"))
+  const actNarrator = narratorCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");
@@ -481,8 +479,7 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
   assert.equal(JSON.stringify(detail.body).includes("You stand at the river dock."), false);
   assert.equal(JSON.stringify(normalTurn.body).includes("You stand at the river dock."), false);
 
-  const decisionPrompt = host.models.calls.chatInputs
-    .filter((call) => call.messages[0].content.startsWith("You decide one thing only"))
+  const decisionPrompt = decisionCalls(host)
     .at(-1)
     .messages.map((message) => message.content)
     .join("\n");

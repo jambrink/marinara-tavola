@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sha256Hex } from "./lib/hash.mjs";
 import { assertSafeOutputDir, prepareOutputDir } from "./lib/output-guard.mjs";
 import { parseReleasePrepareArgs, releaseChecksumLines, resolveReleaseConfig } from "./lib/release.mjs";
 import { validateCatalogShape } from "./lib/schema.mjs";
@@ -65,7 +65,7 @@ async function main() {
     if (tavolaEntry.artifact.url !== config.artifactUrl) {
       throw new Error("The release catalog artifact URL does not match the release asset URL.");
     }
-    const archiveSha = createHash("sha256").update(archiveBytes).digest("hex");
+    const archiveSha = sha256Hex(archiveBytes);
     if (tavolaEntry.artifact.sha256 !== archiveSha || tavolaEntry.artifact.bytes !== archiveBytes.length) {
       throw new Error("The release catalog artifact hash does not match the release ZIP.");
     }

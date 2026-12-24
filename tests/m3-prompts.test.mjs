@@ -380,6 +380,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     ["plan", PLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.plan],
     ["replan", REPLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.replan],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.chapterReplan],
+    ["storyPlan", STORY_PLAN_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.storyPlan],
     ["pitch", PITCH_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.pitch],
     ["guided", GUIDED_SYSTEM_TEXT, PROMPT_SYSTEM_CAPS.guided],
   ];
@@ -388,10 +389,20 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
   }
   assert.equal(DECISION_SYSTEM_TEXT.length, 3768);
-  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
-  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
-  assert.equal(PROMPT_SYSTEM_CAPS.plan, 4200);
+  assert.deepEqual(
+    { ...PROMPT_SYSTEM_CAPS },
+    {
+      narrator: 5500,
+      records: 5100,
+      decision: 3850,
+      plan: 4200,
+      storyPlan: 5500,
+      replan: 3500,
+      chapterReplan: 4400,
+      pitch: 2000,
+      guided: 4000,
+    },
+  );
   assert.equal(PLAN_SYSTEM_TEXT.length, 4097);
   for (const description of [
     '"stake": "what your action tries to get, one short sentence"',
@@ -1927,8 +1938,6 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 });
 
 test("Records system text names Carrying, time, and due and stays under the 5100 cap", () => {
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
-  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
   assert.equal(RECORDS_SYSTEM_TEXT.length, 4970);
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
@@ -2631,10 +2640,6 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
       `${name} ${actual} <= ${PROMPT_SYSTEM_CAPS[name]}`,
     );
   }
-  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 5500);
-  assert.equal(PROMPT_SYSTEM_CAPS.decision, 3850);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 5100);
-  assert.equal(PROMPT_SYSTEM_CAPS.chapterReplan, 4400);
   for (const text of [
     NARRATOR_SYSTEM_TEMPLATE,
     DECISION_SYSTEM_TEXT,
@@ -4010,8 +4015,7 @@ test("story-end texts appear on aftermath, world_resolves, Roll, Back off, and i
 test("Story Plan system text keeps one child-safety line, exact lengths, and the new_story direction text", () => {
   assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1154);
   assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5253);
-  assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5450);
-  assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5500);
+  assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.storyPlan);
   assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
   assert.equal(STORY_PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
   assert.equal(STORY_PLAN_SYSTEM_TEXT.endsWith(`\n\n${CHILD_SAFETY_RULE}`), true);

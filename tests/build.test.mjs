@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "../scripts/lib/args.mjs";
+import { sha256Hex } from "../scripts/lib/hash.mjs";
 import { createDeterministicZip } from "../scripts/lib/zip.mjs";
+import { walkFiles } from "../scripts/lib/walk.mjs";
 import { assertSafeOutputDir, prepareOutputDir, STAGING_MARKER_NAME } from "../scripts/lib/output-guard.mjs";
 import { platformBuildDir } from "../scripts/platform/support.mjs";
 import {
@@ -16,12 +18,13 @@ import {
   mirrorPreservesEntries,
   validateMirrorDocument,
 } from "../scripts/lib/catalog.mjs";
-import { resolveReleaseConfig } from "../scripts/lib/release.mjs";
+import { parseReleasePrepareArgs, resolveReleaseConfig } from "../scripts/lib/release.mjs";
+import { scanForSecrets } from "../scripts/platform/secrets-scan.mjs";
 import { validateCatalogShape, validateManifestShape } from "../scripts/lib/schema.mjs";
 import { CAPABILITY_API_MINOR, manifestMeta } from "../src/manifest-meta.mjs";
+import { sha256 } from "./hash.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 async function snapshotTree(directory, prefix = "") {
   let entries;
@@ -626,6 +629,97 @@ test("build writes a hash-complete package, deterministic zip and valid catalog"
     const builtServer = await readFile(path.join(packageDir, "server.mjs"), "utf8");
     assert.ok(builtServer.includes("export"));
     assert.ok(!builtServer.includes("@marinara-engine/"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("shared script helpers keep argument, walk, hash, and secret scan contracts", async () => {
+  const buildSpec = {
+    valueFlags: [
+      ["--base-url", "baseUrl"],
+      ["--out", "out"],
+    ],
+    booleanFlags: [["--catalog-only", "catalogOnly"]],
+    defaults: { catalogOnly: false, baseUrl: undefined, out: undefined },
+    allowEquals: true,
+  };
+  assert.deepEqual(
+    parseArgs(["--catalog-only", "--base-url=https://example.com/tavola", "--out", "build"], buildSpec),
+    { catalogOnly: true, baseUrl: "https://example.com/tavola", out: "build" },
+  );
+  assert.throws(() => parseArgs(["--base-url"], buildSpec), {
+    message: "--base-url needs a value.",
+  });
+  assert.throws(() => parseArgs(["--base-url", "--out"], buildSpec), {
+    message: "--base-url needs a value.",
+  });
+  assert.throws(() => parseArgs(["--catalog-only=true"], buildSpec), {
+    message: "Unknown argument: --catalog-only=true",
+  });
+  const plainSpec = { valueFlags: [["--tag", "tag"]] };
+  assert.throws(() => parseArgs(["--tag=v1"], plainSpec), {
+    message: "Unknown argument: --tag=v1",
+  });
+  assert.throws(() => parseArgs(["--tag", ""], plainSpec), { message: "--tag needs a value." });
+  assert.deepEqual(parseArgs([], plainSpec), {});
+  assert.deepEqual(parseReleasePrepareArgs(["--tag", "v0.3.0-beta.10"], { X: "1" }), {
+    tag: "v0.3.0-beta.10",
+    env: { X: "1" },
+  });
+
+  const expectedSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  assert.equal(sha256Hex("abc"), expectedSha);
+  assert.equal(sha256Hex(Buffer.from("abc")), expectedSha);
+  assert.equal(sha256Hex("abc"), sha256("abc"));
+
+  const byCodeUnit = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tavola-walk-test-"));
+  try {
+    await mkdir(path.join(dir, "nested", "deep"), { recursive: true });
+    await mkdir(path.join(dir, "node_modules", "pkg"), { recursive: true });
+    await writeFile(path.join(dir, "top.json"), '{"value":"top"}', "utf8");
+    await writeFile(path.join(dir, "nested", "a.txt"), "plain", "utf8");
+    await writeFile(
+      path.join(dir, "nested", "deep", "b.txt"),
+      'token = "sk-test-shared-walk-secret"',
+      "utf8",
+    );
+    await writeFile(path.join(dir, "node_modules", "pkg", "skip.txt"), "skip", "utf8");
+    await writeFile(path.join(dir, "node_modules", "skip-root.txt"), "sk-test-shared-walk-secret", "utf8");
+
+    const sortedWalk = (await walkFiles(dir)).sort(byCodeUnit);
+    assert.deepEqual(sortedWalk, [
+      "nested/a.txt",
+      "nested/deep/b.txt",
+      "node_modules/pkg/skip.txt",
+      "node_modules/skip-root.txt",
+      "top.json",
+    ]);
+    const prefixed = await walkFiles(dir, {
+      skipNames: new Set(["node_modules"]),
+      prefix: "root",
+    });
+    assert.deepEqual(prefixed.sort(byCodeUnit), [
+      "root/nested/a.txt",
+      "root/nested/deep/b.txt",
+      "root/top.json",
+    ]);
+    await assert.rejects(walkFiles(path.join(dir, "missing")), (error) => error?.code === "ENOENT");
+
+    const scan = await scanForSecrets({
+      roots: [{ label: "fixture", dir, skipNames: new Set(["node_modules"]), scanAllText: true }],
+      secrets: [{ label: "test_key", value: "sk-test-shared-walk-secret" }],
+    });
+    assert.equal(scan.passed, false);
+    assert.equal(scan.scannedFiles, 3);
+    assert.deepEqual(scan.failures, [
+      {
+        root: "fixture",
+        file: "nested/deep/b.txt",
+        secret: "test_key",
+      },
+    ]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

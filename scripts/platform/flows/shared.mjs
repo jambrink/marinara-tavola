@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { offerForCheckTier } from "../../../src/core/decision.ts";
 import * as browserProof from "../browser-proof.mjs";
 import { SCRIPTED_MODEL_ID, startScriptedProvider } from "../scripted-provider.mjs";
 import { PACKAGE_ID, delay } from "../support.mjs";
@@ -98,6 +99,36 @@ export function findKeysDeep(value, keys, prefix = "") {
 
 export function assertNoHiddenKeys(value, keys, label) {
   assert.deepEqual(findKeysDeep(value, keys), [], `${label} hides internal keys`);
+}
+
+export const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
+export const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];
+
+export function offerForScriptedDecision(decision) {
+  return offerForCheckTier({
+    baseTier: decision.tier,
+    edge: null,
+    stake: decision.stake,
+    onMiss: decision.onMiss,
+    ...(decision.backOff !== undefined ? { backOff: decision.backOff } : {}),
+    ...(decision.onBackOff !== undefined ? { onBackOff: decision.onBackOff } : {}),
+    ...(decision.pressureId !== undefined ? { pressureId: decision.pressureId } : {}),
+  });
+}
+
+export function assertIso(value, label, allowNull = false) {
+  if (allowNull && value === null) return;
+  assert.ok(typeof value === "string" && !Number.isNaN(Date.parse(value)), `${label} is an ISO timestamp`);
+}
+
+export async function readGmTurn(ctx, campaignId, turnId, label) {
+  const response = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}?gm=1`,
+  );
+  assert.equal(response.status, 200, `${label} gm turn status`);
+  assert.ok(response.json?.gm && typeof response.json.gm === "object", `${label} gm block present`);
+  assertNoHiddenKeys(response.json.gm, HIDDEN_GM_KEYS, `${label} gm block`);
+  return response.json;
 }
 
 export async function ensureBrowserPage(ctx) {

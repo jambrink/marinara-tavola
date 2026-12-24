@@ -1,17 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
 import { isNodeInVersionGroup, skipAncestor, versionGroupForNode } from "../src/core/history.ts";
 import { copiedActRollForTarget, copiedCheckForTarget, copiedMoveForTarget } from "../src/core/regenerate.ts";
 import { applyStoredMoveOutcome, moveIdFor } from "../src/core/moves.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { RULES } from "../src/core/rules.ts";
+import { sha256 } from "./hash.mjs";
 import { checkTierFields } from "./core-helpers.mjs";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
-const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 test("version groups exclude corrections and include same-parent siblings", () => {
   const nodes = [

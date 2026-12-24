@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { OPENING_SCENERY_HEADER } from "../src/core/prompt.ts";
-import { waitForCondition } from "./fake-host.mjs";
+import { decisionCalls, narratorCalls, waitForCondition } from "./fake-host.mjs";
 import {
   commitAct,
   commitRegenerate,
@@ -14,17 +14,8 @@ import {
   recordsReply,
   responseOk,
   scriptedChat,
+  waitSetup,
 } from "./host-kit.mjs";
-
-async function waitSetup(host, jobId, timeoutMs = 1500) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const response = await host.invoke("GET", `/setup-jobs/${jobId}`);
-    if (response.status === 200 && response.body.status !== "running") return response;
-    await new Promise((resolve) => setTimeout(resolve, 3));
-  }
-  throw new Error("Setup job did not settle in time.");
-}
 
 function queueChat(queues = {}) {
   const counters = { decision: 0, narrator: 0, records: 0 };
@@ -92,18 +83,14 @@ test("regenerate commits a sibling with the target key and History reports versi
     "act 2 omits scenery after newScene",
   );
   const act1Turn = host.documents.peek(act1.turnId).data;
-  const decisionCallsBefore = host.models.calls.chatInputs.filter((call) =>
-    call.messages[0].content.startsWith("You decide one thing only"),
-  ).length;
+  const decisionCallsBefore = decisionCalls(host).length;
   const regen = await commitRegenerate(host, campaignId, "req-regen-1", act1.turnId, act2.requestId);
   assert.equal(
     narratorTexts().at(-1).includes(OPENING_SCENERY_HEADER),
     true,
     "regenerated act 1 sees the same scenery decision as the original",
   );
-  const decisionCallsAfter = host.models.calls.chatInputs.filter((call) =>
-    call.messages[0].content.startsWith("You decide one thing only"),
-  ).length;
+  const decisionCallsAfter = decisionCalls(host).length;
   assert.equal(decisionCallsAfter, decisionCallsBefore, "regeneration makes no decision call");
   const sibling = host.documents.peek(regen.turnId).data;
   assert.equal(sibling.parentId, opened.turnId);

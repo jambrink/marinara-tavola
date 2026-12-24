@@ -13,6 +13,7 @@ import {
   createFakeLogger,
   turnListCalls,
 } from "./fake-host.mjs";
+import { createHost } from "./host-kit.mjs";
 
 async function setup(connectionDefinitions = { "conn-1": {} }) {
   const documents = createFakeDocuments();
@@ -141,30 +142,22 @@ test("campaign create accepts an optional recordsConnectionId and rejects bad va
   );
 });
 
-test("duplicate create does not overwrite the existing document", async () => {
-  const documents = createFakeDocuments();
-  const models = createFakeLanguageModels({ "conn-1": {} });
-  const logger = createFakeLogger();
+test("duplicate create does not overwrite the existing document", async (t) => {
   const fixedId = "00000000-0000-4000-8000-000000000001";
-  const service = createTavolaService(
-    { documents: documents.store, languageModels: models.host, logger: logger.logger },
+  const host = await createHost(
+    t,
+    { "conn-1": {} },
     { randomUUID: () => fixedId, now: () => "2026-12-14T00:00:00.000Z" },
   );
-  const fakeApp = createFakeApp();
-  registerTavolaRoutes(fakeApp.app, service);
-  try {
-    const first = await fakeApp.invoke("POST", "/campaigns", campaignBody({ title: "Original" }));
-    assert.equal(first.status, 201);
-    const second = await fakeApp.invoke("POST", "/campaigns", campaignBody({ title: "Overwrite" }));
-    assert.equal(second.status, 409);
-    assert.equal(second.body.error, "conflict");
-    assert.equal(documents.calls.create, 1);
-    const detail = await fakeApp.invoke("GET", `/campaigns/${first.body.campaign.id}`);
-    assert.equal(detail.status, 200);
-    assert.equal(detail.body.campaign.title, "Original");
-  } finally {
-    service.dispose();
-  }
+  const first = await host.invoke("POST", "/campaigns", campaignBody({ title: "Original" }));
+  assert.equal(first.status, 201);
+  const second = await host.invoke("POST", "/campaigns", campaignBody({ title: "Overwrite" }));
+  assert.equal(second.status, 409);
+  assert.equal(second.body.error, "conflict");
+  assert.equal(host.documents.calls.create, 1);
+  const detail = await host.invoke("GET", `/campaigns/${first.body.campaign.id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.campaign.title, "Original");
 });
 
 test("patch checks expectedRevision and returns a conflict without overwriting", async (t) => {

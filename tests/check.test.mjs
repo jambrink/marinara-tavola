@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
 import {
   CHECK_BANDS,
   CHECK_TIERS,
@@ -22,6 +21,7 @@ import {
   wholeCheckPercents,
 } from "../src/core/check.ts";
 import { offerForCheckTier } from "../src/core/decision.ts";
+import { sha256 } from "./hash.mjs";
 import { checkTierFields, openingOutcome, actOutcome, rollOutcome, backOffOutcome } from "./core-helpers.mjs";
 import { applyCorrection } from "../src/core/correction.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
@@ -34,7 +34,6 @@ import { copiedCheckForTarget } from "../src/core/regenerate.ts";
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "0123456789abcdef0123456789abcdef";
 const RNG2 = "fedcba9876543210fedcba9876543210";
-const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 function records(overrides = {}) {
   return {

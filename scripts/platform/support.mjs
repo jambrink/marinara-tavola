@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { appendFileSync, existsSync as existsSyncSync, readFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
@@ -23,9 +23,7 @@ const OPENSSL_CANDIDATES = [
   "openssl",
 ].filter(Boolean);
 
-export function sha256Hex(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
-}
+export { sha256Hex } from "../lib/hash.mjs";
 
 export function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -323,6 +321,25 @@ export function readGitStatus(engineDir) {
   return execFileSync("git", ["status", "--short"], { cwd: engineDir, encoding: "utf8" }).trim();
 }
 
+export function precheckIsolatedEngine(
+  engineDir,
+  {
+    missingDirMessage = "The Engine directory does not exist.",
+    notBuiltMessage = "The Engine checkout is not built.",
+    headMismatchMessage = (commit) => `Engine HEAD is ${commit}; expected ${PINNED_ENGINE_COMMIT}.`,
+  } = {},
+) {
+  if (!existsSyncSync(engineDir)) throw new Error(missingDirMessage);
+  const serverEntry = path.join(engineDir, "packages", "server", "dist", "index.js");
+  const clientEntry = path.join(engineDir, "packages", "client", "dist", "index.html");
+  if (!existsSyncSync(serverEntry) || !existsSyncSync(clientEntry)) {
+    throw new Error(notBuiltMessage);
+  }
+  const commit = readGitCommit(engineDir);
+  if (commit !== PINNED_ENGINE_COMMIT) throw new Error(headMismatchMessage(commit));
+  return { commit, statusBefore: readGitStatus(engineDir) };
+}
+
 export function findLanIPv4() {
   const interfaces = os.networkInterfaces();
   const candidates = [];
@@ -516,6 +533,23 @@ export async function apiFetch(baseUrl, apiPath, options = {}) {
     json = null;
   }
   return { status: response.status, headers: response.headers, text, json, ok: response.ok };
+}
+
+export function apiInstallPackage(
+  baseUrl,
+  packageId,
+  { expectedVersion, expectedArtifactSha256, timeoutMs },
+) {
+  return apiFetch(baseUrl, `/api/capability-packages/${packageId}/install`, {
+    method: "POST",
+    body: { expectedVersion, expectedArtifactSha256, locale: "en" },
+    timeoutMs,
+  });
+}
+
+export async function apiInstalledPackage(baseUrl, packageId) {
+  const response = await apiFetch(baseUrl, "/api/capability-packages/installed");
+  return { response, installed: response.json?.find((entry) => entry.id === packageId) };
 }
 
 export async function waitForHealth(baseUrl, timeoutMs = 90_000, options = {}) {

@@ -1,16 +1,18 @@
-import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { parseArgs } from "./lib/args.mjs";
 import {
   buildCatalog,
   DEFAULT_CATALOG_BASE_URL,
   normalizeCatalogBaseUrl,
   validateMirrorDocument,
 } from "./lib/catalog.mjs";
+import { sha256Hex } from "./lib/hash.mjs";
 import { prepareOutputDir } from "./lib/output-guard.mjs";
 import { validateCatalogShape, validateManifestShape } from "./lib/schema.mjs";
+import { walkFiles } from "./lib/walk.mjs";
 import { createDeterministicZip } from "./lib/zip.mjs";
 import { manifestMeta } from "../src/manifest-meta.mjs";
 
@@ -61,25 +63,6 @@ function hostModuleShimPlugin() {
       });
     },
   };
-}
-
-function sha256Hex(buffer) {
-  return createHash("sha256").update(buffer).digest("hex");
-}
-
-async function walkFiles(directory, prefix = "") {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await walkFiles(full, relative)));
-    } else if (entry.isFile()) {
-      files.push(relative);
-    }
-  }
-  return files;
 }
 
 function sortPaths(paths) {
@@ -188,40 +171,23 @@ async function loadMirror(source) {
   return validateMirrorDocument(parsed);
 }
 
-function parseArgs(argv) {
-  const options = {
+const BUILD_ARG_SPEC = {
+  valueFlags: [
+    ["--base-url", "baseUrl"],
+    ["--catalog-url", "catalogUrl"],
+    ["--mirror", "mirror"],
+    ["--out", "out"],
+  ],
+  booleanFlags: [["--catalog-only", "catalogOnly"]],
+  defaults: {
     catalogOnly: false,
     baseUrl: undefined,
     catalogUrl: undefined,
     mirror: undefined,
     out: undefined,
-  };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === "--catalog-only") {
-      options.catalogOnly = true;
-    } else if (arg === "--base-url" || arg === "--catalog-url" || arg === "--mirror" || arg === "--out") {
-      const value = argv[index + 1];
-      if (!value || value.startsWith("--")) throw new Error(`${arg} needs a value.`);
-      if (arg === "--base-url") options.baseUrl = value;
-      else if (arg === "--catalog-url") options.catalogUrl = value;
-      else if (arg === "--mirror") options.mirror = value;
-      else options.out = value;
-      index += 1;
-    } else if (arg.startsWith("--base-url=")) {
-      options.baseUrl = arg.slice("--base-url=".length);
-    } else if (arg.startsWith("--catalog-url=")) {
-      options.catalogUrl = arg.slice("--catalog-url=".length);
-    } else if (arg.startsWith("--mirror=")) {
-      options.mirror = arg.slice("--mirror=".length);
-    } else if (arg.startsWith("--out=")) {
-      options.out = arg.slice("--out=".length);
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
-  return options;
-}
+  },
+  allowEquals: true,
+};
 
 function resolveOutDir(options) {
   const selected = options.out ?? process.env.TAVOLA_BUILD_OUT ?? "dist";
@@ -322,7 +288,7 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve
 
 if (isMain) {
   try {
-    const options = parseArgs(process.argv.slice(2));
+    const options = parseArgs(process.argv.slice(2), BUILD_ARG_SPEC);
     if (options.catalogOnly) await rebuildCatalogOnly(options);
     else await buildAll(options);
   } catch (error) {

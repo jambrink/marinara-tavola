@@ -372,7 +372,7 @@ function lastMessageContent(messages, role) {
   return "";
 }
 
-function scriptedCallKind(messages) {
+export function callKindOf(messages) {
   const system = messages.find((message) => message.role === "system")?.content ?? "";
   if (system.startsWith("You decide one thing only")) return "decision";
   if (system.startsWith("You create a hidden story plan")) return "plan";
@@ -386,7 +386,7 @@ function scriptedCallKind(messages) {
 }
 
 function defaultCompletion(messages) {
-  const kind = scriptedCallKind(messages);
+  const kind = callKindOf(messages);
   if (kind === "decision") {
     return { content: JSON.stringify({ check: null }), finishReason: "stop" };
   }
@@ -418,7 +418,7 @@ function defaultCompletion(messages) {
 
 export function scriptedChat(handlers = {}) {
   const chat = (messages, options, callNumber) => {
-    const kind = scriptedCallKind(messages);
+    const kind = callKindOf(messages);
     const handler = handlers[kind];
     if (typeof handler === "function") return handler(messages, options, callNumber);
     if (handler !== undefined) return handler;
@@ -426,6 +426,14 @@ export function scriptedChat(handlers = {}) {
   };
   chat.__tavolaScripted = true;
   return chat;
+}
+
+export function narratorCalls(host) {
+  return host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "narrator");
+}
+
+export function decisionCalls(host) {
+  return host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "decision");
 }
 
 function waitDelay(ms, signal, ignoreAbort) {

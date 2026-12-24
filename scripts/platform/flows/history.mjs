@@ -8,36 +8,26 @@ import {
   SCRIPTED_RECORDS,
 } from "../scripted-provider.mjs";
 import { CHECK_RULES_VERSION, checkIdFor, publicCheckView } from "../../../src/core/check.ts";
-import { offerForCheckTier } from "../../../src/core/decision.ts";
-
-function offerForScriptedDecision(decision) {
-  return offerForCheckTier({
-    baseTier: decision.tier,
-    edge: null,
-    stake: decision.stake,
-    onMiss: decision.onMiss,
-    ...(decision.backOff !== undefined ? { backOff: decision.backOff } : {}),
-    ...(decision.onBackOff !== undefined ? { onBackOff: decision.onBackOff } : {}),
-    ...(decision.pressureId !== undefined ? { pressureId: decision.pressureId } : {}),
-  });
-}
 import { planOutputTokenCap, promptTokenBudget } from "../../../src/core/prompt-base.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { sha256Hex } from "../support.mjs";
 import {
+  HIDDEN_CHECK_KEYS,
+  assertIso,
   assertNoHiddenKeys,
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
+  offerForScriptedDecision,
   openActiveCampaign,
+  readGmTurn,
   readRawCampaignSeed,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
 
-const HIDDEN_CHECK_KEYS = ["dice", "total", "band", "result"];
-const HIDDEN_GM_KEYS = [...HIDDEN_CHECK_KEYS, "seed", "rngKey"];
+// History checks turn metadata and GM turn blocks on normal turn views. Story also checks world snapshot internals.
 const HIDDEN_TURN_KEYS = [
   "timing",
   "checkDecision",
@@ -101,21 +91,6 @@ async function assertGmModelSize(ui, testId, model, label) {
   assert.ok(card.includes("Prompt token budget"), `${label} has a token budget row`);
   assert.ok(card.includes("Prompt cuts"), `${label} has a prompt cuts row`);
   assert.ok(card.includes("Provider prompt tokens"), `${label} has a provider tokens row`);
-}
-
-function assertIso(value, label, allowNull = false) {
-  if (allowNull && value === null) return;
-  assert.ok(typeof value === "string" && !Number.isNaN(Date.parse(value)), `${label} is an ISO timestamp`);
-}
-
-async function readGmTurn(ctx, campaignId, turnId, label) {
-  const response = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}?gm=1`,
-  );
-  assert.equal(response.status, 200, `${label} gm turn status`);
-  assert.ok(response.json?.gm && typeof response.json.gm === "object", `${label} gm block present`);
-  assertNoHiddenKeys(response.json.gm, HIDDEN_GM_KEYS, `${label} gm block`);
-  return response.json;
 }
 
 async function waitForHistoryReady(element) {

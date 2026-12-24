@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createHash } from "node:crypto";
+import { sha256 } from "./hash.mjs";
 import { openingOutcome, actOutcome } from "./core-helpers.mjs";
 import { cloneWorldPlan } from "../src/core/arcs.ts";
 import { pressureFromDraft } from "../src/core/plan.ts";
@@ -198,7 +198,7 @@ test("unknown NPCs store a description, rename when revealed, and keep knownToPl
     storyPoint: 2,
     rulesVersion: SAVE_VERSION,
     seed: "0123456789abcdef0123456789abcdef",
-    sha256: (value) => createHash("sha256").update(value).digest("hex"),
+    sha256,
   });
   assert.equal(act.ok, true, JSON.stringify(act));
   assert.equal(act.snapshot.npcs[0].name, "Odile");
