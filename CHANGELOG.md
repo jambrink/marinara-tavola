@@ -5,6 +5,7 @@
 - Core modules now hold single copies of limits, ID patterns, wire codes, and status predicates.
 - Server, parser, test, and build scripts now share common helpers. Prompt text, save version 14, and backup format 14 do not change.
 - Server correction validation now counts Unicode code points like the other field validators. Client input length limits do not change.
+- Opening, act, regenerate, Roll, and Back off now check job capacity before they write the in-progress marker. When the server is full, a turn no longer leaves a stale marker.
 
 ## 0.3.0-beta.10
 
