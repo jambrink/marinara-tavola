@@ -40,13 +40,13 @@ npm run release:prepare -- --tag v0.3.0-beta.10
 Bounds use different units by layer:
 
 - Code points: field text validators use `codePointLength` or `codePointsAtMost` (`src/core/canonical.ts`). Examples are `checkString` (`src/core/turn.ts`, `src/core/world.ts`), `checkText` (`src/core/correction.ts`), and `validateCheckOffer` (`src/core/check.ts`).
-- New field bounds: use `codePointsAtMost` for a new field text bound in core. Use `utf16Length` from `src/core/canonical.ts` for UTF-16 units.
+- New field bounds: use `codePointsAtMost` for a new field text bound in core. `utf16Length` from `src/core/canonical.ts` is defined for UTF-16 units but currently has no callers. Existing UTF-16 checks read `.length` directly.
 - Direct `.length` reads: a few checks still read `.length`, such as `pendingMove.text` (`src/core/world.ts`) and `makeNotice` slices (`src/core/notices.ts`). Check the local code before you assume a unit.
 - UTF-16 prompt metrics and caps: `promptCharactersOf` and `largestPromptCharacters` sum `.length`, and tests check system text `.length` against `PROMPT_SYSTEM_CAPS`.
 - UTF-16 client input caps: client `maxLength` attributes count UTF-16 units. An astral character takes two units, so browser `maxLength` stops input before a code-point limit on those characters. Client setup counters in `campaignFieldLimitState` count code points.
 - UTF-16 route action text: `validateActBody` (`src/server/turns.ts`) checks `trimmed.length > PROBE_LIMITS.actionTextMax` on trimmed text.
 - Code-point Turn action text: `request.action.text` in `src/core/turn.ts` uses `checkString`, so text inside the route limit also fits.
-- UTF-16 canonical JSON budgets: `canonicalJsonLength` returns `.length`, and `RULES.budgets` and `PITCH_HISTORY_LIMITS.charactersMax` use it.
+- UTF-16 canonical JSON budgets: `canonicalJsonLength` returns `.length`. Turn and pitch-history paths and the helpers in `src/core/budget.ts` use it. `validateWorldSnapshot` (`src/core/world.ts`) instead reads `tryCanonicalJson(snapshot).value.length` directly against `RULES.budgets.snapshotCharacters`.
 - Tokens: `fitPromptBySteps` compares `estimatePromptTokens` against `maxTokens` (`promptTokenBudget` or a caller value).
 - Counts: `RULES.caps` and item maxima count records or items. Dice bounds count dice and sides, and Replan gaps count acts or story points.
 - Bytes: HTTP body caps and `BACKUP_MAX_BYTES` count UTF-8 bytes through `jsonByteLength` (`src/server/http.ts`).
@@ -61,7 +61,7 @@ Limit tables and their owners:
 | `src/core/check.ts`, `src/core/traits.ts`           | `CHECK_LIMITS`, `CHECK_TIER_TABLE`, `TRAIT_LIMITS`                                                                                                      | Dice bounds, offer `textCodePointsMax`, tier rows, and trait bounds.                               |
 | `src/core/notices.ts`, `src/core/progress.ts`       | `NOTICE_LIMITS`, `PROGRESS_LIMITS`                                                                                                                      | Notice count and UTF-16 slice bounds, and Turn ID list counts.                                     |
 | `src/core/backup.ts`, `src/core/rules.ts`           | `BACKUP_MAX_BYTES`, `BACKUP_ERROR_LIMIT`, `BACKUP_LOST_TURN_IDS_MAX`, `RULES`                                                                           | Backup byte and count bounds, and `RULES` caps, budgets, and gaps.                                 |
-| `src/core/prompt-base.ts`                           | `PROMPT_SYSTEM_CAPS`, `PROMPT_CUT_LIMITS`, `MAX_OUTPUT_TOKENS`, `PLAN_MAX_OUTPUT_TOKENS`, `PLAN_LARGE_MAX_OUTPUT_TOKENS`, `UNKNOWN_PROMPT_TOKEN_BUDGET` | UTF-16 system caps and token budgets. `fitPromptBySteps` never cuts a system message.              |
+| `src/core/prompt-base.ts`                           | `PROMPT_SYSTEM_CAPS`, `PROMPT_CUT_LIMITS`, `MAX_OUTPUT_TOKENS`, `PLAN_MAX_OUTPUT_TOKENS`, `PLAN_LARGE_MAX_OUTPUT_TOKENS`, `UNKNOWN_PROMPT_TOKEN_BUDGET` | UTF-16 system caps and token budgets. Callers render a constant system message and cut user state. |
 | `src/core/prompt-shared.ts`                         | `REPAIR_PACKET_LIMITS`                                                                                                                                  | Repair packet bounds in UTF-16 units.                                                              |
 | `src/server/service.ts`, `src/server/setup-jobs.ts` | `CAMPAIGN_BODY_MAX_BYTES`, `OPENING_BODY_MAX_BYTES`, `TURN_BODY_MAX_BYTES`, `CORRECTION_BODY_MAX_BYTES`, `SETUP_BODY_MAX_BYTES`                         | Request JSON body byte caps.                                                                       |
 
@@ -83,13 +83,13 @@ Shared code and values:
 
 This flow follows an NPC or quest text field from a Records reply to the correction form. Other records use their own tables along the same stages.
 
-1. Parse: `validateRecordsResponse` (`src/core/response.ts`) bounds fields through `NPC_TEXT_LIMITS` and `QUEST_TEXT_LIMITS`. Overlong text cuts at a word boundary with a notice.
+1. Parse: `validateRecordsResponse` (`src/core/response.ts`) bounds fields through `NPC_TEXT_LIMITS` and `QUEST_TEXT_LIMITS`. Overlong text uses `truncateModelText`: it prefers the last sentence end at or under the limit, then a word boundary with an ellipsis, and adds a notice.
 2. Reduce: `reduceSnapshotResponse` (`src/core/reducer.ts`) applies `response.changes` and returns `snapshot` and `operations`. `TurnPipeline` (`src/server/turns.ts`) saves `operations` as `turn.operations`.
 3. Validate Turn: `validateTurnDocument` (`src/core/turn.ts`) checks `turn.operations` text in code points and references through `checkOps`. It also validates `stateAfter` with `validateWorldSnapshot`.
 4. Validate world: `validateWorldSnapshot` (`src/core/world.ts`) checks text bounds, ID patterns, `RULES.caps`, `pendingCheck`, and the canonical JSON budget in `RULES.budgets`.
 5. Correct: `validateCorrectionEdits` and `canonicalizeCorrectionEdits` (`src/core/correction.ts`) share `parseEdits` and `checkText` with `codePointsAtMost`. `KIND_FIELDS` lists editable keys, and `CORRECTION_PROTECTED_FIELDS` blocks code-owned keys.
-6. Serve views: `turnView` (`src/server/views.ts`) returns `publicSnapshotView` and `publicCorrectionView` without GM fields. `plansView` returns GM fields such as `want` and `knows` for the plans route and `?gm=1`.
-7. Build descriptors: `correctionFields` (`src/client/pure.ts`) builds descriptors from `NPC_CORRECTION_FIELDS` and `QUEST_CORRECTION_FIELDS` with `maxLength` from the shared limit maps.
+6. Serve views: `turnView` (`src/server/views.ts`) returns `publicSnapshotView` and `publicCorrectionView` without GM fields. `plansView` returns GM fields such as `want` and `knows` for the plans route only. A Turn request with `?gm=1` uses `turnGmView` (`src/server/views.ts`) instead.
+7. Build descriptors: `correctionFields` (`src/client/pure.ts`) builds descriptors from `NPC_CORRECTION_FIELDS`, `QUEST_CORRECTION_FIELDS`, `PRESSURE_CORRECTION_FIELDS`, `FACT_CORRECTION_FIELDS`, and `SCENE_CORRECTION_FIELDS`. Pressure, fact, and scene text `maxLength` values use `PROBE_LIMITS` where applicable.
 8. Render form: `CampaignView` (`src/client/views/campaign.tsx`) renders record tabs from `headTurn.stateAfter`. `CorrectionForm` renders `correctionFields(kind, { showPlans })` with `maxLength={descriptor.maxLength}`.
 
 Keep these invariants along the flow:
@@ -97,7 +97,7 @@ Keep these invariants along the flow:
 - NPC `learned` is an operation input, not a snapshot field. The reducer folds `learned` into `knows` and keeps `learned` in `turn.operations`.
 - `canonicalizeCorrectionEdits` checks structure only, and `validateCorrectionEdits` also checks record existence and transitions against a snapshot. `applyCorrection` validates the result with `validateWorldSnapshot`.
 - Descriptor `field` names match `CorrectionEdit` keys, not always snapshot keys. Examples are `giver` to `giverId`, `involved` to `involvedIds`, and `dueDay` plus `duePart` to `due`.
-- Fields with `plan: true` appear only when `showPlans` is true. `buildCorrectionEdit` skips them and `withoutPlanFields` removes them when GM notes turn off.
+- Fields with `plan: true` appear only when `showPlans` is true. `buildCorrectionEdit` skips them through the filtered `correctionFields`. `withoutPlanFields` is applied to stale drafts through `withoutStalePlanFields` when the head changes or GM notes turn off, not to live drafts.
 - Two exports share the name `CampaignView`. The type in `src/core/campaign.ts` omits `seed` and `pitchHistory`. The component in `src/client/views/campaign.tsx` renders record tabs and correction forms.
 
 ### Add or change a prompt rule
@@ -112,12 +112,12 @@ Classifiers and tests match prompt openings and markers:
 
 Caps, safety rule, and pins:
 
-- `PROMPT_SYSTEM_CAPS` (`src/core/prompt-base.ts`) holds the UTF-16 system caps. `fitPromptBySteps` never cuts a system message.
+- `PROMPT_SYSTEM_CAPS` (`src/core/prompt-base.ts`) holds the UTF-16 system caps. Current `fitPromptBySteps` callers render a constant system message and mutate only user-state content. The generic function has no system-message guard.
 - Only a Narrator core prompt over budget fails with `prompt_capacity` (`runNarratorStep` in `src/server/turns.ts`).
 - A Plan-family fit failure records `capacity` instead. The opening Plan fails its job with `capacity`. Replan, chapter Replan, and Story Plan record `capacity` in `planCall.failureCode` on the Turn and continue play.
 - Decision and Records fit failures also record `capacity` on the Turn and continue with their fallbacks. Fit results carry `prompt_capacity` in `code`, and callers map `!fitted.ok` to these outcomes.
 - `CHILD_SAFETY_RULE` (`src/core/prompt-base.ts`) ends every system message and every `buildRepairMessage` text. Plan-family system texts contain it once as the last line.
-- `tests/m3-prompts.test.mjs` pins `PROMPT_SYSTEM_CAPS`, exact `.length` values for system texts, `STORY_PLAN_SYSTEM_BLOCK.length`, and the fixed `new_story` direction length.
+- `tests/m3-prompts.test.mjs` pins `PROMPT_SYSTEM_CAPS`, exact `.length` values for seven system texts (Narrator, Decision, Records, Plan, Replan, chapter Replan, and Story Plan), `STORY_PLAN_SYSTEM_BLOCK.length`, and the fixed `new_story` direction length. Pitch and Guided have cap checks instead of exact-length pins.
 - `tests/core.test.mjs` pins `DECISION_SYSTEM_TEXT.length` and checks caps and safety endings. Rule lines and direction strings appear in `tests/core.test.mjs`, `tests/m3-prompts.test.mjs`, and `tests/m3-flow-host.test.mjs`.
 
 Steps:
@@ -129,7 +129,7 @@ Steps:
 5. If you change a system opening phrase, update `callKindOf`, `classifyCall`, host test `startsWith` filters, and `backup.mjs` samples.
 6. If you change `NEW STORY` or chapter Replan markers, update `scenarioFor` in `scripts/platform/scripted-provider.mjs`.
 7. If you change user headers or markers, update `isOpeningNarratorPrompt`, `scenarioFor`, and `promptSignals`.
-8. If you change a system text length on purpose, update the `.length` pins in `tests/m3-prompts.test.mjs` and `tests/core.test.mjs`.
+8. If you change a system text length on purpose, update the exact `.length` pins in `tests/m3-prompts.test.mjs`. `tests/core.test.mjs` pins only `DECISION_SYSTEM_TEXT.length`.
 9. If you change a system cap on purpose, update `PROMPT_SYSTEM_CAPS` and its `deepEqual` pin in `tests/m3-prompts.test.mjs`.
 10. Update rule and direction assertions in `tests/core.test.mjs`, `tests/m3-prompts.test.mjs`, and `tests/m3-flow-host.test.mjs`.
 
@@ -159,15 +159,15 @@ Choose the validator that owns the rule scope, and do not copy rules between val
 `parentSnapshot` limits:
 
 - `validateTurnDocument` reads `options.parentSnapshot` for only three checks. They check `due` record state in parent, story-copy pressure removal against parent, and parent `storyEnded` for a `"story"` trigger.
-- Callers that omit `parentSnapshot` skip those three checks. The store create path (`TavolaDocumentStore.createTurn`) and correction pre-write omit it. Publication in `TurnPipeline` passes it, and `validateBackupEnvelope` passes each parent `stateAfter`.
+- Callers that omit `parentSnapshot` skip those three checks. The store create path (`TavolaDocumentStore.createTurn`) and correction pre-write omit it. Publication in `TurnPipeline` passes it. `validateBackupEnvelope` passes a parent `stateAfter` only when that parent Turn was already validated and is present in `validatedTurnsById`. Otherwise it omits `parentSnapshot`.
 
 Backup and regeneration coverage:
 
 - The backup validator `validateBackupEnvelope` (`src/core/backup.ts`) runs `readCampaign`, `validateProgressDocument`, and `validateTurnDocument` on each Turn. It then checks cross-document rules that no single-Turn validator owns.
 - Cross-document rules cover node correspondence and order, parent links, story points, `rngKey`, and `requestHash`. The `requestHash` must equal `sha256(canonicalJson(request))`.
 - Backup also checks regeneration targets and historical rules. A regeneration target must be an earlier non-correction sibling of the same kind and parent.
-- It must keep the target action, `planOutputExhaustedAct`, and `rngKey`, and no earlier node may reveal its check. Export and import both call `validateBackupEnvelope` through `BackupManager` (`src/server/backup.ts`).
-- Regeneration copies come from `src/core/regenerate.ts` and `RegenerationPolicy` in `src/server/turns.ts`. The Turn validator checks local statuses, and backup checks target links on import.
+- For act Turns it must keep the target action and `planOutputExhaustedAct`. All regenerated Turns must keep `rngKey`, and no earlier node may reveal the target check. Export and import both call `validateBackupEnvelope` through `BackupManager` (`src/server/backup.ts`).
+- Regeneration copies come from `src/core/regenerate.ts`. `RegenerationPolicy` is defined in `src/core/regenerate.ts` and constructed in `src/server/turns.ts`. The Turn validator checks local statuses, and backup checks target links on import.
 
 Steps:
 
@@ -179,7 +179,7 @@ Steps:
 6. Guard a parent-dependent rule for a non-null `options.parentSnapshot`.
 7. Pass `parentSnapshot` at every call site that must enforce that rule.
 8. Add a cross-Turn, target equality, or hash rule to `validateBackupEnvelope` in `src/core/backup.ts`.
-9. If a rule changes copied data, update `src/core/regenerate.ts` and `RegenerationPolicy` in `src/server/turns.ts` together.
+9. If a rule changes copied data, update `RegenerationPolicy` in `src/core/regenerate.ts` and its construction in `src/server/turns.ts` together.
 10. Add unit and backup tests in the matching files from the test file map.
 11. If a rule affects regeneration routes or backup import, add cases in `tests/history-host.test.mjs` and `tests/backup-host.test.mjs`.
 12. Add any new test file path to the matching script in `package.json`.
