@@ -4,6 +4,8 @@ import { RECORD_ID_PATTERN } from "./limits.ts";
 import type { ValidationOptions } from "./issues.ts";
 import { clonePendingCheck } from "./check.ts";
 import { RULES, RULES_VERSION, rulesForVersion, type RulesTable } from "./rules.ts";
+import { isClosedQuestStatus } from "./transitions.ts";
+import { cloneWorldPlan } from "./arcs.ts";
 import type { TurnDocument, TurnModelInfo } from "./turn.ts";
 import {
   clonePendingMove,
@@ -74,13 +76,7 @@ function cloneSnapshot(snapshot: WorldSnapshot): WorldSnapshot {
     storyPoint: snapshot.storyPoint,
     rngKey: snapshot.rngKey,
     counters: { ...snapshot.counters },
-    plan: {
-      ...snapshot.plan,
-      threads: snapshot.plan.threads.map((entry) => ({
-        ...entry,
-        ...(entry.cast !== undefined ? { cast: entry.cast.map((item) => ({ ...item })) } : {}),
-      })),
-    },
+    plan: cloneWorldPlan(snapshot.plan),
     npcs: snapshot.npcs.map((entry) => ({
       ...entry,
       ...(entry.knows !== undefined ? { knows: [...entry.knows] } : {}),
@@ -124,10 +120,6 @@ function closedQuestStub(quest: WorldQuest): WorldQuest {
     due: quest.due,
     dueShownStoryPoint: quest.dueShownStoryPoint,
   };
-}
-
-function isClosedQuest(quest: WorldQuest): boolean {
-  return quest.status === "resolved" || quest.status === "failed" || quest.status === "abandoned";
 }
 
 // Collects every record id string found anywhere in a value. This is
@@ -352,7 +344,7 @@ export function fitSnapshotToBudget(
     }
     for (let index = 0; index < working.quests.length && length > maxCharacters; index += 1) {
       const quest = working.quests[index];
-      if (!quest || !isClosedQuest(quest) || protectedIds.has(quest.id)) continue;
+      if (!quest || !isClosedQuestStatus(quest.status) || protectedIds.has(quest.id)) continue;
       working.quests[index] = closedQuestStub(quest);
       length = canonicalJsonLength(working) ?? Number.POSITIVE_INFINITY;
     }
@@ -365,7 +357,12 @@ export function fitSnapshotToBudget(
     let index = 0;
     while (length > maxCharacters && index < working.quests.length) {
       const quest = working.quests[index];
-      if (quest && isClosedQuest(quest) && !referenced.has(quest.id) && !protectedIds.has(quest.id)) {
+      if (
+        quest &&
+        isClosedQuestStatus(quest.status) &&
+        !referenced.has(quest.id) &&
+        !protectedIds.has(quest.id)
+      ) {
         working.quests.splice(index, 1);
         length = canonicalJsonLength(working) ?? Number.POSITIVE_INFINITY;
         continue;

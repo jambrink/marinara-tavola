@@ -1,5 +1,5 @@
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
-import type { ValidationIssue } from "../core/issues.ts";
+import { isPlainObject, type ValidationIssue } from "../core/issues.ts";
 
 export interface RouteResult {
   status: number;
@@ -18,6 +18,36 @@ export function invalidInput(issues: ValidationIssue[]): RouteResult {
       issues: issues.slice(0, 20).map((entry) => ({ path: entry.path, code: entry.code })),
     },
   };
+}
+
+// Failed body validation with the given issues, or input.type when none were
+// collected.
+export function bodyValidationFailure(issues?: ValidationIssue[]): {
+  ok: false;
+  issues: ValidationIssue[];
+} {
+  return { ok: false, issues: issues && issues.length > 0 ? issues : [issue("", "input.type")] };
+}
+
+// Plain-object guard and unknown-key check shared by route body validators.
+export function plainBodyValidator(
+  body: unknown,
+  allowed: readonly string[],
+):
+  | { ok: true; body: Record<string, unknown>; issues: ValidationIssue[] }
+  | { ok: false; issues: ValidationIssue[] } {
+  if (!isPlainObject(body)) return bodyValidationFailure();
+  const issues: ValidationIssue[] = [];
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
+  }
+  return { ok: true, body, issues };
+}
+
+// Route response for failed body validation. Keeps invalidInput's status,
+// error code, issue projection, and 20-issue cap.
+export function invalidBodyResult(issues?: ValidationIssue[]): RouteResult {
+  return invalidInput(bodyValidationFailure(issues).issues);
 }
 
 export function unsupportedCampaign(reason: "older" | "newer" | "invalid"): RouteResult {

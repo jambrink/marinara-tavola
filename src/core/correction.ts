@@ -10,12 +10,14 @@ import {
   FACT_ID_PATTERN,
   FACT_KINDS,
   NPC_ID_PATTERN,
+  NPC_TEXT_LIMITS,
   PRESSURE_ID_PATTERN,
   PRESSURE_STATUSES,
   PLAYER_REF,
   PROBE_LIMITS,
   PROTECTED_FIELDS,
   QUEST_ID_PATTERN,
+  QUEST_TEXT_LIMITS,
   QUEST_STATUSES,
   type FactKind,
   type PressureStatus,
@@ -24,7 +26,7 @@ import {
 import { codePointsAtMost } from "./canonical.ts";
 import { clonePendingCheck } from "./check.ts";
 import { pendingPressureIds } from "./reducer.ts";
-import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
+import { isAllowedPressureTransition, isAllowedQuestTransition, isClosedQuestStatus } from "./transitions.ts";
 import {
   TIME_DAY_MAX,
   TIME_DAY_MIN,
@@ -313,7 +315,7 @@ function validateFields(
   if (kind === "npc") {
     if ("name" in rawChanges) {
       fieldCount += 1;
-      const value = checkText(rawChanges.name, `${recordPath}.name`, PROBE_LIMITS.nameMax, errors);
+      const value = checkText(rawChanges.name, `${recordPath}.name`, NPC_TEXT_LIMITS.name, errors);
       if (value !== undefined) built.name = value;
     }
     if ("knownToPlayer" in rawChanges) {
@@ -326,22 +328,16 @@ function validateFields(
         built.knownToPlayer = rawChanges.knownToPlayer;
       }
     }
-    for (const [key, max] of [
-      ["role", PROBE_LIMITS.roleMax],
-      ["summary", PROBE_LIMITS.summaryMax],
-      ["appearance", PROBE_LIMITS.appearanceMax],
-      ["speech", PROBE_LIMITS.speechMax],
-      ["want", PROBE_LIMITS.wantMax],
-      ["nextAction", PROBE_LIMITS.nextActionMax],
-    ] as const) {
+    const profileKeys = ["role", "summary", "appearance", "speech", "want", "nextAction"] as const;
+    for (const key of profileKeys) {
       if (!(key in rawChanges)) continue;
       fieldCount += 1;
-      const value = checkOptionalText(rawChanges[key], `${recordPath}.${key}`, max, errors);
+      const value = checkOptionalText(rawChanges[key], `${recordPath}.${key}`, NPC_TEXT_LIMITS[key], errors);
       if (value !== undefined) built[key] = value;
     }
     if ("status" in rawChanges) {
       fieldCount += 1;
-      const value = checkText(rawChanges.status, `${recordPath}.status`, PROBE_LIMITS.statusMax, errors);
+      const value = checkText(rawChanges.status, `${recordPath}.status`, NPC_TEXT_LIMITS.status, errors);
       if (value !== undefined) built.status = value;
     }
     if ("knows" in rawChanges) {
@@ -386,7 +382,7 @@ function validateFields(
   } else if (kind === "quest") {
     if ("title" in rawChanges) {
       fieldCount += 1;
-      const value = checkText(rawChanges.title, `${recordPath}.title`, PROBE_LIMITS.questTitleMax, errors);
+      const value = checkText(rawChanges.title, `${recordPath}.title`, QUEST_TEXT_LIMITS.title, errors);
       if (value !== undefined) built.title = value;
     }
     if ("objective" in rawChanges) {
@@ -394,7 +390,7 @@ function validateFields(
       const value = checkText(
         rawChanges.objective,
         `${recordPath}.objective`,
-        PROBE_LIMITS.objectiveMax,
+        QUEST_TEXT_LIMITS.objective,
         errors,
       );
       if (value !== undefined) built.objective = value;
@@ -404,7 +400,7 @@ function validateFields(
       const value = checkOptionalText(
         rawChanges.stakes,
         `${recordPath}.stakes`,
-        PROBE_LIMITS.stakesMax,
+        QUEST_TEXT_LIMITS.stakes,
         errors,
       );
       if (value !== undefined) built.stakes = value;
@@ -771,7 +767,7 @@ export function correctionOnlyClosesRecords(edits: readonly CorrectionEdit[]): b
     const keys = Object.keys(edit.changes);
     if (keys.length !== 1 || keys[0] !== "status") return false;
     if (edit.kind === "fact" && edit.changes.status !== "closed") return false;
-    if (edit.kind === "quest" && !["resolved", "failed", "abandoned"].includes(edit.changes.status ?? "")) {
+    if (edit.kind === "quest" && !isClosedQuestStatus(edit.changes.status ?? "")) {
       return false;
     }
     if (edit.kind === "pressure" && edit.changes.status !== "resolved") return false;

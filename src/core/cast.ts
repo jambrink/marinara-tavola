@@ -1,4 +1,5 @@
 import type { PlanThread } from "./world.ts";
+import { escapePatternText } from "./text.ts";
 
 // Pure cast helpers shared by Plan parsing and prompts.
 
@@ -14,10 +15,6 @@ function countNameLetters(value: string): number {
 function normalizeCastName(name: string): string {
   const lowered = name.trim().toLowerCase().replace(/\s+/gu, " ");
   return lowered.replace(/^(?:the|a|an)\s+/u, "");
-}
-
-function escapePatternText(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 function containsWholeWordPhrase(longer: string, shorter: string): boolean {
@@ -65,6 +62,16 @@ export function castNameMatchesNpc(castName: string, npcName: string | undefined
   if (typeof npcName !== "string") return false;
   if (castNameStrictlyMatches(castName, npcName)) return true;
   return castNamesShareWord(castName, npcName);
+}
+
+// A thread contact names an NPC when it is that NPC's id or contains the
+// lowercased name. Shared by the Narrator and Plan knows sections.
+export function contactMatchesNpc(contact: string, npc: CastNpcRef): boolean {
+  const normalized = contact.trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  if (normalized === npc.id.toLowerCase()) return true;
+  const name = typeof npc.name === "string" ? npc.name.trim().toLowerCase() : "";
+  return name.length > 0 && normalized.includes(name);
 }
 
 // Read-time cast resolution, one entry per cast item. A stored npcId wins.

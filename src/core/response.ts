@@ -8,21 +8,27 @@ import {
   LOCAL_REF_PATTERN,
   LOCAL_REF_PATTERNS,
   NPC_ID_PATTERN,
+  NPC_TEXT_FIELDS,
+  NPC_TEXT_LIMITS,
   PLAYER_REF,
   PRESSURE_ID_PATTERN,
   PROBE_LIMITS,
   PROTECTED_FIELDS,
   QUEST_ID_PATTERN,
   QUEST_KINDS,
+  QUEST_TEXT_FIELDS,
+  QUEST_TEXT_LIMITS,
   RECORD_ID_PATTERN,
   SAFE_REQUEST_ID_PATTERN,
   SUGGESTION_KINDS,
   THREAD_ID_PATTERN,
   bareNumericId,
   type FactKind,
+  type NpcTextField,
   type PressureStatus,
   type QuestKind,
   type QuestStatus,
+  type QuestTextField,
   type TurnSuggestion,
 } from "./limits.ts";
 import { boundNotices, makeNotice, type Notice } from "./notices.ts";
@@ -262,18 +268,7 @@ const NPC_CREATE_KEYS = [
   "status",
   "learned",
 ] as const;
-const NPC_CHANGE_KEYS = [
-  "name",
-  "knownToPlayer",
-  "role",
-  "summary",
-  "appearance",
-  "speech",
-  "want",
-  "nextAction",
-  "status",
-  "learned",
-] as const;
+const NPC_CHANGE_KEYS: readonly string[] = [...NPC_TEXT_FIELDS, "knownToPlayer", "learned"];
 const NPC_UPDATE_KEYS = ["op", "id", "changes"] as const;
 const QUEST_CREATE_KEYS = [
   "op",
@@ -289,15 +284,13 @@ const QUEST_CREATE_KEYS = [
   "threadId",
   "due",
 ] as const;
-const QUEST_CHANGE_KEYS = [
-  "title",
-  "objective",
-  "stakes",
+const QUEST_CHANGE_KEYS: readonly string[] = [
+  ...QUEST_TEXT_FIELDS,
   "status",
   "pressureId",
   "threadId",
   "due",
-] as const;
+];
 const QUEST_UPDATE_KEYS = ["op", "id", "changes"] as const;
 const FACT_ADD_KEYS = ["op", "text", "kind", "about", "due"] as const;
 const FACT_CLOSE_KEYS = ["op", "id"] as const;
@@ -623,7 +616,7 @@ function parseNpcOp(
       return null;
     }
     if (rawRef !== raw.ref) norm.normalized(`${path}.ref`, "The local reference was trimmed.");
-    const name = normalizedRequiredText(raw.name, `${path}.name`, PROBE_LIMITS.nameMax, norm);
+    const name = normalizedRequiredText(raw.name, `${path}.name`, NPC_TEXT_LIMITS.name, norm);
     if (name === null) {
       norm.dropped(path, "The NPC create name is not valid.");
       return null;
@@ -633,25 +626,25 @@ function parseNpcOp(
       return null;
     }
     const knownToPlayer = raw.knownToPlayer;
-    const role = normalizedOptionalText(raw, "role", `${path}.role`, PROBE_LIMITS.roleMax, norm);
-    const summary = normalizedOptionalText(raw, "summary", `${path}.summary`, PROBE_LIMITS.summaryMax, norm);
+    const role = normalizedOptionalText(raw, "role", `${path}.role`, NPC_TEXT_LIMITS.role, norm);
+    const summary = normalizedOptionalText(raw, "summary", `${path}.summary`, NPC_TEXT_LIMITS.summary, norm);
     const appearance = normalizedOptionalText(
       raw,
       "appearance",
       `${path}.appearance`,
-      PROBE_LIMITS.appearanceMax,
+      NPC_TEXT_LIMITS.appearance,
       norm,
     );
-    const speech = normalizedOptionalText(raw, "speech", `${path}.speech`, PROBE_LIMITS.speechMax, norm);
-    const want = normalizedOptionalText(raw, "want", `${path}.want`, PROBE_LIMITS.wantMax, norm);
+    const speech = normalizedOptionalText(raw, "speech", `${path}.speech`, NPC_TEXT_LIMITS.speech, norm);
+    const want = normalizedOptionalText(raw, "want", `${path}.want`, NPC_TEXT_LIMITS.want, norm);
     const nextAction = normalizedOptionalText(
       raw,
       "nextAction",
       `${path}.nextAction`,
-      PROBE_LIMITS.nextActionMax,
+      NPC_TEXT_LIMITS.nextAction,
       norm,
     );
-    const status = normalizedOptionalText(raw, "status", `${path}.status`, PROBE_LIMITS.statusMax, norm);
+    const status = normalizedOptionalText(raw, "status", `${path}.status`, NPC_TEXT_LIMITS.status, norm);
     const learned = parseLearned(raw.learned, `${path}.learned`, norm);
     const fieldResults: Array<[string, { ok: boolean }]> = [
       ["role", role],
@@ -703,22 +696,12 @@ function parseNpcOp(
     const built: ValidatedNpcUpdate["changes"] = {};
     let fieldCount = 0;
     for (const key of Object.keys(changes)) {
-      if (!NPC_CHANGE_KEYS.includes(key as (typeof NPC_CHANGE_KEYS)[number]) && PROTECTED_FIELDS.has(key)) {
+      if (!NPC_CHANGE_KEYS.includes(key) && PROTECTED_FIELDS.has(key)) {
         norm.normalized(`${path}.changes.${key}`, "A protected change field was stripped.");
       }
     }
-    const checks: Array<[keyof ValidatedNpcUpdate["changes"], number]> = [
-      ["name", PROBE_LIMITS.nameMax],
-      ["role", PROBE_LIMITS.roleMax],
-      ["summary", PROBE_LIMITS.summaryMax],
-      ["appearance", PROBE_LIMITS.appearanceMax],
-      ["speech", PROBE_LIMITS.speechMax],
-      ["want", PROBE_LIMITS.wantMax],
-      ["nextAction", PROBE_LIMITS.nextActionMax],
-      ["status", PROBE_LIMITS.statusMax],
-    ];
+    const checks = Object.entries(NPC_TEXT_LIMITS) as Array<[NpcTextField, number]>;
     for (const [key, max] of checks) {
-      if (key === "knownToPlayer") continue;
       if (!Object.prototype.hasOwnProperty.call(changes, key) || changes[key] === undefined) continue;
       if (changes[key] === null) {
         if (key === "name") {
@@ -988,7 +971,7 @@ function parseQuestOp(
       return null;
     }
     if (rawRef !== raw.ref) norm.normalized(`${path}.ref`, "The local reference was trimmed.");
-    const title = normalizedRequiredText(raw.title, `${path}.title`, PROBE_LIMITS.questTitleMax, norm);
+    const title = normalizedRequiredText(raw.title, `${path}.title`, QUEST_TEXT_LIMITS.title, norm);
     if (title === null) {
       norm.dropped(path, "The quest title is not valid.");
       return null;
@@ -1001,7 +984,7 @@ function parseQuestOp(
     const objective = normalizedRequiredText(
       raw.objective,
       `${path}.objective`,
-      PROBE_LIMITS.objectiveMax,
+      QUEST_TEXT_LIMITS.objective,
       norm,
     );
     if (objective === null) {
@@ -1025,7 +1008,7 @@ function parseQuestOp(
     } else if (raw.status === null) {
       norm.normalized(`${path}.status`, "An optional null field was omitted.");
     }
-    const stakes = normalizedOptionalText(raw, "stakes", `${path}.stakes`, PROBE_LIMITS.stakesMax, norm);
+    const stakes = normalizedOptionalText(raw, "stakes", `${path}.stakes`, QUEST_TEXT_LIMITS.stakes, norm);
     if (!stakes.ok) {
       norm.dropped(path, "The quest stakes are not valid.");
       return null;
@@ -1105,79 +1088,43 @@ function parseQuestOp(
       return null;
     }
     for (const key of Object.keys(changes)) {
-      if (
-        !QUEST_CHANGE_KEYS.includes(key as (typeof QUEST_CHANGE_KEYS)[number]) &&
-        PROTECTED_FIELDS.has(key)
-      ) {
+      if (!QUEST_CHANGE_KEYS.includes(key) && PROTECTED_FIELDS.has(key)) {
         norm.normalized(`${path}.changes.${key}`, "A protected change field was stripped.");
       }
     }
     const built: ValidatedQuestUpdate["changes"] = {};
     let fieldCount = 0;
-    if (changes.title !== undefined) {
-      if (changes.title === null) {
+    const textChecks = [
+      { key: "title", optional: false },
+      { key: "objective", optional: false },
+      { key: "stakes", optional: true },
+    ] as const;
+    for (const { key, optional } of textChecks) {
+      if (changes[key] === undefined) continue;
+      if (changes[key] === null) {
+        if (optional) {
+          norm.normalized(`${path}.changes.${key}`, "An optional null field was omitted.");
+          continue;
+        }
         norm.dropped(path, "A required text field cannot be null.");
         return null;
-      } else if (typeof changes.title !== "string") {
-        norm.dropped(path, "The quest title is not valid.");
-        return null;
-      } else {
-        const text = normalizedRequiredText(
-          changes.title,
-          `${path}.changes.title`,
-          PROBE_LIMITS.questTitleMax,
-          norm,
-        );
-        if (text === null) {
-          norm.dropped(path, "The quest title is not valid.");
-          return null;
-        }
-        built.title = text;
-        fieldCount += 1;
       }
-    }
-    if (changes.objective !== undefined) {
-      if (changes.objective === null) {
-        norm.dropped(path, "A required text field cannot be null.");
+      if (typeof changes[key] !== "string") {
+        norm.dropped(path, `The quest ${key} is not valid.`);
         return null;
-      } else if (typeof changes.objective !== "string") {
-        norm.dropped(path, "The quest objective is not valid.");
-        return null;
-      } else {
-        const text = normalizedRequiredText(
-          changes.objective,
-          `${path}.changes.objective`,
-          PROBE_LIMITS.objectiveMax,
-          norm,
-        );
-        if (text === null) {
-          norm.dropped(path, "The quest objective is not valid.");
-          return null;
-        }
-        built.objective = text;
-        fieldCount += 1;
       }
-    }
-    if (changes.stakes !== undefined) {
-      if (changes.stakes === null) {
-        norm.normalized(`${path}.changes.stakes`, "An optional null field was omitted.");
-      } else if (typeof changes.stakes !== "string") {
-        norm.dropped(path, "The quest stakes are not valid.");
+      const text = normalizedRequiredText(
+        changes[key],
+        `${path}.changes.${key}`,
+        QUEST_TEXT_LIMITS[key],
+        norm,
+      );
+      if (text === null) {
+        norm.dropped(path, `The quest ${key} is not valid.`);
         return null;
-      } else {
-        const text = normalizedRequiredText(
-          changes.stakes,
-          `${path}.changes.stakes`,
-          PROBE_LIMITS.stakesMax,
-          norm,
-        );
-        if (text === null) {
-          norm.dropped(path, "The quest stakes are not valid.");
-          return null;
-        }
-        built.stakes = text;
-        fieldCount += 1;
       }
+      built[key] = text;
+      fieldCount += 1;
     }
     if (changes.status !== undefined) {
       if (changes.status === null) {

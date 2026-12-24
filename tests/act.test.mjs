@@ -15,7 +15,19 @@ import { reduceBackOffResponse } from "../src/core/check-turns.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
-import { PROBE_LIMITS } from "../src/core/limits.ts";
+import {
+  NPC_TEXT_FIELDS,
+  NPC_TEXT_LIMITS,
+  PROBE_LIMITS,
+  QUEST_STATUSES,
+  QUEST_TEXT_FIELDS,
+  QUEST_TEXT_LIMITS,
+} from "../src/core/limits.ts";
+import { isClosedQuestStatus, isLivePressureStatus, isOpenQuestStatus } from "../src/core/transitions.ts";
+import { cloneWorldPlan } from "../src/core/arcs.ts";
+import { escapePatternText } from "../src/core/text.ts";
+import { numericIdSuffix } from "../src/core/ids.ts";
+import { contactMatchesNpc } from "../src/core/cast.ts";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 const RNG = "aaaaaaaaaaaa1111bbbbbbbbbbbb2222";
@@ -339,6 +351,67 @@ test("correction text limits count code points, so astral characters fit their f
   ]);
   assert.equal(overLimit.ok, false);
   assert.ok(overLimit.errors.some((entry) => entry.code === "too_long"));
+});
+
+test("shared text limits, status predicates, and small helpers keep their contracts", () => {
+  assert.deepEqual(NPC_TEXT_LIMITS, {
+    name: PROBE_LIMITS.nameMax,
+    role: PROBE_LIMITS.roleMax,
+    summary: PROBE_LIMITS.summaryMax,
+    appearance: PROBE_LIMITS.appearanceMax,
+    speech: PROBE_LIMITS.speechMax,
+    want: PROBE_LIMITS.wantMax,
+    nextAction: PROBE_LIMITS.nextActionMax,
+    status: PROBE_LIMITS.statusMax,
+  });
+  assert.deepEqual(QUEST_TEXT_LIMITS, {
+    title: PROBE_LIMITS.questTitleMax,
+    objective: PROBE_LIMITS.objectiveMax,
+    stakes: PROBE_LIMITS.stakesMax,
+  });
+  assert.deepEqual([...NPC_TEXT_FIELDS], Object.keys(NPC_TEXT_LIMITS));
+  assert.deepEqual([...QUEST_TEXT_FIELDS], Object.keys(QUEST_TEXT_LIMITS));
+
+  for (const status of QUEST_STATUSES) {
+    assert.equal(
+      isOpenQuestStatus(status),
+      status === "offered" || status === "active",
+      `open status ${status}`,
+    );
+    assert.equal(
+      isClosedQuestStatus(status),
+      status === "resolved" || status === "failed" || status === "abandoned",
+      `closed status ${status}`,
+    );
+    assert.notEqual(isOpenQuestStatus(status), isClosedQuestStatus(status));
+  }
+  assert.equal(isOpenQuestStatus("unknown"), false);
+  assert.equal(isClosedQuestStatus("unknown"), false);
+  assert.equal(isLivePressureStatus("active"), true);
+  assert.equal(isLivePressureStatus("dormant"), true);
+  assert.equal(isLivePressureStatus("triggered"), true);
+  assert.equal(isLivePressureStatus("resolved"), false);
+
+  assert.equal(escapePatternText("a+b.txt"), "a\\+b\\.txt");
+  assert.equal(numericIdSuffix("npc:12"), 12);
+  assert.equal(numericIdSuffix("npc:abc"), 0);
+  assert.equal(numericIdSuffix(undefined), 0);
+  const npc = { id: "npc:1", name: "Mara Quell" };
+  assert.equal(contactMatchesNpc("Mara Quell at the dock", npc), true);
+  assert.equal(contactMatchesNpc("mara", npc), false);
+  assert.equal(contactMatchesNpc("NPC:1", npc), true);
+  assert.equal(contactMatchesNpc("", npc), false);
+
+  const plan = opening().snapshot.plan;
+  const withCast = {
+    ...plan,
+    threads: [{ ...plan.threads[0], cast: [{ name: "Mara", reason: "Guide." }] }],
+  };
+  const cloned = cloneWorldPlan(withCast);
+  assert.deepEqual(cloned, withCast);
+  assert.notEqual(cloned, withCast);
+  assert.notEqual(cloned.threads[0], withCast.threads[0]);
+  assert.notEqual(cloned.threads[0].cast[0], withCast.threads[0].cast[0]);
 });
 
 test(`a correction Turn validates with schema ${SAVE_VERSION} timing and a null model`, () => {

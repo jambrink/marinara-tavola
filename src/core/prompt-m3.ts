@@ -2,16 +2,19 @@ import { codePointLength, truncateCodePoints } from "./canonical.ts";
 import type { Campaign } from "./campaign.ts";
 import type { ValidationIssue } from "./issues.ts";
 import { PITCH_LIMITS, type FactKind, type QuestStatus, type TurnActActionKind } from "./limits.ts";
+import { numericIdSuffix } from "./ids.ts";
 import {
   CHILD_SAFETY_RULE,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
   fitPromptBySteps,
+  flagFitStep,
   type PromptFitResult,
   type PromptFitStep,
   type PromptMessage,
 } from "./prompt-base.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
-import { castNpcIdsForThread } from "./cast.ts";
+import { castNpcIdsForThread, contactMatchesNpc } from "./cast.ts";
+import { isOpenQuestStatus } from "./transitions.ts";
 import type { ReplanTrigger } from "./plan.ts";
 import { GUIDED_LIMITS, type GuidedCharacter, type GuidedProposal, type GuidedSelection } from "./setup.ts";
 import { traitsPromptLine } from "./traits.ts";
@@ -29,6 +32,25 @@ import {
 // Every builder measures actual JavaScript UTF-16 .length and shares the
 // deterministic cut engine from prompt-base.
 
+const THREAD_PERSONAL_STAKE_RULE =
+  "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.";
+const THREAD_SECRET_SHAPE_RULE =
+  "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.";
+const THREAD_WORKED_EXAMPLE_RULE =
+  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."';
+const THREAD_CAST_RULE =
+  "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.";
+const PRESSURE_WORLD_FORCE_RULE =
+  "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.";
+const PRESSURE_KNOWLEDGE_RULE =
+  "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.";
+const MAIN_SECRET_HOOK_RULE =
+  "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.";
+const KNOWS_RULE =
+  "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.";
+const PLAYER_SAFE_TITLES_RULE =
+  "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.";
+
 export const PLAN_SYSTEM_TEXT = [
   "You create a hidden story plan for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences. Honor the saved Story pitch and campaign setup.",
   "",
@@ -37,14 +59,14 @@ export const PLAN_SYSTEM_TEXT = [
   "- hook is two or three sentences; opening is one short paragraph. hook is hidden GM truth: the story's central question and its answer, which the final chapter's conclusion reveals. opening is exactly one situation: the exact spot where the player character is when play starts, somewhere they would plausibly be (lodging, a queue, a stall, their own work, a meal), the concrete reason they are at that spot, taken from the setup or pitch and not only why they came to the town, and the first sign of the main thread that they can see or hear from there. The sign is at a distance or passing by. Any offer or item the pitch promises comes later, when the player approaches; nobody makes it or hands it over in the opening. Do not add other hooks. Keep every place name the Story pitch uses (town, region, landmarks) and set the opening there when the pitch names it; never rename a place the pitch already names.",
   "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is a short phrase; objective, lead, turn, and conclusion are one or two sentences each; contact is a name and role; secret is two or three sentences.",
   "- Titles and objectives are player-safe plain descriptions or names already in setup or pitch. Put new names only in the hidden lead and contact fields.",
-  "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
+  THREAD_PERSONAL_STAKE_RULE,
   "- Each lead is a concrete person, place, notice, or object. Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
-  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
+  THREAD_WORKED_EXAMPLE_RULE,
   "- pressures has zero or one entry. Its name is a short phrase; goal, sign, and consequence are one or two sentences; moves has four escalating one-sentence strings.",
-  "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
-  "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.",
+  PRESSURE_WORLD_FORCE_RULE,
+  PRESSURE_KNOWLEDGE_RULE,
   "- traits (opening only): {strengths:[2-3 short labels], weakness?} from the player description only, such as charm, stealth, trickery. No numbers.",
-  "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.",
+  THREAD_CAST_RULE,
   "- storyChapters: 2 to 4, the chapter in which the hook is answered. The main thread's turn and conclusion are the road to that answer; later chapters pay it off and do not deepen it.",
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
@@ -58,16 +80,16 @@ export const REPLAN_SYSTEM_TEXT = [
   "",
   "- Return 1 to 3 ordered live threads. Existing ids keep or revise those threads. An omitted contact, secret, turn, or conclusion preserves the old value.",
   "- A new thread has no id and needs title, objective, lead, secret, turn, and conclusion. title is a short phrase; objective, lead, turn, and conclusion are one or two sentences each; contact is a name and role; secret is two or three sentences.",
-  "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
-  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
+  THREAD_SECRET_SHAPE_RULE,
+  THREAD_WORKED_EXAMPLE_RULE,
   "- Use recent recaps and actions to follow the player's interest. Preserve established secrets and events.",
   "- Keep the existing main thread first. Its title, secret, turn, and conclusion stay unchanged. Retain every in-play side thread; an omitted side is restored.",
-  "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.",
-  "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.",
+  MAIN_SECRET_HOOK_RULE,
+  KNOWS_RULE,
   "- When the eligibility reason is cold, retain by id every protected thread listed in the input.",
-  "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.",
-  "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
-  "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
+  THREAD_CAST_RULE,
+  PLAYER_SAFE_TITLES_RULE,
+  THREAD_PERSONAL_STAKE_RULE,
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -80,20 +102,20 @@ export const CHAPTER_REPLAN_SYSTEM_TEXT = [
   "- threads has 1 to 3 ordered entries. The first thread is the new main and needs title, objective, lead, secret, turn, and conclusion. To reuse an in-play side thread, return its id first; it restarts at the open stage.",
   "- Later entries keep, revise, or add side threads. For an existing later entry, an id may omit any field. An omitted or empty field keeps the old value, and an id-only entry keeps the thread's text. A new side thread needs title, objective, lead, secret, turn, and conclusion.",
   "- title is a short phrase; objective, lead, turn, and conclusion are one or two sentences each; contact is a name and role; secret is two or three sentences.",
-  "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
-  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."',
+  THREAD_SECRET_SHAPE_RULE,
+  THREAD_WORKED_EXAMPLE_RULE,
   "- Grow the next chapter from the closing prose, recap, and chapter NPCs. Its main thread covers the next part of the story (a place or a day), not the next minutes. Choose stakes that fit what the player did.",
   "- hook (optional): rewrite it as the current truth: what is answered, what is still open, and only times still ahead. Keep it to two or three sentences; drop settled parts. Never add an open question the old hook did not have. Omit it to keep the hook.",
-  "- Only the main thread's secret adds an answer toward the hook. No secret may show that a win of the player character in this or the last chapter was someone else's plan or not needed, or turn a trusted person without a clue already in play.",
-  "- Never write a lead, turn, or conclusion in which a person asks for or lacks what the input says they know.",
+  MAIN_SECRET_HOOK_RULE,
+  KNOWS_RULE,
   "- To end an in-play side thread, list it in dropped with a one-sentence, player-safe outcome. An omitted side thread closes with no outcome.",
   "- The new main thread is a different problem that grows from the consequence of the last decision, not the open decision of the closing scene.",
   "- pressures has zero or one entry. Its name is a short phrase; goal, sign, and consequence are one or two sentences; moves has four escalating one-sentence strings. Give one new pressure, or omit it when the chapter has no new pressure.",
-  "- A pressure is a world force, not a player-character trait. Its moves never restate the player character's location.",
-  "- A pressure's sign, moves, and consequence say what it does, never what it knows; none is only that someone watches or asks. A move happens away from the player character and takes time.",
-  "- Keep titles and objectives player-safe. Hidden truth stays in secret, turn, and conclusion.",
-  "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.",
-  "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.",
+  PRESSURE_WORLD_FORCE_RULE,
+  PRESSURE_KNOWLEDGE_RULE,
+  PLAYER_SAFE_TITLES_RULE,
+  THREAD_PERSONAL_STAKE_RULE,
+  THREAD_CAST_RULE,
   "- Do not create NPCs, quests, ids, clocks, dice, or prose.",
   "",
   CHILD_SAFETY_RULE,
@@ -295,11 +317,6 @@ export const PLAN_KNOWS_SECTION_HEADER = "What people know (from records):";
 export const PLAN_KNOWS_MAX_NPCS = 8;
 export const PLAN_KNOWS_MAX_CODE_POINTS = 2000;
 
-function npcNumericId(id: string): number {
-  const value = Number(id.slice(id.lastIndexOf(":") + 1));
-  return Number.isFinite(value) ? value : 0;
-}
-
 // Order: present NPCs first, then NPCs named in a thread contact, then the
 // highest NPC id. Only NPCs with a knows list appear. Every selected NPC keeps
 // at least its newest item while the whole section fits in 2,000 code points.
@@ -323,12 +340,8 @@ function renderPlanKnowsSection(
       if (id !== null) castNpcIds.add(id.toLowerCase());
     }
   }
-  const contactMatch = (npc: KnowsPromptNpc): boolean => {
-    const id = npc.id.toLowerCase();
-    if (castNpcIds.has(id)) return true;
-    const name = npc.name?.trim().toLowerCase() ?? "";
-    return contacts.some((contact) => contact === id || (name.length > 0 && contact.includes(name)));
-  };
+  const contactMatch = (npc: KnowsPromptNpc): boolean =>
+    castNpcIds.has(npc.id.toLowerCase()) || contacts.some((contact) => contactMatchesNpc(contact, npc));
   const selected = npcs
     .filter((npc) => npc.knows !== undefined && npc.knows.length > 0)
     .map((npc) => ({
@@ -337,7 +350,7 @@ function renderPlanKnowsSection(
     }))
     .sort((left, right) => {
       if (left.tier !== right.tier) return left.tier - right.tier;
-      return npcNumericId(right.npc.id) - npcNumericId(left.npc.id);
+      return numericIdSuffix(right.npc.id) - numericIdSuffix(left.npc.id);
     })
     .slice(0, PLAN_KNOWS_MAX_NPCS)
     .map((entry) => entry.npc);
@@ -424,7 +437,7 @@ function renderAbsentPeopleLines(
 ): string[] {
   if (!npcs || npcs.length === 0) return [];
   const present = new Set(presentIds);
-  const quests = openQuests.filter((quest) => quest.status === "offered" || quest.status === "active");
+  const quests = openQuests.filter((quest) => isOpenQuestStatus(quest.status));
   const activeFacts = (facts ?? []).filter(
     (fact) =>
       fact.status === "active" &&
@@ -435,7 +448,7 @@ function renderAbsentPeopleLines(
     .filter((npc) => !present.has(npc.id) && (npc.status === undefined || !isInactiveNpcStatus(npc.status)))
     .slice()
     .sort((left, right) => {
-      const diff = npcNumericId(left.id) - npcNumericId(right.id);
+      const diff = numericIdSuffix(left.id) - numericIdSuffix(right.id);
       return diff !== 0 ? diff : left.id.localeCompare(right.id);
     });
   const lines: string[] = [];
@@ -585,9 +598,7 @@ function renderReplanMessages(input: ReplanPromptInput, state: ReplanState): Pro
   );
   if (absentLines.length > 0) sections.push(absentLines.join("\n"));
   const openQuests = input.openQuests
-    .filter(
-      (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
-    )
+    .filter((quest) => isOpenQuestStatus(quest.status) && quest.threadId !== undefined)
     .slice(0, 3);
   if (!state.omitLinkedQuests && openQuests.length > 0) {
     sections.push(
@@ -664,22 +675,8 @@ export function fitReplanMessages(
         return true;
       },
     },
-    {
-      code: "replan:omit_knows",
-      apply: (current) => {
-        if (!hasKnows || current.omitKnows) return false;
-        current.omitKnows = true;
-        return true;
-      },
-    },
-    {
-      code: "replan:omit_absent_people",
-      apply: (current) => {
-        if (!hasAbsentPeople || current.omitAbsentPeople) return false;
-        current.omitAbsentPeople = true;
-        return true;
-      },
-    },
+    flagFitStep("replan:omit_knows", "omitKnows", hasKnows),
+    flagFitStep("replan:omit_absent_people", "omitAbsentPeople", hasAbsentPeople),
     {
       code: "replan:drop_older_action",
       apply: (current) => {
@@ -688,63 +685,14 @@ export function fitReplanMessages(
         return true;
       },
     },
-    {
-      code: "replan:omit_linked_quests",
-      apply: (current) => {
-        if (current.omitLinkedQuests) return false;
-        current.omitLinkedQuests = true;
-        return true;
-      },
-    },
+    flagFitStep("replan:omit_linked_quests", "omitLinkedQuests"),
     ...setupCutSteps<ReplanState>("replan", true, false, true),
-    {
-      code: "replan:present_ids_only",
-      apply: (current) => {
-        if (current.presentIdsOnly) return false;
-        current.presentIdsOnly = true;
-        return true;
-      },
-    },
-    {
-      code: "replan:omit_side_secret_contact",
-      apply: (current) => {
-        if (current.sideSecretsRemoved) return false;
-        current.sideSecretsRemoved = true;
-        return true;
-      },
-    },
-    {
-      code: "replan:omit_main_secret",
-      apply: (current) => {
-        if (current.mainSecretRemoved) return false;
-        current.mainSecretRemoved = true;
-        return true;
-      },
-    },
-    {
-      code: "replan:omit_main_contact",
-      apply: (current) => {
-        if (current.mainContactRemoved) return false;
-        current.mainContactRemoved = true;
-        return true;
-      },
-    },
-    {
-      code: "replan:omit_main_turn",
-      apply: (current) => {
-        if (current.mainTurnRemoved) return false;
-        current.mainTurnRemoved = true;
-        return true;
-      },
-    },
-    {
-      code: "replan:omit_main_conclusion",
-      apply: (current) => {
-        if (current.mainConclusionRemoved) return false;
-        current.mainConclusionRemoved = true;
-        return true;
-      },
-    },
+    flagFitStep("replan:present_ids_only", "presentIdsOnly"),
+    flagFitStep("replan:omit_side_secret_contact", "sideSecretsRemoved"),
+    flagFitStep("replan:omit_main_secret", "mainSecretRemoved"),
+    flagFitStep("replan:omit_main_contact", "mainContactRemoved"),
+    flagFitStep("replan:omit_main_turn", "mainTurnRemoved"),
+    flagFitStep("replan:omit_main_conclusion", "mainConclusionRemoved"),
   ];
   return fitPromptBySteps({
     state,
@@ -875,9 +823,7 @@ function renderChapterReplanMessages(
   );
   if (absentLines.length > 0) sections.push(absentLines.join("\n"));
   const openQuests = input.openQuests
-    .filter(
-      (quest) => (quest.status === "offered" || quest.status === "active") && quest.threadId !== undefined,
-    )
+    .filter((quest) => isOpenQuestStatus(quest.status) && quest.threadId !== undefined)
     .slice(0, 3);
   if (!state.omitLinkedQuests && openQuests.length > 0) {
     sections.push(
@@ -955,22 +901,8 @@ export function fitChapterReplanMessages(
         return true;
       },
     },
-    {
-      code: "chapter_replan:omit_knows",
-      apply: (current) => {
-        if (!hasKnows || current.omitKnows) return false;
-        current.omitKnows = true;
-        return true;
-      },
-    },
-    {
-      code: "chapter_replan:omit_absent_people",
-      apply: (current) => {
-        if (!hasAbsentPeople || current.omitAbsentPeople) return false;
-        current.omitAbsentPeople = true;
-        return true;
-      },
-    },
+    flagFitStep("chapter_replan:omit_knows", "omitKnows", hasKnows),
+    flagFitStep("chapter_replan:omit_absent_people", "omitAbsentPeople", hasAbsentPeople),
     {
       code: "chapter_replan:drop_older_action",
       apply: (current) => {
@@ -995,39 +927,11 @@ export function fitChapterReplanMessages(
         return true;
       },
     },
-    {
-      code: "chapter_replan:omit_linked_quests",
-      apply: (current) => {
-        if (current.omitLinkedQuests) return false;
-        current.omitLinkedQuests = true;
-        return true;
-      },
-    },
+    flagFitStep("chapter_replan:omit_linked_quests", "omitLinkedQuests"),
     ...setupCutSteps<ChapterReplanState>("chapter_replan", true, false, true),
-    {
-      code: "chapter_replan:present_ids_only",
-      apply: (current) => {
-        if (current.presentIdsOnly) return false;
-        current.presentIdsOnly = true;
-        return true;
-      },
-    },
-    {
-      code: "chapter_replan:npc_ids_only",
-      apply: (current) => {
-        if (current.npcIdsOnly) return false;
-        current.npcIdsOnly = true;
-        return true;
-      },
-    },
-    {
-      code: "chapter_replan:omit_thread_detail",
-      apply: (current) => {
-        if (current.omitThreadDetail) return false;
-        current.omitThreadDetail = true;
-        return true;
-      },
-    },
+    flagFitStep("chapter_replan:present_ids_only", "presentIdsOnly"),
+    flagFitStep("chapter_replan:npc_ids_only", "npcIdsOnly"),
+    flagFitStep("chapter_replan:omit_thread_detail", "omitThreadDetail"),
   ];
   return fitPromptBySteps({
     state,
@@ -1071,7 +975,7 @@ function renderStoryPeopleLines(
   const presentOrder = new Map(presentIds.map((id, index) => [id, index]));
   const questPeople = new Set<string>();
   for (const quest of openQuests) {
-    if (quest.status !== "offered" && quest.status !== "active") continue;
+    if (!isOpenQuestStatus(quest.status)) continue;
     if (quest.giverId !== undefined) questPeople.add(quest.giverId);
     for (const id of quest.involvedIds ?? []) questPeople.add(id);
   }
@@ -1087,7 +991,7 @@ function renderStoryPeopleLines(
       if (left.tier === 0 && left.presentIndex !== right.presentIndex) {
         return left.presentIndex - right.presentIndex;
       }
-      const diff = npcNumericId(right.npc.id) - npcNumericId(left.npc.id);
+      const diff = numericIdSuffix(right.npc.id) - numericIdSuffix(left.npc.id);
       return diff !== 0 ? diff : left.npc.id.localeCompare(right.npc.id);
     })
     .slice(0, limit);
@@ -1121,15 +1025,10 @@ function renderStoryFactsLines(
     if (fact.kind !== "clue") return true;
     return fact.aboutId !== undefined && (npcIds.has(fact.aboutId) || questIds.has(fact.aboutId));
   });
-  const numeric = (id: string | undefined): number => {
-    if (id === undefined) return 0;
-    const value = Number(id.slice(id.lastIndexOf(":") + 1));
-    return Number.isFinite(value) ? value : 0;
-  };
   const selected = lasting
     .slice()
     .sort((left, right) => {
-      const diff = numeric(right.id) - numeric(left.id);
+      const diff = numericIdSuffix(right.id) - numericIdSuffix(left.id);
       return diff !== 0 ? diff : (right.id ?? "").localeCompare(left.id ?? "");
     })
     .slice(0, limit);
@@ -1141,7 +1040,7 @@ function renderStoryFactsLines(
 
 function renderStoryOpenQuestLines(openQuests: readonly ReplanPromptQuest[], omit: boolean): string[] {
   if (omit) return [];
-  const open = openQuests.filter((quest) => quest.status === "offered" || quest.status === "active");
+  const open = openQuests.filter((quest) => isOpenQuestStatus(quest.status));
   if (open.length === 0) return [];
   return [
     STORY_PLAN_OPEN_QUESTS_HEADER,
@@ -1251,9 +1150,7 @@ export function fitStoryPlanMessages(
   const hasKnows = (input.npcs ?? []).some((npc) => npc.knows !== undefined && npc.knows.length > 0);
   const hasPeople = renderStoryPeopleLines(input.npcs, presentIds, input.openQuests, 1).length > 0;
   const hasFacts = renderStoryFactsLines(input.facts, input.npcs, input.openQuests, 1).length > 0;
-  const hasOpenQuests = input.openQuests.some(
-    (quest) => quest.status === "offered" || quest.status === "active",
-  );
+  const hasOpenQuests = input.openQuests.some((quest) => isOpenQuestStatus(quest.status));
   const hasOldThreads = input.plan.threads.some((thread) => thread.inPlay);
   const steps: PromptFitStep<StoryPlanState>[] = [
     {
@@ -1264,14 +1161,7 @@ export function fitStoryPlanMessages(
         return true;
       },
     },
-    {
-      code: "story_plan:omit_knows",
-      apply: (current) => {
-        if (!hasKnows || current.omitKnows) return false;
-        current.omitKnows = true;
-        return true;
-      },
-    },
+    flagFitStep("story_plan:omit_knows", "omitKnows", hasKnows),
     {
       code: "story_plan:cut_people_6",
       apply: (current) => {
@@ -1320,31 +1210,10 @@ export function fitStoryPlanMessages(
         return true;
       },
     },
-    {
-      code: "story_plan:omit_open_quests",
-      apply: (current) => {
-        if (!hasOpenQuests || current.omitOpenQuests) return false;
-        current.omitOpenQuests = true;
-        return true;
-      },
-    },
+    flagFitStep("story_plan:omit_open_quests", "omitOpenQuests", hasOpenQuests),
     ...setupCutSteps<StoryPlanState>("story_plan", true, false, true),
-    {
-      code: "story_plan:present_ids_only",
-      apply: (current) => {
-        if (current.presentIdsOnly) return false;
-        current.presentIdsOnly = true;
-        return true;
-      },
-    },
-    {
-      code: "story_plan:omit_thread_detail",
-      apply: (current) => {
-        if (!hasOldThreads || current.omitThreadDetail) return false;
-        current.omitThreadDetail = true;
-        return true;
-      },
-    },
+    flagFitStep("story_plan:present_ids_only", "presentIdsOnly"),
+    flagFitStep("story_plan:omit_thread_detail", "omitThreadDetail", hasOldThreads),
   ];
   return fitPromptBySteps({
     state,
@@ -1699,30 +1568,9 @@ export function fitGuidedRefineMessages(
         return true;
       },
     },
-    {
-      code: "guided:omit_unselected_characters",
-      apply: (current) => {
-        if (current.omitUnselectedCharacters) return false;
-        current.omitUnselectedCharacters = true;
-        return true;
-      },
-    },
-    {
-      code: "guided:omit_previous_writing_questions",
-      apply: (current) => {
-        if (current.omitPreviousWritingQuestions) return false;
-        current.omitPreviousWritingQuestions = true;
-        return true;
-      },
-    },
-    {
-      code: "guided:compact_previous_current_premise_tone",
-      apply: (current) => {
-        if (current.compactPremiseTone) return false;
-        current.compactPremiseTone = true;
-        return true;
-      },
-    },
+    flagFitStep("guided:omit_unselected_characters", "omitUnselectedCharacters"),
+    flagFitStep("guided:omit_previous_writing_questions", "omitPreviousWritingQuestions"),
+    flagFitStep("guided:compact_previous_current_premise_tone", "compactPremiseTone"),
     {
       code: "guided:cut_previous_selected_description_300",
       apply: (current) => {

@@ -115,6 +115,35 @@ export const PROBE_LIMITS = Object.freeze({
   pressureMoveMax: 300,
 });
 
+// NPC and quest text field limits in code points. Validation, corrections,
+// and client field descriptors read these maps; key lists derive from them.
+// `learned` is an operation input rather than an NPC field, so its limit stays
+// on PROBE_LIMITS.learnedMax.
+export const NPC_TEXT_LIMITS = Object.freeze({
+  name: PROBE_LIMITS.nameMax,
+  role: PROBE_LIMITS.roleMax,
+  summary: PROBE_LIMITS.summaryMax,
+  appearance: PROBE_LIMITS.appearanceMax,
+  speech: PROBE_LIMITS.speechMax,
+  want: PROBE_LIMITS.wantMax,
+  nextAction: PROBE_LIMITS.nextActionMax,
+  status: PROBE_LIMITS.statusMax,
+});
+export type NpcTextField = keyof typeof NPC_TEXT_LIMITS;
+export const NPC_TEXT_FIELDS: readonly NpcTextField[] = Object.freeze(
+  Object.keys(NPC_TEXT_LIMITS) as NpcTextField[],
+);
+
+export const QUEST_TEXT_LIMITS = Object.freeze({
+  title: PROBE_LIMITS.questTitleMax,
+  objective: PROBE_LIMITS.objectiveMax,
+  stakes: PROBE_LIMITS.stakesMax,
+});
+export type QuestTextField = keyof typeof QUEST_TEXT_LIMITS;
+export const QUEST_TEXT_FIELDS: readonly QuestTextField[] = Object.freeze(
+  Object.keys(QUEST_TEXT_LIMITS) as QuestTextField[],
+);
+
 export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "id",
   "ids",

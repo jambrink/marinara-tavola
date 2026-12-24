@@ -49,7 +49,14 @@ import type {
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
 import { FAILURE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
-import { bodyTooLarge, invalidInput, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
+import {
+  bodyTooLarge,
+  invalidBodyResult,
+  invalidInput,
+  jsonByteLength,
+  unsupportedCampaign,
+  type RouteResult,
+} from "./http.ts";
 import { REQUEST_ID_PATTERN } from "./identity.ts";
 import type { JobManager } from "./jobs.ts";
 import type { CampaignQueue } from "./queue.ts";
@@ -623,7 +630,7 @@ export class SetupJobService {
 
   async handleStartGuided(body: unknown): Promise<RouteResult> {
     if (jsonByteLength(body) > SETUP_BODY_MAX_BYTES) return bodyTooLarge();
-    if (!isPlainObject(body)) return invalidInput([issue("", "input.type")]);
+    if (!isPlainObject(body)) return invalidBodyResult();
     const mode = body.mode;
     if (mode !== "propose" && mode !== "refine") {
       return invalidInput([issue("mode", "mode.invalid")]);
@@ -666,7 +673,7 @@ export class SetupJobService {
       else feedback = checkedFeedback.feedback;
     }
     if (issues.length > 0 || !fields.ok || (mode === "refine" && (!proposal || !selection))) {
-      return invalidInput(issues.length > 0 ? issues : [issue("", "input.type")]);
+      return invalidBodyResult(issues);
     }
     const resolved = await this.resolveConnection(body.connectionId);
     if (!resolved.ok) return resolveConnectionError(resolved.result);
@@ -792,7 +799,7 @@ export class SetupJobService {
 
   async handleStartPitch(body: unknown): Promise<RouteResult> {
     if (jsonByteLength(body) > SETUP_BODY_MAX_BYTES) return bodyTooLarge();
-    if (!isPlainObject(body)) return invalidInput([issue("", "input.type")]);
+    if (!isPlainObject(body)) return invalidBodyResult();
     const allowed = [
       "campaignId",
       "expectedRevision",
@@ -850,7 +857,7 @@ export class SetupJobService {
     const checkedFeedback = validateGuidedFeedback(body.feedback);
     if (!checkedFeedback.ok) issues.push(...checkedFeedback.errors);
     if (issues.length > 0 || !fields.ok || !chosen.ok || !checkedFeedback.ok) {
-      return invalidInput(issues.length > 0 ? issues : [issue("", "input.type")]);
+      return invalidBodyResult(issues);
     }
     const campaignId =
       typeof body.campaignId === "string" && isValidCampaignId(body.campaignId) ? body.campaignId : null;

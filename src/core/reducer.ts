@@ -18,7 +18,12 @@ import type {
 } from "./response.ts";
 import { rulesForVersion, RULES_VERSION, type RulesTable } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
-import { isAllowedPressureTransition, isAllowedQuestTransition } from "./transitions.ts";
+import {
+  isAllowedPressureTransition,
+  isAllowedQuestTransition,
+  isClosedQuestStatus,
+  isOpenQuestStatus,
+} from "./transitions.ts";
 import { fitSnapshotToBudget, pruneStorySnapshot, recordIdsIn, storyPlanPruneSnapshot } from "./budget.ts";
 import { cutModelTextAtWordBoundary } from "./text.ts";
 import {
@@ -70,7 +75,6 @@ import {
 import {
   openingPlanFromDraft,
   pressureFromDraft,
-  isTerminalQuestStatus,
   threadLeftBehindMessage,
   type PlanDraft,
   type ReplanApplication,
@@ -286,10 +290,6 @@ function remap(idMap: Map<string, string>, value: string | undefined): string | 
   return idMap.get(value) ?? value;
 }
 
-function clonePlan(plan: WorldPlan): WorldPlan {
-  return cloneWorldPlan(plan);
-}
-
 function clonePressure(pressure: WorldPressure): WorldPressure {
   return {
     ...pressure,
@@ -455,7 +455,7 @@ export function reduceSnapshotResponse(
 
   const recordsFailed = options.recordsFailed === true;
   const counters: WorldCounters = { ...parent.counters };
-  let plan: WorldPlan = clonePlan(parent.plan);
+  let plan: WorldPlan = cloneWorldPlan(parent.plan);
   const npcs: WorldNpc[] = parent.npcs.map((entry) => ({
     ...entry,
     ...(entry.knows !== undefined ? { knows: [...entry.knows] } : {}),
@@ -538,8 +538,7 @@ export function reduceSnapshotResponse(
     );
     return rest;
   };
-  const openQuestCount = () =>
-    quests.filter((entry) => entry.status === "offered" || entry.status === "active").length;
+  const openQuestCount = () => quests.filter((entry) => isOpenQuestStatus(entry.status)).length;
   const activeFactCount = () => facts.filter((entry) => entry.status === "active").length;
   const sceneScoped = (fact: WorldFact): boolean => isSceneScopedFact(fact, { npcs, quests });
   const activeSceneFactCount = () =>
@@ -639,7 +638,7 @@ export function reduceSnapshotResponse(
     }
   } else if (options.kind === "opening" && options.plan?.mode === "opening_copied") {
     const copied = options.plan;
-    plan = clonePlan(copied.plan);
+    plan = cloneWorldPlan(copied.plan);
     const liveNumbers = plan.threads
       .map((thread) => Number(thread.id.slice("thread:".length)))
       .filter((value) => Number.isInteger(value) && value > 0);
@@ -660,7 +659,7 @@ export function reduceSnapshotResponse(
     }
   } else if (options.kind === "act" && options.plan?.mode === "replan") {
     const application = options.plan.application;
-    plan = clonePlan(application.plan);
+    plan = cloneWorldPlan(application.plan);
     counters.thread = Math.max(counters.thread, application.nextThreadCounter);
     for (const closedId of application.closedIds) {
       if (!operations.threads.closed.includes(closedId)) operations.threads.closed.push(closedId);
@@ -683,7 +682,7 @@ export function reduceSnapshotResponse(
   } else if (options.kind === "act" && options.plan?.mode === "chapter_replan") {
     const copy = options.plan.copy;
     const parentThreads = parent.plan.threads;
-    plan = clonePlan(copy.plan);
+    plan = cloneWorldPlan(copy.plan);
     counters.thread = Math.max(counters.thread, copy.nextThreadCounter);
     for (const closedId of copy.closedIds) {
       if (!operations.threads.closed.includes(closedId)) operations.threads.closed.push(closedId);
@@ -1122,8 +1121,8 @@ export function reduceSnapshotResponse(
             reject(`${path}.changes.status`, "invalid_transition", "This quest status change is not valid.");
             continue;
           }
-          const wasOpen = record.status === "offered" || record.status === "active";
-          const willBeOpen = nextStatus === "offered" || nextStatus === "active";
+          const wasOpen = isOpenQuestStatus(record.status);
+          const willBeOpen = isOpenQuestStatus(nextStatus);
           if (!wasOpen && willBeOpen && openQuestCount() >= rules.caps.openQuests) {
             reject(`${path}.changes.status`, "operation_rejected", "The open quest cap was reached.");
             continue;
@@ -1358,9 +1357,7 @@ export function reduceSnapshotResponse(
   };
 
   const hasOpenLinkedQuest = (threadId: string): boolean =>
-    quests.some(
-      (quest) => quest.threadId === threadId && (quest.status === "offered" || quest.status === "active"),
-    );
+    quests.some((quest) => quest.threadId === threadId && isOpenQuestStatus(quest.status));
 
   const createFallbackLead = (candidates: readonly PlanThread[]): void => {
     if (openQuestCount() >= rules.caps.openQuests) {
@@ -1485,7 +1482,7 @@ export function reduceSnapshotResponse(
     let terminalClosed = plan.threads
       .filter((thread) => {
         const linked = quests.filter((quest) => quest.threadId === thread.id);
-        if (linked.length === 0 || !linked.every((quest) => isTerminalQuestStatus(quest.status))) {
+        if (linked.length === 0 || !linked.every((quest) => isClosedQuestStatus(quest.status))) {
           return false;
         }
         if (currentMainId !== null && thread.id === currentMainId) {

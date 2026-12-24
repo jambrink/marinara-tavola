@@ -80,7 +80,12 @@ import {
   type PromptMessage,
   type RecordsPromptInput,
 } from "../core/prompt.ts";
-import { planOutputTokenCap, promptTokenBudget, recordsOutputTokenCap } from "../core/prompt-base.ts";
+import {
+  planOutputTokenCap,
+  promptTokenBudget,
+  recordsOutputTokenCap,
+  type PromptFitResult,
+} from "../core/prompt-base.ts";
 import {
   PLAN_OUTPUT_EXHAUSTED_FAILURE_CODE,
   deriveReplanEligibility,
@@ -117,6 +122,7 @@ import {
   fitReplanMessages,
   fitStoryPlanMessages,
   type ChapterReplanPromptInput,
+  type PromptBuildOptions,
   type ReplanPromptInput,
   type StoryPlanPromptInput,
 } from "../core/prompt-m3.ts";
@@ -146,6 +152,7 @@ import {
   generateWithRepair,
   modelInfoFromMetrics,
   type GenerationMetrics,
+  type GeneratorEvaluation,
   type GeneratorOutcome,
 } from "./generator.ts";
 import type {
@@ -155,7 +162,14 @@ import type {
   CapabilityResolvedLanguageModel,
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
-import { invalidInput, issue, unsupportedCampaign, type RouteResult } from "./http.ts";
+import {
+  bodyValidationFailure,
+  invalidInput,
+  issue,
+  plainBodyValidator,
+  unsupportedCampaign,
+  type RouteResult,
+} from "./http.ts";
 import {
   REQUEST_ID_PATTERN,
   deriveRngKey,
@@ -437,23 +451,19 @@ export type RegenerateBodyValidation =
   | { ok: false; issues: ValidationIssue[] };
 
 export function validateOpeningBody(body: unknown): OpeningBodyValidation {
-  if (!isPlainObject(body)) {
-    return { ok: false, issues: [issue("", "input.type")] };
-  }
-  const allowed = ["requestId", "expectedHeadRequestId"];
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
-  }
+  const checked = plainBodyValidator(body, ["requestId", "expectedHeadRequestId"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
   let requestId: string | null = null;
-  if (typeof body.requestId !== "string" || !REQUEST_ID_PATTERN.test(body.requestId)) {
+  if (typeof input.requestId !== "string" || !REQUEST_ID_PATTERN.test(input.requestId)) {
     issues.push(issue("requestId", "requestId.invalid"));
   } else {
-    requestId = body.requestId;
+    requestId = input.requestId;
   }
   if (
-    Object.prototype.hasOwnProperty.call(body, "expectedHeadRequestId") &&
-    body.expectedHeadRequestId !== null
+    Object.prototype.hasOwnProperty.call(input, "expectedHeadRequestId") &&
+    input.expectedHeadRequestId !== null
   ) {
     issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
   }
@@ -462,38 +472,34 @@ export function validateOpeningBody(body: unknown): OpeningBodyValidation {
 }
 
 export function validateActBody(body: unknown): ActBodyValidation {
-  if (!isPlainObject(body)) {
-    return { ok: false, issues: [issue("", "input.type")] };
-  }
-  const allowed = ["requestId", "expectedHeadRequestId", "action"];
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
-  }
+  const checked = plainBodyValidator(body, ["requestId", "expectedHeadRequestId", "action"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
   let requestId: string | null = null;
-  if (typeof body.requestId !== "string" || !REQUEST_ID_PATTERN.test(body.requestId)) {
+  if (typeof input.requestId !== "string" || !REQUEST_ID_PATTERN.test(input.requestId)) {
     issues.push(issue("requestId", "requestId.invalid"));
   } else {
-    requestId = body.requestId;
+    requestId = input.requestId;
   }
   let expectedHeadRequestId: string | null = null;
   if (
-    typeof body.expectedHeadRequestId !== "string" ||
-    !REQUEST_ID_PATTERN.test(body.expectedHeadRequestId)
+    typeof input.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(input.expectedHeadRequestId)
   ) {
     issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
   } else {
-    expectedHeadRequestId = body.expectedHeadRequestId;
+    expectedHeadRequestId = input.expectedHeadRequestId;
   }
   let action: { kind: TurnActActionKind; text: string } | null = null;
-  if (!isPlainObject(body.action)) {
+  if (!isPlainObject(input.action)) {
     issues.push(issue("action", "action.type"));
   } else {
-    for (const key of Object.keys(body.action)) {
+    for (const key of Object.keys(input.action)) {
       if (key !== "kind" && key !== "text") issues.push(issue(`action.${key}`, "unknown_key"));
     }
-    const kind = body.action.kind;
-    const text = body.action.text;
+    const kind = input.action.kind;
+    const text = input.action.text;
     let kindValid = false;
     if (typeof kind !== "string" || !(TURN_ACT_ACTION_KINDS as readonly string[]).includes(kind)) {
       issues.push(issue("action.kind", "action.kind"));
@@ -515,111 +521,99 @@ export function validateActBody(body: unknown): ActBodyValidation {
   }
   if (issues.length > 0) return { ok: false, issues };
   if (!requestId || !expectedHeadRequestId || !action) {
-    return { ok: false, issues: [issue("", "input.type")] };
+    return bodyValidationFailure();
   }
   return { ok: true, requestId, expectedHeadRequestId, action };
 }
 
 export function validateResolvingBody(body: unknown): ResolvingBodyValidation {
-  if (!isPlainObject(body)) {
-    return { ok: false, issues: [issue("", "input.type")] };
-  }
-  const allowed = ["requestId", "expectedHeadRequestId", "checkId"];
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
-  }
+  const checked = plainBodyValidator(body, ["requestId", "expectedHeadRequestId", "checkId"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
   let requestId: string | null = null;
-  if (typeof body.requestId !== "string" || !REQUEST_ID_PATTERN.test(body.requestId)) {
+  if (typeof input.requestId !== "string" || !REQUEST_ID_PATTERN.test(input.requestId)) {
     issues.push(issue("requestId", "requestId.invalid"));
   } else {
-    requestId = body.requestId;
+    requestId = input.requestId;
   }
   let expectedHeadRequestId: string | null = null;
   if (
-    typeof body.expectedHeadRequestId !== "string" ||
-    !REQUEST_ID_PATTERN.test(body.expectedHeadRequestId)
+    typeof input.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(input.expectedHeadRequestId)
   ) {
     issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
   } else {
-    expectedHeadRequestId = body.expectedHeadRequestId;
+    expectedHeadRequestId = input.expectedHeadRequestId;
   }
   let checkId: string | null = null;
-  if (typeof body.checkId !== "string" || !CHECK_ID_PATTERN.test(body.checkId)) {
+  if (typeof input.checkId !== "string" || !CHECK_ID_PATTERN.test(input.checkId)) {
     issues.push(issue("checkId", "checkId.invalid"));
   } else {
-    checkId = body.checkId;
+    checkId = input.checkId;
   }
   if (issues.length > 0 || !requestId || !expectedHeadRequestId || !checkId) {
-    return { ok: false, issues: issues.length > 0 ? issues : [issue("", "input.type")] };
+    return bodyValidationFailure(issues);
   }
   return { ok: true, requestId, expectedHeadRequestId, checkId };
 }
 
 export function validateCorrectionBody(body: unknown): CorrectionBodyValidation {
-  if (!isPlainObject(body)) {
-    return { ok: false, issues: [issue("", "input.type")] };
-  }
-  const allowed = ["requestId", "expectedHeadRequestId", "edits"];
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
-  }
+  const checked = plainBodyValidator(body, ["requestId", "expectedHeadRequestId", "edits"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
   let requestId: string | null = null;
-  if (typeof body.requestId !== "string" || !REQUEST_ID_PATTERN.test(body.requestId)) {
+  if (typeof input.requestId !== "string" || !REQUEST_ID_PATTERN.test(input.requestId)) {
     issues.push(issue("requestId", "requestId.invalid"));
   } else {
-    requestId = body.requestId;
+    requestId = input.requestId;
   }
   let expectedHeadRequestId: string | null = null;
   if (
-    typeof body.expectedHeadRequestId !== "string" ||
-    !REQUEST_ID_PATTERN.test(body.expectedHeadRequestId)
+    typeof input.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(input.expectedHeadRequestId)
   ) {
     issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
   } else {
-    expectedHeadRequestId = body.expectedHeadRequestId;
+    expectedHeadRequestId = input.expectedHeadRequestId;
   }
-  const parsed = canonicalizeCorrectionEdits(body.edits);
+  const parsed = canonicalizeCorrectionEdits(input.edits);
   if (!parsed.ok) issues.push(...parsed.errors);
   if (issues.length > 0 || !parsed.ok || requestId === null || expectedHeadRequestId === null) {
-    return { ok: false, issues: issues.length > 0 ? issues : [issue("", "input.type")] };
+    return bodyValidationFailure(issues);
   }
   return { ok: true, requestId, expectedHeadRequestId, edits: parsed.edits };
 }
 
 export function validateRegenerateBody(body: unknown): RegenerateBodyValidation {
-  if (!isPlainObject(body)) {
-    return { ok: false, issues: [issue("", "input.type")] };
-  }
-  const allowed = ["requestId", "targetTurnId", "expectedHeadRequestId"];
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
-  }
+  const checked = plainBodyValidator(body, ["requestId", "targetTurnId", "expectedHeadRequestId"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
   let requestId: string | null = null;
-  if (typeof body.requestId !== "string" || !REQUEST_ID_PATTERN.test(body.requestId)) {
+  if (typeof input.requestId !== "string" || !REQUEST_ID_PATTERN.test(input.requestId)) {
     issues.push(issue("requestId", "requestId.invalid"));
   } else {
-    requestId = body.requestId;
+    requestId = input.requestId;
   }
   let expectedHeadRequestId: string | null = null;
   if (
-    typeof body.expectedHeadRequestId !== "string" ||
-    !REQUEST_ID_PATTERN.test(body.expectedHeadRequestId)
+    typeof input.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(input.expectedHeadRequestId)
   ) {
     issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
   } else {
-    expectedHeadRequestId = body.expectedHeadRequestId;
+    expectedHeadRequestId = input.expectedHeadRequestId;
   }
   let targetTurnId: string | null = null;
-  if (!isValidTurnId(body.targetTurnId)) {
+  if (!isValidTurnId(input.targetTurnId)) {
     issues.push(issue("targetTurnId", "targetTurnId.invalid"));
   } else {
-    targetTurnId = body.targetTurnId;
+    targetTurnId = input.targetTurnId;
   }
   if (issues.length > 0 || !requestId || !expectedHeadRequestId || !targetTurnId) {
-    return { ok: false, issues: issues.length > 0 ? issues : [issue("", "input.type")] };
+    return bodyValidationFailure(issues);
   }
   return { ok: true, requestId, targetTurnId, expectedHeadRequestId };
 }
@@ -2706,19 +2700,26 @@ export class TurnPipeline {
     return ctx.planModel;
   }
 
-  private async runPlanStep(
-    ctx: ModelJobContext,
-    signal: AbortSignal,
-    timing: TimingState,
-  ): Promise<PlanStepResult> {
-    const planModel = this.requirePlanModel(ctx);
+  // Shared Plan-family output-cap, prompt-budget, fit, timing, and
+  // generateWithRepair wiring. An initial fit failure returns { ok: false }
+  // before timing starts so each caller applies its own capacity policy.
+  // Generation errors (including repair-fit capacity and cancellation) throw
+  // unchanged so callers keep their distinct failure and fallback behavior.
+  private async generatePlanFamilyCall<TValue>(options: {
+    ctx: ModelJobContext;
+    planModel: CapabilityResolvedLanguageModel;
+    signal: AbortSignal;
+    timing: TimingState;
+    fit: (fitOptions: PromptBuildOptions) => PromptFitResult;
+    parse: (raw: unknown) => { ok: true; value: TValue } | { ok: false; errors: ValidationIssue[] };
+  }): Promise<{ ok: true; value: TValue; modelInfo: TurnModelInfo } | { ok: false }> {
+    const { ctx, planModel, signal, timing, fit, parse } = options;
     const outputTokenCap = planOutputTokenCap(planModel);
     const maxTokens = promptTokenBudget(planModel, outputTokenCap);
-    const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
-    const fitted = fitPlanMessages(input, { maxTokens });
-    if (!fitted.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
+    const fitted = fit({ maxTokens });
+    if (!fitted.ok) return { ok: false };
     if (timing.startedAt === null) timing.startedAt = this.now();
-    const outcome = await generateWithRepair<PlanCallValue>({
+    const outcome = await generateWithRepair<TValue>({
       model: planModel,
       signal,
       outputTokenCap,
@@ -2726,29 +2727,13 @@ export class TurnPipeline {
       promptCuts: fitted.cuts,
       buildFirstMessages: () => this.hostMessages(fitted.messages),
       buildRepairMessages: ({ previousOutput, formatErrors }) => {
-        const repair = fitPlanMessages(input, {
-          maxTokens,
-          repair: { previousOutput, formatErrors },
-        });
+        const repair = fit({ maxTokens, repair: { previousOutput, formatErrors } });
         if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
         return this.hostMessages(repair.messages);
       },
       captureRawOutput: ctx.campaign.storeRawModelOutput,
-      evaluate: (
-        raw,
-      ):
-        | { ok: true; value: PlanCallValue; semanticErrors: [] }
-        | {
-            ok: false;
-            failure: "format";
-            formatErrors: ValidationIssue[];
-            semanticErrors: ValidationIssue[];
-            repairIssues: ValidationIssue[];
-          } => {
-        const parsed: PlanSalvageResult = parsePlanResponse(raw, {
-          pitch: ctx.campaign.openingPlan,
-          npcs: ctx.parentSnapshot.npcs,
-        });
+      evaluate: (raw): GeneratorEvaluation<TValue> => {
+        const parsed = parse(raw);
         if (!parsed.ok) {
           return {
             ok: false,
@@ -2758,6 +2743,35 @@ export class TurnPipeline {
             repairIssues: parsed.errors,
           };
         }
+        return { ok: true, value: parsed.value, semanticErrors: [] };
+      },
+    });
+    return {
+      ok: true,
+      value: outcome.result,
+      modelInfo: modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput),
+    };
+  }
+
+  private async runPlanStep(
+    ctx: ModelJobContext,
+    signal: AbortSignal,
+    timing: TimingState,
+  ): Promise<PlanStepResult> {
+    const planModel = this.requirePlanModel(ctx);
+    const input = { campaign: ctx.campaign, pitch: ctx.campaign.openingPlan };
+    const run = await this.generatePlanFamilyCall<PlanCallValue>({
+      ctx,
+      planModel,
+      signal,
+      timing,
+      fit: (fitOptions) => fitPlanMessages(input, fitOptions),
+      parse: (raw) => {
+        const parsed: PlanSalvageResult = parsePlanResponse(raw, {
+          pitch: ctx.campaign.openingPlan,
+          npcs: ctx.parentSnapshot.npcs,
+        });
+        if (!parsed.ok) return { ok: false, errors: parsed.errors };
         return {
           ok: true,
           value: {
@@ -2767,23 +2781,22 @@ export class TurnPipeline {
             traitNotices: parsed.traitNotices,
             castNotices: parsed.castNotices,
           },
-          semanticErrors: [],
         };
       },
     });
-    const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
-    const draft = outcome.result.draft;
+    if (!run.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
+    const draft = run.value.draft;
     return {
-      info: { status: "created", trigger: "opening", model: modelInfo, failureCode: null },
+      info: { status: "created", trigger: "opening", model: run.modelInfo, failureCode: null },
       draft,
-      salvageSummary: outcome.result.salvageSummary,
-      traits: outcome.result.traits,
-      traitNotices: outcome.result.traitNotices,
-      castNotices: outcome.result.castNotices,
+      salvageSummary: run.value.salvageSummary,
+      traits: run.value.traits,
+      traitNotices: run.value.traitNotices,
+      castNotices: run.value.castNotices,
       planOption: {
         mode: "opening",
         draft,
-        ...(outcome.result.salvageSummary !== null ? { salvageSummary: outcome.result.salvageSummary } : {}),
+        ...(run.value.salvageSummary !== null ? { salvageSummary: run.value.salvageSummary } : {}),
       },
       promptPlan: null,
     };
@@ -2883,39 +2896,14 @@ export class TurnPipeline {
       chapterReplanCopy: null,
     });
     const planModel = this.requirePlanModel(ctx);
-    const outputTokenCap = planOutputTokenCap(planModel);
-    const maxTokens = promptTokenBudget(planModel, outputTokenCap);
-    const fitted = fitReplanMessages(input, { maxTokens });
-    if (!fitted.ok) return failed(FAILURE_CODES.capacity, null);
-    if (timing.startedAt === null) timing.startedAt = this.now();
     try {
-      const outcome = await generateWithRepair<ReplanCallValue>({
-        model: planModel,
+      const run = await this.generatePlanFamilyCall<ReplanCallValue>({
+        ctx,
+        planModel,
         signal,
-        outputTokenCap,
-        promptTokenBudget: maxTokens,
-        promptCuts: fitted.cuts,
-        buildFirstMessages: () => this.hostMessages(fitted.messages),
-        buildRepairMessages: ({ previousOutput, formatErrors }) => {
-          const repair = fitReplanMessages(input, {
-            maxTokens,
-            repair: { previousOutput, formatErrors },
-          });
-          if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
-          return this.hostMessages(repair.messages);
-        },
-        captureRawOutput: ctx.campaign.storeRawModelOutput,
-        evaluate: (
-          raw,
-        ):
-          | { ok: true; value: ReplanCallValue; semanticErrors: [] }
-          | {
-              ok: false;
-              failure: "format";
-              formatErrors: ValidationIssue[];
-              semanticErrors: ValidationIssue[];
-              repairIssues: ValidationIssue[];
-            } => {
+        timing,
+        fit: (fitOptions) => fitReplanMessages(input, fitOptions),
+        parse: (raw) => {
           const parsed = parseReplanResponse(raw, {
             plan: parentPlan,
             quests: ctx.parentSnapshot.quests,
@@ -2925,24 +2913,16 @@ export class TurnPipeline {
             rules,
             npcs: ctx.parentSnapshot.npcs,
           });
-          if (!parsed.ok) {
-            return {
-              ok: false,
-              failure: "format",
-              formatErrors: parsed.errors,
-              semanticErrors: [],
-              repairIssues: parsed.errors,
-            };
-          }
-          return { ok: true, value: { application: parsed.application }, semanticErrors: [] };
+          if (!parsed.ok) return { ok: false, errors: parsed.errors };
+          return { ok: true, value: { application: parsed.application } };
         },
       });
-      const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
+      if (!run.ok) return failed(FAILURE_CODES.capacity, null);
       return {
-        planCall: { status: "replanned", trigger, model: modelInfo, failureCode: null },
-        planOption: { mode: "replan", application: outcome.result.application },
-        effectivePlan: outcome.result.application.plan,
-        notices: outcome.result.application.notices,
+        planCall: { status: "replanned", trigger, model: run.modelInfo, failureCode: null },
+        planOption: { mode: "replan", application: run.value.application },
+        effectivePlan: run.value.application.plan,
+        notices: run.value.application.notices,
         chapterReplanCopy: null,
       };
     } catch (error) {
@@ -3053,39 +3033,14 @@ export class TurnPipeline {
       };
     };
     const planModel = this.requirePlanModel(ctx);
-    const outputTokenCap = planOutputTokenCap(planModel);
-    const maxTokens = promptTokenBudget(planModel, outputTokenCap);
-    const fitted = fitChapterReplanMessages(input, { maxTokens });
-    if (!fitted.ok) return failed(FAILURE_CODES.capacity, null);
-    if (timing.startedAt === null) timing.startedAt = this.now();
     try {
-      const outcome = await generateWithRepair<ChapterReplanCallValue>({
-        model: planModel,
+      const run = await this.generatePlanFamilyCall<ChapterReplanCallValue>({
+        ctx,
+        planModel,
         signal,
-        outputTokenCap,
-        promptTokenBudget: maxTokens,
-        promptCuts: fitted.cuts,
-        buildFirstMessages: () => this.hostMessages(fitted.messages),
-        buildRepairMessages: ({ previousOutput, formatErrors }) => {
-          const repair = fitChapterReplanMessages(input, {
-            maxTokens,
-            repair: { previousOutput, formatErrors },
-          });
-          if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
-          return this.hostMessages(repair.messages);
-        },
-        captureRawOutput: ctx.campaign.storeRawModelOutput,
-        evaluate: (
-          raw,
-        ):
-          | { ok: true; value: ChapterReplanCallValue; semanticErrors: [] }
-          | {
-              ok: false;
-              failure: "format";
-              formatErrors: ValidationIssue[];
-              semanticErrors: ValidationIssue[];
-              repairIssues: ValidationIssue[];
-            } => {
+        timing,
+        fit: (fitOptions) => fitChapterReplanMessages(input, fitOptions),
+        parse: (raw) => {
           const parsed = parseChapterReplanResponse(raw, {
             plan: parentPlan,
             counters: ctx.parentSnapshot.counters,
@@ -3093,20 +3048,12 @@ export class TurnPipeline {
             rules,
             npcs: ctx.parentSnapshot.npcs,
           });
-          if (!parsed.ok) {
-            return {
-              ok: false,
-              failure: "format",
-              formatErrors: parsed.errors,
-              semanticErrors: [],
-              repairIssues: parsed.errors,
-            };
-          }
-          return { ok: true, value: { application: parsed.application }, semanticErrors: [] };
+          if (!parsed.ok) return { ok: false, errors: parsed.errors };
+          return { ok: true, value: { application: parsed.application } };
         },
       });
-      const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
-      const application = outcome.result.application;
+      if (!run.ok) return failed(FAILURE_CODES.capacity, null);
+      const application = run.value.application;
       const { pressureCreate, pressureNotice } = this.resolvePlanPressure(
         ctx,
         rules,
@@ -3123,7 +3070,7 @@ export class TurnPipeline {
         dropped: application.dropped.map((entry) => ({ ...entry })),
       };
       return {
-        planCall: { status: "replanned", trigger: "chapter", model: modelInfo, failureCode: null },
+        planCall: { status: "replanned", trigger: "chapter", model: run.modelInfo, failureCode: null },
         planOption: { mode: "chapter_replan", copy },
         effectivePlan: copy.plan,
         notices: application.notices,
@@ -3270,39 +3217,14 @@ export class TurnPipeline {
       };
     };
     const planModel = this.requirePlanModel(ctx);
-    const outputTokenCap = planOutputTokenCap(planModel);
-    const maxTokens = promptTokenBudget(planModel, outputTokenCap);
-    const fitted = fitStoryPlanMessages(input, { maxTokens });
-    if (!fitted.ok) return failed(FAILURE_CODES.capacity, null);
-    if (timing.startedAt === null) timing.startedAt = this.now();
     try {
-      const outcome = await generateWithRepair<StoryPlanCallValue>({
-        model: planModel,
+      const run = await this.generatePlanFamilyCall<StoryPlanCallValue>({
+        ctx,
+        planModel,
         signal,
-        outputTokenCap,
-        promptTokenBudget: maxTokens,
-        promptCuts: fitted.cuts,
-        buildFirstMessages: () => this.hostMessages(fitted.messages),
-        buildRepairMessages: ({ previousOutput, formatErrors }) => {
-          const repair = fitStoryPlanMessages(input, {
-            maxTokens,
-            repair: { previousOutput, formatErrors },
-          });
-          if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
-          return this.hostMessages(repair.messages);
-        },
-        captureRawOutput: ctx.campaign.storeRawModelOutput,
-        evaluate: (
-          raw,
-        ):
-          | { ok: true; value: StoryPlanCallValue; semanticErrors: [] }
-          | {
-              ok: false;
-              failure: "format";
-              formatErrors: ValidationIssue[];
-              semanticErrors: ValidationIssue[];
-              repairIssues: ValidationIssue[];
-            } => {
+        timing,
+        fit: (fitOptions) => fitStoryPlanMessages(input, fitOptions),
+        parse: (raw) => {
           const parsed = parseStoryPlanResponse(raw, {
             plan: parentPlan,
             counters: ctx.parentSnapshot.counters,
@@ -3310,20 +3232,12 @@ export class TurnPipeline {
             rules,
             npcs: ctx.parentSnapshot.npcs,
           });
-          if (!parsed.ok) {
-            return {
-              ok: false,
-              failure: "format",
-              formatErrors: parsed.errors,
-              semanticErrors: [],
-              repairIssues: parsed.errors,
-            };
-          }
-          return { ok: true, value: { application: parsed.application }, semanticErrors: [] };
+          if (!parsed.ok) return { ok: false, errors: parsed.errors };
+          return { ok: true, value: { application: parsed.application } };
         },
       });
-      const modelInfo = modelInfoFromMetrics(outcome.metrics, ctx.campaign.storeRawModelOutput);
-      const application = outcome.result.application;
+      if (!run.ok) return failed(FAILURE_CODES.capacity, null);
+      const application = run.value.application;
       const { pressureCreate, pressureNotice } = this.resolvePlanPressure(
         ctx,
         rules,
@@ -3345,7 +3259,7 @@ export class TurnPipeline {
         dropped: application.dropped.map((entry) => ({ ...entry })),
       };
       return {
-        planCall: { status: "replanned", trigger: "story", model: modelInfo, failureCode: null },
+        planCall: { status: "replanned", trigger: "story", model: run.modelInfo, failureCode: null },
         planOption: { mode: "chapter_replan", copy },
         effectivePlan: copy.plan,
         notices: application.notices,

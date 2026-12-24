@@ -26,3 +26,11 @@ export function campaignIdFromProgressId(progressId: string): string | null {
   if (!UUID_PATTERN.test(suffix)) return null;
   return `${CAMPAIGN_ID_PREFIX}${suffix}`;
 }
+
+// Numeric suffix after the last colon, or 0 when the id or suffix is missing
+// or non-finite. Used to order prompt record ids.
+export function numericIdSuffix(id: string | undefined): number {
+  if (id === undefined) return 0;
+  const value = Number(id.slice(id.lastIndexOf(":") + 1));
+  return Number.isFinite(value) ? value : 0;
+}

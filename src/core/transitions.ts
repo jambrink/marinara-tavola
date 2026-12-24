@@ -16,10 +16,21 @@ export const PRESSURE_STATUS_TRANSITIONS: Record<PressureStatus, readonly Pressu
   resolved: [],
 };
 
+export const OPEN_QUEST_STATUSES = ["offered", "active"] as const;
 export const CLOSED_QUEST_STATUSES = ["resolved", "failed", "abandoned"] as const;
+
+export function isOpenQuestStatus(status: string): boolean {
+  return (OPEN_QUEST_STATUSES as readonly string[]).includes(status);
+}
 
 export function isClosedQuestStatus(status: string): boolean {
   return (CLOSED_QUEST_STATUSES as readonly string[]).includes(status);
+}
+
+// Live pressures are every status except resolved. The world-only "triggered"
+// status is live too, and it has no listed transition.
+export function isLivePressureStatus(status: string): boolean {
+  return status !== "resolved";
 }
 
 // A model or correction status edit is allowed when it keeps the current

@@ -3,7 +3,7 @@ import { cloneTurnMove, type TurnMove } from "./moves.ts";
 import type { ValidatedPressureCreate } from "./response.ts";
 import type { TurnDocument, TurnRoll } from "./turn.ts";
 import type { WorldPlan } from "./world.ts";
-import type { ChapterReplanCopy, TurnDirection } from "./arcs.ts";
+import { cloneWorldPlan, type ChapterReplanCopy, type TurnDirection } from "./arcs.ts";
 
 // Pure regeneration copy policy helpers. This module has no I/O and no Node
 // imports. The copied facts are taken from the stored target Turn so other
@@ -69,13 +69,7 @@ export function copiedDirectionForTarget(target: TurnDocument): TurnDirection | 
 // code-owned pressure-create operation exactly.
 export function copiedOpeningPlanForTarget(target: TurnDocument): WorldPlan | null {
   if (target.kind !== "opening") return null;
-  return {
-    ...target.stateAfter.plan,
-    threads: target.stateAfter.plan.threads.map((thread) => ({
-      ...thread,
-      ...(thread.cast !== undefined ? { cast: thread.cast.map((entry) => ({ ...entry })) } : {}),
-    })),
-  };
+  return cloneWorldPlan(target.stateAfter.plan);
 }
 
 export function copiedChapterReplanForTarget(target: TurnDocument): ChapterReplanCopy | null {
@@ -84,13 +78,7 @@ export function copiedChapterReplanForTarget(target: TurnDocument): ChapterRepla
   if (copy === null) return null;
   return {
     mode: copy.mode,
-    plan: {
-      ...copy.plan,
-      threads: copy.plan.threads.map((thread) => ({
-        ...thread,
-        ...(thread.cast !== undefined ? { cast: thread.cast.map((entry) => ({ ...entry })) } : {}),
-      })),
-    },
+    plan: cloneWorldPlan(copy.plan),
     nextThreadCounter: copy.nextThreadCounter,
     closedIds: [...copy.closedIds],
     pressureCreate:

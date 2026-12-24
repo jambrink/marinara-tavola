@@ -17,7 +17,9 @@ import { isValidTurnId } from "../core/ids.ts";
 import { traitsLineText, type CampaignTraits } from "../core/traits.ts";
 import {
   FACT_KINDS,
+  NPC_TEXT_LIMITS,
   PROBE_LIMITS,
+  QUEST_TEXT_LIMITS,
   RAW_OUTPUT_LIMITS,
   SAFE_REQUEST_ID_PATTERN,
   type ActActionKind,
@@ -3277,21 +3279,21 @@ export interface CorrectionFieldDescriptor {
 }
 
 const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
-  { field: "name", label: "Name", control: "text", maxLength: PROBE_LIMITS.nameMax },
+  { field: "name", label: "Name", control: "text", maxLength: NPC_TEXT_LIMITS.name },
   {
     field: "knownToPlayer",
     label: "Player knows the name",
     control: "select",
     optionSource: "yesNo",
   },
-  { field: "role", label: "Role", control: "text", optional: true, maxLength: PROBE_LIMITS.roleMax },
+  { field: "role", label: "Role", control: "text", optional: true, maxLength: NPC_TEXT_LIMITS.role },
   {
     field: "summary",
     label: "Summary",
     control: "textarea",
     optional: true,
     rows: 3,
-    maxLength: PROBE_LIMITS.summaryMax,
+    maxLength: NPC_TEXT_LIMITS.summary,
   },
   {
     field: "appearance",
@@ -3299,7 +3301,7 @@ const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     control: "textarea",
     optional: true,
     rows: 3,
-    maxLength: PROBE_LIMITS.appearanceMax,
+    maxLength: NPC_TEXT_LIMITS.appearance,
   },
   {
     field: "speech",
@@ -3307,9 +3309,9 @@ const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     control: "textarea",
     optional: true,
     rows: 2,
-    maxLength: PROBE_LIMITS.speechMax,
+    maxLength: NPC_TEXT_LIMITS.speech,
   },
-  { field: "status", label: "Status", control: "text", maxLength: PROBE_LIMITS.statusMax },
+  { field: "status", label: "Status", control: "text", maxLength: NPC_TEXT_LIMITS.status },
   {
     field: "want",
     label: "Want",
@@ -3317,7 +3319,7 @@ const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     optional: true,
     plan: true,
     rows: 2,
-    maxLength: PROBE_LIMITS.wantMax,
+    maxLength: NPC_TEXT_LIMITS.want,
   },
   {
     field: "nextAction",
@@ -3326,7 +3328,7 @@ const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     optional: true,
     plan: true,
     rows: 2,
-    maxLength: PROBE_LIMITS.nextActionMax,
+    maxLength: NPC_TEXT_LIMITS.nextAction,
   },
   {
     field: "knows",
@@ -3339,13 +3341,13 @@ const NPC_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
 ];
 
 const QUEST_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
-  { field: "title", label: "Title", control: "text", maxLength: PROBE_LIMITS.questTitleMax },
+  { field: "title", label: "Title", control: "text", maxLength: QUEST_TEXT_LIMITS.title },
   {
     field: "objective",
     label: "Objective",
     control: "textarea",
     rows: 3,
-    maxLength: PROBE_LIMITS.objectiveMax,
+    maxLength: QUEST_TEXT_LIMITS.objective,
   },
   {
     field: "stakes",
@@ -3353,7 +3355,7 @@ const QUEST_CORRECTION_FIELDS: readonly CorrectionFieldDescriptor[] = [
     control: "textarea",
     optional: true,
     rows: 2,
-    maxLength: PROBE_LIMITS.stakesMax,
+    maxLength: QUEST_TEXT_LIMITS.stakes,
   },
   {
     field: "status",

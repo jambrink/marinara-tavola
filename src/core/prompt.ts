@@ -4,6 +4,7 @@ import { isMissBand, type CheckBand, type CheckOffer, type CheckResult } from ".
 import type { ValidationIssue } from "./issues.ts";
 import type { TurnActActionKind } from "./limits.ts";
 import { PLAYER_REF, PROBE_LIMITS } from "./limits.ts";
+import { numericIdSuffix } from "./ids.ts";
 import type { CampaignTraits } from "./traits.ts";
 import { traitsPromptLine } from "./traits.ts";
 import { narratorVisiblePlanThreads } from "./plan.ts";
@@ -18,7 +19,8 @@ import {
   openDueRecords,
   recordsCarryingLine,
 } from "./world.ts";
-import { castNpcIdsForThread } from "./cast.ts";
+import { castNpcIdsForThread, contactMatchesNpc } from "./cast.ts";
+import { isClosedQuestStatus, isLivePressureStatus, isOpenQuestStatus } from "./transitions.ts";
 export { carryingLine, recordsCarryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
@@ -32,7 +34,12 @@ import {
 } from "./prompt-base.ts";
 import { FAILURE_CODES } from "./codes.ts";
 import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
-import { cutModelText, firstModelTextSentenceEnd, trimAndTruncateModelText } from "./text.ts";
+import {
+  cutModelText,
+  escapePatternText,
+  firstModelTextSentenceEnd,
+  trimAndTruncateModelText,
+} from "./text.ts";
 import { PLAN_ABSENT_REASON_MAX_CODE_POINTS } from "./prompt-m3.ts";
 
 export {
@@ -427,14 +434,6 @@ function factAboutName(snapshot: WorldSnapshot, id: string | undefined): string 
   return null;
 }
 
-function isOpenQuest(status: string): boolean {
-  return status === "offered" || status === "active";
-}
-
-function isClosedQuest(status: string): boolean {
-  return status === "resolved" || status === "failed" || status === "abandoned";
-}
-
 function shouldOmitNpc(
   npc: WorldNpc,
   present: ReadonlySet<string>,
@@ -470,10 +469,6 @@ export const RECORDS_FINALE_HOW_SENTENCE =
 // then named NPC items, then present NPC items.
 export const KNOWS_RENDER_CAP = 1000;
 const KNOWS_NAME_MIN_FIRST_WORD_LETTERS = 3;
-
-function escapePatternText(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
 
 // Whole-name terms for a re-entry match: the full name, and the first word
 // when that word has at least 3 letters (players write "Mara", not "Mara Quell").
@@ -639,10 +634,10 @@ function renderSideNotes(
   }
   let activeFactsSkipped = 0;
   for (const quest of snapshot.quests) {
-    if (state.omitClosed && isClosedQuest(quest.status)) continue;
-    if (!isOpenQuest(quest.status) && state.omitUntiedOpenQuests) continue;
+    if (state.omitClosed && isClosedQuestStatus(quest.status)) continue;
+    if (!isOpenQuestStatus(quest.status) && state.omitUntiedOpenQuests) continue;
     if (
-      isOpenQuest(quest.status) &&
+      isOpenQuestStatus(quest.status) &&
       (state.omitUntiedOpenQuests || state.omittedUntiedQuestIds.has(quest.id)) &&
       questUntied(quest, present)
     ) {
@@ -663,7 +658,7 @@ function renderSideNotes(
       parts.push(`thread ${quest.threadId}`);
     }
     const dueSuffix =
-      options.mode === "records" && isOpenQuest(quest.status) && quest.due !== null
+      options.mode === "records" && isOpenQuestStatus(quest.status) && quest.due !== null
         ? ` (due day ${quest.due.day}, ${quest.due.part})`
         : "";
     lines.push(`${parts.join(" | ")}${dueSuffix}`);
@@ -869,7 +864,7 @@ function renderNarratorNotes(
     lines.push("People:");
     lines.push(...peopleLines);
   }
-  const openQuests = snapshot.quests.filter((quest) => isOpenQuest(quest.status));
+  const openQuests = snapshot.quests.filter((quest) => isOpenQuestStatus(quest.status));
   const questLines: string[] = [];
   for (const quest of openQuests) {
     if (state.omittedQuestIds.has(quest.id)) continue;
@@ -905,7 +900,7 @@ function renderNarratorNotes(
     lines.push("Facts:");
     lines.push(...keptFacts);
   }
-  const livePressures = snapshot.pressures.filter((pressure) => pressure.status !== "resolved");
+  const livePressures = snapshot.pressures.filter((pressure) => isLivePressureStatus(pressure.status));
   if (livePressures.length > 0) {
     lines.push("Pressures:");
     for (const pressure of livePressures) {
@@ -1125,14 +1120,6 @@ function castPeopleEntries(thread: PlanThread): string[] {
   return (thread.cast ?? []).map((entry) => `${entry.name} — ${entry.reason}`);
 }
 
-function contactMatchesNpc(contact: string, npc: WorldNpc): boolean {
-  const normalized = contact.trim().toLowerCase();
-  if (normalized.length === 0) return false;
-  if (normalized === npc.id.toLowerCase()) return true;
-  const name = npc.name.trim().toLowerCase();
-  return name.length > 0 && normalized.includes(name);
-}
-
 function linkedNpcIdsForThread(thread: PlanThread, snapshot: WorldSnapshot): Set<string> {
   const ids = new Set<string>();
   for (const id of castNpcIdsForThread(thread, snapshot.npcs)) {
@@ -1145,16 +1132,11 @@ function linkedNpcIdsForThread(thread: PlanThread, snapshot: WorldSnapshot): Set
   }
   for (const quest of snapshot.quests) {
     if (quest.threadId !== thread.id) continue;
-    if (quest.status !== "offered" && quest.status !== "active") continue;
+    if (!isOpenQuestStatus(quest.status)) continue;
     if (quest.giverId !== undefined) ids.add(quest.giverId);
     for (const id of quest.involvedIds) ids.add(id);
   }
   return ids;
-}
-
-function npcNumericId(id: string): number {
-  const value = Number(id.slice(id.lastIndexOf(":") + 1));
-  return Number.isFinite(value) ? value : 0;
 }
 
 // Push-only absent people: up to two active absent NPCs linked to the thread
@@ -1177,7 +1159,7 @@ function pushAbsentPeopleEntries(thread: PlanThread, snapshot: WorldSnapshot): s
     })
     .slice()
     .sort((left, right) => {
-      const diff = npcNumericId(left.id) - npcNumericId(right.id);
+      const diff = numericIdSuffix(left.id) - numericIdSuffix(right.id);
       return diff !== 0 ? diff : left.id.localeCompare(right.id);
     });
   const entries: string[] = [];
@@ -1516,7 +1498,7 @@ function narratorFitSteps(
   const absentActiveNpcs = snapshot.npcs.filter(
     (npc) => !present.has(npc.id) && !isInactiveNpcStatus(npc.status),
   );
-  const openQuests = snapshot.quests.filter((quest) => isOpenQuest(quest.status));
+  const openQuests = snapshot.quests.filter((quest) => isOpenQuestStatus(quest.status));
   const convertibleTurns = Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS);
   const protectedTurns = sortedTurns.slice(Math.max(0, sortedTurns.length - NARRATOR_PROTECTED_RECENT_TURNS));
   const olderProtectedTurns = protectedTurns.slice(0, Math.max(0, protectedTurns.length - 1));
@@ -1610,7 +1592,7 @@ function narratorFitSteps(
       code: "narrator:pressure_minimal",
       apply: (state) => {
         if (state.pressureMinimal) return false;
-        if (!snapshot.pressures.some((pressure) => pressure.status !== "resolved")) return false;
+        if (!snapshot.pressures.some((pressure) => isLivePressureStatus(pressure.status))) return false;
         state.pressureMinimal = true;
         return true;
       },
@@ -1936,7 +1918,7 @@ function advanceSideCut(
   }
   if (!state.omitClosed) {
     const hasClosed =
-      input.snapshot.quests.some((quest) => isClosedQuest(quest.status)) ||
+      input.snapshot.quests.some((quest) => isClosedQuestStatus(quest.status)) ||
       input.snapshot.facts.some((fact) => fact.status === "closed");
     if (hasClosed) {
       state.omitClosed = true;

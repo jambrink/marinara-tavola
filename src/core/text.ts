@@ -4,6 +4,11 @@ import { RAW_OUTPUT_LIMITS } from "./limits.ts";
 // Bounded model-text helpers. Model prose is measured in Unicode code points
 // for field limits and in UTF-16 units only for prompt budgets.
 
+// Escape a literal string so it can be placed inside a regular expression.
+export function escapePatternText(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
 function isWhitespaceCodePoint(value: string, index: number): boolean {
   const code = value.codePointAt(index);
   if (code === undefined) return false;

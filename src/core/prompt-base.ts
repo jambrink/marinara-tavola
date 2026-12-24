@@ -218,6 +218,19 @@ export interface PromptFitStep<T> {
   apply: (state: T) => boolean;
 }
 
+// Fit step that sets one boolean state flag to true once, optionally gated by
+// an availability flag computed before the ladder runs.
+export function flagFitStep<T extends object>(code: string, key: keyof T, enabled = true): PromptFitStep<T> {
+  return {
+    code,
+    apply: (state) => {
+      if (!enabled || state[key]) return false;
+      Reflect.set(state, key, true);
+      return true;
+    },
+  };
+}
+
 export interface FitPromptByStepsInput<T> {
   state: T;
   render: (state: T) => PromptMessage[];

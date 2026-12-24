@@ -14,10 +14,12 @@ import {
   FACT_KINDS,
   MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
+  NPC_TEXT_LIMITS,
   PLAYER_REF,
   PRESSURE_ID_PATTERN,
   PROBE_LIMITS,
   QUEST_ID_PATTERN,
+  QUEST_TEXT_LIMITS,
   QUEST_KINDS,
   QUEST_STATUSES,
   RECORD_ID_PATTERN,
@@ -36,6 +38,7 @@ import {
 } from "./check.ts";
 import { rulesForVersion, RULES_VERSION } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
+import { isOpenQuestStatus } from "./transitions.ts";
 
 export const WORLD_SCHEMA_VERSION = SAVE_VERSION;
 
@@ -390,7 +393,7 @@ export function openDueRecords(snapshot: {
     });
   }
   for (const quest of snapshot.quests) {
-    if (quest.status !== "offered" && quest.status !== "active") continue;
+    if (!isOpenQuestStatus(quest.status)) continue;
     if (quest.due === null) continue;
     if (quest.dueShownStoryPoint !== null) continue;
     records.push({
@@ -1436,37 +1439,37 @@ export function validateWorldSnapshot(
           recordErrors.push(issue(`${path}.id`, "npc.id.range", "NPC id is outside the counter range."));
         }
       }
-      checkString(raw.name, `${path}.name`, "npc.name", PROBE_LIMITS.nameMax, recordErrors);
+      checkString(raw.name, `${path}.name`, "npc.name", NPC_TEXT_LIMITS.name, recordErrors);
       if (typeof raw.knownToPlayer !== "boolean") {
         recordErrors.push(
           issue(`${path}.knownToPlayer`, "npc.knownToPlayer", "Known to player must be a boolean."),
         );
       }
-      checkOptionalString(raw.role, `${path}.role`, "npc.role", PROBE_LIMITS.roleMax, recordErrors);
+      checkOptionalString(raw.role, `${path}.role`, "npc.role", NPC_TEXT_LIMITS.role, recordErrors);
       checkOptionalString(
         raw.summary,
         `${path}.summary`,
         "npc.summary",
-        PROBE_LIMITS.summaryMax,
+        NPC_TEXT_LIMITS.summary,
         recordErrors,
       );
       checkOptionalString(
         raw.appearance,
         `${path}.appearance`,
         "npc.appearance",
-        PROBE_LIMITS.appearanceMax,
+        NPC_TEXT_LIMITS.appearance,
         recordErrors,
       );
-      checkOptionalString(raw.speech, `${path}.speech`, "npc.speech", PROBE_LIMITS.speechMax, recordErrors);
-      checkOptionalString(raw.want, `${path}.want`, "npc.want", PROBE_LIMITS.wantMax, recordErrors);
+      checkOptionalString(raw.speech, `${path}.speech`, "npc.speech", NPC_TEXT_LIMITS.speech, recordErrors);
+      checkOptionalString(raw.want, `${path}.want`, "npc.want", NPC_TEXT_LIMITS.want, recordErrors);
       checkOptionalString(
         raw.nextAction,
         `${path}.nextAction`,
         "npc.nextAction",
-        PROBE_LIMITS.nextActionMax,
+        NPC_TEXT_LIMITS.nextAction,
         recordErrors,
       );
-      checkString(raw.status, `${path}.status`, "npc.status", PROBE_LIMITS.statusMax, recordErrors);
+      checkString(raw.status, `${path}.status`, "npc.status", NPC_TEXT_LIMITS.status, recordErrors);
       let knows: string[] | undefined;
       if (raw.knows !== undefined) {
         if (!Array.isArray(raw.knows)) {
@@ -1551,23 +1554,29 @@ export function validateWorldSnapshot(
           recordErrors.push(issue(`${path}.id`, "quest.id.range", "Quest id is outside the counter range."));
         }
       }
-      checkString(raw.title, `${path}.title`, "quest.title", PROBE_LIMITS.questTitleMax, recordErrors);
+      checkString(raw.title, `${path}.title`, "quest.title", QUEST_TEXT_LIMITS.title, recordErrors);
       if (typeof raw.kind !== "string" || !QUEST_KINDS.includes(raw.kind as QuestKind)) {
         recordErrors.push(issue(`${path}.kind`, "quest.kind", "Quest kind is not valid."));
       }
       if (typeof raw.status !== "string" || !QUEST_STATUSES.includes(raw.status as QuestStatus)) {
         recordErrors.push(issue(`${path}.status`, "quest.status", "Quest status is not valid."));
-      } else if (raw.status === "offered" || raw.status === "active") {
+      } else if (isOpenQuestStatus(raw.status)) {
         openQuestCount += 1;
       }
       checkString(
         raw.objective,
         `${path}.objective`,
         "quest.objective",
-        PROBE_LIMITS.objectiveMax,
+        QUEST_TEXT_LIMITS.objective,
         recordErrors,
       );
-      checkOptionalString(raw.stakes, `${path}.stakes`, "quest.stakes", PROBE_LIMITS.stakesMax, recordErrors);
+      checkOptionalString(
+        raw.stakes,
+        `${path}.stakes`,
+        "quest.stakes",
+        QUEST_TEXT_LIMITS.stakes,
+        recordErrors,
+      );
       if (raw.giverId !== undefined) {
         if (typeof raw.giverId !== "string" || !NPC_ID_PATTERN.test(raw.giverId)) {
           recordErrors.push(issue(`${path}.giverId`, "quest.giverId.invalid", "Giver must be an NPC id."));

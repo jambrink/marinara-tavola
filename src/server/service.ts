@@ -22,7 +22,7 @@ import { BACKUP_MAX_BYTES } from "../core/backup.ts";
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { isNodeInVersionGroup } from "../core/history.ts";
 import { isValidTurnId } from "../core/ids.ts";
-import { isPlainObject, isPositiveInteger, type ValidationIssue } from "../core/issues.ts";
+import { isPositiveInteger, type ValidationIssue } from "../core/issues.ts";
 import { PROGRESS_LIMITS, type Progress, type ProgressNode } from "../core/progress.ts";
 import type { TurnDocument } from "../core/turn.ts";
 import type {
@@ -35,9 +35,11 @@ import { BackupManager } from "./backup.ts";
 import { historyViewFor, type HistoryBusyView } from "./history.ts";
 import {
   bodyTooLarge,
+  bodyValidationFailure,
   invalidInput,
   issue,
   jsonByteLength,
+  plainBodyValidator,
   unsupportedCampaign,
   type RouteResult,
 } from "./http.ts";
@@ -129,59 +131,55 @@ export type HeadMoveBodyValidation =
   | { ok: false; issues: ValidationIssue[] };
 
 export function validateHeadMoveBody(body: unknown): HeadMoveBodyValidation {
-  if (!isPlainObject(body)) {
-    return { ok: false, issues: [issue("", "input.type")] };
-  }
-  const issues: ValidationIssue[] = [];
-  const allowed = ["expectedHeadRequestId", "mode", "turnId", "savePointId"];
-  for (const key of Object.keys(body)) {
-    if (!allowed.includes(key)) issues.push(issue(key, "unknown_key"));
-  }
+  const checked = plainBodyValidator(body, ["expectedHeadRequestId", "mode", "turnId", "savePointId"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
   let expectedHeadRequestId: string | null = null;
   let expectedHeadValid = false;
-  if (body.expectedHeadRequestId === null) {
+  if (input.expectedHeadRequestId === null) {
     expectedHeadValid = true;
   } else if (
-    typeof body.expectedHeadRequestId !== "string" ||
-    !REQUEST_ID_PATTERN.test(body.expectedHeadRequestId)
+    typeof input.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(input.expectedHeadRequestId)
   ) {
     issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
   } else {
-    expectedHeadRequestId = body.expectedHeadRequestId;
+    expectedHeadRequestId = input.expectedHeadRequestId;
     expectedHeadValid = true;
   }
   const mode =
-    body.mode === "version" || body.mode === "branch" || body.mode === "save_point"
-      ? (body.mode as HeadMoveMode)
+    input.mode === "version" || input.mode === "branch" || input.mode === "save_point"
+      ? (input.mode as HeadMoveMode)
       : null;
   if (mode === null) issues.push(issue("mode", "mode.invalid"));
   let turnId: string | null = null;
   let savePointId: string | null = null;
   if (mode === "version" || mode === "branch") {
-    if (!isValidTurnId(body.turnId)) {
+    if (!isValidTurnId(input.turnId)) {
       issues.push(issue("turnId", "turnId.invalid"));
     } else {
-      turnId = body.turnId;
+      turnId = input.turnId;
     }
-    if (Object.prototype.hasOwnProperty.call(body, "savePointId")) {
+    if (Object.prototype.hasOwnProperty.call(input, "savePointId")) {
       issues.push(issue("savePointId", "savePointId.unexpected"));
     }
   } else if (mode === "save_point") {
     if (
-      typeof body.savePointId !== "string" ||
-      body.savePointId.length === 0 ||
-      body.savePointId.length > CAMPAIGN_LIMITS.savePointIdMax
+      typeof input.savePointId !== "string" ||
+      input.savePointId.length === 0 ||
+      input.savePointId.length > CAMPAIGN_LIMITS.savePointIdMax
     ) {
       issues.push(issue("savePointId", "savePointId.invalid"));
     } else {
-      savePointId = body.savePointId;
+      savePointId = input.savePointId;
     }
-    if (Object.prototype.hasOwnProperty.call(body, "turnId")) {
+    if (Object.prototype.hasOwnProperty.call(input, "turnId")) {
       issues.push(issue("turnId", "turnId.unexpected"));
     }
   }
   if (issues.length > 0 || !expectedHeadValid || mode === null) {
-    return { ok: false, issues: issues.length > 0 ? issues : [issue("", "input.type")] };
+    return bodyValidationFailure(issues);
   }
   return { ok: true, expectedHeadRequestId, mode, turnId, savePointId };
 }
@@ -191,23 +189,22 @@ export type SavePointAddBodyValidation =
   | { ok: false; issues: ValidationIssue[] };
 
 export function validateSavePointAddBody(body: unknown): SavePointAddBodyValidation {
-  if (!isPlainObject(body)) return { ok: false, issues: [issue("", "input.type")] };
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (!["expectedRevision", "name", "turnId"].includes(key)) issues.push(issue(key, "unknown_key"));
-  }
-  if (!isPositiveInteger(body.expectedRevision)) {
+  const checked = plainBodyValidator(body, ["expectedRevision", "name", "turnId"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
+  if (!isPositiveInteger(input.expectedRevision)) {
     issues.push(issue("expectedRevision", "expectedRevision.invalid"));
   }
-  const nameResult = validateSavePointName(body.name);
+  const nameResult = validateSavePointName(input.name);
   if (!nameResult.ok) issues.push(...nameResult.errors);
-  if (!isValidTurnId(body.turnId)) issues.push(issue("turnId", "turnId.invalid"));
+  if (!isValidTurnId(input.turnId)) issues.push(issue("turnId", "turnId.invalid"));
   if (issues.length > 0 || !nameResult.ok) return { ok: false, issues };
   return {
     ok: true,
-    expectedRevision: body.expectedRevision as number,
+    expectedRevision: input.expectedRevision as number,
     name: nameResult.name,
-    turnId: body.turnId as string,
+    turnId: input.turnId as string,
   };
 }
 
@@ -215,20 +212,19 @@ export type SavePointRenameBodyValidation =
   { ok: true; expectedRevision: number; name: string } | { ok: false; issues: ValidationIssue[] };
 
 export function validateSavePointRenameBody(body: unknown): SavePointRenameBodyValidation {
-  if (!isPlainObject(body)) return { ok: false, issues: [issue("", "input.type")] };
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (!["expectedRevision", "name"].includes(key)) issues.push(issue(key, "unknown_key"));
-  }
-  if (!isPositiveInteger(body.expectedRevision)) {
+  const checked = plainBodyValidator(body, ["expectedRevision", "name"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
+  if (!isPositiveInteger(input.expectedRevision)) {
     issues.push(issue("expectedRevision", "expectedRevision.invalid"));
   }
-  const nameResult = validateSavePointName(body.name);
+  const nameResult = validateSavePointName(input.name);
   if (!nameResult.ok) issues.push(...nameResult.errors);
   if (issues.length > 0 || !nameResult.ok) return { ok: false, issues };
   return {
     ok: true,
-    expectedRevision: body.expectedRevision as number,
+    expectedRevision: input.expectedRevision as number,
     name: nameResult.name,
   };
 }
@@ -237,16 +233,15 @@ export type SavePointRemoveBodyValidation =
   { ok: true; expectedRevision: number } | { ok: false; issues: ValidationIssue[] };
 
 export function validateSavePointRemoveBody(body: unknown): SavePointRemoveBodyValidation {
-  if (!isPlainObject(body)) return { ok: false, issues: [issue("", "input.type")] };
-  const issues: ValidationIssue[] = [];
-  for (const key of Object.keys(body)) {
-    if (key !== "expectedRevision") issues.push(issue(key, "unknown_key"));
-  }
-  if (!isPositiveInteger(body.expectedRevision)) {
+  const checked = plainBodyValidator(body, ["expectedRevision"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
+  if (!isPositiveInteger(input.expectedRevision)) {
     issues.push(issue("expectedRevision", "expectedRevision.invalid"));
   }
   if (issues.length > 0) return { ok: false, issues };
-  return { ok: true, expectedRevision: body.expectedRevision as number };
+  return { ok: true, expectedRevision: input.expectedRevision as number };
 }
 
 function isValidSavePointIdParam(value: unknown): value is string {

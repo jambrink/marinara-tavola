@@ -17,11 +17,15 @@ import {
   MOVE_ACK_OUTCOMES,
   MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
+  NPC_TEXT_FIELDS,
+  NPC_TEXT_LIMITS,
   PLAYER_REF,
   PRESSURE_ID_PATTERN,
   PRESSURE_STATUSES,
   PROBE_LIMITS,
   QUEST_ID_PATTERN,
+  QUEST_TEXT_FIELDS,
+  QUEST_TEXT_LIMITS,
   QUEST_KINDS,
   QUEST_STATUSES,
   RAW_OUTPUT_ATTEMPTS,
@@ -34,7 +38,9 @@ import {
   type FactKind,
   type MoveAckOutcome,
   type PressureStatus,
+  type NpcTextField,
   type QuestKind,
+  type QuestTextField,
   type QuestStatus,
   type RawOutputAttempt,
   type TurnActActionKind,
@@ -42,6 +48,7 @@ import {
 } from "./limits.ts";
 export type { TurnSuggestion };
 import { isNotice, NOTICE_LIMITS, type Notice } from "./notices.ts";
+import { isOpenQuestStatus } from "./transitions.ts";
 import { PROMPT_CUT_LIMITS } from "./prompt-base.ts";
 import type { ValidatedChanges } from "./response.ts";
 import {
@@ -623,19 +630,19 @@ function checkOps(
       } else if (snapshot && !npcExists(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.unknown", "NPC id is not in the snapshot."));
       }
-      checkString(raw.name, `${path}.name`, PROBE_LIMITS.nameMax, recordErrors);
+      checkString(raw.name, `${path}.name`, NPC_TEXT_LIMITS.name, recordErrors);
       if (typeof raw.knownToPlayer !== "boolean") {
         recordErrors.push(
           issue(`${path}.knownToPlayer`, "npc.knownToPlayer", "Known to player must be a boolean."),
         );
       }
-      checkOptionalString(raw.role, `${path}.role`, PROBE_LIMITS.roleMax, recordErrors);
-      checkOptionalString(raw.summary, `${path}.summary`, PROBE_LIMITS.summaryMax, recordErrors);
-      checkOptionalString(raw.appearance, `${path}.appearance`, PROBE_LIMITS.appearanceMax, recordErrors);
-      checkOptionalString(raw.speech, `${path}.speech`, PROBE_LIMITS.speechMax, recordErrors);
-      checkOptionalString(raw.want, `${path}.want`, PROBE_LIMITS.wantMax, recordErrors);
-      checkOptionalString(raw.nextAction, `${path}.nextAction`, PROBE_LIMITS.nextActionMax, recordErrors);
-      checkOptionalString(raw.status, `${path}.status`, PROBE_LIMITS.statusMax, recordErrors);
+      checkOptionalString(raw.role, `${path}.role`, NPC_TEXT_LIMITS.role, recordErrors);
+      checkOptionalString(raw.summary, `${path}.summary`, NPC_TEXT_LIMITS.summary, recordErrors);
+      checkOptionalString(raw.appearance, `${path}.appearance`, NPC_TEXT_LIMITS.appearance, recordErrors);
+      checkOptionalString(raw.speech, `${path}.speech`, NPC_TEXT_LIMITS.speech, recordErrors);
+      checkOptionalString(raw.want, `${path}.want`, NPC_TEXT_LIMITS.want, recordErrors);
+      checkOptionalString(raw.nextAction, `${path}.nextAction`, NPC_TEXT_LIMITS.nextAction, recordErrors);
+      checkOptionalString(raw.status, `${path}.status`, NPC_TEXT_LIMITS.status, recordErrors);
       checkOptionalString(raw.learned, `${path}.learned`, PROBE_LIMITS.learnedMax, recordErrors);
       if (recordErrors.length === 0) {
         npcs.push({
@@ -665,18 +672,7 @@ function checkOps(
       if (!isPlainObject(changes)) {
         recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
       } else {
-        const changeKeys = [
-          "name",
-          "role",
-          "summary",
-          "appearance",
-          "speech",
-          "want",
-          "nextAction",
-          "status",
-          "knownToPlayer",
-          "learned",
-        ];
+        const changeKeys: readonly string[] = [...NPC_TEXT_FIELDS, "knownToPlayer", "learned"];
         addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
         let fieldCount = 0;
         for (const key of changeKeys) {
@@ -697,24 +693,7 @@ function checkOps(
             }
             continue;
           }
-          const max =
-            key === "name"
-              ? PROBE_LIMITS.nameMax
-              : key === "role"
-                ? PROBE_LIMITS.roleMax
-                : key === "summary"
-                  ? PROBE_LIMITS.summaryMax
-                  : key === "appearance"
-                    ? PROBE_LIMITS.appearanceMax
-                    : key === "speech"
-                      ? PROBE_LIMITS.speechMax
-                      : key === "want"
-                        ? PROBE_LIMITS.wantMax
-                        : key === "nextAction"
-                          ? PROBE_LIMITS.nextActionMax
-                          : key === "learned"
-                            ? PROBE_LIMITS.learnedMax
-                            : PROBE_LIMITS.statusMax;
+          const max = key === "learned" ? PROBE_LIMITS.learnedMax : NPC_TEXT_LIMITS[key as NpcTextField];
           if (checkString(value, `${path}.changes.${key}`, max, recordErrors)) {
             built[key] = value;
             fieldCount += 1;
@@ -921,15 +900,15 @@ function checkOps(
       } else if (snapshot && !questExists(raw.id)) {
         recordErrors.push(issue(`${path}.id`, "id.unknown", "Quest id is not in the snapshot."));
       }
-      checkString(raw.title, `${path}.title`, PROBE_LIMITS.questTitleMax, recordErrors);
+      checkString(raw.title, `${path}.title`, QUEST_TEXT_LIMITS.title, recordErrors);
       if (typeof raw.kind !== "string" || !QUEST_KINDS.includes(raw.kind as QuestKind)) {
         recordErrors.push(issue(`${path}.kind`, "enum", "Quest kind is not valid."));
       }
       if (raw.status !== undefined && raw.status !== "offered" && raw.status !== "active") {
         recordErrors.push(issue(`${path}.status`, "enum", "Quest create status is not valid."));
       }
-      checkString(raw.objective, `${path}.objective`, PROBE_LIMITS.objectiveMax, recordErrors);
-      checkOptionalString(raw.stakes, `${path}.stakes`, PROBE_LIMITS.stakesMax, recordErrors);
+      checkString(raw.objective, `${path}.objective`, QUEST_TEXT_LIMITS.objective, recordErrors);
+      checkOptionalString(raw.stakes, `${path}.stakes`, QUEST_TEXT_LIMITS.stakes, recordErrors);
       if (raw.giver !== undefined) {
         if (typeof raw.giver !== "string" || !NPC_ID_PATTERN.test(raw.giver)) {
           recordErrors.push(issue(`${path}.giver`, "ref.invalid", "Giver must be an NPC id."));
@@ -1014,30 +993,18 @@ function checkOps(
       if (!isPlainObject(changes)) {
         recordErrors.push(issue(`${path}.changes`, "changes.type", "Changes must be an object."));
       } else {
-        const changeKeys = ["title", "objective", "stakes", "status", "pressureId", "threadId", "due"];
+        const changeKeys: readonly string[] = [
+          ...QUEST_TEXT_FIELDS,
+          "status",
+          "pressureId",
+          "threadId",
+          "due",
+        ];
         addRecordUnknownKeys(recordErrors, errors, changes, changeKeys, `${path}.changes`, errorLimit);
-        if (changes.title !== undefined) {
-          if (checkString(changes.title, `${path}.changes.title`, PROBE_LIMITS.questTitleMax, recordErrors)) {
-            built.title = changes.title;
-            fieldCount += 1;
-          }
-        }
-        if (changes.objective !== undefined) {
-          if (
-            checkString(
-              changes.objective,
-              `${path}.changes.objective`,
-              PROBE_LIMITS.objectiveMax,
-              recordErrors,
-            )
-          ) {
-            built.objective = changes.objective;
-            fieldCount += 1;
-          }
-        }
-        if (changes.stakes !== undefined) {
-          if (checkString(changes.stakes, `${path}.changes.stakes`, PROBE_LIMITS.stakesMax, recordErrors)) {
-            built.stakes = changes.stakes;
+        for (const [key, max] of Object.entries(QUEST_TEXT_LIMITS) as Array<[QuestTextField, number]>) {
+          if (changes[key] === undefined) continue;
+          if (checkString(changes[key], `${path}.changes.${key}`, max, recordErrors)) {
+            built[key] = changes[key];
             fieldCount += 1;
           }
         }
@@ -1831,8 +1798,7 @@ function checkDirection(
         const open =
           recordKind === "fact"
             ? (record as (typeof parent.facts)[number]).status === "active"
-            : (record as (typeof parent.quests)[number]).status === "offered" ||
-              (record as (typeof parent.quests)[number]).status === "active";
+            : isOpenQuestStatus((record as (typeof parent.quests)[number]).status);
         if (!open) {
           recordErrors.push(issue("direction.recordId", "direction.record", "The due record is not open."));
         } else if (record.due === null) {
