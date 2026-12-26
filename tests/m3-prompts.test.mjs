@@ -60,6 +60,8 @@ import {
 } from "../src/core/arcs.ts";
 import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { SPEAKER_LABEL_LIMITS } from "../src/core/limits.ts";
+import { SPEAKER_SYSTEM_TEXT } from "../src/core/speaker-labels.ts";
 import { checkTierFields } from "./core-helpers.mjs";
 import { sha256 } from "./hash.mjs";
 
@@ -443,6 +445,15 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     const limits = REPAIR_PACKET_LIMITS[kind];
     assert.ok(message.content.length < limits.previousOutputMax + limits.errorTextMax + 500, kind);
   }
+});
+
+test("speaker system text keeps its own cap, exact length, and one closing safety rule", () => {
+  // The speaker system cap is a separate constant and deliberately not part of
+  // the PROMPT_SYSTEM_CAPS deepEqual above.
+  assert.equal(SPEAKER_SYSTEM_TEXT.length, 845);
+  assert.ok(SPEAKER_SYSTEM_TEXT.length <= SPEAKER_LABEL_LIMITS.systemCapUtf16);
+  assert.equal(SPEAKER_SYSTEM_TEXT.endsWith(CHILD_SAFETY_RULE), true);
+  assert.equal(SPEAKER_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
 });
 
 test("Plan-family system texts require a personal stake in every new or revised thread objective", () => {

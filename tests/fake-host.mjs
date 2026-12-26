@@ -382,6 +382,7 @@ export function callKindOf(messages) {
   if (system.startsWith("You help the player prepare")) return "guided";
   if (system.startsWith("You are the narrator and game master")) return "narrator";
   if (system.startsWith("You read one finished turn")) return "records";
+  if (system.startsWith("You attribute quoted dialogue to speakers.")) return "speaker";
   return "other";
 }
 
@@ -412,6 +413,17 @@ function defaultCompletion(messages) {
   }
   if (kind === "records") {
     return { content: defaultRecordsForMessages(messages), finishReason: "stop" };
+  }
+  if (kind === "speaker") {
+    // Default speaker reply: one valid strict-parser line per quote marker in
+    // the user message, all unknown, so default-enabled smoke tests succeed
+    // without a custom chat function.
+    const user = lastMessageContent(messages, "user");
+    const lines = [];
+    for (const match of user.matchAll(/\u27E6q(\d+)\u27E7/gu)) {
+      lines.push(`q${match[1]}: unknown, neutral`);
+    }
+    return { content: lines.join("\n"), finishReason: "stop" };
   }
   return { content: defaultOpeningResponse(), finishReason: "stop" };
 }

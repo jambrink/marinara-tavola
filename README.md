@@ -269,6 +269,18 @@ Cancel works during **Planning the story**, **Deciding…**, and **Writing the s
 
 After 20 seconds, the waiting panel shows **Slow models can take a minute or two.** After 90 seconds, it shows **Still working. You can cancel or keep waiting.** while Cancel is available. Otherwise it shows **Still working. Keep waiting.**
 
+### Turn notes
+
+Each loaded turn has a quiet row of controls below the action area in Play, and below the turn body in History. The row shows **Thumbs up**, **Thumbs down**, and **Add note** or **Edit note**. There is no setting for this. The controls work without a Narrator connection and stay usable while another turn runs.
+
+- **Thumbs up** and **Thumbs down** save a rating at once. The two ratings exclude each other. Select the active thumb again to clear the rating. A rating change does not change the note.
+- **Add note** or **Edit note** opens an inline text box with **Save note** and **Cancel**. A note keeps its line breaks and shows as plain text. It is never read as HTML or Markdown. A note holds 1 to 500 characters after the outer spaces are trimmed. Blank text is not saved. Use **Delete** to remove a saved note.
+- **Cancel** closes the text box and keeps your unsaved text. A failed save also keeps your text. Tavola keeps the draft for this campaign and turn across navigation and reload in the same tab.
+- **Delete** asks for a small inline confirmation. It removes only the note. The rating stays.
+- A note and rating stay with the exact turn you annotated. A regenerated version starts with no rating and no note. The old version keeps its own.
+- If another session changed the same turn's feedback, Tavola shows the current saved value and keeps your draft. Save again to replace it with your text.
+- Turn notes are part of the campaign backup. Tavola never sends ratings or note text to a model.
+
 ## World state and pressures
 
 The campaign tabs contain different parts of the current state:
@@ -388,7 +400,7 @@ Select **Export backup** in **Setup** for a draft campaign. Select **Export back
 
 Tavola exports and imports backup format 15. It refuses backup formats 1 through 14 with a message and writes nothing. Backups from 0.3.0-beta.10 use format 14 and do not import.
 
-A backup file contains hidden GM state, including the Story plan, character traits, pitch history, pressures, NPC plans and knows lists, pre-rolled checks, stored dice, world moves, world time, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Export clears the saved Planning, Records, Narrator, and Speaker labels connection ids. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
+A backup file contains hidden GM state, including the Story plan, character traits, pitch history, pressures, NPC plans and knows lists, pre-rolled checks, stored dice, world moves, world time, turn ratings and notes, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Export clears the saved Planning, Records, Narrator, and Speaker labels connection ids. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
 
 ## Package access and updates
 

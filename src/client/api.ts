@@ -1,3 +1,4 @@
+import type { FeedbackRating, TurnFeedback } from "../core/annotations.ts";
 import type { CheckBand, CheckEdge, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CampaignTraits } from "../core/traits.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
@@ -989,6 +990,74 @@ export async function getTurn(
   gm = false,
 ): Promise<TurnView> {
   return (await getTurnResponse(campaignId, turnId, signal, gm)).turn;
+}
+
+export interface TurnFeedbackPatchInput {
+  rating: FeedbackRating | null;
+  note: string | null;
+  expectedFeedbackRevision: number | null;
+}
+
+// Light structural guard for the feedback payload. The server validates the
+// stored shape; the client only checks that the response can be rendered.
+function parseTurnFeedbackValue(raw: unknown): TurnFeedback | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  const rating = record.rating;
+  if (rating !== null && rating !== "up" && rating !== "down") return undefined;
+  const note = record.note;
+  if (note !== null && typeof note !== "string") return undefined;
+  const revision = record.feedbackRevision;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) return undefined;
+  return { rating, note, feedbackRevision: revision };
+}
+
+export function parseTurnFeedbackResponse(payload: unknown): TurnFeedback | null {
+  if (typeof payload !== "object" || payload === null) {
+    throw new TavolaApiError(clientError("The feedback response was not valid."));
+  }
+  const record = payload as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(record, "feedback")) {
+    throw new TavolaApiError(clientError("The feedback response was not valid."));
+  }
+  const feedback = parseTurnFeedbackValue(record.feedback);
+  if (feedback === undefined) {
+    throw new TavolaApiError(clientError("The feedback response was not valid."));
+  }
+  return feedback;
+}
+
+function feedbackPath(campaignId: string, turnId: string): string {
+  return `/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}/feedback`;
+}
+
+export async function getTurnFeedback(
+  campaignId: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<TurnFeedback | null> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: feedbackPath(campaignId, turnId),
+    signal,
+  });
+  return parseTurnFeedbackResponse(payload);
+}
+
+export async function patchTurnFeedback(
+  campaignId: string,
+  turnId: string,
+  input: TurnFeedbackPatchInput,
+  signal?: AbortSignal,
+): Promise<TurnFeedback | null> {
+  const payload = await requestJson<unknown>({
+    method: "PATCH",
+    path: feedbackPath(campaignId, turnId),
+    body: input,
+    signal,
+  });
+  return parseTurnFeedbackResponse(payload);
 }
 
 export function getJob(jobId: string, signal?: AbortSignal): Promise<OpeningJobView> {

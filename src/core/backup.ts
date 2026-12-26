@@ -27,6 +27,7 @@ import {
 } from "./progress.ts";
 import { RULES } from "./rules.ts";
 import { SAVE_VERSION } from "./save-version.ts";
+import { scanQuoteSpans, speakerRowsCoverSpans } from "./speaker-labels.ts";
 import { validateTurnDocument, type TurnDocument } from "./turn.ts";
 import { storyEnded, type WorldSnapshot } from "./world.ts";
 
@@ -483,6 +484,33 @@ export function validateBackupEnvelope(
         `progress.turnAnnotations[${index}].turnId`,
         "backup.annotation_turn",
         "An annotation must reference an indexed turn.",
+      );
+    }
+  });
+
+  // Rule 5c: ready speaker rows must match the Turn's current quote scan and
+  // name only NPCs that exist in that Turn's stateAfter. The shared Progress
+  // validator cannot check this because it never sees Turn bodies, so the
+  // cross-check runs here where every indexed Turn is available. A mismatch
+  // fails the import with this bounded issue; the export self-check runs the
+  // same rule on live data, which the live write path already enforces.
+  progressDoc.turnAnnotations.forEach((annotation, index) => {
+    if (errors.length >= BACKUP_ERROR_LIMIT) return;
+    const speaker = annotation.speaker;
+    if (speaker === undefined || speaker.status !== "ready") return;
+    const turn = turnsByTurnId.get(annotation.turnId);
+    if (turn === undefined) return; // Rule 5b already reported the orphan.
+    const scan = scanQuoteSpans(turn.response.prose);
+    const covers = scan.ok && speakerRowsCoverSpans(speaker.quotes, scan.spans.length);
+    const npcIds = new Set(turn.stateAfter.npcs.map((npc) => npc.id));
+    const npcsValid = speaker.quotes.every(
+      (row) => !row.speaker.startsWith("npc:") || npcIds.has(row.speaker),
+    );
+    if (!covers || !npcsValid) {
+      add(
+        `progress.turnAnnotations[${index}].speaker`,
+        "backup.annotation_speaker",
+        "Ready speaker labels must match the Turn's quotes and people.",
       );
     }
   });

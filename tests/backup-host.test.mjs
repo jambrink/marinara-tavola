@@ -43,6 +43,35 @@ function queueChat() {
   });
 }
 
+// Speaker round-trip chat: the opening prose carries exactly three quoted
+// spans and the regenerated prose exactly one, so the seeded ready speaker
+// rows match the real quote scan of their Turns.
+function speakerRoundTripChat() {
+  const counters = { decision: 0, narrator: 0, records: 0 };
+  return scriptedChat({
+    decision: () => {
+      counters.decision += 1;
+      return decisionReply(null);
+    },
+    narrator: () => {
+      counters.narrator += 1;
+      if (counters.narrator === 1) {
+        return proseReply(
+          '"All aboard," the ferryman says. "The river is high." You grip the rail. "Hold tight."',
+        );
+      }
+      if (counters.narrator === 2) {
+        return proseReply("The ferryman looks up.");
+      }
+      return proseReply('The ferryman says "Steady now." and poles on.');
+    },
+    records: () => {
+      counters.records += 1;
+      return counters.records === 1 ? openingRecordsReply() : recordsReply();
+    },
+  });
+}
+
 const UNSUPPORTED_MESSAGES = {
   older: "This campaign was made with an older Tavola. It is not supported.",
   newer: "This campaign was made with a newer Tavola. It is read only.",
@@ -1653,7 +1682,7 @@ test(`format ${SAVE_VERSION} export and import keep turn annotations at remapped
 });
 
 test(`format ${SAVE_VERSION} export and import keep speaker annotation rows at remapped turn ids`, async (t) => {
-  const source = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const source = await createHost(t, { "conn-1": { chat: speakerRoundTripChat() } });
   const created = await createCampaign(source);
   const campaignId = created.campaign.id;
   const opened = await openCampaign(source, campaignId);

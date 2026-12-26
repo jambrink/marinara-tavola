@@ -116,12 +116,24 @@ export function modelInfoFromMetrics(metrics: GenerationMetrics, includeRawOutpu
 export class GenerationError extends Error {
   readonly code: GenerationErrorCode;
   readonly metrics?: GenerationMetrics;
+  // Where the failure happened: "fit" is the pre-call host fitContext gate,
+  // "call" is the model call or its finish-reason handling. Single-attempt
+  // callers use the stage to tell a deterministic pre-call prompt refusal
+  // apart from a provider-side capacity outcome. generateWithRepair leaves it
+  // unset, so its behavior is unchanged.
+  readonly stage?: "fit" | "call";
 
-  constructor(code: GenerationErrorCode, message: string, metrics?: GenerationMetrics) {
+  constructor(
+    code: GenerationErrorCode,
+    message: string,
+    metrics?: GenerationMetrics,
+    stage?: "fit" | "call",
+  ) {
     super(message);
     this.name = "GenerationError";
     this.code = code;
     this.metrics = metrics;
+    this.stage = stage;
   }
 }
 
@@ -404,6 +416,8 @@ export interface TextGenerationRequest {
   model: CapabilityResolvedLanguageModel;
   signal: AbortSignal;
   now?: () => number;
+  // Optional per-call output cap before the model's own maxOutputTokens clamp.
+  outputTokenCap?: number;
   buildMessages: () => CapabilityLanguageModelMessage[];
   captureRawOutput?: boolean;
   promptTokenBudget?: number | null;
@@ -424,7 +438,7 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
   const startedAt = now();
   const metrics = createInitialMetrics(model, request.promptTokenBudget, request.promptCuts);
   const captureRawOutput = request.captureRawOutput === true;
-  const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens);
+  const requestedMaxTokens = computeMaxTokens(model.maxOutputTokens, request.outputTokenCap);
   let promptTokens: number | null = null;
   let outputTokens: number | null = null;
   let reasoningTokens: number | null = null;
@@ -436,8 +450,8 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
     metrics.reasoningTokens = reasoningTokens;
     return metrics;
   };
-  const fail = (code: GenerationErrorCode, message: string): never => {
-    throw new GenerationError(code, message, snapshot());
+  const fail = (code: GenerationErrorCode, message: string, stage?: "fit" | "call"): never => {
+    throw new GenerationError(code, message, snapshot(), stage);
   };
   const recordUsage = (completion: CapabilityLanguageModelCompletion) => {
     const usage = completion.usage;
@@ -475,32 +489,32 @@ export async function generateText(request: TextGenerationRequest): Promise<Text
     model.maxContext === null &&
     fit.estimatedTokensBefore + requestedMaxTokens > UNKNOWN_CONTEXT_TOTAL_BUDGET_TOKENS;
   if (fit.trimmed || changed || reducedOutput || overUnknownBudget) {
-    fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
+    fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE, "fit");
   }
   const maxTokens = fit.maxTokens ?? requestedMaxTokens;
-  if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+  if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE, "call");
   let completion: CapabilityLanguageModelCompletion;
   try {
     const completionOptions: CapabilityLanguageModelCompletionOptions = { maxTokens, signal };
     completion = await model.chatComplete(fit.messages, completionOptions);
   } catch {
-    if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
-    fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE);
+    if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE, "call");
+    fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE, "call");
     throw new Error("unreachable");
   }
   if (captureRawOutput) {
     recordRawOutput(metrics.rawOutputs, "first", completion.content ?? null);
   }
-  if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+  if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE, "call");
   metrics.finishReason = typeof completion.finishReason === "string" ? completion.finishReason : null;
   recordUsage(completion);
   if (isCapacityFinishReason(completion.finishReason)) {
-    fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
+    fail(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE, "call");
   }
   if (isProviderDeclineFinishReason(completion.finishReason)) {
-    fail(FAILURE_CODES.providerDeclined, PROVIDER_DECLINED_ERROR_MESSAGE);
+    fail(FAILURE_CODES.providerDeclined, PROVIDER_DECLINED_ERROR_MESSAGE, "call");
   }
-  if (completion.finishReason === "abort") fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
-  if (completion.finishReason === "error") fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE);
+  if (completion.finishReason === "abort") fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE, "call");
+  if (completion.finishReason === "error") fail(FAILURE_CODES.providerError, PROVIDER_ERROR_MESSAGE, "call");
   return { content: completion.content ?? "", metrics: snapshot() };
 }

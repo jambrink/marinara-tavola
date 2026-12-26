@@ -1,4 +1,5 @@
 import { BACKUP_MAX_BYTES } from "../core/backup.ts";
+import type { FeedbackRating, TurnFeedback } from "../core/annotations.ts";
 import { FAILURE_CODES, NOTICE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
 import { codePointLength, codePointsAtMost, truncateCodePoints } from "../core/canonical.ts";
@@ -22,6 +23,7 @@ import {
   QUEST_TEXT_LIMITS,
   RAW_OUTPUT_LIMITS,
   SAFE_REQUEST_ID_PATTERN,
+  TURN_ANNOTATION_LIMITS,
   type ActActionKind,
 } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
@@ -895,6 +897,55 @@ export function composerStorageKey(campaignId: string): string {
 
 export function correctionDraftsStorageKey(campaignId: string): string {
   return `${SESSION_KEY_PREFIX}corrections:${campaignId}`;
+}
+
+export function turnNoteDraftStorageKey(campaignId: string, turnId: string): string {
+  return `${SESSION_KEY_PREFIX}turn-note:${campaignId}:${turnId}`;
+}
+
+// The desired feedback values a PATCH sends. The note keeps its confirmed
+// value across rating toggles, and the rating keeps its confirmed value
+// across note saves and deletes.
+export interface TurnFeedbackDesired {
+  rating: FeedbackRating | null;
+  note: string | null;
+}
+
+export type TurnNoteTextError = "empty" | "too_long";
+
+// Outer ends are trimmed. Internal whitespace and line breaks are preserved.
+// A blank note is not saved; the caller offers Delete for a saved note.
+export function validateTurnNoteText(
+  raw: string,
+): { ok: true; value: string } | { ok: false; error: TurnNoteTextError } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: false, error: "empty" };
+  if (!codePointsAtMost(trimmed, TURN_ANNOTATION_LIMITS.noteCodePointsMax)) {
+    return { ok: false, error: "too_long" };
+  }
+  return { ok: true, value: trimmed };
+}
+
+// Thumbs are mutually exclusive toggles. Selecting the active thumb clears
+// the rating; selecting the other thumb switches it. The note does not change.
+export function desiredForRatingToggle(
+  current: TurnFeedback | null,
+  clicked: FeedbackRating,
+): TurnFeedbackDesired {
+  const rating = current?.rating ?? null;
+  return {
+    rating: rating === clicked ? null : clicked,
+    note: current?.note ?? null,
+  };
+}
+
+export function desiredForNoteSave(current: TurnFeedback | null, note: string): TurnFeedbackDesired {
+  return { rating: current?.rating ?? null, note };
+}
+
+// Deleting a note leaves the rating unchanged.
+export function desiredForNoteDelete(current: TurnFeedback | null): TurnFeedbackDesired {
+  return { rating: current?.rating ?? null, note: null };
 }
 
 export function activeRouteStorageKey(): string {

@@ -59,6 +59,7 @@ import {
 import { SetupJobService, type SetupJobManagerOptions } from "./setup-jobs.ts";
 import { plansView, turnGmView, turnView, type TurnView } from "./views.ts";
 import { getTurnFeedback, patchTurnFeedback, type TurnFeedbackHost } from "./turn-feedback.ts";
+import { SpeakerLabelsModule, type SpeakerLabelsHost } from "./speaker-labels.ts";
 
 export { PACKAGE_ID };
 export { REQUEST_ID_PATTERN };
@@ -90,6 +91,9 @@ export interface TavolaServiceOptions {
   jobManagerOptions?: JobManagerOptions;
   setupJobManagerOptions?: SetupJobManagerOptions;
   backupMaxBytes?: number;
+  // Speaker label model call timeout in milliseconds. Injectable so tests can
+  // exercise the timeout path; production uses the design's 25 seconds.
+  speakerModelTimeoutMs?: number;
 }
 
 interface CampaignSummary {
@@ -283,6 +287,8 @@ export class TavolaService {
   readonly setupJobs: SetupJobService;
   private readonly turns: TurnPipeline;
   private readonly backups: BackupManager;
+  private speakerLabelsModule: SpeakerLabelsModule | null = null;
+  private readonly speakerModelTimeoutMs: number | undefined;
 
   constructor(deps: TavolaServiceDeps, options: TavolaServiceOptions = {}) {
     this.store = new TavolaDocumentStore(deps.documents);
@@ -291,6 +297,7 @@ export class TavolaService {
     this.uuid = options.randomUUID ?? nodeRandomUUID;
     this.seed = options.randomSeed ?? (() => nodeRandomBytes(16).toString("hex"));
     this.nowIso = options.now ?? (() => new Date().toISOString());
+    this.speakerModelTimeoutMs = options.speakerModelTimeoutMs;
     this.jobs = options.jobManager ?? new JobManager(options.jobManagerOptions ?? {});
     this.setupJobs = new SetupJobService({
       languageModels: this.languageModels,
@@ -313,6 +320,7 @@ export class TavolaService {
       now: this.nowIso,
       uuid: this.uuid,
       nextSeed: () => this.nextSeed(),
+      onTurnCommitted: (campaignId, turnId) => this.speakerLabels().scheduleEnsure(campaignId, turnId),
     });
     this.backups = new BackupManager({
       store: this.store,
@@ -746,6 +754,11 @@ export class TavolaService {
           status: 409,
           body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: latest.record.revision },
         };
+      }
+      if (updatedValidation.value.speakerConnectionId !== current.speakerConnectionId) {
+        // Off or a connection change aborts in-flight label work and discards
+        // late results; stored labels and feedback remain for later re-enable.
+        this.speakerLabels().cancelCampaign(current.id);
       }
       return {
         status: 200,
@@ -1567,6 +1580,44 @@ export class TavolaService {
     return patchTurnFeedback(this.turnFeedbackHost(), campaignId, turnId, body);
   }
 
+  // The speaker labels module is created lazily so campaigns that never use
+  // the feature never allocate its in-memory state.
+  private speakerLabels(): SpeakerLabelsModule {
+    if (this.speakerLabelsModule === null) {
+      const host: SpeakerLabelsHost = {
+        store: this.store,
+        queue: this.queue,
+        languageModels: this.languageModels,
+        logger: this.logger,
+        nowIso: this.nowIso,
+        loadCampaign: (campaignId) => this.loadCampaignForFeedback(campaignId),
+        ...(this.speakerModelTimeoutMs !== undefined ? { modelTimeoutMs: this.speakerModelTimeoutMs } : {}),
+      };
+      this.speakerLabelsModule = new SpeakerLabelsModule(host);
+    }
+    return this.speakerLabelsModule;
+  }
+
+  async handleGetTurnSpeakerLabels(campaignId: unknown, turnId: unknown): Promise<RouteResult> {
+    return this.speakerLabels().status(campaignId, turnId);
+  }
+
+  async handleEnsureTurnSpeakerLabels(
+    campaignId: unknown,
+    turnId: unknown,
+    body: unknown,
+  ): Promise<RouteResult> {
+    return this.speakerLabels().ensure(campaignId, turnId, body);
+  }
+
+  async handleCorrectTurnSpeakerLabels(
+    campaignId: unknown,
+    turnId: unknown,
+    body: unknown,
+  ): Promise<RouteResult> {
+    return this.speakerLabels().correct(campaignId, turnId, body);
+  }
+
   async handleExportCampaign(campaignId: unknown): Promise<RouteResult> {
     if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
       return invalidInput([issue("id", "id.invalid")]);
@@ -1651,6 +1702,7 @@ export class TavolaService {
   dispose() {
     this.setupJobs.dispose();
     this.jobs.dispose();
+    this.speakerLabelsModule?.dispose();
     this.queue.dispose();
     this.recovered.clear();
   }

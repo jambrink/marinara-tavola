@@ -565,6 +565,231 @@ export async function runStoryStep(ctx) {
   await element.locator('[data-testid="tab-play"]').click();
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
+  // Turn notes: one quiet row below the composer annotates the loaded head
+  // Turn. Every operation here makes no provider call.
+  const callsBeforeNotes = provider.totalCalls();
+  const turnNotes = element.locator('[data-testid="turn-notes"]');
+  await turnNotes.waitFor({ state: "visible", timeout: 15_000 });
+  const notesOrder = await element.locator('[data-testid="composer"]').evaluate((composerNode) => {
+    const root = composerNode.getRootNode();
+    const notesNode = root.querySelector('[data-testid="turn-notes"]');
+    if (!notesNode) return "missing";
+    return composerNode.compareDocumentPosition(notesNode) & Node.DOCUMENT_POSITION_FOLLOWING
+      ? "after"
+      : "before";
+  });
+  assert.equal(notesOrder, "after", "turn notes sit after the composer in DOM order");
+  const upButton = element.locator('[data-testid="turn-notes-up"]');
+  const downButton = element.locator('[data-testid="turn-notes-down"]');
+  await ui.waitEnabled(upButton, "Thumbs up is enabled after the feedback load");
+  assert.equal(await upButton.getAttribute("aria-pressed"), "false", "head turn starts unrated");
+  assert.equal(await downButton.getAttribute("aria-pressed"), "false", "thumbs down starts unpressed");
+
+  // Keyboard use: focus the thumb button and activate it with Enter.
+  await upButton.focus();
+  assert.equal(
+    await upButton.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "Thumbs up received keyboard focus",
+  );
+  await page.keyboard.press("Enter");
+  await waitForCondition(
+    async () => (await upButton.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "thumbs up pressed by keyboard",
+  );
+  assert.equal(await downButton.getAttribute("aria-pressed"), "false", "thumbs down stays unpressed");
+
+  // The thumbs are mutually exclusive toggles: switch, then clear.
+  await downButton.click();
+  await waitForCondition(
+    async () => (await downButton.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "thumbs down switched on",
+  );
+  assert.equal(await upButton.getAttribute("aria-pressed"), "false", "switch cleared thumbs up");
+  await downButton.click();
+  await waitForCondition(
+    async () => (await downButton.getAttribute("aria-pressed")) === "false",
+    10_000,
+    "active thumb cleared the rating",
+  );
+  assert.equal(await upButton.getAttribute("aria-pressed"), "false", "clear left thumbs up unpressed");
+  await upButton.click();
+  await waitForCondition(
+    async () => (await upButton.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "thumbs up set again",
+  );
+
+  // Add note opens the inline editor. Cancel keeps the unsaved draft.
+  const openNoteButton = element.locator('[data-testid="turn-notes-open"]');
+  assert.equal(
+    ((await openNoteButton.textContent()) ?? "").trim(),
+    "Add note",
+    "row offers Add note with no saved note",
+  );
+  await openNoteButton.click();
+  const noteText = element.locator('[data-testid="turn-notes-text"]');
+  await noteText.waitFor({ state: "visible", timeout: 10_000 });
+  const noteValue = "First line <b>not bold</b>.\nSecond line stays.";
+  await noteText.fill(noteValue);
+  await element.locator('[data-testid="turn-notes-cancel"]').click();
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="turn-notes-text"]').count()) === 0,
+    5_000,
+    "Cancel collapsed the editor",
+  );
+  await openNoteButton.click();
+  await noteText.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(await noteText.inputValue(), noteValue, "Cancel kept the unsaved draft");
+
+  // A confirmed save announces politely and moves neither focus nor scroll.
+  // The request disables only this control, so the click itself can drop
+  // focus while the request runs. The check is that the confirmed result
+  // adds no focus or scroll move of its own: the row keeps its position and
+  // the background load after the reload keeps focus where it was.
+  await browserProof.scrollTavolaElement(page, '[data-testid="turn-notes"]');
+  const rowBoxBefore = await element.locator('[data-testid="turn-notes-row"]').boundingBox();
+  const saveButton = element.locator('[data-testid="turn-notes-save"]');
+  await saveButton.click();
+  await waitForCondition(
+    async () =>
+      ((await element.locator('[data-testid="turn-notes-notice"]').textContent()) ?? "").includes(
+        "Note saved.",
+      ),
+    10_000,
+    "note saved notice",
+  );
+  const rowBoxAfter = await element.locator('[data-testid="turn-notes-row"]').boundingBox();
+  assert.equal(rowBoxAfter?.y, rowBoxBefore?.y, "the confirmed save did not move the control");
+  const liveRegion = element.locator('.tavola-sr[role="status"]');
+  assert.equal(
+    ((await liveRegion.textContent()) ?? "").trim(),
+    "Note saved.",
+    "the confirmed save announced politely",
+  );
+
+  // The saved note renders as plain text with its line breaks, never HTML.
+  await element.locator('[data-testid="turn-notes-cancel"]').click();
+  const savedNote = element.locator('[data-testid="turn-notes-note"]');
+  await savedNote.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal((await savedNote.textContent()) ?? "", noteValue, "saved note keeps the exact multiline text");
+  assert.equal(
+    await savedNote.evaluate((node) => node.innerHTML.includes("<b>")),
+    false,
+    "note text is not parsed as HTML",
+  );
+  assert.equal(
+    await element.locator('[data-testid="turn-notes-saved"] b').count(),
+    0,
+    "no bold element comes from note text",
+  );
+  assert.equal(
+    ((await openNoteButton.textContent()) ?? "").trim(),
+    "Edit note",
+    "row offers Edit note with a saved note",
+  );
+
+  // Reload: the rating and the note persist from the server. The background
+  // load announces nothing and moves no focus.
+  await browserProof.reloadTavola(page);
+  await browserProof.waitForPlay(page);
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
+  const focusBeforeLoad = await page.evaluate(() => document.activeElement?.tagName ?? null);
+  const upAfterReload = element.locator('[data-testid="turn-notes-up"]');
+  await waitForCondition(
+    async () => (await upAfterReload.getAttribute("aria-pressed")) === "true",
+    15_000,
+    "rating persisted after reload",
+  );
+  const noteAfterReload = element.locator('[data-testid="turn-notes-note"]');
+  await noteAfterReload.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal((await noteAfterReload.textContent()) ?? "", noteValue, "note persisted after reload");
+  const focusAfterLoad = await page.evaluate(() => document.activeElement?.tagName ?? null);
+  assert.equal(focusAfterLoad, focusBeforeLoad, "the background load did not move focus");
+  assert.equal(
+    ((await liveRegion.textContent()) ?? "").includes("Note saved."),
+    false,
+    "the background load after reload announced nothing",
+  );
+
+  // Edit changes the note and keeps the rating.
+  await element.locator('[data-testid="turn-notes-open"]').click();
+  const editText = element.locator('[data-testid="turn-notes-text"]');
+  await editText.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(await editText.inputValue(), noteValue, "Edit opens with the saved note");
+  const editedValue = "Edited note line.";
+  await editText.fill(editedValue);
+  await element.locator('[data-testid="turn-notes-save"]').click();
+  await waitForCondition(
+    async () =>
+      ((await element.locator('[data-testid="turn-notes-notice"]').textContent()) ?? "").includes(
+        "Note saved.",
+      ),
+    10_000,
+    "edited note saved",
+  );
+  await element.locator('[data-testid="turn-notes-cancel"]').click();
+  await waitForCondition(
+    async () =>
+      ((await element.locator('[data-testid="turn-notes-note"]').textContent()) ?? "") === editedValue,
+    10_000,
+    "edited note rendered",
+  );
+  assert.equal(
+    await element.locator('[data-testid="turn-notes-up"]').getAttribute("aria-pressed"),
+    "true",
+    "editing the note kept the rating",
+  );
+
+  // Clearing the rating leaves the note unchanged.
+  await element.locator('[data-testid="turn-notes-up"]').click();
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="turn-notes-up"]').getAttribute("aria-pressed")) === "false",
+    10_000,
+    "rating cleared with a saved note",
+  );
+  assert.equal(
+    (await element.locator('[data-testid="turn-notes-note"]').textContent()) ?? "",
+    editedValue,
+    "clearing the rating kept the note",
+  );
+
+  // Delete uses a small inline confirmation and leaves the rating unchanged.
+  await element.locator('[data-testid="turn-notes-down"]').click();
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed")) === "true",
+    10_000,
+    "thumbs down set before delete",
+  );
+  await element.locator('[data-testid="turn-notes-delete"]').click();
+  const confirmDelete = element.locator('[data-testid="turn-notes-delete-confirm"]');
+  await confirmDelete.waitFor({ state: "visible", timeout: 10_000 });
+  await confirmDelete.click();
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="turn-notes-note"]').count()) === 0,
+    10_000,
+    "confirmed delete removed the note",
+  );
+  assert.equal(
+    await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed"),
+    "true",
+    "deleting the note kept the rating",
+  );
+
+  // Clean up so later steps see no annotation, then prove zero provider calls.
+  await element.locator('[data-testid="turn-notes-down"]').click();
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed")) === "false",
+    10_000,
+    "rating cleared for cleanup",
+  );
+  assert.equal(provider.totalCalls(), callsBeforeNotes, "turn note operations made no provider call");
+
   // Act 2: one Do Turn with phase labels and streaming-free wait states.
   const callsBeforeAct2 = provider.totalCalls();
   const act2Text = `Check the lock chain with Sister Halden. ${SCRIPTED_MARKERS.act2}`;

@@ -324,3 +324,55 @@ export function feedbackEqualsDesired(
   if (stored === null) return desired.rating === null && desired.note === null;
   return stored.rating === desired.rating && stored.note === desired.note;
 }
+
+// Merge one speaker part into a copy of the collection for one Turn. A null
+// speaker removes the part and drops the wrapper when no feedback part
+// remains. Other records and the feedback part keep their values untouched,
+// byte-for-byte; feedbackRevision is never read or incremented here. The
+// caller checks the count and canonical size bounds before writing.
+export function mergeTurnSpeaker(
+  annotations: readonly TurnAnnotation[],
+  turnId: string,
+  speaker: SpeakerAnnotationData | null,
+): TurnAnnotation[] {
+  const next: TurnAnnotation[] = [];
+  let found = false;
+  for (const annotation of annotations) {
+    if (annotation.turnId !== turnId) {
+      next.push(annotation);
+      continue;
+    }
+    found = true;
+    if (speaker === null && annotation.feedback === undefined) continue;
+    next.push({
+      turnId,
+      ...(annotation.feedback !== undefined ? { feedback: annotation.feedback } : {}),
+      ...(speaker !== null ? { speaker } : {}),
+    });
+  }
+  if (!found && speaker !== null) {
+    next.push({ turnId, speaker });
+  }
+  return next;
+}
+
+// Deep equality for two speaker parts, used to recognize a write that landed
+// before its response was lost. updatedAt is compared because the writer
+// stamps it once and a landed identical part carries the same stamp.
+export function speakerPartsEqual(left: SpeakerAnnotationData, right: SpeakerAnnotationData): boolean {
+  if (
+    left.status !== right.status ||
+    left.failureCode !== right.failureCode ||
+    left.updatedAt !== right.updatedAt ||
+    left.quotes.length !== right.quotes.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.quotes.length; index += 1) {
+    const a = left.quotes[index];
+    const b = right.quotes[index];
+    if (a === undefined || b === undefined) return false;
+    if (a.q !== b.q || a.speaker !== b.speaker || a.origin !== b.origin) return false;
+  }
+  return true;
+}

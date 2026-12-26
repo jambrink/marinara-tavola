@@ -243,6 +243,11 @@ export interface TurnPipelineDeps {
   now: () => string;
   uuid: () => string;
   nextSeed: () => string;
+  // Fire-and-forget hook after a model Turn commits. Covered kinds are
+  // openings, acts, Roll, Back off, and regenerated prose; synchronous
+  // corrections never pass through this path. The hook must never throw into
+  // publication and never hold the admission queue.
+  onTurnCommitted?: (campaignId: string, turnId: string) => void;
 }
 
 interface OpeningCopiedPlan {
@@ -701,6 +706,7 @@ export class TurnPipeline {
   private readonly now: () => string;
   private readonly uuid: () => string;
   private readonly nextSeed: () => string;
+  private readonly onTurnCommitted?: (campaignId: string, turnId: string) => void;
 
   constructor(deps: TurnPipelineDeps) {
     this.store = deps.store;
@@ -711,6 +717,19 @@ export class TurnPipeline {
     this.now = deps.now;
     this.uuid = deps.uuid;
     this.nextSeed = deps.nextSeed;
+    this.onTurnCommitted = deps.onTurnCommitted;
+  }
+
+  // Schedules post-commit work such as speaker labels. Fire-and-forget: the
+  // hook runs after the commit is durable, never awaits label work, and can
+  // never throw into the publication path.
+  private notifyTurnCommitted(campaignId: string, turnId: string): void {
+    if (this.onTurnCommitted === undefined) return;
+    try {
+      this.onTurnCommitted(campaignId, turnId);
+    } catch {
+      // Ignore.
+    }
   }
 
   startOpening(campaignId: string, requestId: string): Promise<RouteResult> {
@@ -4461,6 +4480,7 @@ export class TurnPipeline {
           // The chapter save point is best effort and never blocks the turn.
         }
         this.jobs.markCommitted(ctx.jobId, ctx.turnId);
+        this.notifyTurnCommitted(ctx.campaignId, ctx.turnId);
         return;
       case "interrupted":
         this.jobs.markFailed(ctx.jobId, {

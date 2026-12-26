@@ -131,6 +131,22 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     ),
   );
   app.get(
+    "/campaigns/:id/turns/:turnId/speaker-labels",
+    wrap((request) => service.handleGetTurnSpeakerLabels(request.params?.id, request.params?.turnId)),
+  );
+  app.post(
+    "/campaigns/:id/turns/:turnId/speaker-labels/ensure",
+    wrap((request) =>
+      service.handleEnsureTurnSpeakerLabels(request.params?.id, request.params?.turnId, request.body),
+    ),
+  );
+  app.patch(
+    "/campaigns/:id/turns/:turnId/speaker-labels",
+    wrap((request) =>
+      service.handleCorrectTurnSpeakerLabels(request.params?.id, request.params?.turnId, request.body),
+    ),
+  );
+  app.get(
     "/jobs/:jobId",
     wrap((request) => service.handleGetJob(request.params?.jobId)),
   );

@@ -128,6 +128,7 @@ import type { TavolaCapabilityProps } from "../props.ts";
 import { CampaignView, type CampaignTab } from "./campaign.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { SettingsView } from "./settings.tsx";
+import { TurnNotesControl } from "./turn-notes.tsx";
 import { ErrorBox, StoryProse, useConnectionModel } from "./shared.tsx";
 import { ROUTE_ERROR_CODES } from "../../core/codes.ts";
 
@@ -2791,6 +2792,12 @@ export function PlayView({
                   {renderPendingCheck()}
                   {regenerateProgressElement}
                   {renderComposer()}
+                  <TurnNotesControl
+                    key={turn.id}
+                    campaignId={campaignId}
+                    turnId={turn.id}
+                    onAnnounce={onAnnounce}
+                  />
                 </>
               ) : campaignTab === "history" ? (
                 historyView

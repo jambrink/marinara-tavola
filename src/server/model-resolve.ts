@@ -102,3 +102,27 @@ export async function resolveRoleModel(
     };
   }
 }
+
+export type SpeakerModelResolution =
+  { status: "off" } | { status: "unavailable" } | { status: "ready"; model: CapabilityResolvedLanguageModel };
+
+// Dedicated Speaker labels resolver. Null is Off, explicitly, and never means
+// Same as Narrator: unlike resolveRoleModel this never falls back to the
+// Narrator connection, and the player may deliberately pick the same saved
+// Connection only by choosing it. A resolution failure is an unavailable
+// outcome the caller treats as transient; it never throws into a story Turn.
+export async function resolveSpeakerLabelsModel(
+  languageModels: CapabilityLanguageModelHost,
+  logger: CapabilityRuntimeLogger,
+  connectionId: string | null,
+  logLabel: string,
+): Promise<SpeakerModelResolution> {
+  if (connectionId === null) return { status: "off" };
+  try {
+    const model = await languageModels.resolveForRequest({ connectionId });
+    return { status: "ready", model };
+  } catch {
+    logger.warn("Tavola could not resolve the Speaker labels connection for %s", logLabel);
+    return { status: "unavailable" };
+  }
+}

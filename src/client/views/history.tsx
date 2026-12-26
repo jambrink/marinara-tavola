@@ -55,6 +55,7 @@ import {
   type MappedError,
 } from "../pure.ts";
 import { ErrorBox, StoryProse } from "./shared.tsx";
+import { TurnNotesControl } from "./turn-notes.tsx";
 
 export interface RegenerateOutcome {
   reason: string;
@@ -1198,7 +1199,17 @@ export function HistoryView({
                     </div>
                   </ErrorBox>
                 ) : null}
-                {turn && turnStatus === "ready" && turn.id === selectedTurnId ? renderTurnBody(turn) : null}
+                {turn && turnStatus === "ready" && turn.id === selectedTurnId ? (
+                  <>
+                    {renderTurnBody(turn)}
+                    <TurnNotesControl
+                      key={turn.id}
+                      campaignId={campaignId}
+                      turnId={turn.id}
+                      onAnnounce={onAnnounce}
+                    />
+                  </>
+                ) : null}
               </>
             )}
           </section>

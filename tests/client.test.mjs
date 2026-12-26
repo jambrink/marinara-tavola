@@ -51,6 +51,8 @@ import {
   publicCheckActionText,
   publicCheckRows,
   serializeGmNotesFlag,
+  turnNoteDraftStorageKey,
+  validateTurnNoteText,
   waitingDisplay,
   WAITING_PHASE_LABEL,
   WAITING_SLOW_AFTER_MS,
@@ -108,6 +110,9 @@ import {
   decideActStartError,
   decideActStartPayload,
   decideHeadMoveError,
+  desiredForNoteDelete,
+  desiredForNoteSave,
+  desiredForRatingToggle,
   decideJobGone,
   decideOpeningEntry,
   decideOpeningStartError,
@@ -297,6 +302,7 @@ import {
   getTurnResponse,
   importCampaignBackup,
   moveHead,
+  parseTurnFeedbackResponse,
   removeSavePoint,
   renameSavePoint,
   startAct,
@@ -304,6 +310,7 @@ import {
   startPitchSetup,
   startRegenerate,
   startRoll,
+  TavolaApiError,
   toMappedError,
 } from "../src/client/api.ts";
 import { readFileSync, readdirSync } from "node:fs";
@@ -5019,4 +5026,113 @@ test("wire codes have real emitters and client labels, with internal codes disti
   assert.equal(mapApiError(400, { error: ROUTE_ERROR_CODES.invalidInput }).kind, "validation");
   assert.equal(mapApiError(500, { error: ROUTE_ERROR_CODES.importFailed }).kind, "import_failed");
   assert.equal(mapApiError(429, { error: ROUTE_ERROR_CODES.busy }).kind, "busy");
+});
+
+test("turn note draft storage keys are scoped per campaign and turn", () => {
+  const turnA = "tavola:turn:00000000-0000-4000-8000-00000000000a";
+  const turnB = "tavola:turn:00000000-0000-4000-8000-00000000000b";
+  const key = turnNoteDraftStorageKey(CAMPAIGN_ID, turnA);
+  assert.equal(key, turnNoteDraftStorageKey(CAMPAIGN_ID, turnA));
+  assert.notEqual(key, turnNoteDraftStorageKey(OTHER_CAMPAIGN_ID, turnA), "campaign scopes the key");
+  assert.notEqual(key, turnNoteDraftStorageKey(CAMPAIGN_ID, turnB), "turn scopes the key");
+  assert.notEqual(key, composerStorageKey(CAMPAIGN_ID));
+  assert.notEqual(key, correctionDraftsStorageKey(CAMPAIGN_ID));
+  assert.notEqual(key, actStorageKey(CAMPAIGN_ID));
+});
+
+test("turn note text validation trims outer ends and counts code points", () => {
+  // Outer ends are trimmed. Internal whitespace and line breaks are preserved.
+  assert.deepEqual(validateTurnNoteText("  Line one.\n\nLine two  spaced.  "), {
+    ok: true,
+    value: "Line one.\n\nLine two  spaced.",
+  });
+  // Blank input is not a saved note.
+  assert.deepEqual(validateTurnNoteText(""), { ok: false, error: "empty" });
+  assert.deepEqual(validateTurnNoteText("   \n\t "), { ok: false, error: "empty" });
+  // 500 BMP code points pass; 501 fail.
+  assert.deepEqual(validateTurnNoteText("x".repeat(500)), { ok: true, value: "x".repeat(500) });
+  assert.deepEqual(validateTurnNoteText("x".repeat(501)), { ok: false, error: "too_long" });
+  // Astral characters count as one code point each. 500 emoji take 1,000
+  // UTF-16 units and still pass; 501 fail.
+  const astral500 = "\u{1F31F}".repeat(500);
+  assert.equal(astral500.length, 1000, "500 astral characters are 1,000 UTF-16 units");
+  assert.deepEqual(validateTurnNoteText(astral500), { ok: true, value: astral500 });
+  assert.deepEqual(validateTurnNoteText("\u{1F31F}".repeat(501)), { ok: false, error: "too_long" });
+  // Trimming runs before the count, so outer spaces do not spend the bound.
+  assert.deepEqual(validateTurnNoteText(`  ${"x".repeat(500)}  `), {
+    ok: true,
+    value: "x".repeat(500),
+  });
+});
+
+test("turn feedback desired values toggle ratings and keep the note independent", () => {
+  // With no confirmed feedback, selecting a thumb sets it with no note.
+  assert.deepEqual(desiredForRatingToggle(null, "up"), { rating: "up", note: null });
+  // Selecting the active thumb clears the rating.
+  const upOnly = { rating: "up", note: null, feedbackRevision: 1 };
+  assert.deepEqual(desiredForRatingToggle(upOnly, "up"), { rating: null, note: null });
+  // Selecting the other thumb switches the rating. The note does not change.
+  const noted = { rating: "up", note: "Keep me.", feedbackRevision: 2 };
+  assert.deepEqual(desiredForRatingToggle(noted, "down"), { rating: "down", note: "Keep me." });
+  assert.deepEqual(desiredForRatingToggle(noted, "up"), { rating: null, note: "Keep me." });
+  // A note save keeps the confirmed rating.
+  assert.deepEqual(desiredForNoteSave(noted, "New text."), { rating: "up", note: "New text." });
+  assert.deepEqual(desiredForNoteSave(null, "First note."), { rating: null, note: "First note." });
+  // A note delete leaves the rating unchanged.
+  assert.deepEqual(desiredForNoteDelete(noted), { rating: "up", note: null });
+  assert.deepEqual(desiredForNoteDelete(null), { rating: null, note: null });
+});
+
+test("turn feedback error mapping separates conflicts from a full annotation store", () => {
+  const full = mapApiError(409, { error: "annotations_full" });
+  assert.equal(full.kind, "annotations_full");
+  assert.match(full.message, /no room for more notes/i);
+  // A stale feedback revision returns 409 conflict with the current feedback
+  // in the body. The client reads the current value with a fresh GET and
+  // never overwrites silently.
+  const conflict = mapApiError(409, {
+    error: "conflict",
+    feedback: { rating: "down", note: "Current.", feedbackRevision: 2 },
+    message: "The feedback changed elsewhere. Reload it and try again.",
+  });
+  assert.equal(conflict.kind, "conflict");
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.message, "The feedback changed elsewhere. Reload it and try again.");
+});
+
+test("turn feedback response parsing accepts only the public shape", () => {
+  assert.equal(parseTurnFeedbackResponse({ feedback: null }), null);
+  assert.deepEqual(
+    parseTurnFeedbackResponse({ feedback: { rating: "up", note: "Note.", feedbackRevision: 3 } }),
+    { rating: "up", note: "Note.", feedbackRevision: 3 },
+  );
+  assert.deepEqual(
+    parseTurnFeedbackResponse({ feedback: { rating: null, note: "Note only.", feedbackRevision: 1 } }),
+    { rating: null, note: "Note only.", feedbackRevision: 1 },
+  );
+  const badPayloads = [
+    null,
+    5,
+    "feedback",
+    {},
+    { feedback: 5 },
+    { feedback: { rating: "sideways", note: null, feedbackRevision: 1 } },
+    { feedback: { rating: "up", note: 5, feedbackRevision: 1 } },
+    { feedback: { rating: "up", note: "x", feedbackRevision: 0 } },
+    { feedback: { rating: "up", note: "x", feedbackRevision: -1 } },
+    { feedback: { rating: "up", note: "x", feedbackRevision: 1.5 } },
+    { feedback: { rating: "up", note: "x", feedbackRevision: "1" } },
+    { feedback: { note: "x", feedbackRevision: 1 } },
+  ];
+  for (const payload of badPayloads) {
+    assert.throws(
+      () => parseTurnFeedbackResponse(payload),
+      (error) => {
+        assert.ok(error instanceof TavolaApiError, "a TavolaApiError is thrown");
+        assert.equal(error.mapped.kind, "request");
+        return true;
+      },
+      `payload ${JSON.stringify(payload)} is refused`,
+    );
+  }
 });

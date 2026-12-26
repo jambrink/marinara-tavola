@@ -160,6 +160,8 @@ export const STYLES = `
   .tavola-dl dt { font-weight: 600; }
   .tavola-dl dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
   .tavola-inline-note { overflow-wrap: anywhere; }
+  .tavola-turn-notes { display: grid; gap: 8px; }
+  .tavola-turn-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .tavola-history { overflow-wrap: anywhere; }
   .tavola-history section { display: grid; gap: 8px; }
   .tavola-history .tavola-row { align-items: stretch; }

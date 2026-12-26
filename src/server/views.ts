@@ -1,4 +1,5 @@
 import type { Notice } from "../core/notices.ts";
+import type { SpeakerFailureCode } from "../core/annotations.ts";
 import { NOTICE_CODES, PUBLIC_TURN_NOTICE_CODES } from "../core/codes.ts";
 import { chapterCardTitle, type ChapterReplanCopy, type TurnDirection } from "../core/arcs.ts";
 import type { ActActionKind, FactKind } from "../core/limits.ts";
@@ -730,4 +731,42 @@ export function turnView(
           },
     stateAfter: publicSnapshotView(turn.stateAfter),
   };
+}
+
+// Public speaker label DTO for the route-driven label flow. It carries only
+// status, masked quote labels, and bounded recovery state: never feedback,
+// origins, raw model output, prompts, metrics, or model names. turnView itself
+// is unchanged; clients join labels through these routes.
+export interface PublicSpeakerQuoteView {
+  q: number;
+  speaker: string;
+}
+
+export type PublicSpeakerLabelStatus = "off" | "idle" | "pending" | "ready" | "failed";
+
+export interface PublicSpeakerLabelView {
+  status: PublicSpeakerLabelStatus;
+  quotes: PublicSpeakerQuoteView[];
+  reason: "unsupported_quotes" | "transient" | "annotations_full" | null;
+  failureCode: SpeakerFailureCode | null;
+  retryAvailable: boolean;
+  busy: boolean;
+}
+
+// Server-side spoiler masking for stored or fresh speaker rows. An npc
+// attribution projects only when the immutable Turn snapshot says the player
+// knows that NPC; a hidden or missing NPC id projects as unknown before the
+// client ever sees it, so a label can never reveal a recorded identity the
+// character has not learned. Stored rows keep their ids untouched.
+export function maskSpeakerQuotes(
+  turn: Pick<TurnDocument, "stateAfter">,
+  quotes: readonly { q: number; speaker: string }[],
+): PublicSpeakerQuoteView[] {
+  const knownNpcIds = new Set(
+    turn.stateAfter.npcs.filter((npc) => npc.knownToPlayer === true).map((npc) => npc.id),
+  );
+  return quotes.map((row) => ({
+    q: row.q,
+    speaker: row.speaker.startsWith("npc:") && !knownNpcIds.has(row.speaker) ? "unknown" : row.speaker,
+  }));
 }

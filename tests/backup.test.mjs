@@ -2441,7 +2441,12 @@ test(`backup format ${SAVE_VERSION} round-trips turn annotations through core sc
   // or UI import, which is the clean-removal shell property: removing the
   // feature later leaves campaigns and backups loadable.
   const { openingTurn, actTurn, rollTurn } = buildFixture();
-  const turns = [openingTurn, actTurn, rollTurn];
+  // The ready speaker row must match the Turn's actual quote scan and name an
+  // NPC in its stateAfter, so the act Turn carries one quoted span whose
+  // speaker row names the Ferryman (npc:1) from the opening records.
+  const quotedActTurn = structuredClone(actTurn);
+  quotedActTurn.response.prose = 'The ferryman says "All aboard." and waits.';
+  const turns = [openingTurn, quotedActTurn, rollTurn];
   const note = "First line.\nSecond line with unicode \u{1F31F} and <b>markup</b>.";
   const progress = progressFor(turns);
   progress.turnAnnotations = [
@@ -2525,6 +2530,38 @@ test(`backup format ${SAVE_VERSION} refuses an annotation that references an uni
   assert.equal(result.ok, false);
   assert.ok(
     result.errors.some((entry) => entry.code === "backup.annotation_turn"),
+    JSON.stringify(result.errors),
+  );
+});
+
+test(`backup format ${SAVE_VERSION} refuses ready speaker rows whose quote count mismatches the Turn scan`, () => {
+  const { openingTurn, actTurn } = buildFixture();
+  // The prose scans two quoted spans but the ready part carries three rows.
+  // Every speaker token is valid for this Turn (npc:1 is the Ferryman in its
+  // stateAfter; you and unknown are non-NPC tokens), so the quote-count
+  // mismatch alone must fail the import with the bounded Rule 5c issue.
+  const quotedActTurn = structuredClone(actTurn);
+  quotedActTurn.response.prose = 'The ferryman says "All aboard." and you answer "Always."';
+  const envelope = backupFor([openingTurn, quotedActTurn]);
+  envelope.progress.turnAnnotations = [
+    {
+      turnId: quotedActTurn.id,
+      speaker: {
+        status: "ready",
+        quotes: [
+          { q: 1, speaker: "npc:1", origin: "model" },
+          { q: 2, speaker: "you", origin: "model" },
+          { q: 3, speaker: "unknown", origin: "model" },
+        ],
+        failureCode: null,
+        updatedAt: NOW,
+      },
+    },
+  ];
+  const result = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((entry) => entry.code === "backup.annotation_speaker"),
     JSON.stringify(result.errors),
   );
 });

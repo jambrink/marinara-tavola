@@ -548,6 +548,126 @@ export async function runHistoryStep(ctx) {
   assert.equal(siblingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "sibling GM Records model");
   assertNoHiddenKeys(siblingGm.turn.stateAfter?.pendingCheck, HIDDEN_CHECK_KEYS, "sibling GM pending check");
 
+  // Turn notes annotate the exact selected Turn, including an inactive
+  // regenerated version. Every operation here makes no provider call.
+  const callsBeforeHistoryNotes = provider.totalCalls();
+  const historyNotesOrder = await element
+    .locator('[data-testid="history-selected-turn"]')
+    .evaluate((bodyNode) => {
+      const root = bodyNode.getRootNode();
+      const notesNode = root.querySelector('[data-testid="turn-notes"]');
+      const versionsNode = root.querySelector('[data-testid="history-versions"]');
+      if (!notesNode || !versionsNode) return "missing";
+      const afterBody = bodyNode.compareDocumentPosition(notesNode) & Node.DOCUMENT_POSITION_FOLLOWING;
+      const beforeVersions =
+        notesNode.compareDocumentPosition(versionsNode) & Node.DOCUMENT_POSITION_FOLLOWING;
+      return afterBody && beforeVersions ? "ok" : "bad";
+    });
+  assert.equal(historyNotesOrder, "ok", "turn notes sit after the selected turn body and before Versions");
+  const siblingNotesUp = element.locator('[data-testid="turn-notes-up"]');
+  await ui.waitEnabled(siblingNotesUp, "History Thumbs up is enabled");
+  assert.equal(await siblingNotesUp.getAttribute("aria-pressed"), "false", "sibling starts unrated");
+  assert.equal(
+    await element.locator('[data-testid="turn-notes-note"]').count(),
+    0,
+    "sibling starts with no note",
+  );
+
+  // Select the inactive original version and annotate that exact Turn. The
+  // wait uses the target's own prose because the sibling shares its action
+  // text.
+  const targetEntryAgain = element.locator(`[data-testid="history-entry-${targetTurnId}"]`).first();
+  await targetEntryAgain.click();
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "At the foot of the tower stair" })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  const targetNotesUp = element.locator('[data-testid="turn-notes-up"]');
+  await ui.waitEnabled(targetNotesUp, "target Thumbs up is enabled");
+  assert.equal(await targetNotesUp.getAttribute("aria-pressed"), "false", "inactive version starts unrated");
+  await element.locator('[data-testid="turn-notes-down"]').click();
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed")) === "true",
+    10_000,
+    "inactive version rated down",
+  );
+  await element.locator('[data-testid="turn-notes-open"]').click();
+  const historyNoteText = element.locator('[data-testid="turn-notes-text"]');
+  await historyNoteText.waitFor({ state: "visible", timeout: 10_000 });
+  const historyNoteValue = "Note on the inactive version.";
+  await historyNoteText.fill(historyNoteValue);
+  await element.locator('[data-testid="turn-notes-save"]').click();
+  await waitForCondition(
+    async () =>
+      ((await element.locator('[data-testid="turn-notes-notice"]').textContent()) ?? "").includes(
+        "Note saved.",
+      ),
+    10_000,
+    "history note saved",
+  );
+  await element.locator('[data-testid="turn-notes-cancel"]').click();
+
+  // Switch back to the sibling: it keeps no annotation. The note stays with
+  // its exact Turn id.
+  await siblingEntry.click();
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "The tower stair is cold under your hand." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  const siblingUpAgain = element.locator('[data-testid="turn-notes-up"]');
+  await ui.waitEnabled(siblingUpAgain, "sibling Thumbs up re-enabled");
+  assert.equal(await siblingUpAgain.getAttribute("aria-pressed"), "false", "sibling keeps no rating");
+  assert.equal(await element.locator('[data-testid="turn-notes-note"]').count(), 0, "sibling keeps no note");
+
+  // Selecting the inactive version again shows its own annotation.
+  await targetEntryAgain.click();
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "At the foot of the tower stair" })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  const targetDownAgain = element.locator('[data-testid="turn-notes-down"]');
+  await waitForCondition(
+    async () => (await targetDownAgain.getAttribute("aria-pressed")) === "true",
+    15_000,
+    "inactive version rating returned",
+  );
+  const targetNoteAgain = element.locator('[data-testid="turn-notes-note"]');
+  await targetNoteAgain.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    (await targetNoteAgain.textContent()) ?? "",
+    historyNoteValue,
+    "inactive version note returned",
+  );
+
+  // Clean up so later steps see no annotation, then prove zero provider calls.
+  await element.locator('[data-testid="turn-notes-delete"]').click();
+  const historyConfirmDelete = element.locator('[data-testid="turn-notes-delete-confirm"]');
+  await historyConfirmDelete.waitFor({ state: "visible", timeout: 10_000 });
+  await historyConfirmDelete.click();
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="turn-notes-note"]').count()) === 0,
+    10_000,
+    "history note deleted",
+  );
+  assert.equal(
+    await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed"),
+    "true",
+    "history delete kept the rating",
+  );
+  await element.locator('[data-testid="turn-notes-down"]').click();
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed")) === "false",
+    10_000,
+    "history rating cleared",
+  );
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeHistoryNotes,
+    "history note operations made no provider call",
+  );
+
   const openingEntry = element.locator(`[data-testid="history-entry-${openingTurnId}"]`).first();
   await openingEntry.click();
   await element

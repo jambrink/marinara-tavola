@@ -927,33 +927,109 @@ test("feedback GET on a speaker-only record returns null feedback", async (t) =>
   assert.deepEqual(response.body, { feedback: null });
 });
 
-test("feedback PATCH rejects a foreign Turn and an unreadable Turn with no annotation write", async (t) => {
-  const { host, campaignId, opened, base } = await openAnnotatedCampaign(t);
-  // Complete first-touch recovery, then count writes.
-  await host.invoke("GET", base);
-  host.documents.resetCalls();
-
-  // A Turn owned by another campaign is not found on PATCH, like on GET.
-  const other = await createCampaign(host);
-  const foreignBase = `/campaigns/${other.campaign.id}/turns/${opened.turnId}/feedback`;
-  const foreign = await host.invoke("PATCH", foreignBase, {
-    rating: "up",
-    note: "Foreign.",
-    expectedFeedbackRevision: null,
+test("feedback PATCH rejects a missing Progress, a foreign-owned Turn, and a missing Turn body with no annotation write", async (t) => {
+  // The chat branches on the request content so two campaigns can open in
+  // one host: each opening gets the opening replies.
+  const chat = scriptedChat({
+    decision: () => decisionReply(null),
+    narrator: (messages) => {
+      const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+      return proseReply(/OPENING/mu.test(user) ? "Rain falls on the river city." : "The ferryman looks up.");
+    },
+    records: (messages) => {
+      const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+      return /Turn type:\s*opening/u.test(user) ? openingRecordsReply() : recordsReply();
+    },
   });
-  assert.equal(foreign.status, 404, JSON.stringify(foreign.body));
-  assert.equal(foreign.body.error, ROUTE_ERROR_CODES.notFound);
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId, "req-open-a");
+  const base = `/campaigns/${campaignId}/turns/${opened.turnId}/feedback`;
 
-  // A Turn whose body is missing from the store is not found on PATCH.
+  // A draft campaign has no Progress document. Its write is rejected before
+  // any Turn check. This is the missing-Progress case, not an ownership check.
+  const draft = await createCampaign(host);
+
+  // A second opened campaign owns its own Turn. Seeding its Progress with a
+  // node for the first campaign's Turn sets up a true ownership mismatch: the
+  // Turn id is indexed in the target campaign and the body loads, but the
+  // Turn belongs to another campaign. The seeded node hangs below the head,
+  // so the recovery walk from the head never visits it.
+  const other = await createCampaign(host);
+  const otherOpened = await openCampaign(host, other.campaign.id, "req-open-b");
+  const otherProgressId = progressIdFor(other.campaign.id);
+  const otherRecord = host.documents.peek(otherProgressId);
+  const otherData = structuredClone(otherRecord.data);
+  otherData.nodes.push({
+    turnId: opened.turnId,
+    parentId: otherOpened.turnId,
+    kind: "act",
+    requestId: "req-foreign-node",
+    requestHash: "a".repeat(64),
+    versionKey: "0123456789abcdef0123456789abcdef",
+    storyPoint: 2,
+    recap: "Recap.",
+    createdAt: "2026-12-15T00:00:00.000Z",
+    schemaVersion: SAVE_VERSION,
+    rulesVersion: SAVE_VERSION,
+    offeredCheckId: null,
+    revealedCheckId: null,
+    chapterEnd: null,
+  });
+  await host.documents.store.update({
+    id: otherProgressId,
+    packageId: "tavola",
+    expectedRevision: otherRecord.revision,
+    name: otherRecord.name,
+    description: otherRecord.description,
+    data: otherData,
+    updatedAt: otherRecord.updatedAt,
+  });
+
+  // A Turn whose body is missing from the store is also rejected.
   const act = await commitAct(host, campaignId, "req-missing-body", opened.requestId, {
     kind: "do",
     text: "Ask about the ferry.",
   });
   const actRecord = host.documents.peek(act.turnId);
   await host.documents.store.remove("tavola", act.turnId, actRecord.revision);
+
+  // All setup writes are done. Trigger first-touch recovery, then count only
+  // the writes the rejections cause.
+  const firstRead = await host.invoke("GET", base);
+  assert.equal(firstRead.status, 200, JSON.stringify(firstRead.body));
   host.documents.resetCalls();
-  const actBase = `/campaigns/${campaignId}/turns/${act.turnId}/feedback`;
-  const missing = await host.invoke("PATCH", actBase, {
+
+  // The seeded node is indexed in the target campaign and the Turn body
+  // loads (the GET above returned 200), so the foreign rejection below can
+  // only come from the Turn ownership check.
+  const seededNodes = host.documents.peek(otherProgressId).data.nodes;
+  assert.ok(
+    seededNodes.some((node) => node.turnId === opened.turnId),
+    "the foreign turn id is indexed in the target campaign",
+  );
+
+  const noProgress = await host.invoke(
+    "PATCH",
+    `/campaigns/${draft.campaign.id}/turns/${opened.turnId}/feedback`,
+    { rating: "up", note: "No progress.", expectedFeedbackRevision: null },
+  );
+  assert.equal(noProgress.status, 404, JSON.stringify(noProgress.body));
+  assert.equal(noProgress.body.error, ROUTE_ERROR_CODES.notFound);
+
+  // The ownership check rejects the foreign-owned Turn even though it is
+  // indexed in the target campaign and its body loads.
+  const foreign = await host.invoke(
+    "PATCH",
+    `/campaigns/${other.campaign.id}/turns/${opened.turnId}/feedback`,
+    { rating: "up", note: "Foreign.", expectedFeedbackRevision: null },
+  );
+  assert.equal(foreign.status, 404, JSON.stringify(foreign.body));
+  assert.equal(foreign.body.error, ROUTE_ERROR_CODES.notFound);
+  assert.deepEqual(storedAnnotations(host, other.campaign.id), []);
+
+  const missing = await host.invoke("PATCH", `/campaigns/${campaignId}/turns/${act.turnId}/feedback`, {
     rating: "up",
     note: "Missing.",
     expectedFeedbackRevision: null,
@@ -961,7 +1037,7 @@ test("feedback PATCH rejects a foreign Turn and an unreadable Turn with no annot
   assert.equal(missing.status, 404, JSON.stringify(missing.body));
   assert.equal(missing.body.error, ROUTE_ERROR_CODES.notFound);
 
-  // No annotation write happened for either rejection.
+  // No annotation write happened for any rejection.
   assert.deepEqual(writeCounts(host.documents), { create: 0, update: 0, remove: 0 });
   assert.deepEqual(storedAnnotations(host, campaignId), []);
 });
