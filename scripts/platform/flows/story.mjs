@@ -2761,9 +2761,15 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
   // A failed correction keeps the old label, shows a local error for the
   // targeted quote, and returns focus to the label. The proof fails one
   // PATCH at the browser route level without changing production behavior.
+  // The handler aborts the first PATCH only. It never unroutes itself:
+  // unroute inside a running handler makes Playwright continue that same
+  // route, which skips the abort and throws "Route is already handled".
+  // The segment unroutes after the assertions below, when no request is in
+  // flight.
+  let failedPatch = false;
   const failHandler = async (route) => {
-    if (route.request().method() === "PATCH") {
-      await page.unroute("**/turns/*/speaker-labels", failHandler);
+    if (!failedPatch && route.request().method() === "PATCH") {
+      failedPatch = true;
       await route.abort();
     } else {
       await route.continue();
@@ -2800,6 +2806,7 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
     10_000,
     "focus returned to the label after a failed correction",
   );
+  await page.unroute("**/turns/*/speaker-labels", failHandler);
 
   // Reload: the correction persists from the server and the stored ready
   // labels need no new speaker call.

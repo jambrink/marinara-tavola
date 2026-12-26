@@ -277,8 +277,18 @@ export async function runBeta9Step(ctx) {
   assert.equal(dueTurnResponse.status, 200, "due correction turn status");
   assert.deepEqual(
     dueTurnResponse.json?.turn?.correction,
-    { edits: [{ kind: "fact", id: factId, fields: ["due"] }] },
-    "public correction view lists the due edit",
+    {
+      edits: [
+        {
+          kind: "fact",
+          id: factId,
+          fields: ["due"],
+          recordLabel: "Fact",
+          values: [{ field: "due", label: "Due", text: "Day 3, night" }],
+        },
+      ],
+    },
+    "public correction view lists the due edit with its new value",
   );
   assert.deepEqual(
     dueCorrectionDetail.headTurn?.stateAfter?.facts?.find((fact) => fact.id === factId)?.due,

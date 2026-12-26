@@ -10,7 +10,7 @@ import {
 import {
   NO_SPEAKER_CORRECTION,
   reduceSpeakerCorrectionResponse,
-  reduceSpeakerLabelsResponse,
+  reduceSpeakerEpochResponse,
   speakerCorrectionStarted,
   speakerCorrectionChoices,
   speakerLabelOffersRetry,
@@ -94,19 +94,12 @@ export function useSpeakerLabels(options: {
   announceRef.current = onAnnounce;
   const correctionsRef = useRef<SpeakerCorrectionCoordinator | null>(null);
 
-  // Applies a response only when it names the currently displayed Turn in the
-  // current epoch. Stale responses leave the state untouched.
-  const applyResponse = (response: SpeakerLabelsResponse) => {
-    setState((previous) => {
-      const current = currentRef.current;
-      const base = {
-        turnId: previous.key === current.key ? current.turnId : null,
-        labels: previous.key === current.key ? previous.view : null,
-      };
-      const next = reduceSpeakerLabelsResponse(base, response);
-      if (next.labels === base.labels) return previous;
-      return { key: current.key, view: next.labels };
-    });
+  // Applies a response only inside the epoch that started the request and
+  // only when it names the currently displayed Turn. Stale responses leave
+  // the state untouched. The epoch reducer is pure, so the first-response
+  // path from the empty initial state is unit tested.
+  const applyResponse = (key: string, response: SpeakerLabelsResponse) => {
+    setState((previous) => reduceSpeakerEpochResponse(previous, currentRef.current, key, response));
   };
 
   // Applies a settled correction response through the targeted-quote reducer,
@@ -166,7 +159,7 @@ export function useSpeakerLabels(options: {
       getStatus: (signal) => getTurnSpeakerLabels(targetCampaignId, targetTurnId, signal),
       onResponse: (response) => {
         if (currentRef.current.key !== key) return;
-        applyResponse(response);
+        applyResponse(key, response);
       },
       onRecovery: () => {
         if (currentRef.current.key !== key || !currentRef.current.enabled) return;
@@ -193,7 +186,7 @@ export function useSpeakerLabels(options: {
     ensureTurnSpeakerLabels(campaignId, turnId, {}, controller.signal)
       .then((response) => {
         if (controller.signal.aborted || currentRef.current.key !== key) return;
-        applyResponse(response);
+        applyResponse(key, response);
         if (response.labels.status === "pending") startPoll(key);
       })
       .catch(() => {
@@ -251,7 +244,7 @@ export function useSpeakerLabels(options: {
       .then((response) => {
         if (controller.signal.aborted || currentRef.current.key !== key) return;
         actionControllerRef.current = null;
-        applyResponse(response);
+        applyResponse(key, response);
         if (response.labels.status === "pending") setTimedOut(true);
         else setTimedOut(false);
       })
@@ -275,7 +268,7 @@ export function useSpeakerLabels(options: {
       .then((response) => {
         if (controller.signal.aborted || currentRef.current.key !== key) return;
         actionControllerRef.current = null;
-        applyResponse(response);
+        applyResponse(key, response);
         if (response.labels.status === "pending") startPoll(key);
       })
       .catch(() => {

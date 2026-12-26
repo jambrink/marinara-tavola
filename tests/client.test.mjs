@@ -338,6 +338,7 @@ import {
   clearSavedSpeakerConnectionEdit,
   labelledStoryParagraphs,
   reduceSpeakerCorrectionResponse,
+  reduceSpeakerEpochResponse,
   reduceSpeakerLabelsResponse,
   SPEAKER_LABEL_NOT_SPOKEN,
   SPEAKER_LABEL_NOT_SURE,
@@ -5375,6 +5376,78 @@ test("speaker label responses apply only to the currently displayed Turn", () =>
   );
   const none = { turnId: null, labels: null };
   assert.deepEqual(reduceSpeakerLabelsResponse(none, { turnId: "turn-a", labels: readyView }), none);
+});
+
+test("speaker epoch responses apply from the empty initial state and guard stale replies", () => {
+  const pendingView = {
+    status: "pending",
+    quotes: [],
+    reason: null,
+    failureCode: null,
+    retryAvailable: false,
+    busy: false,
+  };
+  const readyView = {
+    status: "ready",
+    quotes: [
+      { q: 1, speaker: "npc:1" },
+      { q: 2, speaker: "unknown" },
+      { q: 3, speaker: "narration" },
+    ],
+    reason: null,
+    failureCode: null,
+    retryAvailable: false,
+    busy: false,
+  };
+  const epochKey = "camp\u0000turn-a\u0000conn-1";
+  const current = { key: epochKey, turnId: "turn-a", enabled: true };
+  // The hook starts from this exact initial state. The first ensure response
+  // must apply: a pending view that never reaches the state would keep the
+  // display at plain prose forever, which is the regression this test guards.
+  const initial = { key: "", view: null };
+  const afterEnsure = reduceSpeakerEpochResponse(initial, current, epochKey, {
+    turnId: "turn-a",
+    labels: pendingView,
+  });
+  assert.deepEqual(afterEnsure, { key: epochKey, view: pendingView });
+  // The later ready status replaces the pending view inside the same epoch.
+  const afterReady = reduceSpeakerEpochResponse(afterEnsure, current, epochKey, {
+    turnId: "turn-a",
+    labels: readyView,
+  });
+  assert.deepEqual(afterReady, { key: epochKey, view: readyView });
+  // A late reply for an old Turn never labels the newly displayed Turn.
+  const switched = { key: "camp\u0000turn-b\u0000conn-1", turnId: "turn-b", enabled: true };
+  assert.equal(
+    reduceSpeakerEpochResponse(afterReady, switched, switched.key, {
+      turnId: "turn-a",
+      labels: readyView,
+    }),
+    afterReady,
+  );
+  // A response from an earlier epoch never overwrites the current epoch.
+  assert.equal(
+    reduceSpeakerEpochResponse(afterReady, current, "camp\u0000turn-a\u0000conn-0", {
+      turnId: "turn-a",
+      labels: readyView,
+    }),
+    afterReady,
+  );
+  // Disabled inputs (Off, inactive tab, no Turn) leave the state untouched.
+  assert.equal(
+    reduceSpeakerEpochResponse(afterReady, { ...current, enabled: false }, epochKey, {
+      turnId: "turn-a",
+      labels: readyView,
+    }),
+    afterReady,
+  );
+  assert.equal(
+    reduceSpeakerEpochResponse(afterReady, { ...current, turnId: null }, epochKey, {
+      turnId: "turn-a",
+      labels: readyView,
+    }),
+    afterReady,
+  );
 });
 
 test("speaker correction state tracks each quote independently", () => {

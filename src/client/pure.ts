@@ -1572,6 +1572,40 @@ export function reduceSpeakerLabelsResponse(
   return { turnId: current.turnId, labels: response.labels };
 }
 
+export interface SpeakerLabelEpochState {
+  key: string;
+  view: PublicSpeakerLabelView | null;
+}
+
+export interface SpeakerLabelEpochCurrent {
+  key: string;
+  turnId: string | null;
+  enabled: boolean;
+}
+
+// Applies one label response to the displayed epoch state. The response
+// applies only inside the epoch that started the request, while labels stay
+// enabled, and only when it names the currently displayed Turn. The first
+// response of an epoch applies from the empty initial state, so a pending
+// ensure and its later ready status both reach the display. Stale Turn
+// responses, responses from an earlier epoch, and disabled inputs leave the
+// state untouched.
+export function reduceSpeakerEpochResponse(
+  previous: SpeakerLabelEpochState,
+  current: SpeakerLabelEpochCurrent,
+  key: string,
+  response: SpeakerLabelsResponse,
+): SpeakerLabelEpochState {
+  if (current.key !== key || !current.enabled || current.turnId === null) return previous;
+  const base = {
+    turnId: current.turnId,
+    labels: previous.key === current.key ? previous.view : null,
+  };
+  const next = reduceSpeakerLabelsResponse(base, response);
+  if (next.labels === base.labels) return previous;
+  return { key: current.key, view: next.labels };
+}
+
 // Applies a settled correction response to the displayed label view. Only the
 // targeted quote row from the response replaces the displayed row; every other
 // row keeps its current display value. Concurrent different-quote corrections

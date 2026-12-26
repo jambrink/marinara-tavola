@@ -549,8 +549,14 @@ export async function runHistoryStep(ctx) {
   assertNoHiddenKeys(siblingGm.turn.stateAfter?.pendingCheck, HIDDEN_CHECK_KEYS, "sibling GM pending check");
 
   // Turn notes annotate the exact selected Turn, including an inactive
-  // regenerated version. Every operation here makes no provider call.
+  // regenerated version. In this graph the original target is a parent on the
+  // old branch, so it has no path entry. The Versions control is the real
+  // control that reaches it: it moves the head to that exact Turn, and the
+  // head move selects and loads it. Every operation here makes no provider
+  // call.
   const callsBeforeHistoryNotes = provider.totalCalls();
+  const historyNotes = element.locator('[data-testid="turn-notes"]');
+  await historyNotes.waitFor({ state: "visible", timeout: 15_000 });
   const historyNotesOrder = await element
     .locator('[data-testid="history-selected-turn"]')
     .evaluate((bodyNode) => {
@@ -573,29 +579,49 @@ export async function runHistoryStep(ctx) {
     "sibling starts with no note",
   );
 
-  // Select the inactive original version and annotate that exact Turn. The
-  // wait uses the target's own prose because the sibling shares its action
-  // text.
-  const targetEntryAgain = element.locator(`[data-testid="history-entry-${targetTurnId}"]`).first();
-  await targetEntryAgain.click();
+  // The inactive target has no path entry in this graph, so the segment
+  // reaches it through the Versions head-move control. Both facts are
+  // asserted so the segment cannot silently select the wrong Turn.
+  assert.equal(
+    await element.locator(`[data-testid="history-entry-${targetTurnId}"]`).count(),
+    0,
+    "the original target has no path entry while the sibling is head",
+  );
+  const targetVersionButton = element.locator(
+    `[data-testid="history-previous-version"][data-turn-id="${targetTurnId}"]`,
+  );
+  const siblingVersionButton = element.locator(
+    `[data-testid="history-previous-version"][data-turn-id="${siblingTurnId}"]`,
+  );
+  await ui.waitEnabled(targetVersionButton, "Previous version control for the target is enabled");
+
+  // Move the head to the original target. The head move selects and loads
+  // that exact Turn, proven by the stored head id and the target's own prose.
+  await targetVersionButton.click();
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === targetTurnId && detail.progress?.inflightJobId === null,
+    "target head for turn notes",
+  );
   await element
     .locator('[data-testid="history-turn-story"]')
     .filter({ hasText: "At the foot of the tower stair" })
     .waitFor({ state: "visible", timeout: 15_000 });
   const targetNotesUp = element.locator('[data-testid="turn-notes-up"]');
   await ui.waitEnabled(targetNotesUp, "target Thumbs up is enabled");
-  assert.equal(await targetNotesUp.getAttribute("aria-pressed"), "false", "inactive version starts unrated");
+  assert.equal(await targetNotesUp.getAttribute("aria-pressed"), "false", "original version starts unrated");
   await element.locator('[data-testid="turn-notes-down"]').click();
   await waitForCondition(
     async () =>
       (await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed")) === "true",
     10_000,
-    "inactive version rated down",
+    "original version rated down",
   );
   await element.locator('[data-testid="turn-notes-open"]').click();
   const historyNoteText = element.locator('[data-testid="turn-notes-text"]');
   await historyNoteText.waitFor({ state: "visible", timeout: 10_000 });
-  const historyNoteValue = "Note on the inactive version.";
+  const historyNoteValue = "Note on the original version.";
   await historyNoteText.fill(historyNoteValue);
   await element.locator('[data-testid="turn-notes-save"]').click();
   await waitForCondition(
@@ -608,9 +634,30 @@ export async function runHistoryStep(ctx) {
   );
   await element.locator('[data-testid="turn-notes-cancel"]').click();
 
-  // Switch back to the sibling: it keeps no annotation. The note stays with
-  // its exact Turn id.
-  await siblingEntry.click();
+  // The stored annotation belongs to the target Turn id alone. The API checks
+  // are independent of which Turn the UI has selected.
+  const targetFeedback = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}/feedback`,
+  );
+  assert.equal(targetFeedback.status, 200, "target feedback status");
+  assert.equal(targetFeedback.json?.feedback?.rating, "down", "target feedback rating stored");
+  assert.equal(targetFeedback.json?.feedback?.note, historyNoteValue, "target feedback note stored");
+  const siblingFeedback = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(siblingTurnId)}/feedback`,
+  );
+  assert.equal(siblingFeedback.status, 200, "sibling feedback status");
+  assert.equal(siblingFeedback.json?.feedback, null, "sibling feedback stays null");
+
+  // Move the head back to the sibling through its Versions control. The
+  // sibling must show no annotation: the note stayed with its exact Turn id.
+  await ui.waitEnabled(siblingVersionButton, "Previous version control for the sibling is enabled");
+  await siblingVersionButton.click();
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === siblingTurnId && detail.progress?.inflightJobId === null,
+    "sibling head restored for turn notes",
+  );
   await element
     .locator('[data-testid="history-turn-story"]')
     .filter({ hasText: "The tower stair is cold under your hand." })
@@ -618,10 +665,23 @@ export async function runHistoryStep(ctx) {
   const siblingUpAgain = element.locator('[data-testid="turn-notes-up"]');
   await ui.waitEnabled(siblingUpAgain, "sibling Thumbs up re-enabled");
   assert.equal(await siblingUpAgain.getAttribute("aria-pressed"), "false", "sibling keeps no rating");
+  assert.equal(
+    await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed"),
+    "false",
+    "sibling keeps no down rating",
+  );
   assert.equal(await element.locator('[data-testid="turn-notes-note"]').count(), 0, "sibling keeps no note");
 
-  // Selecting the inactive version again shows its own annotation.
-  await targetEntryAgain.click();
+  // Move back to the original target: its own annotation returns with its
+  // Turn id.
+  await ui.waitEnabled(targetVersionButton, "Previous version control for the target is enabled again");
+  await targetVersionButton.click();
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === targetTurnId && detail.progress?.inflightJobId === null,
+    "target head again for turn notes",
+  );
   await element
     .locator('[data-testid="history-turn-story"]')
     .filter({ hasText: "At the foot of the tower stair" })
@@ -630,17 +690,18 @@ export async function runHistoryStep(ctx) {
   await waitForCondition(
     async () => (await targetDownAgain.getAttribute("aria-pressed")) === "true",
     15_000,
-    "inactive version rating returned",
+    "original version rating returned",
   );
   const targetNoteAgain = element.locator('[data-testid="turn-notes-note"]');
   await targetNoteAgain.waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(
     (await targetNoteAgain.textContent()) ?? "",
     historyNoteValue,
-    "inactive version note returned",
+    "original version note returned",
   );
 
-  // Clean up so later steps see no annotation, then prove zero provider calls.
+  // Clean up on the target so later steps see no annotation, then restore the
+  // sibling head that the later version and save-point steps expect.
   await element.locator('[data-testid="turn-notes-delete"]').click();
   const historyConfirmDelete = element.locator('[data-testid="turn-notes-delete-confirm"]');
   await historyConfirmDelete.waitFor({ state: "visible", timeout: 10_000 });
@@ -662,10 +723,28 @@ export async function runHistoryStep(ctx) {
     10_000,
     "history rating cleared",
   );
+  const clearedFeedback = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}/feedback`,
+  );
+  assert.equal(clearedFeedback.status, 200, "cleared target feedback status");
+  assert.equal(clearedFeedback.json?.feedback, null, "target feedback cleared after cleanup");
+
+  await ui.waitEnabled(siblingVersionButton, "Previous version control for the sibling is enabled again");
+  await siblingVersionButton.click();
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === siblingTurnId && detail.progress?.inflightJobId === null,
+    "sibling head restored after turn notes",
+  );
+  await element
+    .locator('[data-testid="history-turn-story"]')
+    .filter({ hasText: "The tower stair is cold under your hand." })
+    .waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(
     provider.totalCalls(),
     callsBeforeHistoryNotes,
-    "history note operations made no provider call",
+    "history note operations and head moves made no provider call",
   );
 
   const openingEntry = element.locator(`[data-testid="history-entry-${openingTurnId}"]`).first();
