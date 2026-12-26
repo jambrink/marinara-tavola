@@ -915,6 +915,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
       inflight: null,
       interrupted: [],
       turnLost: null,
+      turnAnnotations: [],
     },
     createdAt: NOW,
     updatedAt: NOW,

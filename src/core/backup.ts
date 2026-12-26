@@ -3,6 +3,7 @@ import {
   checkTurnDocumentBudget,
   removedResolvedPressureIds,
 } from "./budget.ts";
+import type { TurnAnnotation } from "./annotations.ts";
 import {
   isValidCampaignId,
   isValidCampaignSeed,
@@ -41,6 +42,7 @@ export interface BackupProgress {
   schemaVersion: typeof PROGRESS_SCHEMA_VERSION;
   headTurnId: string | null;
   nodes: ProgressNode[];
+  turnAnnotations: TurnAnnotation[];
 }
 
 export interface BackupEnvelope {
@@ -80,7 +82,7 @@ export interface RemappedBackup {
 }
 
 const ENVELOPE_KEYS = ["format", "formatVersion", "exportedAt", "campaign", "progress", "turns"] as const;
-const PROGRESS_ENVELOPE_KEYS = ["schemaVersion", "headTurnId", "nodes"] as const;
+const PROGRESS_ENVELOPE_KEYS = ["schemaVersion", "headTurnId", "nodes", "turnAnnotations"] as const;
 
 function cloneValue<T>(value: T): T {
   if (Array.isArray(value)) return value.map((entry) => cloneValue(entry)) as T;
@@ -101,6 +103,7 @@ export function buildBackupEnvelope(input: BuildBackupInput): BackupEnvelope {
   campaign.narratorConnectionId = null;
   campaign.recordsConnectionId = null;
   campaign.planConnectionId = null;
+  campaign.speakerConnectionId = null;
   campaign.lifecycle = "ready";
   const nodes: ProgressNode[] = [];
   for (const node of input.progress?.nodes ?? []) {
@@ -116,6 +119,7 @@ export function buildBackupEnvelope(input: BuildBackupInput): BackupEnvelope {
       schemaVersion: PROGRESS_SCHEMA_VERSION,
       headTurnId: input.progress?.headTurnId ?? null,
       nodes,
+      turnAnnotations: input.progress === null ? [] : cloneValue(input.progress.turnAnnotations),
     },
     turns: input.turns.map((turn) => cloneValue(turn)),
   };
@@ -269,6 +273,13 @@ export function validateBackupEnvelope(
             "A backup campaign cannot include a Planning connection id.",
           );
         }
+        if (campaign.speakerConnectionId !== null) {
+          add(
+            "campaign.speakerConnectionId",
+            "backup.connection_id",
+            "A backup campaign cannot include a Speaker labels connection id.",
+          );
+        }
       }
     }
   }
@@ -297,6 +308,7 @@ export function validateBackupEnvelope(
             inflight: null,
             interrupted: [],
             turnLost: null,
+            turnAnnotations: rawProgress.turnAnnotations,
           },
           { errorLimit: remainingErrors() },
         );
@@ -308,6 +320,7 @@ export function validateBackupEnvelope(
             schemaVersion: PROGRESS_SCHEMA_VERSION,
             headTurnId: progressDoc.headTurnId,
             nodes: progressDoc.nodes,
+            turnAnnotations: progressDoc.turnAnnotations,
           };
         }
       }
@@ -455,6 +468,21 @@ export function validateBackupEnvelope(
         `campaign.chapterSavePointSkips[${index}]`,
         "backup.chapter_save_point_skip_turn",
         "A chapter save point skip must reference an indexed turn.",
+      );
+    }
+  });
+
+  // Rule 5b: every annotation must reference an indexed turn. This check runs
+  // here, not in the shared Progress validator, so an orphan annotation in an
+  // otherwise valid backup fails with this issue code instead of a generic
+  // progress error.
+  progressDoc.turnAnnotations.forEach((annotation, index) => {
+    if (errors.length >= BACKUP_ERROR_LIMIT) return;
+    if (!nodesByTurnId.has(annotation.turnId)) {
+      add(
+        `progress.turnAnnotations[${index}].turnId`,
+        "backup.annotation_turn",
+        "An annotation must reference an indexed turn.",
       );
     }
   });
@@ -1158,6 +1186,7 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
     narratorConnectionId: null,
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     seed,
     lifecycle: "importing",
     savePoints,
@@ -1193,6 +1222,11 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
       inflight: null,
       interrupted: [],
       turnLost: null,
+      turnAnnotations: value.progress.turnAnnotations.map((annotation) => ({
+        turnId: mapTurnId(annotation.turnId) as string,
+        ...(annotation.feedback !== undefined ? { feedback: cloneValue(annotation.feedback) } : {}),
+        ...(annotation.speaker !== undefined ? { speaker: cloneValue(annotation.speaker) } : {}),
+      })),
     };
   }
 

@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Core modules now hold single copies of limits, ID patterns, wire codes, and status predicates.
-- Server, parser, test, and build scripts now share common helpers. Prompt text, save version 14, and backup format 14 do not change.
+- Server, parser, test, and build scripts now share common helpers.
 - Server correction validation now counts Unicode code points like the other field validators. Client input length limits do not change.
 - Opening, act, regenerate, Roll, and Back off now check job capacity before they write the in-progress marker. When the server is full, a turn no longer leaves a stale marker.
 - Plan-family calls now use an 8,192-token output cap on a small known context that cannot keep an 8,000-token prompt budget with the 16,384 cap. A planning attempt can run on those models. Large and unknown contexts keep their current caps.
@@ -18,6 +18,11 @@
 - Correction receipts now show what changed. Each receipt lists the record name and the new value for each public field, for example `Ferryman: Summary: The ferryman now trusts the player.` Cleared fields show `None`. Scene day and part changes show as one time value. GM-only fields and pressure edits stay hidden behind the `GM records corrected` summary.
 - Strength and weakness now show as a bonus or penalty on the roll. A strength shows the base tier, the bonus, and the equation, for example `Risky roll, stealth +5: 9 + 5 = 14 (needs 11+) — Success`. A weakness shows the final tier, the penalty, and the raw-die target, for example `Risky roll, weak: brawling −5: 8 on d20 (needs 11+) — Miss`. The bonus changes only the display. The stored dice, total, target, bands, and odds stay the same.
 - The check panel no longer shows the miss text before a roll. The Success and Miss rows keep their whole percentages. The Decision and Narrator still use the miss text, and the story prose shows the miss outcome after the roll.
+- Progress now keeps a required `turnAnnotations` collection. Each record holds optional player feedback for one Turn: a thumbs up or down rating, a short note of at most 500 code points, and a revision counter. A record can also hold optional speaker label data. Backups carry the collection, and import refuses a record that names a Turn outside the backup.
+- Campaign now keeps a nullable `speakerConnectionId` field. Null means Speaker labels are off. Export clears the field, and import starts with it cleared.
+- Turn feedback now has a server API. GET and PATCH routes at `/campaigns/:id/turns/:turnId/feedback` read and write the rating and note for one Turn. Writes run under the campaign queue, merge only the feedback part, and make no model calls. A stale revision returns 409 with the current feedback. A repeat of the same value writes nothing.
+
+**Save compatibility:** This release uses save version 15 and backup format 15 only. Campaigns and backups from 0.3.0-beta.10 (save version 14) and all older versions are unsupported. Old campaigns appear as unsupported with a Remove action. Old backups are refused, and the import writes nothing. There is no migration. Existing 0.3.0-beta.10 campaigns cannot be carried into this release, and 0.3.0-beta.10 backups cannot be imported.
 
 ## 0.3.0-beta.10
 

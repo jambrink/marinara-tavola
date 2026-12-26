@@ -58,11 +58,13 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "GET /campaigns/:id/history",
       "GET /campaigns/:id/plans",
       "GET /campaigns/:id/turns/:turnId",
+      "GET /campaigns/:id/turns/:turnId/feedback",
       "GET /connections/:connectionId",
       "GET /jobs/:jobId",
       "GET /setup-jobs/:jobId",
       "PATCH /campaigns/:id",
       "PATCH /campaigns/:id/save-points/:savePointId",
+      "PATCH /campaigns/:id/turns/:turnId/feedback",
       "POST /campaigns",
       "POST /campaigns/:id/back-off",
       "POST /campaigns/:id/corrections",
@@ -503,6 +505,7 @@ test("recovery stops at a cyclic Progress read and leaves the head unchanged", a
     inflight: null,
     interrupted: [],
     turnLost: null,
+    turnAnnotations: [],
   };
   const record = {
     id: "tavola:progress:00000000-0000-4000-8000-000000000001",
@@ -559,4 +562,118 @@ test("recovery stops at a cyclic Progress read and leaves the head unchanged", a
   // repoint the campaign.
   assert.equal(writes.length, 1);
   assert.equal(writes[0].headTurnId, turnId("0a"));
+});
+
+test("recovery keeps turn annotations byte-for-byte through stale inflight and lost-node discovery", async () => {
+  const now = "2026-12-15T00:00:00.000Z";
+  const campaignId = "tavola:campaign:00000000-0000-4000-8000-000000000001";
+  const turnId = (suffix) => `tavola:turn:00000000-0000-4000-8000-0000000000${suffix}`;
+  const node = (suffix, parentId, kind = "act") => ({
+    turnId: turnId(suffix),
+    parentId,
+    kind,
+    requestId: `req-0000000000${suffix}`,
+    requestHash: "a".repeat(64),
+    versionKey: "0123456789abcdef0123456789abcdef",
+    storyPoint: 1,
+    recap: "Recap.",
+    createdAt: now,
+    schemaVersion: SAVE_VERSION,
+    rulesVersion: SAVE_VERSION,
+    offeredCheckId: null,
+    revealedCheckId: null,
+    chapterEnd: null,
+  });
+  const annotations = [
+    {
+      turnId: turnId("0a"),
+      feedback: { rating: "up", note: "Line one.\nLine two \u{1F31F}", feedbackRevision: 4 },
+    },
+    {
+      turnId: turnId("0b"),
+      speaker: {
+        status: "ready",
+        quotes: [
+          { q: 1, speaker: "npc:1", origin: "model" },
+          { q: 2, speaker: "you", origin: "player" },
+        ],
+        failureCode: null,
+        updatedAt: now,
+      },
+    },
+  ];
+  const progress = {
+    schemaVersion: SAVE_VERSION,
+    campaignId,
+    headTurnId: turnId("0b"),
+    nodes: [node("0a", null, "opening"), node("0b", turnId("0a"))],
+    // A stale inflight marker for a Turn that was never indexed.
+    inflight: {
+      requestId: "req-stale-0001",
+      requestHash: "b".repeat(64),
+      turnId: turnId("0c"),
+      kind: "act",
+      parentId: turnId("0b"),
+      guardHeadTurnId: null,
+      regenerateTargetId: null,
+      startedAt: now,
+    },
+    interrupted: [],
+    turnLost: null,
+    turnAnnotations: annotations,
+  };
+  const record = {
+    id: "tavola:progress:00000000-0000-4000-8000-000000000001",
+    packageId: "tavola",
+    kind: "progress",
+    name: "Progress",
+    description: "",
+    data: progress,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const writes = [];
+  const removedTurnIds = [];
+  const store = {
+    async readProgress(id) {
+      assert.equal(id, campaignId);
+      return { ok: true, record, progress };
+    },
+    async readTurn(id) {
+      // The head Turn body is missing; its parent opening Turn loads.
+      if (id === turnId("0a")) return { ok: true, turn: { campaignId } };
+      return { ok: false, reason: "not_found" };
+    },
+    async updateProgress(next) {
+      writes.push(next);
+      return { ...record, data: next, revision: record.revision + 1 };
+    },
+    async removeTurnById(id) {
+      removedTurnIds.push(id);
+    },
+  };
+  const jobs = { liveTurnJob: () => null };
+  const outcome = await recoverCampaignProgress(
+    store,
+    jobs,
+    { id: campaignId, lifecycle: "ready" },
+    () => now,
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.changed, true);
+  assert.equal(writes.length, 1);
+  const written = writes[0];
+  // The stale marker clears, the unindexed inflight Turn removal is attempted,
+  // and the missing head body marks its node lost and moves the head back.
+  assert.equal(written.inflight, null);
+  assert.deepEqual(removedTurnIds, [turnId("0c")]);
+  assert.equal(written.interrupted.length, 1);
+  assert.equal(written.interrupted[0].requestId, "req-stale-0001");
+  assert.equal(written.nodes[1].lost, true);
+  assert.equal(written.headTurnId, turnId("0a"));
+  // Both annotation parts survive the clone and the transform byte-for-byte.
+  assert.deepEqual(written.turnAnnotations, annotations);
+  assert.equal(JSON.stringify(written.turnAnnotations), JSON.stringify(annotations));
 });

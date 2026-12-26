@@ -284,6 +284,7 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     contentBoundaries: "",
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     openingPlan: "",
     storeRawModelOutput: true,
     traits: null,
@@ -405,6 +406,7 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
     inflight: null,
     interrupted: [],
     turnLost: null,
+    turnAnnotations: [],
   };
   assert.equal(validateProgressDocument(progress).ok, true);
 });
@@ -1221,6 +1223,7 @@ function progressDocWith(nodes, headTurnId) {
     inflight: null,
     interrupted: [],
     turnLost: null,
+    turnAnnotations: [],
   };
 }
 
@@ -1266,4 +1269,190 @@ test("progress validation rejects parent cycles and accepts deep acyclic chains"
   const deepResult = validateProgressDocument(progressDocWith(deepCycle, turnId(depth)));
   assert.equal(deepResult.ok, false);
   assert.ok(deepResult.errors.some((entry) => entry.code === "parentId.cycle"));
+});
+
+test("progress validation requires turnAnnotations and enforces its shared structural rules", () => {
+  const turnId = (index) => `tavola:turn:00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  const opening = progressNodeAt(1, null, "opening");
+  const act2 = progressNodeAt(2, turnId(1), "act");
+  const base = () => progressDocWith([opening, act2], turnId(2));
+  const feedbackOf = (overrides = {}) => ({
+    rating: "up",
+    note: null,
+    feedbackRevision: 1,
+    ...overrides,
+  });
+
+  // A missing or non-array collection is invalid and is never defaulted.
+  const missing = base();
+  delete missing.turnAnnotations;
+  const missingResult = validateProgressDocument(missing);
+  assert.equal(missingResult.ok, false);
+  assert.ok(missingResult.errors.some((entry) => entry.code === "turnAnnotations.type"));
+  assert.equal(validateProgressDocument({ ...base(), turnAnnotations: null }).ok, false);
+  assert.equal(validateProgressDocument({ ...base(), turnAnnotations: {} }).ok, false);
+
+  // A valid collection with both parts round-trips through deep-parsed copies.
+  const note = "Line one.\nLine two \u{1F31F}";
+  const feedback = { rating: "down", note, feedbackRevision: 3 };
+  const speaker = {
+    status: "ready",
+    quotes: [
+      { q: 1, speaker: "npc:1", origin: "model" },
+      { q: 2, speaker: "you", origin: "player" },
+    ],
+    failureCode: null,
+    updatedAt: NOW,
+  };
+  const validResult = validateProgressDocument({
+    ...base(),
+    turnAnnotations: [
+      { turnId: turnId(1), feedback },
+      { turnId: turnId(2), speaker },
+    ],
+  });
+  assert.equal(validResult.ok, true, JSON.stringify(validResult.errors));
+  assert.deepEqual(validResult.value.turnAnnotations, [
+    { turnId: turnId(1), feedback },
+    { turnId: turnId(2), speaker },
+  ]);
+  assert.notEqual(validResult.value.turnAnnotations[0].feedback, feedback);
+  assert.notEqual(validResult.value.turnAnnotations[1].speaker.quotes, speaker.quotes);
+  assert.notEqual(validResult.value.turnAnnotations[1].speaker.quotes[0], speaker.quotes[0]);
+
+  // A stored feedback object with both values null is invalid.
+  const bothNullResult = validateProgressDocument({
+    ...base(),
+    turnAnnotations: [{ turnId: turnId(1), feedback: { rating: null, note: null, feedbackRevision: 1 } }],
+  });
+  assert.equal(bothNullResult.ok, false);
+  assert.ok(bothNullResult.errors.some((entry) => entry.code === "feedback.empty"));
+
+  // Blank and over-limit notes are rejected without truncation.
+  assert.equal(
+    validateProgressDocument({
+      ...base(),
+      turnAnnotations: [{ turnId: turnId(1), feedback: feedbackOf({ note: "   " }) }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateProgressDocument({
+      ...base(),
+      turnAnnotations: [{ turnId: turnId(1), feedback: feedbackOf({ note: "x".repeat(501) }) }],
+    }).ok,
+    false,
+  );
+  // 500 astral code points pass the code-point check but consume 1,000 UTF-16
+  // units of the shared canonical bound. The two units are intentional.
+  const astralNote = "\u{1F31F}".repeat(500);
+  assert.equal(astralNote.length, 1000);
+  assert.equal(
+    validateProgressDocument({
+      ...base(),
+      turnAnnotations: [{ turnId: turnId(1), feedback: feedbackOf({ note: astralNote }) }],
+    }).ok,
+    true,
+  );
+
+  // Duplicate ids, a record with neither part, and more records than nodes fail.
+  const duplicateResult = validateProgressDocument({
+    ...base(),
+    turnAnnotations: [
+      { turnId: turnId(1), feedback: feedbackOf() },
+      { turnId: turnId(1), feedback: feedbackOf({ rating: "down" }) },
+    ],
+  });
+  assert.equal(duplicateResult.ok, false);
+  assert.ok(duplicateResult.errors.some((entry) => entry.code === "turnId.duplicate"));
+  assert.equal(validateProgressDocument({ ...base(), turnAnnotations: [{ turnId: turnId(1) }] }).ok, false);
+  const tooManyResult = validateProgressDocument({
+    ...base(),
+    turnAnnotations: [
+      { turnId: turnId(1), feedback: feedbackOf() },
+      { turnId: turnId(2), feedback: feedbackOf() },
+      { turnId: turnId(3), feedback: feedbackOf() },
+    ],
+  });
+  assert.equal(tooManyResult.ok, false);
+  assert.ok(tooManyResult.errors.some((entry) => entry.code === "turnAnnotations.too_many"));
+
+  // Speaker structural rules: status and failure-code pairing, quote order,
+  // canonical tokens, and origins. Turn-aware coverage checks are not here.
+  const speakerOf = (overrides = {}) => ({
+    status: "ready",
+    quotes: [{ q: 1, speaker: "you", origin: "model" }],
+    failureCode: null,
+    updatedAt: NOW,
+    ...overrides,
+  });
+  const withSpeaker = (speakerValue) =>
+    validateProgressDocument({
+      ...base(),
+      turnAnnotations: [{ turnId: turnId(1), speaker: speakerValue }],
+    });
+  assert.equal(withSpeaker(speakerOf({ status: "failed", failureCode: "invalid_response" })).ok, false);
+  assert.equal(withSpeaker(speakerOf({ quotes: [] })).ok, false);
+  assert.equal(
+    withSpeaker(
+      speakerOf({
+        status: "failed",
+        quotes: [{ q: 1, speaker: "you", origin: "model" }],
+        failureCode: "invalid_response",
+      }),
+    ).ok,
+    false,
+  );
+  assert.equal(withSpeaker(speakerOf({ failureCode: "invalid_response" })).ok, false);
+  const badOrderResult = withSpeaker(
+    speakerOf({
+      quotes: [
+        { q: 2, speaker: "you", origin: "model" },
+        { q: 1, speaker: "npc:1", origin: "player" },
+      ],
+    }),
+  );
+  assert.equal(badOrderResult.ok, false);
+  assert.ok(badOrderResult.errors.some((entry) => entry.code === "q.order"));
+  assert.equal(withSpeaker(speakerOf({ quotes: [{ q: 1, speaker: "npc:1x", origin: "model" }] })).ok, false);
+  assert.equal(withSpeaker(speakerOf({ quotes: [{ q: 1, speaker: "you", origin: "system" }] })).ok, false);
+  assert.equal(withSpeaker(speakerOf({ updatedAt: "not a date" })).ok, false);
+  assert.equal(
+    withSpeaker({ status: "failed", quotes: [], failureCode: "prompt_capacity", updatedAt: NOW }).ok,
+    true,
+  );
+
+  // The shared canonical bound rejects an over-large collection and accepts
+  // one just under it. The count rule still caps records at nodes.length.
+  const chainOf = (count) => {
+    const nodes = [progressNodeAt(1, null, "opening")];
+    for (let index = 2; index <= count; index += 1) {
+      nodes.push(progressNodeAt(index, turnId(index - 1), "act"));
+    }
+    return nodes;
+  };
+  const annotationsFor = (nodes) =>
+    nodes.map((node) => ({
+      turnId: node.turnId,
+      feedback: feedbackOf({ note: "z".repeat(500) }),
+    }));
+  const underNodes = chainOf(400);
+  const underAnnotations = annotationsFor(underNodes);
+  assert.ok(canonicalJsonLength(underAnnotations) <= 262144);
+  assert.equal(
+    validateProgressDocument({
+      ...progressDocWith(underNodes, turnId(400)),
+      turnAnnotations: underAnnotations,
+    }).ok,
+    true,
+  );
+  const overNodes = chainOf(500);
+  const overAnnotations = annotationsFor(overNodes);
+  assert.ok(canonicalJsonLength(overAnnotations) > 262144);
+  const overResult = validateProgressDocument({
+    ...progressDocWith(overNodes, turnId(500)),
+    turnAnnotations: overAnnotations,
+  });
+  assert.equal(overResult.ok, false);
+  assert.ok(overResult.errors.some((entry) => entry.code === "turnAnnotations.too_large"));
 });

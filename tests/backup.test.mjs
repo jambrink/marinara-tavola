@@ -87,6 +87,7 @@ function campaignDoc() {
     contentBoundaries: "",
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     openingPlan: "Begin at the river dock.",
     storeRawModelOutput: true,
     traits: null,
@@ -314,6 +315,7 @@ function progressFor(turns) {
     inflight: null,
     interrupted: [],
     turnLost: null,
+    turnAnnotations: [],
   };
 }
 
@@ -2431,4 +2433,144 @@ test("backup import refuses thread cast bounds and unknown cast NPC ids", () => 
   ];
   const validated = validateBackupEnvelope(backupFor([valid]), { sha256 });
   assert.equal(validated.ok, true, JSON.stringify(validated));
+});
+
+test(`backup format ${SAVE_VERSION} round-trips turn annotations through core schema and backup paths alone`, () => {
+  // This file imports only core modules. The annotation collection validates
+  // and round-trips through Progress and backup paths with no feature route
+  // or UI import, which is the clean-removal shell property: removing the
+  // feature later leaves campaigns and backups loadable.
+  const { openingTurn, actTurn, rollTurn } = buildFixture();
+  const turns = [openingTurn, actTurn, rollTurn];
+  const note = "First line.\nSecond line with unicode \u{1F31F} and <b>markup</b>.";
+  const progress = progressFor(turns);
+  progress.turnAnnotations = [
+    { turnId: openingTurn.id, feedback: { rating: "up", note, feedbackRevision: 2 } },
+    {
+      turnId: actTurn.id,
+      feedback: { rating: "down", note: null, feedbackRevision: 1 },
+      speaker: {
+        status: "ready",
+        quotes: [{ q: 1, speaker: "npc:1", origin: "model" }],
+        failureCode: null,
+        updatedAt: NOW,
+      },
+    },
+  ];
+  const envelope = buildBackupEnvelope({
+    campaign: campaignDoc(),
+    progress,
+    turns,
+    exportedAt: NOW,
+  });
+  // The built envelope keeps every row and both parts.
+  assert.equal(envelope.progress.turnAnnotations.length, 2);
+  assert.deepEqual(envelope.progress.turnAnnotations[0].feedback, {
+    rating: "up",
+    note,
+    feedbackRevision: 2,
+  });
+
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  // The validated envelope value (construction 2) retains every row.
+  assert.deepEqual(validated.value.progress.turnAnnotations, envelope.progress.turnAnnotations);
+
+  // Construction 1 passes the raw field through with no default: an envelope
+  // that misses the field fails validation instead of silently dropping rows.
+  const missingField = structuredClone(envelope);
+  delete missingField.progress.turnAnnotations;
+  assert.equal(validateBackupEnvelope(missingField, { sha256 }).ok, false);
+
+  // Remap moves every annotation to the new Turn ids and keeps both parts.
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(700 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.equal(remapped.progress.turnAnnotations.length, 2);
+  assert.equal(remapped.progress.turnAnnotations[0].turnId, remapped.turns[0].id);
+  assert.equal(remapped.progress.turnAnnotations[1].turnId, remapped.turns[1].id);
+  assert.notEqual(remapped.progress.turnAnnotations[0].turnId, openingTurn.id);
+  assert.deepEqual(remapped.progress.turnAnnotations[0].feedback, {
+    rating: "up",
+    note,
+    feedbackRevision: 2,
+  });
+  assert.deepEqual(remapped.progress.turnAnnotations[1].speaker.quotes, [
+    { q: 1, speaker: "npc:1", origin: "model" },
+  ]);
+
+  // Re-export of the remapped values keeps the rows at the new ids.
+  const reexported = buildBackupEnvelope({
+    campaign: remapped.campaign,
+    progress: remapped.progress,
+    turns: remapped.turns,
+    exportedAt: NOW,
+  });
+  assert.deepEqual(reexported.progress.turnAnnotations, remapped.progress.turnAnnotations);
+});
+
+test(`backup format ${SAVE_VERSION} refuses an annotation that references an unindexed turn`, () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const envelope = backupFor([openingTurn, actTurn]);
+  envelope.progress.turnAnnotations = [
+    {
+      turnId: "tavola:turn:00000000-0000-4000-8000-000000000099",
+      feedback: { rating: "up", note: null, feedbackRevision: 1 },
+    },
+  ];
+  const result = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((entry) => entry.code === "backup.annotation_turn"),
+    JSON.stringify(result.errors),
+  );
+});
+
+test(`backup format ${SAVE_VERSION} emits an explicit empty annotation list for a draft with no Progress`, () => {
+  const envelope = buildBackupEnvelope({
+    campaign: campaignDoc(),
+    progress: null,
+    turns: [],
+    exportedAt: NOW,
+  });
+  assert.deepEqual(envelope.progress.turnAnnotations, []);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  assert.deepEqual(validated.value.progress.turnAnnotations, []);
+});
+
+test(`backup format ${SAVE_VERSION} clears the speaker connection on export, refuses a non-null id, and imports null`, () => {
+  const { openingTurn } = buildFixture();
+  const exported = buildBackupEnvelope({
+    campaign: { ...campaignDoc(), speakerConnectionId: "conn-speaker" },
+    progress: progressFor([openingTurn]),
+    turns: [openingTurn],
+    exportedAt: NOW,
+  });
+  assert.equal(exported.campaign.speakerConnectionId, null);
+
+  const envelope = backupFor([openingTurn]);
+  const badSpeaker = structuredClone(envelope);
+  badSpeaker.campaign.speakerConnectionId = "conn-speaker";
+  const badResult = validateBackupEnvelope(badSpeaker, { sha256 });
+  assert.equal(badResult.ok, false);
+  assert.ok(
+    badResult.errors.some(
+      (entry) => entry.path === "campaign.speakerConnectionId" && entry.code === "backup.connection_id",
+    ),
+    JSON.stringify(badResult.errors),
+  );
+
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(800 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.equal(remapped.campaign.speakerConnectionId, null);
 });

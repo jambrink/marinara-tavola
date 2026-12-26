@@ -1641,6 +1641,7 @@ export class TurnPipeline {
           inflight,
           interrupted: [],
           turnLost: null,
+          turnAnnotations: [],
         };
         await this.store.createProgress(newProgress, startedAt);
       } else {

@@ -1,4 +1,5 @@
 import { codePointsAtMost } from "./canonical.ts";
+import { validateTurnAnnotations, type TurnAnnotation } from "./annotations.ts";
 import {
   errorLimitOf,
   isBoundedValidation,
@@ -98,6 +99,7 @@ export interface Progress {
   inflight: ProgressInflight | null;
   interrupted: ProgressInterruptedEntry[];
   turnLost: ProgressTurnLost | null;
+  turnAnnotations: TurnAnnotation[];
 }
 
 export type ProgressValidationResult =
@@ -118,6 +120,7 @@ const PROGRESS_KEYS = [
   "inflight",
   "interrupted",
   "turnLost",
+  "turnAnnotations",
 ] as const;
 const NODE_KEYS = [
   "turnId",
@@ -388,6 +391,23 @@ export function validateProgressDocument(
     }
   }
 
+  // The shared annotation collection is required. A missing or non-array
+  // field is invalid and is never defaulted to an empty list.
+  let turnAnnotations: TurnAnnotation[] = [];
+  if (errors.length < errorLimit) {
+    const annotationsResult = validateTurnAnnotations(
+      input.turnAnnotations,
+      Array.isArray(input.nodes) ? input.nodes.length : 0,
+      "turnAnnotations",
+      { errorLimit: errorLimit - errors.length },
+    );
+    if (annotationsResult.ok) {
+      turnAnnotations = annotationsResult.value;
+    } else {
+      pushValidationIssues(errors, annotationsResult.errors, errorLimit);
+    }
+  }
+
   if (
     errors.length < errorLimit &&
     input.headTurnId !== null &&
@@ -578,6 +598,7 @@ export function validateProgressDocument(
       inflight,
       interrupted,
       turnLost,
+      turnAnnotations,
     },
   };
 }

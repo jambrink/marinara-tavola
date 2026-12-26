@@ -61,6 +61,14 @@ export const PITCH_HISTORY_LIMITS = Object.freeze({
   charactersMax: 262144,
 });
 
+// Shared bounds for the Progress turnAnnotations collection. The note limit
+// counts Unicode code points. The collection bound counts canonical JSON
+// UTF-16 units across every record and both optional parts.
+export const TURN_ANNOTATION_LIMITS = Object.freeze({
+  noteCodePointsMax: 500,
+  charactersMax: 262144,
+});
+
 export const PROBE_LIMITS = Object.freeze({
   recapMax: 300,
   closeHowMax: 200,

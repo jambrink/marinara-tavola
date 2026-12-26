@@ -78,6 +78,7 @@ function campaign(overrides = {}) {
     contentBoundaries: "No graphic harm.",
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     openingPlan: "A flooded quay where the lock guild holds the only key.",
     storeRawModelOutput: true,
     traits: null,

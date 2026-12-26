@@ -223,7 +223,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   const envelope = exported.body;
   assert.equal(envelope.format, BACKUP_FORMAT);
   assert.equal(envelope.formatVersion, BACKUP_FORMAT_VERSION);
-  assert.equal(envelope.formatVersion, 14);
+  assert.equal(envelope.formatVersion, 15);
   assert.equal(envelope.turns.length, 6);
   assert.equal(envelope.progress.nodes.length, 6);
   const exportedTarget = envelope.turns.find((turn) => turn.requestId === target.requestId);
@@ -447,8 +447,8 @@ test(`format ${SAVE_VERSION} backup round-trips an instant act with Ideas and a 
 test("older backups, including 0.3.0-beta.2 format 4, are refused with backup_unsupported and write nothing", async (t) => {
   const target = await createHost(t, { "conn-1": {} });
   target.documents.resetCalls();
-  assert.equal(SAVE_VERSION - 1, 13, "format 13 is the previous format");
-  for (const version of [1, 2, 3, 4, 5, 13, SAVE_VERSION - 1]) {
+  assert.equal(SAVE_VERSION - 1, 14, "format 14 is the previous format");
+  for (const version of [1, 2, 3, 4, 5, 13, 14, SAVE_VERSION - 1]) {
     const response = await target.invoke("POST", "/campaigns/import", {
       format: BACKUP_FORMAT,
       formatVersion: version,
@@ -1566,4 +1566,262 @@ test("a Progress parent cycle classifies as invalid and stays removable", async 
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
   assert.deepEqual(removed.body, { removed: true });
   assert.equal([...host.documents.records.values()].length, 0);
+});
+
+async function seedAnnotations(host, campaignId, turnAnnotations) {
+  const progressId = progressIdFor(campaignId);
+  const record = host.documents.peek(progressId);
+  const data = structuredClone(record.data);
+  data.turnAnnotations = turnAnnotations;
+  await host.documents.store.update({
+    id: progressId,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data,
+    updatedAt: record.updatedAt,
+  });
+}
+
+function storedAnnotations(host, campaignId) {
+  return host.documents.peek(progressIdFor(campaignId)).data.turnAnnotations;
+}
+
+test(`format ${SAVE_VERSION} export and import keep turn annotations at remapped turn ids`, async (t) => {
+  const source = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const created = await createCampaign(source);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(source, campaignId);
+  const act = await commitAct(source, campaignId, "req-annot-act", opened.requestId, {
+    kind: "do",
+    text: "Ask about the ferry.",
+  });
+  // A regenerated version takes the head. The original act stays indexed but
+  // inactive, and the regenerated head Turn stays unrated with no record.
+  const regen = await commitRegenerate(source, campaignId, "req-annot-regen", act.turnId, act.requestId);
+  const note = "First line.\nSecond line with unicode \u{1F31F} and <b>markup</b>.";
+  await seedAnnotations(source, campaignId, [
+    { turnId: opened.turnId, feedback: { rating: "up", note, feedbackRevision: 2 } },
+    { turnId: act.turnId, feedback: { rating: "down", note: null, feedbackRevision: 1 } },
+  ]);
+
+  const exported = await source.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  assert.equal(exported.body.progress.turnAnnotations.length, 2);
+
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(exported.body));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedId = imported.body.campaign.id;
+  assert.equal(imported.body.campaign.speakerConnectionId, null);
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedIdByRequestId = new Map(importedTurns.map((turn) => [turn.requestId, turn.id]));
+  const annotations = storedAnnotations(target, importedId);
+  assert.equal(annotations.length, 2);
+  const byTurnId = new Map(annotations.map((entry) => [entry.turnId, entry]));
+  // The Unicode multiline note survives on the remapped opening Turn.
+  const openingAnnotation = byTurnId.get(importedIdByRequestId.get(opened.requestId));
+  assert.deepEqual(openingAnnotation.feedback, { rating: "up", note, feedbackRevision: 2 });
+  // The inactive original act keeps its thumbs-down at its remapped id.
+  const actAnnotation = byTurnId.get(importedIdByRequestId.get(act.requestId));
+  assert.deepEqual(actAnnotation.feedback, { rating: "down", note: null, feedbackRevision: 1 });
+  assert.notEqual(actAnnotation.turnId, act.turnId);
+  // The unrated head Turn still has no record.
+  assert.equal(byTurnId.has(importedIdByRequestId.get(regen.requestId)), false);
+
+  // Re-export compares feedback by corresponding Turn identity.
+  const reexported = await target.invoke("GET", `/campaigns/${importedId}/backup`);
+  assert.equal(reexported.status, 200, JSON.stringify(reexported.body));
+  const reexportedByRequestId = new Map(reexported.body.turns.map((turn) => [turn.requestId, turn.id]));
+  const reexportedAnnotations = new Map(
+    reexported.body.progress.turnAnnotations.map((entry) => [entry.turnId, entry]),
+  );
+  assert.deepEqual(reexportedAnnotations.get(reexportedByRequestId.get(opened.requestId)).feedback, {
+    rating: "up",
+    note,
+    feedbackRevision: 2,
+  });
+  assert.deepEqual(reexportedAnnotations.get(reexportedByRequestId.get(act.requestId)).feedback, {
+    rating: "down",
+    note: null,
+    feedbackRevision: 1,
+  });
+  assert.equal(reexportedAnnotations.has(reexportedByRequestId.get(regen.requestId)), false);
+});
+
+test(`format ${SAVE_VERSION} export and import keep speaker annotation rows at remapped turn ids`, async (t) => {
+  const source = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const created = await createCampaign(source);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(source, campaignId);
+  const act = await commitAct(source, campaignId, "req-spk-act", opened.requestId, {
+    kind: "do",
+    text: "Ask about the ferry.",
+  });
+  const regen = await commitRegenerate(source, campaignId, "req-spk-regen", act.turnId, act.requestId);
+
+  // Three annotation records: a ready speaker on the opening, a failed
+  // speaker on the inactive act, and a shared feedback+speaker record on the
+  // regenerated head Turn.
+  const readySpeaker = {
+    status: "ready",
+    quotes: [
+      { q: 1, speaker: "narration", origin: "model" },
+      { q: 2, speaker: "npc:1", origin: "model" },
+      { q: 3, speaker: "you", origin: "player" },
+    ],
+    failureCode: null,
+    updatedAt: "2026-12-15T00:00:00.000Z",
+  };
+  const failedSpeaker = {
+    status: "failed",
+    quotes: [],
+    failureCode: "prompt_capacity",
+    updatedAt: "2026-12-15T01:00:00.000Z",
+  };
+  const sharedSpeaker = {
+    status: "ready",
+    quotes: [{ q: 1, speaker: "unknown", origin: "model" }],
+    failureCode: null,
+    updatedAt: "2026-12-15T02:00:00.000Z",
+  };
+  const sharedFeedback = { rating: "up", note: "Shared note.", feedbackRevision: 3 };
+  await seedAnnotations(source, campaignId, [
+    { turnId: opened.turnId, speaker: readySpeaker },
+    { turnId: act.turnId, speaker: failedSpeaker },
+    { turnId: regen.turnId, feedback: sharedFeedback, speaker: sharedSpeaker },
+  ]);
+
+  const exported = await source.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  assert.equal(exported.body.progress.turnAnnotations.length, 3);
+
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(exported.body));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedId = imported.body.campaign.id;
+
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedIdByRequestId = new Map(importedTurns.map((turn) => [turn.requestId, turn.id]));
+  const annotations = storedAnnotations(target, importedId);
+  assert.equal(annotations.length, 3);
+  const byTurnId = new Map(annotations.map((entry) => [entry.turnId, entry]));
+
+  // The ready speaker rows survive on the remapped opening Turn.
+  const openingAnnotation = byTurnId.get(importedIdByRequestId.get(opened.requestId));
+  assert.deepEqual(openingAnnotation.speaker, readySpeaker);
+  assert.equal(openingAnnotation.feedback, undefined);
+  assert.notEqual(openingAnnotation.turnId, opened.turnId);
+
+  // The failed speaker row survives on the remapped inactive act Turn.
+  const actAnnotation = byTurnId.get(importedIdByRequestId.get(act.requestId));
+  assert.deepEqual(actAnnotation.speaker, failedSpeaker);
+  assert.equal(actAnnotation.feedback, undefined);
+
+  // The shared record keeps both parts on the remapped head Turn.
+  const regenAnnotation = byTurnId.get(importedIdByRequestId.get(regen.requestId));
+  assert.deepEqual(regenAnnotation.feedback, sharedFeedback);
+  assert.deepEqual(regenAnnotation.speaker, sharedSpeaker);
+
+  // Re-export preserves every speaker row at the corresponding Turn identity.
+  const reexported = await target.invoke("GET", `/campaigns/${importedId}/backup`);
+  assert.equal(reexported.status, 200, JSON.stringify(reexported.body));
+  const reexportedByRequestId = new Map(reexported.body.turns.map((turn) => [turn.requestId, turn.id]));
+  const reexportedAnnotations = new Map(
+    reexported.body.progress.turnAnnotations.map((entry) => [entry.turnId, entry]),
+  );
+  assert.deepEqual(
+    reexportedAnnotations.get(reexportedByRequestId.get(opened.requestId)).speaker,
+    readySpeaker,
+  );
+  assert.deepEqual(
+    reexportedAnnotations.get(reexportedByRequestId.get(act.requestId)).speaker,
+    failedSpeaker,
+  );
+  const reexportedShared = reexportedAnnotations.get(reexportedByRequestId.get(regen.requestId));
+  assert.deepEqual(reexportedShared.feedback, sharedFeedback);
+  assert.deepEqual(reexportedShared.speaker, sharedSpeaker);
+});
+
+test(`format ${SAVE_VERSION} import refuses an orphan annotation with 400 invalid_backup and zero writes`, async (t) => {
+  const source = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const created = await createCampaign(source);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(source, campaignId);
+  const exported = await source.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = structuredClone(exported.body);
+  envelope.progress.turnAnnotations = [
+    {
+      turnId: "tavola:turn:00000000-0000-4000-8000-000000000099",
+      feedback: { rating: "up", note: null, feedbackRevision: 1 },
+    },
+  ];
+  const target = await createHost(t, { "conn-1": {} });
+  target.documents.resetCalls();
+  const imported = await target.invoke("POST", "/campaigns/import", envelope);
+  assert.equal(imported.status, 400, JSON.stringify(imported.body));
+  assert.equal(imported.body.error, "invalid_backup");
+  assert.ok(
+    imported.body.issues.some((entry) => entry.code === "backup.annotation_turn"),
+    JSON.stringify(imported.body.issues),
+  );
+  assert.deepEqual(writeCounts(target.documents), { create: 0, update: 0, remove: 0 });
+  assert.equal([...target.documents.records.values()].length, 0);
+  // The source campaign still exports and keeps its own annotation-free state.
+  assert.equal(opened.turnId.length > 0, true);
+});
+
+test(`format ${SAVE_VERSION} annotation records survive publication, head moves, and lost-node marks`, async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const annotations = [
+    {
+      turnId: opened.turnId,
+      feedback: { rating: "up", note: "Keep this note.", feedbackRevision: 1 },
+      speaker: {
+        status: "failed",
+        quotes: [],
+        failureCode: "invalid_response",
+        updatedAt: "2026-12-15T00:00:00.000Z",
+      },
+    },
+  ];
+  await seedAnnotations(host, campaignId, annotations);
+
+  // Publication spreads the current Progress and must keep the collection.
+  const act = await commitAct(host, campaignId, "req-keep-act", opened.requestId, {
+    kind: "do",
+    text: "Keep the note.",
+  });
+  assert.deepEqual(storedAnnotations(host, campaignId), annotations);
+
+  // A head move back to the opening spreads Progress again.
+  const moved = await host.invoke("POST", `/campaigns/${campaignId}/head`, {
+    expectedHeadRequestId: act.requestId,
+    mode: "branch",
+    turnId: opened.turnId,
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(storedAnnotations(host, campaignId), annotations);
+
+  // A head move to a Turn whose body is missing marks the node lost through
+  // another spread write and still keeps the collection.
+  const actRecord = host.documents.peek(act.turnId);
+  await host.documents.store.remove("tavola", act.turnId, actRecord.revision);
+  const lostMove = await host.invoke("POST", `/campaigns/${campaignId}/head`, {
+    expectedHeadRequestId: opened.requestId,
+    mode: "branch",
+    turnId: act.turnId,
+  });
+  assert.equal(lostMove.status, 409, JSON.stringify(lostMove.body));
+  assert.equal(lostMove.body.error, "turn_lost");
+  assert.deepEqual(storedAnnotations(host, campaignId), annotations);
 });

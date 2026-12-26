@@ -121,6 +121,16 @@ export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaSer
     wrap((request) => service.handleGetTurn(request.params?.id, request.params?.turnId, request.query)),
   );
   app.get(
+    "/campaigns/:id/turns/:turnId/feedback",
+    wrap((request) => service.handleGetTurnFeedback(request.params?.id, request.params?.turnId)),
+  );
+  app.patch(
+    "/campaigns/:id/turns/:turnId/feedback",
+    wrap((request) =>
+      service.handlePatchTurnFeedback(request.params?.id, request.params?.turnId, request.body),
+    ),
+  );
+  app.get(
     "/jobs/:jobId",
     wrap((request) => service.handleGetJob(request.params?.jobId)),
   );

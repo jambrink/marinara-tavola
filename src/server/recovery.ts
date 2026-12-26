@@ -45,6 +45,18 @@ function cloneProgress(progress: Progress): Progress {
     turnLost: progress.turnLost
       ? { at: progress.turnLost.at, lostTurnIds: [...progress.turnLost.lostTurnIds] }
       : null,
+    turnAnnotations: progress.turnAnnotations.map((annotation) => ({
+      turnId: annotation.turnId,
+      ...(annotation.feedback !== undefined ? { feedback: { ...annotation.feedback } } : {}),
+      ...(annotation.speaker !== undefined
+        ? {
+            speaker: {
+              ...annotation.speaker,
+              quotes: annotation.speaker.quotes.map((row) => ({ ...row })),
+            },
+          }
+        : {}),
+    })),
   };
 }
 

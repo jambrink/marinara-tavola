@@ -58,6 +58,7 @@ import {
 } from "./turns.ts";
 import { SetupJobService, type SetupJobManagerOptions } from "./setup-jobs.ts";
 import { plansView, turnGmView, turnView, type TurnView } from "./views.ts";
+import { getTurnFeedback, patchTurnFeedback, type TurnFeedbackHost } from "./turn-feedback.ts";
 
 export { PACKAGE_ID };
 export { REQUEST_ID_PATTERN };
@@ -1534,6 +1535,36 @@ export class TavolaService {
       if (query?.gm === "1") body.gm = turnGmView(turnRead.turn);
       return { status: 200, body };
     });
+  }
+
+  private async loadCampaignForFeedback(
+    campaignId: string,
+  ): Promise<{ ok: true; campaign: Campaign } | { ok: false; result: RouteResult }> {
+    const loaded = await this.loadCampaignForWrite(campaignId);
+    if (!loaded.ok) return loaded;
+    if (loaded.campaign.lifecycle === "importing") {
+      return { ok: false, result: campaignNotReady() };
+    }
+    const recovered = await this.recoverFirstTouchWithCampaign(loaded.campaign);
+    if (!recovered.ok) return { ok: false, result: recovered.result };
+    return { ok: true, campaign: loaded.campaign };
+  }
+
+  private turnFeedbackHost(): TurnFeedbackHost {
+    return {
+      store: this.store,
+      queue: this.queue,
+      nowIso: this.nowIso,
+      loadCampaign: (campaignId) => this.loadCampaignForFeedback(campaignId),
+    };
+  }
+
+  async handleGetTurnFeedback(campaignId: unknown, turnId: unknown): Promise<RouteResult> {
+    return getTurnFeedback(this.turnFeedbackHost(), campaignId, turnId);
+  }
+
+  async handlePatchTurnFeedback(campaignId: unknown, turnId: unknown, body: unknown): Promise<RouteResult> {
+    return patchTurnFeedback(this.turnFeedbackHost(), campaignId, turnId, body);
   }
 
   async handleExportCampaign(campaignId: unknown): Promise<RouteResult> {

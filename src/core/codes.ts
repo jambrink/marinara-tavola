@@ -163,6 +163,7 @@ export const INTERNAL_FAILURE_CODES: readonly string[] = Object.freeze([
 // - `unsupported_action`: handled by the client's `mapApiError` compatibility
 //   branch, but no current server route emits it.
 export const ROUTE_ERROR_CODES = Object.freeze({
+  annotationsFull: "annotations_full",
   backOffNotAllowed: "back_off_not_allowed",
   backupIncomplete: "backup_incomplete",
   backupInvalid: "backup_invalid",

@@ -111,6 +111,7 @@ export interface Campaign {
   contentBoundaries: string;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  speakerConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
   traits?: CampaignTraits | null;
@@ -681,6 +682,7 @@ export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
   narratorConnectionId?: string | null;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  speakerConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
   traits?: CampaignTraits | null;

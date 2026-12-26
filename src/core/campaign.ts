@@ -70,6 +70,7 @@ export interface Campaign {
   contentBoundaries: string;
   recordsConnectionId: string | null;
   planConnectionId: string | null;
+  speakerConnectionId: string | null;
   openingPlan: string;
   storeRawModelOutput: boolean;
   traits: CampaignTraits | null;
@@ -117,6 +118,7 @@ export interface CampaignPatchChange {
   narratorConnectionId?: string | null;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  speakerConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
   traits?: CampaignTraits | null;
@@ -148,6 +150,7 @@ const CAMPAIGN_KEYS = [
   "contentBoundaries",
   "recordsConnectionId",
   "planConnectionId",
+  "speakerConnectionId",
   "openingPlan",
   "storeRawModelOutput",
   "traits",
@@ -189,6 +192,7 @@ const PATCH_KEYS = [
   "narratorConnectionId",
   "recordsConnectionId",
   "planConnectionId",
+  "speakerConnectionId",
   "openingPlan",
   "storeRawModelOutput",
   "traits",
@@ -568,6 +572,7 @@ export function validateCampaignDocument(
   );
   validateConnectionId(input.recordsConnectionId, "recordsConnectionId", errors, "recordsConnectionId");
   validateConnectionId(input.planConnectionId, "planConnectionId", errors, "planConnectionId");
+  validateConnectionId(input.speakerConnectionId, "speakerConnectionId", errors, "speakerConnectionId");
   validateOptionalText(
     input.openingPlan,
     "openingPlan",
@@ -634,6 +639,7 @@ export function validateCampaignDocument(
       contentBoundaries: input.contentBoundaries as string,
       recordsConnectionId: input.recordsConnectionId as string | null,
       planConnectionId: input.planConnectionId as string | null,
+      speakerConnectionId: input.speakerConnectionId as string | null,
       openingPlan: input.openingPlan as string,
       storeRawModelOutput: input.storeRawModelOutput as boolean,
       traits: input.traits === null ? null : cloneCampaignTraits(input.traits as CampaignTraits),
@@ -854,6 +860,11 @@ export function validateCampaignPatchInput(input: unknown): CampaignValidationRe
     changes.planConnectionId = input.planConnectionId as string | null;
     changeCount += 1;
   }
+  if (Object.prototype.hasOwnProperty.call(input, "speakerConnectionId")) {
+    validateConnectionId(input.speakerConnectionId, "speakerConnectionId", errors, "speakerConnectionId");
+    changes.speakerConnectionId = input.speakerConnectionId as string | null;
+    changeCount += 1;
+  }
   if (Object.prototype.hasOwnProperty.call(input, "openingPlan")) {
     validateOptionalText(
       input.openingPlan,
@@ -919,6 +930,7 @@ export function createCampaignDocument(input: {
     contentBoundaries: input.data.contentBoundaries,
     recordsConnectionId: input.data.recordsConnectionId ?? null,
     planConnectionId: input.data.planConnectionId ?? null,
+    speakerConnectionId: null,
     openingPlan: input.data.openingPlan ?? "",
     storeRawModelOutput: input.data.storeRawModelOutput ?? true,
     traits: null,
@@ -952,6 +964,8 @@ export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChan
       changes.recordsConnectionId !== undefined ? changes.recordsConnectionId : current.recordsConnectionId,
     planConnectionId:
       changes.planConnectionId !== undefined ? changes.planConnectionId : current.planConnectionId,
+    speakerConnectionId:
+      changes.speakerConnectionId !== undefined ? changes.speakerConnectionId : current.speakerConnectionId,
     openingPlan: changes.openingPlan ?? current.openingPlan,
     storeRawModelOutput:
       changes.storeRawModelOutput !== undefined ? changes.storeRawModelOutput : current.storeRawModelOutput,

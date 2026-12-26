@@ -1687,6 +1687,7 @@ export type MappedErrorKind =
   | "regenerate_revealed"
   | "not_in_version_group"
   | "save_points_full"
+  | "annotations_full"
   | "turn_not_indexed"
   | "save_point_not_found"
   | "unverified"
@@ -2055,6 +2056,15 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       ...base,
       kind: "save_points_full",
       message: "A campaign can keep at most 100 save points.",
+    };
+  }
+  if (status === 409 && code === ROUTE_ERROR_CODES.annotationsFull) {
+    return {
+      ...base,
+      kind: "annotations_full",
+      message:
+        serverMessage ??
+        "There is no room for more notes and speaker labels on this campaign. Delete an old note to make space.",
     };
   }
   if (status === 409 && code === ROUTE_ERROR_CODES.turnNotIndexed) {

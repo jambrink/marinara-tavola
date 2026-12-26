@@ -103,6 +103,7 @@ function campaign(overrides = {}) {
     contentBoundaries: "No gore.",
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     openingPlan: "Begin at the dock.",
     storeRawModelOutput: true,
     traits: null,
@@ -2246,10 +2247,10 @@ test("JSON extraction tolerates exactly one extra trailing closer", () => {
   assert.equal(classifyCompletion(recordsShape + "}", "stop").kind, "ok");
 });
 
-test("save and backup versions are 14 only", () => {
-  assert.equal(SAVE_VERSION, 14);
-  assert.equal(BACKUP_FORMAT_VERSION, 14);
-  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [14]);
+test("save and backup versions are 15 only", () => {
+  assert.equal(SAVE_VERSION, 15);
+  assert.equal(BACKUP_FORMAT_VERSION, 15);
+  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [15]);
 });
 
 test("Carrying line is closed, code-built, and kept by Narrator, Records, and decision fits", () => {

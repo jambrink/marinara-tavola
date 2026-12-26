@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Planning Connection for the Story pitch and hidden story plan, and a separate Records Connection. A slow, careful model is fine for the Planning Connection. A fast, inexpensive model is recommended for the Records Connection. Neither Connection needs to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current source version: Tavola 0.3.0-beta.10. This beta closes a stalled chapter at the finale even when a linked companion stays in the scene, and raises the check stake and miss text limit to 500 code points. It uses save version 14 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It opens 0.3.0-beta.9 campaigns and backups without a save change. It does not open 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x saves or backups. Version 13 saves and backups from earlier 0.3.0-beta.9 builds, version 12 saves and backups from 0.3.0-beta.8, and version 11 saves from 0.3.0-beta.7 are unsupported.
+Current source version: Tavola 0.3.0-beta.10. This beta closes a stalled chapter at the finale even when a linked companion stays in the scene, and raises the check stake and miss text limit to 500 code points. The source now uses save version 15 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. It does not open 0.3.0-beta.10 (save version 14) or older campaigns and backups. Save version 14 and older saves and backups are unsupported.
 
 ## What you can do
 
@@ -66,13 +66,13 @@ Remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine to use the latest off
 
 Published packages and release notes are available from [GitHub Releases](https://github.com/jambrink/marinara-tavola/releases).
 
-### Upgrade from 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x
+### Upgrade from an older Tavola version
 
-Tavola 0.3.0-beta.10 uses save version 14 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format. 0.3.0-beta.9 campaigns and backups also use save version 14 and keep working. It does not open, render, migrate, or import saves or backups from Tavola 0.3.0-beta.8, 0.3.0-beta.7, 0.3.0-beta.6, 0.3.0-beta.5, 0.3.0-beta.4, 0.3.0-beta.3, 0.3.0-beta.2, 0.3.0-beta, or 0.2.x, or earlier 0.3.0-beta.9 builds with save version 13. **Older saves and backups, including version 13 and version 12, are unsupported.**
+Tavola uses save version 15 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format in this source. It does not open, render, migrate, or import saves or backups from Tavola 0.3.0-beta.10 (save version 14) or any older version. **Older saves and backups, including save version 14 and save version 13, are unsupported.**
 
 - Campaigns made with an older save version appear in **Campaigns** as **Made with an older Tavola. Not supported.** Tavola does not change them. Select **Remove** to delete the campaign, its Progress, and its Turns. Remove has a confirmation step.
-- Tavola refuses backups in formats 1 through 13. The import shows an error and writes nothing.
-- To keep an older campaign, stay on the older Tavola version and keep that Engine data. An older backup is not usable in 0.3.0-beta.10.
+- Tavola refuses backups in formats 1 through 14. The import shows an error and writes nothing.
+- To keep an older campaign, stay on the older Tavola version and keep that Engine data. A 0.3.0-beta.10 campaign stays on 0.3.0-beta.10. An older backup is not usable in this version.
 - Campaigns made with a newer Tavola appear as **Made with a newer Tavola.** They stay read-only in this release.
 
 ## Start a campaign
@@ -386,9 +386,9 @@ Open the **Settings** tab to edit the campaign fields, edit character traits, ch
 
 Select **Export backup** in **Setup** for a draft campaign. Select **Export backup** in **Settings** for a started campaign. Tavola downloads a JSON backup file. To import it, open **Campaigns** and select **Import campaign**.
 
-Tavola 0.3.0-beta.10 exports and imports backup format 14. It refuses backup formats 1 through 13 with a message and writes nothing. Backups from 0.3.0-beta.9 use format 14 and import.
+Tavola exports and imports backup format 15. It refuses backup formats 1 through 14 with a message and writes nothing. Backups from 0.3.0-beta.10 use format 14 and do not import.
 
-A backup file contains hidden GM state, including the Story plan, character traits, pitch history, pressures, NPC plans and knows lists, pre-rolled checks, stored dice, world moves, world time, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Export clears the saved Planning, Records, and Narrator connection ids. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
+A backup file contains hidden GM state, including the Story plan, character traits, pitch history, pressures, NPC plans and knows lists, pre-rolled checks, stored dice, world moves, world time, and stored raw model output. Do not share a backup file if that state must stay private. A backup file contains no credentials. Export clears the saved Planning, Records, Narrator, and Speaker labels connection ids. Import creates a new campaign and does not change the original campaign. An imported campaign needs a Narrator connection in **Setup** or **Settings** before you can play it.
 
 ## Package access and updates
 
@@ -415,8 +415,8 @@ Tavola permits one active turn job per campaign. Wait for the job or cancel it b
 - **The story moved:** review the current head before you send again.
 - **Records were not updated:** the story is saved. Use Correct in People, Quests, or Facts, or regenerate the turn in History.
 - **Cancel is hidden or refused:** the story is written and records are saving. Wait for the turn to finish.
-- **Old campaign not supported:** Tavola 0.3.0-beta.10 does not open campaigns made with older save versions, including 0.3.0-beta.8, version 13, and version 12. Select Remove to delete one, or return to the older Tavola version if you need the old campaign.
-- **Old backup refused:** Tavola 0.3.0-beta.10 does not import backups in formats 1 through 13. Format 13, format 12 backups from 0.3.0-beta.8, and older format backups are refused.
+- **Old campaign not supported:** Tavola does not open campaigns made with older save versions, including 0.3.0-beta.10 (save version 14) and all older versions. Select Remove to delete one, or return to the older Tavola version if you need the old campaign.
+- **Old backup refused:** Tavola does not import backups in formats 1 through 14. Format 14 backups from 0.3.0-beta.10 and older format backups are refused.
 - **Story pitch missing:** enter a Story pitch in Edit setup, or select Continue to pitch to generate one. An opening needs a saved, non-empty Story pitch.
 - **Story pitch locked:** the opening already committed. The Story pitch cannot change after the opening.
 - **Stored data is not valid:** Tavola cannot open or change the campaign. Select Remove to delete it. Do not edit Engine documents by hand. Report the problem to the server administrator.

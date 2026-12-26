@@ -482,6 +482,7 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     contentBoundaries: fields.contentBoundaries,
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     openingPlan: "",
     storeRawModelOutput: true,
     traits: null,
