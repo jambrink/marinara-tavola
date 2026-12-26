@@ -58,6 +58,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "GET /campaigns/:id/backup",
       "GET /campaigns/:id/history",
       "GET /campaigns/:id/plans",
+      "GET /campaigns/:id/reader",
       "GET /campaigns/:id/turns/:turnId",
       "GET /campaigns/:id/turns/:turnId/feedback",
       "GET /campaigns/:id/turns/:turnId/speaker-labels",

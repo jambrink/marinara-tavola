@@ -28,6 +28,7 @@ import {
   type PublicSpeakerQuoteView,
   type SpeakerLabelsResponse,
 } from "./pure.ts";
+import { parseReaderPage, type ReaderPage } from "./reader/types.ts";
 
 const API_BASE = "/api/tavola";
 const CSRF_HEADER = "x-marinara-csrf";
@@ -828,6 +829,36 @@ export async function getHistory(campaignId: string, signal?: AbortSignal): Prom
     throw new TavolaApiError(clientError("The history response was not valid."));
   }
   return payload as HistoryResponse;
+}
+
+export interface ReaderPageParams {
+  tipTurnId?: string;
+  before?: string;
+  limit?: number;
+}
+
+// The paged public reader. Reading never moves the head; tipTurnId pins the
+// walk and before pages backwards through earlier Turns.
+export async function getReader(
+  campaignId: string,
+  params: ReaderPageParams = {},
+  signal?: AbortSignal,
+): Promise<ReaderPage> {
+  const search = new URLSearchParams();
+  if (params.tipTurnId !== undefined) search.set("tipTurnId", params.tipTurnId);
+  if (params.before !== undefined) search.set("before", params.before);
+  if (params.limit !== undefined) search.set("limit", String(params.limit));
+  const query = search.toString();
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/reader${query.length > 0 ? `?${query}` : ""}`,
+    signal,
+  });
+  const page = parseReaderPage(payload);
+  if (page === null) {
+    throw new TavolaApiError(clientError("The reader response was not valid."));
+  }
+  return page;
 }
 
 export async function moveHead(campaignId: string, input: HeadMoveRequest): Promise<HeadMoveResponse> {

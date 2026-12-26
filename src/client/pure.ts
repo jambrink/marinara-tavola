@@ -4,15 +4,18 @@ import { FAILURE_CODES, NOTICE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
 import { codePointLength, codePointsAtMost, truncateCodePoints } from "../core/canonical.ts";
 import {
-  CHECK_BAND_LABELS,
   CHECK_ID_PATTERN,
   CHECK_NATURAL_NOTE,
+  CHECK_TIER_LABELS,
   CHECK_TIER_TABLE,
+  checkBandLabel,
+  checkTierLabel,
   shiftedTier,
   type CheckBand,
   type CheckEdge,
   type CheckTier,
 } from "../core/check.ts";
+import { rollBonusMath, storedRollLine } from "../core/roll-format.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import { isValidTurnId } from "../core/ids.ts";
 import { traitsLineText, type CampaignTraits } from "../core/traits.ts";
@@ -3127,28 +3130,9 @@ export function resolutionActionAvailable(input: {
   );
 }
 
-export function checkBandLabel(band: CheckBand | string): string {
-  if (band === "critical_success" || band === "success" || band === "miss" || band === "critical_miss") {
-    return CHECK_BAND_LABELS[band];
-  }
-  return band;
-}
+export { CHECK_TIER_LABELS, checkBandLabel, checkTierLabel };
 
 export const CHECK_NATURAL_LINE = CHECK_NATURAL_NOTE;
-
-export const CHECK_TIER_LABELS: Readonly<Record<CheckTier, string>> = Object.freeze({
-  routine: "Routine",
-  easy: "Easy",
-  risky: "Risky",
-  hard: "Hard",
-  desperate: "Desperate",
-});
-
-export function checkTierLabel(tier: CheckTier | string | null | undefined): string | null {
-  return typeof tier === "string" && Object.prototype.hasOwnProperty.call(CHECK_TIER_LABELS, tier)
-    ? CHECK_TIER_LABELS[tier as CheckTier]
-    : null;
-}
 
 // Shared display model for a check roll bonus. The bonus is the difference
 // between the base tier target and the final (shifted) target. A positive bonus
@@ -3172,20 +3156,14 @@ export function rollBonusDisplay(input: {
   const baseLabel = checkTierLabel(input.baseTier ?? null);
   const tierLabel = checkTierLabel(input.tier ?? null);
   if (baseLabel === null || tierLabel === null || !input.edge) return null;
-  const baseTier = input.baseTier as CheckTier;
-  const finalTier = input.tier as CheckTier;
-  const bonus = CHECK_TIER_TABLE[baseTier].successAt - CHECK_TIER_TABLE[finalTier].successAt;
-  if (bonus === 0) return null;
-  return {
-    bonus,
-    baseTarget: CHECK_TIER_TABLE[baseTier].successAt,
-    finalTarget: CHECK_TIER_TABLE[finalTier].successAt,
-    baseTier,
-    finalTier,
-    edge: input.edge,
-  };
+  const math = rollBonusMath(input.baseTier as CheckTier, input.tier as CheckTier);
+  if (math === null) return null;
+  return { ...math, edge: input.edge };
 }
 
+// The screen roll line. This delegates to the shared stored-roll formatter in
+// core so the screen, copy, and Markdown all render one canonical line built
+// from the stored die, bonus, total, and band values.
 export function rollLineText(roll: {
   tier?: CheckTier | string | null;
   baseTier?: CheckTier | string | null;
@@ -3194,54 +3172,7 @@ export function rollLineText(roll: {
   total: number;
   band: CheckBand | string;
 }): string {
-  const tierLabel = checkTierLabel(roll.tier ?? null);
-  const tier = typeof roll.tier === "string" && tierLabel !== null ? (roll.tier as CheckTier) : null;
-  const edge = tier !== null && roll.edge ? roll.edge : null;
-  const firstDie: number | undefined = roll.dice.length === 1 ? roll.dice[0] : undefined;
-  const die = typeof firstDie === "number" ? firstDie : null;
-  const isNatural = die === 1 || die === 20;
-  const bandLabel = checkBandLabel(roll.band);
-  const bonusDisplay = rollBonusDisplay({
-    baseTier: roll.baseTier ?? null,
-    tier: roll.tier ?? null,
-    edge: roll.edge ?? null,
-  });
-
-  // No edge, no bonus, or a multi-die roll: keep the current format byte-identical.
-  if (bonusDisplay === null || die === null) {
-    const rollLabel =
-      tierLabel === null
-        ? "Roll"
-        : edge === null
-          ? `${tierLabel} roll`
-          : edge.kind === "weakness"
-            ? `${tierLabel} roll (weak: ${edge.label})`
-            : `${tierLabel} roll (${edge.label})`;
-    const dieText = isNatural
-      ? `natural ${die} on d20`
-      : die !== null
-        ? `${die} on d20`
-        : `${roll.dice.join(" + ")} on d20`;
-    const needs = tier === null ? "" : ` (needs ${CHECK_TIER_TABLE[tier].successAt}+)`;
-    return `${rollLabel}: ${dieText}${needs} — ${bandLabel}`;
-  }
-
-  // Strength: show the base tier, the bonus, and the equation against the base target.
-  if (bonusDisplay.edge.kind === "strength") {
-    const baseLabel = checkTierLabel(bonusDisplay.baseTier);
-    const rollLabel = `${baseLabel} roll, ${bonusDisplay.edge.label} +${bonusDisplay.bonus}`;
-    if (isNatural) {
-      return `${rollLabel}: natural ${die} on d20 — ${bandLabel}`;
-    }
-    return `${rollLabel}: ${die} + ${bonusDisplay.bonus} = ${die + bonusDisplay.bonus} (needs ${bonusDisplay.baseTarget}+) — ${bandLabel}`;
-  }
-
-  // Weakness: show the final tier, the penalty, and the raw-die target.
-  const rollLabel = `${tierLabel} roll, weak: ${bonusDisplay.edge.label} −${Math.abs(bonusDisplay.bonus)}`;
-  if (isNatural) {
-    return `${rollLabel}: natural ${die} on d20 — ${bandLabel}`;
-  }
-  return `${rollLabel}: ${die} on d20 (needs ${bonusDisplay.finalTarget}+) — ${bandLabel}`;
+  return storedRollLine(roll);
 }
 
 export function checkTargetText(

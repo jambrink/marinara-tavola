@@ -47,6 +47,7 @@ import type {
   WorldTime,
 } from "../core/world.ts";
 import { isSceneScopedFact, storyChapterOf, storyEnded } from "../core/world.ts";
+import { readerHereNow, type ReaderHereNowView, type ReaderPageTurnInput } from "../core/reader.ts";
 
 export interface TurnModelView {
   modelName: string;
@@ -646,7 +647,7 @@ function publicSnapshotView(snapshot: WorldSnapshot): PublicWorldSnapshot {
   };
 }
 
-function publicTurnCheckView(turn: TurnDocument): PublicCheckView | null {
+export function publicTurnCheckView(turn: TurnDocument): PublicCheckView | null {
   const offer: CheckOffer | undefined = turn.response.check;
   if (!offer) return null;
   const id = turn.stateAfter.pendingCheck?.id ?? turn.roll?.checkId;
@@ -656,6 +657,19 @@ function publicTurnCheckView(turn: TurnDocument): PublicCheckView | null {
     offer,
     rulesVersion: turn.stateAfter.pendingCheck?.rulesVersion ?? turn.rulesVersion,
   });
+}
+
+function publicChapterCardView(turn: TurnDocument): TurnView["chapterCard"] {
+  if (turn.chapterCard === null) return null;
+  return {
+    chapter: turn.chapterCard.chapter,
+    story: turn.chapterCard.story,
+    storyChapter: turn.chapterCard.storyChapter,
+    storyEnd: turn.chapterCard.storyEnd,
+    title: chapterCardTitle(turn.chapterCard.story, turn.chapterCard.storyChapter),
+    recaps: [...turn.chapterCard.recaps],
+    choice: turn.chapterCard.choice,
+  };
 }
 
 export function turnView(
@@ -717,19 +731,111 @@ export function turnView(
         : []),
     ],
     chapterEnd: turn.chapterEnd,
-    chapterCard:
-      turn.chapterCard === null
-        ? null
-        : {
-            chapter: turn.chapterCard.chapter,
-            story: turn.chapterCard.story,
-            storyChapter: turn.chapterCard.storyChapter,
-            storyEnd: turn.chapterCard.storyEnd,
-            title: chapterCardTitle(turn.chapterCard.story, turn.chapterCard.storyChapter),
-            recaps: [...turn.chapterCard.recaps],
-            choice: turn.chapterCard.choice,
-          },
+    chapterCard: publicChapterCardView(turn),
     stateAfter: publicSnapshotView(turn.stateAfter),
+  };
+}
+
+// One introduction or arrival position on a reader page. The label never
+// carries a name before the person's introduction.
+export interface ReaderPersonPositionView {
+  npcId: string;
+  paragraphIndex: number;
+  kind: "introduced" | "arrives";
+  label: string;
+}
+
+// The paged reader Turn view. An explicit allow-list: identity, prose and
+// action, check and roll, recap and chapter card, public scene, time and
+// story, introduction positions, and the public Here & Now derived from this
+// Turn's own public projection. Raw stateAfter, operations, plan calls,
+// threads, pressures, model metrics, and every other GM-only value stay out.
+// Bookmarks stay absent until the annotations checkpoint.
+export interface ReaderTurnView {
+  id: string;
+  parentId: string | null;
+  kind: TurnKind;
+  storyPoint: number;
+  createdAt: string;
+  action: TurnActionView | null;
+  prose: string;
+  recap: string;
+  check: PublicCheckView | null;
+  roll: TurnRoll | null;
+  backOff: TurnBackOff | null;
+  chapterEnd: number | null;
+  chapterCard: TurnView["chapterCard"];
+  scene: PublicSceneView;
+  story: PublicStoryView;
+  hereNow: ReaderHereNowView;
+  introductions: ReaderPersonPositionView[];
+}
+
+// Projects one Turn for the reader. The check is the Turn's own offered check,
+// or the resolved offering check for a roll Turn when the caller supplies it.
+// Every public slice reuses the same redaction as the normal Turn view.
+export function readerTurnView(
+  turn: TurnDocument,
+  options: {
+    offeringCheck?: PublicCheckView | null;
+    introductions?: ReaderPersonPositionView[];
+  } = {},
+): ReaderTurnView {
+  const action: TurnActionView | null =
+    turn.kind === "act" && turn.request.kind === "act"
+      ? { kind: turn.request.action.kind, text: turn.request.action.text }
+      : null;
+  const roll: TurnRoll | null = turn.roll
+    ? {
+        checkId: turn.roll.checkId,
+        dice: [...turn.roll.dice],
+        total: turn.roll.total,
+        band: turn.roll.band,
+      }
+    : null;
+  const backOff: TurnBackOff | null = turn.backOff ? { checkId: turn.backOff.checkId } : null;
+  const snapshot = publicSnapshotView(turn.stateAfter);
+  return {
+    id: turn.id,
+    parentId: turn.parentId,
+    kind: turn.kind,
+    storyPoint: turn.storyPoint,
+    createdAt: turn.createdAt,
+    action,
+    prose: turn.response.prose,
+    recap: turn.response.recap,
+    check: publicTurnCheckView(turn) ?? options.offeringCheck ?? null,
+    roll,
+    backOff,
+    chapterEnd: turn.chapterEnd,
+    chapterCard: publicChapterCardView(turn),
+    scene: snapshot.scene,
+    story: snapshot.story,
+    hereNow: readerHereNow({
+      npcs: snapshot.npcs,
+      presentIds: snapshot.scene.presentIds,
+      quests: snapshot.quests,
+      facts: snapshot.facts,
+    }),
+    introductions: options.introductions ?? [],
+  };
+}
+
+// The public derivation input for one reader page Turn: only fields the public
+// projection exposes, so the position derivations can never read GM-only
+// values. Speaker rows arrive already masked by the caller.
+export function readerTurnDerivationInput(
+  turn: TurnDocument,
+  speakerQuotes: readonly { q: number; speaker: string }[],
+): ReaderPageTurnInput {
+  const snapshot = publicSnapshotView(turn.stateAfter);
+  return {
+    turnId: turn.id,
+    kind: turn.kind,
+    prose: turn.response.prose,
+    npcs: snapshot.npcs,
+    presentIds: snapshot.scene.presentIds,
+    speakerQuotes,
   };
 }
 

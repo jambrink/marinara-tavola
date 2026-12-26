@@ -58,6 +58,7 @@ import {
 } from "./turns.ts";
 import { SetupJobService, type SetupJobManagerOptions } from "./setup-jobs.ts";
 import { plansView, turnGmView, turnView, type TurnView } from "./views.ts";
+import { getReaderPage, type ReaderHost } from "./reader.ts";
 import { getTurnFeedback, patchTurnFeedback, type TurnFeedbackHost } from "./turn-feedback.ts";
 import { SpeakerLabelsModule, type SpeakerLabelsHost } from "./speaker-labels.ts";
 
@@ -91,6 +92,9 @@ export interface TavolaServiceOptions {
   jobManagerOptions?: JobManagerOptions;
   setupJobManagerOptions?: SetupJobManagerOptions;
   backupMaxBytes?: number;
+  // Reader page byte cap override. Injectable so tests can exercise the cap;
+  // production uses the shared default from core/reader.ts.
+  readerPageByteCap?: number;
   // Speaker label model call timeout in milliseconds. Injectable so tests can
   // exercise the timeout path; production uses the design's 25 seconds.
   speakerModelTimeoutMs?: number;
@@ -289,6 +293,7 @@ export class TavolaService {
   private readonly backups: BackupManager;
   private speakerLabelsModule: SpeakerLabelsModule | null = null;
   private readonly speakerModelTimeoutMs: number | undefined;
+  private readonly readerPageByteCap: number | undefined;
 
   constructor(deps: TavolaServiceDeps, options: TavolaServiceOptions = {}) {
     this.store = new TavolaDocumentStore(deps.documents);
@@ -298,6 +303,7 @@ export class TavolaService {
     this.seed = options.randomSeed ?? (() => nodeRandomBytes(16).toString("hex"));
     this.nowIso = options.now ?? (() => new Date().toISOString());
     this.speakerModelTimeoutMs = options.speakerModelTimeoutMs;
+    this.readerPageByteCap = options.readerPageByteCap;
     this.jobs = options.jobManager ?? new JobManager(options.jobManagerOptions ?? {});
     this.setupJobs = new SetupJobService({
       languageModels: this.languageModels,
@@ -1548,6 +1554,59 @@ export class TavolaService {
       if (query?.gm === "1") body.gm = turnGmView(turnRead.turn);
       return { status: 200, body };
     });
+  }
+
+  // Read-route campaign load: the same first-touch recovery every read route
+  // runs, and never a head move or a reader-driven write.
+  private async loadCampaignForRead(
+    campaignId: string,
+  ): Promise<{ ok: true; campaign: Campaign } | { ok: false; result: RouteResult }> {
+    const read = await this.store.readCampaignRecord(campaignId);
+    if (!read.ok) {
+      if (read.reason === "not_found") {
+        return {
+          ok: false,
+          result: {
+            status: 404,
+            body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." },
+          },
+        };
+      }
+      return {
+        ok: false,
+        result: unsupportedCampaign(
+          await worstUnsupportedCampaignReason(this.store, campaignId, read.reason),
+        ),
+      };
+    }
+    if (read.campaign.lifecycle === "importing") {
+      return {
+        ok: false,
+        result: {
+          status: 404,
+          body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." },
+        },
+      };
+    }
+    const recovered = await this.recoverFirstTouchWithCampaign(read.campaign);
+    if (!recovered.ok) return { ok: false, result: recovered.result };
+    return { ok: true, campaign: read.campaign };
+  }
+
+  private readerHost(): ReaderHost {
+    return {
+      store: this.store,
+      queue: this.queue,
+      loadCampaign: (campaignId) => this.loadCampaignForRead(campaignId),
+      ...(this.readerPageByteCap !== undefined ? { readerPageByteCap: this.readerPageByteCap } : {}),
+    };
+  }
+
+  async handleGetReader(
+    campaignId: unknown,
+    query?: Record<string, string | string[] | undefined>,
+  ): Promise<RouteResult> {
+    return getReaderPage(this.readerHost(), campaignId, query ?? {});
   }
 
   private async loadCampaignForFeedback(

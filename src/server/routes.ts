@@ -108,6 +108,11 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
       handler: wrap((context) => service.handleGetHistory(context.params.id)),
     },
     {
+      method: "GET",
+      path: "/campaigns/:id/reader",
+      handler: wrap((context) => service.handleGetReader(context.params.id, context.query)),
+    },
+    {
       method: "POST",
       path: "/campaigns/:id/save-points",
       handler: wrap((context) => service.handleAddSavePoint(context.params.id, context.body)),

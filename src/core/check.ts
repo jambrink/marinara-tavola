@@ -183,6 +183,29 @@ export const CHECK_BAND_LABELS: Readonly<Record<CheckBand, string>> = Object.fre
   critical_miss: "Critical miss",
 });
 
+// Display label for a stored band. Unknown strings pass through unchanged so a
+// later rules version still renders something honest.
+export function checkBandLabel(band: CheckBand | string): string {
+  if (band === "critical_success" || band === "success" || band === "miss" || band === "critical_miss") {
+    return CHECK_BAND_LABELS[band];
+  }
+  return band;
+}
+
+export const CHECK_TIER_LABELS: Readonly<Record<CheckTier, string>> = Object.freeze({
+  routine: "Routine",
+  easy: "Easy",
+  risky: "Risky",
+  hard: "Hard",
+  desperate: "Desperate",
+});
+
+export function checkTierLabel(tier: CheckTier | string | null | undefined): string | null {
+  return typeof tier === "string" && Object.prototype.hasOwnProperty.call(CHECK_TIER_LABELS, tier)
+    ? CHECK_TIER_LABELS[tier as CheckTier]
+    : null;
+}
+
 export const CHECK_NATURAL_NOTE = "A natural 20 is a critical success. A natural 1 is a critical miss.";
 
 export interface PublicCheckPercent {
