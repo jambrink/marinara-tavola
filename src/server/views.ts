@@ -821,9 +821,12 @@ export function readerTurnView(
   };
 }
 
-// The public derivation input for one reader page Turn: only fields the public
-// projection exposes, so the position derivations can never read GM-only
-// values. Speaker rows arrive already masked by the caller.
+// The derivation input for one reader page Turn. NPC, scene, and prose fields
+// come from the public projection, so the position derivations can never read
+// GM-only values. Speaker rows are the stored ready rows, unmasked: they are
+// server-internal only, locate arrival positions for people the player has not
+// met yet, and are never returned (no raw row and no unknown name leaves the
+// server).
 export function readerTurnDerivationInput(
   turn: TurnDocument,
   speakerQuotes: readonly { q: number; speaker: string }[],

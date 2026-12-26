@@ -7,15 +7,22 @@ import type { WorldTime } from "./world.ts";
 // Pure reader logic: paged ancestor-walk planning over the Progress node index
 // and the public-truth derivations the reader pages carry (introduction and
 // arrival positions, per-turn Here & Now, quest first appearance). No I/O and
-// no Node imports. Every derivation input is a public projection: hidden GM
-// fields never reach these functions.
+// no Node imports. Every derivation input is a public projection or
+// server-internal stored state that never leaves the server: hidden GM fields
+// never reach the response.
+//
+// Position derivations follow first-chain-Turn semantics: a marker emits
+// exactly once, on the page that contains the first readable visible Turn
+// where the person is known (introduction) or present (arrival). The caller
+// supplies ancestor context computed from older Turns only, so a name never
+// comes from a newer head and a marker is never a page-local guess.
 
 // At most this many non-correction Turns on one reader page.
 export const READER_PAGE_TURN_LIMIT = 25;
 
-// The reader page byte cap, measured over the projected turn views. The server
-// enforces it while assembling a page and always includes at least one Turn so
-// pagination makes progress.
+// The reader page byte cap, measured over the final projected turn views
+// including their introduction labels. The server enforces it while assembling
+// a page and always includes at least one Turn so pagination makes progress.
 export const READER_PAGE_BYTE_CAP = 512 * 1024;
 
 export interface ReaderWalkNode {
@@ -128,12 +135,29 @@ export interface ReaderPageTurnInput {
   prose: string;
   npcs: readonly ReaderDerivationNpc[];
   presentIds: readonly string[];
-  // Masked ready speaker rows for this Turn (public tokens only).
+  // Stored ready speaker rows for this Turn, unmasked. Server-internal only:
+  // they locate arrival positions for people the player has not met yet, and
+  // no raw row or unknown name is ever returned.
   speakerQuotes: readonly { q: number; speaker: string }[];
 }
 
-// The zero-based index (oldest first) of the first turn whose public state
-// knows the NPC, or null when no given turn knows them.
+// Ancestor context for one reader page, computed by the server from older
+// readable visible Turns only. Derivations never read newer state.
+export interface ReaderChainContext {
+  // NPC ids known at the nearest readable visible ancestor of the page's
+  // oldest Turn. Known state is monotonic along the visible chain, so an NPC
+  // known at the oldest page Turn but not at the anchor was first known on
+  // this page; an NPC known at the anchor was first known before it.
+  knownAtAnchor: ReadonlySet<string>;
+  // True when no readable visible ancestor of the oldest page Turn exists.
+  anchorIsChainStart: boolean;
+  // NPC ids present at any readable visible ancestor of the page (the scan
+  // runs back to the chain start until every candidate is resolved).
+  presentBeforePage: ReadonlySet<string>;
+}
+
+// The zero-based index (oldest first) of the first page Turn whose public
+// state knows the NPC, or null when no page Turn knows them.
 export function firstKnownTurnIndex(turns: readonly ReaderPageTurnInput[], npcId: string): number | null {
   for (let index = 0; index < turns.length; index += 1) {
     const turn = turns[index];
@@ -143,8 +167,8 @@ export function firstKnownTurnIndex(turns: readonly ReaderPageTurnInput[], npcId
   return null;
 }
 
-// The zero-based index (oldest first) of the first turn whose scene lists the
-// NPC present, or null when no given turn lists them.
+// The zero-based index (oldest first) of the first page Turn whose scene lists
+// the NPC present, or null when no page Turn lists them.
 export function firstPresentTurnIndex(turns: readonly ReaderPageTurnInput[], npcId: string): number | null {
   for (let index = 0; index < turns.length; index += 1) {
     const turn = turns[index];
@@ -167,54 +191,43 @@ function firstWordTerm(name: string): string | null {
   return letters >= 3 ? first : null;
 }
 
-function firstNameParagraphIndex(prose: string, name: string): number | null {
-  const spans = splitParagraphs(prose);
+// True when the text contains the name as a whole-word match, by full name or
+// first-word term. Used to keep names out of labels while a person is unknown.
+function labelContainsName(text: string, name: string): boolean {
+  if (findNameMatchStarts(name, text).length > 0) return true;
+  const term = firstWordTerm(name);
+  return term !== null && findNameMatchStarts(term, text).length > 0;
+}
+
+// nameAt within one Turn: the paragraph where the name first appears, by
+// whole-word full name, then first-word term, then the last paragraph of the
+// Turn. Null when the Turn has no paragraphs.
+export function nameParagraphInTurn(turn: ReaderPageTurnInput, name: string): number | null {
+  const spans = splitParagraphs(turn.prose);
+  if (spans.length === 0) return null;
   for (const span of spans) {
     if (findNameMatchStarts(name, span.text).length > 0) return span.index;
   }
-  return null;
-}
-
-export interface ReaderTurnPosition {
-  turnIndex: number;
-  paragraphIndex: number;
-}
-
-// nameAt: the paragraph where the person's name first appears. The search
-// starts at the first turn whose public state knows the NPC and uses
-// whole-word matching: the full name first, then the first-word term, and
-// finally the last paragraph of that turn. Null when no given turn knows the
-// NPC or the turn has no paragraphs.
-export function nameAt(turns: readonly ReaderPageTurnInput[], npcId: string): ReaderTurnPosition | null {
-  const turnIndex = firstKnownTurnIndex(turns, npcId);
-  if (turnIndex === null) return null;
-  const turn = turns[turnIndex];
-  if (turn === undefined) return null;
-  const npc = turn.npcs.find((entry) => entry.id === npcId);
-  if (!npc) return null;
-  const spans = splitParagraphs(turn.prose);
-  if (spans.length === 0) return null;
-  const fullName = firstNameParagraphIndex(turn.prose, npc.name);
-  if (fullName !== null) return { turnIndex, paragraphIndex: fullName };
-  const term = firstWordTerm(npc.name);
+  const term = firstWordTerm(name);
   if (term !== null) {
-    const termParagraph = firstNameParagraphIndex(turn.prose, term);
-    if (termParagraph !== null) return { turnIndex, paragraphIndex: termParagraph };
+    for (const span of spans) {
+      if (findNameMatchStarts(term, span.text).length > 0) return span.index;
+    }
   }
   const last = spans[spans.length - 1];
-  return last === undefined ? null : { turnIndex, paragraphIndex: last.index };
+  return last === undefined ? null : last.index;
 }
 
-// personAt: the inline arrival position for a person. The search starts at the
-// first turn whose scene lists the NPC present; opening turns never carry an
-// arrival. Within that turn the paragraph of the first ready stored speaker
-// quote attributed to the NPC wins, then the full-name paragraph, and
-// otherwise there is no inline arrival (margin presence stays turn-level).
-export function personAt(turns: readonly ReaderPageTurnInput[], npcId: string): ReaderTurnPosition | null {
-  const turnIndex = firstPresentTurnIndex(turns, npcId);
-  if (turnIndex === null) return null;
-  const turn = turns[turnIndex];
-  if (turn === undefined) return null;
+// personAt within one Turn: the inline arrival paragraph. Opening Turns never
+// carry an arrival. The paragraph of the first stored ready speaker quote
+// attributed to the NPC wins (rows are unmasked server-internal state), then
+// the full-name paragraph, and otherwise there is no inline arrival (margin
+// presence stays turn-level).
+export function arrivalParagraphInTurn(
+  turn: ReaderPageTurnInput,
+  npcId: string,
+  name: string,
+): number | null {
   if (turn.kind === "opening") return null;
   const spans = splitParagraphs(turn.prose);
   if (spans.length === 0) return null;
@@ -227,13 +240,11 @@ export function personAt(turns: readonly ReaderPageTurnInput[], npcId: string): 
       const span = scan.spans.find((entry) => entry.q === row.q);
       if (!span) continue;
       const paragraphIndex = paragraphIndexAtOffset(spans, span.start);
-      if (paragraphIndex !== null) return { turnIndex, paragraphIndex };
+      if (paragraphIndex !== null) return paragraphIndex;
     }
   }
-  const npc = turn.npcs.find((entry) => entry.id === npcId);
-  if (npc) {
-    const nameParagraph = firstNameParagraphIndex(turn.prose, npc.name);
-    if (nameParagraph !== null) return { turnIndex, paragraphIndex: nameParagraph };
+  for (const span of spans) {
+    if (findNameMatchStarts(name, span.text).length > 0) return span.index;
   }
   return null;
 }
@@ -241,17 +252,55 @@ export function personAt(turns: readonly ReaderPageTurnInput[], npcId: string): 
 // The bound for a name-free fallback label cut from an appearance text.
 export const READER_PERSON_LABEL_CODE_POINTS_MAX = 120;
 
-// The label shown at a person position. At or after the person's first known
-// turn the stored name is safe. Before it the label is the name-free role,
-// then the appearance cut to a bound, and the position is omitted when
-// neither exists. A name never appears before introduction.
-export function readerPersonLabel(npc: ReaderDerivationNpc, knownAtTurn: boolean): string | null {
-  if (knownAtTurn) return npc.name;
+// The name-free fallback label for a person whose name is not safe to show:
+// the role, then the appearance cut to a bound, each rejected when it contains
+// the name, and null when neither is safe. A name never appears while the
+// person is unknown.
+function safeFallbackLabel(npc: ReaderDerivationNpc): string | null {
   const role = typeof npc.role === "string" ? npc.role.trim() : "";
-  if (role.length > 0) return role;
+  if (role.length > 0 && !labelContainsName(role, npc.name)) return role;
   const appearance = typeof npc.appearance === "string" ? npc.appearance.trim() : "";
-  if (appearance.length > 0) return truncateModelText(appearance, READER_PERSON_LABEL_CODE_POINTS_MAX);
+  if (appearance.length > 0 && !labelContainsName(appearance, npc.name)) {
+    return truncateModelText(appearance, READER_PERSON_LABEL_CODE_POINTS_MAX);
+  }
   return null;
+}
+
+// The label shown at a person position. When the name is safe at that position
+// it is used; otherwise the name-free fallback applies and the position is
+// omitted when no safe label exists.
+export function readerPersonLabel(npc: ReaderDerivationNpc, nameSafe: boolean): string | null {
+  if (nameSafe) return npc.name;
+  return safeFallbackLabel(npc);
+}
+
+// True when the stored name may be shown at an arrival position. The name is
+// safe when the person was already known before this page, or when the
+// position is at or after the name's own first position on this page
+// (nameAt semantics: a name appears only at/after its actual first-name
+// position, so an arrival earlier in the same Turn keeps a name-free label).
+function isNameSafeAtArrival(
+  turns: readonly ReaderPageTurnInput[],
+  context: ReaderChainContext,
+  npcId: string,
+  arrivalIndex: number,
+  arrivalParagraph: number,
+): boolean {
+  const first = turns[0];
+  if (first === undefined) return false;
+  const knownAtStart = first.npcs.some((npc) => npc.id === npcId && npc.knownToPlayer === true);
+  if (knownAtStart && context.knownAtAnchor.has(npcId)) return true;
+  const knownIndex = firstKnownTurnIndex(turns, npcId);
+  if (knownIndex === null) return false;
+  const knownTurn = turns[knownIndex];
+  if (knownTurn === undefined) return false;
+  const npc = knownTurn.npcs.find((entry) => entry.id === npcId);
+  if (!npc) return false;
+  const nameParagraph = nameParagraphInTurn(knownTurn, npc.name);
+  if (nameParagraph === null) return false;
+  if (knownIndex < arrivalIndex) return true;
+  if (knownIndex > arrivalIndex) return false;
+  return arrivalParagraph >= nameParagraph;
 }
 
 export interface ReaderPersonPosition {
@@ -262,16 +311,18 @@ export interface ReaderPersonPosition {
   label: string;
 }
 
-// Derives the introduction and arrival positions for one reader page. A
-// position is emitted only when it provably belongs to this page: the first
-// known or present turn is not the oldest page turn, or the page provably
-// reaches the chain start. Positions that may predate the page are omitted
-// rather than guessed, so a name never comes from a newer head.
+// Derives the introduction and arrival positions for one reader page under
+// first-chain-Turn semantics. An introduction emits exactly once, on the page
+// containing the first readable visible Turn that knows the person; an arrival
+// emits exactly once, on the page containing the first readable visible Turn
+// that lists them present. Markers whose first Turn predates the page are
+// suppressed via the ancestor context, never guessed from page-local data.
 export function readerPersonPositions(
   turns: readonly ReaderPageTurnInput[],
-  options: { reachesChainStart: boolean },
+  context: ReaderChainContext,
 ): ReaderPersonPosition[] {
   const positions: ReaderPersonPosition[] = [];
+  if (turns.length === 0) return positions;
   const npcIds = new Set<string>();
   for (const turn of turns) {
     for (const npc of turn.npcs) npcIds.add(npc.id);
@@ -279,32 +330,39 @@ export function readerPersonPositions(
   }
   for (const npcId of npcIds) {
     const knownIndex = firstKnownTurnIndex(turns, npcId);
-    if (knownIndex !== null && (knownIndex > 0 || options.reachesChainStart)) {
-      const at = nameAt(turns, npcId);
-      const turn = at === null ? undefined : turns[at.turnIndex];
-      const npc = turn?.npcs.find((entry) => entry.id === npcId);
-      if (at !== null && turn !== undefined && npc !== undefined) {
-        positions.push({
-          npcId,
-          turnId: turn.turnId,
-          paragraphIndex: at.paragraphIndex,
-          kind: "introduced",
-          label: npc.name,
-        });
+    if (knownIndex !== null) {
+      // Known state is monotonic along the visible chain: first known on the
+      // page when the index is past the oldest Turn, or when the ancestor
+      // anchor does not know them (or no anchor exists).
+      const emit = knownIndex > 0 || context.anchorIsChainStart || !context.knownAtAnchor.has(npcId);
+      if (emit) {
+        const turn = turns[knownIndex];
+        const npc = turn?.npcs.find((entry) => entry.id === npcId);
+        const paragraphIndex = turn && npc ? nameParagraphInTurn(turn, npc.name) : null;
+        if (turn !== undefined && npc !== undefined && paragraphIndex !== null) {
+          positions.push({
+            npcId,
+            turnId: turn.turnId,
+            paragraphIndex,
+            kind: "introduced",
+            label: npc.name,
+          });
+        }
       }
     }
     const presentIndex = firstPresentTurnIndex(turns, npcId);
-    if (presentIndex !== null && (presentIndex > 0 || options.reachesChainStart)) {
-      const at = personAt(turns, npcId);
-      const turn = at === null ? undefined : turns[at.turnIndex];
+    if (presentIndex !== null && !context.presentBeforePage.has(npcId)) {
+      const turn = turns[presentIndex];
       const npc = turn?.npcs.find((entry) => entry.id === npcId);
-      if (at !== null && turn !== undefined && npc !== undefined) {
-        const label = readerPersonLabel(npc, npc.knownToPlayer === true);
+      const paragraphIndex = turn && npc ? arrivalParagraphInTurn(turn, npcId, npc.name) : null;
+      if (turn !== undefined && npc !== undefined && paragraphIndex !== null) {
+        const nameSafe = isNameSafeAtArrival(turns, context, npcId, presentIndex, paragraphIndex);
+        const label = readerPersonLabel(npc, nameSafe);
         if (label !== null) {
           positions.push({
             npcId,
             turnId: turn.turnId,
-            paragraphIndex: at.paragraphIndex,
+            paragraphIndex,
             kind: "arrives",
             label,
           });
@@ -317,10 +375,17 @@ export function readerPersonPositions(
 
 export interface ReaderHereNowPerson {
   id: string;
-  name: string;
+  // True when this Turn's public state knows the person; the name is present
+  // only then. Unknown people carry a name-free label instead.
+  known: boolean;
+  name?: string;
+  // Display label: the name when known, otherwise a safe name-free role or
+  // bounded appearance. Never the name while unknown.
+  label: string;
   role?: string;
   appearance?: string;
-  // Public fact texts about this person, from facts with aboutId only.
+  // Public fact texts about this person, from facts with aboutId only, and
+  // only while known (fact text can name the person).
   notes: string[];
 }
 
@@ -374,29 +439,44 @@ export interface ReaderHereNowInput {
 // Fact kinds that read as learned knowledge in Here & Now.
 const LEARNED_FACT_KINDS: readonly FactKind[] = ["clue", "promise", "debt", "injury", "condition"];
 
-// The per-turn Here & Now, derived only from that turn's own public
-// projection. People appear only after introduction (knownToPlayer at this
-// turn) and carry this turn's role and appearance, never a stale free-form
-// summary. Person notes come from public facts with aboutId only; NPC knows
-// and keyword matching are never used. Quests are the open quests in this
-// turn's public state, so a quest appears from the first turn whose public
-// state contains it.
+// The per-turn Here & Now, derived only from that Turn's own public
+// projection. Present active people stay visible: known people carry this
+// Turn's name, role, and appearance; unknown people carry a safe name-free
+// role, then a bounded appearance, and are omitted only when neither exists.
+// Person notes come from public facts with aboutId only, and only while known;
+// NPC knows and keyword matching are never used. Quests are the open quests in
+// this Turn's public state, so a quest appears from the first Turn whose
+// public state contains it.
 export function readerHereNow(input: ReaderHereNowInput): ReaderHereNowView {
   const present = new Set(input.presentIds);
   const people: ReaderHereNowPerson[] = [];
   for (const npc of input.npcs) {
     if (!present.has(npc.id)) continue;
-    if (npc.knownToPlayer !== true) continue;
     if (npc.status !== "active") continue;
-    const notes = input.facts
-      .filter((fact) => fact.status === "active" && fact.aboutId === npc.id)
-      .map((fact) => fact.text);
+    if (npc.knownToPlayer === true) {
+      const notes = input.facts
+        .filter((fact) => fact.status === "active" && fact.aboutId === npc.id)
+        .map((fact) => fact.text);
+      people.push({
+        id: npc.id,
+        known: true,
+        name: npc.name,
+        label: npc.name,
+        ...(npc.role !== undefined ? { role: npc.role } : {}),
+        ...(npc.appearance !== undefined ? { appearance: npc.appearance } : {}),
+        notes,
+      });
+      continue;
+    }
+    const label = safeFallbackLabel(npc);
+    if (label === null) continue;
     people.push({
       id: npc.id,
-      name: npc.name,
+      known: false,
+      label,
       ...(npc.role !== undefined ? { role: npc.role } : {}),
       ...(npc.appearance !== undefined ? { appearance: npc.appearance } : {}),
-      notes,
+      notes: [],
     });
   }
   const quests: ReaderHereNowQuest[] = input.quests

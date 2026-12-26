@@ -5,6 +5,7 @@ import { storedRollLine } from "../src/core/roll-format.ts";
 import { formatReaderTurnRoll, rollFormatInputFor } from "../src/client/reader/page.ts";
 import {
   commitAct,
+  commitBackOff,
   commitCorrection,
   commitRoll,
   createCampaign,
@@ -14,6 +15,7 @@ import {
   openCampaign,
   openingRecordsReply,
   proseReply,
+  progressIdFor,
   recordsReply,
   scriptedChat,
   writeCounts,
@@ -79,6 +81,67 @@ async function storyCampaign(t, chatOverrides = {}, hostOptions = {}) {
   return { host, campaignId, opened };
 }
 
+// Writes stored ready speaker rows for one Turn directly into the Progress
+// document, the way the speaker feature stores them. Structural validation on
+// read still applies, so the rows must be well formed.
+async function setSpeakerRows(host, campaignId, turnId, rows) {
+  const progressId = progressIdFor(campaignId);
+  const record = host.documents.peek(progressId);
+  assert.ok(record, "progress record exists");
+  const data = structuredClone(record.data);
+  const others = data.turnAnnotations.filter((entry) => entry.turnId !== turnId);
+  data.turnAnnotations = [
+    ...others,
+    {
+      turnId,
+      speaker: {
+        status: "ready",
+        quotes: rows,
+        failureCode: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    },
+  ];
+  const updated = await host.documents.store.update({
+    id: progressId,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  assert.ok(updated, "progress update landed");
+}
+
+// Pages through the whole chain with the given query suffix, collecting every
+// page in newest-first order.
+async function pageThrough(host, campaignId, suffix) {
+  const pages = [];
+  let before = null;
+  for (let guard = 0; guard < 50; guard += 1) {
+    const query = before === null ? suffix : `${suffix}&before=${encodeURIComponent(before)}`;
+    const page = await host.invoke("GET", `/campaigns/${campaignId}/reader${query}`);
+    assert.equal(page.status, 200, JSON.stringify(page.body));
+    pages.push(page.body);
+    if (page.body.before === null) break;
+    before = page.body.before;
+  }
+  return pages;
+}
+
+function allPositions(pages, kind) {
+  const found = [];
+  for (const page of pages) {
+    for (const turn of page.turns) {
+      for (const position of turn.introductions) {
+        if (position.kind === kind) found.push({ turnId: turn.id, ...position });
+      }
+    }
+  }
+  return found;
+}
+
 test("reader route returns the ancestor page oldest-first without moving head or writing", async (t) => {
   const { host, campaignId, opened } = await storyCampaign(t);
   const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
@@ -94,8 +157,6 @@ test("reader route returns the ancestor page oldest-first without moving head or
     text: "Climb the stairs.",
   });
 
-  // Trigger first-touch recovery with a plain read, then prove the reader
-  // itself performs no durable writes.
   const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
   assert.equal(detail.status, 200);
   const writesBefore = writeCounts(host.documents);
@@ -122,7 +183,6 @@ test("reader route returns the ancestor page oldest-first without moving head or
   assert.deepEqual(first.story, { number: 1, chapter: 1, chapters: 3, ended: false });
   assert.ok(Array.isArray(first.hereNow.people));
   assert.ok(Array.isArray(first.introductions));
-  // The allow-list never carries raw state or GM blocks.
   for (const key of [
     "stateAfter",
     "operations",
@@ -141,7 +201,6 @@ test("reader route returns the ancestor page oldest-first without moving head or
     assert.equal(Object.hasOwn(first, key), false, key);
   }
 
-  // Reading with an older tip never moves the head and never writes.
   const older = await host.invoke(
     "GET",
     `/campaigns/${campaignId}/reader?tipTurnId=${encodeURIComponent(act2.turnId)}`,
@@ -191,7 +250,6 @@ test("reader pagination walks backwards with the before cursor and validates inp
   );
   assert.equal(page2.body.before, null, "chain start reached");
 
-  // A cursor at the chain start pages to an empty page that terminates.
   const page3 = await host.invoke(
     "GET",
     `/campaigns/${campaignId}/reader?before=${encodeURIComponent(opened.turnId)}`,
@@ -200,7 +258,6 @@ test("reader pagination walks backwards with the before cursor and validates inp
   assert.deepEqual(page3.body.turns, []);
   assert.equal(page3.body.before, null);
 
-  // Input validation.
   for (const query of ["limit=0", "limit=26", "limit=abc", "limit=2.5", "limit=-1"]) {
     const bad = await host.invoke("GET", `/campaigns/${campaignId}/reader?${query}`);
     assert.equal(bad.status, 400, query);
@@ -228,7 +285,6 @@ test("reader pagination walks backwards with the before cursor and validates inp
   );
   assert.equal(missingCampaign.status, 404);
 
-  // A draft campaign with no Turns reads as an empty page.
   const draft = await createCampaign(host);
   const empty = await host.invoke("GET", `/campaigns/${draft.campaign.id}/reader`);
   assert.equal(empty.status, 200, JSON.stringify(empty.body));
@@ -264,9 +320,165 @@ test("reader pages skip correction Turns and stay on the story chain", async (t)
     false,
     "corrections never appear on a reader page",
   );
-  // The correction's effects flow through the next story Turn's own snapshot.
-  const act3View = page.body.turns.at(-1);
-  assert.equal(act3View.id, act3.turnId);
+});
+
+test("introductions and arrivals emit exactly once across limit=1 pages", async (t) => {
+  // The Ferryman is known and present from the opening (chain start).
+  const { host, campaignId, opened } = await storyCampaign(t);
+  const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
+    kind: "do",
+    text: "Ask about the lock.",
+  });
+  const act3 = await commitAct(host, campaignId, "req-act-3", act2.requestId, {
+    kind: "say",
+    text: "Ask about the tide.",
+  });
+
+  const pages = await pageThrough(host, campaignId, "?limit=1");
+  assert.deepEqual(
+    pages.map((page) => page.turns.map((turn) => turn.id)),
+    [[act3.turnId], [act2.turnId], [opened.turnId]],
+    "one Turn per page, newest first",
+  );
+  const introduced = allPositions(pages, "introduced");
+  assert.equal(introduced.length, 1, "exactly one introduction across all pages");
+  assert.equal(introduced[0].turnId, opened.turnId, "on the chain-start page");
+  assert.equal(introduced[0].label, "Ferryman");
+  // The opening carries no arrival (opening Turns never do).
+  assert.equal(allPositions(pages, "arrives").length, 0);
+});
+
+test("a mid-chain introduction emits exactly once across limit=1 pages", async (t) => {
+  let narratorCount = 0;
+  let recordsCount = 0;
+  const chatWithProse = scriptedChat({
+    plan: () => planReply(),
+    narrator: () => {
+      narratorCount += 1;
+      return proseReply(narratorCount === 2 ? "Mara Quell steps forward." : `Prose turn ${narratorCount}.`);
+    },
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply({
+          npcs: [],
+          quests: [],
+          facts: [],
+          suggestions: [],
+          scene: { location: "River dock" },
+        });
+      }
+      recordsCount += 1;
+      if (recordsCount > 1) return recordsReply();
+      return recordsReply({
+        scene: { location: "River dock", present: ["new:npc:0"] },
+        npcs: [
+          {
+            op: "create",
+            ref: "new:npc:0",
+            name: "Mara Quell",
+            knownToPlayer: true,
+            role: "Guide",
+          },
+        ],
+      });
+    },
+    decision: () => decisionReply(null),
+  });
+  const host = await createHost(t, { "conn-1": { chat: chatWithProse } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
+    kind: "do",
+    text: "Greet the stranger.",
+  });
+  const act3 = await commitAct(host, campaignId, "req-act-3", act2.requestId, {
+    kind: "say",
+    text: "Ask about the tide.",
+  });
+
+  const pages = await pageThrough(host, campaignId, "?limit=1");
+  assert.deepEqual(
+    pages.map((page) => page.turns.map((turn) => turn.id)),
+    [[act3.turnId], [act2.turnId], [opened.turnId]],
+  );
+  const introduced = allPositions(pages, "introduced");
+  assert.equal(introduced.length, 1, "exactly one introduction across all pages");
+  assert.equal(introduced[0].turnId, act2.turnId, "on the first-known page, not the newest");
+  assert.equal(introduced[0].label, "Mara Quell");
+  assert.equal(introduced[0].paragraphIndex, 0);
+  const arrivals = allPositions(pages, "arrives");
+  assert.equal(arrivals.length, 1, "exactly one arrival across all pages");
+  assert.equal(arrivals[0].turnId, act2.turnId, "on the first-present page");
+});
+
+test("markers emit exactly once across correction-separated limit=1 pages", async (t) => {
+  let narratorCount = 0;
+  let recordsCount = 0;
+  const chatWithProse = scriptedChat({
+    plan: () => planReply(),
+    narrator: () => {
+      narratorCount += 1;
+      return proseReply(narratorCount === 2 ? "Mara Quell steps forward." : `Prose turn ${narratorCount}.`);
+    },
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply({
+          npcs: [],
+          quests: [],
+          facts: [],
+          suggestions: [],
+          scene: { location: "River dock" },
+        });
+      }
+      recordsCount += 1;
+      if (recordsCount > 1) return recordsReply();
+      return recordsReply({
+        scene: { location: "River dock", present: ["new:npc:0"] },
+        npcs: [
+          {
+            op: "create",
+            ref: "new:npc:0",
+            name: "Mara Quell",
+            knownToPlayer: true,
+            role: "Guide",
+          },
+        ],
+      });
+    },
+    decision: () => decisionReply(null),
+  });
+  const host = await createHost(t, { "conn-1": { chat: chatWithProse } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
+    kind: "do",
+    text: "Greet the stranger.",
+  });
+  const corrected = await commitCorrection(host, campaignId, "req-corr-1", act2.requestId, [
+    { kind: "scene", changes: { location: "Upper stairs" } },
+  ]);
+  assert.equal(corrected.status, "committed");
+  const act3 = await commitAct(host, campaignId, "req-act-3", "req-corr-1", {
+    kind: "say",
+    text: "Climb the stairs.",
+  });
+
+  const pages = await pageThrough(host, campaignId, "?limit=1");
+  assert.deepEqual(
+    pages.map((page) => page.turns.map((turn) => turn.id)),
+    [[act3.turnId], [act2.turnId], [opened.turnId]],
+    "corrections never occupy a page",
+  );
+  const introduced = allPositions(pages, "introduced");
+  assert.equal(introduced.length, 1, "exactly one introduction across the correction boundary");
+  assert.equal(introduced[0].turnId, act2.turnId);
+  const arrivals = allPositions(pages, "arrives");
+  assert.equal(arrivals.length, 1, "exactly one arrival across the correction boundary");
+  assert.equal(arrivals[0].turnId, act2.turnId);
 });
 
 test("reader byte cap truncates pages and the cursor continues", async (t) => {
@@ -280,8 +492,6 @@ test("reader byte cap truncates pages and the cursor continues", async (t) => {
     text: "Ask about the tide.",
   });
 
-  // With a 1-byte cap every page holds exactly one Turn (the first always
-  // fits so pagination makes progress).
   const page1 = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
   assert.equal(page1.status, 200, JSON.stringify(page1.body));
   assert.deepEqual(
@@ -311,6 +521,113 @@ test("reader byte cap truncates pages and the cursor continues", async (t) => {
   assert.equal(page3.body.before, null);
 });
 
+test("the byte cap measures final views including introduction labels", async (t) => {
+  // Host A measures the real final and pre-label sizes of a two-Turn page.
+  const hostA = await createHost(t, { "conn-1": { chat: storyChat() } });
+  const createdA = await createCampaign(hostA);
+  const campaignA = createdA.campaign.id;
+  const openedA = await openCampaign(hostA, campaignA);
+  const actA = await commitAct(hostA, campaignA, "req-act-2", openedA.requestId, {
+    kind: "do",
+    text: "Ask about the lock.",
+  });
+  const full = await hostA.invoke("GET", `/campaigns/${campaignA}/reader`);
+  assert.equal(full.status, 200, JSON.stringify(full.body));
+  assert.equal(full.body.turns.length, 2);
+  const sizeOf = (view) => Buffer.byteLength(JSON.stringify(view), "utf8");
+  const newest = full.body.turns[1];
+  const oldest = full.body.turns[0];
+  assert.ok(oldest.introductions.length > 0, "the chain-start Turn carries an introduction label");
+  const finNew = sizeOf(newest);
+  const finOld = sizeOf(oldest);
+  const preNew = sizeOf({ ...newest, introductions: [] });
+  const preOld = sizeOf({ ...oldest, introductions: [] });
+  assert.ok(finNew + finOld > preNew + preOld, "labels add real bytes");
+  // A cap that fits the pre-label sum but not the final sum.
+  const cap = preNew + preOld;
+  assert.ok(cap < finNew + finOld);
+
+  // Host B runs the same script under that cap: the final-size measurement
+  // keeps one Turn where a pre-label measurement would have kept two.
+  const hostB = await createHost(t, { "conn-1": { chat: storyChat() } }, { readerPageByteCap: cap });
+  const createdB = await createCampaign(hostB);
+  const campaignB = createdB.campaign.id;
+  const openedB = await openCampaign(hostB, campaignB);
+  const actB = await commitAct(hostB, campaignB, "req-act-2", openedB.requestId, {
+    kind: "do",
+    text: "Ask about the lock.",
+  });
+  const capped = await hostB.invoke("GET", `/campaigns/${campaignB}/reader`);
+  assert.equal(capped.status, 200, JSON.stringify(capped.body));
+  assert.deepEqual(
+    capped.body.turns.map((turn) => turn.id),
+    [actB.turnId],
+    "final-size measurement keeps only the newest Turn",
+  );
+  assert.equal(capped.body.before, actB.turnId, "cursor advances to the kept Turn");
+  const next = await hostB.invoke(
+    "GET",
+    `/campaigns/${campaignB}/reader?before=${encodeURIComponent(capped.body.before)}`,
+  );
+  assert.deepEqual(
+    next.body.turns.map((turn) => turn.id),
+    [openedB.turnId],
+  );
+  assert.equal(next.body.before, null);
+  // The introduction marker emits exactly once, on the chain-start page.
+  const intros = [
+    ...capped.body.turns.flatMap((turn) => turn.introductions),
+    ...next.body.turns.flatMap((turn) => turn.introductions),
+  ];
+  assert.equal(intros.length, 1);
+  assert.equal(intros[0].label, "Ferryman");
+  void actA;
+});
+
+test("an all-unreadable window returns a cursor that advances to older readable Turns", async (t) => {
+  const { host, campaignId, opened } = await storyCampaign(t);
+  const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
+    kind: "do",
+    text: "Ask about the lock.",
+  });
+  const act3 = await commitAct(host, campaignId, "req-act-3", act2.requestId, {
+    kind: "say",
+    text: "Ask about the tide.",
+  });
+
+  // Trigger first-touch recovery while healthy, then hide the two newest Turns.
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.status, 200);
+  const writesBefore = writeCounts(host.documents);
+  host.documents.faults.add({
+    op: "getById",
+    mode: "hide",
+    times: 100,
+    when: (input) => input.id === act2.turnId || input.id === act3.turnId,
+  });
+
+  // limit=2 plans exactly the two hidden Turns: the page is empty but the
+  // cursor advances past the attempted window instead of stalling at null.
+  const stalled = await host.invoke("GET", `/campaigns/${campaignId}/reader?limit=2`);
+  assert.equal(stalled.status, 200, JSON.stringify(stalled.body));
+  assert.deepEqual(stalled.body.turns, []);
+  assert.equal(stalled.body.skippedUnreadable, 2);
+  assert.equal(stalled.body.before, act2.turnId, "cursor advances past the unreadable window");
+
+  const resumed = await host.invoke(
+    "GET",
+    `/campaigns/${campaignId}/reader?limit=2&before=${encodeURIComponent(stalled.body.before)}`,
+  );
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  assert.deepEqual(
+    resumed.body.turns.map((turn) => turn.id),
+    [opened.turnId],
+    "the next request reaches the older readable Turn",
+  );
+  assert.equal(resumed.body.before, null);
+  assert.deepEqual(writeCounts(host.documents), writesBefore, "paging performs no durable writes");
+});
+
 test("reader skips unreadable Turn documents safely and keeps paging", async (t) => {
   const { host, campaignId, opened } = await storyCampaign(t);
   const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
@@ -322,7 +639,8 @@ test("reader skips unreadable Turn documents safely and keeps paging", async (t)
     text: "Ask about the tide.",
   });
 
-  // Hide the middle Turn document: the walk skips it, counts it, and continues.
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.status, 200);
   host.documents.faults.add({
     op: "getById",
     mode: "hide",
@@ -336,7 +654,6 @@ test("reader skips unreadable Turn documents safely and keeps paging", async (t)
     [opened.turnId, act3.turnId],
   );
   assert.equal(page.body.skippedUnreadable, 1);
-  // The cursor stays conservative and the next page terminates.
   assert.equal(page.body.before, opened.turnId);
   const next = await host.invoke(
     "GET",
@@ -430,30 +747,30 @@ test("reader pages never expose GM-only fields, hidden values, or future records
     "nextAction",
     "threadId",
     "pressureId",
+    "speaker",
+    "quotes",
   ]) {
     assert.equal(serialized.includes(`"${key}"`), false, key);
   }
-  // People carry only public fields; person notes come from aboutId facts.
   const opening = page.body.turns[0];
   assert.equal(opening.hereNow.people.length, 1);
   const person = opening.hereNow.people[0];
-  assert.deepEqual(Object.keys(person).sort(), ["id", "name", "notes", "role"].sort());
+  assert.deepEqual(Object.keys(person).sort(), ["id", "known", "label", "name", "notes", "role"].sort());
+  assert.equal(person.known, true);
   assert.deepEqual(person.notes, ["The ferryman fears the Lock Guild."]);
 
-  // Future records stay off earlier pages: the opening page predates the fact.
   const early = await host.invoke(
     "GET",
     `/campaigns/${campaignId}/reader?tipTurnId=${encodeURIComponent(opened.turnId)}`,
   );
   assert.equal(early.status, 200);
   assert.equal(JSON.stringify(early.body).includes("FUTURE_FACT_SENTINEL"), false);
-  // The head page carries the fact in its own Turn's Here & Now.
   const head = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
   const act2View = head.body.turns.find((turn) => turn.id === act2.turnId);
   assert.ok(act2View.hereNow.learned.some((fact) => fact.text === "FUTURE_FACT_SENTINEL"));
 });
 
-test("people appear only after introduction and names come from each Turn's own state", async (t) => {
+test("unknown present people stay visible with safe labels and names follow each Turn", async (t) => {
   const chat = storyChat({
     openingRecords: {
       scene: { location: "River dock", present: ["new:npc:0"] },
@@ -476,10 +793,14 @@ test("people appear only after introduction and names come from each Turn's own 
   const campaignId = created.campaign.id;
   const opened = await openCampaign(host, campaignId);
 
-  // Before introduction the person is absent and the name never appears.
+  // Before introduction the person is visible by safe role, never by name.
   const before = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
   assert.equal(before.status, 200);
-  assert.deepEqual(before.body.turns[0].hereNow.people, []);
+  const openingView = before.body.turns[0];
+  assert.equal(openingView.hereNow.people.length, 1, "unknown present person stays visible");
+  assert.equal(openingView.hereNow.people[0].known, false);
+  assert.equal(openingView.hereNow.people[0].name, undefined, "no name while unknown");
+  assert.equal(openingView.hereNow.people[0].label, "Hooded figure");
   assert.equal(JSON.stringify(before.body).includes("Stranger Sentinel"), false);
 
   // A correction introduces the person; the next story Turn carries the name.
@@ -491,17 +812,24 @@ test("people appear only after introduction and names come from each Turn's own 
     kind: "do",
     text: "Greet the stranger.",
   });
-  // Give the introduction Turn a prose name match for the position derivation.
   const page = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
   assert.equal(page.status, 200, JSON.stringify(page.body));
   const act2View = page.body.turns.find((turn) => turn.id === act2.turnId);
   assert.equal(act2View.hereNow.people.length, 1);
+  assert.equal(act2View.hereNow.people[0].known, true);
   assert.equal(act2View.hereNow.people[0].name, "Stranger Sentinel");
-  assert.equal(act2View.hereNow.people[0].role, "Hooded figure");
-  // The opening Turn still shows nobody and no name.
-  const openingView = page.body.turns.find((turn) => turn.id === opened.turnId);
-  assert.deepEqual(openingView.hereNow.people, []);
-  assert.equal(JSON.stringify(openingView).includes("Stranger Sentinel"), false);
+  assert.equal(act2View.hereNow.people[0].label, "Stranger Sentinel");
+  // The introduction marker emits on the first-known page.
+  const intros = page.body.turns.flatMap((turn) =>
+    turn.introductions.filter((position) => position.kind === "introduced"),
+  );
+  assert.equal(intros.length, 1);
+  assert.equal(intros[0].label, "Stranger Sentinel");
+  // The opening Turn still shows the name-free label and no name.
+  const openingAfter = page.body.turns.find((turn) => turn.id === opened.turnId);
+  assert.equal(openingAfter.hereNow.people[0].known, false);
+  assert.equal(openingAfter.hereNow.people[0].label, "Hooded figure");
+  assert.equal(JSON.stringify(openingAfter).includes("Stranger Sentinel"), false);
 
   // A later rename must not rewrite earlier pages: names come from each
   // Turn's own public state, never from a newer head.
@@ -527,13 +855,203 @@ test("people appear only after introduction and names come from each Turn's own 
   assert.equal(act3View.hereNow.people[0].name, "Renamed Sentinel");
 });
 
-test("reader roll Turns carry the stored roll with the resolved public check and format exactly", async (t) => {
-  let actCount = 0;
-  const chat = storyChat({
-    decision: () => {
-      actCount += 1;
-      return actCount === 1 ? decisionCheckReply() : decisionReply(null);
+test("an unknown NPC's stored ready quote locates the arrival without leaking", async (t) => {
+  const chat = scriptedChat({
+    plan: () => planReply(),
+    narrator: (() => {
+      let count = 0;
+      return () => {
+        count += 1;
+        return proseReply(
+          count === 2
+            ? 'A hooded figure blocks the road.\n\n"Turn back," the figure says.'
+            : `Prose turn ${count}.`,
+        );
+      };
+    })(),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply({
+          npcs: [],
+          quests: [],
+          facts: [],
+          suggestions: [],
+          scene: { location: "River dock" },
+        });
+      }
+      return recordsReply({
+        scene: { location: "River dock", present: ["new:npc:0"] },
+        npcs: [
+          {
+            op: "create",
+            ref: "new:npc:0",
+            name: "Unknown Name Sentinel",
+            knownToPlayer: false,
+            role: "Hooded figure",
+          },
+        ],
+      });
     },
+    decision: () => decisionReply(null),
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
+    kind: "do",
+    text: "Stand your ground.",
+  });
+  // Store a ready speaker row attributing the act's quote to the unknown NPC.
+  await setSpeakerRows(host, campaignId, act2.turnId, [{ q: 1, speaker: "npc:1", origin: "model" }]);
+
+  const page = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const act2View = page.body.turns.find((turn) => turn.id === act2.turnId);
+  const arrival = act2View.introductions.find((position) => position.kind === "arrives");
+  assert.ok(arrival, "the stored ready quote locates the silent arrival");
+  assert.equal(arrival.npcId, "npc:1");
+  assert.equal(arrival.paragraphIndex, 1, "arrival at the quote paragraph");
+  assert.equal(arrival.label, "Hooded figure", "role label, never the unknown name");
+  const serialized = JSON.stringify(page.body);
+  assert.equal(serialized.includes("Unknown Name Sentinel"), false, "unknown name never leaks");
+  assert.equal(serialized.includes('"speaker"'), false, "raw speaker rows never leak");
+  assert.equal(serialized.includes('"quotes"'), false, "raw quote rows never leak");
+  // Here & Now shows the same person by safe role.
+  assert.equal(act2View.hereNow.people[0].known, false);
+  assert.equal(act2View.hereNow.people[0].label, "Hooded figure");
+  void opened;
+});
+
+test("a same-Turn arrival before the name keeps a name-free label (r20, host level)", async (t) => {
+  const chat = scriptedChat({
+    plan: () => planReply(),
+    narrator: (() => {
+      let count = 0;
+      return () => {
+        count += 1;
+        return proseReply(
+          count === 2
+            ? 'A cloaked figure blocks the road.\n\n"Turn back," the figure says.\n\nMara Quell lowers her hood.'
+            : `Prose turn ${count}.`,
+        );
+      };
+    })(),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply({
+          npcs: [],
+          quests: [],
+          facts: [],
+          suggestions: [],
+          scene: { location: "River dock" },
+        });
+      }
+      return recordsReply({
+        scene: { location: "River dock", present: ["new:npc:0"] },
+        npcs: [
+          {
+            op: "create",
+            ref: "new:npc:0",
+            name: "Mara Quell",
+            knownToPlayer: true,
+            role: "Cloaked figure",
+          },
+        ],
+      });
+    },
+    decision: () => decisionReply(null),
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act2 = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
+    kind: "do",
+    text: "Stand your ground.",
+  });
+  await setSpeakerRows(host, campaignId, act2.turnId, [{ q: 1, speaker: "npc:1", origin: "model" }]);
+
+  const page = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const act2View = page.body.turns.find((turn) => turn.id === act2.turnId);
+  const arrival = act2View.introductions.find((position) => position.kind === "arrives");
+  assert.ok(arrival);
+  assert.equal(arrival.paragraphIndex, 1, "arrival at the quote paragraph");
+  assert.equal(arrival.label, "Cloaked figure", "name-free label before the name position");
+  assert.equal(arrival.label.includes("Mara"), false);
+  const introduced = act2View.introductions.find((position) => position.kind === "introduced");
+  assert.ok(introduced);
+  assert.equal(introduced.paragraphIndex, 2, "introduction at the name paragraph");
+  assert.equal(introduced.label, "Mara Quell");
+  void opened;
+});
+
+test("a back-off Turn keeps its public offering check on the same and separate pages", async (t) => {
+  const chat = storyChat({
+    decision: (() => {
+      let count = 0;
+      return () => {
+        count += 1;
+        return count === 1
+          ? decisionCheckReply({ onBackOff: "The fence keeps your deposit." })
+          : decisionReply(null);
+      };
+    })(),
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const offering = await commitAct(host, campaignId, "req-act-2", opened.requestId, {
+    kind: "do",
+    text: "Force the gate.",
+  });
+  const offeringData = host.documents.peek(offering.turnId).data;
+  const pending = offeringData.stateAfter.pendingCheck;
+  assert.ok(pending, "a risky check is pending");
+  const backOff = await commitBackOff(host, campaignId, "req-back-1", offering.requestId, pending.id);
+
+  // Same page: the back-off Turn carries the resolved public offering check.
+  const page = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const backOffView = page.body.turns.find((turn) => turn.id === backOff.turnId);
+  assert.ok(backOffView, "back-off Turn on the page");
+  assert.equal(backOffView.kind, "back_off");
+  assert.deepEqual(backOffView.backOff, { checkId: pending.id });
+  assert.ok(backOffView.check, "offering check resolved on the same page");
+  assert.equal(backOffView.check.id, pending.id);
+  assert.equal(backOffView.check.stake, "Force the gate");
+  assert.equal(backOffView.check.backOff, "allowed");
+  assert.equal(backOffView.check.onBackOff, "The fence keeps your deposit.");
+
+  // Separate page: with limit=1 the offering Turn sits on another page and the
+  // back-off Turn still retains its public offering check.
+  const single = await host.invoke("GET", `/campaigns/${campaignId}/reader?limit=1`);
+  assert.equal(single.status, 200, JSON.stringify(single.body));
+  assert.deepEqual(
+    single.body.turns.map((turn) => turn.id),
+    [backOff.turnId],
+  );
+  const singleView = single.body.turns[0];
+  assert.ok(singleView.check, "offering check resolved across the page boundary");
+  assert.equal(singleView.check.id, pending.id);
+  assert.equal(singleView.check.stake, "Force the gate");
+  assert.equal(singleView.check.backOff, "allowed");
+  assert.equal(singleView.check.onBackOff, "The fence keeps your deposit.");
+});
+
+test("reader roll Turns carry the stored roll with the resolved public check and format exactly", async (t) => {
+  const chat = storyChat({
+    decision: (() => {
+      let count = 0;
+      return () => {
+        count += 1;
+        return count === 1 ? decisionCheckReply() : decisionReply(null);
+      };
+    })(),
   });
   const host = await createHost(t, { "conn-1": { chat } });
   const created = await createCampaign(host);
@@ -553,7 +1071,6 @@ test("reader roll Turns carry the stored roll with the resolved public check and
   const rollView = page.body.turns.find((turn) => turn.id === roll.turnId);
   assert.ok(rollView, "roll turn on the page");
   assert.equal(rollView.kind, "roll");
-  // The stored roll travels with the resolved public check offer.
   assert.deepEqual(rollView.roll.dice, pending.result.dice);
   assert.equal(rollView.roll.total, pending.result.total);
   assert.equal(rollView.roll.band, pending.result.band);
@@ -562,8 +1079,6 @@ test("reader roll Turns carry the stored roll with the resolved public check and
   assert.equal(rollView.check.stake, "Force the gate");
   assert.equal(rollView.check.backOff, "allowed");
 
-  // The shared formatter builds the exact line from the stored values, and the
-  // client helper agrees with the core formatter (screen = copy = Markdown).
   const stored = host.documents.peek(roll.turnId).data.roll;
   const expected = storedRollLine({
     tier: rollView.check.tier,
@@ -588,13 +1103,6 @@ test("reader roll Turns carry the stored roll with the resolved public check and
   );
 
   // An instant easy check rolls inside the act Turn and formats as instant.
-  const instantOffering = await commitAct(host, campaignId, "req-act-3", roll.requestId, {
-    kind: "do",
-    text: "Search the crate.",
-  });
-  // The second act had no check; force an instant check on the next act.
-  void instantOffering;
-  let decisionCount = 0;
   const instantChat = scriptedChat({
     plan: () => planReply(),
     narrator: () => proseReply("Prose."),
@@ -603,10 +1111,13 @@ test("reader roll Turns carry the stored roll with the resolved public check and
       if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
       return recordsReply();
     },
-    decision: () => {
-      decisionCount += 1;
-      return decisionCount === 1 ? decisionCheckReply({ tier: "easy" }) : decisionReply(null);
-    },
+    decision: (() => {
+      let count = 0;
+      return () => {
+        count += 1;
+        return count === 1 ? decisionCheckReply({ tier: "easy" }) : decisionReply(null);
+      };
+    })(),
   });
   const instantHost = await createHost(t, { "conn-1": { chat: instantChat } });
   const instantCreated = await createCampaign(instantHost);

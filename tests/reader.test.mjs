@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { paragraphIndexAtOffset, splitParagraphs } from "../src/core/paragraphs.ts";
 import {
   READER_PAGE_TURN_LIMIT,
+  arrivalParagraphInTurn,
   firstKnownTurnIndex,
   firstPresentTurnIndex,
   firstQuestTurnIndex,
-  nameAt,
-  personAt,
+  nameParagraphInTurn,
   planReaderWalk,
   readerHereNow,
   readerPersonLabel,
@@ -15,6 +15,7 @@ import {
 } from "../src/core/reader.ts";
 import { formatStoredRoll, storedRollLine } from "../src/core/roll-format.ts";
 import { rollLineText } from "../src/client/pure.ts";
+import { getReader, TavolaApiError } from "../src/client/api.ts";
 import { formatReaderTurnRoll, rollFormatInputFor } from "../src/client/reader/page.ts";
 import { parseReaderPage } from "../src/client/reader/types.ts";
 
@@ -40,6 +41,15 @@ function npc(overrides = {}) {
   };
 }
 
+function context(overrides = {}) {
+  return {
+    knownAtAnchor: new Set(),
+    anchorIsChainStart: true,
+    presentBeforePage: new Set(),
+    ...overrides,
+  };
+}
+
 test("splitParagraphs carries offsets through the shared blank-line rule", () => {
   assert.deepEqual(splitParagraphs(""), []);
   assert.deepEqual(splitParagraphs("   \n\n  "), []);
@@ -56,10 +66,8 @@ test("splitParagraphs carries offsets through the shared blank-line rule", () =>
   assert.equal(spans[0].start, 0);
   assert.equal(spans[1].start, prose.indexOf("Second"));
   assert.equal(spans[2].start, prose.indexOf("Third"));
-  // Single newlines stay inside a paragraph; runs of blank lines split.
   assert.equal(splitParagraphs("a\nb").length, 1);
   assert.equal(splitParagraphs("a\n\nb").length, 2);
-  // Leading whitespace is trimmed and the offset still maps back exactly.
   const padded = splitParagraphs("  hello  \n\n  world");
   assert.equal(padded.length, 2);
   assert.equal(padded[0].text, "hello");
@@ -72,7 +80,6 @@ test("paragraphIndexAtOffset maps raw offsets to paragraphs", () => {
   assert.equal(paragraphIndexAtOffset(spans, 5), 0);
   assert.equal(paragraphIndexAtOffset(spans, spans[1].start), 1);
   assert.equal(paragraphIndexAtOffset(spans, spans[1].end - 1), 1);
-  // An offset on the break itself belongs to no kept paragraph.
   assert.equal(paragraphIndexAtOffset(spans, 12), null);
   assert.equal(paragraphIndexAtOffset(spans, 999), null);
 });
@@ -85,31 +92,26 @@ test("planReaderWalk walks ancestors, skips corrections, and pages with a cursor
     { turnId: "t4", parentId: "t3", kind: "act" },
     { turnId: "t5", parentId: "t4", kind: "roll" },
   ];
-  // Full walk from the tip: newest first, corrections excluded.
   const full = planReaderWalk(nodes, { tipTurnId: "t5", limit: READER_PAGE_TURN_LIMIT });
   assert.equal(full.ok, true);
   assert.deepEqual(full.plan.turnIds, ["t5", "t4", "t2", "t1"]);
   assert.equal(full.plan.reachedStart, true);
   assert.equal(full.plan.skippedLost, 0);
 
-  // A limit truncates the window and reports that more nodes exist.
   const limited = planReaderWalk(nodes, { tipTurnId: "t5", limit: 2 });
   assert.equal(limited.ok, true);
   assert.deepEqual(limited.plan.turnIds, ["t5", "t4"]);
   assert.equal(limited.plan.reachedStart, false);
 
-  // The before cursor excludes its own node and walks from its parent.
   const paged = planReaderWalk(nodes, { tipTurnId: "t5", beforeTurnId: "t4", limit: 25 });
   assert.equal(paged.ok, true);
   assert.deepEqual(paged.plan.turnIds, ["t2", "t1"]);
   assert.equal(paged.plan.reachedStart, true);
 
-  // A cursor on a correction still walks from its parent.
   const pagedCorrection = planReaderWalk(nodes, { tipTurnId: "t5", beforeTurnId: "t3", limit: 25 });
   assert.equal(pagedCorrection.ok, true);
   assert.deepEqual(pagedCorrection.plan.turnIds, ["t2", "t1"]);
 
-  // Unknown tips and cursors are reported, not guessed.
   assert.deepEqual(planReaderWalk(nodes, { tipTurnId: "nope", limit: 25 }), {
     ok: false,
     code: "tip_not_found",
@@ -119,7 +121,6 @@ test("planReaderWalk walks ancestors, skips corrections, and pages with a cursor
     code: "before_not_found",
   });
 
-  // No tip walks nothing.
   const empty = planReaderWalk(nodes, { tipTurnId: null, limit: 25 });
   assert.equal(empty.ok, true);
   assert.deepEqual(empty.plan.turnIds, []);
@@ -138,13 +139,11 @@ test("planReaderWalk skips lost nodes, counts them, and survives cycles", () => 
   assert.equal(walked.plan.skippedLost, 1);
   assert.equal(walked.plan.reachedStart, true);
 
-  // A lost tip still walks its ancestors.
   const lostTip = planReaderWalk(nodes, { tipTurnId: "t2", limit: 25 });
   assert.equal(lostTip.ok, true);
   assert.deepEqual(lostTip.plan.turnIds, ["t1"]);
   assert.equal(lostTip.plan.skippedLost, 1);
 
-  // A parent cycle terminates instead of looping.
   const cycle = [
     { turnId: "a", parentId: "b", kind: "act" },
     { turnId: "b", parentId: "a", kind: "act" },
@@ -154,7 +153,6 @@ test("planReaderWalk skips lost nodes, counts them, and survives cycles", () => 
   assert.deepEqual(cycled.plan.turnIds, ["a", "b"]);
   assert.equal(cycled.plan.reachedStart, true);
 
-  // An unindexed parent is treated as the chain end.
   const broken = planReaderWalk([{ turnId: "x", parentId: "ghost", kind: "act" }], {
     tipTurnId: "x",
     limit: 25,
@@ -164,129 +162,96 @@ test("planReaderWalk skips lost nodes, counts them, and survives cycles", () => 
   assert.equal(broken.plan.reachedStart, true);
 });
 
-test("nameAt uses the first known turn, whole-word matching, and safe fallbacks", () => {
-  const turns = [
-    turn({
-      turnId: "t1",
-      prose: "A stranger watches from the dock.",
-      npcs: [npc({ knownToPlayer: false })],
-    }),
-    turn({
-      turnId: "t2",
-      prose: "The ferryman nods.\n\nMara Quell steps forward, Mara first.",
-      npcs: [npc()],
-      presentIds: ["npc:1"],
-    }),
-  ];
-  // The first known turn is t2 (index 1), not the earlier unknown turn.
-  assert.equal(firstKnownTurnIndex(turns, "npc:1"), 1);
-  const at = nameAt(turns, "npc:1");
-  assert.deepEqual(at, { turnIndex: 1, paragraphIndex: 1 });
-
-  // Whole-word matching: a shared first name does not match a different person.
-  const other = [turn({ turnId: "t1", prose: "Mara smile is brief.", npcs: [npc({ name: "Mara Vell" })] })];
-  // "Mara" alone is not the full name; the first-word term (3+ letters) matches.
-  assert.deepEqual(nameAt(other, "npc:1"), { turnIndex: 0, paragraphIndex: 0 });
-  const different = [turn({ turnId: "t1", prose: "Maratha waves.", npcs: [npc({ name: "Mara Vell" })] })];
-  // No whole-word match at all: the last paragraph of the known turn is used.
-  assert.deepEqual(nameAt(different, "npc:1"), { turnIndex: 0, paragraphIndex: 0 });
-
-  // Never known in the given turns: no position.
-  const unknown = [turn({ turnId: "t1", prose: "Hello.", npcs: [npc({ knownToPlayer: false })] })];
-  assert.equal(nameAt(unknown, "npc:1"), null);
-  assert.equal(firstKnownTurnIndex(unknown, "npc:1"), null);
-
-  // Empty prose in the known turn: no position.
-  const emptyProse = [turn({ turnId: "t1", prose: "", npcs: [npc()] })];
-  assert.equal(nameAt(emptyProse, "npc:1"), null);
+test("nameParagraphInTurn uses whole-word matching and safe fallbacks", () => {
+  const prose = "The ferryman nods.\n\nMara Quell steps forward, Mara first.";
+  const t = turn({ prose });
+  // Full name wins over the first-word term.
+  assert.equal(nameParagraphInTurn(t, "Mara Quell"), 1);
+  // First-word term (3+ letters) matches when the full name is absent.
+  assert.equal(nameParagraphInTurn(turn({ prose: "Mara waves." }), "Mara Quell"), 0);
+  // No match at all: the last paragraph of the Turn.
+  assert.equal(nameParagraphInTurn(turn({ prose: "One.\n\nTwo.\n\nThree." }), "Mara Quell"), 2);
+  // Whole-word boundaries: a shared prefix inside a longer word does not match.
+  assert.equal(nameParagraphInTurn(turn({ prose: "Maratha waves." }), "Mara Vell"), 0);
+  // Empty prose: no position.
+  assert.equal(nameParagraphInTurn(turn({ prose: "" }), "Mara Quell"), null);
 });
 
-test("personAt prefers the first ready speaker quote, then a name paragraph, else omits", () => {
+test("arrivalParagraphInTurn prefers the stored ready quote, then the name, else omits", () => {
   const prose = 'She arrives.\n\n"You are late," Mara Quell says.\n\nThe door closes.';
-  const base = [
-    turn({
-      turnId: "t1",
-      kind: "act",
-      prose,
-      npcs: [npc()],
-      presentIds: ["npc:1"],
-      speakerQuotes: [{ q: 1, speaker: "npc:1" }],
-    }),
-  ];
-  assert.equal(firstPresentTurnIndex(base, "npc:1"), 0);
+  const base = turn({ prose, npcs: [npc()], presentIds: ["npc:1"] });
   // The stored ready quote q1 sits in paragraph 1.
-  assert.deepEqual(personAt(base, "npc:1"), { turnIndex: 0, paragraphIndex: 1 });
-
+  assert.equal(
+    arrivalParagraphInTurn({ ...base, speakerQuotes: [{ q: 1, speaker: "npc:1" }] }, "npc:1", "Mara Quell"),
+    1,
+  );
   // A quote attributed to someone else does not win; the name paragraph does.
-  const otherSpeaker = [
-    turn({
-      turnId: "t1",
-      kind: "act",
-      prose,
-      npcs: [npc()],
-      presentIds: ["npc:1"],
-      speakerQuotes: [{ q: 1, speaker: "npc:2" }],
-    }),
-  ];
-  assert.deepEqual(personAt(otherSpeaker, "npc:1"), { turnIndex: 0, paragraphIndex: 1 });
-
-  // No quote and no name: the inline arrival is omitted.
-  const silent = [
-    turn({
-      turnId: "t1",
-      kind: "act",
-      prose: "Someone breathes behind you.",
-      npcs: [npc()],
-      presentIds: ["npc:1"],
-      speakerQuotes: [],
-    }),
-  ];
-  assert.equal(personAt(silent, "npc:1"), null);
-
-  // Opening turns never carry an inline arrival.
-  const opening = [
-    turn({
-      turnId: "t1",
-      kind: "opening",
-      prose: '"Welcome," Mara Quell says.',
-      npcs: [npc()],
-      presentIds: ["npc:1"],
-      speakerQuotes: [{ q: 1, speaker: "npc:1" }],
-    }),
-  ];
-  assert.equal(personAt(opening, "npc:1"), null);
-
-  // Never present: no position.
-  assert.equal(personAt([turn({ turnId: "t1", prose: "x" })], "npc:1"), null);
-
+  assert.equal(
+    arrivalParagraphInTurn({ ...base, speakerQuotes: [{ q: 1, speaker: "npc:2" }] }, "npc:1", "Mara Quell"),
+    1,
+  );
+  // No quote and no name: no inline arrival.
+  assert.equal(
+    arrivalParagraphInTurn(
+      turn({ prose: "Someone breathes behind you.", npcs: [npc()], presentIds: ["npc:1"] }),
+      "npc:1",
+      "Mara Quell",
+    ),
+    null,
+  );
+  // Opening Turns never carry an inline arrival.
+  assert.equal(
+    arrivalParagraphInTurn(
+      turn({
+        kind: "opening",
+        prose: '"Welcome," Mara Quell says.',
+        npcs: [npc()],
+        presentIds: ["npc:1"],
+        speakerQuotes: [{ q: 1, speaker: "npc:1" }],
+      }),
+      "npc:1",
+      "Mara Quell",
+    ),
+    null,
+  );
   // An unsupported quote scan falls back to the name paragraph, not a crash.
-  const badScan = [
-    turn({
-      turnId: "t1",
-      kind: "act",
-      prose: 'Unclosed "quote and Mara Quell here.',
-      npcs: [npc()],
-      presentIds: ["npc:1"],
-      speakerQuotes: [{ q: 1, speaker: "npc:1" }],
-    }),
-  ];
-  assert.deepEqual(personAt(badScan, "npc:1"), { turnIndex: 0, paragraphIndex: 0 });
+  assert.equal(
+    arrivalParagraphInTurn(
+      turn({
+        prose: 'Unclosed "quote and Mara Quell here.',
+        npcs: [npc()],
+        presentIds: ["npc:1"],
+        speakerQuotes: [{ q: 1, speaker: "npc:1" }],
+      }),
+      "npc:1",
+      "Mara Quell",
+    ),
+    0,
+  );
 });
 
-test("readerPersonLabel never shows a name before introduction", () => {
+test("readerPersonLabel never shows a name while it is unsafe", () => {
   assert.equal(readerPersonLabel(npc(), true), "Mara Quell");
-  // Before introduction: the name-free role wins.
+  // Unsafe name: the name-free role wins.
   assert.equal(readerPersonLabel(npc({ role: "Ferryman" }), false), "Ferryman");
   // Then the appearance, cut to the bound.
   const longAppearance = "Tall. ".repeat(40);
   const cut = readerPersonLabel(npc({ appearance: longAppearance }), false);
   assert.ok(cut !== null && [...cut].length <= 121);
   assert.equal(cut.includes("Mara"), false);
-  // Neither role nor appearance: the chip is omitted.
+  // A role or appearance that contains the name is rejected.
+  assert.equal(readerPersonLabel(npc({ role: "Mara Quell's guide" }), false), null);
+  // A safe role wins; the name-containing appearance is never reached.
+  assert.equal(readerPersonLabel(npc({ role: "Guide", appearance: "Mara Quell is tall." }), false), "Guide");
+  // Appearance alone containing the name: no safe label.
+  assert.equal(readerPersonLabel(npc({ appearance: "Mara Quell is tall." }), false), null);
+  // First-word term leaks are rejected too.
+  assert.equal(readerPersonLabel(npc({ role: "Mara's guide" }), false), null);
+  // Neither role nor appearance: no label.
   assert.equal(readerPersonLabel(npc({ role: "  " }), false), null);
 });
 
-test("readerPersonPositions emits only positions that provably belong to the page", () => {
+test("readerPersonPositions emits first-chain-Turn markers exactly once with ancestor context", () => {
   const turns = [
     turn({
       turnId: "t1",
@@ -310,32 +275,96 @@ test("readerPersonPositions emits only positions that provably belong to the pag
       presentIds: [],
     }),
   ];
-  // Mid-page introduction: emitted with the stored name.
-  const mid = readerPersonPositions(turns, { reachesChainStart: false });
+  // First known and first present are mid-page: both markers emit.
+  const mid = readerPersonPositions(turns, context());
   const introduced = mid.filter((position) => position.kind === "introduced");
   assert.equal(introduced.length, 1);
   assert.equal(introduced[0].turnId, "t2");
   assert.equal(introduced[0].label, "Mara Quell");
   assert.equal(introduced[0].paragraphIndex, 0);
+  // The arrival at the opening is skipped (opening Turns carry no arrival).
+  assert.equal(mid.filter((position) => position.kind === "arrives").length, 0);
 
-  // The arrival at the opening is skipped (opening turns carry no arrival).
-  const arrivals = mid.filter((position) => position.kind === "arrives");
-  assert.equal(arrivals.length, 0);
+  // Oldest-page-Turn known with an anchor that knows them: introduced before
+  // the page, so the marker is suppressed (it emitted on an earlier page).
+  const anchored = readerPersonPositions(turns.slice(1), {
+    knownAtAnchor: new Set(["npc:1"]),
+    anchorIsChainStart: false,
+    presentBeforePage: new Set(["npc:1"]),
+  });
+  assert.equal(anchored.filter((position) => position.kind === "introduced").length, 0);
+  assert.equal(anchored.filter((position) => position.kind === "arrives").length, 0);
 
-  // When the first known turn is the oldest page turn and the page does not
-  // reach the chain start, no introduction is guessed.
-  const oldestKnown = readerPersonPositions(turns.slice(1), { reachesChainStart: false });
-  assert.equal(oldestKnown.filter((position) => position.kind === "introduced").length, 0);
-  // When the page provably reaches the chain start, it is a real introduction.
-  const chainStart = readerPersonPositions(turns.slice(1), { reachesChainStart: true });
+  // Oldest-page-Turn known with an anchor that does NOT know them: first known
+  // on this page, so the marker emits (limit=1 semantics).
+  const anchorUnaware = readerPersonPositions(turns.slice(1), {
+    knownAtAnchor: new Set(),
+    anchorIsChainStart: false,
+    presentBeforePage: new Set(),
+  });
+  assert.equal(anchorUnaware.filter((position) => position.kind === "introduced").length, 1);
+  // Present before the page suppresses the arrival even when the anchor does
+  // not know them.
+  const presentEarlier = readerPersonPositions(turns.slice(1), {
+    knownAtAnchor: new Set(),
+    anchorIsChainStart: false,
+    presentBeforePage: new Set(["npc:1"]),
+  });
+  assert.equal(presentEarlier.filter((position) => position.kind === "arrives").length, 0);
+
+  // Chain start with nothing earlier: both marker kinds emit at the oldest Turn.
+  const chainStart = readerPersonPositions(turns.slice(1), context());
   assert.equal(chainStart.filter((position) => position.kind === "introduced").length, 1);
+});
 
-  // An arrival before introduction carries a name-free label, never the name.
-  const earlyArrival = [
+test("same-Turn arrival before the name keeps a name-free label (r20)", () => {
+  // The person arrives with a spoken quote in paragraph 1; their name first
+  // appears in paragraph 2 of the same Turn. The arrival must not use the name.
+  const turns = [
     turn({
       turnId: "t1",
       kind: "act",
-      prose: 'A cloaked figure blocks the road.\n\n"Turn back," the figure says.',
+      prose:
+        'A cloaked figure blocks the road.\n\n"Turn back," the figure says.\n\nMara Quell lowers her hood.',
+      npcs: [npc({ role: "Cloaked figure" })],
+      presentIds: ["npc:1"],
+      speakerQuotes: [{ q: 1, speaker: "npc:1" }],
+    }),
+  ];
+  const positions = readerPersonPositions(turns, context());
+  const arrival = positions.find((position) => position.kind === "arrives");
+  assert.ok(arrival, "arrival located by the stored ready quote");
+  assert.equal(arrival.paragraphIndex, 1, "arrival at the quote paragraph");
+  assert.equal(arrival.label, "Cloaked figure", "name-free role before the name position");
+  assert.equal(arrival.label.includes("Mara"), false);
+  const introduced = positions.find((position) => position.kind === "introduced");
+  assert.ok(introduced);
+  assert.equal(introduced.paragraphIndex, 2, "introduction at the name paragraph");
+  assert.equal(introduced.label, "Mara Quell");
+
+  // An arrival at or after the name position may use the name.
+  const afterName = [
+    turn({
+      turnId: "t1",
+      kind: "act",
+      prose: 'Mara Quell lowers her hood.\n\n"Turn back," she says.',
+      npcs: [npc()],
+      presentIds: ["npc:1"],
+      speakerQuotes: [{ q: 1, speaker: "npc:1" }],
+    }),
+  ];
+  const afterPositions = readerPersonPositions(afterName, context());
+  const afterArrival = afterPositions.find((position) => position.kind === "arrives");
+  assert.ok(afterArrival);
+  assert.equal(afterArrival.paragraphIndex, 1);
+  assert.equal(afterArrival.label, "Mara Quell", "name safe at/after its first position");
+
+  // An arrival in an earlier Turn than the name keeps the fallback label.
+  const earlierTurn = [
+    turn({
+      turnId: "t1",
+      kind: "act",
+      prose: '"Turn back," the figure says.',
       npcs: [npc({ knownToPlayer: false, role: "Cloaked figure" })],
       presentIds: ["npc:1"],
       speakerQuotes: [{ q: 1, speaker: "npc:1" }],
@@ -348,47 +377,100 @@ test("readerPersonPositions emits only positions that provably belong to the pag
       presentIds: ["npc:1"],
     }),
   ];
-  const positions = readerPersonPositions(earlyArrival, { reachesChainStart: true });
-  const arrival = positions.find((position) => position.kind === "arrives");
-  assert.ok(arrival);
-  assert.equal(arrival.turnId, "t1");
-  assert.equal(arrival.paragraphIndex, 1);
-  assert.equal(arrival.label, "Cloaked figure");
-  assert.equal(arrival.label.includes("Mara"), false);
-  // The introduction at t2 keeps the stored name.
-  const introducedLater = positions.find((position) => position.kind === "introduced");
-  assert.ok(introducedLater);
-  assert.equal(introducedLater.turnId, "t2");
-  assert.equal(introducedLater.label, "Mara Quell");
-
-  // Without a quote or a name paragraph the inline arrival is omitted, and
-  // margin presence stays turn-level.
-  const silentArrival = [
-    turn({
-      turnId: "t1",
-      kind: "act",
-      prose: "A cloaked figure blocks the road.",
-      npcs: [npc({ knownToPlayer: false, role: "Cloaked figure" })],
-      presentIds: ["npc:1"],
-    }),
-  ];
-  assert.equal(
-    readerPersonPositions(silentArrival, { reachesChainStart: true }).filter(
-      (position) => position.kind === "arrives",
-    ).length,
-    0,
-  );
+  const earlierPositions = readerPersonPositions(earlierTurn, context());
+  const earlierArrival = earlierPositions.find((position) => position.kind === "arrives");
+  assert.ok(earlierArrival);
+  assert.equal(earlierArrival.turnId, "t1");
+  assert.equal(earlierArrival.label, "Cloaked figure");
 });
 
-test("readerHereNow uses only the turn's own public projection", () => {
-  const view = readerHereNow({
-    npcs: [
-      npc({ id: "npc:1", name: "Mara Quell", role: "Guide", appearance: "Tall." }),
-      npc({ id: "npc:2", name: "Hidden Stranger", knownToPlayer: false }),
-      npc({ id: "npc:3", name: "Gone", status: "inactive" }),
-      npc({ id: "npc:4", name: "Away" }),
+test("readerHereNow keeps unknown present people visible with safe labels", () => {
+  const base = {
+    presentIds: ["npc:1", "npc:2", "npc:3", "npc:4"],
+    quests: [],
+    facts: [
+      {
+        id: "fact:1",
+        text: "Mara knows the locks.",
+        kind: "clue",
+        aboutId: "npc:1",
+        status: "active",
+        due: null,
+      },
     ],
-    presentIds: ["npc:1", "npc:2", "npc:3"],
+  };
+  // Known person: name label and aboutId notes.
+  const known = readerHereNow({
+    ...base,
+    npcs: [npc({ id: "npc:1", name: "Mara Quell", role: "Guide" })],
+    presentIds: ["npc:1"],
+  });
+  assert.equal(known.people.length, 1);
+  assert.equal(known.people[0].known, true);
+  assert.equal(known.people[0].name, "Mara Quell");
+  assert.equal(known.people[0].label, "Mara Quell");
+  assert.deepEqual(known.people[0].notes, ["Mara knows the locks."]);
+
+  // Unknown person with a role: visible with the name-free role label.
+  const withRole = readerHereNow({
+    ...base,
+    npcs: [npc({ id: "npc:2", name: "Hidden Name", knownToPlayer: false, role: "Hooded figure" })],
+    presentIds: ["npc:2"],
+    facts: [],
+  });
+  assert.equal(withRole.people.length, 1);
+  assert.equal(withRole.people[0].known, false);
+  assert.equal(withRole.people[0].name, undefined, "no name while unknown");
+  assert.equal(withRole.people[0].label, "Hooded figure");
+  assert.deepEqual(withRole.people[0].notes, []);
+  assert.equal(JSON.stringify(withRole).includes("Hidden Name"), false);
+
+  // Unknown person with appearance only: bounded appearance label.
+  const withAppearance = readerHereNow({
+    ...base,
+    npcs: [
+      npc({
+        id: "npc:3",
+        name: "Hidden Name",
+        knownToPlayer: false,
+        appearance: "Tall. ".repeat(40),
+      }),
+    ],
+    presentIds: ["npc:3"],
+    facts: [],
+  });
+  assert.equal(withAppearance.people.length, 1);
+  assert.equal(withAppearance.people[0].known, false);
+  assert.ok([...withAppearance.people[0].label].length <= 121);
+  assert.equal(JSON.stringify(withAppearance).includes("Hidden Name"), false);
+
+  // Unknown person with no safe label (role contains the name, no appearance):
+  // omitted.
+  const noLabel = readerHereNow({
+    ...base,
+    npcs: [npc({ id: "npc:4", name: "Hidden Name", knownToPlayer: false, role: "Hidden Name's guide" })],
+    presentIds: ["npc:4"],
+    facts: [],
+  });
+  assert.equal(noLabel.people.length, 0);
+
+  // Inactive and absent people stay out.
+  const inactive = readerHereNow({
+    ...base,
+    npcs: [
+      npc({ id: "npc:5", knownToPlayer: false, status: "inactive", role: "Ghost" }),
+      npc({ id: "npc:6", knownToPlayer: false, role: "Away" }),
+    ],
+    presentIds: ["npc:5"],
+    facts: [],
+  });
+  assert.equal(inactive.people.length, 0);
+});
+
+test("readerHereNow derives quests, learned facts, and carrying from public state", () => {
+  const view = readerHereNow({
+    npcs: [npc({ id: "npc:1", name: "Mara Quell", role: "Guide", appearance: "Tall." })],
+    presentIds: ["npc:1"],
     quests: [
       { id: "quest:1", title: "Open quest", kind: "main", status: "active", objective: "Do it.", due: null },
       {
@@ -418,26 +500,19 @@ test("readerHereNow uses only the turn's own public projection", () => {
       { id: "fact:6", text: "A promise.", kind: "promise", status: "active", due: null },
     ],
   });
-  // People: present, active, and known at this turn only.
   assert.deepEqual(
     view.people.map((person) => person.id),
     ["npc:1"],
   );
-  assert.equal(view.people[0].name, "Mara Quell");
-  assert.equal(view.people[0].role, "Guide");
-  // Person notes come from active public facts with aboutId only.
   assert.deepEqual(view.people[0].notes, ["Mara knows the locks."]);
-  // Quests: open statuses only.
   assert.deepEqual(
     view.quests.map((quest) => quest.id),
     ["quest:1", "quest:2"],
   );
-  // Learned: active clue/promise/debt/injury/condition facts.
   assert.deepEqual(
     view.learned.map((fact) => fact.id),
     ["fact:1", "fact:3", "fact:6"],
   );
-  // Carrying: active possessions.
   assert.deepEqual(view.carrying, ["Rope and hook."]);
 });
 
@@ -450,6 +525,8 @@ test("firstQuestTurnIndex finds the first turn whose public state contains the q
   assert.equal(firstQuestTurnIndex(turns, "quest:1"), 1);
   assert.equal(firstQuestTurnIndex(turns, "quest:2"), 2);
   assert.equal(firstQuestTurnIndex(turns, "quest:9"), null);
+  assert.equal(firstKnownTurnIndex([turn({ npcs: [npc({ knownToPlayer: false })] })], "npc:1"), null);
+  assert.equal(firstPresentTurnIndex([turn({ presentIds: [] })], "npc:1"), null);
 });
 
 test("formatStoredRoll covers every band, instant and forced checks from stored values", () => {
@@ -462,7 +539,6 @@ test("formatStoredRoll covers every band, instant and forced checks from stored 
     backOff: "allowed",
     instant: false,
   };
-  // Success.
   const success = formatStoredRoll({ ...base, band: "success" });
   assert.equal(success.bandLabel, "Success");
   assert.equal(success.title, "Success");
@@ -474,25 +550,21 @@ test("formatStoredRoll covers every band, instant and forced checks from stored 
   assert.equal(success.forced, false);
   assert.equal(success.backOffAllowed, true);
 
-  // Critical success: natural 20 note from the stored die.
   const crit = formatStoredRoll({ ...base, dice: [20], total: 20, band: "critical_success" });
   assert.equal(crit.bandLabel, "Critical success");
   assert.equal(crit.naturalNote, "natural 20");
   assert.equal(crit.line, "Risky roll: natural 20 on d20 (needs 11+) — Critical success");
 
-  // Miss.
   const miss = formatStoredRoll({ ...base, dice: [7], total: 7, band: "miss" });
   assert.equal(miss.bandLabel, "Miss");
   assert.equal(miss.line, "Risky roll: 7 on d20 (needs 11+) — Miss");
   assert.equal(miss.naturalNote, null);
 
-  // Critical miss: natural 1 note.
   const critMiss = formatStoredRoll({ ...base, dice: [1], total: 1, band: "critical_miss" });
   assert.equal(critMiss.bandLabel, "Critical miss");
   assert.equal(critMiss.naturalNote, "natural 1");
   assert.equal(critMiss.line, "Risky roll: natural 1 on d20 (needs 11+) — Critical miss");
 
-  // Instant check: the same stored values, flagged instant, no pause semantics.
   const instant = formatStoredRoll({
     ...base,
     dice: [5],
@@ -505,14 +577,12 @@ test("formatStoredRoll covers every band, instant and forced checks from stored 
   assert.equal(instant.instant, true);
   assert.equal(instant.line, "Easy roll: 5 on d20 (needs 6+) — Miss");
 
-  // Forced check: backOff "none" never offers Back off.
   const forced = formatStoredRoll({ ...base, band: "success", backOff: "none" });
   assert.equal(forced.forced, true);
   assert.equal(forced.backOffAllowed, false);
   const allowed = formatStoredRoll({ ...base, band: "success", backOff: "allowed" });
   assert.equal(allowed.backOffAllowed, true);
 
-  // Strength bonus: stored base tier, bonus, and equation.
   const strength = formatStoredRoll({
     ...base,
     dice: [9],
@@ -524,7 +594,6 @@ test("formatStoredRoll covers every band, instant and forced checks from stored 
   });
   assert.equal(strength.line, "Risky roll, stealth +5: 9 + 5 = 14 (needs 11+) — Success");
 
-  // Weakness penalty.
   const weakness = formatStoredRoll({
     ...base,
     dice: [12],
@@ -536,7 +605,6 @@ test("formatStoredRoll covers every band, instant and forced checks from stored 
   });
   assert.equal(weakness.line, "Hard roll, weak: brawling −3: 12 on d20 (needs 14+) — Miss");
 
-  // Multi-die and unknown tier degrade honestly.
   const multi = formatStoredRoll({
     ...base,
     dice: [10, 10],
@@ -550,9 +618,6 @@ test("formatStoredRoll covers every band, instant and forced checks from stored 
 });
 
 test("the shared formatter drives screen, copy, and Markdown with one identical line", () => {
-  // The screen line (rollLineText) and the shared stored-roll line are the same
-  // function output for every band and edge shape, so copied and exported
-  // values always match the screen.
   const cases = [
     { tier: "risky", baseTier: "risky", edge: null, dice: [14], total: 14, band: "success" },
     { tier: "easy", baseTier: "easy", edge: null, dice: [20], total: 20, band: "critical_success" },
@@ -592,10 +657,48 @@ test("the shared formatter drives screen, copy, and Markdown with one identical 
     });
     assert.equal(formatted.line, screen, `screen line for ${JSON.stringify(input)}`);
     assert.equal(shared, screen, `shared line for ${JSON.stringify(input)}`);
-    // Copy and Markdown render the same canonical line.
     assert.equal(`Roll: ${formatted.line}`, `Roll: ${screen}`);
   }
 });
+
+function wellFormedTurn(overrides = {}) {
+  return {
+    id: "turn:1",
+    parentId: null,
+    kind: "opening",
+    storyPoint: 1,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    action: null,
+    prose: "Rain falls.",
+    recap: "Rain.",
+    check: null,
+    roll: null,
+    backOff: null,
+    chapterEnd: null,
+    chapterCard: null,
+    scene: { location: "Dock", presentIds: [], time: { day: 1, part: "morning" } },
+    story: { number: 1, chapter: 1, chapters: 3, ended: false },
+    hereNow: {
+      people: [{ id: "npc:1", known: true, name: "Mara Quell", label: "Mara Quell", notes: [] }],
+      quests: [],
+      learned: [],
+      carrying: [],
+    },
+    introductions: [{ npcId: "npc:1", paragraphIndex: 0, kind: "introduced", label: "Mara Quell" }],
+    ...overrides,
+  };
+}
+
+function wellFormedPage(overrides = {}) {
+  return {
+    tipTurnId: "turn:1",
+    headTurnId: "turn:1",
+    before: null,
+    skippedUnreadable: 0,
+    turns: [wellFormedTurn()],
+    ...overrides,
+  };
+}
 
 test("client reader helpers join rolls with their offering check and format them", () => {
   const offeringCheck = {
@@ -609,34 +712,20 @@ test("client reader helpers join rolls with their offering check and format them
     percent: { success: 50, miss: 50 },
   };
   const offering = {
+    ...wellFormedTurn(),
     id: "turn:1",
-    parentId: null,
     kind: "act",
-    storyPoint: 1,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    action: { kind: "do", text: "Force the gate." },
-    prose: "You reach for the gate.",
-    recap: "The gate.",
     check: offeringCheck,
-    roll: null,
-    backOff: null,
-    chapterEnd: null,
-    chapterCard: null,
-    scene: { location: "Gate", presentIds: [], time: { day: 1, part: "morning" } },
-    story: { number: 1, chapter: 1, chapters: 3, ended: false },
-    hereNow: { people: [], quests: [], learned: [], carrying: [] },
-    introductions: [],
+    action: { kind: "do", text: "Force the gate." },
   };
   const rollTurn = {
-    ...offering,
+    ...wellFormedTurn(),
     id: "turn:2",
     parentId: "turn:1",
     kind: "roll",
-    action: null,
     check: null,
     roll: { checkId: "check:1:abc:0", dice: [14], total: 14, band: "success" },
   };
-  // A roll turn joins the offering check from the same page.
   const input = rollFormatInputFor(rollTurn, [offering, rollTurn]);
   assert.ok(input);
   assert.equal(input.tier, "risky");
@@ -644,14 +733,13 @@ test("client reader helpers join rolls with their offering check and format them
   const formatted = formatReaderTurnRoll(rollTurn, [offering, rollTurn]);
   assert.equal(formatted.line, "Risky roll: 14 on d20 (needs 11+) — Success");
 
-  // A server-resolved check on the roll turn needs no page join.
   const resolvedRollTurn = { ...rollTurn, check: offeringCheck };
   assert.equal(rollFormatInputFor(resolvedRollTurn, [resolvedRollTurn]).tier, "risky");
 
-  // An instant act turn carries check and roll on itself.
   const instantTurn = {
-    ...offering,
+    ...wellFormedTurn(),
     id: "turn:3",
+    kind: "act",
     check: { ...offeringCheck, tier: "easy", baseTier: "easy" },
     roll: { checkId: "check:3:abc:0", dice: [5], total: 5, band: "miss" },
   };
@@ -662,63 +750,263 @@ test("client reader helpers join rolls with their offering check and format them
     "Easy roll: 5 on d20 (needs 6+) — Miss",
   );
 
-  // No stored roll: no format.
   assert.equal(rollFormatInputFor(offering, [offering]), null);
   assert.equal(formatReaderTurnRoll(offering, [offering]), null);
 
-  // A forced offer never offers Back off through the client helper either.
-  const forcedTurn = {
-    ...instantTurn,
-    check: { ...offeringCheck, backOff: "none" },
-  };
+  const forcedTurn = { ...instantTurn, check: { ...offeringCheck, backOff: "none" } };
   assert.equal(formatReaderTurnRoll(forcedTurn, [forcedTurn]).backOffAllowed, false);
+
+  // A back-off Turn joins its offering check the same way.
+  const backOffTurn = {
+    ...wellFormedTurn(),
+    id: "turn:4",
+    kind: "back_off",
+    backOff: { checkId: "check:1:abc:0" },
+    check: offeringCheck,
+  };
+  assert.equal(rollFormatInputFor(backOffTurn, [backOffTurn]), null, "no stored roll on a back-off Turn");
 });
 
-test("parseReaderPage accepts a well-formed page and refuses broken payloads", () => {
-  const page = {
-    tipTurnId: "turn:2",
-    headTurnId: "turn:2",
-    before: "turn:1",
-    skippedUnreadable: 0,
-    turns: [
-      {
-        id: "turn:1",
-        parentId: null,
-        kind: "opening",
-        storyPoint: 1,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        action: null,
-        prose: "Rain falls.",
-        recap: "Rain.",
-        check: null,
-        roll: null,
-        backOff: null,
-        chapterEnd: null,
-        chapterCard: null,
-        scene: { location: "Dock", presentIds: [], time: { day: 1, part: "morning" } },
-        story: { number: 1, chapter: 1, chapters: 3, ended: false },
-        hereNow: { people: [], quests: [], learned: [], carrying: [] },
-        introductions: [{ npcId: "npc:1", paragraphIndex: 0, kind: "introduced", label: "Mara Quell" }],
-      },
-    ],
-  };
-  const parsed = parseReaderPage(page);
+test("parseReaderPage validates every nested field the reader and formatter consume", () => {
+  const parsed = parseReaderPage(wellFormedPage());
   assert.ok(parsed);
   assert.equal(parsed.turns.length, 1);
+  assert.equal(parsed.turns[0].hereNow.people[0].label, "Mara Quell");
   assert.equal(parsed.turns[0].introductions[0].label, "Mara Quell");
-  assert.equal(parsed.before, "turn:1");
 
-  for (const broken of [
+  const rollTurn = wellFormedTurn({
+    kind: "roll",
+    check: {
+      id: "check:1:abc:0",
+      tier: "risky",
+      baseTier: "risky",
+      edge: null,
+      stake: "Force the gate",
+      onMiss: "The guard sees you",
+      backOff: "allowed",
+      onBackOff: "The fence keeps your deposit.",
+      percent: { success: 50, miss: 50 },
+    },
+    roll: { checkId: "check:1:abc:0", dice: [14], total: 14, band: "success" },
+  });
+  const withRoll = parseReaderPage(wellFormedPage({ turns: [rollTurn] }));
+  assert.ok(withRoll);
+  // The formatter never throws on a parsed page.
+  assert.equal(
+    formatReaderTurnRoll(withRoll.turns[0], withRoll.turns).line,
+    "Risky roll: 14 on d20 (needs 11+) — Success",
+  );
+
+  const broken = [
     null,
     42,
     {},
-    { ...page, turns: "nope" },
-    { ...page, skippedUnreadable: -1 },
-    { ...page, before: 7 },
-    { ...page, turns: [{ ...page.turns[0], prose: 7 }] },
-    { ...page, turns: [{ ...page.turns[0], introductions: [{ npcId: "npc:1" }] }] },
-    { ...page, turns: [{ ...page.turns[0], hereNow: { people: [] } }] },
-  ]) {
-    assert.equal(parseReaderPage(broken), null, JSON.stringify(broken));
+    wellFormedPage({ turns: "nope" }),
+    wellFormedPage({ skippedUnreadable: -1 }),
+    wellFormedPage({ before: 7 }),
+    wellFormedPage({ turns: [wellFormedTurn({ prose: 7 })] }),
+    wellFormedPage({ turns: [wellFormedTurn({ kind: "correction" })] }),
+    wellFormedPage({ turns: [wellFormedTurn({ action: { kind: "shout", text: "x" } })] }),
+    wellFormedPage({ turns: [wellFormedTurn({ action: { kind: "say" } })] }),
+    wellFormedPage({
+      turns: [wellFormedTurn({ roll: { checkId: "c", dice: "14", total: 14, band: "success" } })],
+    }),
+    wellFormedPage({
+      turns: [wellFormedTurn({ roll: { checkId: "c", dice: [0], total: 0, band: "success" } })],
+    }),
+    wellFormedPage({
+      turns: [wellFormedTurn({ roll: { checkId: "c", dice: [14], total: "14", band: "success" } })],
+    }),
+    wellFormedPage({ turns: [wellFormedTurn({ roll: { checkId: "c", dice: [14], total: 14 } })] }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          check: {
+            id: "c",
+            tier: "risky",
+            baseTier: "risky",
+            edge: null,
+            stake: 5,
+            onMiss: "x",
+            backOff: "allowed",
+            percent: { success: 50, miss: 50 },
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          check: {
+            id: "c",
+            tier: "risky",
+            baseTier: "risky",
+            edge: { label: "x", kind: "sideways" },
+            stake: "s",
+            onMiss: "m",
+            backOff: "allowed",
+            percent: { success: 50, miss: 50 },
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          check: {
+            id: "c",
+            tier: "risky",
+            baseTier: "risky",
+            edge: null,
+            stake: "s",
+            onMiss: "m",
+            backOff: "maybe",
+            percent: { success: 50, miss: 50 },
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          check: {
+            id: "c",
+            tier: "risky",
+            baseTier: "risky",
+            edge: null,
+            stake: "s",
+            onMiss: "m",
+            backOff: "allowed",
+            percent: { success: "50", miss: 50 },
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({ turns: [wellFormedTurn({ backOff: { checkId: 7 } })] }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({ scene: { location: "Dock", presentIds: [7], time: { day: 1, part: "morning" } } }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({ scene: { location: "Dock", presentIds: [], time: { day: 1, part: "dawn" } } }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [wellFormedTurn({ story: { number: 1, chapter: 1, chapters: 3, ended: "no" } })],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          chapterCard: {
+            chapter: 1,
+            story: 1,
+            storyChapter: 1,
+            storyEnd: false,
+            title: "T",
+            recaps: [7],
+            choice: null,
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: {
+            people: [{ id: "npc:1", known: true, label: "Mara" }],
+            quests: [],
+            learned: [],
+            carrying: [],
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: {
+            people: [{ id: "npc:1", known: false, name: "Mara", label: "Mara" }],
+            quests: [],
+            learned: [],
+            carrying: [],
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: {
+            people: [],
+            quests: [
+              {
+                id: "q",
+                title: "T",
+                kind: "main",
+                status: "active",
+                objective: "O",
+                due: { day: 1, part: "dawn" },
+              },
+            ],
+            learned: [],
+            carrying: [],
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: {
+            people: [],
+            quests: [],
+            learned: [{ id: "f", text: 7, kind: "clue", due: null }],
+            carrying: [],
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [wellFormedTurn({ hereNow: { people: [], quests: [], learned: [], carrying: [7] } })],
+    }),
+    wellFormedPage({ turns: [wellFormedTurn({ introductions: [{ npcId: "npc:1" }] })] }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          introductions: [{ npcId: "npc:1", paragraphIndex: -1, kind: "arrives", label: "x" }],
+        }),
+      ],
+    }),
+  ];
+  for (const payload of broken) {
+    assert.equal(parseReaderPage(payload), null, JSON.stringify(payload)?.slice(0, 120));
   }
+});
+
+test("getReader raises a clean TavolaApiError on a malformed payload", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, "/api/tavola/campaigns/tavola%3Acampaign%3Aabc/reader?limit=2");
+    assert.equal(init?.method, "GET");
+    return new Response(
+      JSON.stringify({
+        tipTurnId: "turn:1",
+        headTurnId: "turn:1",
+        before: null,
+        skippedUnreadable: 0,
+        turns: [{ id: "turn:1", kind: "act", roll: { checkId: "c", dice: "14" } }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+  await assert.rejects(getReader("tavola:campaign:abc", { limit: 2 }), (error) => {
+    assert.ok(error instanceof TavolaApiError, "clean TavolaApiError, not a TypeError");
+    assert.equal(error.message, "The reader response was not valid.");
+    return true;
+  });
 });

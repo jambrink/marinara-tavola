@@ -2,19 +2,19 @@ import type { PublicCheckView } from "../core/check.ts";
 import { isValidCampaignId, type Campaign } from "../core/campaign.ts";
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { isValidTurnId } from "../core/ids.ts";
+import type { Progress, ProgressNode } from "../core/progress.ts";
 import {
   READER_PAGE_BYTE_CAP,
   READER_PAGE_TURN_LIMIT,
   planReaderWalk,
   readerPersonPositions,
+  type ReaderChainContext,
 } from "../core/reader.ts";
-import type { Progress } from "../core/progress.ts";
 import type { TurnDocument } from "../core/turn.ts";
 import { invalidInput, issue, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
 import type { CampaignQueue } from "./queue.ts";
 import type { TavolaDocumentStore } from "./store.ts";
 import {
-  maskSpeakerQuotes,
   publicTurnCheckView,
   readerTurnDerivationInput,
   readerTurnView,
@@ -25,8 +25,13 @@ import {
 // The paged public reader. GET /campaigns/:id/reader walks the Progress node
 // ancestors from a tip without moving the head and without any durable write,
 // and returns at most READER_PAGE_TURN_LIMIT non-correction Turns under a byte
-// cap. Every Turn projects through the same public redaction as the normal
-// Turn view; raw stateAfter and operations never leave the server.
+// cap measured on the final projected views. Every Turn projects through the
+// same public redaction as the normal Turn view; raw stateAfter, operations,
+// and stored speaker rows never leave the server.
+//
+// Position derivations use first-chain-Turn semantics: the server scans older
+// readable visible Turns (never newer state) to emit each introduction and
+// arrival exactly once, on the page that contains the first such Turn.
 
 export interface ReaderHost {
   store: TavolaDocumentStore;
@@ -43,8 +48,10 @@ export interface ReaderPageBody {
   tipTurnId: string | null;
   headTurnId: string | null;
   turns: ReaderTurnView[];
-  // Cursor for the earlier page: the oldest Turn on this page. Null when the
-  // walk provably reached the chain start.
+  // Cursor for the earlier page. Normally the oldest Turn on this page; when
+  // every planned Turn was unreadable it advances past the attempted window so
+  // later requests reach older readable Turns. Null when the walk provably
+  // reached the chain start.
   before: string | null;
   // Lost or unreadable nodes skipped during this page's walk.
   skippedUnreadable: number;
@@ -59,17 +66,33 @@ function notFound(message: string): RouteResult {
   return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message } };
 }
 
-// The resolved public check offer for a roll Turn: the nearest ancestor node
-// that offered the rolled check id, projected through the public redaction.
-// Null when the offering Turn cannot be read.
-async function offeringCheckForRollTurn(
+// Reads one Turn through the per-request cache. Unreadable and wrong-campaign
+// Turns cache as null; they are not visible and are skipped by derivations.
+async function readCached(
   host: ReaderHost,
-  progress: Progress,
+  cache: Map<string, TurnDocument | null>,
+  turnId: string,
+  campaignId: string,
+): Promise<TurnDocument | null> {
+  const cached = cache.get(turnId);
+  if (cached !== undefined) return cached;
+  const read = await host.store.readTurn(turnId);
+  const turn = read.ok && read.turn.campaignId === campaignId ? read.turn : null;
+  cache.set(turnId, turn);
+  return turn;
+}
+
+// The resolved public check offer for a resolution Turn (roll or back off):
+// the nearest ancestor node that offered the resolved check id, projected
+// through the public redaction. Null when the offering Turn cannot be read.
+async function offeringCheckForResolution(
+  host: ReaderHost,
+  nodesById: Map<string, ProgressNode>,
+  cache: Map<string, TurnDocument | null>,
+  campaignId: string,
   turn: TurnDocument,
+  checkId: string,
 ): Promise<PublicCheckView | null> {
-  if (turn.roll === null) return null;
-  const checkId = turn.roll.checkId;
-  const nodesById = new Map(progress.nodes.map((node) => [node.turnId, node]));
   const visited = new Set<string>();
   let parentId = turn.parentId;
   while (parentId !== null && !visited.has(parentId)) {
@@ -77,13 +100,80 @@ async function offeringCheckForRollTurn(
     const node = nodesById.get(parentId);
     if (!node) return null;
     if (node.offeredCheckId === checkId) {
-      const read = await host.store.readTurn(node.turnId);
-      if (!read.ok || read.turn.campaignId !== turn.campaignId) return null;
-      return publicTurnCheckView(read.turn);
+      const offering = await readCached(host, cache, node.turnId, campaignId);
+      if (offering === null) return null;
+      return publicTurnCheckView(offering);
     }
     parentId = node.parentId;
   }
   return null;
+}
+
+// Computes the ancestor context for one page from older readable visible Turns
+// only. The nearest readable visible ancestor of the oldest page Turn is the
+// anchor for known state (monotonic along the visible chain); the scan then
+// continues backwards until every present candidate is resolved or the chain
+// start is reached, so arrivals emit exactly once. Corrections, lost nodes,
+// and unreadable Turns are not visible and are skipped.
+async function computeChainContext(
+  host: ReaderHost,
+  nodesById: Map<string, ProgressNode>,
+  cache: Map<string, TurnDocument | null>,
+  campaignId: string,
+  pageTurns: readonly TurnDocument[],
+): Promise<ReaderChainContext> {
+  const knownAtAnchor = new Set<string>();
+  const presentBeforePage = new Set<string>();
+  const oldest = pageTurns[0];
+  if (oldest === undefined) {
+    return { knownAtAnchor, anchorIsChainStart: true, presentBeforePage };
+  }
+  const unresolvedKnown = new Set(
+    oldest.stateAfter.npcs.filter((npc) => npc.knownToPlayer === true).map((npc) => npc.id),
+  );
+  const unresolvedPresent = new Set<string>();
+  for (const turn of pageTurns) {
+    for (const id of turn.stateAfter.scene.presentIds) unresolvedPresent.add(id);
+  }
+  if (unresolvedKnown.size === 0 && unresolvedPresent.size === 0) {
+    return { knownAtAnchor, anchorIsChainStart: true, presentBeforePage };
+  }
+  let anchorFound = false;
+  const visited = new Set<string>();
+  let cursor = oldest.parentId;
+  while (cursor !== null && !visited.has(cursor)) {
+    visited.add(cursor);
+    const node = nodesById.get(cursor);
+    if (!node) break;
+    if (node.kind === "correction" || node.lost === true) {
+      cursor = node.parentId;
+      continue;
+    }
+    const turn = await readCached(host, cache, node.turnId, campaignId);
+    if (turn === null) {
+      cursor = node.parentId;
+      continue;
+    }
+    if (!anchorFound) {
+      // The first readable visible ancestor resolves every known candidate:
+      // known there means first known before the page; not known there means
+      // first known on the page (monotonicity over the visible chain).
+      anchorFound = true;
+      for (const npc of turn.stateAfter.npcs) {
+        if (npc.knownToPlayer === true && unresolvedKnown.has(npc.id)) knownAtAnchor.add(npc.id);
+      }
+      unresolvedKnown.clear();
+    }
+    for (const id of turn.stateAfter.scene.presentIds) {
+      if (unresolvedPresent.has(id)) {
+        presentBeforePage.add(id);
+        unresolvedPresent.delete(id);
+      }
+    }
+    if (unresolvedPresent.size === 0 && unresolvedKnown.size === 0) break;
+    cursor = node.parentId;
+  }
+  return { knownAtAnchor, anchorIsChainStart: !anchorFound, presentBeforePage };
 }
 
 export async function getReaderPage(
@@ -137,76 +227,96 @@ export async function getReaderPage(
     }
     const walk = planReaderWalk(progress?.nodes ?? [], { tipTurnId: tip, beforeTurnId, limit });
     if (!walk.ok) return notFound("Turn not found.");
+    const nodesById = new Map((progress?.nodes ?? []).map((node) => [node.turnId, node]));
+    const cache = new Map<string, TurnDocument | null>();
 
-    // Load and project in walk order (newest first), skipping Turns that
-    // cannot be read and stopping at the byte cap. The first loadable Turn is
-    // always included so pagination makes progress. The cap measures the
-    // projected Turn view before its introduction labels are attached.
-    const byteCap = host.readerPageByteCap ?? READER_PAGE_BYTE_CAP;
-    const included: { turn: TurnDocument; view: ReaderTurnView }[] = [];
+    // Phase 1: load every planned Turn (newest first), skipping unreadable
+    // ones, and project each through the public redaction. Resolution Turns
+    // (roll and back off) carry their resolved public offering check even when
+    // the offering Turn sits on another page.
+    const loadedTurns: { turn: TurnDocument; view: ReaderTurnView }[] = [];
     let skippedUnreadable = walk.plan.skippedLost;
-    let bytes = 0;
-    let stoppedAtByteCap = false;
     for (const turnId of walk.plan.turnIds) {
-      const read = await host.store.readTurn(turnId);
-      if (!read.ok || read.turn.campaignId !== cid) {
+      const turn = await readCached(host, cache, turnId, cid);
+      if (turn === null) {
         skippedUnreadable += 1;
         continue;
       }
+      const checkId = turn.roll?.checkId ?? turn.backOff?.checkId ?? null;
       const offeringCheck =
-        read.turn.kind === "roll" && progress !== null
-          ? await offeringCheckForRollTurn(host, progress, read.turn)
+        (turn.kind === "roll" || turn.kind === "back_off") && checkId !== null && progress !== null
+          ? await offeringCheckForResolution(host, nodesById, cache, cid, turn, checkId)
           : null;
-      const view = readerTurnView(read.turn, { offeringCheck });
-      const size = jsonByteLength(view);
-      if (included.length > 0 && bytes + size > byteCap) {
-        stoppedAtByteCap = true;
-        break;
-      }
-      included.push({ turn: read.turn, view });
-      bytes += size;
+      loadedTurns.push({ turn, view: readerTurnView(turn, { offeringCheck }) });
     }
 
-    // Page turns in reading order (oldest first) with their masked ready
-    // speaker rows for the position derivations.
-    const pageTurns = included.slice().reverse();
+    // Phase 2: membership under the byte cap measured on the final projected
+    // views including introduction labels. Positions depend on membership, so
+    // the loop recomputes them after each trim; membership only shrinks and
+    // the one-Turn progress exception guarantees termination. Reads are cached
+    // across iterations.
+    const byteCap = host.readerPageByteCap ?? READER_PAGE_BYTE_CAP;
     const annotationsByTurn = new Map(
       (progress?.turnAnnotations ?? []).map((annotation) => [annotation.turnId, annotation]),
     );
-    const derivationInputs = pageTurns.map(({ turn }) => {
-      const speaker = annotationsByTurn.get(turn.id)?.speaker;
-      const readyRows = speaker !== undefined && speaker.status === "ready" ? speaker.quotes : [];
-      return readerTurnDerivationInput(turn, maskSpeakerQuotes(turn, readyRows));
-    });
-    // The page provably reaches the chain start only when the walk reached it
-    // and nothing was dropped from the planned window.
-    const reachesChainStart =
-      walk.plan.reachedStart && !stoppedAtByteCap && included.length === walk.plan.turnIds.length;
-    const positions = readerPersonPositions(derivationInputs, { reachesChainStart });
-    const positionsByTurn = new Map<string, ReaderPersonPositionView[]>();
-    for (const position of positions) {
-      const list = positionsByTurn.get(position.turnId) ?? [];
-      list.push({
-        npcId: position.npcId,
-        paragraphIndex: position.paragraphIndex,
-        kind: position.kind,
-        label: position.label,
+    let members = loadedTurns;
+    for (let iteration = 0; iteration <= loadedTurns.length; iteration += 1) {
+      const pageTurns = members
+        .slice()
+        .reverse()
+        .map((entry) => entry.turn);
+      const context = await computeChainContext(host, nodesById, cache, cid, pageTurns);
+      const inputs = pageTurns.map((turn) => {
+        const speaker = annotationsByTurn.get(turn.id)?.speaker;
+        const readyRows = speaker !== undefined && speaker.status === "ready" ? speaker.quotes : [];
+        return readerTurnDerivationInput(turn, readyRows);
       });
-      positionsByTurn.set(position.turnId, list);
-    }
-    for (const { turn, view } of pageTurns) {
-      view.introductions = positionsByTurn.get(turn.id) ?? [];
+      const positions = readerPersonPositions(inputs, context);
+      const positionsByTurn = new Map<string, ReaderPersonPositionView[]>();
+      for (const position of positions) {
+        const list = positionsByTurn.get(position.turnId) ?? [];
+        list.push({
+          npcId: position.npcId,
+          paragraphIndex: position.paragraphIndex,
+          kind: position.kind,
+          label: position.label,
+        });
+        positionsByTurn.set(position.turnId, list);
+      }
+      for (const entry of members) {
+        entry.view.introductions = positionsByTurn.get(entry.turn.id) ?? [];
+      }
+      let bytes = 0;
+      let count = 0;
+      for (const entry of members) {
+        const size = jsonByteLength(entry.view);
+        if (count > 0 && bytes + size > byteCap) break;
+        bytes += size;
+        count += 1;
+      }
+      if (count === members.length) break;
+      members = members.slice(0, count);
     }
 
+    const pageTurns = members.slice().reverse();
     const oldest = pageTurns[0];
-    const morePages =
-      oldest !== undefined &&
-      (!walk.plan.reachedStart || stoppedAtByteCap || included.length < walk.plan.turnIds.length);
+    let before: string | null = null;
+    if (oldest !== undefined) {
+      const morePages =
+        !walk.plan.reachedStart ||
+        members.length < loadedTurns.length ||
+        loadedTurns.length < walk.plan.turnIds.length;
+      if (morePages) before = oldest.turn.id;
+    } else if (!walk.plan.reachedStart && walk.plan.turnIds.length > 0) {
+      // Every planned Turn was unreadable: advance the cursor past the
+      // attempted window so subsequent requests reach older readable Turns.
+      before = walk.plan.turnIds[walk.plan.turnIds.length - 1] ?? null;
+    }
     const body: ReaderPageBody = {
       tipTurnId: tip,
       headTurnId,
-      turns: pageTurns.map(({ view }) => view),
-      before: morePages && oldest !== undefined ? oldest.turn.id : null,
+      turns: pageTurns.map((entry) => entry.view),
+      before,
       skippedUnreadable,
     };
     return { status: 200, body };
