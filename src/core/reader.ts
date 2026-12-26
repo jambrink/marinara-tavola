@@ -382,6 +382,8 @@ export interface ReaderHereNowPerson {
   // Display label: the name when known, otherwise a safe name-free role or
   // bounded appearance. Never the name while unknown.
   label: string;
+  // Raw role and appearance appear only while known. While unknown either
+  // field can contain the name even when the label is safe, so both stay out.
   role?: string;
   appearance?: string;
   // Public fact texts about this person, from facts with aboutId only, and
@@ -441,12 +443,14 @@ const LEARNED_FACT_KINDS: readonly FactKind[] = ["clue", "promise", "debt", "inj
 
 // The per-turn Here & Now, derived only from that Turn's own public
 // projection. Present active people stay visible: known people carry this
-// Turn's name, role, and appearance; unknown people carry a safe name-free
-// role, then a bounded appearance, and are omitted only when neither exists.
-// Person notes come from public facts with aboutId only, and only while known;
-// NPC knows and keyword matching are never used. Quests are the open quests in
-// this Turn's public state, so a quest appears from the first Turn whose
-// public state contains it.
+// Turn's name, role, and appearance; unknown people carry only id, known:
+// false, a safe name-free label (role, then bounded appearance), and empty
+// notes, and are omitted when no safe label exists. Raw role and appearance
+// are omitted while unknown because either can contain the name even when
+// the label is safe. Person notes come from public facts with aboutId only,
+// and only while known; NPC knows and keyword matching are never used. Quests
+// are the open quests in this Turn's public state, so a quest appears from
+// the first Turn whose public state contains it.
 export function readerHereNow(input: ReaderHereNowInput): ReaderHereNowView {
   const present = new Set(input.presentIds);
   const people: ReaderHereNowPerson[] = [];
@@ -474,8 +478,6 @@ export function readerHereNow(input: ReaderHereNowInput): ReaderHereNowView {
       id: npc.id,
       known: false,
       label,
-      ...(npc.role !== undefined ? { role: npc.role } : {}),
-      ...(npc.appearance !== undefined ? { appearance: npc.appearance } : {}),
       notes: [],
     });
   }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { CHECK_BAND_LABELS } from "../src/core/check.ts";
 import { storedRollLine } from "../src/core/roll-format.ts";
 import { formatReaderTurnRoll, rollFormatInputFor } from "../src/client/reader/page.ts";
+import { parseReaderPage } from "../src/client/reader/types.ts";
 import {
   commitAct,
   commitBackOff,
@@ -853,6 +854,121 @@ test("unknown present people stay visible with safe labels and names follow each
   const headPage = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
   const act3View = headPage.body.turns.find((turn) => turn.id === act3.turnId);
   assert.equal(act3View.hereNow.people[0].name, "Renamed Sentinel");
+});
+
+test("reader route omits raw appearance for an unknown person with a safe role", async (t) => {
+  const name = "Vesper Quill";
+  const safeRole = "Hooded figure";
+  const unsafeAppearance = `${name} under a CRIMSON_CLOAK_SENTINEL`;
+  const chat = storyChat({
+    openingRecords: {
+      scene: { location: "River dock", present: ["new:npc:0"] },
+      npcs: [
+        {
+          op: "create",
+          ref: "new:npc:0",
+          name,
+          knownToPlayer: false,
+          role: safeRole,
+          appearance: unsafeAppearance,
+        },
+      ],
+      quests: [],
+      facts: [],
+      suggestions: [],
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  await openCampaign(host, campaignId);
+
+  const page = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const opening = page.body.turns[0];
+  assert.equal(opening.hereNow.people.length, 1);
+  const person = opening.hereNow.people[0];
+  assert.deepEqual(person, { id: "npc:1", known: false, label: safeRole, notes: [] });
+
+  for (const serialized of [JSON.stringify(person), JSON.stringify(page.body)]) {
+    assert.equal(serialized.includes(name), false, "unknown name never appears on the page");
+    assert.equal(serialized.includes(unsafeAppearance), false, "raw appearance never appears on the page");
+    assert.equal(serialized.includes("CRIMSON_CLOAK_SENTINEL"), false, "appearance sentinel never appears");
+    assert.equal(serialized.includes(safeRole), true, "safe label remains");
+  }
+
+  const parsed = parseReaderPage(page.body);
+  assert.ok(parsed);
+  assert.deepEqual(parsed.turns[0].hereNow.people[0], person);
+});
+
+test("reader route omits raw role for an unknown person with a safe appearance", async (t) => {
+  const name = "Sable Wren";
+  const unsafeRole = `${name}, the OCHRE_WARDEN_SENTINEL`;
+  const safeAppearance = "A tall figure in a grey cloak";
+  const chat = storyChat({
+    openingRecords: {
+      scene: { location: "River dock", present: ["new:npc:0", "new:npc:1"] },
+      npcs: [
+        {
+          op: "create",
+          ref: "new:npc:0",
+          name,
+          knownToPlayer: false,
+          role: unsafeRole,
+          appearance: safeAppearance,
+        },
+        {
+          op: "create",
+          ref: "new:npc:1",
+          name: "Mara Quell",
+          knownToPlayer: true,
+          role: "Guide",
+          appearance: "Weathered coat",
+        },
+      ],
+      quests: [],
+      facts: [],
+      suggestions: [],
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  await openCampaign(host, campaignId);
+
+  const page = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const opening = page.body.turns[0];
+  assert.equal(opening.hereNow.people.length, 2);
+  const person = opening.hereNow.people.find((entry) => entry.id === "npc:1");
+  assert.deepEqual(person, { id: "npc:1", known: false, label: safeAppearance, notes: [] });
+
+  // Known people keep their name, raw role, and appearance on the route.
+  const known = opening.hereNow.people.find((entry) => entry.id === "npc:2");
+  assert.deepEqual(known, {
+    id: "npc:2",
+    known: true,
+    name: "Mara Quell",
+    label: "Mara Quell",
+    role: "Guide",
+    appearance: "Weathered coat",
+    notes: [],
+  });
+
+  for (const serialized of [JSON.stringify(person), JSON.stringify(page.body)]) {
+    assert.equal(serialized.includes(name), false, "unknown name never appears on the page");
+    assert.equal(serialized.includes(unsafeRole), false, "raw role never appears on the page");
+    assert.equal(serialized.includes("OCHRE_WARDEN_SENTINEL"), false, "role sentinel never appears");
+    assert.equal(serialized.includes(safeAppearance), true, "safe label remains");
+  }
+
+  const parsed = parseReaderPage(page.body);
+  assert.ok(parsed);
+  assert.deepEqual(
+    parsed.turns[0].hereNow.people.find((entry) => entry.id === "npc:1"),
+    person,
+  );
 });
 
 test("an unknown NPC's stored ready quote locates the arrival without leaking", async (t) => {

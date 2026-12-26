@@ -467,6 +467,121 @@ test("readerHereNow keeps unknown present people visible with safe labels", () =
   assert.equal(inactive.people.length, 0);
 });
 
+test("readerHereNow omits raw appearance for an unknown person with a safe role", () => {
+  const name = "Vesper Quill";
+  const safeRole = "Hooded figure";
+  const unsafeAppearance = `${name} under a CRIMSON_CLOAK_SENTINEL`;
+  const view = readerHereNow({
+    npcs: [
+      npc({
+        id: "npc:1",
+        name,
+        knownToPlayer: false,
+        role: safeRole,
+        appearance: unsafeAppearance,
+      }),
+    ],
+    presentIds: ["npc:1"],
+    quests: [],
+    facts: [],
+  });
+  assert.equal(view.people.length, 1);
+  const person = view.people[0];
+  assert.deepEqual(person, {
+    id: "npc:1",
+    known: false,
+    label: safeRole,
+    notes: [],
+  });
+  assert.deepEqual(Object.keys(person).sort(), ["id", "known", "label", "notes"]);
+
+  for (const serialized of [JSON.stringify(person), JSON.stringify(view)]) {
+    assert.equal(serialized.includes(name), false, "unknown name never appears");
+    assert.equal(serialized.includes(unsafeAppearance), false, "raw appearance text never appears");
+    assert.equal(serialized.includes("CRIMSON_CLOAK_SENTINEL"), false, "appearance sentinel never appears");
+    assert.equal(serialized.includes(safeRole), true, "safe label remains");
+  }
+
+  const page = parseReaderPage(
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: { people: [person], quests: [], learned: [], carrying: [] },
+        }),
+      ],
+    }),
+  );
+  assert.ok(page);
+  assert.deepEqual(page.turns[0].hereNow.people[0], person);
+});
+
+test("readerHereNow omits raw role for an unknown person with a safe appearance", () => {
+  const name = "Sable Wren";
+  const unsafeRole = `${name}, the OCHRE_WARDEN_SENTINEL`;
+  const safeAppearance = "A tall figure in a grey cloak";
+  const view = readerHereNow({
+    npcs: [
+      npc({
+        id: "npc:1",
+        name,
+        knownToPlayer: false,
+        role: unsafeRole,
+        appearance: safeAppearance,
+      }),
+      npc({
+        id: "npc:2",
+        name: "Mara Quell",
+        knownToPlayer: true,
+        role: "Guide",
+        appearance: "Weathered coat",
+      }),
+    ],
+    presentIds: ["npc:1", "npc:2"],
+    quests: [],
+    facts: [],
+  });
+  assert.equal(view.people.length, 2);
+  const person = view.people.find((entry) => entry.id === "npc:1");
+  assert.deepEqual(person, {
+    id: "npc:1",
+    known: false,
+    label: safeAppearance,
+    notes: [],
+  });
+  assert.deepEqual(Object.keys(person).sort(), ["id", "known", "label", "notes"]);
+
+  // Known people keep their name, raw role, and appearance unchanged.
+  const known = view.people.find((entry) => entry.id === "npc:2");
+  assert.deepEqual(known, {
+    id: "npc:2",
+    known: true,
+    name: "Mara Quell",
+    label: "Mara Quell",
+    role: "Guide",
+    appearance: "Weathered coat",
+    notes: [],
+  });
+
+  for (const serialized of [JSON.stringify(person), JSON.stringify(view)]) {
+    assert.equal(serialized.includes(name), false, "unknown name never appears");
+    assert.equal(serialized.includes(unsafeRole), false, "raw role text never appears");
+    assert.equal(serialized.includes("OCHRE_WARDEN_SENTINEL"), false, "role sentinel never appears");
+    assert.equal(serialized.includes(safeAppearance), true, "safe label remains");
+  }
+
+  const page = parseReaderPage(
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: { people: [person], quests: [], learned: [], carrying: [] },
+        }),
+      ],
+    }),
+  );
+  assert.ok(page);
+  assert.deepEqual(page.turns[0].hereNow.people[0], person);
+});
+
 test("readerHereNow derives quests, learned facts, and carrying from public state", () => {
   const view = readerHereNow({
     npcs: [npc({ id: "npc:1", name: "Mara Quell", role: "Guide", appearance: "Tall." })],
@@ -928,6 +1043,32 @@ test("parseReaderPage validates every nested field the reader and formatter cons
         wellFormedTurn({
           hereNow: {
             people: [{ id: "npc:1", known: false, name: "Mara", label: "Mara" }],
+            quests: [],
+            learned: [],
+            carrying: [],
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: {
+            people: [{ id: "npc:1", known: false, role: "Mara's guide", label: "Hooded figure", notes: [] }],
+            quests: [],
+            learned: [],
+            carrying: [],
+          },
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          hereNow: {
+            people: [
+              { id: "npc:1", known: false, appearance: "Mara's cloak", label: "Hooded figure", notes: [] },
+            ],
             quests: [],
             learned: [],
             carrying: [],

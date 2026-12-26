@@ -208,7 +208,12 @@ function parseHereNowPerson(value: unknown): ReaderHereNowView["people"][number]
   if (value.known === true && (typeof value.name !== "string" || value.name.length === 0)) {
     return undefined;
   }
-  if (value.known === false && value.name !== undefined) return undefined;
+  if (
+    value.known === false &&
+    (value.name !== undefined || value.role !== undefined || value.appearance !== undefined)
+  ) {
+    return undefined;
+  }
   if (value.role !== undefined && typeof value.role !== "string") return undefined;
   if (value.appearance !== undefined && typeof value.appearance !== "string") return undefined;
   if (!isStringArray(value.notes)) return undefined;
