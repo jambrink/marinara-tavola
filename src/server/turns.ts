@@ -322,6 +322,7 @@ function jobRollView(offer: CheckOffer, roll: TurnRoll, flow: "instant" | "pause
   return {
     checkId: roll.checkId,
     tier: checkTierFor(offer),
+    baseTier: offer.baseTier,
     edge: offer.edge === null ? null : { label: offer.edge.label, kind: offer.edge.kind },
     flow,
     dice: [...roll.dice],

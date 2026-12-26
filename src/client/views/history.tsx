@@ -604,6 +604,7 @@ export function HistoryView({
       kind: selectedTurn.kind,
       roll: selectedTurn.roll,
       backOff: selectedTurn.backOff,
+      check: selectedTurn.check,
     });
     const recordsFailure = recordsFailureNotice(selectedTurn.notices);
     const gmTiming = gmNotesOn && gmTurn ? gmTimingDisplay(gmTurn.timing, selectedTurn.createdAt) : null;
@@ -627,8 +628,8 @@ export function HistoryView({
               <ul className="tavola-notice-list" data-testid="history-turn-correction-edits">
                 {selectedTurn.correction.edits.map((edit, index) => (
                   <li key={`${edit.kind}:${edit.id ?? ""}:${index}`}>
-                    {edit.kind}
-                    {edit.id ? ` ${edit.id}` : ""}: {edit.fields.join(", ")}
+                    {edit.recordLabel}:{" "}
+                    {edit.values.map((value) => `${value.label}: ${value.text}`).join("; ")}
                   </li>
                 ))}
               </ul>
@@ -657,10 +658,20 @@ export function HistoryView({
                   <dd>{checkTierLabel(selectedTurn.check.tier)}</dd>
                 </div>
               ) : null}
-              {checkTargetText(selectedTurn.check.tier) ? (
+              {checkTargetText(
+                selectedTurn.check.tier,
+                selectedTurn.check.baseTier,
+                selectedTurn.check.edge,
+              ) ? (
                 <div>
                   <dt>Roll</dt>
-                  <dd data-testid="history-check-target">{checkTargetText(selectedTurn.check.tier)}</dd>
+                  <dd data-testid="history-check-target">
+                    {checkTargetText(
+                      selectedTurn.check.tier,
+                      selectedTurn.check.baseTier,
+                      selectedTurn.check.edge,
+                    )}
+                  </dd>
                 </div>
               ) : null}
               <div>
@@ -698,6 +709,7 @@ export function HistoryView({
             <p data-testid="history-roll-line">
               {rollLineText({
                 tier: selectedTurn.check?.tier ?? null,
+                baseTier: selectedTurn.check?.baseTier ?? null,
                 edge: selectedTurn.check?.edge ?? null,
                 dice: resolution.roll.dice,
                 total: resolution.roll.total,
@@ -709,9 +721,15 @@ export function HistoryView({
                 <dt>Dice</dt>
                 <dd>{resolution.roll.diceText}</dd>
               </div>
+              {resolution.roll.bonusText ? (
+                <div>
+                  <dt>Bonus</dt>
+                  <dd data-testid="history-roll-bonus">{resolution.roll.bonusText}</dd>
+                </div>
+              ) : null}
               <div>
-                <dt>Total</dt>
-                <dd>{resolution.roll.total}</dd>
+                <dt>{resolution.roll.totalLabel}</dt>
+                <dd data-testid="history-roll-total">{resolution.roll.displayTotalText}</dd>
               </div>
               <div>
                 <dt>Result</dt>

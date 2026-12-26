@@ -794,8 +794,18 @@ export async function runStoryStep(ctx) {
   assert.equal(correctionView?.recap, SCRIPTED_RECORDS.act2.recap, "correction inherits the Act 2 recap");
   assert.deepEqual(
     correctionView?.correction,
-    { edits: [{ kind: "npc", id: "npc:1", fields: ["summary"] }] },
-    "correction view lists the public field edit",
+    {
+      edits: [
+        {
+          kind: "npc",
+          id: "npc:1",
+          fields: ["summary"],
+          recordLabel: "Nerissa Vale",
+          values: [{ field: "summary", label: "Summary", text: editedSummary }],
+        },
+      ],
+    },
+    "correction view lists the public field edit with its new value",
   );
   assert.ok(
     (correctionView?.notices ?? []).some((entry) => entry.code === "correction_applied"),
@@ -1216,7 +1226,7 @@ export async function runStoryStep(ctx) {
   assert.equal(await ui.textOf("check-natural-note"), CHECK_NATURAL_NOTE, "check panel natural note");
   const bandExpectations = [
     { key: "success", label: "Success", detail: null },
-    { key: "miss", label: "Miss", detail: check1Offer.onMiss },
+    { key: "miss", label: "Miss", detail: null },
   ];
   for (const entry of bandExpectations) {
     assert.equal(await ui.textOf(`check-label-${entry.key}`), entry.label, `UI band label ${entry.key}`);

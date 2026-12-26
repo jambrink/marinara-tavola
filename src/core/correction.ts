@@ -32,9 +32,11 @@ import {
   TIME_DAY_MIN,
   TIME_PARTS,
   clonePendingMove,
+  formatWorldTime,
   sameWorldTime,
   validateWorldSnapshot,
   type TimePart,
+  type WorldNpc,
   type WorldSnapshot,
   type WorldTime,
 } from "./world.ts";
@@ -908,4 +910,118 @@ export function applyCorrection(
     edits: parsed.edits,
     onlyClosesRecords: correctionOnlyClosesRecords(parsed.edits),
   };
+}
+
+// --- Correction receipt display (pure formatting for server-to-client DTOs) ---
+
+export interface CorrectionDisplayValue {
+  field: string;
+  label: string;
+  text: string;
+}
+
+// Human labels for public correction change fields. Hidden GM fields never
+// reach this table because the caller filters them first.
+const CORRECTION_FIELD_LABELS: Readonly<Record<string, string>> = {
+  name: "Name",
+  knownToPlayer: "Player knows the name",
+  role: "Role",
+  summary: "Summary",
+  appearance: "Appearance",
+  speech: "Speech",
+  status: "Status",
+  title: "Title",
+  objective: "Objective",
+  stakes: "Stakes",
+  giver: "Giver",
+  involved: "Involved",
+  due: "Due",
+  text: "Text",
+  kind: "Kind",
+  location: "Location",
+  presentIds: "Present",
+};
+
+function correctionNpcName(
+  id: string,
+  npcs: readonly Pick<WorldNpc, "id" | "name" | "knownToPlayer">[],
+): string {
+  if (id === PLAYER_REF) return "You";
+  const npc = npcs.find((entry) => entry.id === id);
+  if (!npc) return id;
+  return npc.knownToPlayer ? npc.name : `${npc.name} (name not known)`;
+}
+
+function formatCorrectionValue(field: string, value: unknown, snapshot: Pick<WorldSnapshot, "npcs">): string {
+  if (value === null || value === undefined) return "None";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") {
+    if (field === "giver") return correctionNpcName(value, snapshot.npcs);
+    return value;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "None";
+    if (field === "involved" || field === "presentIds") {
+      return value.map((item) => correctionNpcName(String(item), snapshot.npcs)).join("; ");
+    }
+    return value.map((item) => String(item)).join("; ");
+  }
+  if (typeof value === "object" && "day" in value && "part" in value) {
+    const time = value as WorldTime;
+    return formatWorldTime({ day: time.day, part: time.part });
+  }
+  return String(value);
+}
+
+// Human-readable record label for a correction receipt. Normal player surfaces
+// show the plain name or title, never the raw record id.
+export function correctionRecordLabel(
+  edit: CorrectionEdit,
+  snapshot: Pick<WorldSnapshot, "npcs" | "quests">,
+): string {
+  if (edit.kind === "scene") return "Scene";
+  if (edit.kind === "fact") return "Fact";
+  if (edit.kind === "npc") {
+    const npc = snapshot.npcs.find((entry) => entry.id === edit.id);
+    return npc ? correctionNpcName(npc.id, snapshot.npcs) : edit.id;
+  }
+  if (edit.kind === "quest") {
+    const quest = snapshot.quests.find((entry) => entry.id === edit.id);
+    return quest ? quest.title : edit.id;
+  }
+  return edit.id;
+}
+
+// Display values for one correction edit. Scene day and part group into one
+// Time value. Hidden fields and pressure edits produce no values.
+export function correctionEditDisplayValues(
+  edit: CorrectionEdit,
+  snapshot: Pick<WorldSnapshot, "npcs" | "time">,
+  hiddenFields: ReadonlySet<string>,
+): CorrectionDisplayValue[] {
+  if (edit.kind === "pressure") return [];
+  const changes = edit.changes as Record<string, unknown>;
+  const values: CorrectionDisplayValue[] = [];
+  const seen = new Set<string>();
+
+  if (edit.kind === "scene") {
+    const sceneChanges = edit.changes as SceneCorrectionChanges;
+    if (sceneChanges.day !== undefined || sceneChanges.part !== undefined) {
+      const day = sceneChanges.day ?? snapshot.time.day;
+      const part = sceneChanges.part ?? snapshot.time.part;
+      values.push({ field: "time", label: "Time", text: formatWorldTime({ day, part }) });
+      seen.add("day");
+      seen.add("part");
+    }
+  }
+
+  for (const field of Object.keys(changes)) {
+    if (hiddenFields.has(field)) continue;
+    if (seen.has(field)) continue;
+    const label = CORRECTION_FIELD_LABELS[field] ?? field;
+    const text = formatCorrectionValue(field, changes[field], snapshot);
+    values.push({ field, label, text });
+  }
+  return values;
 }

@@ -1879,9 +1879,9 @@ test("People mark unknown NPC names and correction edits knownToPlayer as Yes or
   assert.equal(npcPeopleName({ name: "Odile", knownToPlayer: true }), "Odile");
   assert.equal(
     npcDisplayLabel({ id: "npc:1", name: "Guildhall clerk", knownToPlayer: false }),
-    "Guildhall clerk (name not known) (npc:1)",
+    "Guildhall clerk (name not known)",
   );
-  assert.equal(npcDisplayLabel({ id: "npc:2", name: "Odile", knownToPlayer: true }), "Odile (npc:2)");
+  assert.equal(npcDisplayLabel({ id: "npc:2", name: "Odile", knownToPlayer: true }), "Odile");
   const base = {
     name: "Cloaked figure",
     knownToPlayer: "false",
@@ -2490,7 +2490,7 @@ test("the check panel shows two d20 rows, whole percentages, target, and natural
       label: "Miss",
       percent: 50,
       percentText: "50%",
-      detail: "The guard hears you.",
+      detail: "",
     },
   ]);
   assert.equal(
@@ -2678,6 +2678,217 @@ test("the check panel shows two d20 rows, whole percentages, target, and natural
   assert.equal(publicCheckActionText({ action: null }), null);
 });
 
+test("publicCheckRows never shows the onMiss text before a roll on any surface", () => {
+  // Pending Play check panel: onMiss stays out of every row detail.
+  const pendingRows = publicCheckRows({
+    percent: { success: 50, miss: 50 },
+    onMiss: "The guard hears you and raises the alarm.",
+  });
+  for (const row of pendingRows) {
+    assert.equal(row.detail, "", `pending ${row.key} row has no detail`);
+  }
+  assert.equal(pendingRows.length, 2, "two rows");
+  assert.equal(pendingRows[0].percentText, "50%", "success chance kept");
+  assert.equal(pendingRows[1].percentText, "50%", "miss chance kept");
+
+  // History check section: same function, same guarantee.
+  const historyRows = publicCheckRows({
+    percent: { success: 75, miss: 25 },
+    onMiss: "SENTINEL_MISS_TEXT_MUST_NOT_APPEAR",
+  });
+  const serialized = JSON.stringify(historyRows);
+  assert.equal(
+    serialized.includes("SENTINEL_MISS_TEXT_MUST_NOT_APPEAR"),
+    false,
+    "onMiss sentinel absent from serialized rows",
+  );
+  assert.equal(historyRows[1].percentText, "25%", "miss chance kept in history");
+
+  // No onMiss at all: rows still render with empty detail.
+  const noOnMissRows = publicCheckRows({ percent: { success: 90, miss: 10 } });
+  assert.equal(noOnMissRows[1].detail, "", "no onMiss means empty detail");
+  assert.equal(noOnMissRows[1].percentText, "10%", "miss chance kept without onMiss");
+
+  // Non-string onMiss is ignored.
+  const badOnMissRows = publicCheckRows({
+    percent: { success: 50, miss: 50 },
+    onMiss: 42,
+  });
+  assert.equal(badOnMissRows[1].detail, "", "non-string onMiss ignored");
+});
+
+test("strength bonus roll lines show the base tier, bonus, equation, and base target", () => {
+  // Risky base eased to Easy by stealth: bonus +5, base target 11.
+  assert.equal(
+    rollLineText({
+      tier: "easy",
+      baseTier: "risky",
+      edge: { label: "stealth", kind: "strength" },
+      dice: [9],
+      total: 9,
+      band: "success",
+    }),
+    "Risky roll, stealth +5: 9 + 5 = 14 (needs 11+) — Success",
+  );
+  // Easy base eased to Routine by charm: bonus +3, base target 6.
+  assert.equal(
+    rollLineText({
+      tier: "routine",
+      baseTier: "easy",
+      edge: { label: "charm", kind: "strength" },
+      dice: [4],
+      total: 4,
+      band: "success",
+    }),
+    "Easy roll, charm +3: 4 + 3 = 7 (needs 6+) — Success",
+  );
+  // Hard base eased to Risky: bonus +3, base target 14.
+  assert.equal(
+    rollLineText({
+      tier: "risky",
+      baseTier: "hard",
+      edge: { label: "stealth", kind: "strength" },
+      dice: [12],
+      total: 12,
+      band: "success",
+    }),
+    "Hard roll, stealth +3: 12 + 3 = 15 (needs 14+) — Success",
+  );
+  // Natural 1 with strength: no modified sum.
+  assert.equal(
+    rollLineText({
+      tier: "easy",
+      baseTier: "risky",
+      edge: { label: "stealth", kind: "strength" },
+      dice: [1],
+      total: 1,
+      band: "critical_miss",
+    }),
+    "Risky roll, stealth +5: natural 1 on d20 — Critical miss",
+  );
+  // Natural 20 with strength: no modified sum.
+  assert.equal(
+    rollLineText({
+      tier: "routine",
+      baseTier: "easy",
+      edge: { label: "charm", kind: "strength" },
+      dice: [20],
+      total: 20,
+      band: "critical_success",
+    }),
+    "Easy roll, charm +3: natural 20 on d20 — Critical success",
+  );
+});
+
+test("weakness roll lines show the final tier, penalty, and raw-die target", () => {
+  // Easy base hardened to Risky by brawling: penalty -5, raw-die target 11.
+  assert.equal(
+    rollLineText({
+      tier: "risky",
+      baseTier: "easy",
+      edge: { label: "brawling", kind: "weakness" },
+      dice: [8],
+      total: 8,
+      band: "miss",
+    }),
+    "Risky roll, weak: brawling −5: 8 on d20 (needs 11+) — Miss",
+  );
+  // Risky base hardened to Hard: penalty -3, raw-die target 14.
+  assert.equal(
+    rollLineText({
+      tier: "hard",
+      baseTier: "risky",
+      edge: { label: "brawling", kind: "weakness" },
+      dice: [15],
+      total: 15,
+      band: "success",
+    }),
+    "Hard roll, weak: brawling −3: 15 on d20 (needs 14+) — Success",
+  );
+  // Natural 1 with weakness: no modified sum.
+  assert.equal(
+    rollLineText({
+      tier: "risky",
+      baseTier: "easy",
+      edge: { label: "brawling", kind: "weakness" },
+      dice: [1],
+      total: 1,
+      band: "critical_miss",
+    }),
+    "Risky roll, weak: brawling −5: natural 1 on d20 — Critical miss",
+  );
+});
+
+test("zero-shift and no-edge roll lines stay byte-identical", () => {
+  // Routine with strength clamps to Routine: bonus 0, current format.
+  assert.equal(
+    rollLineText({
+      tier: "routine",
+      baseTier: "routine",
+      edge: { label: "charm", kind: "strength" },
+      dice: [10],
+      total: 10,
+      band: "success",
+    }),
+    "Routine roll (charm): 10 on d20 (needs 3+) — Success",
+  );
+  // Desperate with weakness clamps to Desperate: bonus 0, current format.
+  assert.equal(
+    rollLineText({
+      tier: "desperate",
+      baseTier: "desperate",
+      edge: { label: "brawling", kind: "weakness" },
+      dice: [10],
+      total: 10,
+      band: "miss",
+    }),
+    "Desperate roll (weak: brawling): 10 on d20 (needs 17+) — Miss",
+  );
+  // No edge at all: current format unchanged.
+  assert.equal(
+    rollLineText({
+      tier: "risky",
+      baseTier: "risky",
+      edge: null,
+      dice: [17],
+      total: 17,
+      band: "success",
+    }),
+    "Risky roll: 17 on d20 (needs 11+) — Success",
+  );
+  // No baseTier provided: current format unchanged.
+  assert.equal(
+    rollLineText({
+      tier: "easy",
+      edge: { label: "charm", kind: "strength" },
+      dice: [14],
+      total: 14,
+      band: "success",
+    }),
+    "Easy roll (charm): 14 on d20 (needs 6+) — Success",
+  );
+});
+
+test("checkTargetText shows the bonus equation for strength pending checks", () => {
+  // Strength: d20 + bonus label, needs base target.
+  assert.equal(
+    checkTargetText("risky", "hard", { label: "stealth", kind: "strength" }),
+    "d20 + 3 stealth, needs 14+",
+  );
+  assert.equal(
+    checkTargetText("easy", "risky", { label: "stealth", kind: "strength" }),
+    "d20 + 5 stealth, needs 11+",
+  );
+  // Weakness: raw-die target, same as no-edge format.
+  assert.equal(checkTargetText("risky", "easy", { label: "brawling", kind: "weakness" }), "d20, needs 11+");
+  // Zero shift: current format.
+  assert.equal(checkTargetText("routine", "routine", { label: "charm", kind: "strength" }), "d20, needs 3+");
+  // No edge: current format.
+  assert.equal(checkTargetText("risky", "risky", null), "d20, needs 11+");
+  assert.equal(checkTargetText("risky"), "d20, needs 11+");
+  assert.equal(checkTargetText(null), null);
+});
+
 test("resolution storage keeps Roll and Back off identity for reload replay", () => {
   const rollState = {
     requestId: REQUEST_ID,
@@ -2780,6 +2991,10 @@ test("Roll turns reveal dice while Back off turns never expose die or outcome fi
       total: 9,
       band: "miss",
       bandLabel: "Miss",
+      bonus: 0,
+      bonusText: null,
+      totalLabel: "Total",
+      displayTotalText: "9",
     },
   });
   assert.equal(
@@ -2819,6 +3034,10 @@ test("Roll turns reveal dice while Back off turns never expose die or outcome fi
       total: 12,
       band: "success",
       bandLabel: "Success",
+      bonus: 0,
+      bonusText: null,
+      totalLabel: "Total",
+      displayTotalText: "12",
     },
   });
 });

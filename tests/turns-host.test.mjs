@@ -1288,6 +1288,24 @@ test("planOutputTokenCap falls back to 8192 when 16384 leaves under 8000 prompt 
   assert.equal(recordsOutputTokenCap({ maxContext: 40000, maxOutputTokens: null }), 16384);
 });
 
+test("planOutputTokenCap keeps 16384 on an unknown context and clamps to a known maxOutputTokens", () => {
+  // Unknown context (maxContext null) with a known output limit: the selected
+  // Plan cap stays 16,384, computeMaxTokens clamps the actual request to the
+  // known limit, and the prompt budget stays the 8,000-token unknown-context
+  // floor. The three values are pinned together for every known limit.
+  for (const maxOutputTokens of [1, 4096, 8192, 16384, 16385, 32768]) {
+    const model = { maxContext: null, maxOutputTokens };
+    const cap = planOutputTokenCap(model);
+    assert.equal(cap, 16384, `selected cap at maxOutputTokens ${maxOutputTokens}`);
+    assert.equal(
+      computeMaxTokens(maxOutputTokens, cap),
+      Math.min(16384, maxOutputTokens),
+      `clamped request at maxOutputTokens ${maxOutputTokens}`,
+    );
+    assert.equal(promptTokenBudget(model, cap), 8000, `prompt budget at maxOutputTokens ${maxOutputTokens}`);
+  }
+});
+
 test("a small-context opening Plan requests the 8192 output cap", async (t) => {
   const host = await createHost(t, { "conn-1": { maxContext: 16384, maxOutputTokens: null } });
   const created = await createCampaign(host);
@@ -3387,6 +3405,34 @@ test("a Turn create that lands and then throws abandons the publication", async 
   assert.equal(progress.headTurnId, opened.turnId);
   assert.equal(progressNodesForRequest(host, progressId, "req-pub-create").length, 0);
   assert.equal(turnBodiesForRequest(host, "req-pub-create").length, 0);
+});
+
+test("a synchronous correction whose Turn create lands and then throws fails publication and cleans up", async (t) => {
+  const { host, campaignId, opened, progressId } = await publicationHost(t);
+  host.documents.faults.add({
+    op: "create",
+    when: (input) => input.kind === "turn",
+    mode: "error_after_write",
+    times: 1,
+  });
+
+  const callsBefore = host.models.calls.chatInputs.length;
+  const first = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
+    requestId: "req-corr-create",
+    expectedHeadRequestId: opened.requestId,
+    edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
+  });
+  assert.equal(first.status, 500, JSON.stringify(first.body));
+  assert.equal(first.body.error, "publication_failed");
+
+  // The create threw after the body landed, so abandon removed the body, the
+  // node was never indexed, the marker is clear, and the head never moved.
+  const progress = host.documents.peek(progressId).data;
+  assert.equal(progress.inflight, null);
+  assert.equal(progress.headTurnId, opened.turnId);
+  assert.equal(progressNodesForRequest(host, progressId, "req-corr-create").length, 0);
+  assert.equal(turnBodiesForRequest(host, "req-corr-create").length, 0);
+  assert.equal(host.models.calls.chatInputs.length, callsBefore, "a correction makes no model calls");
 });
 
 test("a correction with an unverified landed write returns 503 and replays committed", async (t) => {

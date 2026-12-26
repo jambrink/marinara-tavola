@@ -318,10 +318,18 @@ export interface TurnActionView {
   text: string;
 }
 
+export interface TurnCorrectionValueView {
+  field: string;
+  label: string;
+  text: string;
+}
+
 export interface TurnCorrectionEditView {
   kind: string;
   id?: string;
   fields: string[];
+  recordLabel: string;
+  values: TurnCorrectionValueView[];
 }
 
 export interface TurnCorrectionView {
@@ -637,6 +645,7 @@ export interface OpeningJobError {
 export interface TurnJobRollView {
   checkId: string;
   tier: CheckTier | null;
+  baseTier: CheckTier;
   edge: CheckEdge | null;
   flow: "instant" | "paused";
   dice: number[];

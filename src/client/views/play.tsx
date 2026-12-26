@@ -161,6 +161,7 @@ function WaitingDetails({
         <p data-testid="job-roll">
           {rollLineText({
             tier: roll.tier,
+            baseTier: roll.baseTier,
             edge: roll.edge ?? null,
             dice: roll.dice,
             total: roll.total,
@@ -2041,7 +2042,7 @@ export function PlayView({
     const rows = publicCheckRows(pendingCheck);
     const actionText = publicCheckActionText(turn);
     const tierLabel = checkTierLabel(pendingCheck.tier);
-    const targetText = checkTargetText(pendingCheck.tier);
+    const targetText = checkTargetText(pendingCheck.tier, pendingCheck.baseTier, pendingCheck.edge);
     const edgeLine = checkEdgeShiftLine(pendingCheck.baseTier, pendingCheck.edge);
     const backOffAllowed = pendingCheckBackOffAllowed(pendingCheck);
     const backOffNotice = pendingCheckBackOffNotice(pendingCheck);
@@ -2348,7 +2349,12 @@ export function PlayView({
   );
 
   const resolutionDisplay = turn
-    ? turnResolutionDisplay({ kind: turn.kind, roll: turn.roll, backOff: turn.backOff })
+    ? turnResolutionDisplay({
+        kind: turn.kind,
+        roll: turn.roll,
+        backOff: turn.backOff,
+        check: turn.check,
+      })
     : null;
   const regenerateWaiting = regeneratePending || regeneratePendingLock.current.pending;
   const regenerateProgressElement =
@@ -2627,6 +2633,7 @@ export function PlayView({
                       <p data-testid="roll-line">
                         {rollLineText({
                           tier: turn.check?.tier ?? null,
+                          baseTier: turn.check?.baseTier ?? null,
                           edge: turn.check?.edge ?? null,
                           dice: resolutionDisplay.roll.dice,
                           total: resolutionDisplay.roll.total,
@@ -2638,9 +2645,15 @@ export function PlayView({
                           <dt>Dice</dt>
                           <dd data-testid="roll-dice">{resolutionDisplay.roll.diceText}</dd>
                         </div>
+                        {resolutionDisplay.roll.bonusText ? (
+                          <div>
+                            <dt>Bonus</dt>
+                            <dd data-testid="roll-bonus">{resolutionDisplay.roll.bonusText}</dd>
+                          </div>
+                        ) : null}
                         <div>
-                          <dt>Total</dt>
-                          <dd data-testid="roll-total">{resolutionDisplay.roll.total}</dd>
+                          <dt>{resolutionDisplay.roll.totalLabel}</dt>
+                          <dd data-testid="roll-total">{resolutionDisplay.roll.displayTotalText}</dd>
                         </div>
                         <div>
                           <dt>Result</dt>
@@ -2662,8 +2675,8 @@ export function PlayView({
                         <ul className="tavola-notice-list" data-testid="correction-edits">
                           {turn.correction.edits.map((edit, index) => (
                             <li key={`${edit.kind}:${edit.id ?? ""}:${index}`}>
-                              {edit.kind}
-                              {edit.id ? ` ${edit.id}` : ""}: {edit.fields.join(", ")}
+                              {edit.recordLabel}:{" "}
+                              {edit.values.map((value) => `${value.label}: ${value.text}`).join("; ")}
                             </li>
                           ))}
                         </ul>

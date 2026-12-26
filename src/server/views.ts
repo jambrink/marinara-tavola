@@ -5,6 +5,11 @@ import type { ActActionKind, FactKind } from "../core/limits.ts";
 import { PRESSURE_ID_PATTERN } from "../core/limits.ts";
 import type { CorrectionRecordKind } from "../core/correction.ts";
 import {
+  correctionEditDisplayValues,
+  correctionRecordLabel,
+  type CorrectionDisplayValue,
+} from "../core/correction.ts";
+import {
   checkTierForRulesVersion,
   publicCheckView,
   type CheckOffer,
@@ -135,6 +140,8 @@ export interface TurnCorrectionEditView {
   kind: CorrectionRecordKind;
   id?: string;
   fields: string[];
+  recordLabel: string;
+  values: CorrectionDisplayValue[];
 }
 
 export interface TurnCorrectionView {
@@ -584,10 +591,14 @@ function publicCorrectionView(turn: TurnDocument): TurnCorrectionView | null {
     if (edit.kind === "pressure") continue;
     const fields = Object.keys(edit.changes).filter((field) => !HIDDEN_CORRECTION_FIELDS.has(field));
     if (fields.length === 0) continue;
+    const values = correctionEditDisplayValues(edit, turn.stateAfter, HIDDEN_CORRECTION_FIELDS);
+    if (values.length === 0) continue;
     edits.push({
       kind: edit.kind,
       ...(edit.kind === "scene" ? {} : { id: edit.id }),
       fields,
+      recordLabel: correctionRecordLabel(edit, turn.stateAfter),
+      values,
     });
   }
   return edits.length === 0 ? { edits: [], summary: "GM records corrected" } : { edits };

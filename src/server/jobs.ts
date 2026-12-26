@@ -24,6 +24,7 @@ export function phaseLabelFor(phase: TurnJobPhase): string {
 export interface JobRollView {
   checkId: string;
   tier: CheckTier | null;
+  baseTier: CheckTier;
   edge: CheckEdge | null;
   flow: "instant" | "paused";
   dice: number[];

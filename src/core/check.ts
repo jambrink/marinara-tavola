@@ -166,6 +166,16 @@ export function shiftedTier(tier: CheckTier, kind: CheckEdgeKind | null | undefi
   return tier;
 }
 
+// Derived display bonus for a check offer. The bonus is the difference between
+// the base tier target and the final (shifted) target. A positive bonus means a
+// strength eased the check; a negative bonus means a weakness hardened it. Zero
+// means the tier did not shift (clamped), and the display shows no modifier.
+// face + bonus >= baseTarget is algebraically identical to face >= successAt
+// for every integer face, so the displayed math never changes the odds.
+export function checkRollBonus(offer: Pick<CheckOffer, "baseTier" | "successAt">): number {
+  return CHECK_TIER_TABLE[offer.baseTier].successAt - offer.successAt;
+}
+
 export const CHECK_BAND_LABELS: Readonly<Record<CheckBand, string>> = Object.freeze({
   critical_success: "Critical success",
   success: "Success",

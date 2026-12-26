@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { activate } from "../src/server/index.ts";
+import { recoverCampaignProgress } from "../src/server/recovery.ts";
 import { createTavolaService } from "../src/server/service.ts";
 import { registerTavolaRoutes } from "../src/server/routes.ts";
 import {
@@ -468,4 +469,94 @@ test("unknown jobs return bounded errors", async (t) => {
 
 test("host routes never list turn documents", () => {
   assert.deepEqual(turnListCalls, []);
+});
+
+test("recovery stops at a cyclic Progress read and leaves the head unchanged", async () => {
+  // The Progress validator rejects parent cycles, so a stored document never
+  // reaches recovery with one. This mock store bypasses validation on read to
+  // exercise the defensive visited-set branch in the recovery walk directly.
+  const now = "2026-12-15T00:00:00.000Z";
+  const campaignId = "tavola:campaign:00000000-0000-4000-8000-000000000001";
+  const turnId = (suffix) => `tavola:turn:00000000-0000-4000-8000-0000000000${suffix}`;
+  const node = (suffix, parentId) => ({
+    turnId: turnId(suffix),
+    parentId,
+    kind: "act",
+    requestId: `req-0000000000${suffix}`,
+    requestHash: "a".repeat(64),
+    versionKey: "0123456789abcdef0123456789abcdef",
+    storyPoint: 1,
+    recap: "Recap.",
+    createdAt: now,
+    schemaVersion: SAVE_VERSION,
+    rulesVersion: SAVE_VERSION,
+    offeredCheckId: null,
+    revealedCheckId: null,
+    chapterEnd: null,
+  });
+  // A two-node parent cycle: a points at b and b points back at a.
+  const cyclic = {
+    schemaVersion: SAVE_VERSION,
+    campaignId,
+    headTurnId: turnId("0a"),
+    nodes: [node("0a", turnId("0b")), node("0b", turnId("0a"))],
+    inflight: null,
+    interrupted: [],
+    turnLost: null,
+  };
+  const record = {
+    id: "tavola:progress:00000000-0000-4000-8000-000000000001",
+    packageId: "tavola",
+    kind: "progress",
+    name: "Progress",
+    description: "",
+    data: cyclic,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const readTurnIds = [];
+  const writes = [];
+  const store = {
+    async readProgress(id) {
+      assert.equal(id, campaignId);
+      return { ok: true, record, progress: cyclic };
+    },
+    async readTurn(id) {
+      readTurnIds.push(id);
+      return { ok: false, reason: "not_found" };
+    },
+    async updateProgress(progress) {
+      writes.push(progress);
+      return { ...record, data: progress, revision: record.revision + 1 };
+    },
+    async removeTurnById() {
+      throw new Error("no inflight marker, so no Turn removal is expected");
+    },
+  };
+  const jobs = { liveTurnJob: () => null };
+  const outcome = await recoverCampaignProgress(
+    store,
+    jobs,
+    { id: campaignId, lifecycle: "ready" },
+    () => now,
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.changed, true);
+  // Termination: the classification walk and the recovery walk each read the
+  // two cyclic Turns exactly once. Without the visited set the recovery walk
+  // would never return.
+  assert.deepEqual(readTurnIds, [turnId("0a"), turnId("0b"), turnId("0a"), turnId("0b")]);
+  // The walk marked both cyclic nodes lost but never moved the head.
+  assert.equal(outcome.progress.headTurnId, turnId("0a"));
+  assert.deepEqual(
+    outcome.progress.nodes.map((entry) => entry.lost),
+    [true, true],
+  );
+  assert.deepEqual(outcome.progress.turnLost.lostTurnIds, [turnId("0a"), turnId("0b")]);
+  // The single write keeps the original head, so a cyclic read can never
+  // repoint the campaign.
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].headTurnId, turnId("0a"));
 });

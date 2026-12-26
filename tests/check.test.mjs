@@ -7,6 +7,7 @@ import {
   CHECK_TIER_TABLE,
   bandForTotal,
   checkIdFor,
+  checkRollBonus,
   checkTierFor,
   exactCheckDistribution,
   isInstantOffer,
@@ -765,5 +766,58 @@ test("offerForCheckTier applies edge shifts, clamps, and forced instant rules", 
     assert.equal("onBackOff" in offer, row.wantCost !== undefined, row.baseTier);
     const validated = validateCheckOffer(offer);
     assert.equal(validated.ok, true, `${row.baseTier}: ${JSON.stringify(validated.errors)}`);
+  }
+});
+
+test("checkRollBonus displayed math matches engine bands for all 20 faces x 5 tiers x 3 edge modes", () => {
+  const edgeModes = [null, "strength", "weakness"];
+  for (const baseTier of CHECK_TIERS) {
+    for (const edgeKind of edgeModes) {
+      const edge = edgeKind === null ? null : { label: "test", kind: edgeKind };
+      const offer = offerForCheckTier({
+        baseTier,
+        edge,
+        stake: "S",
+        onMiss: "M",
+      });
+      const bonus = checkRollBonus(offer);
+      const baseTarget = CHECK_TIER_TABLE[baseTier].successAt;
+      const finalTarget = offer.successAt;
+
+      // The bonus formula is base target minus final target.
+      assert.equal(bonus, baseTarget - finalTarget, `${baseTier}/${edgeKind}`);
+
+      for (let face = 1; face <= 20; face += 1) {
+        const engineBand = bandForTotal(offer, face, [face]);
+        let displayedBand;
+        if (face === 20) {
+          displayedBand = "critical_success";
+        } else if (face === 1) {
+          displayedBand = "critical_miss";
+        } else if (bonus > 0) {
+          // Strength: face + bonus >= baseTarget
+          displayedBand = face + bonus >= baseTarget ? "success" : "miss";
+        } else if (bonus < 0) {
+          // Weakness: raw face >= finalTarget (the UI states the raw-die target)
+          displayedBand = face >= finalTarget ? "success" : "miss";
+        } else {
+          // No shift: face >= finalTarget
+          displayedBand = face >= finalTarget ? "success" : "miss";
+        }
+        assert.equal(
+          displayedBand,
+          engineBand,
+          `${baseTier}/${edgeKind}/face ${face}: displayed ${displayedBand} vs engine ${engineBand} (bonus ${bonus}, base ${baseTarget}, final ${finalTarget})`,
+        );
+      }
+
+      // Probabilities are unchanged: the offer itself is untouched by the display.
+      const distribution = exactCheckDistribution(offer);
+      assert.equal(
+        distribution.success + distribution.miss,
+        distribution.denominator,
+        `${baseTier}/${edgeKind} distribution sums to denominator`,
+      );
+    }
   }
 });

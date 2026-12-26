@@ -61,6 +61,7 @@ import {
 import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
 import { createEmptyWorldSnapshot } from "../src/core/world.ts";
 import { checkTierFields } from "./core-helpers.mjs";
+import { sha256 } from "./hash.mjs";
 
 const SEED = "0123456789abcdef0123456789abcdef";
 
@@ -947,7 +948,7 @@ test("fit table: every builder measures actual length, follows deterministic cut
   assert.match(narratorText, /ROLL NEEDED/);
 });
 
-test("Records cut ladder protects due facts until the late side:omit_due_fact phase", () => {
+function dueFactSideFixture() {
   const ordinaryText = `ORDINARY_FACT ${"ordinary detail ".repeat(200)}`;
   const dueText = `DUE_FACT ${"due detail ".repeat(30)}`;
   const state = snapshot({
@@ -1038,6 +1039,11 @@ test("Records cut ladder protects due facts until the late side:omit_due_fact ph
     ],
     action: { kind: "say", text: "Ask about the tides." },
   };
+  return { ordinaryText, dueText, state, recordsInput, decisionInput };
+}
+
+test("Records cut ladder protects due facts until the late side:omit_due_fact phase", () => {
+  const { ordinaryText, dueText, state, recordsInput, decisionInput } = dueFactSideFixture();
   const rendered = (result) => result.messages.map((message) => message.content).join("\n");
 
   // Uncut behavior: both facts render, and a fitting budget changes nothing.
@@ -1172,6 +1178,224 @@ test("Records cut ladder protects due facts until the late side:omit_due_fact ph
   assert.deepEqual(uncutDecision.cuts, []);
   assert.deepEqual(uncutDecision.messages, buildDecisionMessages(decisionInput));
   assert.equal(rendered(uncutDecision).includes("(due day "), false);
+});
+
+test("Decision output matches the frozen main golden at uncut, intermediate, and fully cut budgets", () => {
+  // Frozen golden evidence derived from the actual main implementation (commit
+  // 36c61434cbb47d48fce510512ce90dbdb814c0d6) on 2026-12-26: main's src/core was
+  // extracted with git archive and this exact fixture was run through its
+  // fitSideMessages. The exact hashes and cut lists pin the legacy Decision
+  // output, so the Records due-fact refactor cannot silently change it. The
+  // intermediate budget is the largest one that still applies the first
+  // side:omit_active_fact cut, where exactly one active fact has dropped.
+  const { decisionInput } = dueFactSideFixture();
+  const hashMessages = (messages) => sha256(canonicalJson(messages));
+  const fullyCutCuts = [
+    "side:omit_style_text",
+    "side:decision_drop_older_prose",
+    "side:decision_drop_older_prose",
+    "side:inactive_npc_stub",
+    "side:inactive_npc_omit",
+    "side:omit_closed",
+    "side:drop_active_detail",
+    "side:pressure_minimal",
+    "side:omit_active_fact",
+    "side:omit_active_fact",
+    "side:omit_absent_npc",
+    "side:compact_present_npcs",
+    "side:cut_objectives_120",
+    "side:drop_quest_links",
+    "side:omit_untied_quests",
+  ];
+
+  const uncut = fitSideMessages(decisionInput, { maxTokens: 1_000_000 });
+  assert.equal(uncut.ok, true);
+  assert.deepEqual(uncut.cuts, []);
+  assert.equal(uncut.tokens, 2420);
+  assert.equal(uncut.characters, 8529);
+  assert.equal(
+    hashMessages(uncut.messages),
+    "163c6308b106e68bd668d8913975c23ed37ba301d772af34e6263425bc7faa15",
+  );
+  assert.equal(
+    hashMessages(buildDecisionMessages(decisionInput)),
+    "163c6308b106e68bd668d8913975c23ed37ba301d772af34e6263425bc7faa15",
+  );
+
+  const intermediate = fitSideMessages(decisionInput, { maxTokens: 2341 });
+  assert.equal(intermediate.ok, true);
+  assert.deepEqual(intermediate.cuts, [
+    "side:omit_style_text",
+    "side:decision_drop_older_prose",
+    "side:decision_drop_older_prose",
+    "side:inactive_npc_stub",
+    "side:inactive_npc_omit",
+    "side:omit_closed",
+    "side:drop_active_detail",
+    "side:pressure_minimal",
+    "side:omit_active_fact",
+  ]);
+  assert.equal(intermediate.tokens, 1433);
+  assert.equal(intermediate.characters, 5005);
+  assert.equal(
+    hashMessages(intermediate.messages),
+    "e842f4d48e5d3b08b3b2aecf56e38744f2ec989d8ff88b3716d5b2469da53c02",
+  );
+
+  const fullyCut = fitSideMessages(decisionInput, { maxTokens: 1 });
+  assert.equal(fullyCut.ok, false);
+  assert.deepEqual(fullyCut.cuts, fullyCutCuts);
+  assert.equal(fullyCut.tokens, 1290);
+  assert.equal(fullyCut.characters, 4493);
+
+  const tight = fitSideMessages(decisionInput, { maxTokens: 1290 });
+  assert.equal(tight.ok, true);
+  assert.deepEqual(tight.cuts, fullyCutCuts);
+  assert.equal(tight.tokens, 1290);
+  assert.equal(tight.characters, 4493);
+  assert.equal(
+    hashMessages(tight.messages),
+    "e5a0f930f50cd84a0ce38f399c98945f56351a1f1e8096c53790d92700b8ec62",
+  );
+});
+
+test("Records late phase omits interleaved due facts oldest first with repeated side:omit_due_fact codes", () => {
+  // Due days deliberately run against snapshot order (9, 1, 5), so oldest-first
+  // omission pins array order and not due-day order.
+  const state = snapshot({
+    facts: [
+      {
+        id: "fact:1",
+        text: `ORDINARY_OLD ${"ordinary old detail ".repeat(40)}`,
+        kind: "scene",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:2",
+        text: `DUE_FIRST ${"due first detail ".repeat(40)}`,
+        kind: "promise",
+        status: "active",
+        due: { day: 9, part: "night" },
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:3",
+        text: `ORDINARY_NEW ${"ordinary new detail ".repeat(40)}`,
+        kind: "scene",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:4",
+        text: `DUE_SECOND ${"due second detail ".repeat(40)}`,
+        kind: "promise",
+        status: "active",
+        due: { day: 1, part: "morning" },
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:5",
+        text: `DUE_THIRD ${"due third detail ".repeat(40)}`,
+        kind: "debt",
+        status: "active",
+        due: { day: 5, part: "evening" },
+        dueShownStoryPoint: null,
+      },
+    ],
+  });
+  const recordsInput = {
+    kind: "records",
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    prose: "Rain falls on the river city.",
+    action: { kind: "say", text: "Ask about the tides." },
+  };
+  const rendered = (result) => result.messages.map((message) => message.content).join("\n");
+  const initialTokens = estimatePromptTokens(buildRecordsMessages(recordsInput));
+  // Largest budget whose fit has applied at least count cuts with the code.
+  const budgetApplying = (code, count) => {
+    let lo = 1;
+    let hi = initialTokens;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const cuts = fitRecordsMessages(recordsInput, { maxTokens: mid }).cuts;
+      if (cuts.filter((entry) => entry === code).length >= count) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  // Fully cut: the two ordinary facts drop early, then the three due facts drop
+  // late, each with its own code, after the objective cut and before the
+  // quest-link cut.
+  const impossible = fitRecordsMessages(recordsInput, { maxTokens: 1 });
+  assert.equal(impossible.ok, false);
+  assert.deepEqual(impossible.cuts, [
+    "side:omit_style_text",
+    "side:inactive_npc_stub",
+    "side:inactive_npc_omit",
+    "side:drop_active_detail",
+    "side:pressure_minimal",
+    "side:omit_active_fact",
+    "side:omit_active_fact",
+    "side:compact_present_npcs",
+    "side:cut_objectives_120",
+    "side:omit_due_fact",
+    "side:omit_due_fact",
+    "side:omit_due_fact",
+    "side:drop_quest_links",
+    "side:omit_untied_quests",
+  ]);
+
+  // Early phase: once both ordinary facts have dropped, every due fact still
+  // renders with its due suffix.
+  const early = fitRecordsMessages(recordsInput, {
+    maxTokens: budgetApplying("side:omit_active_fact", 2),
+  });
+  assert.equal(early.cuts.filter((code) => code === "side:omit_active_fact").length, 2);
+  assert.equal(early.cuts.includes("side:omit_due_fact"), false);
+  const earlyText = rendered(early);
+  assert.equal(earlyText.includes("ORDINARY_OLD"), false);
+  assert.equal(earlyText.includes("ORDINARY_NEW"), false);
+  assert.ok(earlyText.includes("DUE_FIRST"));
+  assert.ok(earlyText.includes("DUE_SECOND"));
+  assert.ok(earlyText.includes("DUE_THIRD"));
+  assert.ok(earlyText.includes("(due day 9, night)"));
+  assert.ok(earlyText.includes("(due day 1, morning)"));
+  assert.ok(earlyText.includes("(due day 5, evening)"));
+
+  // Late phase, oldest first: each step drops exactly the next due fact in
+  // snapshot order, whatever its due day.
+  const dueMarkers = ["DUE_FIRST", "DUE_SECOND", "DUE_THIRD"];
+  for (let step = 1; step <= dueMarkers.length; step += 1) {
+    const fit = fitRecordsMessages(recordsInput, {
+      maxTokens: budgetApplying("side:omit_due_fact", step),
+    });
+    assert.equal(
+      fit.cuts.filter((code) => code === "side:omit_due_fact").length,
+      step,
+      `late step ${step} applies exactly ${step} due-fact cuts`,
+    );
+    const text = rendered(fit);
+    for (let index = 0; index < dueMarkers.length; index += 1) {
+      assert.equal(
+        text.includes(dueMarkers[index]),
+        index >= step,
+        `late step ${step}: ${dueMarkers[index]} presence`,
+      );
+    }
+  }
+
+  // Summarization collapses the repeated codes into one entry each, in
+  // first-seen order.
+  const summary = summarizePromptCuts(impossible.cuts);
+  assert.ok(summary.includes("side:omit_active_fact×2"));
+  assert.ok(summary.includes("side:omit_due_fact×3"));
+  assert.ok(summary.indexOf("side:omit_active_fact×2") < summary.indexOf("side:omit_due_fact×3"));
 });
 
 test("prompt redaction table: bounded plan visibility, Records lookup-only labels, Decision no plan, and closed scene facts omitted", () => {

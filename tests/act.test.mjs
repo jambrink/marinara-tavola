@@ -8,7 +8,12 @@ import {
   actOutcome,
   rollOutcome,
 } from "./core-helpers.mjs";
-import { applyCorrection, canonicalizeCorrectionEdits } from "../src/core/correction.ts";
+import {
+  applyCorrection,
+  canonicalizeCorrectionEdits,
+  correctionEditDisplayValues,
+  correctionRecordLabel,
+} from "../src/core/correction.ts";
 import { reduceSnapshotResponse } from "../src/core/reducer.ts";
 import { reduceBackOffResponse } from "../src/core/check-turns.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
@@ -462,4 +467,137 @@ test(`a correction Turn validates with schema ${SAVE_VERSION} timing and a null 
     }).ok,
     false,
   );
+});
+
+test("correction receipt display resolves NPC names, formats values, and hides GM fields", () => {
+  const open = opening();
+  const snapshot = open.snapshot;
+  const hidden = new Set(["want", "nextAction", "knows", "pressureId"]);
+
+  // NPC edit: public fields show human labels and new values, hidden fields stay out.
+  const npcEdit = {
+    kind: "npc",
+    id: "npc:1",
+    changes: { summary: "Updated summary.", want: "HIDDEN_WANT_SENTINEL", knownToPlayer: true },
+  };
+  const npcValues = correctionEditDisplayValues(npcEdit, snapshot, hidden);
+  assert.deepEqual(npcValues, [
+    { field: "summary", label: "Summary", text: "Updated summary." },
+    { field: "knownToPlayer", label: "Player knows the name", text: "Yes" },
+  ]);
+  assert.equal(correctionRecordLabel(npcEdit, snapshot), "Ferryman");
+
+  // Cleared nullable field shows None.
+  const clearedEdit = {
+    kind: "npc",
+    id: "npc:1",
+    changes: { role: null },
+  };
+  assert.deepEqual(correctionEditDisplayValues(clearedEdit, snapshot, hidden), [
+    { field: "role", label: "Role", text: "None" },
+  ]);
+
+  // Unknown NPC (knownToPlayer false) shows the not-known suffix.
+  const unknownSnapshot = {
+    ...snapshot,
+    npcs: snapshot.npcs.map((npc) => ({ ...npc, knownToPlayer: false })),
+  };
+  assert.equal(correctionRecordLabel(npcEdit, unknownSnapshot), "Ferryman (name not known)");
+
+  // Quest edit: giver resolves to a plain NPC name, null giver shows None.
+  const questSnapshot = {
+    ...snapshot,
+    quests: [
+      {
+        id: "quest:1",
+        title: "Light the tower",
+        kind: "main",
+        status: "offered",
+        objective: "Light it",
+        involvedIds: [],
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+  };
+  const questEdit = {
+    kind: "quest",
+    id: "quest:1",
+    changes: { giver: "npc:1", involved: ["npc:1"], title: "New title" },
+  };
+  assert.equal(correctionRecordLabel(questEdit, questSnapshot), "Light the tower");
+  assert.deepEqual(correctionEditDisplayValues(questEdit, questSnapshot, hidden), [
+    { field: "giver", label: "Giver", text: "Ferryman" },
+    { field: "involved", label: "Involved", text: "Ferryman" },
+    { field: "title", label: "Title", text: "New title" },
+  ]);
+  const clearedGiver = {
+    kind: "quest",
+    id: "quest:1",
+    changes: { giver: null },
+  };
+  assert.deepEqual(correctionEditDisplayValues(clearedGiver, questSnapshot, hidden), [
+    { field: "giver", label: "Giver", text: "None" },
+  ]);
+
+  // Scene edit: day and part group into one Time value, presentIds resolve names.
+  const sceneEdit = {
+    kind: "scene",
+    changes: { day: 5, part: "evening", presentIds: ["player", "npc:1"], location: "Guildhall" },
+  };
+  assert.equal(correctionRecordLabel(sceneEdit, snapshot), "Scene");
+  assert.deepEqual(correctionEditDisplayValues(sceneEdit, snapshot, hidden), [
+    { field: "time", label: "Time", text: "Day 5, evening" },
+    { field: "presentIds", label: "Present", text: "You; Ferryman" },
+    { field: "location", label: "Location", text: "Guildhall" },
+  ]);
+
+  // Scene edit with only day keeps the snapshot part.
+  const dayOnlyEdit = {
+    kind: "scene",
+    changes: { day: 3 },
+  };
+  const dayOnlyValues = correctionEditDisplayValues(dayOnlyEdit, snapshot, hidden);
+  assert.equal(dayOnlyValues.length, 1);
+  assert.equal(dayOnlyValues[0].field, "time");
+  assert.equal(dayOnlyValues[0].label, "Time");
+  assert.ok(dayOnlyValues[0].text.startsWith("Day 3, "));
+
+  // Fact edit: due formats as world time, null due shows None.
+  const factEdit = {
+    kind: "fact",
+    id: "fact:1",
+    changes: { text: "New fact text.", due: { day: 2, part: "morning" } },
+  };
+  assert.equal(correctionRecordLabel(factEdit, snapshot), "Fact");
+  assert.deepEqual(correctionEditDisplayValues(factEdit, snapshot, hidden), [
+    { field: "text", label: "Text", text: "New fact text." },
+    { field: "due", label: "Due", text: "Day 2, morning" },
+  ]);
+  const clearedDue = {
+    kind: "fact",
+    id: "fact:1",
+    changes: { due: null },
+  };
+  assert.deepEqual(correctionEditDisplayValues(clearedDue, snapshot, hidden), [
+    { field: "due", label: "Due", text: "None" },
+  ]);
+
+  // Pressure edits produce no display values.
+  const pressureEdit = {
+    kind: "pressure",
+    id: "pressure:1",
+    changes: { name: "Hidden pressure" },
+  };
+  assert.deepEqual(correctionEditDisplayValues(pressureEdit, snapshot, hidden), []);
+
+  // Empty array shows None.
+  const emptyInvolved = {
+    kind: "quest",
+    id: "quest:1",
+    changes: { involved: [] },
+  };
+  assert.deepEqual(correctionEditDisplayValues(emptyInvolved, questSnapshot, hidden), [
+    { field: "involved", label: "Involved", text: "None" },
+  ]);
 });

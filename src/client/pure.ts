@@ -1216,9 +1216,10 @@ export function npcPeopleName(npc: { name: string; knownToPlayer?: boolean }): s
   return npc.knownToPlayer === true ? name : `${name} (name not known)`;
 }
 
-// The People list and the World Present line use the same NPC label.
+// The People list and the World Present line use the same NPC label. Normal
+// player labels show the plain name. GM-only labels add the record id separately.
 export function npcDisplayLabel(npc: { id: string; name: string; knownToPlayer?: boolean }): string {
-  return `${npcPeopleName(npc)} (${npc.id})`;
+  return npcPeopleName(npc);
 }
 
 export function playerPresentLabel(playerName: string | null | undefined): string {
@@ -2404,8 +2405,45 @@ export function checkTierLabel(tier: CheckTier | string | null | undefined): str
     : null;
 }
 
+// Shared display model for a check roll bonus. The bonus is the difference
+// between the base tier target and the final (shifted) target. A positive bonus
+// is a strength; a negative bonus is a weakness. Zero means no shift.
+// face + bonus >= baseTarget is algebraically identical to face >= finalTarget
+// for every integer face, so the displayed math never changes the odds.
+export interface RollBonusDisplay {
+  bonus: number;
+  baseTarget: number;
+  finalTarget: number;
+  baseTier: CheckTier;
+  finalTier: CheckTier;
+  edge: CheckEdge;
+}
+
+export function rollBonusDisplay(input: {
+  baseTier?: CheckTier | string | null;
+  tier?: CheckTier | string | null;
+  edge?: CheckEdge | null;
+}): RollBonusDisplay | null {
+  const baseLabel = checkTierLabel(input.baseTier ?? null);
+  const tierLabel = checkTierLabel(input.tier ?? null);
+  if (baseLabel === null || tierLabel === null || !input.edge) return null;
+  const baseTier = input.baseTier as CheckTier;
+  const finalTier = input.tier as CheckTier;
+  const bonus = CHECK_TIER_TABLE[baseTier].successAt - CHECK_TIER_TABLE[finalTier].successAt;
+  if (bonus === 0) return null;
+  return {
+    bonus,
+    baseTarget: CHECK_TIER_TABLE[baseTier].successAt,
+    finalTarget: CHECK_TIER_TABLE[finalTier].successAt,
+    baseTier,
+    finalTier,
+    edge: input.edge,
+  };
+}
+
 export function rollLineText(roll: {
   tier?: CheckTier | string | null;
+  baseTier?: CheckTier | string | null;
   edge?: CheckEdge | null;
   dice: readonly number[];
   total: number;
@@ -2414,28 +2452,63 @@ export function rollLineText(roll: {
   const tierLabel = checkTierLabel(roll.tier ?? null);
   const tier = typeof roll.tier === "string" && tierLabel !== null ? (roll.tier as CheckTier) : null;
   const edge = tier !== null && roll.edge ? roll.edge : null;
-  const rollLabel =
-    tierLabel === null
-      ? "Roll"
-      : edge === null
-        ? `${tierLabel} roll`
-        : edge.kind === "weakness"
-          ? `${tierLabel} roll (weak: ${edge.label})`
-          : `${tierLabel} roll (${edge.label})`;
-  const die = roll.dice.length === 1 ? roll.dice[0] : null;
-  const dieText =
-    die === 1 || die === 20
+  const firstDie: number | undefined = roll.dice.length === 1 ? roll.dice[0] : undefined;
+  const die = typeof firstDie === "number" ? firstDie : null;
+  const isNatural = die === 1 || die === 20;
+  const bandLabel = checkBandLabel(roll.band);
+  const bonusDisplay = rollBonusDisplay({
+    baseTier: roll.baseTier ?? null,
+    tier: roll.tier ?? null,
+    edge: roll.edge ?? null,
+  });
+
+  // No edge, no bonus, or a multi-die roll: keep the current format byte-identical.
+  if (bonusDisplay === null || die === null) {
+    const rollLabel =
+      tierLabel === null
+        ? "Roll"
+        : edge === null
+          ? `${tierLabel} roll`
+          : edge.kind === "weakness"
+            ? `${tierLabel} roll (weak: ${edge.label})`
+            : `${tierLabel} roll (${edge.label})`;
+    const dieText = isNatural
       ? `natural ${die} on d20`
       : die !== null
         ? `${die} on d20`
         : `${roll.dice.join(" + ")} on d20`;
-  const needs = tier === null ? "" : ` (needs ${CHECK_TIER_TABLE[tier].successAt}+)`;
-  const bandLabel = checkBandLabel(roll.band);
-  return `${rollLabel}: ${dieText}${needs} — ${bandLabel}`;
+    const needs = tier === null ? "" : ` (needs ${CHECK_TIER_TABLE[tier].successAt}+)`;
+    return `${rollLabel}: ${dieText}${needs} — ${bandLabel}`;
+  }
+
+  // Strength: show the base tier, the bonus, and the equation against the base target.
+  if (bonusDisplay.edge.kind === "strength") {
+    const baseLabel = checkTierLabel(bonusDisplay.baseTier);
+    const rollLabel = `${baseLabel} roll, ${bonusDisplay.edge.label} +${bonusDisplay.bonus}`;
+    if (isNatural) {
+      return `${rollLabel}: natural ${die} on d20 — ${bandLabel}`;
+    }
+    return `${rollLabel}: ${die} + ${bonusDisplay.bonus} = ${die + bonusDisplay.bonus} (needs ${bonusDisplay.baseTarget}+) — ${bandLabel}`;
+  }
+
+  // Weakness: show the final tier, the penalty, and the raw-die target.
+  const rollLabel = `${tierLabel} roll, weak: ${bonusDisplay.edge.label} −${Math.abs(bonusDisplay.bonus)}`;
+  if (isNatural) {
+    return `${rollLabel}: natural ${die} on d20 — ${bandLabel}`;
+  }
+  return `${rollLabel}: ${die} on d20 (needs ${bonusDisplay.finalTarget}+) — ${bandLabel}`;
 }
 
-export function checkTargetText(tier: CheckTier | string | null | undefined): string | null {
+export function checkTargetText(
+  tier: CheckTier | string | null | undefined,
+  baseTier?: CheckTier | string | null | undefined,
+  edge?: CheckEdge | null | undefined,
+): string | null {
   if (typeof tier !== "string" || checkTierLabel(tier) === null) return null;
+  const bonusDisplay = rollBonusDisplay({ baseTier: baseTier ?? null, tier, edge: edge ?? null });
+  if (bonusDisplay !== null && bonusDisplay.edge.kind === "strength") {
+    return `d20 + ${bonusDisplay.bonus} ${bonusDisplay.edge.label}, needs ${bonusDisplay.baseTarget}+`;
+  }
   return `d20, needs ${CHECK_TIER_TABLE[tier as CheckTier].successAt}+`;
 }
 
@@ -2479,7 +2552,9 @@ export interface PublicCheckRow {
 }
 
 // Normal check panel rows. The labels come from the core band table and each
-// percentage is a whole number. The miss text stays on the miss row.
+// percentage is a whole number. The miss row never shows the onMiss text before
+// a roll. Decision and Narrator still use onMiss, and the story prose may show
+// the miss outcome after the roll.
 export function publicCheckRows(check: {
   percent?: { success?: unknown; miss?: unknown };
   onMiss?: unknown;
@@ -2489,14 +2564,9 @@ export function publicCheckRows(check: {
   const entries: Array<{
     key: "success" | "miss";
     value: unknown;
-    detail: string;
   }> = [
-    { key: "success", value: percent.success, detail: "" },
-    {
-      key: "miss",
-      value: percent.miss,
-      detail: typeof check.onMiss === "string" ? check.onMiss : "",
-    },
+    { key: "success", value: percent.success },
+    { key: "miss", value: percent.miss },
   ];
   return entries.map((entry) => {
     const safe = Number.isFinite(numberOrZero(entry.value))
@@ -2507,7 +2577,7 @@ export function publicCheckRows(check: {
       label: checkBandLabel(entry.key),
       percent: safe,
       percentText: formatWholePercent(safe),
-      detail: entry.detail,
+      detail: "",
     };
   });
 }
@@ -2527,6 +2597,10 @@ export interface TurnRollDisplay {
   total: number;
   band: CheckBand;
   bandLabel: string;
+  bonus: number;
+  bonusText: string | null;
+  totalLabel: string;
+  displayTotalText: string;
 }
 
 export type TurnResolutionDisplay =
@@ -2538,6 +2612,11 @@ export function turnResolutionDisplay(turn: {
   kind: string;
   roll?: { dice?: unknown; total?: unknown; band?: unknown } | null;
   backOff?: { checkId?: unknown } | null;
+  check?: {
+    baseTier?: unknown;
+    tier?: unknown;
+    edge?: { label?: unknown; kind?: unknown } | null;
+  } | null;
 }): TurnResolutionDisplay {
   if (turn.kind === "roll" || (turn.kind === "act" && turn.roll != null)) {
     const roll = turn.roll;
@@ -2549,6 +2628,33 @@ export function turnResolutionDisplay(turn: {
       dice.push(die);
     }
     const band = roll.band as CheckBand;
+    const rawEdge = turn.check?.edge;
+    const edge: CheckEdge | null =
+      rawEdge &&
+      typeof rawEdge.label === "string" &&
+      (rawEdge.kind === "strength" || rawEdge.kind === "weakness")
+        ? { label: rawEdge.label, kind: rawEdge.kind }
+        : null;
+    const bonusDisplay = rollBonusDisplay({
+      baseTier: typeof turn.check?.baseTier === "string" ? turn.check.baseTier : null,
+      tier: typeof turn.check?.tier === "string" ? turn.check.tier : null,
+      edge,
+    });
+    const bonus = bonusDisplay?.bonus ?? 0;
+    const bonusText =
+      bonusDisplay === null
+        ? null
+        : bonusDisplay.edge.kind === "strength"
+          ? `+${bonusDisplay.bonus} (${bonusDisplay.edge.label})`
+          : `−${Math.abs(bonusDisplay.bonus)} (${bonusDisplay.edge.label})`;
+    const totalLabel = bonusDisplay === null ? "Total" : "Raw die total";
+    const firstDie: number | undefined = dice.length === 1 ? dice[0] : undefined;
+    const displayTotalText =
+      bonusDisplay === null || typeof firstDie !== "number"
+        ? String(roll.total)
+        : bonusDisplay.edge.kind === "strength"
+          ? `${firstDie} + ${bonusDisplay.bonus} = ${firstDie + bonusDisplay.bonus}`
+          : String(roll.total);
     return {
       kind: "roll",
       roll: {
@@ -2557,6 +2663,10 @@ export function turnResolutionDisplay(turn: {
         total: roll.total,
         band,
         bandLabel: checkBandLabel(band),
+        bonus,
+        bonusText,
+        totalLabel,
+        displayTotalText,
       },
     };
   }

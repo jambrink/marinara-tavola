@@ -5,6 +5,7 @@ import { plansView, turnGmView, turnView } from "../src/server/views.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import {
   commitAct,
+  commitCorrection,
   createCampaign,
   createHost,
   openCampaign,
@@ -485,5 +486,65 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
     .join("\n");
   for (const hidden of ["HIDDEN_HOOK", "HIDDEN_MAIN_SECRET", "Story plan", "Live threads"]) {
     assert.equal(decisionPrompt.includes(hidden), false, `Decision prompt hides ${hidden}`);
+  }
+});
+
+test("correction receipts hide GM field values and show public new values", async (t) => {
+  const chat = scriptedChat({
+    narrator: () => proseReply("The ferryman looks up."),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+      return recordsReply();
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+
+  const SENTINEL_WANT = "SENTINEL_HIDDEN_WANT_xyz";
+  const SENTINEL_KNOWS = "SENTINEL_HIDDEN_KNOWS_xyz";
+  const PUBLIC_SUMMARY = "The ferryman now trusts the player.";
+
+  const correction = await commitCorrection(host, campaignId, "req-corr", opened.requestId, [
+    {
+      kind: "npc",
+      id: "npc:1",
+      changes: {
+        summary: PUBLIC_SUMMARY,
+        want: SENTINEL_WANT,
+        knows: [SENTINEL_KNOWS],
+      },
+    },
+  ]);
+  assert.equal(correction.status, "committed", JSON.stringify(correction));
+
+  const turnResponse = await host.invoke("GET", `/campaigns/${campaignId}/turns/${correction.turnId}`);
+  assert.equal(turnResponse.status, 200, JSON.stringify(turnResponse.body));
+  const view = turnResponse.body.turn;
+  const serialized = JSON.stringify(view);
+
+  // Hidden GM field values never appear in the public correction DTO.
+  assert.equal(serialized.includes(SENTINEL_WANT), false, "want sentinel stays hidden");
+  assert.equal(serialized.includes(SENTINEL_KNOWS), false, "knows sentinel stays hidden");
+
+  // The public value appears with its human label and record label.
+  assert.equal(serialized.includes(PUBLIC_SUMMARY), true, "public summary value is present");
+
+  const correctionView = view.correction;
+  assert.equal(correctionView.edits.length, 1, "one public edit");
+  assert.equal(correctionView.edits[0].recordLabel, "Ferryman", "record label is the plain name");
+  assert.equal(
+    correctionView.edits[0].recordLabel.includes("npc:1"),
+    false,
+    "record label has no raw NPC id",
+  );
+  assert.deepEqual(correctionView.edits[0].values, [
+    { field: "summary", label: "Summary", text: PUBLIC_SUMMARY },
+  ]);
+  assert.deepEqual(correctionView.edits[0].fields, ["summary"], "fields lists only public fields");
+  for (const value of correctionView.edits[0].values) {
+    assert.equal(value.text.includes("npc:1"), false, `value text for ${value.field} has no raw id`);
   }
 });

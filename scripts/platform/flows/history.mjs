@@ -643,6 +643,11 @@ export async function runHistoryStep(ctx) {
   await element
     .locator('[data-testid="history-turn-correction-edits"]')
     .waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    ((await element.locator('[data-testid="history-turn-correction-edits"]').textContent()) ?? "").trim(),
+    `Nerissa Vale: Summary: ${correctionSummary}`,
+    "history correction receipt shows the record label and new value",
+  );
   await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
   assertIso(await ui.textOf("history-gm-requested-at"), "correction history requested");
   assert.equal(await ui.textOf("history-gm-started-at"), "Not recorded", "correction history startedAt");
