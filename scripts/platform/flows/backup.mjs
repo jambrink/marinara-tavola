@@ -202,6 +202,7 @@ export async function runBackupStep(ctx) {
     "You write one player-safe Story pitch",
     "You help the player prepare",
     "You read one finished turn of a tabletop role-playing story",
+    "You attribute quoted dialogue to speakers.",
     "Return one JSON object only.",
     "PLAYER ACTION (Say):",
     "PLAYER ACTION (Do):",

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { exportCampaignBackup, getConnection, toMappedError, type ConnectionModelResponse } from "../api.ts";
 import {
   backupFileName,
@@ -12,6 +12,7 @@ import {
   connectionValueLabel,
   formatIssue,
   GM_RAW_OUTPUT_LABEL,
+  labelledStoryParagraphs,
   normalizeBackupError,
   pitchHistoryRowDisplays,
   recordsModelDisplayLabel,
@@ -19,6 +20,8 @@ import {
   type CampaignTextField,
   type MappedError,
   type ServerIssue,
+  type SpeakerCorrectionChoice,
+  type SpeakerCorrectionState,
 } from "../pure.ts";
 
 export function CampaignFieldInput({
@@ -273,21 +276,202 @@ export function PitchHistorySection({
   );
 }
 
-export function StoryProse({ prose, testId }: { prose: string; testId?: string }) {
-  const paragraphs = storyParagraphs(prose);
+export interface StoryProseSpeakerQuote {
+  q: number;
+  label: string;
+  choices: readonly SpeakerCorrectionChoice[];
+}
+
+export interface StoryProseSpeakerLabels {
+  quotes: readonly StoryProseSpeakerQuote[];
+  correction: SpeakerCorrectionState;
+  onCorrect: (q: number, speaker: string) => void;
+}
+
+// Story prose with optional quiet inline speaker labels. With no labels the
+// DOM is byte-for-byte the unlabelled structure. With labels, the prose text
+// and italics stay identical and only label and correction elements are added
+// immediately after each labelled quote's closing quote, inside the same
+// paragraph. Labels never split beats, never use cards, portraits, or
+// identifying colors, and the code-owned Say echo above this component stays
+// untouched.
+export function StoryProse({
+  prose,
+  testId,
+  speakerLabels,
+}: {
+  prose: string;
+  testId?: string;
+  speakerLabels?: StoryProseSpeakerLabels | null;
+}) {
+  const [openQ, setOpenQ] = useState<number | null>(null);
+  const labels = speakerLabels ?? null;
+  const active = labels !== null && labels.quotes.length > 0 ? labels : null;
+  // Focus restore for corrections. Choosing a choice removes the focused
+  // choice button, and saving disables the label button, so focus can drop to
+  // the document body. When that correction settles, focus returns to the
+  // corrected label, but only when focus was lost; a player who deliberately
+  // moved focus elsewhere keeps it.
+  const labelButtonRefs = useRef(new Map<number, HTMLButtonElement>());
+  const restoreFocusQRef = useRef<number | null>(null);
+  useEffect(() => {
+    const q = restoreFocusQRef.current;
+    if (q === null) return;
+    if (active === null) {
+      restoreFocusQRef.current = null;
+      return;
+    }
+    if (active.correction.savingQs.includes(q)) return;
+    restoreFocusQRef.current = null;
+    const label = labelButtonRefs.current.get(q);
+    if (label === undefined) return;
+    const root = label.getRootNode();
+    const shadowActive = root instanceof ShadowRoot ? root.activeElement : null;
+    const host = root instanceof ShadowRoot ? root.host : null;
+    const documentActive = document.activeElement;
+    // Focus was lost when the choice button unmounted or the label disabled.
+    // A player who deliberately focused another control keeps it.
+    const focusLost =
+      shadowActive === null &&
+      (documentActive === null || documentActive === document.body || documentActive === host);
+    if (focusLost) label.focus();
+  });
+  if (active === null) {
+    const paragraphs = storyParagraphs(prose);
+    return (
+      <div className="tavola-story" data-testid={testId}>
+        {paragraphs.map((paragraph, index) => (
+          <p key={index}>
+            {paragraph.segments.map((segment, segmentIndex) =>
+              segment.italic ? (
+                <em key={segmentIndex}>{segment.text}</em>
+              ) : (
+                <span key={segmentIndex}>{segment.text}</span>
+              ),
+            )}
+          </p>
+        ))}
+      </div>
+    );
+  }
+  const quoteByQ = new Map(active.quotes.map((quote) => [quote.q, quote]));
+  const paragraphs = labelledStoryParagraphs(
+    prose,
+    active.quotes.map((quote) => quote.q),
+  );
+  const renderLabel = (q: number) => {
+    const quote = quoteByQ.get(q);
+    if (quote === undefined) return null;
+    const saving = active.correction.savingQs.includes(q);
+    const error = active.correction.errors[q] ?? null;
+    return (
+      <span className="tavola-speaker-label-wrap">
+        {" "}
+        <button
+          type="button"
+          className="tavola-speaker-label"
+          data-testid={`speaker-label-q${q}`}
+          aria-label={`Change speaker for quote ${q}. Current label: ${quote.label}`}
+          aria-expanded={openQ === q}
+          disabled={saving}
+          ref={(element) => {
+            if (element !== null) labelButtonRefs.current.set(q, element);
+            else labelButtonRefs.current.delete(q);
+          }}
+          onClick={() => setOpenQ(openQ === q ? null : q)}
+        >
+          {quote.label}
+        </button>
+        {openQ === q ? (
+          <span
+            className="tavola-speaker-choices"
+            role="group"
+            aria-label={`Speaker choices for quote ${q}`}
+            data-testid={`speaker-choices-q${q}`}
+          >
+            {quote.choices.map((choice) => (
+              <button
+                key={choice.speaker}
+                type="button"
+                className="tavola-speaker-choice"
+                data-testid={`speaker-choice-q${q}-${choice.speaker}`}
+                disabled={saving}
+                onClick={() => {
+                  restoreFocusQRef.current = q;
+                  setOpenQ(null);
+                  active.onCorrect(q, choice.speaker);
+                }}
+              >
+                {choice.label}
+              </button>
+            ))}
+          </span>
+        ) : null}
+        {error !== null ? (
+          <span className="tavola-error-text" data-testid={`speaker-error-q${q}`}>
+            {" "}
+            {error}
+          </span>
+        ) : null}
+      </span>
+    );
+  };
   return (
     <div className="tavola-story" data-testid={testId}>
       {paragraphs.map((paragraph, index) => (
         <p key={index}>
-          {paragraph.segments.map((segment, segmentIndex) =>
-            segment.italic ? (
-              <em key={segmentIndex}>{segment.text}</em>
-            ) : (
-              <span key={segmentIndex}>{segment.text}</span>
-            ),
-          )}
+          {paragraph.pieces.map((piece, pieceIndex) => (
+            <Fragment key={pieceIndex}>
+              {piece.italic ? <em>{piece.text}</em> : <span>{piece.text}</span>}
+              {piece.labelAfterQ !== null ? renderLabel(piece.labelAfterQ) : null}
+            </Fragment>
+          ))}
         </p>
       ))}
+    </div>
+  );
+}
+
+// Status chrome beside the prose for speaker labels: a bounded note and the
+// Check again and Retry speaker labels recovery commands. Renders nothing
+// when the view keeps plain prose.
+export function SpeakerLabelStatus({
+  note,
+  offersRetry,
+  offersCheckAgain,
+  onRetry,
+  onCheckAgain,
+  testIdPrefix,
+}: {
+  note: string | null;
+  offersRetry: boolean;
+  offersCheckAgain: boolean;
+  onRetry: () => void;
+  onCheckAgain: () => void;
+  testIdPrefix: string;
+}) {
+  if (note === null && !offersRetry && !offersCheckAgain) return null;
+  return (
+    <div className="tavola-speaker-status" data-testid={`${testIdPrefix}-speaker-status`}>
+      {note !== null ? (
+        <p className="tavola-muted" data-testid={`${testIdPrefix}-speaker-note`}>
+          {note}
+        </p>
+      ) : null}
+      {offersRetry || offersCheckAgain ? (
+        <div className="tavola-actions">
+          {offersCheckAgain ? (
+            <button type="button" data-testid={`${testIdPrefix}-speaker-check-again`} onClick={onCheckAgain}>
+              Check again
+            </button>
+          ) : null}
+          {offersRetry ? (
+            <button type="button" data-testid={`${testIdPrefix}-speaker-retry`} onClick={onRetry}>
+              Retry speaker labels
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

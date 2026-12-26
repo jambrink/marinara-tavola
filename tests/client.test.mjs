@@ -331,6 +331,43 @@ import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { parsePlanTraits } from "../src/core/traits.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
 import { isNotice, makeNotice } from "../src/core/notices.ts";
+import {
+  applyPendingSpeakerConnectionChange,
+  buildSettingsSpeakerConnectionPatch,
+  clearPendingSpeakerConnectionEdits,
+  clearSavedSpeakerConnectionEdit,
+  labelledStoryParagraphs,
+  reduceSpeakerCorrectionResponse,
+  reduceSpeakerLabelsResponse,
+  SPEAKER_LABEL_NOT_SPOKEN,
+  SPEAKER_LABEL_NOT_SURE,
+  SPEAKER_LABEL_YOU,
+  SPEAKER_MODEL_HELP,
+  SPEAKER_MODEL_LABEL,
+  SPEAKER_OFF_LABEL,
+  SPEAKER_POLL_INTERVAL_MS,
+  SPEAKER_POLL_WINDOW_MS,
+  speakerConnectionDisplayLabel,
+  speakerCorrectionChoices,
+  speakerCorrectionFailed,
+  speakerCorrectionStarted,
+  speakerCorrectionSucceeded,
+  speakerLabelOffersRetry,
+  speakerLabelStatusNote,
+  speakerLabelText,
+  speakerPollContinues,
+  speakerPollTickDue,
+  speakerPollWindowOpen,
+  speakerQuoteDisplays,
+  settingsHasSpeakerConnectionChange,
+} from "../src/client/pure.ts";
+import { parseSpeakerLabelsResponse } from "../src/client/api.ts";
+import {
+  handleSpeakerCorrectionSettlement,
+  SpeakerCorrectionCoordinator,
+} from "../src/client/speaker-corrections.ts";
+import { SpeakerPoller } from "../src/client/speaker-poller.ts";
+import { scanQuoteSpans } from "../src/core/speaker-labels.ts";
 
 const CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000001";
 const OTHER_CAMPAIGN_ID = "tavola:campaign:00000000-0000-4000-8000-000000000002";
@@ -5135,4 +5172,819 @@ test("turn feedback response parsing accepts only the public shape", () => {
       `payload ${JSON.stringify(payload)} is refused`,
     );
   }
+});
+
+// --- Speaker labels client tests ---
+
+test("speaker label display text maps every speaker kind without raw ids", () => {
+  const npcs = [
+    { id: "npc:1", name: "Bram", knownToPlayer: true },
+    { id: "npc:2", name: "Hooded figure", knownToPlayer: false },
+  ];
+  assert.equal(speakerLabelText("you", npcs), "You");
+  assert.equal(speakerLabelText("you", npcs), SPEAKER_LABEL_YOU);
+  assert.equal(speakerLabelText("npc:1", npcs), "Bram");
+  // A hidden NPC and a missing id both degrade to the neutral treatment.
+  assert.equal(speakerLabelText("npc:2", npcs), "Not sure");
+  assert.equal(speakerLabelText("npc:2", npcs), SPEAKER_LABEL_NOT_SURE);
+  assert.equal(speakerLabelText("npc:99", npcs), "Not sure");
+  assert.equal(speakerLabelText("unknown", npcs), "Not sure");
+  assert.equal(speakerLabelText("narration", npcs), "Not spoken");
+  assert.equal(speakerLabelText("narration", npcs), SPEAKER_LABEL_NOT_SPOKEN);
+  // No label ever shows a raw id.
+  for (const speaker of ["you", "npc:1", "npc:2", "npc:99", "unknown", "narration"]) {
+    assert.ok(!speakerLabelText(speaker, npcs).includes("npc:"), speaker);
+  }
+});
+
+test("speaker quote displays render only ready views", () => {
+  const npcs = [{ id: "npc:1", name: "Bram", knownToPlayer: true }];
+  const ready = {
+    status: "ready",
+    quotes: [
+      { q: 1, speaker: "npc:1" },
+      { q: 2, speaker: "you" },
+    ],
+    reason: null,
+    failureCode: null,
+    retryAvailable: false,
+    busy: false,
+  };
+  assert.deepEqual(speakerQuoteDisplays(ready, npcs), [
+    { q: 1, label: "Bram" },
+    { q: 2, label: "You" },
+  ]);
+  assert.deepEqual(speakerQuoteDisplays(null, npcs), []);
+  assert.deepEqual(speakerQuoteDisplays({ ...ready, status: "pending", quotes: [] }, npcs), []);
+});
+
+test("speaker correction choices offer known candidates and never hidden NPCs", () => {
+  const prose = '"Steady now," Bram says. "Always."';
+  const snapshot = {
+    npcs: [
+      { id: "npc:1", name: "Bram", knownToPlayer: true, status: "active" },
+      { id: "npc:2", name: "Hooded figure", knownToPlayer: false, status: "active" },
+      { id: "npc:3", name: "Elsewhere Nell", knownToPlayer: true, status: "active" },
+    ],
+    scene: { presentIds: ["npc:1", "npc:2"] },
+  };
+  const choices = speakerCorrectionChoices(prose, snapshot);
+  assert.deepEqual(
+    choices.map((choice) => choice.speaker),
+    ["you", "npc:1", "unknown", "narration"],
+  );
+  assert.deepEqual(
+    choices.map((choice) => choice.label),
+    ["You", "Bram", "Not sure", "Not spoken"],
+  );
+  // Quote-free or unsupported prose yields no choices.
+  assert.deepEqual(speakerCorrectionChoices("No quotes here.", snapshot), []);
+  assert.deepEqual(speakerCorrectionChoices('"cross\u201D', snapshot), []);
+});
+
+test("labelled story paragraphs match storyParagraphs exactly when no labels are given", () => {
+  const cases = [
+    "Plain paragraph.",
+    "  Leading and trailing spaces.  ",
+    "First.\n\nSecond paragraph.\n\n\n\nThird.",
+    "Text with *italic words* inside.",
+    '"Quoted line." and *italic "quoted italic"* text.',
+    "*open italic",
+    "2 * 3 = 6",
+    "**double asterisk** case",
+    "",
+    "\n\n",
+  ];
+  for (const prose of cases) {
+    const plain = storyParagraphs(prose);
+    const labelled = labelledStoryParagraphs(prose, []);
+    assert.equal(labelled.length, plain.length, JSON.stringify(prose));
+    for (let index = 0; index < plain.length; index += 1) {
+      assert.equal(labelled[index].text, plain[index].text, JSON.stringify(prose));
+      assert.deepEqual(
+        labelled[index].pieces.map((piece) => ({ text: piece.text, italic: piece.italic })),
+        plain[index].segments,
+        `${JSON.stringify(prose)} paragraph ${index}`,
+      );
+      assert.ok(labelled[index].pieces.every((piece) => piece.labelAfterQ === null));
+    }
+  }
+});
+
+test("labelled story paragraphs attach labels after closing quotes and keep text identical", () => {
+  const cases = [
+    '"One."\n\n"Two."',
+    '  "Trimmed."  \n\n\nNext *italic "quoted"* tail.',
+    '"A" and "B" and "C".',
+    '*She said "hi"* and "bye."',
+    '"Hi," he said, "bye."',
+    'He said "Hello." and *left*.\n\n"Second" paragraph.',
+  ];
+  for (const prose of cases) {
+    const scan = scanQuoteSpans(prose);
+    assert.equal(scan.ok, true, JSON.stringify(prose));
+    const qs = scan.spans.map((span) => span.q);
+    const plain = storyParagraphs(prose);
+    const labelled = labelledStoryParagraphs(prose, qs);
+    assert.equal(labelled.length, plain.length, JSON.stringify(prose));
+    const seenLabels = [];
+    for (let index = 0; index < plain.length; index += 1) {
+      // Concatenated text and per-character italic flags stay identical.
+      assert.equal(
+        labelled[index].pieces.map((piece) => piece.text).join(""),
+        plain[index].segments.map((segment) => segment.text).join(""),
+        `${JSON.stringify(prose)} paragraph ${index} text`,
+      );
+      const labelledMask = labelled[index].pieces.flatMap((piece) =>
+        Array(piece.text.length).fill(piece.italic),
+      );
+      const plainMask = plain[index].segments.flatMap((segment) =>
+        Array(segment.text.length).fill(segment.italic),
+      );
+      assert.deepEqual(labelledMask, plainMask, `${JSON.stringify(prose)} paragraph ${index} italics`);
+      for (const piece of labelled[index].pieces) {
+        if (piece.labelAfterQ !== null) {
+          seenLabels.push(piece.labelAfterQ);
+          // The label sits immediately after the quote's closing quote.
+          assert.match(piece.text, /["\u201D]$/u, `${JSON.stringify(prose)} q${piece.labelAfterQ}`);
+        }
+      }
+    }
+    assert.deepEqual(
+      seenLabels.sort((a, b) => a - b),
+      qs,
+      JSON.stringify(prose),
+    );
+  }
+});
+
+test("labelled story paragraphs label only the requested quotes", () => {
+  const prose = '"One." and "Two."';
+  const labelled = labelledStoryParagraphs(prose, [2]);
+  const labels = labelled.flatMap((paragraph) =>
+    paragraph.pieces.filter((piece) => piece.labelAfterQ !== null).map((piece) => piece.labelAfterQ),
+  );
+  assert.deepEqual(labels, [2]);
+  // The unlabelled quote still renders its exact text.
+  assert.equal(
+    labelled.map((paragraph) => paragraph.pieces.map((piece) => piece.text).join("")).join(""),
+    storyParagraphs(prose)
+      .map((paragraph) => paragraph.segments.map((segment) => segment.text).join(""))
+      .join(""),
+  );
+});
+
+test("speaker poll helpers bound ticks to one second and the window to 30 elapsed seconds", () => {
+  assert.equal(SPEAKER_POLL_INTERVAL_MS, 1000);
+  assert.equal(SPEAKER_POLL_WINDOW_MS, 30000);
+  assert.equal(speakerPollTickDue(1000, 0), true);
+  assert.equal(speakerPollTickDue(999, 0), false);
+  assert.equal(speakerPollTickDue(5500, 4500), true);
+  assert.equal(speakerPollTickDue(5499, 4500), false);
+  // The window uses elapsed time, so slow ticks never stretch the poll.
+  assert.equal(speakerPollWindowOpen(29999, 0), true);
+  assert.equal(speakerPollWindowOpen(30000, 0), false);
+  assert.equal(speakerPollWindowOpen(49999, 20000), true);
+  assert.equal(speakerPollWindowOpen(50000, 20000), false);
+  // Only pending continues; every other status stops the poll.
+  assert.equal(speakerPollContinues("pending"), true);
+  for (const status of ["off", "idle", "ready", "failed"]) {
+    assert.equal(speakerPollContinues(status), false, status);
+  }
+});
+
+test("speaker label responses apply only to the currently displayed Turn", () => {
+  const readyView = {
+    status: "ready",
+    quotes: [{ q: 1, speaker: "you" }],
+    reason: null,
+    failureCode: null,
+    retryAvailable: false,
+    busy: false,
+  };
+  const current = { turnId: "turn-a", labels: null };
+  assert.deepEqual(reduceSpeakerLabelsResponse(current, { turnId: "turn-a", labels: readyView }), {
+    turnId: "turn-a",
+    labels: readyView,
+  });
+  // A late response for an old Turn never labels the newly selected Turn.
+  const afterSwitch = { turnId: "turn-b", labels: null };
+  assert.deepEqual(
+    reduceSpeakerLabelsResponse(afterSwitch, { turnId: "turn-a", labels: readyView }),
+    afterSwitch,
+  );
+  const none = { turnId: null, labels: null };
+  assert.deepEqual(reduceSpeakerLabelsResponse(none, { turnId: "turn-a", labels: readyView }), none);
+});
+
+test("speaker correction state tracks each quote independently", () => {
+  const idle = { savingQs: [], errors: {} };
+  const started = speakerCorrectionStarted(idle, 2);
+  assert.deepEqual(started, { savingQs: [2], errors: {} });
+  assert.deepEqual(speakerCorrectionSucceeded(started, 2), idle);
+  // Overlapping different-quote saves keep per-quote state.
+  const both = speakerCorrectionStarted(started, 3);
+  assert.deepEqual(both, { savingQs: [2, 3], errors: {} });
+  // One quote settles while the other still saves.
+  const afterFirst = speakerCorrectionSucceeded(both, 2);
+  assert.deepEqual(afterFirst, { savingQs: [3], errors: {} });
+  assert.deepEqual(speakerCorrectionSucceeded(afterFirst, 3), idle);
+  // Failure keeps a bounded local error for the targeted quote only.
+  const failed = speakerCorrectionFailed(both, 2, "Not saved.");
+  assert.deepEqual(failed, { savingQs: [3], errors: { 2: "Not saved." } });
+  // A retry of the failed quote clears its own error and keeps the other.
+  const retried = speakerCorrectionStarted(failed, 2);
+  assert.deepEqual(retried, { savingQs: [3, 2], errors: {} });
+  // Settling an unknown quote changes nothing.
+  assert.deepEqual(speakerCorrectionSucceeded(idle, 9), idle);
+  assert.deepEqual(speakerCorrectionFailed(idle, 9, "Other."), { savingQs: [], errors: { 9: "Other." } });
+});
+
+test("speaker label status notes and retry offers follow the view", () => {
+  const base = { quotes: [], reason: null, failureCode: null, retryAvailable: false, busy: false };
+  assert.equal(speakerLabelStatusNote(null), null);
+  assert.equal(speakerLabelStatusNote({ ...base, status: "off" }), null);
+  assert.equal(speakerLabelStatusNote({ ...base, status: "pending" }), null);
+  assert.equal(speakerLabelStatusNote({ ...base, status: "ready" }), null);
+  assert.equal(speakerLabelStatusNote({ ...base, status: "idle", busy: true }), null);
+  assert.match(
+    speakerLabelStatusNote({ ...base, status: "idle", reason: "unsupported_quotes" }),
+    /quote layout/,
+  );
+  const full = speakerLabelStatusNote({ ...base, status: "failed", reason: "annotations_full" });
+  assert.match(full, /no room/i);
+  assert.match(full, /story is saved/);
+  assert.match(
+    speakerLabelStatusNote({ ...base, status: "failed", reason: "transient", retryAvailable: true }),
+    /story is saved/,
+  );
+  assert.match(
+    speakerLabelStatusNote({ ...base, status: "failed", failureCode: "invalid_response" }),
+    /model reply/,
+  );
+  assert.match(
+    speakerLabelStatusNote({ ...base, status: "failed", failureCode: "prompt_capacity" }),
+    /model context/,
+  );
+  // Retry offers.
+  assert.equal(speakerLabelOffersRetry(null), false);
+  assert.equal(
+    speakerLabelOffersRetry({
+      ...base,
+      status: "failed",
+      failureCode: "invalid_response",
+      retryAvailable: true,
+    }),
+    true,
+  );
+  assert.equal(speakerLabelOffersRetry({ ...base, status: "failed", reason: "annotations_full" }), false);
+  assert.equal(speakerLabelOffersRetry({ ...base, status: "idle", reason: "unsupported_quotes" }), false);
+  assert.equal(speakerLabelOffersRetry({ ...base, status: "idle", busy: true }), false);
+  assert.equal(speakerLabelOffersRetry({ ...base, status: "idle", retryAvailable: true }), true);
+  assert.equal(speakerLabelOffersRetry({ ...base, status: "ready" }), false);
+  assert.equal(speakerLabelOffersRetry({ ...base, status: "pending" }), false);
+});
+
+test("speaker connection settings helpers stage Off distinctly from no edit", () => {
+  const stored = { ...fullFields(), narratorConnectionId: "conn-1", speakerConnectionId: null };
+  assert.equal(settingsHasSpeakerConnectionChange(stored, null), false);
+  assert.equal(buildSettingsSpeakerConnectionPatch(stored, null, 7), null);
+  // Staging a connection is a change and builds a patch.
+  const pending = applyPendingSpeakerConnectionChange(null, CAMPAIGN_ID, "conn-spk");
+  assert.equal(settingsHasSpeakerConnectionChange(stored, pending), true);
+  assert.deepEqual(buildSettingsSpeakerConnectionPatch(stored, pending, 7), {
+    expectedRevision: 7,
+    speakerConnectionId: "conn-spk",
+  });
+  // Staging Off on a campaign that has a connection is a change; null means Off.
+  const storedOn = { ...stored, speakerConnectionId: "conn-spk" };
+  const pendingOff = applyPendingSpeakerConnectionChange(null, CAMPAIGN_ID, null);
+  assert.equal(settingsHasSpeakerConnectionChange(storedOn, pendingOff), true);
+  assert.deepEqual(buildSettingsSpeakerConnectionPatch(storedOn, pendingOff, 3), {
+    expectedRevision: 3,
+    speakerConnectionId: null,
+  });
+  // Staging the saved value is not a change.
+  const samePending = applyPendingSpeakerConnectionChange(null, CAMPAIGN_ID, "conn-spk");
+  assert.equal(settingsHasSpeakerConnectionChange(storedOn, samePending), false);
+  assert.equal(buildSettingsSpeakerConnectionPatch(storedOn, samePending, 3), null);
+  // Clear helpers drop the edit only when it still matches.
+  assert.equal(clearPendingSpeakerConnectionEdits(pending, CAMPAIGN_ID), null);
+  assert.equal(clearSavedSpeakerConnectionEdit(pending, CAMPAIGN_ID, "conn-spk"), null);
+  const reselected = applyPendingSpeakerConnectionChange(pending, CAMPAIGN_ID, "conn-other");
+  assert.deepEqual(clearSavedSpeakerConnectionEdit(reselected, CAMPAIGN_ID, "conn-spk"), reselected);
+  // The display label shows Off, never Same as Narrator.
+  assert.equal(speakerConnectionDisplayLabel(null, null), "Off");
+  assert.equal(speakerConnectionDisplayLabel(null, null), SPEAKER_OFF_LABEL);
+  assert.equal(
+    speakerConnectionDisplayLabel({ available: true, model: "Scripted Model" }, "conn-spk"),
+    "Scripted Model",
+  );
+  assert.ok(!speakerConnectionDisplayLabel(null, null).includes("Same as Narrator"));
+  assert.equal(typeof SPEAKER_MODEL_LABEL, "string");
+  assert.ok(SPEAKER_MODEL_HELP.length > 0);
+});
+
+test("parseSpeakerLabelsResponse guards the label payload shape", () => {
+  const valid = {
+    turnId: "turn-1",
+    labels: {
+      status: "ready",
+      quotes: [{ q: 1, speaker: "you" }],
+      reason: null,
+      failureCode: null,
+      retryAvailable: false,
+      busy: false,
+    },
+  };
+  assert.deepEqual(parseSpeakerLabelsResponse(valid), valid);
+  const failed = {
+    turnId: "turn-1",
+    labels: {
+      status: "failed",
+      quotes: [],
+      reason: "transient",
+      failureCode: null,
+      retryAvailable: true,
+      busy: false,
+    },
+  };
+  assert.deepEqual(parseSpeakerLabelsResponse(failed), failed);
+  const badPayloads = [
+    null,
+    5,
+    "labels",
+    {},
+    { turnId: 5, labels: valid.labels },
+    { turnId: "t" },
+    { turnId: "t", labels: null },
+    { turnId: "t", labels: { ...valid.labels, status: "wrong" } },
+    { turnId: "t", labels: { ...valid.labels, quotes: "no" } },
+    { turnId: "t", labels: { ...valid.labels, quotes: [{ q: 0, speaker: "you" }] } },
+    { turnId: "t", labels: { ...valid.labels, quotes: [{ q: 1, speaker: "" }] } },
+    { turnId: "t", labels: { ...valid.labels, reason: "other" } },
+    { turnId: "t", labels: { ...valid.labels, failureCode: "other" } },
+    { turnId: "t", labels: { ...valid.labels, retryAvailable: "yes" } },
+    { turnId: "t", labels: { ...valid.labels, busy: 1 } },
+  ];
+  for (const payload of badPayloads) {
+    assert.throws(
+      () => parseSpeakerLabelsResponse(payload),
+      (error) => {
+        assert.ok(error instanceof TavolaApiError, "a TavolaApiError is thrown");
+        return true;
+      },
+      `payload ${JSON.stringify(payload)} is refused`,
+    );
+  }
+});
+
+// --- Speaker poller and correction coordinator behavior tests ---
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+// Flushes microtasks and promise continuations through the real event loop.
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+// A manually advanced clock. Timers queue by due time; advance(ms) fires
+// every timer whose due time arrives, in due order, flushing promise
+// continuations between timers so async ticks settle before the next fire.
+function fakeClock(startMs = 0) {
+  let nowMs = startMs;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => nowMs,
+    setTimer: (fn, ms) => {
+      const id = nextId;
+      nextId += 1;
+      timers.set(id, { fn, due: nowMs + ms });
+      return id;
+    },
+    clearTimer: (id) => {
+      timers.delete(id);
+    },
+    pendingCount: () => timers.size,
+    advance: async (ms) => {
+      const target = nowMs + ms;
+      for (;;) {
+        let nextEntry = null;
+        let nextKey = null;
+        for (const [id, entry] of timers) {
+          if (entry.due <= target && (nextEntry === null || entry.due < nextEntry.due)) {
+            nextEntry = entry;
+            nextKey = id;
+          }
+        }
+        if (nextEntry === null) break;
+        timers.delete(nextKey);
+        nowMs = Math.max(nowMs, nextEntry.due);
+        nextEntry.fn();
+        await flush();
+      }
+      nowMs = target;
+      await flush();
+    },
+  };
+}
+
+const pollerView = (status) => ({
+  status,
+  quotes: [],
+  reason: null,
+  failureCode: null,
+  retryAvailable: false,
+  busy: false,
+});
+
+test("speaker poller deadline aborts a status read that never resolves", async () => {
+  const clock = fakeClock();
+  const read = deferred();
+  let readSignal = null;
+  const responses = [];
+  let recoveries = 0;
+  const poller = new SpeakerPoller({
+    getStatus: (signal) => {
+      readSignal = signal;
+      return read.promise;
+    },
+    onResponse: (response) => responses.push(response),
+    onRecovery: () => {
+      recoveries += 1;
+    },
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  poller.start();
+  // The first tick starts a status read that never resolves. No later tick
+  // can run, so only the independent deadline can end the poll.
+  await clock.advance(1000);
+  assert.equal(readSignal.aborted, false);
+  assert.equal(recoveries, 0);
+  assert.equal(clock.pendingCount(), 1);
+  // The 30-second deadline fires without any tick and aborts the active read.
+  await clock.advance(29000);
+  assert.equal(recoveries, 1);
+  assert.equal(readSignal.aborted, true);
+  assert.equal(clock.pendingCount(), 0);
+  assert.deepEqual(responses, []);
+  // A late resolution after the abort is ignored.
+  read.resolve({ turnId: "t", labels: pollerView("ready") });
+  await flush();
+  assert.deepEqual(responses, []);
+  assert.equal(recoveries, 1);
+});
+
+test("speaker poller enters recovery when a status read rejects", async () => {
+  const clock = fakeClock();
+  const responses = [];
+  let recoveries = 0;
+  const poller = new SpeakerPoller({
+    getStatus: () => Promise.reject(new Error("network down")),
+    onResponse: (response) => responses.push(response),
+    onRecovery: () => {
+      recoveries += 1;
+    },
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  poller.start();
+  await clock.advance(1000);
+  await flush();
+  // The rejected read stops the poll and enters the same recovery state as
+  // the deadline, so the caller can offer Check again.
+  assert.equal(recoveries, 1);
+  assert.equal(clock.pendingCount(), 0);
+  assert.deepEqual(responses, []);
+});
+
+test("speaker poller stops on a terminal status without recovery", async () => {
+  const clock = fakeClock();
+  const script = [pollerView("pending"), pollerView("pending"), pollerView("ready")];
+  const responses = [];
+  let calls = 0;
+  let recoveries = 0;
+  const poller = new SpeakerPoller({
+    getStatus: () => {
+      const view = script[Math.min(calls, script.length - 1)];
+      calls += 1;
+      return Promise.resolve({ turnId: "t", labels: view });
+    },
+    onResponse: (response) => responses.push(response),
+    onRecovery: () => {
+      recoveries += 1;
+    },
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  poller.start();
+  await clock.advance(10000);
+  // Ticks at 1s, 2s, and 3s; the ready view at 3s stops the poll and clears
+  // the deadline timer, so nothing fires later.
+  assert.equal(calls, 3);
+  assert.equal(responses.length, 3);
+  assert.equal(recoveries, 0);
+  assert.equal(clock.pendingCount(), 0);
+  await clock.advance(60000);
+  assert.equal(calls, 3);
+  assert.equal(recoveries, 0);
+});
+
+test("speaker poller stop aborts an active read and clears every timer", async () => {
+  const clock = fakeClock();
+  const read = deferred();
+  let readSignal = null;
+  let recoveries = 0;
+  const poller = new SpeakerPoller({
+    getStatus: (signal) => {
+      readSignal = signal;
+      return read.promise;
+    },
+    onResponse: () => {},
+    onRecovery: () => {
+      recoveries += 1;
+    },
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  poller.start();
+  await clock.advance(1000);
+  poller.stop();
+  assert.equal(readSignal.aborted, true);
+  assert.equal(clock.pendingCount(), 0);
+  // Nothing fires after stop, and the never-settling read never recovers.
+  await clock.advance(60000);
+  assert.equal(recoveries, 0);
+});
+
+test("speaker correction coordinator runs different quotes concurrently", async () => {
+  const sends = [];
+  const settlements = [];
+  const reads = new Map();
+  const coordinator = new SpeakerCorrectionCoordinator({
+    send: (campaignId, turnId, q, speaker, signal) => {
+      const read = deferred();
+      reads.set(q, { read, signal });
+      sends.push({ campaignId, turnId, q, speaker });
+      return read.promise;
+    },
+    onSettled: (campaignId, turnId, q, settlement) => settlements.push({ q, settlement }),
+    toMessage: (error) => String(error?.message ?? error),
+  });
+  // Two different quotes start before either settles.
+  assert.equal(coordinator.correct("c", "t", 1, "you"), true);
+  assert.equal(coordinator.correct("c", "t", 2, "npc:1"), true);
+  assert.equal(sends.length, 2);
+  assert.deepEqual(
+    sends.map((send) => send.q),
+    [1, 2],
+  );
+  assert.equal(coordinator.isSaving(1), true);
+  assert.equal(coordinator.isSaving(2), true);
+  // The same quote ignores a second activation while its own request flies.
+  assert.equal(coordinator.correct("c", "t", 1, "narration"), false);
+  assert.equal(sends.length, 2);
+  // q2 fails; q1 stays in flight and keeps its own state.
+  reads.get(2).read.reject(new Error("conflict"));
+  await flush();
+  assert.equal(settlements.length, 1);
+  assert.equal(settlements[0].q, 2);
+  assert.equal(settlements[0].settlement.kind, "error");
+  assert.equal(settlements[0].settlement.message, "conflict");
+  assert.equal(coordinator.isSaving(2), false);
+  assert.equal(coordinator.isSaving(1), true);
+  // q1 succeeds afterwards with its own response.
+  const readyResponse = { turnId: "t", labels: pollerView("ready") };
+  reads.get(1).read.resolve(readyResponse);
+  await flush();
+  assert.equal(settlements.length, 2);
+  assert.equal(settlements[1].q, 1);
+  assert.deepEqual(settlements[1].settlement, { kind: "response", response: readyResponse });
+  assert.equal(coordinator.isSaving(1), false);
+});
+
+test("speaker correction coordinator abortAll settles nothing", async () => {
+  const settlements = [];
+  const reads = new Map();
+  const coordinator = new SpeakerCorrectionCoordinator({
+    send: (campaignId, turnId, q, speaker, signal) => {
+      const read = deferred();
+      reads.set(q, { read, signal });
+      return read.promise;
+    },
+    onSettled: (campaignId, turnId, q, settlement) => settlements.push({ q, settlement }),
+    toMessage: (error) => String(error?.message ?? error),
+  });
+  coordinator.correct("c", "t", 1, "you");
+  coordinator.correct("c", "t", 2, "unknown");
+  coordinator.abortAll();
+  assert.equal(reads.get(1).signal.aborted, true);
+  assert.equal(reads.get(2).signal.aborted, true);
+  assert.equal(coordinator.isSaving(1), false);
+  assert.equal(coordinator.isSaving(2), false);
+  // Late resolutions after the abort never settle.
+  reads.get(1).read.resolve({ turnId: "t", labels: pollerView("ready") });
+  reads.get(2).read.reject(new Error("late"));
+  await flush();
+  assert.deepEqual(settlements, []);
+});
+
+test("speaker connection settings keep unrelated pending edits through save and discard", () => {
+  const stored = { ...fullFields(), narratorConnectionId: "conn-1", speakerConnectionId: null };
+  // Unrelated pending edits: a field edit and a Narrator connection edit.
+  let pending = applyPendingFieldChange(null, CAMPAIGN_ID, "title", "Local title");
+  pending = applyPendingConnectionChange(pending, CAMPAIGN_ID, "conn-2");
+  pending = applyPendingSpeakerConnectionChange(pending, CAMPAIGN_ID, "conn-spk");
+  // Aggregation sees the speaker change while unrelated edits are present.
+  assert.equal(settingsHasSpeakerConnectionChange(stored, pending), true);
+  assert.deepEqual(buildSettingsSpeakerConnectionPatch(stored, pending, 7), {
+    expectedRevision: 7,
+    speakerConnectionId: "conn-spk",
+  });
+  // Saving the speaker edit clears only the speaker edit.
+  const afterSave = clearSavedSpeakerConnectionEdit(pending, CAMPAIGN_ID, "conn-spk");
+  assert.equal(afterSave.speakerConnection, null);
+  assert.deepEqual(afterSave.connection, { connectionId: "conn-2" });
+  assert.equal(afterSave.fieldEdits.title, "Local title");
+  // A newer speaker selection made during the save is kept.
+  const changedDuringSave = applyPendingSpeakerConnectionChange(pending, CAMPAIGN_ID, "conn-spk-2");
+  assert.deepEqual(
+    clearSavedSpeakerConnectionEdit(changedDuringSave, CAMPAIGN_ID, "conn-spk").speakerConnection,
+    {
+      connectionId: "conn-spk-2",
+    },
+  );
+  // Discarding the speaker edit keeps the unrelated edits.
+  const afterDiscard = clearPendingSpeakerConnectionEdits(pending, CAMPAIGN_ID);
+  assert.equal(afterDiscard.speakerConnection, null);
+  assert.deepEqual(afterDiscard.connection, { connectionId: "conn-2" });
+  assert.equal(afterDiscard.fieldEdits.title, "Local title");
+  // Discarding the only edit empties pending.
+  const onlySpeaker = applyPendingSpeakerConnectionChange(null, CAMPAIGN_ID, "conn-spk");
+  assert.equal(clearPendingSpeakerConnectionEdits(onlySpeaker, CAMPAIGN_ID), null);
+  assert.equal(clearSavedSpeakerConnectionEdit(onlySpeaker, CAMPAIGN_ID, "conn-spk"), null);
+  // Cross-campaign guards leave pending untouched.
+  assert.equal(clearSavedSpeakerConnectionEdit(pending, OTHER_CAMPAIGN_ID, "conn-spk"), pending);
+  assert.equal(clearPendingSpeakerConnectionEdits(pending, OTHER_CAMPAIGN_ID), pending);
+  // After the save lands, the display matches stored with unrelated edits kept.
+  const storedAfter = { ...stored, speakerConnectionId: "conn-spk" };
+  assert.equal(settingsHasSpeakerConnectionChange(storedAfter, afterSave), false);
+  // The stale staged value now equals stored, so it shows no change either.
+  assert.equal(settingsHasSpeakerConnectionChange(storedAfter, pending), false);
+  assert.equal(settingsHasSpeakerConnectionChange(stored, pending), true);
+});
+
+test("speaker correction reducer applies only the targeted quote row", () => {
+  const labelView = (quotes, status = "ready") => ({
+    status,
+    quotes,
+    reason: null,
+    failureCode: null,
+    retryAvailable: false,
+    busy: false,
+  });
+  const old1 = { q: 1, speaker: "npc:1" };
+  const old2 = { q: 2, speaker: "you" };
+  const new1 = { q: 1, speaker: "npc:2" };
+  const new2 = { q: 2, speaker: "unknown" };
+  // q2's newer response carries the whole view after both writes; q1's older
+  // response carries the whole view from before q2's write landed.
+  const responseQ2Newer = { turnId: "t", labels: labelView([new1, new2]) };
+  const responseQ1Older = { turnId: "t", labels: labelView([new1, old2]) };
+  // Out-of-order delivery: the newer response first, then the older one.
+  let current = labelView([old1, old2]);
+  current = reduceSpeakerCorrectionResponse(current, responseQ2Newer, 2);
+  assert.deepEqual(current.quotes, [old1, new2]);
+  current = reduceSpeakerCorrectionResponse(current, responseQ1Older, 1);
+  assert.deepEqual(current.quotes, [new1, new2]);
+  // Whole-view replacement through the ensure/status reducer would revert q2.
+  const reverted = reduceSpeakerLabelsResponse({ turnId: "t", labels: current }, responseQ1Older);
+  assert.deepEqual(reverted.labels.quotes, [new1, old2]);
+  // Guards: null view, non-ready view, non-ready response, and missing row.
+  assert.equal(reduceSpeakerCorrectionResponse(null, responseQ1Older, 1), null);
+  const pending = labelView([], "pending");
+  assert.equal(reduceSpeakerCorrectionResponse(pending, responseQ1Older, 1), pending);
+  const offResponse = { turnId: "t", labels: labelView([], "off") };
+  const beforeOff = labelView([old1, old2]);
+  assert.equal(reduceSpeakerCorrectionResponse(beforeOff, offResponse, 1), beforeOff);
+  // A targeted row missing from the display is inserted in q order.
+  const inserted = reduceSpeakerCorrectionResponse(labelView([old2]), responseQ1Older, 1);
+  assert.deepEqual(inserted.quotes, [new1, old2]);
+  // A response without the targeted row leaves the view untouched.
+  const noRow = { turnId: "t", labels: labelView([old2]) };
+  const untouched = labelView([old1, old2]);
+  assert.equal(reduceSpeakerCorrectionResponse(untouched, noRow, 1), untouched);
+});
+
+test("out-of-order correction responses keep both new labels through the coordinator wiring", async () => {
+  // View-layer holders wired the same way the hook wires React state: the
+  // real coordinator, the real settlement handler, and the real reducer.
+  const current = { enabled: true, campaignId: "c", turnId: "t" };
+  const labelView = (quotes) => ({
+    status: "ready",
+    quotes,
+    reason: null,
+    failureCode: null,
+    retryAvailable: false,
+    busy: false,
+  });
+  let view = labelView([
+    { q: 1, speaker: "npc:1" },
+    { q: 2, speaker: "you" },
+  ]);
+  let correction = { savingQs: [], errors: {} };
+  const announcements = [];
+  const reads = new Map();
+  const coordinator = new SpeakerCorrectionCoordinator({
+    send: (campaignId, turnId, q, speaker, signal) => {
+      const read = deferred();
+      reads.set(q, { read, signal, speaker });
+      return read.promise;
+    },
+    onSettled: (campaignId, turnId, q, settlement) =>
+      handleSpeakerCorrectionSettlement(
+        {
+          isCurrent: (c, t) => current.enabled && current.campaignId === c && current.turnId === t,
+          applyView: (response, targetQ) => {
+            view = reduceSpeakerCorrectionResponse(view, response, targetQ) ?? view;
+          },
+          setCorrection: (updater) => {
+            correction = updater(correction);
+          },
+          announce: (message) => announcements.push(message),
+        },
+        campaignId,
+        turnId,
+        q,
+        settlement,
+      ),
+    toMessage: (error) => String(error?.message ?? error),
+  });
+  // Both corrections start before either response arrives. The wrapper mirrors
+  // the hook's correct(): the coordinator accepts the request first, then the
+  // targeted quote enters the saving state.
+  const startCorrection = (q, speaker) => {
+    const started = coordinator.correct("c", "t", q, speaker);
+    if (started) correction = speakerCorrectionStarted(correction, q);
+    return started;
+  };
+  assert.equal(startCorrection(1, "npc:2"), true);
+  assert.equal(startCorrection(2, "unknown"), true);
+  assert.deepEqual(correction.savingQs, [1, 2]);
+  // The server wrote q1 first, then q2. q2's response carries the newer whole
+  // view; q1's carries the older one. Delivery order is q2, then q1.
+  const responseQ2Newer = {
+    turnId: "t",
+    labels: labelView([
+      { q: 1, speaker: "npc:2" },
+      { q: 2, speaker: "unknown" },
+    ]),
+  };
+  const responseQ1Older = {
+    turnId: "t",
+    labels: labelView([
+      { q: 1, speaker: "npc:2" },
+      { q: 2, speaker: "you" },
+    ]),
+  };
+  reads.get(2).read.resolve(responseQ2Newer);
+  await flush();
+  reads.get(1).read.resolve(responseQ1Older);
+  await flush();
+  // Both new labels remain visible: q1 from its own response, q2 preserved
+  // from the newer response instead of reverting to the older whole view.
+  assert.deepEqual(view.quotes, [
+    { q: 1, speaker: "npc:2" },
+    { q: 2, speaker: "unknown" },
+  ]);
+  assert.deepEqual(correction, { savingQs: [], errors: {} });
+  assert.deepEqual(announcements, ["Speaker label updated.", "Speaker label updated."]);
+  // Turn identity still guards: a settlement for a Turn that is no longer
+  // displayed is ignored.
+  const staleRead = deferred();
+  reads.set(3, { read: staleRead, signal: null, speaker: "you" });
+  coordinator.correct("c", "stale", 1, "you");
+  staleRead.resolve({
+    turnId: "stale",
+    labels: labelView([{ q: 1, speaker: "you" }]),
+  });
+  await flush();
+  assert.deepEqual(view.quotes, [
+    { q: 1, speaker: "npc:2" },
+    { q: 2, speaker: "unknown" },
+  ]);
 });

@@ -162,6 +162,29 @@ export const STYLES = `
   .tavola-inline-note { overflow-wrap: anywhere; }
   .tavola-turn-notes { display: grid; gap: 8px; }
   .tavola-turn-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tavola-speaker-label-wrap { white-space: normal; }
+  .tavola button.tavola-speaker-label {
+    min-height: 0;
+    min-width: 0;
+    padding: 0 4px;
+    margin-inline-start: 4px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--muted-foreground, #6b7280);
+    font-size: 0.85em;
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .tavola-speaker-choices { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-inline-start: 6px; vertical-align: baseline; }
+  .tavola button.tavola-speaker-choice {
+    min-height: 0;
+    min-width: 0;
+    padding: 2px 8px;
+    font-size: 0.85em;
+  }
+  .tavola-speaker-status { display: grid; gap: 4px; }
   .tavola-history { overflow-wrap: anywhere; }
   .tavola-history section { display: grid; gap: 8px; }
   .tavola-history .tavola-row { align-items: stretch; }

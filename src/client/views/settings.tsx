@@ -13,12 +13,15 @@ import {
   PLANNING_MODEL_LABEL,
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
+  SPEAKER_MODEL_HELP,
+  SPEAKER_MODEL_LABEL,
   STORE_RAW_MODEL_OUTPUT_HELP,
   STORE_RAW_MODEL_OUTPUT_LABEL,
   buildSettingsConnectionPatch,
   buildSettingsFieldPatch,
   buildSettingsPlanConnectionPatch,
   buildSettingsRecordsConnectionPatch,
+  buildSettingsSpeakerConnectionPatch,
   buildSettingsStoreRawOutputPatch,
   buildSettingsTraitsPatch,
   campaignFieldsOverLimit,
@@ -35,8 +38,10 @@ import {
   settingsHasFieldChanges,
   settingsHasPlanConnectionChange,
   settingsHasRecordsConnectionChange,
+  settingsHasSpeakerConnectionChange,
   settingsHasStoreRawOutputChange,
   connectionValueLabel,
+  speakerConnectionDisplayLabel,
   type CampaignTextField,
   type MappedError,
   type PendingSettings,
@@ -51,7 +56,7 @@ import {
 } from "./shared.tsx";
 
 function conflictMessage(
-  part: "fields" | "connection" | "planning" | "records",
+  part: "fields" | "connection" | "planning" | "records" | "speaker",
   revision: number | null,
   reloaded: boolean,
 ): string {
@@ -62,7 +67,9 @@ function conflictMessage(
         ? "Your connection selection is kept and was not saved."
         : part === "planning"
           ? "Your planning connection selection is kept and was not saved."
-          : "Your records connection selection is kept and was not saved.";
+          : part === "records"
+            ? "Your records connection selection is kept and was not saved."
+            : "Your speaker labels connection selection is kept and was not saved.";
   const revisionText = revision !== null ? ` The current revision is ${revision}.` : "";
   if (!reloaded) {
     return `${kept} The latest campaign could not be reloaded.${revisionText}`;
@@ -74,7 +81,9 @@ function conflictMessage(
         ? "Save connection"
         : part === "planning"
           ? "Save planning connection"
-          : "Save records connection";
+          : part === "records"
+            ? "Save records connection"
+            : "Save speaker connection";
   return `${kept} The latest saved campaign is loaded.${revisionText} Select ${saveLabel} to try again.`;
 }
 
@@ -86,26 +95,31 @@ export function SettingsView({
   savingConnection,
   savingPlanning,
   savingRecords,
+  savingSpeaker,
   savingStoreRawOutput,
   onSavingFieldsChange,
   onSavingConnectionChange,
   onSavingPlanningChange,
   onSavingRecordsChange,
+  onSavingSpeakerChange,
   onSavingStoreRawOutputChange,
   onFieldChange,
   onConnectionChange,
   onPlanConnectionChange,
   onRecordsConnectionChange,
+  onSpeakerConnectionChange,
   onStoreRawOutputChange,
   onFieldEditsSaved,
   onConnectionSaved,
   onPlanConnectionSaved,
   onRecordsConnectionSaved,
+  onSpeakerConnectionSaved,
   onStoreRawOutputSaved,
   onDiscardFieldEdits,
   onDiscardConnection,
   onDiscardPlanConnection,
   onDiscardRecordsConnection,
+  onDiscardSpeakerConnection,
   onDiscardStoreRawOutput,
   capabilityProps,
   onCampaignUpdated,
@@ -119,26 +133,31 @@ export function SettingsView({
   savingConnection: boolean;
   savingPlanning: boolean;
   savingRecords: boolean;
+  savingSpeaker: boolean;
   savingStoreRawOutput: boolean;
   onSavingFieldsChange: (saving: boolean) => void;
   onSavingConnectionChange: (saving: boolean) => void;
   onSavingPlanningChange: (saving: boolean) => void;
   onSavingRecordsChange: (saving: boolean) => void;
+  onSavingSpeakerChange: (saving: boolean) => void;
   onSavingStoreRawOutputChange: (saving: boolean) => void;
   onFieldChange: (field: CampaignTextField, value: string) => void;
   onConnectionChange: (connectionId: string | null) => void;
   onPlanConnectionChange: (connectionId: string | null) => void;
   onRecordsConnectionChange: (connectionId: string | null) => void;
+  onSpeakerConnectionChange: (connectionId: string | null) => void;
   onStoreRawOutputChange: (value: boolean) => void;
   onFieldEditsSaved: (patch: SettingsFieldPatch) => void;
   onConnectionSaved: (connectionId: string | null) => void;
   onPlanConnectionSaved: (connectionId: string | null) => void;
   onRecordsConnectionSaved: (connectionId: string | null) => void;
+  onSpeakerConnectionSaved: (connectionId: string | null) => void;
   onStoreRawOutputSaved: (value: boolean) => void;
   onDiscardFieldEdits: () => void;
   onDiscardConnection: () => void;
   onDiscardPlanConnection: () => void;
   onDiscardRecordsConnection: () => void;
+  onDiscardSpeakerConnection: () => void;
   onDiscardStoreRawOutput: () => void;
   capabilityProps: TavolaCapabilityProps;
   onCampaignUpdated: (response: CampaignWriteResponse) => void;
@@ -148,6 +167,7 @@ export function SettingsView({
   const [picking, setPicking] = useState(false);
   const [pickingPlanning, setPickingPlanning] = useState(false);
   const [pickingRecords, setPickingRecords] = useState(false);
+  const [pickingSpeaker, setPickingSpeaker] = useState(false);
   const [fieldsError, setFieldsError] = useState<MappedError | null>(null);
   const [saveError, setSaveError] = useState<MappedError | null>(null);
   const [pickerError, setPickerError] = useState<MappedError | null>(null);
@@ -155,6 +175,8 @@ export function SettingsView({
   const [planningPickerError, setPlanningPickerError] = useState<MappedError | null>(null);
   const [recordsSaveError, setRecordsSaveError] = useState<MappedError | null>(null);
   const [recordsPickerError, setRecordsPickerError] = useState<MappedError | null>(null);
+  const [speakerSaveError, setSpeakerSaveError] = useState<MappedError | null>(null);
+  const [speakerPickerError, setSpeakerPickerError] = useState<MappedError | null>(null);
   const [fieldsNotice, setFieldsNotice] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
@@ -162,10 +184,13 @@ export function SettingsView({
   const [planningSaveNotice, setPlanningSaveNotice] = useState<string | null>(null);
   const [recordsNotice, setRecordsNotice] = useState<string | null>(null);
   const [recordsSaveNotice, setRecordsSaveNotice] = useState<string | null>(null);
+  const [speakerNotice, setSpeakerNotice] = useState<string | null>(null);
+  const [speakerSaveNotice, setSpeakerSaveNotice] = useState<string | null>(null);
   const [fieldsConflict, setFieldsConflict] = useState<string | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const [planningConflict, setPlanningConflict] = useState<string | null>(null);
   const [recordsConflict, setRecordsConflict] = useState<string | null>(null);
+  const [speakerConflict, setSpeakerConflict] = useState<string | null>(null);
   const [rawOutputSaveError, setRawOutputSaveError] = useState<MappedError | null>(null);
   const [rawOutputConflict, setRawOutputConflict] = useState<string | null>(null);
   const [rawOutputNotice, setRawOutputNotice] = useState<string | null>(null);
@@ -192,19 +217,23 @@ export function SettingsView({
     savingConnection ||
     savingPlanning ||
     savingRecords ||
+    savingSpeaker ||
     savingStoreRawOutput ||
     savingTraits;
   const stored = campaignToDraft(campaign);
   const storedPlanningConnectionId = campaign.planConnectionId ?? null;
   const storedRecordsConnectionId = campaign.recordsConnectionId ?? null;
+  const storedSpeakerConnectionId = campaign.speakerConnectionId ?? null;
   const display = settingsDisplayValues(campaign, pending);
   const connectionResponse = useConnectionModel(display.narratorConnectionId);
   const planningResponse = useConnectionModel(display.planConnectionId);
   const recordsResponse = useConnectionModel(display.recordsConnectionId);
+  const speakerResponse = useConnectionModel(display.speakerConnectionId);
   const hasFieldEdits = settingsHasFieldChanges(campaign, pending);
   const hasConnectionEdit = settingsHasConnectionChange(campaign, pending);
   const hasPlanningEdit = settingsHasPlanConnectionChange(campaign, pending);
   const hasRecordsEdit = settingsHasRecordsConnectionChange(campaign, pending);
+  const hasSpeakerEdit = settingsHasSpeakerConnectionChange(campaign, pending);
   const hasRawOutputEdit = settingsHasStoreRawOutputChange(campaign, pending);
   const overLimit = campaignFieldsOverLimit(display.fields).length > 0;
   const issuePaths = new Set(fieldsError?.issues.map((issue) => issue.path) ?? []);
@@ -217,7 +246,7 @@ export function SettingsView({
   };
 
   const reloadAfterConflict = async (
-    part: "fields" | "connection" | "planning" | "records",
+    part: "fields" | "connection" | "planning" | "records" | "speaker",
     mapped: MappedError,
   ): Promise<string> => {
     const kept =
@@ -227,7 +256,9 @@ export function SettingsView({
           ? "Your connection selection is kept."
           : part === "planning"
             ? "Your planning connection selection is kept."
-            : "Your records connection selection is kept.";
+            : part === "records"
+              ? "Your records connection selection is kept."
+              : "Your speaker labels connection selection is kept.";
     const refreshed = await onRefreshCampaign();
     if (refreshed) {
       onAnnounce(`This campaign changed elsewhere. Reloaded the latest campaign. ${kept}`);
@@ -551,6 +582,112 @@ export function SettingsView({
       onAnnounce(`Records connection was not saved. ${clipText(mapped.message)}`);
     } finally {
       onSavingRecordsChange(false);
+    }
+  };
+
+  const chooseSpeakerConnection = async () => {
+    if (typeof pickConnection !== "function" || pickingSpeaker || busy) return;
+    setPickingSpeaker(true);
+    setSpeakerSaveError(null);
+    setSpeakerPickerError(null);
+    setSpeakerSaveNotice(null);
+    setSpeakerNotice(null);
+    setSpeakerConflict(null);
+    try {
+      const result = await pickConnection({
+        kind: "chat",
+        value: display.speakerConnectionId,
+        title: "Choose Speaker labels connection",
+        includeDefault: false,
+        includeLocalSidecar: false,
+      });
+      if (result.status === "selected") {
+        const value = typeof result.value === "string" && result.value ? result.value : null;
+        if (value === storedSpeakerConnectionId) {
+          onDiscardSpeakerConnection();
+          setSpeakerNotice("Speaker labels connection is unchanged.");
+          onAnnounce("Speaker labels connection is unchanged.");
+          return;
+        }
+        onSpeakerConnectionChange(value);
+        setSpeakerNotice(
+          value
+            ? "Speaker labels connection selected. Select Save speaker connection to keep it."
+            : "Speaker labels Off selected. Select Save speaker connection to keep it.",
+        );
+        onAnnounce(value ? "Speaker labels connection selected." : "Speaker labels Off selected.");
+      }
+    } catch {
+      const mapped = clientError("The connection picker could not open. Try again.");
+      setSpeakerPickerError(mapped);
+      onAnnounce(mapped.message);
+    } finally {
+      setPickingSpeaker(false);
+    }
+  };
+
+  const discardSpeakerConnection = () => {
+    if (busy) return;
+    onDiscardSpeakerConnection();
+    setSpeakerSaveError(null);
+    setSpeakerPickerError(null);
+    setSpeakerSaveNotice(null);
+    setSpeakerNotice(null);
+    setSpeakerConflict(null);
+    onAnnounce("Speaker labels connection selection discarded.");
+  };
+
+  // Stages Off (null). Off never means Same as Narrator. The separate Save
+  // command keeps it, matching the other connection rows.
+  const turnOffSpeakerLabels = () => {
+    if (busy) return;
+    setSpeakerSaveError(null);
+    setSpeakerPickerError(null);
+    setSpeakerSaveNotice(null);
+    setSpeakerConflict(null);
+    onSpeakerConnectionChange(null);
+    setSpeakerNotice("Speaker labels Off selected. Select Save speaker connection to keep it.");
+    onAnnounce("Speaker labels Off selected.");
+  };
+
+  const saveSpeakerConnection = async () => {
+    if (busy) return;
+    setSpeakerSaveError(null);
+    setSpeakerPickerError(null);
+    setSpeakerSaveNotice(null);
+    setSpeakerNotice(null);
+    setSpeakerConflict(null);
+    const patch = buildSettingsSpeakerConnectionPatch(campaign, pending, revision);
+    if (!patch) {
+      setSpeakerNotice("No changes to save.");
+      onAnnounce("No changes to save.");
+      return;
+    }
+    onSavingSpeakerChange(true);
+    try {
+      const response = await patchCampaign(campaign.id, patch);
+      onCampaignUpdated(response);
+      onSpeakerConnectionSaved(patch.speakerConnectionId);
+      setSpeakerSaveNotice(
+        patch.speakerConnectionId === null
+          ? "Speaker labels turned off."
+          : "Speaker labels connection saved.",
+      );
+      onAnnounce(
+        patch.speakerConnectionId === null
+          ? "Speaker labels turned off."
+          : "Speaker labels connection saved.",
+      );
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.kind === "conflict") {
+        setSpeakerConflict(await reloadAfterConflict("speaker", mapped));
+        return;
+      }
+      setSpeakerSaveError(mapped);
+      onAnnounce(`Speaker labels connection was not saved. ${clipText(mapped.message)}`);
+    } finally {
+      onSavingSpeakerChange(false);
     }
   };
 
@@ -1108,6 +1245,105 @@ export function SettingsView({
         {recordsSaveNotice ? (
           <p className="tavola-muted" data-testid="settings-records-save-notice">
             {recordsSaveNotice}
+          </p>
+        ) : null}
+      </section>
+
+      <section className="tavola-card" aria-labelledby="tavola-settings-speaker-heading">
+        <h4 id="tavola-settings-speaker-heading">{SPEAKER_MODEL_LABEL}</h4>
+        <p className="tavola-muted" data-testid="settings-speaker-help">
+          {SPEAKER_MODEL_HELP}
+        </p>
+        <p>
+          <span className="tavola-label">Speaker labels: </span>
+          <span data-testid="settings-speaker-current">
+            {speakerConnectionDisplayLabel(speakerResponse, display.speakerConnectionId)}
+          </span>
+        </p>
+        {display.speakerConnectionId !== storedSpeakerConnectionId ? (
+          <p className="tavola-muted" data-testid="settings-speaker-selected">
+            {display.speakerConnectionId
+              ? `Selected connection: ${speakerConnectionDisplayLabel(speakerResponse, display.speakerConnectionId)}. Select Save speaker connection to keep it.`
+              : "Speaker labels Off selected. Select Save speaker connection to keep it."}
+          </p>
+        ) : null}
+        {typeof pickConnection !== "function" ? (
+          <p className="tavola-notice">
+            Tavola needs a newer Marinara Engine to open the shared connection picker. Update Marinara Engine
+            to choose a Speaker labels connection.
+          </p>
+        ) : null}
+        <div className="tavola-actions">
+          {typeof pickConnection === "function" ? (
+            <button
+              type="button"
+              data-testid="settings-speaker-picker"
+              onClick={() => void chooseSpeakerConnection()}
+              disabled={pickingSpeaker || busy}
+            >
+              {pickingSpeaker ? "Choosing..." : "Choose connection"}
+            </button>
+          ) : null}
+          {display.speakerConnectionId !== null ? (
+            <button
+              type="button"
+              data-testid="settings-speaker-off"
+              onClick={turnOffSpeakerLabels}
+              disabled={busy}
+            >
+              Turn off
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="tavola-primary"
+            data-testid="settings-save-speaker"
+            onClick={() => void saveSpeakerConnection()}
+            disabled={busy}
+          >
+            {savingSpeaker ? "Saving..." : "Save speaker connection"}
+          </button>
+          {hasSpeakerEdit ? (
+            <button
+              type="button"
+              data-testid="settings-discard-speaker"
+              onClick={discardSpeakerConnection}
+              disabled={busy}
+            >
+              Discard selection
+            </button>
+          ) : null}
+        </div>
+        {speakerNotice ? (
+          <p className="tavola-muted" data-testid="settings-speaker-notice">
+            {speakerNotice}
+          </p>
+        ) : null}
+        {speakerConflict ? (
+          <div className="tavola-notice tavola-conflict" data-testid="settings-speaker-conflict">
+            <p className="tavola-error-title">This campaign changed elsewhere</p>
+            <p>{speakerConflict}</p>
+          </div>
+        ) : null}
+        {speakerPickerError ? (
+          <ErrorBox
+            title="Could not open the connection picker"
+            error={speakerPickerError}
+            testId="settings-speaker-picker-error"
+            reason={speakerPickerError.code ?? speakerPickerError.kind}
+          />
+        ) : null}
+        {speakerSaveError ? (
+          <ErrorBox
+            title="Could not save the Speaker labels connection"
+            error={speakerSaveError}
+            testId="settings-speaker-error"
+            reason={speakerSaveError.code ?? speakerSaveError.kind}
+          />
+        ) : null}
+        {speakerSaveNotice ? (
+          <p className="tavola-muted" data-testid="settings-speaker-save-notice">
+            {speakerSaveNotice}
           </p>
         ) : null}
       </section>

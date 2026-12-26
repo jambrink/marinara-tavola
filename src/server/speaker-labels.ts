@@ -262,6 +262,43 @@ export class SpeakerLabelsModule {
     this.transient.get(campaignId)?.delete(turnId);
   }
 
+  // A stale annotations_full transient clears as soon as a read observes that
+  // a speaker write would fit again. Freeing note space must let an ordinary
+  // ensure or status read expose the stored failure's explicit Retry, or start
+  // work when no persisted failure exists, instead of dead-ending on the old
+  // in-memory outcome. The prospective part mirrors the storeResult write fit
+  // check and uses the longest possible speaker token for every quote row, so
+  // the transient never clears while a real write would still be refused.
+  private clearStaleAnnotationsFull(
+    campaignId: string,
+    turnId: string,
+    turn: TurnDocument,
+    progress: Progress,
+  ): void {
+    const entry = this.transient.get(campaignId)?.get(turnId);
+    if (entry === undefined || entry.reason !== "annotations_full") return;
+    const scan = scanQuoteSpans(turn.response.prose);
+    if (!scan.ok || scan.spans.length === 0) return;
+    const prospective: SpeakerAnnotationData = {
+      status: "ready",
+      quotes: scan.spans.map((span, index) => ({
+        q: index + 1,
+        speaker: "npc:999999",
+        origin: "model",
+      })),
+      failureCode: null,
+      updatedAt: this.host.nowIso(),
+    };
+    const nextAnnotations = mergeTurnSpeaker(progress.turnAnnotations, turnId, prospective);
+    const length = canonicalJsonLength(nextAnnotations);
+    const fits =
+      length !== null &&
+      length <= TURN_ANNOTATION_LIMITS.charactersMax &&
+      nextAnnotations.length <= progress.nodes.length;
+    if (!fits) return;
+    this.clearTransient(campaignId, turnId);
+  }
+
   private releaseSlot(campaignId: string, controller: AbortController): void {
     // Guard slot identity so an old attempt never deletes a newer slot.
     const slot = this.slots.get(campaignId);
@@ -301,6 +338,13 @@ export class SpeakerLabelsModule {
     // stale-ready handling, so bounded polling keeps waiting for it instead
     // of stopping early on the old stored state.
     if (slot !== undefined && slot.turnId === turn.id) return pendingView();
+    const transient = this.transientFor(campaignId).get(turn.id);
+    if (transient !== undefined && transient.reason === "annotations_full") {
+      // The last attempt could not fit the shared annotation bound, so this
+      // view wins over any stored failure: status must not re-offer a Retry
+      // that cannot succeed until the player frees space.
+      return annotationsFullView();
+    }
     if (stored !== undefined) {
       if (stored.status === "failed") {
         return {
@@ -321,17 +365,15 @@ export class SpeakerLabelsModule {
       // A different Turn holds the slot: idle with busy, never queued.
       return idleView(false, true);
     }
-    const transient = this.transientFor(campaignId).get(turn.id);
     if (transient !== undefined) {
       return {
         status: "failed",
         quotes: [],
         reason: transient.reason,
         failureCode: null,
-        // Annotation-full means the player must free space first; a retry now
-        // cannot help, so no Retry is offered. A later display after notes are
-        // deleted or shrunk can ensure again.
-        retryAvailable: transient.reason !== "annotations_full",
+        // A transient provider or timeout outcome can recover on a later
+        // display, so Retry stays available.
+        retryAvailable: true,
         busy: false,
       };
     }
@@ -351,6 +393,7 @@ export class SpeakerLabelsModule {
       if (!loaded.ok) return loaded.result;
       const target = await readTargetTurn(this.host, params.campaignId, params.turnId);
       if (!target.ok) return target.result;
+      this.clearStaleAnnotationsFull(params.campaignId, params.turnId, target.turn, target.progress);
       return this.labelsResult(
         params.turnId,
         this.viewFor(params.campaignId, loaded.campaign, target.turn, target.progress),
@@ -370,6 +413,7 @@ export class SpeakerLabelsModule {
     const connectionId = campaign.speakerConnectionId;
     const target = await readTargetTurn(this.host, campaignId, turnId);
     if (!target.ok) return { kind: "respond", result: target.result };
+    this.clearStaleAnnotationsFull(campaignId, turnId, target.turn, target.progress);
     const scan = scanQuoteSpans(target.turn.response.prose);
     if (!scan.ok) {
       return { kind: "respond", result: this.labelsResult(turnId, unsupportedQuotesView()) };

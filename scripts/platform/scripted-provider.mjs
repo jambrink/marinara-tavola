@@ -28,6 +28,8 @@ export const SCRIPTED_MARKERS = Object.freeze({
   storyIdle: "[tavola-scripted:story-idle]",
   storyClose: "[tavola-scripted:story-close]",
   storyNew: "[tavola-scripted:story-new]",
+  speakerAct: "[tavola-scripted:speaker-act]",
+  speakerUnsupported: "[tavola-scripted:speaker-unsupported]",
 });
 
 const MARKER_SCENARIOS = new Map([
@@ -50,6 +52,8 @@ const MARKER_SCENARIOS = new Map([
   ["story-idle", "storyIdle"],
   ["story-close", "storyClose"],
   ["story-new", "storyNew"],
+  ["speaker-act", "speakerAct"],
+  ["speaker-unsupported", "speakerUnsupported"],
 ]);
 
 export const SCRIPTED_PLAN = Object.freeze({
@@ -345,6 +349,9 @@ export const SCRIPTED_PROSE = Object.freeze({
     "The harbor settles into the choice made at the tower door.\n\nA bell rings once over the water.",
   storyNew:
     "The bell rings again across the harbor, and a lantern moves along the east quay.\n\nMara turns toward the sound.",
+  speakerAct:
+    'The ferryman waves you toward the boat. "Last crossing," he calls. You step aboard and answer "Always."',
+  speakerUnsupported: 'The harbor sign reads "No entry\u201D and the door stays shut while the tide climbs.',
 });
 
 const OPENING_RECORDS = {
@@ -707,6 +714,22 @@ const STORY_IDLE_RECORDS = {
   suggestions: [],
 };
 
+// Speaker proof acts keep the opening NPCs present so the candidate list
+// holds known and hidden NPCs alike.
+const SPEAKER_ACT_RECORDS = {
+  recap: "The ferryman waves you toward the last crossing of the evening.",
+  usedComplication: false,
+  scene: {
+    location: "The Lantern Tide harbor",
+    present: ["npc:1", "npc:2", "npc:4", "player"],
+  },
+  npcs: [],
+  quests: [],
+  facts: [],
+  pressures: [],
+  suggestions: [],
+};
+
 const STORY_CLOSE_RECORDS = {
   recap: "The player decides how the tower light ends.",
   usedComplication: false,
@@ -746,6 +769,8 @@ export const SCRIPTED_RECORDS = Object.freeze({
   storyIdle: STORY_IDLE_RECORDS,
   storyClose: STORY_CLOSE_RECORDS,
   storyNew: STORY_NEW_RECORDS,
+  speakerAct: SPEAKER_ACT_RECORDS,
+  speakerUnsupported: SPEAKER_ACT_RECORDS,
 });
 
 const INVALID_RECORDS_TEXT = JSON.stringify({ recap: "Incomplete records response." });
@@ -781,6 +806,9 @@ function systemText(messages) {
 
 function classifyCall(messages) {
   const system = systemText(messages);
+  // The speaker opening is unique. It is classified first so story prose in
+  // the speaker user message never reaches prose or scenario detection.
+  if (system.includes("You attribute quoted dialogue to speakers.")) return "speaker";
   if (system.includes("You decide one thing only")) return "decision";
   if (system.includes("You read one finished turn")) return "records";
   if (system.includes("You are the narrator and game master")) return "narrator";
@@ -828,6 +856,9 @@ function isOpeningNarratorPrompt(messages) {
 }
 
 function scenarioFor({ callKind, marker, resolution, messages }) {
+  // Speaker calls always take the speaker scenario. Their user message holds
+  // story prose, so no marker, resolution, or prose signal may reroute them.
+  if (callKind === "speaker") return "speaker";
   if (resolution) return resolution.kind === "roll" ? "rollResolution" : "backOffResolution";
   if (callKind === "plan") {
     return systemText(messages).includes("\nNEW STORY\n") ? "storyPlan" : "opening";
@@ -1167,7 +1198,35 @@ function responseContentFor({ callKind, scenario, kindIndex, resolution, message
     if (callKind === "records") return JSON.stringify(STORY_NEW_RECORDS);
     return null;
   }
+  if (scenario === "speakerAct") {
+    if (callKind === "decision") return decisionContent(null);
+    if (callKind === "narrator") return SCRIPTED_PROSE.speakerAct;
+    if (callKind === "records") return JSON.stringify(SPEAKER_ACT_RECORDS);
+    return null;
+  }
+  if (scenario === "speakerUnsupported") {
+    if (callKind === "decision") return decisionContent(null);
+    if (callKind === "narrator") return SCRIPTED_PROSE.speakerUnsupported;
+    if (callKind === "records") return JSON.stringify(SPEAKER_ACT_RECORDS);
+    return null;
+  }
   return null;
+}
+
+// Default speaker reply: one valid strict-parser line per quote marker in the
+// user message. The first quote is attributed to you and the rest to the
+// first candidate, so an enabled speaker connection succeeds cleanly unless a
+// flow scripts a specific reply with setSpeakerReply.
+function defaultSpeakerContent(messages) {
+  const user = lastUserText(messages);
+  const candidateIds = [...user.matchAll(/^\s+(npc:\d+) = /gmu)].map((match) => match[1]);
+  const lines = [];
+  for (const match of user.matchAll(/\u27E6q(\d+)\u27E7/gu)) {
+    const q = Number(match[1]);
+    const speaker = q === 1 ? "you" : (candidateIds[0] ?? "unknown");
+    lines.push(`q${q}: ${speaker}, neutral`);
+  }
+  return lines.join("\n");
 }
 
 export async function startScriptedProvider(options = {}) {
@@ -1182,6 +1241,12 @@ export async function startScriptedProvider(options = {}) {
   const kindCalls = new Map();
   const sockets = new Set();
   const pendingDelays = new Set();
+  // Speaker call control. Flows hold speaker replies open with
+  // holdSpeakerCalls and free them with releaseSpeakerCalls, and script
+  // specific replies with setSpeakerReply. Both are deterministic: no fixed
+  // sleeps are involved.
+  const speakerControl = { hold: false, replyFor: null };
+  const speakerHolds = new Set();
   let nextCallId = 1;
 
   function nextScenarioCall(scenario) {
@@ -1227,6 +1292,31 @@ export async function startScriptedProvider(options = {}) {
     });
   }
 
+  // Holds a speaker response open until releaseSpeakerCalls frees it or the
+  // connection closes. The call stays pending in the log while held.
+  function waitForSpeakerRelease(response, call) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (outcome) => {
+        if (settled) return;
+        settled = true;
+        speakerHolds.delete(entry);
+        response.off("close", onClose);
+        if (outcome === "aborted") finishCall(call, "aborted");
+        resolve(outcome);
+      };
+      const onClose = () => {
+        if (!response.writableEnded) settle("aborted");
+      };
+      const entry = {
+        release: () => settle("completed"),
+        cancel: () => settle("aborted"),
+      };
+      speakerHolds.add(entry);
+      response.on("close", onClose);
+    });
+  }
+
   function delayForCall({ scenario, callKind, marker, messages }) {
     if (scenario === "opening" && callKind === "plan" && marker === "delay") {
       return phaseDelayMs;
@@ -1256,7 +1346,9 @@ export async function startScriptedProvider(options = {}) {
     const messages = body?.messages;
     const callKind = classifyCall(messages);
     const marker = markerForMessages(messages);
-    const resolution = detectResolution(messages);
+    // Speaker calls never run prose resolution detection: their user message
+    // holds story prose, which must not reroute the scenario.
+    const resolution = callKind === "speaker" ? null : detectResolution(messages);
     const scenario = scenarioFor({ callKind, marker, resolution, messages });
     const callNumber = nextScenarioCall(scenario);
     const kindIndex = nextKindCall(scenario, callKind);
@@ -1286,7 +1378,18 @@ export async function startScriptedProvider(options = {}) {
       if (outcome === "aborted") return;
     }
 
-    const content = responseContentFor({ callKind, scenario, kindIndex, resolution, messages });
+    const content =
+      callKind === "speaker"
+        ? typeof speakerControl.replyFor === "function"
+          ? speakerControl.replyFor(messages)
+          : defaultSpeakerContent(messages)
+        : responseContentFor({ callKind, scenario, kindIndex, resolution, messages });
+    // A held speaker reply stays open until the flow releases it, so the
+    // proof can assert the Turn commits and plain prose appears first.
+    if (callKind === "speaker" && speakerControl.hold) {
+      const outcome = await waitForSpeakerRelease(response, call);
+      if (outcome === "aborted") return;
+    }
     if (content === null) {
       const status = scenario === "unknown" ? 400 : 500;
       const sent = sendJson(response, status, {
@@ -1371,6 +1474,21 @@ export async function startScriptedProvider(options = {}) {
     callsForScenario(scenario) {
       return calls.filter((call) => call.scenario === scenario).map(snapshotCall);
     },
+    // Speaker call control for the browser proof. Holding keeps speaker
+    // replies open until release; setSpeakerReply scripts the reply content.
+    holdSpeakerCalls() {
+      speakerControl.hold = true;
+    },
+    releaseSpeakerCalls() {
+      speakerControl.hold = false;
+      for (const entry of [...speakerHolds]) entry.release();
+    },
+    setSpeakerReply(replyFor) {
+      speakerControl.replyFor = typeof replyFor === "function" ? replyFor : null;
+    },
+    clearSpeakerReply() {
+      speakerControl.replyFor = null;
+    },
     summary() {
       const byScenario = {};
       const byCallKind = {};
@@ -1410,6 +1528,7 @@ export async function startScriptedProvider(options = {}) {
     },
     async close() {
       for (const entry of [...pendingDelays]) entry.cancel();
+      for (const entry of [...speakerHolds]) entry.cancel();
       for (const socket of sockets) socket.destroy();
       await new Promise((resolve) => server.close(() => resolve()));
       return true;

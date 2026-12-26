@@ -2051,8 +2051,12 @@ export async function runStoryStep(ctx) {
   assert.equal(await ui.textOf("roll-band"), expectedCheck4BandLabel, "instant act band label");
   assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "instant act can show Ideas");
 
+  // CP-9 speaker labels browser proof. A separate campaign keeps the speaker
+  // call expectations isolated from the main story campaign.
+  const speakerEvidence = await runSpeakerProofSegment(ctx, page, ui, element, provider, connection);
+
   const providerCalls = provider.getCalls();
-  const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided"];
+  const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided", "speaker"];
   assert.deepEqual(
     providerCalls.filter((call) => !knownCallKinds.includes(call.callKind)),
     [],
@@ -2061,7 +2065,7 @@ export async function runStoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening wrote the scripted Plan traits to the Campaign in one revision bump and showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn and revision with no provider call and no traits write. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act.",
+      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening wrote the scripted Plan traits to the Campaign in one revision bump and showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn and revision with no provider call and no traits write. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act. A separate Speaker Proof campaign covered speaker labels: Off by default with zero label calls on a quoted opening, the Settings connection picker and separate Save, a held label reply while the Turn committed and plain prose showed, labels with a visible You after release and no reload, click, focus, scroll, or live-region change, exactly one provider call across server and client ensure and polling, an older History Turn ensure with a stale-response guard, per-quote keyboard correction with persistence and zero model calls, neutral Not sure treatment for a hidden name with no correction choice, Off hiding stored labels and stopping calls, a persisted invalid reply that needed a manual Retry, and an unsupported quote layout that explained itself with no Retry.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle: openingTitle,
@@ -2310,6 +2314,7 @@ export async function runStoryStep(ctx) {
       })),
     },
     providerCalls: providerSummary,
+    speakerLabels: speakerEvidence,
     providerCallSequence: providerCalls.map((call) => ({
       callKind: call.callKind,
       scenario: call.scenario,
@@ -2319,4 +2324,826 @@ export async function runStoryStep(ctx) {
     screenshotChecks: ui.screenshotChecks,
     screenshots: ui.screenshots,
   };
+}
+
+// Speaker labels proof segment. It runs on its own scripted campaign inside
+// the story step so the main campaign assertions keep their call-kind
+// expectations. The segment covers the Off default, the Settings connection
+// picker and save, a held label reply while a Turn commits, late labels with
+// no reload, click, focus, scroll, or live-region change, one provider call
+// across server and client ensure and polling, keyboard correction with
+// persistence and zero model calls, hidden-name neutral treatment, older
+// History ensure with a stale-response guard, Off hiding labels and stopping
+// calls, a persisted invalid response that needs manual Retry, and an
+// unsupported quote layout with no Retry.
+function speakerCallsSince(provider, index) {
+  return provider.callsSince(index).filter((call) => call.callKind === "speaker");
+}
+
+async function captureSpeakerPageState(page, element, liveRegion) {
+  const focus = await page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    const active = root?.activeElement ?? document.activeElement;
+    return active ? (active.getAttribute?.("data-testid") ?? active.tagName) : null;
+  });
+  const scroll = await page.evaluate(() => ({
+    y: window.scrollY ?? 0,
+    top: document.scrollingElement?.scrollTop ?? 0,
+  }));
+  const live = ((await liveRegion.textContent()) ?? "").trim();
+  return { focus, scroll, live };
+}
+
+// Returns the story paragraph texts with every speaker label wrap removed, so
+// a labelled render can be compared with the plain prose capture.
+async function readStoryParagraphsWithoutLabels(page, testId) {
+  return page.evaluate((id) => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    const story = root?.querySelector(`[data-testid="${id}"]`);
+    if (!story) return null;
+    const clone = story.cloneNode(true);
+    for (const wrap of clone.querySelectorAll(".tavola-speaker-label-wrap")) wrap.remove();
+    return [...clone.querySelectorAll("p")].map((paragraph) => paragraph.textContent ?? "");
+  }, testId);
+}
+
+// Reads the live prose DOM structure: one entry per paragraph with its text,
+// its italic runs, and its element count. Unlike the clone-strip reader
+// above, this walks the real rendered DOM, so an Off display can be compared
+// against a baseline captured when the same Turn showed plain prose.
+async function readStoryDomStructure(page, testId) {
+  return page.evaluate((id) => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    const story = root?.querySelector(`[data-testid="${id}"]`);
+    if (!story) return null;
+    return [...story.querySelectorAll("p")].map((paragraph) => ({
+      text: paragraph.textContent ?? "",
+      italics: [...paragraph.querySelectorAll("em")].map((em) => em.textContent ?? ""),
+      elements: paragraph.querySelectorAll("*").length,
+    }));
+  }, testId);
+}
+
+// Reads the data-testid of the focused element inside the Tavola shadow root,
+// or null when focus sits on the document body.
+async function readFocusedTestId(page) {
+  return page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    const active = root?.activeElement ?? null;
+    if (active === null) return null;
+    return active.getAttribute?.("data-testid") ?? active.tagName;
+  });
+}
+
+async function saveSpeakerConnectionViaUi(page, element, expectedNotice) {
+  await element.locator('[data-testid="settings-save-speaker"]').click();
+  const notice = element.locator('[data-testid="settings-speaker-save-notice"]');
+  await notice.filter({ hasText: expectedNotice }).waitFor({ timeout: 15_000 });
+}
+
+async function enableSpeakerConnectionViaUi(page, element, connection) {
+  await browserProof.openCampaignTab(page, "settings");
+  await browserProof.selectSettingsSpeakerConnectionViaUi(page, connection.displayName);
+  await saveSpeakerConnectionViaUi(page, element, "Speaker labels connection saved.");
+  const current = element.locator('[data-testid="settings-speaker-current"]');
+  await current.filter({ hasText: SCRIPTED_MODEL_ID }).waitFor({ timeout: 10_000 });
+}
+
+async function disableSpeakerConnectionViaUi(page, element) {
+  await browserProof.openCampaignTab(page, "settings");
+  await element.locator('[data-testid="settings-speaker-off"]').click();
+  const staged = element.locator('[data-testid="settings-speaker-notice"]');
+  await staged
+    .filter({ hasText: "Speaker labels Off selected. Select Save speaker connection to keep it." })
+    .waitFor({ timeout: 15_000 });
+  await saveSpeakerConnectionViaUi(page, element, "Speaker labels turned off.");
+  const current = element.locator('[data-testid="settings-speaker-current"]');
+  await current.filter({ hasText: "Off" }).waitFor({ timeout: 10_000 });
+}
+
+async function runSpeakerProofSegment(ctx, page, ui, element, provider, connection) {
+  const liveRegion = element.locator('.tavola-sr[role="status"]');
+  const evidence = {};
+
+  // A fresh campaign keeps speaker call expectations isolated from the main
+  // story campaign. Speaker labels stay Off by default.
+  await browserProof.backToCampaigns(page);
+  await browserProof.newCampaignViaUi(page);
+  const speakerTitle = "Speaker Proof";
+  await browserProof.fillSetupFields(page, {
+    title: speakerTitle,
+    premise: `A fogbound harbor waits for the last ferry of the evening. ${SCRIPTED_MARKERS.opening}`,
+    tone: "tense and hopeful",
+    writingDirections: "Keep the pace quick and use the harbor details.",
+    playerName: "Mara",
+    playerDescription: "A ferry pilot with a brass harbor key and a steady hand.",
+    contentBoundaries: "Stormbound harbor mystery.",
+    storyPitch:
+      "A fogbound harbor waits for the last ferry of the evening. Follow the harbor warden and the lock keeper before the tide floods the lower streets.",
+  });
+  const picked = await browserProof.selectConnectionViaUi(page, connection.displayName);
+  assert.equal(picked.connectionText, SCRIPTED_MODEL_ID, "speaker campaign Connection model");
+  const callsBeforeCampaign = provider.totalCalls();
+  const started = await browserProof.startTypedCampaignViaUi(page);
+  const campaignId = started.createBody.campaign.id;
+  const openingTurnId = started.openingBody.turnId;
+  await browserProof.waitForPlay(page);
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === openingTurnId && detail.progress?.inflightJobId === null,
+    "speaker campaign opening head",
+  );
+  const openingCalls = provider.callsSince(callsBeforeCampaign);
+  assertScriptedCallKinds(openingCalls, ["plan", "narrator", "records"], "speaker campaign opening");
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeCampaign).length,
+    0,
+    "Off default made zero speaker calls on the quoted opening",
+  );
+  assert.equal(
+    await element.locator('[data-testid="speaker-label-q1"]').count(),
+    0,
+    "Off default shows no speaker labels",
+  );
+  // Baseline plain-prose DOM structure for the opening Turn, captured while
+  // labels have never been shown for it.
+  const openingPlainStructure = await readStoryDomStructure(page, "story");
+  evidence.campaignId = campaignId;
+  evidence.openingTurnId = openingTurnId;
+
+  // The Settings row shows Off, never Same as Narrator.
+  await browserProof.openCampaignTab(page, "settings");
+  assert.equal(
+    await ui.textOf("settings-speaker-current"),
+    "Off",
+    "speaker labels default to Off in Settings",
+  );
+  const speakerSectionText = await page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const section = host?.shadowRoot?.querySelector('[aria-labelledby="tavola-settings-speaker-heading"]');
+    return section ? (section.textContent ?? "") : null;
+  });
+  assert.ok(speakerSectionText !== null, "speaker labels Settings section exists");
+  assert.ok(
+    !speakerSectionText.includes("Same as Narrator"),
+    "speaker labels row never shows Same as Narrator",
+  );
+
+  // Hold speaker replies and script the opening turn reply: a known NPC, a
+  // hidden NPC, and a narration quote. Enabling happens on the Settings tab,
+  // where no Turn is displayed, so no ensure fires yet.
+  provider.holdSpeakerCalls();
+  provider.setSpeakerReply((messages) => {
+    const user = messages.find((message) => message.role === "user")?.content ?? "";
+    const lines = [];
+    for (const match of user.matchAll(/\u27E6q(\d+)\u27E7/gu)) {
+      const q = Number(match[1]);
+      const speaker = q === 1 ? "npc:1" : q === 2 ? "npc:4" : "narration";
+      lines.push(`q${q}: ${speaker}, neutral`);
+    }
+    return lines.join("\n");
+  });
+  await enableSpeakerConnectionViaUi(page, element, connection);
+
+  // Displaying the quoted opening Turn starts one held ensure. Plain prose
+  // shows while the label reply is held open. The baseline is captured before
+  // the tab switch because the ensure fires as soon as the Turn displays.
+  const callsBeforeOpeningLabels = provider.totalCalls();
+  await browserProof.openCampaignTab(page, "play");
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () => speakerCallsSince(provider, callsBeforeOpeningLabels).length === 1,
+    15_000,
+    "opening Turn ensure started one held speaker call",
+  );
+  const heldOpeningCalls = speakerCallsSince(provider, callsBeforeOpeningLabels);
+  assert.equal(heldOpeningCalls[0].outcome, "pending", "opening speaker call is held open");
+  assert.equal(
+    await element.locator('[data-testid="speaker-label-q1"]').count(),
+    0,
+    "held labels show plain prose first",
+  );
+  await element.locator('[data-testid="play-running"]').waitFor({ state: "hidden", timeout: 15_000 });
+  await page.evaluate(() => {
+    window.__speakerProofMarker = "kept";
+  });
+  // Park focus on the document body so the late-label comparison starts from
+  // a known focus state.
+  await page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const active = host?.shadowRoot?.activeElement ?? document.activeElement;
+    if (active && typeof active.blur === "function") active.blur();
+  });
+  const beforeOpeningRelease = await captureSpeakerPageState(page, element, liveRegion);
+  const proseBeforeOpeningLabels = await readStoryParagraphsWithoutLabels(page, "story");
+  provider.releaseSpeakerCalls();
+  const openingLabelQ1 = element.locator('[data-testid="speaker-label-q1"]');
+  await openingLabelQ1.waitFor({ state: "visible", timeout: 20_000 });
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="speaker-label-q3"]').count()) === 1,
+    15_000,
+    "all opening labels arrived",
+  );
+  assert.equal(
+    ((await openingLabelQ1.textContent()) ?? "").trim(),
+    "Nerissa Vale",
+    "known NPC label shows the plain name",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q2"]').textContent()) ?? "").trim(),
+    "Not sure",
+    "hidden NPC attribution renders as neutral Not sure",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q3"]').textContent()) ?? "").trim(),
+    "Not spoken",
+    "narration quote renders as Not spoken",
+  );
+  const afterOpeningRelease = await captureSpeakerPageState(page, element, liveRegion);
+  assert.equal(
+    await page.evaluate(() => window.__speakerProofMarker === "kept"),
+    true,
+    "late labels arrived without a reload",
+  );
+  assert.deepEqual(afterOpeningRelease.focus, beforeOpeningRelease.focus, "late labels moved no focus");
+  assert.deepEqual(afterOpeningRelease.scroll, beforeOpeningRelease.scroll, "late labels moved no scroll");
+  assert.equal(
+    afterOpeningRelease.live,
+    beforeOpeningRelease.live,
+    "late labels made no live-region announcement",
+  );
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeOpeningLabels).length,
+    1,
+    "server ensure, client ensure, and polling deduped to one speaker call",
+  );
+  assert.deepEqual(
+    await readStoryParagraphsWithoutLabels(page, "story"),
+    proseBeforeOpeningLabels,
+    "labels added no prose change on the opening Turn",
+  );
+  const storyTextWithLabels = await element.locator('[data-testid="story"]').textContent();
+  assert.ok(
+    !storyTextWithLabels.includes("Hooded stranger"),
+    "hidden NPC name never appears in the story labels",
+  );
+  assert.ok(!storyTextWithLabels.includes("npc:"), "no raw NPC id appears in the story labels");
+
+  // The hidden NPC is never offered as a correction choice. Choices open from
+  // the label button by keyboard.
+  const openingLabelQ2 = element.locator('[data-testid="speaker-label-q2"]');
+  await openingLabelQ2.focus();
+  await page.keyboard.press("Enter");
+  const openingChoices = element.locator('[data-testid="speaker-choices-q2"]');
+  await openingChoices.waitFor({ state: "visible", timeout: 10_000 });
+  const choiceLabels = await openingChoices.locator("button").allTextContents();
+  assert.deepEqual(
+    choiceLabels.map((label) => label.trim()),
+    ["You", "Nerissa Vale", "Bram Ostrin", "Tessa Quill", "Not sure", "Not spoken"],
+    "correction choices offer You, known candidates, Not sure, and Not spoken",
+  );
+  assert.ok(
+    !choiceLabels.some((label) => label.includes("Hooded stranger")),
+    "hidden NPC is never offered as a correction choice",
+  );
+  await openingLabelQ2.focus();
+  await page.keyboard.press("Enter");
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="speaker-choices-q2"]').count()) === 0,
+    10_000,
+    "choice row closes",
+  );
+  evidence.openingLabels = { q1: "Nerissa Vale", q2: "Not sure", q3: "Not spoken" };
+
+  // A new act commits while its label reply is held open. Plain prose appears
+  // first; releasing the reply brings labels with a visible You and no reload,
+  // click, focus, scroll, or live-region change.
+  provider.holdSpeakerCalls();
+  provider.setSpeakerReply((messages) => {
+    const user = messages.find((message) => message.role === "user")?.content ?? "";
+    const lines = [];
+    for (const match of user.matchAll(/\u27E6q(\d+)\u27E7/gu)) {
+      const q = Number(match[1]);
+      lines.push(`q${q}: ${q === 1 ? "npc:2" : "you"}, neutral`);
+    }
+    return lines.join("\n");
+  });
+  const callsBeforeHeldAct = provider.totalCalls();
+  const heldActText = `Ask the ferryman about the crossing. ${SCRIPTED_MARKERS.speakerAct}`;
+  const heldActUi = await browserProof.sendActViaUi(page, { kind: "do", text: heldActText });
+  const heldActTurnId = heldActUi.body.turnId;
+  await browserProof.waitForPlayAction(page, heldActText, 40_000);
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === heldActTurnId && detail.progress?.inflightJobId === null,
+    "held act head",
+  );
+  await waitForCondition(
+    async () => speakerCallsSince(provider, callsBeforeHeldAct).length === 1,
+    15_000,
+    "held act started one speaker call",
+  );
+  const heldActCalls = provider.callsSince(callsBeforeHeldAct);
+  assert.deepEqual(
+    heldActCalls.map((call) => call.callKind),
+    ["decision", "narrator", "records", "speaker"],
+    "held act provider call sequence",
+  );
+  assert.deepEqual(
+    heldActCalls.slice(0, 3).map((call) => call.outcome),
+    ["completed", "completed", "completed"],
+    "held act story calls completed while the speaker call is held",
+  );
+  assert.equal(
+    heldActCalls[3].outcome,
+    "pending",
+    "act speaker call is held open while the Turn is committed",
+  );
+  assert.equal(
+    await element.locator('[data-testid="speaker-label-q1"]').count(),
+    0,
+    "held act labels show plain prose first",
+  );
+  await element.locator('[data-testid="play-running"]').waitFor({ state: "hidden", timeout: 15_000 });
+  await page.evaluate(() => {
+    window.__speakerProofMarker = "kept";
+  });
+  await page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const active = host?.shadowRoot?.activeElement ?? document.activeElement;
+    if (active && typeof active.blur === "function") active.blur();
+  });
+  const beforeActRelease = await captureSpeakerPageState(page, element, liveRegion);
+  const proseBeforeActLabels = await readStoryParagraphsWithoutLabels(page, "story");
+  provider.releaseSpeakerCalls();
+  const actLabelQ1 = element.locator('[data-testid="speaker-label-q1"]');
+  await actLabelQ1.waitFor({ state: "visible", timeout: 20_000 });
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="speaker-label-q2"]').count()) === 1,
+    15_000,
+    "both act labels arrived",
+  );
+  assert.equal(
+    ((await actLabelQ1.textContent()) ?? "").trim(),
+    "Bram Ostrin",
+    "act label q1 shows the known NPC name",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q2"]').textContent()) ?? "").trim(),
+    "You",
+    "act label q2 shows the visible You label",
+  );
+  const afterActRelease = await captureSpeakerPageState(page, element, liveRegion);
+  assert.equal(
+    await page.evaluate(() => window.__speakerProofMarker === "kept"),
+    true,
+    "act labels arrived without a reload",
+  );
+  assert.deepEqual(afterActRelease.focus, beforeActRelease.focus, "act labels moved no focus");
+  assert.deepEqual(afterActRelease.scroll, beforeActRelease.scroll, "act labels moved no scroll");
+  assert.equal(afterActRelease.live, beforeActRelease.live, "act labels made no live-region announcement");
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeHeldAct).length,
+    1,
+    "act labels deduped to one speaker call across ensure and polling",
+  );
+  assert.deepEqual(
+    await readStoryParagraphsWithoutLabels(page, "story"),
+    proseBeforeActLabels,
+    "labels added no prose change on the act Turn",
+  );
+  evidence.heldActTurnId = heldActTurnId;
+
+  // Keyboard correction on the head Turn: q2 changes from You to Not sure,
+  // the other quote keeps its label, no model call runs, and the explicit
+  // correction announces politely.
+  const callsBeforeCorrection = provider.totalCalls();
+  const actLabelQ2 = element.locator('[data-testid="speaker-label-q2"]');
+  await actLabelQ2.focus();
+  await page.keyboard.press("Enter");
+  const actChoices = element.locator('[data-testid="speaker-choices-q2"]');
+  await actChoices.waitFor({ state: "visible", timeout: 10_000 });
+  const correctChoice = element.locator('[data-testid="speaker-choice-q2-unknown"]');
+  await correctChoice.focus();
+  await page.keyboard.press("Enter");
+  await waitForCondition(
+    async () =>
+      ((await element.locator('[data-testid="speaker-label-q2"]').textContent()) ?? "").trim() === "Not sure",
+    15_000,
+    "corrected label shows Not sure",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q1"]').textContent()) ?? "").trim(),
+    "Bram Ostrin",
+    "correction changed only the targeted quote",
+  );
+  assert.equal(speakerCallsSince(provider, callsBeforeCorrection).length, 0, "correction made no model call");
+  await waitForCondition(
+    async () => ((await liveRegion.textContent()) ?? "").includes("Speaker label updated."),
+    10_000,
+    "explicit correction announced politely",
+  );
+  // Focus returns to the corrected label when the correction settles.
+  await waitForCondition(
+    async () => (await readFocusedTestId(page)) === "speaker-label-q2",
+    10_000,
+    "focus returned to the corrected label after success",
+  );
+
+  // A failed correction keeps the old label, shows a local error for the
+  // targeted quote, and returns focus to the label. The proof fails one
+  // PATCH at the browser route level without changing production behavior.
+  const failHandler = async (route) => {
+    if (route.request().method() === "PATCH") {
+      await page.unroute("**/turns/*/speaker-labels", failHandler);
+      await route.abort();
+    } else {
+      await route.continue();
+    }
+  };
+  await page.route("**/turns/*/speaker-labels", failHandler);
+  const failLabelQ1 = element.locator('[data-testid="speaker-label-q1"]');
+  await failLabelQ1.focus();
+  await page.keyboard.press("Enter");
+  const failChoices = element.locator('[data-testid="speaker-choices-q1"]');
+  await failChoices.waitFor({ state: "visible", timeout: 10_000 });
+  const failChoice = element.locator('[data-testid="speaker-choice-q1-you"]');
+  await failChoice.focus();
+  await page.keyboard.press("Enter");
+  const errorQ1 = element.locator('[data-testid="speaker-error-q1"]');
+  await errorQ1.waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q1"]').textContent()) ?? "").trim(),
+    "Bram Ostrin",
+    "failed correction keeps the old label",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q2"]').textContent()) ?? "").trim(),
+    "Not sure",
+    "failed correction leaves the other quote untouched",
+  );
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeCorrection).length,
+    0,
+    "failed correction made no model call",
+  );
+  await waitForCondition(
+    async () => (await readFocusedTestId(page)) === "speaker-label-q1",
+    10_000,
+    "focus returned to the label after a failed correction",
+  );
+
+  // Reload: the correction persists from the server and the stored ready
+  // labels need no new speaker call.
+  await browserProof.reloadTavola(page);
+  await browserProof.waitForPlay(page);
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
+  await waitForCondition(
+    async () =>
+      ((await element.locator('[data-testid="speaker-label-q2"]').textContent()) ?? "").trim() === "Not sure",
+    20_000,
+    "corrected label persisted after reload",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q1"]').textContent()) ?? "").trim(),
+    "Bram Ostrin",
+    "other label persisted after reload",
+  );
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeCorrection).length,
+    0,
+    "reload with stored ready labels made no speaker call",
+  );
+  evidence.correctedActTurnId = heldActTurnId;
+
+  // Older History Turn ensure with a stale-response guard. A new act commits
+  // while speaker labels are Off, so it stays unlabelled. Re-enabling and
+  // selecting it in History starts one held call; switching the selection
+  // before the release must keep the late labels off the newly selected Turn.
+  await disableSpeakerConnectionViaUi(page, element);
+  await browserProof.openCampaignTab(page, "play");
+  const callsBeforeOffAct = provider.totalCalls();
+  const offActText = `Check the ferry rope before boarding. ${SCRIPTED_MARKERS.speakerAct}`;
+  const offActUi = await browserProof.sendActViaUi(page, { kind: "do", text: offActText });
+  const offActTurnId = offActUi.body.turnId;
+  await browserProof.waitForPlayAction(page, offActText, 40_000);
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === offActTurnId && detail.progress?.inflightJobId === null,
+    "off act head",
+  );
+  assert.equal(speakerCallsSince(provider, callsBeforeOffAct).length, 0, "Off act made no speaker call");
+  assert.equal(
+    await element.locator('[data-testid="speaker-label-q1"]').count(),
+    0,
+    "Off act shows no labels",
+  );
+  // Baseline plain-prose DOM structure for this Turn, captured while it
+  // displays with labels Off before any label call runs for it.
+  const offActPlainStructure = await readStoryDomStructure(page, "story");
+
+  provider.holdSpeakerCalls();
+  provider.setSpeakerReply((messages) => {
+    const user = messages.find((message) => message.role === "user")?.content ?? "";
+    const lines = [];
+    for (const match of user.matchAll(/\u27E6q(\d+)\u27E7/gu)) {
+      const q = Number(match[1]);
+      lines.push(`q${q}: ${q === 1 ? "you" : "npc:2"}, neutral`);
+    }
+    return lines.join("\n");
+  });
+  await enableSpeakerConnectionViaUi(page, element, connection);
+  // History auto-selects the head Turn on mount, so the baseline is captured
+  // before the tab switch: the auto-selected ensure starts the held call.
+  const callsBeforeHistoryEnsure = provider.totalCalls();
+  await browserProof.openCampaignTab(page, "history");
+  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+  await element.locator('[data-testid="history-turn-story"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.ok(
+    ((await element.locator('[data-testid="history-turn-story"]').textContent()) ?? "").includes(
+      "Last crossing",
+    ),
+    "History auto-selected the unlabelled head Turn",
+  );
+  await waitForCondition(
+    async () => speakerCallsSince(provider, callsBeforeHistoryEnsure).length === 1,
+    15_000,
+    "History ensure started one held speaker call for the older Turn",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]').count(),
+    0,
+    "held History labels show plain prose first",
+  );
+
+  // GET status never starts model work, even while a call is held.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const status = await ctx.api(
+      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(offActTurnId)}/speaker-labels`,
+    );
+    assert.equal(status.status, 200, "speaker status GET status");
+    assert.equal(status.json?.labels?.status, "pending", "speaker status GET reports pending");
+  }
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeHistoryEnsure).length,
+    1,
+    "status GETs started no speaker call",
+  );
+
+  // Switch the selection before releasing. The late labels must not appear on
+  // the newly selected Turn.
+  await element.locator(`[data-testid="history-entry-${openingTurnId}"]`).first().click();
+  await waitForCondition(
+    async () =>
+      (await element
+        .locator('[data-testid="history-turn-story"] [data-testid="speaker-label-q3"]')
+        .count()) === 1,
+    15_000,
+    "opening Turn shows its stored labels in History",
+  );
+  assert.equal(
+    (
+      (await element
+        .locator('[data-testid="history-turn-story"] [data-testid="speaker-label-q1"]')
+        .textContent()) ?? ""
+    ).trim(),
+    "Nerissa Vale",
+    "opening Turn keeps its own stored labels",
+  );
+  provider.releaseSpeakerCalls();
+  await waitForCondition(
+    async () => {
+      const status = await ctx.api(
+        `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(offActTurnId)}/speaker-labels`,
+      );
+      return status.json?.labels?.status === "ready";
+    },
+    15_000,
+    "released History call stored the older Turn labels",
+  );
+  await delay(2_500);
+  assert.equal(
+    await element.locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]').count(),
+    3,
+    "late labels for the older Turn never leaked onto the selected Turn",
+  );
+  assert.equal(
+    (
+      (await element
+        .locator('[data-testid="history-turn-story"] [data-testid="speaker-label-q1"]')
+        .textContent()) ?? ""
+    ).trim(),
+    "Nerissa Vale",
+    "selected Turn still shows its own labels after the late arrival",
+  );
+
+  // Re-selecting the older Turn shows its stored labels immediately with no
+  // new call.
+  const callsBeforeReselect = provider.totalCalls();
+  await element.locator(`[data-testid="history-entry-${offActTurnId}"]`).first().click();
+  await waitForCondition(
+    async () =>
+      (await element
+        .locator('[data-testid="history-turn-story"] [data-testid="speaker-label-q2"]')
+        .count()) === 1,
+    15_000,
+    "re-selected Turn shows its stored labels",
+  );
+  assert.equal(
+    (
+      (await element
+        .locator('[data-testid="history-turn-story"] [data-testid="speaker-label-q1"]')
+        .textContent()) ?? ""
+    ).trim(),
+    "You",
+    "re-selected Turn shows its own stored q1 label",
+  );
+  assert.equal(
+    (
+      (await element
+        .locator('[data-testid="history-turn-story"] [data-testid="speaker-label-q2"]')
+        .textContent()) ?? ""
+    ).trim(),
+    "Bram Ostrin",
+    "re-selected Turn shows its own stored q2 label",
+  );
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeReselect).length,
+    0,
+    "re-selecting a labelled Turn made no speaker call",
+  );
+  evidence.historyStaleGuardTurnId = offActTurnId;
+
+  // Off hides stored labels immediately and stops new calls.
+  await disableSpeakerConnectionViaUi(page, element);
+  await browserProof.openCampaignTab(page, "play");
+  const callsBeforeOffDisplay = provider.totalCalls();
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="speaker-label-q1"]').count()) === 0,
+    10_000,
+    "Off hid the labels on the Play head Turn",
+  );
+  assert.ok(
+    ((await element.locator('[data-testid="story"]').textContent()) ?? "").includes("Last crossing"),
+    "Off keeps the plain prose readable",
+  );
+  // The live unlabelled DOM matches the baseline captured when this Turn
+  // showed plain prose before any label call ran for it.
+  assert.deepEqual(
+    await readStoryDomStructure(page, "story"),
+    offActPlainStructure,
+    "Off restores the exact unlabelled prose DOM on the Play head Turn",
+  );
+  await browserProof.openCampaignTab(page, "history");
+  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+  await element.locator(`[data-testid="history-entry-${openingTurnId}"]`).first().click();
+  await element.locator('[data-testid="history-turn-story"]').waitFor({ state: "visible", timeout: 15_000 });
+  await delay(1_500);
+  assert.equal(
+    await element.locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]').count(),
+    0,
+    "Off hides stored labels in History too",
+  );
+  assert.deepEqual(
+    await readStoryDomStructure(page, "history-turn-story"),
+    openingPlainStructure,
+    "Off restores the exact unlabelled prose DOM in History",
+  );
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeOffDisplay).length,
+    0,
+    "Off display made no speaker call",
+  );
+
+  // A persisted invalid response needs a manual Retry. The reply script
+  // returns invalid lines once, then a valid reply for the explicit Retry.
+  await enableSpeakerConnectionViaUi(page, element, connection);
+  await browserProof.openCampaignTab(page, "play");
+  provider.setSpeakerReply(() => "this is not a valid label reply");
+  const callsBeforeInvalidAct = provider.totalCalls();
+  const invalidActText = `Signal the ferryman for the crossing. ${SCRIPTED_MARKERS.speakerAct}`;
+  const invalidActUi = await browserProof.sendActViaUi(page, { kind: "do", text: invalidActText });
+  const invalidActTurnId = invalidActUi.body.turnId;
+  await browserProof.waitForPlayAction(page, invalidActText, 40_000);
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === invalidActTurnId && detail.progress?.inflightJobId === null,
+    "invalid act head",
+  );
+  const invalidNote = element.locator('[data-testid="play-speaker-note"]');
+  await invalidNote.waitFor({ state: "visible", timeout: 20_000 });
+  assert.ok(
+    ((await invalidNote.textContent()) ?? "").includes("model reply"),
+    "persisted invalid response shows its note",
+  );
+  const retryButton = element.locator('[data-testid="play-speaker-retry"]');
+  await retryButton.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeInvalidAct).length,
+    1,
+    "invalid reply spent exactly one speaker call",
+  );
+  assert.equal(
+    await element.locator('[data-testid="speaker-label-q1"]').count(),
+    0,
+    "failed labels show plain prose",
+  );
+
+  // Reload does not auto-retry the persisted failure.
+  await browserProof.reloadTavola(page);
+  await browserProof.waitForPlay(page);
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
+  await retryButton.waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeInvalidAct).length,
+    1,
+    "reload did not auto-retry the persisted failure",
+  );
+
+  // The explicit Retry starts exactly one new attempt and labels appear.
+  provider.setSpeakerReply((messages) => {
+    const user = messages.find((message) => message.role === "user")?.content ?? "";
+    const lines = [];
+    for (const match of user.matchAll(/\u27E6q(\d+)\u27E7/gu)) {
+      const q = Number(match[1]);
+      lines.push(`q${q}: ${q === 1 ? "npc:1" : "you"}, neutral`);
+    }
+    return lines.join("\n");
+  });
+  const callsBeforeRetry = provider.totalCalls();
+  await retryButton.click();
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="speaker-label-q2"]').count()) === 1,
+    20_000,
+    "Retry delivered labels",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q1"]').textContent()) ?? "").trim(),
+    "Nerissa Vale",
+    "Retry labels show the known NPC name",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="speaker-label-q2"]').textContent()) ?? "").trim(),
+    "You",
+    "Retry labels show the visible You label",
+  );
+  assert.equal(
+    speakerCallsSince(provider, callsBeforeRetry).length,
+    1,
+    "manual Retry started exactly one new speaker call",
+  );
+  evidence.retryTurnId = invalidActTurnId;
+
+  // An unsupported quote layout explains itself and offers no Retry. The scan
+  // fails before any slot or provider call.
+  const callsBeforeUnsupportedAct = provider.totalCalls();
+  const unsupportedActText = `Read the harbor sign. ${SCRIPTED_MARKERS.speakerUnsupported}`;
+  const unsupportedActUi = await browserProof.sendActViaUi(page, {
+    kind: "do",
+    text: unsupportedActText,
+  });
+  const unsupportedActTurnId = unsupportedActUi.body.turnId;
+  await browserProof.waitForPlayAction(page, unsupportedActText, 40_000);
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === unsupportedActTurnId && detail.progress?.inflightJobId === null,
+    "unsupported act head",
+  );
+  const unsupportedCalls = provider.callsSince(callsBeforeUnsupportedAct);
+  assertScriptedCallKinds(unsupportedCalls, ["decision", "narrator", "records"], "unsupported quote act");
+  const unsupportedNote = element.locator('[data-testid="play-speaker-note"]');
+  await unsupportedNote.waitFor({ state: "visible", timeout: 20_000 });
+  assert.ok(
+    ((await unsupportedNote.textContent()) ?? "").includes("quote layout"),
+    "unsupported quote layout explains itself",
+  );
+  assert.equal(
+    await element.locator('[data-testid="play-speaker-retry"]').count(),
+    0,
+    "unsupported quote layout offers no Retry",
+  );
+  assert.ok(
+    ((await element.locator('[data-testid="story"]').textContent()) ?? "").includes("harbor sign"),
+    "unsupported quote layout keeps the prose readable",
+  );
+  evidence.unsupportedTurnId = unsupportedActTurnId;
+
+  provider.clearSpeakerReply();
+  provider.releaseSpeakerCalls();
+  return evidence;
 }

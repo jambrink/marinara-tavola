@@ -23,6 +23,10 @@ import {
   type CampaignState,
   type MappedError,
   type OpeningStartPayload,
+  type PublicSpeakerLabelStatus,
+  type PublicSpeakerLabelView,
+  type PublicSpeakerQuoteView,
+  type SpeakerLabelsResponse,
 } from "./pure.ts";
 
 const API_BASE = "/api/tavola";
@@ -1058,6 +1062,122 @@ export async function patchTurnFeedback(
     signal,
   });
   return parseTurnFeedbackResponse(payload);
+}
+
+export type {
+  PublicSpeakerLabelStatus,
+  PublicSpeakerQuoteView,
+  PublicSpeakerLabelView,
+  SpeakerLabelsResponse,
+} from "./pure.ts";
+
+const SPEAKER_LABEL_STATUSES: readonly string[] = ["off", "idle", "pending", "ready", "failed"];
+const SPEAKER_LABEL_REASONS: readonly string[] = ["unsupported_quotes", "transient", "annotations_full"];
+const SPEAKER_FAILURE_CODES: readonly string[] = ["invalid_response", "prompt_capacity"];
+
+// Light structural guard for the label payload. The server validates the
+// stored shape; the client only checks that the response can be rendered.
+export function parseSpeakerLabelsResponse(payload: unknown): SpeakerLabelsResponse {
+  const invalid = () => new TavolaApiError(clientError("The speaker labels response was not valid."));
+  if (typeof payload !== "object" || payload === null) throw invalid();
+  const record = payload as Record<string, unknown>;
+  if (typeof record.turnId !== "string" || record.turnId.length === 0) throw invalid();
+  const labels = record.labels;
+  if (typeof labels !== "object" || labels === null) throw invalid();
+  const view = labels as Record<string, unknown>;
+  if (typeof view.status !== "string" || !SPEAKER_LABEL_STATUSES.includes(view.status)) {
+    throw invalid();
+  }
+  if (!Array.isArray(view.quotes)) throw invalid();
+  const quotes: PublicSpeakerQuoteView[] = [];
+  for (const rawQuote of view.quotes) {
+    if (typeof rawQuote !== "object" || rawQuote === null) throw invalid();
+    const quote = rawQuote as Record<string, unknown>;
+    if (typeof quote.q !== "number" || !Number.isInteger(quote.q) || quote.q < 1) throw invalid();
+    if (typeof quote.speaker !== "string" || quote.speaker.length === 0) throw invalid();
+    quotes.push({ q: quote.q, speaker: quote.speaker });
+  }
+  const reason = view.reason;
+  if (reason !== null && (typeof reason !== "string" || !SPEAKER_LABEL_REASONS.includes(reason))) {
+    throw invalid();
+  }
+  const failureCode = view.failureCode;
+  if (
+    failureCode !== null &&
+    (typeof failureCode !== "string" || !SPEAKER_FAILURE_CODES.includes(failureCode))
+  ) {
+    throw invalid();
+  }
+  if (typeof view.retryAvailable !== "boolean" || typeof view.busy !== "boolean") throw invalid();
+  return {
+    turnId: record.turnId,
+    labels: {
+      status: view.status as PublicSpeakerLabelStatus,
+      quotes,
+      reason: reason as PublicSpeakerLabelView["reason"],
+      failureCode: failureCode as PublicSpeakerLabelView["failureCode"],
+      retryAvailable: view.retryAvailable,
+      busy: view.busy,
+    },
+  };
+}
+
+function speakerLabelsPath(campaignId: string, turnId: string): string {
+  return `/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}/speaker-labels`;
+}
+
+// GET status. Never starts model work.
+export async function getTurnSpeakerLabels(
+  campaignId: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<SpeakerLabelsResponse> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: speakerLabelsPath(campaignId, turnId),
+    signal,
+  });
+  return parseSpeakerLabelsResponse(payload);
+}
+
+// POST ensure. Idempotent; returns the current view. retry: true is the
+// explicit Retry speaker labels action for a persisted failure.
+export async function ensureTurnSpeakerLabels(
+  campaignId: string,
+  turnId: string,
+  options: { retry?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<SpeakerLabelsResponse> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `${speakerLabelsPath(campaignId, turnId)}/ensure`,
+    body: options.retry === true ? { retry: true } : {},
+    signal,
+  });
+  return parseSpeakerLabelsResponse(payload);
+}
+
+export interface SpeakerLabelCorrectionInput {
+  q: number;
+  speaker: string;
+}
+
+// PATCH correction. Makes no model call. An Off response (labels.status
+// "off") means the correction was not saved; callers must not show a success
+// update for it.
+export async function correctTurnSpeakerLabel(
+  campaignId: string,
+  turnId: string,
+  input: SpeakerLabelCorrectionInput,
+  signal?: AbortSignal,
+): Promise<SpeakerLabelsResponse> {
+  const payload = await requestJson<unknown>({
+    method: "PATCH",
+    path: speakerLabelsPath(campaignId, turnId),
+    body: input,
+    signal,
+  });
+  return parseSpeakerLabelsResponse(payload);
 }
 
 export function getJob(jobId: string, signal?: AbortSignal): Promise<OpeningJobView> {

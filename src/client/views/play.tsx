@@ -27,6 +27,7 @@ import {
   applyPendingFieldChange,
   applyPendingPlanConnectionChange,
   applyPendingRecordsConnectionChange,
+  applyPendingSpeakerConnectionChange,
   applyPendingStoreRawOutputChange,
   campaignStateLabel,
   cancelBlockedError,
@@ -39,11 +40,13 @@ import {
   clearPendingFieldEdits,
   clearPendingPlanConnectionEdits,
   clearPendingRecordsConnectionEdits,
+  clearPendingSpeakerConnectionEdits,
   clearPendingStoreRawOutputEdit,
   clearSavedConnectionEdit,
   clearSavedFieldEdits,
   clearSavedPlanConnectionEdit,
   clearSavedRecordsConnectionEdit,
+  clearSavedSpeakerConnectionEdit,
   clearSavedStoreRawOutputEdit,
   clipText,
   clientError,
@@ -129,7 +132,9 @@ import { CampaignView, type CampaignTab } from "./campaign.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { SettingsView } from "./settings.tsx";
 import { TurnNotesControl } from "./turn-notes.tsx";
-import { ErrorBox, StoryProse, useConnectionModel } from "./shared.tsx";
+import { ErrorBox, SpeakerLabelStatus, StoryProse, useConnectionModel } from "./shared.tsx";
+import type { StoryProseSpeakerLabels } from "./shared.tsx";
+import { useSpeakerLabels } from "./use-speaker-labels.ts";
 import { ROUTE_ERROR_CODES } from "../../core/codes.ts";
 
 function WaitingDetails({
@@ -345,6 +350,7 @@ export function PlayView({
   const [settingsSavingConnection, setSettingsSavingConnection] = useState(false);
   const [settingsSavingPlanning, setSettingsSavingPlanning] = useState(false);
   const [settingsSavingRecords, setSettingsSavingRecords] = useState(false);
+  const [settingsSavingSpeaker, setSettingsSavingSpeaker] = useState(false);
   const [settingsSavingStoreRawOutput, setSettingsSavingStoreRawOutput] = useState(false);
   const [detailStatus, setDetailStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState<MappedError | null>(null);
@@ -1932,6 +1938,28 @@ export function PlayView({
 
   const elapsedMs = job ? elapsedMsForJob(job, nowMs, jobSyncedAt) : 0;
   const turn = detail?.headTurn ?? null;
+  // Speaker labels run for the displayed head Turn on the Play tab only. The
+  // hook is called unconditionally; it no-ops when the tab is inactive, the
+  // feature is Off, or there is no prose Turn.
+  const speakerLabels = useSpeakerLabels({
+    campaignId,
+    turn,
+    speakerConnectionId: detail?.campaign?.speakerConnectionId ?? null,
+    active: campaignTab === "play",
+    onAnnounce,
+  });
+  const speakerProseLabels: StoryProseSpeakerLabels | null =
+    speakerLabels.view?.status === "ready" && speakerLabels.quotes.length > 0
+      ? {
+          quotes: speakerLabels.quotes.map((quote) => ({
+            q: quote.q,
+            label: quote.label,
+            choices: speakerLabels.choices,
+          })),
+          correction: speakerLabels.correction,
+          onCorrect: speakerLabels.correct,
+        }
+      : null;
   const pendingCheck = turn?.stateAfter.pendingCheck ?? null;
   const showIdeas = turn
     ? ideasControlVisible({ turnKind: turn.kind, pendingCheckPresent: pendingCheck !== null })
@@ -2366,6 +2394,7 @@ export function PlayView({
       campaignId={campaignId}
       campaignState={detail.state}
       campaignRevision={detail.revision}
+      speakerConnectionId={detail.campaign?.speakerConnectionId ?? null}
       headTurnId={detail.progress?.headTurnId ?? null}
       headRequestId={detail.progress?.headRequestId ?? null}
       historyEpoch={historyEpoch}
@@ -2395,11 +2424,13 @@ export function PlayView({
       savingConnection={settingsSavingConnection}
       savingPlanning={settingsSavingPlanning}
       savingRecords={settingsSavingRecords}
+      savingSpeaker={settingsSavingSpeaker}
       savingStoreRawOutput={settingsSavingStoreRawOutput}
       onSavingFieldsChange={setSettingsSavingFields}
       onSavingConnectionChange={setSettingsSavingConnection}
       onSavingPlanningChange={setSettingsSavingPlanning}
       onSavingRecordsChange={setSettingsSavingRecords}
+      onSavingSpeakerChange={setSettingsSavingSpeaker}
       onSavingStoreRawOutputChange={setSettingsSavingStoreRawOutput}
       onFieldChange={(field, value) =>
         setPendingSettings((previous) => applyPendingFieldChange(previous, campaignId, field, value))
@@ -2413,6 +2444,11 @@ export function PlayView({
       onRecordsConnectionChange={(connectionId) =>
         setPendingSettings((previous) =>
           applyPendingRecordsConnectionChange(previous, campaignId, connectionId),
+        )
+      }
+      onSpeakerConnectionChange={(connectionId) =>
+        setPendingSettings((previous) =>
+          applyPendingSpeakerConnectionChange(previous, campaignId, connectionId),
         )
       }
       onStoreRawOutputChange={(value) =>
@@ -2430,6 +2466,9 @@ export function PlayView({
       onRecordsConnectionSaved={(connectionId) =>
         setPendingSettings((previous) => clearSavedRecordsConnectionEdit(previous, campaignId, connectionId))
       }
+      onSpeakerConnectionSaved={(connectionId) =>
+        setPendingSettings((previous) => clearSavedSpeakerConnectionEdit(previous, campaignId, connectionId))
+      }
       onStoreRawOutputSaved={(value) =>
         setPendingSettings((previous) => clearSavedStoreRawOutputEdit(previous, campaignId, value))
       }
@@ -2444,6 +2483,9 @@ export function PlayView({
       }
       onDiscardRecordsConnection={() =>
         setPendingSettings((previous) => clearPendingRecordsConnectionEdits(previous, campaignId))
+      }
+      onDiscardSpeakerConnection={() =>
+        setPendingSettings((previous) => clearPendingSpeakerConnectionEdits(previous, campaignId))
       }
       onDiscardStoreRawOutput={() =>
         setPendingSettings((previous) => clearPendingStoreRawOutputEdit(previous, campaignId))
@@ -2693,7 +2735,15 @@ export function PlayView({
                           {playerSayLine(turn)}
                         </p>
                       ) : null}
-                      <StoryProse prose={turn.prose} testId="story" />
+                      <StoryProse prose={turn.prose} testId="story" speakerLabels={speakerProseLabels} />
+                      <SpeakerLabelStatus
+                        note={speakerLabels.note}
+                        offersRetry={speakerLabels.offersRetry}
+                        offersCheckAgain={speakerLabels.offersCheckAgain}
+                        onRetry={speakerLabels.retry}
+                        onCheckAgain={speakerLabels.checkAgain}
+                        testIdPrefix="play"
+                      />
                     </section>
                   )}
                   <section aria-labelledby="tavola-recap-heading">

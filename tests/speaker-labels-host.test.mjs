@@ -1066,6 +1066,106 @@ test("annotations capacity prechecks the cap, skips writes, and refuses over-cap
   assert.deepEqual(storedAnnotations(host2, campaignId2), beforeCorrect);
 });
 
+test("annotations_full transient wins over a stored failure so status never re-offers a useless Retry", async (t) => {
+  // Attempt 1 persists invalid_response. Attempt 2 is held open, then its
+  // valid reply cannot fit the shared bound. Attempt 3 recovers after the
+  // player shrinks notes.
+  let attempt = 0;
+  const hold = deferred();
+  const host = await createHost(t, {
+    "conn-1": { chat: storyChat({ opening: QUOTED_OPENING, act: QUOTED_ACT }) },
+    "conn-spk": {
+      chat: (messages) => {
+        attempt += 1;
+        if (attempt === 1) return { content: "this is not a label line", finishReason: "stop" };
+        if (attempt === 2) return hold.promise;
+        return speakerChatAnswering({ 1: "npc:1", 2: "you" })(messages);
+      },
+    },
+  });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  await enableSpeaker(host, campaignId);
+
+  // The first attempt persists a deterministic failure with Retry available.
+  await ensureLabels(host, campaignId, opened.turnId);
+  const failed = await waitForLabels(
+    host,
+    campaignId,
+    opened.turnId,
+    (l) => l.status === "failed" && l.failureCode === "invalid_response",
+    "invalid_response",
+  );
+  assert.equal(failed.labels.retryAvailable, true);
+  assert.equal(speakerCalls(host).length, 1);
+
+  // Fill the shared bound so the retry's ready write cannot fit, but the
+  // precheck still lets the attempt run (headroom is under the cap).
+  const tight = fillAnnotationsToBound(host, campaignId, storedAnnotations(host, campaignId), 64);
+  await seedRawProgress(host, campaignId, tight.data, tight.record);
+
+  // The explicit retry starts one attempt. While it is in flight, status
+  // reports pending first, ahead of the stored failure.
+  const retry = await ensureLabels(host, campaignId, opened.turnId, { retry: true });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.labels.status, "pending");
+  const duringAttempt = await getLabels(host, campaignId, opened.turnId);
+  assert.equal(duringAttempt.labels.status, "pending");
+  assert.equal(speakerCalls(host).length, 2);
+
+  // The held reply lands valid, but the storage write is skipped at the bound.
+  hold.resolve(
+    speakerChatAnswering({ 1: "npc:1", 2: "you" })([
+      { role: "user", content: '\u27E6q1\u27E7"All aboard," and \u27E6q2\u27E7"The river is high."' },
+    ]),
+  );
+  const full = await waitForLabels(
+    host,
+    campaignId,
+    opened.turnId,
+    (l) => l.status === "failed" && l.reason === "annotations_full",
+    "annotations_full",
+  );
+  assert.equal(full.labels.retryAvailable, false);
+  assert.equal(full.labels.failureCode, null);
+
+  // Status keeps reporting annotations_full with no Retry instead of
+  // re-offering the stored failure's Retry, and the stored part is untouched.
+  const status = await getLabels(host, campaignId, opened.turnId);
+  assert.equal(status.labels.status, "failed");
+  assert.equal(status.labels.reason, "annotations_full");
+  assert.equal(status.labels.retryAvailable, false);
+  const stored = storedSpeaker(host, campaignId, opened.turnId);
+  assert.equal(stored?.status, "failed");
+  assert.equal(stored?.failureCode, "invalid_response");
+
+  // A plain ensure returns the same annotations_full view and starts no work.
+  const plain = await ensureLabels(host, campaignId, opened.turnId);
+  assert.equal(plain.body.labels.status, "failed");
+  assert.equal(plain.body.labels.reason, "annotations_full");
+  assert.equal(plain.body.labels.retryAvailable, false);
+  assert.equal(speakerCalls(host).length, 2);
+
+  // After the player shrinks notes, an explicit retry recovers and valid
+  // ready labels win over every earlier state. Seeding only the real Turn
+  // record drops every filler note, which frees the bound.
+  const current = host.documents.peek(progressIdFor(campaignId));
+  const realRecords = current.data.turnAnnotations.filter((entry) => entry.turnId === opened.turnId);
+  const shrunkData = { ...structuredClone(current.data), turnAnnotations: realRecords };
+  await seedRawProgress(host, campaignId, shrunkData, current);
+  const recovered = await ensureLabels(host, campaignId, opened.turnId, { retry: true });
+  assert.equal(recovered.body.labels.status, "pending");
+  const ready = await waitForLabels(host, campaignId, opened.turnId, (l) => l.status === "ready", "ready");
+  assert.deepEqual(ready.labels.quotes, [
+    { q: 1, speaker: "npc:1" },
+    { q: 2, speaker: "you" },
+  ]);
+  assert.equal(speakerCalls(host).length, 3);
+  const finalStatus = await getLabels(host, campaignId, opened.turnId);
+  assert.equal(finalStatus.labels.status, "ready");
+});
+
 test("feedback notes never enter the speaker request", async (t) => {
   const host = await createHost(t, {
     "conn-1": { chat: storyChat({ opening: QUOTED_OPENING, act: QUOTED_ACT }) },
@@ -1722,4 +1822,162 @@ test("post-commit scheduling covers opening, acts, Roll, Back off, and regenerat
   assert.equal(corrected.status, "committed", JSON.stringify(corrected));
   assert.equal(speakerCalls(host).length, callsBefore);
   assert.equal(storedSpeaker(host, campaignId, corrected.turnId), undefined);
+});
+
+test("freeing note space lets an ordinary ensure expose the stored failure Retry", async (t) => {
+  // Attempt 1 persists invalid_response. The explicit retry runs but its
+  // ready write cannot fit the shared bound, so an annotations_full transient
+  // covers the stored failure. Deleting a real feedback note through the
+  // feedback route frees space, and an ordinary ensure must then expose the
+  // stored failure's explicit Retry fields without any retry call.
+  let attempt = 0;
+  const host = await createHost(t, {
+    "conn-1": { chat: storyChat({ opening: QUOTED_OPENING, act: QUOTED_ACT }) },
+    "conn-spk": {
+      chat: (messages) => {
+        attempt += 1;
+        if (attempt === 1) return { content: "this is not a label line", finishReason: "stop" };
+        return speakerChatAnswering({ 1: "npc:1", 2: "you" })(messages);
+      },
+    },
+  });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  await enableSpeaker(host, campaignId);
+
+  // A real feedback note through the feedback route.
+  const feedbackBase = `/campaigns/${campaignId}/turns/${opened.turnId}/feedback`;
+  const noted = await host.invoke("PATCH", feedbackBase, {
+    rating: "up",
+    note: "N".repeat(500),
+    expectedFeedbackRevision: null,
+  });
+  assert.equal(noted.status, 200, JSON.stringify(noted.body));
+
+  // Attempt 1 persists a deterministic failure with Retry available.
+  await ensureLabels(host, campaignId, opened.turnId);
+  const failed = await waitForLabels(
+    host,
+    campaignId,
+    opened.turnId,
+    (l) => l.status === "failed" && l.failureCode === "invalid_response",
+    "invalid_response",
+  );
+  assert.equal(failed.labels.retryAvailable, true);
+  assert.equal(speakerCalls(host).length, 1);
+
+  // Fill the shared bound so the retry's ready write cannot fit, but the
+  // precheck still lets the attempt run (headroom is under the cap).
+  const tight = fillAnnotationsToBound(host, campaignId, storedAnnotations(host, campaignId), 64);
+  await seedRawProgress(host, campaignId, tight.data, tight.record);
+
+  // The explicit retry starts one attempt; its valid reply cannot be stored.
+  const retry = await ensureLabels(host, campaignId, opened.turnId, { retry: true });
+  assert.equal(retry.body.labels.status, "pending");
+  const full = await waitForLabels(
+    host,
+    campaignId,
+    opened.turnId,
+    (l) => l.status === "failed" && l.reason === "annotations_full",
+    "annotations_full",
+  );
+  assert.equal(full.labels.retryAvailable, false);
+  assert.equal(speakerCalls(host).length, 2);
+
+  // While space is still tight, status keeps the annotations_full view.
+  const stillFull = await getLabels(host, campaignId, opened.turnId);
+  assert.equal(stillFull.labels.reason, "annotations_full");
+  assert.equal(stillFull.labels.retryAvailable, false);
+
+  // The player deletes the note through the feedback route, keeping the
+  // rating. This frees real space in the shared bound.
+  const deleted = await host.invoke("PATCH", feedbackBase, {
+    rating: "up",
+    note: null,
+    expectedFeedbackRevision: 1,
+  });
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+
+  // An ordinary ensure (no retry flag) now clears the stale transient and
+  // exposes the stored failure's UI-facing Retry fields. No model call runs
+  // and no retry was requested.
+  const recovered = await ensureLabels(host, campaignId, opened.turnId);
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  assert.equal(recovered.body.labels.status, "failed");
+  assert.equal(recovered.body.labels.failureCode, "invalid_response");
+  assert.equal(recovered.body.labels.reason, null);
+  assert.equal(recovered.body.labels.retryAvailable, true);
+  assert.equal(speakerCalls(host).length, 2);
+
+  // Status reads agree, and the stored failure is untouched.
+  const status = await getLabels(host, campaignId, opened.turnId);
+  assert.equal(status.labels.status, "failed");
+  assert.equal(status.labels.failureCode, "invalid_response");
+  assert.equal(status.labels.retryAvailable, true);
+  const stored = storedSpeaker(host, campaignId, opened.turnId);
+  assert.equal(stored?.status, "failed");
+  assert.equal(stored?.failureCode, "invalid_response");
+  assert.equal(speakerCalls(host).length, 2);
+});
+
+test("freeing note space lets an ordinary ensure start work when nothing is stored", async (t) => {
+  // No persisted failure exists. The first attempt's ready write cannot fit
+  // the shared bound, so only an annotations_full transient remains. After
+  // the player deletes a real note through the feedback route, an ordinary
+  // ensure clears the stale transient and starts work instead of dead-ending.
+  const host = await createHost(t, {
+    "conn-1": { chat: storyChat({ opening: QUOTED_OPENING, act: QUOTED_ACT }) },
+    "conn-spk": { chat: speakerChatAnswering({ 1: "npc:1", 2: "you" }) },
+  });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  await enableSpeaker(host, campaignId);
+
+  const feedbackBase = `/campaigns/${campaignId}/turns/${opened.turnId}/feedback`;
+  const noted = await host.invoke("PATCH", feedbackBase, {
+    rating: "up",
+    note: "N".repeat(500),
+    expectedFeedbackRevision: null,
+  });
+  assert.equal(noted.status, 200, JSON.stringify(noted.body));
+
+  // Fill the shared bound so the first ready write cannot fit.
+  const tight = fillAnnotationsToBound(host, campaignId, storedAnnotations(host, campaignId), 64);
+  await seedRawProgress(host, campaignId, tight.data, tight.record);
+
+  // The ordinary ensure starts one attempt; its write is skipped at the bound
+  // and nothing is stored.
+  const first = await ensureLabels(host, campaignId, opened.turnId);
+  assert.equal(first.body.labels.status, "pending");
+  const full = await waitForLabels(
+    host,
+    campaignId,
+    opened.turnId,
+    (l) => l.status === "failed" && l.reason === "annotations_full",
+    "annotations_full",
+  );
+  assert.equal(full.labels.retryAvailable, false);
+  assert.equal(speakerCalls(host).length, 1);
+  assert.equal(storedSpeaker(host, campaignId, opened.turnId), undefined);
+
+  // The player deletes the note through the feedback route.
+  const deleted = await host.invoke("PATCH", feedbackBase, {
+    rating: "up",
+    note: null,
+    expectedFeedbackRevision: 1,
+  });
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+
+  // An ordinary ensure now starts work and stores valid ready labels.
+  const second = await ensureLabels(host, campaignId, opened.turnId);
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(second.body.labels.status, "pending");
+  const ready = await waitForLabels(host, campaignId, opened.turnId, (l) => l.status === "ready", "ready");
+  assert.deepEqual(ready.labels.quotes, [
+    { q: 1, speaker: "npc:1" },
+    { q: 2, speaker: "you" },
+  ]);
+  assert.equal(speakerCalls(host).length, 2);
 });

@@ -1,5 +1,5 @@
 import { BACKUP_MAX_BYTES } from "../core/backup.ts";
-import type { FeedbackRating, TurnFeedback } from "../core/annotations.ts";
+import type { FeedbackRating, SpeakerFailureCode, TurnFeedback } from "../core/annotations.ts";
 import { FAILURE_CODES, NOTICE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
 import { codePointLength, codePointsAtMost, truncateCodePoints } from "../core/canonical.ts";
@@ -47,6 +47,12 @@ import {
   type GuidedSelection,
   type PitchParts,
 } from "../core/setup.ts";
+import {
+  buildSpeakerCandidates,
+  scanQuoteSpans,
+  type QuoteSpan,
+  type SpeakerCandidateSnapshotInput,
+} from "../core/speaker-labels.ts";
 
 export const POLL_INTERVAL_MS = 1000;
 export const POLL_BACKOFF_MS = Object.freeze([1000, 2000, 5000]);
@@ -90,6 +96,7 @@ export interface CampaignDraftSource extends CampaignFieldsShape {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  speakerConnectionId?: string | null;
   storeRawModelOutput?: boolean;
 }
 
@@ -301,6 +308,7 @@ export interface PendingSettings {
   connection: { connectionId: string | null } | null;
   recordsConnection: { connectionId: string | null } | null;
   planConnection: { connectionId: string | null } | null;
+  speakerConnection: { connectionId: string | null } | null;
   storeRawModelOutput: { value: boolean } | null;
 }
 
@@ -313,6 +321,7 @@ function pendingSettingsBase(pending: PendingSettings | null, campaignId: string
         connection: null,
         recordsConnection: null,
         planConnection: null,
+        speakerConnection: null,
         storeRawModelOutput: null,
       };
 }
@@ -363,6 +372,19 @@ export function applyPendingPlanConnectionChange(
   return {
     ...base,
     planConnection: { connectionId: normalizeCampaignConnectionId(connectionId) },
+  };
+}
+
+// A null speaker connection means Off, never Same as Narrator.
+export function applyPendingSpeakerConnectionChange(
+  pending: PendingSettings | null,
+  campaignId: string,
+  connectionId: string | null,
+): PendingSettings {
+  const base = pendingSettingsBase(pending, campaignId);
+  return {
+    ...base,
+    speakerConnection: { connectionId: normalizeCampaignConnectionId(connectionId) },
   };
 }
 
@@ -457,6 +479,7 @@ export interface SettingsDisplayValues {
   narratorConnectionId: string | null;
   recordsConnectionId: string | null;
   planConnectionId: string | null;
+  speakerConnectionId: string | null;
   storeRawModelOutput: boolean;
 }
 
@@ -484,10 +507,20 @@ export function settingsDisplayValues(
   const planConnectionId = pending?.planConnection
     ? normalizeCampaignConnectionId(pending.planConnection.connectionId)
     : normalizeCampaignConnectionId(stored.planConnectionId ?? null);
+  const speakerConnectionId = pending?.speakerConnection
+    ? normalizeCampaignConnectionId(pending.speakerConnection.connectionId)
+    : normalizeCampaignConnectionId(stored.speakerConnectionId ?? null);
   const storeRawModelOutput = pending?.storeRawModelOutput
     ? pending.storeRawModelOutput.value === true
     : campaignStoreRawOutput(stored);
-  return { fields, narratorConnectionId, recordsConnectionId, planConnectionId, storeRawModelOutput };
+  return {
+    fields,
+    narratorConnectionId,
+    recordsConnectionId,
+    planConnectionId,
+    speakerConnectionId,
+    storeRawModelOutput,
+  };
 }
 
 // Field changes are computed from the displayed values against the latest
@@ -532,6 +565,17 @@ export function settingsHasPlanConnectionChange(
   return settingsDisplayValues(stored, pending).planConnectionId !== base;
 }
 
+// A null speaker connection means Off. The dirty check compares against the
+// saved value with the same normalization, so a staged Off is distinct from
+// no edit.
+export function settingsHasSpeakerConnectionChange(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+): boolean {
+  const base = normalizeCampaignConnectionId(stored.speakerConnectionId ?? null);
+  return settingsDisplayValues(stored, pending).speakerConnectionId !== base;
+}
+
 export function settingsHasStoreRawOutputChange(
   stored: CampaignDraftSource,
   pending: PendingSettings | null,
@@ -556,6 +600,11 @@ export interface SettingsRecordsConnectionPatch {
 export interface SettingsPlanConnectionPatch {
   expectedRevision: number;
   planConnectionId: string | null;
+}
+
+export interface SettingsSpeakerConnectionPatch {
+  expectedRevision: number;
+  speakerConnectionId: string | null;
 }
 
 export interface SettingsStoreRawOutputPatch {
@@ -618,6 +667,21 @@ export function buildSettingsPlanConnectionPatch(
   return { expectedRevision, planConnectionId: connectionId };
 }
 
+// Builds a Speaker labels connection-only PATCH. A null selection means Off,
+// never Same as Narrator. Returns null when the pending selection matches the
+// saved campaign.
+export function buildSettingsSpeakerConnectionPatch(
+  stored: CampaignDraftSource,
+  pending: PendingSettings | null,
+  expectedRevision: number,
+): SettingsSpeakerConnectionPatch | null {
+  if (!pending || !pending.speakerConnection) return null;
+  const base = normalizeCampaignConnectionId(stored.speakerConnectionId ?? null);
+  const connectionId = normalizeCampaignConnectionId(pending.speakerConnection.connectionId);
+  if (connectionId === base) return null;
+  return { expectedRevision, speakerConnectionId: connectionId };
+}
+
 export function buildSettingsStoreRawOutputPatch(
   stored: CampaignDraftSource,
   pending: PendingSettings | null,
@@ -638,6 +702,7 @@ export function clearPendingFieldEdits(
     pending.connection === null &&
     pending.recordsConnection === null &&
     pending.planConnection === null &&
+    pending.speakerConnection === null &&
     pending.storeRawModelOutput === null
   )
     return null;
@@ -647,6 +712,7 @@ export function clearPendingFieldEdits(
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
@@ -660,6 +726,7 @@ export function clearPendingConnectionEdits(
     Object.keys(pending.fieldEdits).length === 0 &&
     pending.recordsConnection === null &&
     pending.planConnection === null &&
+    pending.speakerConnection === null &&
     pending.storeRawModelOutput === null
   )
     return null;
@@ -669,6 +736,7 @@ export function clearPendingConnectionEdits(
     connection: null,
     recordsConnection: pending.recordsConnection,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
@@ -682,6 +750,7 @@ export function clearPendingRecordsConnectionEdits(
     Object.keys(pending.fieldEdits).length === 0 &&
     pending.connection === null &&
     pending.planConnection === null &&
+    pending.speakerConnection === null &&
     pending.storeRawModelOutput === null
   )
     return null;
@@ -691,6 +760,7 @@ export function clearPendingRecordsConnectionEdits(
     connection: pending.connection,
     recordsConnection: null,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
@@ -704,6 +774,7 @@ export function clearPendingPlanConnectionEdits(
     Object.keys(pending.fieldEdits).length === 0 &&
     pending.connection === null &&
     pending.recordsConnection === null &&
+    pending.speakerConnection === null &&
     pending.storeRawModelOutput === null
   )
     return null;
@@ -713,6 +784,31 @@ export function clearPendingPlanConnectionEdits(
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
     planConnection: null,
+    speakerConnection: pending.speakerConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
+  };
+}
+
+export function clearPendingSpeakerConnectionEdits(
+  pending: PendingSettings | null,
+  campaignId: string,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  if (
+    Object.keys(pending.fieldEdits).length === 0 &&
+    pending.connection === null &&
+    pending.recordsConnection === null &&
+    pending.planConnection === null &&
+    pending.storeRawModelOutput === null
+  )
+    return null;
+  return {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
+    speakerConnection: null,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
 }
@@ -726,7 +822,8 @@ export function clearPendingStoreRawOutputEdit(
     Object.keys(pending.fieldEdits).length === 0 &&
     pending.connection === null &&
     pending.recordsConnection === null &&
-    pending.planConnection === null
+    pending.planConnection === null &&
+    pending.speakerConnection === null
   )
     return null;
   return {
@@ -735,6 +832,7 @@ export function clearPendingStoreRawOutputEdit(
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: null,
   };
 }
@@ -745,6 +843,7 @@ function hasPendingSettingsEdits(pending: PendingSettings): boolean {
     pending.connection !== null ||
     pending.recordsConnection !== null ||
     pending.planConnection !== null ||
+    pending.speakerConnection !== null ||
     pending.storeRawModelOutput !== null
   );
 }
@@ -769,6 +868,7 @@ export function clearSavedFieldEdits(
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -793,6 +893,7 @@ export function clearSavedConnectionEdit(
     connection,
     recordsConnection: pending.recordsConnection,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -817,6 +918,7 @@ export function clearSavedRecordsConnectionEdit(
     connection: pending.connection,
     recordsConnection,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -841,6 +943,33 @@ export function clearSavedPlanConnectionEdit(
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
     planConnection,
+    speakerConnection: pending.speakerConnection,
+    storeRawModelOutput: pending.storeRawModelOutput,
+  };
+  return hasPendingSettingsEdits(next) ? next : null;
+}
+
+// Clears the Speaker labels connection edit only if it still equals the sent
+// id. A null sent id means Off was saved.
+export function clearSavedSpeakerConnectionEdit(
+  pending: PendingSettings | null,
+  campaignId: string,
+  sentConnectionId: string | null,
+): PendingSettings | null {
+  if (!pending || pending.campaignId !== campaignId) return pending;
+  const sent = normalizeCampaignConnectionId(sentConnectionId);
+  const speakerConnection =
+    pending.speakerConnection !== null &&
+    normalizeCampaignConnectionId(pending.speakerConnection.connectionId) === sent
+      ? null
+      : pending.speakerConnection;
+  const next: PendingSettings = {
+    campaignId,
+    fieldEdits: pending.fieldEdits,
+    connection: pending.connection,
+    recordsConnection: pending.recordsConnection,
+    planConnection: pending.planConnection,
+    speakerConnection,
     storeRawModelOutput: pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -860,6 +989,7 @@ export function clearSavedStoreRawOutputEdit(
     connection: pending.connection,
     recordsConnection: pending.recordsConnection,
     planConnection: pending.planConnection,
+    speakerConnection: pending.speakerConnection,
     storeRawModelOutput: matches ? null : pending.storeRawModelOutput,
   };
   return hasPendingSettingsEdits(next) ? next : null;
@@ -1191,6 +1321,364 @@ export function storyParagraphs(prose: string): StoryParagraph[] {
     .map((paragraph) => paragraph.trim())
     .filter((paragraph) => paragraph.length > 0)
     .map((text) => ({ text, segments: storyInlineSegments(text) }));
+}
+
+// Speaker labels: public DTO mirror, display mapping, correction choices, the
+// raw-offset-to-render mapper, and the bounded poll helpers. The server joins
+// labels through the speaker-label routes; turnView never carries them.
+
+export type PublicSpeakerLabelStatus = "off" | "idle" | "pending" | "ready" | "failed";
+
+export interface PublicSpeakerQuoteView {
+  q: number;
+  speaker: string;
+}
+
+export interface PublicSpeakerLabelView {
+  status: PublicSpeakerLabelStatus;
+  quotes: PublicSpeakerQuoteView[];
+  reason: "unsupported_quotes" | "transient" | "annotations_full" | null;
+  failureCode: SpeakerFailureCode | null;
+  retryAvailable: boolean;
+  busy: boolean;
+}
+
+export interface SpeakerLabelsResponse {
+  turnId: string;
+  labels: PublicSpeakerLabelView;
+}
+
+export const SPEAKER_LABEL_YOU = "You";
+export const SPEAKER_LABEL_NOT_SURE = "Not sure";
+export const SPEAKER_LABEL_NOT_SPOKEN = "Not spoken";
+
+// Display text for one public quote label. The server already masks hidden
+// NPC attributions to unknown before the client sees them; the client repeats
+// the check against the immutable Turn snapshot so a hidden name can never
+// render. An npc id the snapshot does not know also degrades to the neutral
+// Not sure treatment, and no label ever shows a raw id.
+export function speakerLabelText(
+  speaker: string,
+  npcs: readonly { id: string; name: string; knownToPlayer: boolean }[],
+): string {
+  if (speaker === "you") return SPEAKER_LABEL_YOU;
+  if (speaker === "narration") return SPEAKER_LABEL_NOT_SPOKEN;
+  if (speaker.startsWith("npc:")) {
+    const npc = npcs.find((entry) => entry.id === speaker);
+    if (npc !== undefined && npc.knownToPlayer === true) return npc.name;
+    return SPEAKER_LABEL_NOT_SURE;
+  }
+  return SPEAKER_LABEL_NOT_SURE;
+}
+
+export interface SpeakerQuoteDisplay {
+  q: number;
+  label: string;
+}
+
+// Display rows for a ready label view against the immutable Turn snapshot.
+export function speakerQuoteDisplays(
+  view: PublicSpeakerLabelView | null,
+  npcs: readonly { id: string; name: string; knownToPlayer: boolean }[],
+): SpeakerQuoteDisplay[] {
+  if (view === null || view.status !== "ready") return [];
+  return view.quotes.map((quote) => ({ q: quote.q, label: speakerLabelText(quote.speaker, npcs) }));
+}
+
+export interface SpeakerCorrectionChoice {
+  speaker: string;
+  label: string;
+}
+
+// Correction choices for a Turn: You, the candidate NPCs the immutable Turn
+// snapshot says the player knows, Not sure, and Not spoken. Hidden NPCs are
+// never offered. A known NPC that is neither present nor named in the prose
+// stays unassignable, matching the server candidate list.
+export function speakerCorrectionChoices(
+  prose: string,
+  snapshot: SpeakerCandidateSnapshotInput,
+): SpeakerCorrectionChoice[] {
+  const scan = scanQuoteSpans(prose);
+  if (!scan.ok || scan.spans.length === 0) return [];
+  const candidates = buildSpeakerCandidates(snapshot, prose, scan.spans);
+  const knownIds = new Set(snapshot.npcs.filter((npc) => npc.knownToPlayer === true).map((npc) => npc.id));
+  const choices: SpeakerCorrectionChoice[] = [{ speaker: "you", label: SPEAKER_LABEL_YOU }];
+  for (const candidate of candidates) {
+    if (knownIds.has(candidate.id)) choices.push({ speaker: candidate.id, label: candidate.name });
+  }
+  choices.push({ speaker: "unknown", label: SPEAKER_LABEL_NOT_SURE });
+  choices.push({ speaker: "narration", label: SPEAKER_LABEL_NOT_SPOKEN });
+  return choices;
+}
+
+export interface LabelledStoryPiece {
+  text: string;
+  italic: boolean;
+  // Quote number whose label renders immediately after this piece.
+  labelAfterQ: number | null;
+}
+
+export interface LabelledStoryParagraph {
+  text: string;
+  pieces: LabelledStoryPiece[];
+}
+
+interface OffsetStoryPiece {
+  text: string;
+  italic: boolean;
+  start: number;
+  end: number;
+}
+
+// Offset-carrying mirror of storyInlineSegments. Split points and italic
+// flags match storyInlineSegments exactly; each piece also carries its UTF-16
+// offset range within the paragraph text, so raw scanner offsets can be
+// mapped onto rendered text without renumbering.
+function storyInlinePiecesWithOffsets(paragraph: string): OffsetStoryPiece[] {
+  const pieces: OffsetStoryPiece[] = [];
+  const push = (start: number, end: number, italic: boolean) => {
+    if (end <= start) return;
+    pieces.push({ text: paragraph.slice(start, end), italic, start, end });
+  };
+  let index = 0;
+  while (index < paragraph.length) {
+    const open = paragraph.indexOf("*", index);
+    if (open === -1) {
+      push(index, paragraph.length, false);
+      break;
+    }
+    const close = paragraph.indexOf("*", open + 1);
+    if (close === -1) {
+      push(index, paragraph.length, false);
+      break;
+    }
+    if (close === open + 1) {
+      push(index, open + 1, false);
+      index = open + 1;
+      continue;
+    }
+    push(index, open, false);
+    push(open + 1, close, true);
+    index = close + 1;
+  }
+  return pieces;
+}
+
+function labelledParagraph(
+  text: string,
+  textStart: number,
+  spans: readonly QuoteSpan[],
+): LabelledStoryParagraph {
+  // Label insertion points are the raw offsets one past each closing quote,
+  // translated into paragraph-text offsets.
+  const insertions = new Map<number, number>();
+  for (const span of spans) insertions.set(span.end - textStart, span.q);
+  const pieces: LabelledStoryPiece[] = [];
+  for (const piece of storyInlinePiecesWithOffsets(text)) {
+    const cuts = [...insertions.keys()]
+      .filter((offset) => offset > piece.start && offset <= piece.end)
+      .sort((left, right) => left - right);
+    let cursor = piece.start;
+    for (const cut of cuts) {
+      pieces.push({
+        text: text.slice(cursor, cut),
+        italic: piece.italic,
+        labelAfterQ: insertions.get(cut) ?? null,
+      });
+      cursor = cut;
+    }
+    if (cursor < piece.end) {
+      pieces.push({ text: text.slice(cursor, piece.end), italic: piece.italic, labelAfterQ: null });
+    }
+  }
+  // Merge adjacent same-style pieces when no label boundary separates them,
+  // so the unlabelled structure matches storyParagraphs segment for segment.
+  const merged: LabelledStoryPiece[] = [];
+  for (const piece of pieces) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && last.labelAfterQ === null && last.italic === piece.italic) {
+      last.text += piece.text;
+      last.labelAfterQ = piece.labelAfterQ;
+    } else {
+      merged.push({ ...piece });
+    }
+  }
+  return { text, pieces: merged };
+}
+
+// Maps raw scanner quote spans onto the rendered paragraph structure.
+// storyParagraphs splits on blank lines and trims each paragraph, and
+// storyInlineSegments strips *italic* delimiters, so raw prose offsets do not
+// index segment text directly. This mapper walks the raw prose with the same
+// split, trim, and italic rules while carrying source offsets, and splits
+// pieces at each labelled quote's closing quote so a label element can render
+// immediately after it inside the same paragraph. With an empty label list
+// the pieces match storyParagraphs exactly; with labels, the concatenated
+// text and italic flags stay identical and only label positions are added.
+// A span that cannot be mapped cleanly degrades to no label for that quote.
+export function labelledStoryParagraphs(prose: string, labelQs: readonly number[]): LabelledStoryParagraph[] {
+  if (typeof prose !== "string") return [];
+  const wanted = new Set(labelQs);
+  const scan = scanQuoteSpans(prose);
+  const spans = scan.ok ? scan.spans.filter((span) => wanted.has(span.q)) : [];
+  const paragraphs: LabelledStoryParagraph[] = [];
+  const chunkPattern = /\n{2,}/gu;
+  let chunkStart = 0;
+  for (;;) {
+    const match = chunkPattern.exec(prose);
+    const chunkEnd = match === null ? prose.length : match.index;
+    const rawText = prose.slice(chunkStart, chunkEnd);
+    const text = rawText.trim();
+    if (text.length > 0) {
+      const textStart = chunkStart + (rawText.length - rawText.trimStart().length);
+      const textEnd = textStart + text.length;
+      const chunkSpans = spans.filter((span) => span.start >= textStart && span.end <= textEnd);
+      paragraphs.push(labelledParagraph(text, textStart, chunkSpans));
+    }
+    if (match === null) break;
+    chunkStart = match.index + match[0].length;
+  }
+  return paragraphs;
+}
+
+export const SPEAKER_POLL_INTERVAL_MS = 1_000;
+export const SPEAKER_POLL_WINDOW_MS = 30_000;
+
+// True when the next status poll is due under the one-second interval.
+export function speakerPollTickDue(nowMs: number, lastTickMs: number): boolean {
+  return nowMs - lastTickMs >= SPEAKER_POLL_INTERVAL_MS;
+}
+
+// True while the bounded 30-second poll window is still open. The bound uses
+// elapsed time, so slow ticks never stretch the poll past the window.
+export function speakerPollWindowOpen(nowMs: number, startedAtMs: number): boolean {
+  return nowMs - startedAtMs < SPEAKER_POLL_WINDOW_MS;
+}
+
+// Polling continues only while the view is pending; every other status stops
+// it. Poll ticks only read status and never start model work.
+export function speakerPollContinues(status: PublicSpeakerLabelStatus): boolean {
+  return status === "pending";
+}
+
+// Applies a label response only when it names the currently displayed Turn.
+// A late reply for an old Turn returns the previous state unchanged, so it can
+// never label a newly selected Turn.
+export function reduceSpeakerLabelsResponse(
+  current: { turnId: string | null; labels: PublicSpeakerLabelView | null },
+  response: SpeakerLabelsResponse,
+): { turnId: string | null; labels: PublicSpeakerLabelView | null } {
+  if (current.turnId === null || response.turnId !== current.turnId) return current;
+  return { turnId: current.turnId, labels: response.labels };
+}
+
+// Applies a settled correction response to the displayed label view. Only the
+// targeted quote row from the response replaces the displayed row; every other
+// row keeps its current display value. Concurrent different-quote corrections
+// each return a whole-view response computed at their own write time, so an
+// older response that arrives after a newer one must not revert the other
+// quote's newer label. Ensure and status responses keep whole-view replacement
+// through reduceSpeakerLabelsResponse. Turn identity and Off are guarded by
+// the caller before this reducer runs.
+export function reduceSpeakerCorrectionResponse(
+  view: PublicSpeakerLabelView | null,
+  response: SpeakerLabelsResponse,
+  q: number,
+): PublicSpeakerLabelView | null {
+  if (view === null || view.status !== "ready" || response.labels.status !== "ready") return view;
+  const row = response.labels.quotes.find((quote) => quote.q === q);
+  if (row === undefined) return view;
+  const quotes = [...view.quotes];
+  const index = quotes.findIndex((quote) => quote.q === q);
+  if (index === -1) {
+    quotes.push(row);
+    quotes.sort((left, right) => left.q - right.q);
+  } else {
+    quotes[index] = row;
+  }
+  return { ...view, quotes };
+}
+
+// Bounded player-facing note for a label view that needs one, or null when
+// the view keeps plain prose (off, idle, pending, ready, or busy on another
+// Turn). Every failure note says the story is saved.
+export function speakerLabelStatusNote(view: PublicSpeakerLabelView | null): string | null {
+  if (view === null) return null;
+  if (view.status === "idle" && view.reason === "unsupported_quotes") {
+    return "Speaker labels are not available for this Turn's quote layout. The story is saved.";
+  }
+  if (view.status !== "failed") return null;
+  if (view.reason === "annotations_full") {
+    return "There is no room for more notes and speaker labels on this campaign. Delete an old note to make space. The story is saved.";
+  }
+  if (view.reason === "transient") {
+    return "Speaker labels did not arrive this time. The story is saved.";
+  }
+  if (view.failureCode === "invalid_response") {
+    return "Speaker labels could not be read from the model reply. The story is saved.";
+  }
+  if (view.failureCode === "prompt_capacity") {
+    return "Speaker labels did not fit the model context. The story is saved.";
+  }
+  return "Speaker labels are not available for this Turn. The story is saved.";
+}
+
+// True when the view offers an explicit Retry speaker labels action. A
+// persisted failure offers Retry only when the server says it is available.
+// An idle view after Check again offers Retry when no work is running and
+// nothing is stored. Unsupported quote layouts never offer Retry.
+export function speakerLabelOffersRetry(view: PublicSpeakerLabelView | null): boolean {
+  if (view === null) return false;
+  if (view.status === "failed") {
+    return view.retryAvailable && view.reason !== "unsupported_quotes";
+  }
+  return view.status === "idle" && !view.busy && view.reason === null && view.retryAvailable;
+}
+
+// Per-quote correction state. Different quotes save concurrently, so the
+// saving set and the error map are keyed by quote number. Only the targeted
+// quote waits while its own correction saves.
+export interface SpeakerCorrectionState {
+  savingQs: readonly number[];
+  errors: Readonly<Record<number, string>>;
+}
+
+export const NO_SPEAKER_CORRECTION: SpeakerCorrectionState = { savingQs: [], errors: {} };
+
+function withoutKey(errors: Readonly<Record<number, string>>, q: number): Record<number, string> {
+  if (!(q in errors)) return { ...errors };
+  const next = { ...errors };
+  delete next[q];
+  return next;
+}
+
+export function speakerCorrectionStarted(state: SpeakerCorrectionState, q: number): SpeakerCorrectionState {
+  return {
+    savingQs: state.savingQs.includes(q) ? state.savingQs : [...state.savingQs, q],
+    errors: withoutKey(state.errors, q),
+  };
+}
+
+// Only the targeted quote's pending state clears when its own request
+// settles; other quotes keep their own saving and error state.
+export function speakerCorrectionSucceeded(state: SpeakerCorrectionState, q: number): SpeakerCorrectionState {
+  return {
+    savingQs: state.savingQs.filter((entry) => entry !== q),
+    errors: withoutKey(state.errors, q),
+  };
+}
+
+// A failed correction keeps the old label and records a bounded local error
+// for the targeted quote only.
+export function speakerCorrectionFailed(
+  state: SpeakerCorrectionState,
+  q: number,
+  message: string,
+): SpeakerCorrectionState {
+  return {
+    savingQs: state.savingQs.filter((entry) => entry !== q),
+    errors: { ...state.errors, [q]: message },
+  };
 }
 
 export interface IdeaChip {
@@ -2980,6 +3468,22 @@ export const RECORDS_MODEL_LABEL = "Records model (optional)";
 export const RECORDS_MODEL_HELP =
   "Decides when a roll is needed and updates records and ideas. A fast model is fine.";
 export const RECORDS_MODEL_FIELD_LABEL = "Records model";
+
+// Speaker labels use a dedicated connection whose null value means Off. It
+// never means Same as Narrator, so it keeps its own label and help text.
+export const SPEAKER_MODEL_LABEL = "Speaker labels connection";
+export const SPEAKER_MODEL_HELP =
+  "Shows who says each quoted line. Off is the default. When you choose a connection, Tavola makes an extra model call after each new or opened Turn with quotes is saved. Automatic calls share one attempt per Turn, and each Retry speaker labels command can start one more call. The story does not wait for these calls. Labels arrive later, and the wait depends on the connection you choose. Provider quota, cost, and local model load also depend on that connection. Low reasoning effort is recommended. The whole Turn prose and candidate NPC names go to the selected provider. Labels are guesses, and you can correct each one. Off hides labels and keeps stored labels and notes.";
+export const SPEAKER_OFF_LABEL = "Off";
+
+// Display label for the Speaker labels connection row. Null shows Off, never
+// Same as Narrator.
+export function speakerConnectionDisplayLabel(
+  response: { model?: unknown; available?: unknown } | null,
+  speakerConnectionId: string | null,
+): string {
+  return connectionModelLabel(response, speakerConnectionId) ?? SPEAKER_OFF_LABEL;
+}
 
 export function optionalModelSameAsNarratorLabel(role: OptionalModelRole): string {
   return role === "planning" ? PLANNING_SAME_AS_NARRATOR_LABEL : RECORDS_SAME_AS_NARRATOR_LABEL;

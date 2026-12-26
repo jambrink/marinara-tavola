@@ -579,6 +579,47 @@ export async function selectSettingsRecordsConnectionViaUi(page, connectionName)
   };
 }
 
+export async function selectSettingsSpeakerConnectionViaUi(page, connectionName) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="settings-speaker-picker"]').click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  try {
+    await row.waitFor({ state: "visible", timeout: 20_000 });
+  } catch (error) {
+    const snapshot = await dialog.evaluate((node) => ({
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1200),
+      buttons: [...node.querySelectorAll("button")]
+        .map((button) => ({
+          label: button.getAttribute("aria-label"),
+          text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+        }))
+        .slice(0, 40),
+    }));
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Speaker labels Connection picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
+    );
+  }
+  const modelPromise = waitForConnectionModel(page);
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const notice = element.locator('[data-testid="settings-speaker-notice"]');
+  await notice
+    .filter({ hasText: "Speaker labels connection selected. Select Save speaker connection to keep it." })
+    .waitFor({ timeout: 15_000 });
+  const model = await modelPromise;
+  const selectedSpeaker = element.locator('[data-testid="settings-speaker-selected"]');
+  if (model) {
+    await selectedSpeaker.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+  }
+  return {
+    notice: ((await notice.textContent()) ?? "").trim(),
+    selectedText: ((await selectedSpeaker.textContent()) ?? "").trim(),
+  };
+}
+
 export async function clickIdeaButton(page, index) {
   const element = tavolaElement(page);
   const button = element.locator(`[data-testid="idea-${index}"]`);
@@ -792,12 +833,23 @@ export async function waitForPlayAction(page, expected, timeoutMs = 30_000) {
   );
 }
 
+// Root testid each tab renders after its button click. The play tab's content
+// lives in the play-turn stack that also carries the tab bar, history and
+// settings render their own screen roots, and the record tabs render through
+// the shared campaign view with campaign-<tab> roots.
+const TAB_ROOT_TEST_IDS = {
+  play: "play-turn",
+  history: "history-screen",
+  settings: "settings-screen",
+};
+
 export async function openCampaignTab(page, tab) {
   const element = tavolaElement(page);
   const button = element.locator(`[data-testid="tab-${tab}"]`);
   await button.waitFor({ state: "visible", timeout: 15_000 });
   await button.click();
-  await element.locator(`[data-testid="campaign-${tab}"]`).waitFor({ state: "visible", timeout: 15_000 });
+  const rootTestId = TAB_ROOT_TEST_IDS[tab] ?? `campaign-${tab}`;
+  await element.locator(`[data-testid="${rootTestId}"]`).waitFor({ state: "visible", timeout: 15_000 });
 }
 
 export async function reloadTavola(page) {

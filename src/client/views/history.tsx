@@ -54,8 +54,10 @@ import {
   type GmModelDisplay,
   type MappedError,
 } from "../pure.ts";
-import { ErrorBox, StoryProse } from "./shared.tsx";
+import { ErrorBox, SpeakerLabelStatus, StoryProse } from "./shared.tsx";
+import type { StoryProseSpeakerLabels } from "./shared.tsx";
 import { TurnNotesControl } from "./turn-notes.tsx";
+import { useSpeakerLabels } from "./use-speaker-labels.ts";
 
 export interface RegenerateOutcome {
   reason: string;
@@ -89,6 +91,7 @@ export function HistoryView({
   campaignId,
   campaignState,
   campaignRevision,
+  speakerConnectionId = null,
   headTurnId,
   headRequestId,
   historyEpoch,
@@ -109,6 +112,7 @@ export function HistoryView({
   campaignId: string;
   campaignState: string;
   campaignRevision: number;
+  speakerConnectionId?: string | null;
   headTurnId: string | null;
   headRequestId: string | null;
   historyEpoch: number;
@@ -315,6 +319,28 @@ export function HistoryView({
 
   const selectedLoadable = selectedKnown && !readOnly && turnStatus !== "missing" && turnStatus !== "lost";
   const branchLoadable = selectedKnown && !readOnly && !selectedLost && turnStatus === "ready";
+  // Speaker labels run for the selected loaded Turn. The hook is called
+  // unconditionally; it no-ops when no Turn is ready, the feature is Off, or
+  // the campaign is read only.
+  const speakerLabels = useSpeakerLabels({
+    campaignId,
+    turn: turnStatus === "ready" ? turn : null,
+    speakerConnectionId,
+    active: !readOnly,
+    onAnnounce,
+  });
+  const speakerProseLabels: StoryProseSpeakerLabels | null =
+    speakerLabels.view?.status === "ready" && speakerLabels.quotes.length > 0
+      ? {
+          quotes: speakerLabels.quotes.map((quote) => ({
+            q: quote.q,
+            label: quote.label,
+            choices: speakerLabels.choices,
+          })),
+          correction: speakerLabels.correction,
+          onCorrect: speakerLabels.correct,
+        }
+      : null;
   const headMoveControlsAvailable = headMoveControlAvailable({
     busy,
     hasHeadRequestId: effectiveHeadRequestId !== null,
@@ -646,7 +672,19 @@ export function HistoryView({
                 {playerSayLine(selectedTurn)}
               </p>
             ) : null}
-            <StoryProse prose={selectedTurn.prose} testId="history-turn-story" />
+            <StoryProse
+              prose={selectedTurn.prose}
+              testId="history-turn-story"
+              speakerLabels={speakerProseLabels}
+            />
+            <SpeakerLabelStatus
+              note={speakerLabels.note}
+              offersRetry={speakerLabels.offersRetry}
+              offersCheckAgain={speakerLabels.offersCheckAgain}
+              onRetry={speakerLabels.retry}
+              onCheckAgain={speakerLabels.checkAgain}
+              testIdPrefix="history-turn"
+            />
           </section>
         )}
         {selectedTurn.check ? (
