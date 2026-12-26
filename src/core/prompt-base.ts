@@ -36,7 +36,9 @@ export const MAX_OUTPUT_TOKENS = 8192;
 
 // Plan-family calls use 16,384 output tokens by default. Models with enough
 // context for a 32,768-token reply while keeping at least 16,384 prompt tokens
-// use the larger cap so reasoning plus the arc JSON fit in one reply.
+// use the larger cap so reasoning plus the arc JSON fit in one reply. A known
+// context that cannot keep the 8,000-token prompt floor with the 16,384 cap
+// falls back to the 8,192 cap so a planning attempt still fits.
 export const PLAN_MAX_OUTPUT_TOKENS = 16384;
 export const PLAN_LARGE_MAX_OUTPUT_TOKENS = 32768;
 
@@ -72,13 +74,19 @@ export function promptTokenBudget(model: PromptTokenBudgetModel, outputTokenCap?
 }
 
 // Selects the Plan output cap from the same budget rule used by the prompt
-// fitter. Unknown context keeps the 16,384 cap and the 8,000 prompt budget.
-// computeMaxTokens still clamps the selected cap to a known maxOutputTokens.
+// fitter. Unknown context keeps the 16,384 cap and the 8,000 prompt budget. A
+// known context keeps the 16,384 cap only when it leaves at least the
+// 8,000-token prompt floor; a smaller context falls back to the 8,192 cap so
+// a planning attempt still fits. computeMaxTokens still clamps the selected
+// cap to a known maxOutputTokens.
 export function planOutputTokenCap(model: PromptTokenBudgetModel): number {
   if (model.maxContext === null) return PLAN_MAX_OUTPUT_TOKENS;
-  return promptTokenBudget(model, PLAN_LARGE_MAX_OUTPUT_TOKENS) >= PLAN_MAX_OUTPUT_TOKENS
-    ? PLAN_LARGE_MAX_OUTPUT_TOKENS
-    : PLAN_MAX_OUTPUT_TOKENS;
+  if (promptTokenBudget(model, PLAN_LARGE_MAX_OUTPUT_TOKENS) >= PLAN_MAX_OUTPUT_TOKENS) {
+    return PLAN_LARGE_MAX_OUTPUT_TOKENS;
+  }
+  return promptTokenBudget(model, PLAN_MAX_OUTPUT_TOKENS) >= UNKNOWN_PROMPT_TOKEN_BUDGET
+    ? PLAN_MAX_OUTPUT_TOKENS
+    : MAX_OUTPUT_TOKENS;
 }
 
 // Records uses the Plan output caps only when the context keeps the same

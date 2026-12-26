@@ -197,13 +197,13 @@ On each later turn, the Narrator sees the newest three story nodes as full turns
 
 Tavola measures each prompt with its own token estimator and a prompt token budget. Unknown context uses 8,000 prompt tokens. For a known context, Tavola subtracts the output allowance and a small context margin from the model context. A 32,768-token context with an 8,192-token output cap leaves 23,592 prompt tokens.
 
-Plan-family calls use one output-cap rule. With a known context, Tavola chooses a 32,768-token output cap only when `promptTokenBudget(model, 32768)` is at least 16,384 tokens. Otherwise it uses 16,384 tokens. Unknown context uses 16,384 tokens and the 8,000-token prompt budget. The model's own output limit still caps the chosen value.
+Plan-family calls use one output-cap rule. With a known context, Tavola chooses a 32,768-token output cap only when `promptTokenBudget(model, 32768)` is at least 16,384 tokens. Otherwise it uses 16,384 tokens when that cap leaves at least 8,000 prompt tokens. A smaller known context uses the 8,192-token cap, so a planning attempt still fits. Unknown context uses 16,384 tokens and the 8,000-token prompt budget. The model's own output limit still caps the chosen value.
 
 Records uses the Plan output-cap rule only when the model context keeps a 16,384-token prompt budget with that cap. Otherwise Records uses 8,192 tokens, including when the model does not report a context window. When a Records call ends on output exhaustion or capacity with only empty or whitespace replies, Tavola tries the Records call once more. A second failure uses the usual Records failure path. Other failures do not retry.
 
 When the Narrator prompt is over budget, Tavola cuts optional material in a fixed order and measures again after each step. The first cuts remove opening-area scenery, inactive absent NPCs, and optional plan detail. Later cuts trim quests, absent active NPCs, and lasting facts. The last cuts remove recaps and cap the two older protected turns to 4,000 code points. The newest turn is never cut. If the core is still too long, the Narrator call stops with a capacity error. The message asks you to shorten the writing directions or player description, or to choose a model with a larger context.
 
-Decision and Records prompts keep the setup fields, scene line, present IDs, and Carrying line. They cut writing directions and tone first. A decision that does not fit plays the action without a roll. Records that do not fit uses the prose-only fallback.
+Decision and Records prompts keep the setup fields, scene line, present IDs, and Carrying line. They cut writing directions and tone first. When Records cuts facts under budget pressure, it cuts facts with no due time first. A fact with a due time stays visible until the later cuts. A decision that does not fit plays the action without a roll. Records that do not fit uses the prose-only fallback.
 
 ### What people know
 
@@ -215,7 +215,7 @@ The same Replan and chapter Replan inputs show each thread `cast` and add an `Ab
 
 The Records system text adds the `learned` field to the NPC shape and a rule for `learned` and `summary`. The Plan and chapter Replan system texts say that a pressure's sign, moves, and consequence say what it does, never what it knows. The Replan and chapter Replan system texts say that a person never asks for or lacks what the input says they know. System caps are Narrator 5,500, Records 5,100, Decision 3,850, Plan 4,200, Story Plan 5,500, Replan 3,500, and chapter Replan 4,400 characters.
 
-History GM data shows the prompt token budget and the prompt cut codes for each model call. The host context gate remains the final check.
+History GM data shows the estimated prompt token limit for each attempt and the prompt cut codes for each model call. The host context gate remains the final check.
 
 ### Ideas
 
@@ -315,7 +315,7 @@ When a player closes the main thread at the finale, the chapter does not end on 
 
 Code ignores a main-thread close on a Back off or on an act that leaves a paused check pending. At `open` and `turned`, early closes are ignored as before.
 
-If the main thread stays live after the closing direction, code counts idle fresh acts. An idle fresh act has an applied Records result, no check offer, no delivered pressure move, no main-thread progress, and no present NPC linked to the main thread. A linked NPC is a linked quest giver or involved person, or a cast `npcId` on the main thread. Main-thread progress or a present main-linked NPC resets the count to zero. A Records failure, a check offer, a Roll, or a Back off leaves it unchanged. After four consecutive idle fresh acts, the next eligible fresh act carries `world_resolves`. The world makes the decision without the player character, and the chapter ends at once with no choice.
+If the main thread stays live after the closing direction, code counts idle fresh acts. An idle fresh act has an applied Records result, no check offer, no delivered pressure move, and no main-thread progress. A Records failure, a check offer, a Roll, a Back off, or a delivered pressure move leaves the count unchanged. Only recorded main-thread progress resets the count to zero. A present NPC linked to the main thread does not reset it. After four consecutive idle fresh acts, the next eligible fresh act carries `world_resolves`. The world makes the decision without the player character, and the chapter ends at once with no choice.
 
 On chapter end:
 
@@ -353,7 +353,7 @@ Regeneration warns you before it moves the current head. Tavola prevents regener
 
 A new action after Branch receives a new random key. It does not reuse the replaced branch's dice.
 
-While GM notes are on, History also shows the selected turn's GM data. This includes the move, timing values, the Story plan call, direction, chapter and stage fields, **Finale idle acts**, thread arcs, Narrator, Check decision, and Records status and model metrics. The check section shows the d20 target, the edge shift line, and the natural note. Each available model shows **N characters (UTF-16 units; about ceil(N/4) tokens)**, the prompt token budget, and the prompt cut codes. Provider prompt tokens show separately or as **not reported**. Tavola never adds the character and token counts. Each call also shows its stored raw model output in a collapsed **Raw model output** section. This block does not include hidden pre-rolled dice or the stored check result.
+While GM notes are on, History also shows the selected turn's GM data. This includes the move, timing values, the Story plan call, direction, chapter and stage fields, **Finale idle acts**, thread arcs, Narrator, Check decision, and Records status and model metrics. The check section shows the d20 target, the edge shift line, and the natural note. Each available model shows **N characters (UTF-16 units; about ceil(N/4) tokens)**, the estimated prompt token limit (per attempt), and the prompt cut codes. Provider prompt tokens show separately or as **not reported**. Tavola never adds the character and token counts. Each call also shows its stored raw model output in a collapsed **Raw model output** section. This block does not include hidden pre-rolled dice or the stored check result.
 
 GM notes on the People, Quests, World, and Facts tabs also show the collapsed **Pitch history** list for the campaign. The opening pitch row has an **Opening pitch** mark.
 

@@ -2807,6 +2807,158 @@ test("a scripted host flow runs through two chapters with cards, pressure replac
   ]);
 });
 
+test("a present companion linked to the finale main thread does not hold the idle count", async (t) => {
+  const WORLD_RESOLVES_PROSE = "The harbor resolves without you.";
+  const plan = withPlanPressure(defaultPlan());
+  const records = (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+    if (user.includes(WORLD_RESOLVES_PROSE)) {
+      return { content: "not json", finishReason: "stop" };
+    }
+    if (/- thread:1: Main thread \(finale\)/u.test(user)) {
+      return recordsReply({ recap: "Chapter one ends.", closedThreads: ["thread:1"] });
+    }
+    // Keep the Ferryman present next to the player on every later act.
+    return recordsReply({
+      recap: "The ferryman looks up.",
+      scene: { location: "River dock", present: ["player", "npc:1"] },
+    });
+  };
+  const narrator = (messages) => {
+    const user = lastUser(messages);
+    if (/^# Your job\n\nOPENING$/mu.test(user)) return proseReply("Rain falls on the river city.");
+    if (/DIRECTION \(thread thread:2 — world resolves\)/u.test(user)) {
+      return proseReply(WORLD_RESOLVES_PROSE);
+    }
+    return proseReply("The ferryman looks up.");
+  };
+  const { chat } = makeChat({
+    plan: [responseOk(plan)],
+    records: [records],
+    narrator: [narrator],
+    decision: [decisionReply(null)],
+    replan: [
+      () =>
+        responseOk({
+          threads: [
+            {
+              title: "Next chapter main",
+              objective: "Follow the storm.",
+              lead: "A harbor bell",
+              contact: "The ferryman",
+              secret: "HIDDEN_NEXT_SECRET",
+              turn: "HIDDEN_NEXT_TURN",
+              conclusion: "HIDDEN_NEXT_CONCLUSION",
+              cast: [{ name: "Ferryman", reason: "He knows the harbor chains.", npcId: "npc:1" }],
+            },
+          ],
+          pressures: [
+            {
+              name: "Harbor Storm",
+              goal: "Break the harbor wall.",
+              sign: "The sky turns green.",
+              consequence: "The harbor floods.",
+              moves: ["Rain falls.", "The wall cracks.", "The quay floods.", "The harbor floods."],
+            },
+          ],
+        }),
+    ],
+  });
+  // Fixed seed and ids keep the scripted pressure timeline deterministic. The
+  // chapter runs more acts than the default job cap holds.
+  const host = await createHost(
+    t,
+    { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+    {
+      randomSeed: () => "00000000000000000000000000000003",
+      randomUUID: fixedUuidSequence(),
+      jobManagerOptions: { maxJobs: 256 },
+    },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const chapterOneChapter = await commitUntilChapterEnd(host, campaignId, opening, "req-companion-ch1", {
+    actionText: "Finish chapter one.",
+  });
+  const chapterTwo = await commitAct(host, campaignId, "req-companion-ch2", chapterOneChapter.act.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const chapterTwoTurn = host.documents.peek(chapterTwo.turnId).data;
+  // The cast link survives parsing and names the present Ferryman.
+  assert.deepEqual(chapterTwoTurn.stateAfter.plan.threads[0].cast, [
+    { name: "Ferryman", reason: "He knows the harbor chains.", npcId: "npc:1" },
+  ]);
+
+  // The scripted pressure fills two clock segments by act 11 and would trigger
+  // before the closing direction. A player correction pauses it at act 13 and
+  // wakes it at act 30, so its moves land inside the finale count window.
+  let head = chapterTwo;
+  let closingSeen = false;
+  let previousCount = 0;
+  let moveDeliveringActs = 0;
+  let worldResolvesTurn = null;
+  for (let index = 1; index <= 80; index += 1) {
+    if (index === 13 || index === 30) {
+      const status = index === 13 ? "dormant" : "active";
+      const correction = await commitCorrection(
+        host,
+        campaignId,
+        `req-companion-fix-${index}`,
+        head.requestId,
+        [{ kind: "pressure", id: "pressure:2", changes: { status } }],
+      );
+      head = { requestId: `req-companion-fix-${index}`, turnId: correction.turnId };
+      continue;
+    }
+    const act = await commitAct(host, campaignId, `req-companion-act-${index}`, head.requestId, {
+      kind: "do",
+      text: `Chapter two act ${index}.`,
+    });
+    const turn = host.documents.peek(act.turnId).data;
+    if (turn.direction?.kind === "world_resolves") {
+      worldResolvesTurn = turn;
+      break;
+    }
+    if (turn.direction?.kind === "closing") {
+      closingSeen = true;
+      previousCount = turn.stateAfter.plan.finaleIdleActs;
+      assert.equal(previousCount, 0, "the closing direction resets the idle count");
+      head = act;
+      continue;
+    }
+    if (closingSeen) {
+      const count = turn.stateAfter.plan.finaleIdleActs;
+      const deliveredMove = turn.move !== null;
+      const recordsFailed = turn.records.status === "failed";
+      if (deliveredMove || recordsFailed) {
+        assert.equal(count, previousCount, "an ineligible act leaves the idle count unchanged");
+        if (deliveredMove) moveDeliveringActs += 1;
+      } else {
+        assert.equal(count, Math.min(4, previousCount + 1), "an eligible act raises the idle count by one");
+      }
+      assert.ok(count >= previousCount, "the idle count never decreases");
+      assert.ok(
+        turn.stateAfter.scene.presentIds.includes("npc:1"),
+        "the linked companion stays present while the count rises",
+      );
+      previousCount = count;
+    }
+    head = act;
+  }
+  assert.equal(closingSeen, true, "the closing direction was sent");
+  assert.ok(moveDeliveringActs >= 1, "a pressure move act inside the window kept the count unchanged");
+  assert.ok(worldResolvesTurn !== null, "world_resolves ended chapter two with the companion present");
+  assert.deepEqual(worldResolvesTurn.direction, { kind: "world_resolves", threadId: "thread:2" });
+  assert.equal(worldResolvesTurn.chapterEnd, 2);
+  assert.equal(worldResolvesTurn.stateAfter.plan.mainVacant, true);
+  assert.equal(worldResolvesTurn.stateAfter.plan.finaleIdleActs, 0);
+  assert.equal(worldResolvesTurn.records.status, "failed", "Records failure does not stop world_resolves");
+  assert.equal(worldResolvesTurn.response.prose, WORLD_RESOLVES_PROSE);
+});
+
 test("a chapter end that drops a deferred pending move commits a valid Turn", async (t) => {
   const records = (messages) => {
     const user = messages.map((message) => message.content).join("\n");

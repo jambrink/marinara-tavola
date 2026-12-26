@@ -370,7 +370,7 @@ interface SideCutState {
   omitClosed: boolean;
   dropActiveDetail: boolean;
   pressureMinimal: boolean;
-  factsOmittedActive: number;
+  omittedFactIds: Set<string>;
   omittedNpcIds: Set<string>;
   presentNpcsCompact: boolean;
   questObjectiveLimit: number | null;
@@ -387,7 +387,7 @@ function initialSideCutState(): SideCutState {
     omitClosed: false,
     dropActiveDetail: false,
     pressureMinimal: false,
-    factsOmittedActive: 0,
+    omittedFactIds: new Set<string>(),
     omittedNpcIds: new Set<string>(),
     presentNpcsCompact: false,
     questObjectiveLimit: null,
@@ -632,7 +632,6 @@ function renderSideNotes(
     if (knows.length > 0) parts.push(`knows: ${knows.join("; ")}`);
     lines.push(parts.join(" | "));
   }
-  let activeFactsSkipped = 0;
   for (const quest of snapshot.quests) {
     if (state.omitClosed && isClosedQuestStatus(quest.status)) continue;
     if (!isOpenQuestStatus(quest.status) && state.omitUntiedOpenQuests) continue;
@@ -682,8 +681,7 @@ function renderSideNotes(
     if (fact.kind === "possession") continue;
     if (fact.status === "closed") {
       if (state.omitClosed || isSceneScopedFact(fact, snapshot)) continue;
-    } else if (activeFactsSkipped < state.factsOmittedActive) {
-      activeFactsSkipped += 1;
+    } else if (state.omittedFactIds.has(fact.id)) {
       continue;
     }
     const details: string[] = [fact.status];
@@ -1936,8 +1934,14 @@ function advanceSideCut(
   const activeFacts = input.snapshot.facts.filter(
     (fact) => fact.status === "active" && fact.kind !== "possession",
   );
-  if (state.factsOmittedActive < activeFacts.length) {
-    state.factsOmittedActive += 1;
+  // Records protects due facts in this early phase: only facts with no due
+  // time drop here. Decision keeps the original snapshot order for every
+  // active fact, so its output and cuts stay unchanged.
+  const earlyFact = activeFacts.find(
+    (fact) => !state.omittedFactIds.has(fact.id) && (input.kind !== "records" || fact.due === null),
+  );
+  if (earlyFact) {
+    state.omittedFactIds.add(earlyFact.id);
     return "side:omit_active_fact";
   }
   const absentNpc = input.snapshot.npcs.find(
@@ -1954,6 +1958,16 @@ function advanceSideCut(
   if (state.questObjectiveLimit === null) {
     state.questObjectiveLimit = 120;
     return "side:cut_objectives_120";
+  }
+  // Late Records phase: the remaining active facts, due facts included, drop
+  // here one at a time, oldest first, each with its own cut code. Decision
+  // never reaches this phase.
+  if (input.kind === "records") {
+    const lateFact = activeFacts.find((fact) => !state.omittedFactIds.has(fact.id));
+    if (lateFact) {
+      state.omittedFactIds.add(lateFact.id);
+      return "side:omit_due_fact";
+    }
   }
   if (!state.dropQuestLinks) {
     state.dropQuestLinks = true;
@@ -1978,15 +1992,18 @@ function advanceSideCut(
 //    quest stakes.
 // 6. Pressures keep ID, name, and goal.
 // 7. Omit active facts oldest first, then omit NPCs not present; present NPCs
-//    keep only ID, name, and knows.
-// 8. Cut open-quest objectives to 120 code points; drop their giver and
-//    involved lists.
-// 9. Omit open quests whose giver or involved NPCs are not present.
+//    keep only ID, name, and knows. Records omits only facts with no due time
+//    in this phase, so due facts stay visible longer.
+// 8. Cut open-quest objectives to 120 code points.
+// 9. Records only: omit the remaining active facts, due facts included, oldest
+//    first, each with the side:omit_due_fact code.
+// 10. Drop quest giver and involved lists.
+// 11. Omit open quests whose giver or involved NPCs are not present.
 // Present-NPC and named-NPC knows text is never cut here. It is capped at
 // 1,000 code points before this ladder runs. Named absent NPCs drop oldest
 // items first, then present NPCs. Omitted named NPCs keep a short knows line.
 // The Narrator also shows recent-present NPCs at the lowest cap tier.
-// Never cut: system message (unit-tested caps: Records 4200, decision 3000),
+// Never cut: system message (unit-tested caps in PROMPT_SYSTEM_CAPS),
 // title, premise, player name, full player description, content boundaries,
 // the scene line with time and present IDs, the Carrying line, present and
 // named NPC knows text, pressures as ID/name/goal, tied quests as

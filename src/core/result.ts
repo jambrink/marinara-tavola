@@ -17,7 +17,15 @@ export function extractJsonObject(raw: string | null | undefined): JsonExtractio
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { ok: false, code: "not_json" };
+    // Tolerate exactly one extra trailing closer. A model can emit one more
+    // `}` than the object needs. Remove only that final character and retry
+    // once. Every other malformed shape still fails here.
+    if (!text.endsWith("}")) return { ok: false, code: "not_json" };
+    try {
+      parsed = JSON.parse(text.slice(0, -1).trimEnd());
+    } catch {
+      return { ok: false, code: "not_json" };
+    }
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return { ok: false, code: "not_object" };

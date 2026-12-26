@@ -82,9 +82,19 @@ async function transformProgress(
 
   if (working.headTurnId !== null) {
     let cursor: string | null = working.headTurnId;
+    const visited = new Set<string>();
     const lostIds = new Set<string>(working.turnLost?.lostTurnIds ?? []);
     let discoveredLost = false;
+    let cyclic = false;
     while (cursor !== null) {
+      if (visited.has(cursor)) {
+        // Defensive only: the Progress validator rejects parent cycles, so a
+        // stored document never reaches this walk with a cycle. Stop rather
+        // than loop, and leave the head unchanged.
+        cyclic = true;
+        break;
+      }
+      visited.add(cursor);
       const node = working.nodes.find((entry) => entry.turnId === cursor);
       if (!node) {
         cursor = null;
@@ -112,7 +122,7 @@ async function transformProgress(
       }
       cursor = node.parentId;
     }
-    if (cursor !== working.headTurnId) {
+    if (!cyclic && cursor !== working.headTurnId) {
       working.headTurnId = cursor;
       changed = true;
     }

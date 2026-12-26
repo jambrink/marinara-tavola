@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { sha256 } from "./hash.mjs";
-import { callKindOf, decisionCalls, narratorCalls, waitForCondition } from "./fake-host.mjs";
+import { callKindOf, decisionCalls, narratorCalls, waitForCondition, waitForJob } from "./fake-host.mjs";
 import { canonicalJson, canonicalJsonLength } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
@@ -1234,6 +1234,71 @@ test("planOutputTokenCap picks 32768 only when the 16384 prompt floor holds", ()
     8192,
   );
   assert.equal(promptTokenBudget(large, recordsOutputTokenCap(large)), 94371);
+});
+
+test("planOutputTokenCap falls back to 8192 when 16384 leaves under 8000 prompt tokens", () => {
+  // Exact cap table: context -> [selected cap, prompt budget with that cap].
+  const rows = [
+    [16384, 8192, 7592],
+    [16500, 8192, 7708],
+    [16985, 8192, 8193],
+    [20000, 8192, 11208],
+    [24576, 8192, 15646],
+    [25138, 8192, 16191],
+    [25139, 16384, 8000],
+    [32768, 16384, 15400],
+  ];
+  for (const [maxContext, cap, budget] of rows) {
+    const model = { maxContext, maxOutputTokens: null };
+    assert.equal(planOutputTokenCap(model), cap, `cap at context ${maxContext}`);
+    assert.equal(promptTokenBudget(model, cap), budget, `budget at context ${maxContext}`);
+  }
+
+  // Floor sweep: 16,384 is never selected below the 8,000 prompt floor, and
+  // the selected cap keeps at least 8,000 prompt tokens whenever the 8,192
+  // reserve can provide them.
+  for (let maxContext = 8192; maxContext <= 60000; maxContext += 1) {
+    const model = { maxContext, maxOutputTokens: null };
+    const cap = planOutputTokenCap(model);
+    if (cap === 16384) {
+      assert.ok(promptTokenBudget(model, 16384) >= 8000, `16384 floor at context ${maxContext}`);
+    }
+    if (promptTokenBudget(model, 8192) >= 8000) {
+      assert.ok(promptTokenBudget(model, cap) >= 8000, `selected budget at context ${maxContext}`);
+    }
+  }
+  // At 16,384 context the 8,192 reserve gives 7,592 prompt tokens, the most
+  // any existing cap allows there.
+  assert.equal(promptTokenBudget({ maxContext: 16384, maxOutputTokens: null }, 8192), 7592);
+
+  // A known maxOutputTokens still clamps the selected cap, and clamping makes
+  // the 16,384 and 8,192 budgets equal.
+  const clamped = { maxContext: 25139, maxOutputTokens: 8192 };
+  assert.equal(planOutputTokenCap(clamped), 16384);
+  assert.equal(computeMaxTokens(clamped.maxOutputTokens, planOutputTokenCap(clamped)), 8192);
+  assert.equal(promptTokenBudget(clamped, 16384), promptTokenBudget(clamped, 8192));
+  const tightClamped = { maxContext: 16384, maxOutputTokens: 8192 };
+  assert.equal(planOutputTokenCap(tightClamped), 8192);
+  assert.equal(computeMaxTokens(tightClamped.maxOutputTokens, planOutputTokenCap(tightClamped)), 8192);
+
+  // Records output cap is invariant across the new fallback boundary.
+  assert.equal(recordsOutputTokenCap({ maxContext: 25138, maxOutputTokens: null }), 8192);
+  assert.equal(recordsOutputTokenCap({ maxContext: 25139, maxOutputTokens: null }), 8192);
+  assert.equal(recordsOutputTokenCap({ maxContext: 16384, maxOutputTokens: null }), 8192);
+  assert.equal(recordsOutputTokenCap({ maxContext: 40000, maxOutputTokens: null }), 16384);
+});
+
+test("a small-context opening Plan requests the 8192 output cap", async (t) => {
+  const host = await createHost(t, { "conn-1": { maxContext: 16384, maxOutputTokens: null } });
+  const created = await createCampaign(host);
+  await openCampaign(host, created.campaign.id);
+  const planCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "plan");
+  assert.equal(planCalls.length, 1);
+  assert.equal(planCalls[0].maxTokens, 8192);
+  // Records keeps its own 8,192 cap on the same small context.
+  const recordsCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "records");
+  assert.equal(recordsCalls.length, 1);
+  assert.equal(recordsCalls[0].maxTokens, 8192);
 });
 
 test("generateWithRepair detects empty or whitespace replies with raw output capture off", async () => {
@@ -3183,4 +3248,216 @@ test("Plan-family initial fit throws propagate before try while fit and generati
     assert.equal(timing.startedAt, NOW, `${step.name}: timing started`);
     assert.equal(chatCallsByName.get(step.name), 1, `${step.name}: one model call before failure`);
   }
+});
+
+function progressPublicationWrite(progressId) {
+  return (input, current) =>
+    input.id === progressId &&
+    input.data != null &&
+    input.data.inflight === null &&
+    current != null &&
+    Array.isArray(input.data.nodes) &&
+    Array.isArray(current.data ? current.data.nodes : null) &&
+    input.data.nodes.length === current.data.nodes.length + 1;
+}
+
+function turnBodiesForRequest(host, requestId) {
+  return [...host.documents.records.values()].filter(
+    (record) => record.kind === "turn" && record.data.requestId === requestId,
+  );
+}
+
+function progressNodesForRequest(host, progressId, requestId) {
+  return host.documents.peek(progressId).data.nodes.filter((node) => node.requestId === requestId);
+}
+
+async function publicationHost(t) {
+  const { chat } = queueChat();
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  return { host, campaignId, opened, progressId: progressIdFor(campaignId) };
+}
+
+function failProgressRereadOnPublicationWrite(host, progressId, isPublicationWrite) {
+  host.documents.hooks.beforeUpdate = async (input, current) => {
+    if (isPublicationWrite(input, current)) {
+      host.documents.faults.add({
+        op: "getById",
+        when: ({ id }) => id === progressId,
+        mode: "error",
+        times: 1,
+      });
+    }
+  };
+}
+
+test("a landed Progress write that throws stays unverified and the same request id replays committed", async (t) => {
+  const { host, campaignId, opened, progressId } = await publicationHost(t);
+  const isPublicationWrite = progressPublicationWrite(progressId);
+  host.documents.faults.add({ op: "update", when: isPublicationWrite, mode: "error_after_write", times: 1 });
+  failProgressRereadOnPublicationWrite(host, progressId, isPublicationWrite);
+
+  const action = { kind: "do", text: "Push the door." };
+  const started = await startAct(host, campaignId, "req-pub-landed", opened.requestId, action);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForJob(host.invoke, started.body.jobId);
+  host.documents.hooks.beforeUpdate = null;
+  const job = host.service.jobs.getJob(started.body.jobId);
+  assert.equal(job.status, "failed");
+  assert.equal(job.error.code, "publication_unverified");
+
+  // The write landed before it threw, so the node is indexed and the marker is clear.
+  assert.equal(host.documents.peek(progressId).data.inflight, null);
+  assert.equal(host.documents.peek(progressId).data.headTurnId, started.body.turnId);
+  assert.equal(progressNodesForRequest(host, progressId, "req-pub-landed").length, 1);
+  assert.equal(turnBodiesForRequest(host, "req-pub-landed").length, 1);
+
+  const callsBefore = host.models.calls.chatInputs.length;
+  const replay = await startAct(host, campaignId, "req-pub-landed", opened.requestId, action);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.deepEqual(replay.body, { status: "committed", turnId: started.body.turnId });
+  assert.equal(host.models.calls.chatInputs.length, callsBefore, "the replay makes no model calls");
+  assert.equal(turnBodiesForRequest(host, "req-pub-landed").length, 1, "one Turn body");
+  assert.equal(
+    progressNodesForRequest(host, progressId, "req-pub-landed").length,
+    1,
+    "the node is indexed once",
+  );
+});
+
+test("an unlanded Progress write with a failed re-read recovers as interrupted on the same request id", async (t) => {
+  const { host, campaignId, opened, progressId } = await publicationHost(t);
+  const isPublicationWrite = progressPublicationWrite(progressId);
+  host.documents.faults.add({ op: "update", when: isPublicationWrite, mode: "error", times: 1 });
+  failProgressRereadOnPublicationWrite(host, progressId, isPublicationWrite);
+
+  const action = { kind: "do", text: "Push the door." };
+  const started = await startAct(host, campaignId, "req-pub-unlanded", opened.requestId, action);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForJob(host.invoke, started.body.jobId);
+  host.documents.hooks.beforeUpdate = null;
+  const job = host.service.jobs.getJob(started.body.jobId);
+  assert.equal(job.status, "failed");
+  assert.equal(job.error.code, "publication_unverified");
+
+  // The write never landed, so the marker and the unindexed Turn body remain.
+  assert.equal(host.documents.peek(progressId).data.inflight?.requestId, "req-pub-unlanded");
+  assert.equal(progressNodesForRequest(host, progressId, "req-pub-unlanded").length, 0);
+  assert.equal(turnBodiesForRequest(host, "req-pub-unlanded").length, 1);
+
+  const callsBefore = host.models.calls.chatInputs.length;
+  const replay = await startAct(host, campaignId, "req-pub-unlanded", opened.requestId, action);
+  assert.equal(replay.status, 409, JSON.stringify(replay.body));
+  assert.equal(replay.body.error, "interrupted");
+
+  // Recovery decided the outcome: the marker is cleared, the request is recorded
+  // as interrupted, and the unindexed Turn body is removed.
+  const progress = host.documents.peek(progressId).data;
+  assert.equal(progress.inflight, null);
+  assert.equal(progress.interrupted.filter((entry) => entry.requestId === "req-pub-unlanded").length, 1);
+  assert.equal(progressNodesForRequest(host, progressId, "req-pub-unlanded").length, 0);
+  assert.equal(turnBodiesForRequest(host, "req-pub-unlanded").length, 0);
+  assert.equal(host.models.calls.chatInputs.length, callsBefore, "the retry makes no model calls");
+});
+
+test("a Turn create that lands and then throws abandons the publication", async (t) => {
+  const { host, campaignId, opened, progressId } = await publicationHost(t);
+  host.documents.faults.add({
+    op: "create",
+    when: (input) => input.kind === "turn",
+    mode: "error_after_write",
+    times: 1,
+  });
+
+  const started = await startAct(host, campaignId, "req-pub-create", opened.requestId, {
+    kind: "do",
+    text: "Push the door.",
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForJob(host.invoke, started.body.jobId);
+  const job = host.service.jobs.getJob(started.body.jobId);
+  assert.equal(job.status, "failed");
+  assert.equal(job.error.code, "publication_failed");
+
+  // Abandon removed the landed Turn body and cleared the marker.
+  const progress = host.documents.peek(progressId).data;
+  assert.equal(progress.inflight, null);
+  assert.equal(progress.headTurnId, opened.turnId);
+  assert.equal(progressNodesForRequest(host, progressId, "req-pub-create").length, 0);
+  assert.equal(turnBodiesForRequest(host, "req-pub-create").length, 0);
+});
+
+test("a correction with an unverified landed write returns 503 and replays committed", async (t) => {
+  const { host, campaignId, opened, progressId } = await publicationHost(t);
+  const isPublicationWrite = progressPublicationWrite(progressId);
+  host.documents.faults.add({ op: "update", when: isPublicationWrite, mode: "error_after_write", times: 1 });
+  failProgressRereadOnPublicationWrite(host, progressId, isPublicationWrite);
+
+  const body = {
+    requestId: "req-corr-landed",
+    expectedHeadRequestId: opened.requestId,
+    edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
+  };
+  const first = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, body);
+  host.documents.hooks.beforeUpdate = null;
+  assert.equal(first.status, 503, JSON.stringify(first.body));
+  assert.equal(first.body.error, "publication_unverified");
+  assert.equal(first.body.retry, "same_request_id");
+
+  // The write landed, so the node is indexed and the marker is clear.
+  assert.equal(host.documents.peek(progressId).data.inflight, null);
+  assert.equal(progressNodesForRequest(host, progressId, "req-corr-landed").length, 1);
+  assert.equal(turnBodiesForRequest(host, "req-corr-landed").length, 1);
+
+  const callsBefore = host.models.calls.chatInputs.length;
+  const replay = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, body);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(replay.body.status, "committed");
+  assert.equal(replay.body.turnId, turnBodiesForRequest(host, "req-corr-landed")[0].id);
+  assert.equal(host.models.calls.chatInputs.length, callsBefore, "a correction makes no model calls");
+  assert.equal(turnBodiesForRequest(host, "req-corr-landed").length, 1, "one Turn body");
+  assert.equal(progressNodesForRequest(host, progressId, "req-corr-landed").length, 1);
+});
+
+test("a correction with an unlanded write and a clean re-read fails publication and cleans up", async (t) => {
+  const { host, campaignId, opened, progressId } = await publicationHost(t);
+  const isPublicationWrite = progressPublicationWrite(progressId);
+  host.documents.faults.add({ op: "update", when: isPublicationWrite, mode: "error", times: 1 });
+
+  const first = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
+    requestId: "req-corr-unlanded",
+    expectedHeadRequestId: opened.requestId,
+    edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
+  });
+  assert.equal(first.status, 500, JSON.stringify(first.body));
+  assert.equal(first.body.error, "publication_failed");
+
+  // The verified absence abandoned the publication: no body, no node, no marker.
+  const progress = host.documents.peek(progressId).data;
+  assert.equal(progress.inflight, null);
+  assert.equal(progress.headTurnId, opened.turnId);
+  assert.equal(progressNodesForRequest(host, progressId, "req-corr-unlanded").length, 0);
+  assert.equal(turnBodiesForRequest(host, "req-corr-unlanded").length, 0);
+});
+
+test("a correction with a null Progress write is rejected as a conflict and cleans up", async (t) => {
+  const { host, campaignId, opened, progressId } = await publicationHost(t);
+  const isPublicationWrite = progressPublicationWrite(progressId);
+  host.documents.faults.add({ op: "update", when: isPublicationWrite, mode: "null", times: 1 });
+
+  const first = await host.invoke("POST", `/campaigns/${campaignId}/corrections`, {
+    requestId: "req-corr-null",
+    expectedHeadRequestId: opened.requestId,
+    edits: [{ kind: "npc", id: "npc:1", changes: { summary: "Corrected." } }],
+  });
+  assert.equal(first.status, 409, JSON.stringify(first.body));
+  assert.equal(first.body.error, "conflict");
+
+  const progress = host.documents.peek(progressId).data;
+  assert.equal(progress.inflight, null);
+  assert.equal(progress.headTurnId, opened.turnId);
+  assert.equal(progressNodesForRequest(host, progressId, "req-corr-null").length, 0);
+  assert.equal(turnBodiesForRequest(host, "req-corr-null").length, 0);
 });

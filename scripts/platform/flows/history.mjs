@@ -88,7 +88,7 @@ async function assertGmModelSize(ui, testId, model, label) {
   );
   const card = await ui.element.locator(`[data-testid="${testId}"]`).innerText();
   assert.ok(card.includes("Prompt characters"), `${label} has a characters row`);
-  assert.ok(card.includes("Prompt token budget"), `${label} has a token budget row`);
+  assert.ok(card.includes("Estimated prompt token limit (per attempt)"), `${label} has a token limit row`);
   assert.ok(card.includes("Prompt cuts"), `${label} has a prompt cuts row`);
   assert.ok(card.includes("Provider prompt tokens"), `${label} has a provider tokens row`);
 }
@@ -873,7 +873,7 @@ export async function runHistoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes, prompt token budgets, prompt cuts, and provider prompt tokens separately without pre-rolled dice. Each call showed its raw model output in a collapsed section. Previous version and save-point load moved the head without provider calls. GM notes on the story campaign showed its model-written pitch history row with the opening pitch marker and raw output.",
+      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes, estimated prompt token limits per attempt, prompt cuts, and provider prompt tokens separately without pre-rolled dice. Each call showed its raw model output in a collapsed section. Previous version and save-point load moved the head without provider calls. GM notes on the story campaign showed its model-written pitch history row with the opening pitch marker and raw output.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle,

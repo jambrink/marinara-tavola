@@ -45,6 +45,7 @@ import {
   REPAIR_PACKET_LIMITS,
   REPLAN_SYSTEM_TEXT,
   repairTurn,
+  summarizePromptCuts,
   buildStoryPlanMessages,
   fitStoryPlanMessages,
   STORY_PLAN_SYSTEM_BLOCK,
@@ -944,6 +945,233 @@ test("fit table: every builder measures actual length, follows deterministic cut
     .map((message) => message.content)
     .join("\n");
   assert.match(narratorText, /ROLL NEEDED/);
+});
+
+test("Records cut ladder protects due facts until the late side:omit_due_fact phase", () => {
+  const ordinaryText = `ORDINARY_FACT ${"ordinary detail ".repeat(200)}`;
+  const dueText = `DUE_FACT ${"due detail ".repeat(30)}`;
+  const state = snapshot({
+    npcs: [
+      { id: "npc:1", name: "The ferryman", knownToPlayer: true, status: "active", role: "Guide" },
+      { id: "npc:2", name: "Absent patron", knownToPlayer: true, status: "active", role: "Patron" },
+    ],
+    quests: [
+      // No giver and no involved ids: questUntied counts this quest as tied.
+      {
+        id: "quest:1",
+        title: "Find a boat",
+        kind: "main",
+        status: "offered",
+        objective: "Get across the river.",
+        involvedIds: [],
+        threadId: "thread:1",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      // Absent giver: untied, so it drops only at side:omit_untied_quests.
+      {
+        id: "quest:2",
+        title: "Pay the patron",
+        kind: "side",
+        status: "offered",
+        objective: "Pay what you owe.",
+        giverId: "npc:2",
+        involvedIds: [],
+        due: { day: 5, part: "night" },
+        dueShownStoryPoint: null,
+      },
+      // Present giver: tied, so it survives the untied quest cut.
+      {
+        id: "quest:3",
+        title: "Ask the ferryman",
+        kind: "side",
+        status: "offered",
+        objective: "Ask about the locks.",
+        giverId: "npc:1",
+        involvedIds: [],
+        due: { day: 2, part: "morning" },
+        dueShownStoryPoint: null,
+      },
+    ],
+    facts: [
+      {
+        id: "fact:1",
+        text: ordinaryText,
+        kind: "scene",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:2",
+        text: dueText,
+        kind: "promise",
+        status: "active",
+        due: { day: 3, part: "evening" },
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:3",
+        text: "CLOSED_FACT",
+        kind: "scene",
+        status: "closed",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+  });
+  const recordsInput = {
+    kind: "records",
+    campaign: campaign(),
+    snapshot: state,
+    opening: false,
+    prose: "Rain falls on the river city.",
+    action: { kind: "say", text: "Ask about the tides." },
+  };
+  const decisionInput = {
+    kind: "decision",
+    campaign: campaign(),
+    snapshot: state,
+    recentTurns: [
+      { storyPoint: 3, prose: "Older prose." },
+      { storyPoint: 4, prose: "Newer prose." },
+    ],
+    action: { kind: "say", text: "Ask about the tides." },
+  };
+  const rendered = (result) => result.messages.map((message) => message.content).join("\n");
+
+  // Uncut behavior: both facts render, and a fitting budget changes nothing.
+  const uncut = fitRecordsMessages(recordsInput, { maxTokens: 1_000_000 });
+  assert.equal(uncut.ok, true);
+  assert.deepEqual(uncut.cuts, []);
+  assert.deepEqual(uncut.messages, buildRecordsMessages(recordsInput));
+  const uncutText = rendered(uncut);
+  assert.ok(uncutText.includes(ordinaryText));
+  assert.ok(uncutText.includes(dueText));
+  assert.ok(uncutText.includes("(due day 3, evening)"));
+
+  // Full ladder order: the due fact drops after the objective cut and before
+  // the quest-link cut, each late omission with its own code.
+  const impossible = fitRecordsMessages(recordsInput, { maxTokens: 1 });
+  assert.equal(impossible.ok, false);
+  assert.deepEqual(impossible.cuts, [
+    "side:omit_style_text",
+    "side:inactive_npc_stub",
+    "side:inactive_npc_omit",
+    "side:omit_closed",
+    "side:drop_active_detail",
+    "side:pressure_minimal",
+    "side:omit_active_fact",
+    "side:omit_absent_npc",
+    "side:compact_present_npcs",
+    "side:cut_objectives_120",
+    "side:omit_due_fact",
+    "side:drop_quest_links",
+    "side:omit_untied_quests",
+  ]);
+
+  // Largest budget that still applies one cut code. Cut prefixes grow as the
+  // budget shrinks, so the predicate is monotone and the search is exact.
+  const initialTokens = estimatePromptTokens(buildRecordsMessages(recordsInput));
+  const budgetApplying = (code) => {
+    let lo = 1;
+    let hi = initialTokens;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (fitRecordsMessages(recordsInput, { maxTokens: mid }).cuts.includes(code)) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  // Retention: at the early fact cut the ordinary fact drops while the due
+  // fact and its due suffix stay visible.
+  const earlyBudget = budgetApplying("side:omit_active_fact");
+  const earlyState = fitRecordsMessages(recordsInput, { maxTokens: earlyBudget });
+  assert.ok(earlyState.cuts.includes("side:omit_active_fact"));
+  assert.equal(earlyState.cuts.includes("side:omit_due_fact"), false);
+  const earlyText = rendered(earlyState);
+  assert.equal(earlyText.includes(ordinaryText), false, "ordinary fact drops in the early phase");
+  assert.ok(earlyText.includes(dueText), "due fact survives the early phase");
+  assert.ok(earlyText.includes("(due day 3, evening)"), "due suffix survives the early phase");
+
+  // Late cuts: the due fact drops only in the late phase, after the objective
+  // cut and before the quest-link cut.
+  const lateBudget = budgetApplying("side:omit_due_fact");
+  assert.ok(lateBudget < earlyBudget, "the late phase needs a smaller budget than the early phase");
+  const beforeLate = fitRecordsMessages(recordsInput, { maxTokens: lateBudget + 1 });
+  assert.equal(beforeLate.cuts.includes("side:omit_due_fact"), false);
+  assert.ok(rendered(beforeLate).includes(dueText), "due fact survives until the late phase");
+  const lateState = fitRecordsMessages(recordsInput, { maxTokens: lateBudget });
+  assert.equal(lateState.cuts.filter((code) => code === "side:omit_due_fact").length, 1);
+  assert.ok(
+    impossible.cuts.indexOf("side:omit_due_fact") > impossible.cuts.indexOf("side:cut_objectives_120"),
+  );
+  assert.ok(impossible.cuts.indexOf("side:omit_due_fact") < impossible.cuts.indexOf("side:drop_quest_links"));
+  assert.equal(rendered(lateState).includes(dueText), false, "due fact drops in the late phase");
+
+  // Quest fixture traps: the untied due quest drops only at its own step, and
+  // the tied due quest and the link-free quest survive every cut.
+  const untiedBudget = budgetApplying("side:omit_untied_quests");
+  const beforeUntied = fitRecordsMessages(recordsInput, { maxTokens: untiedBudget + 1 });
+  assert.ok(rendered(beforeUntied).includes("Pay the patron"), "untied due quest survives earlier cuts");
+  const atUntied = fitRecordsMessages(recordsInput, { maxTokens: untiedBudget });
+  assert.equal(
+    rendered(atUntied).includes("Pay the patron"),
+    false,
+    "untied due quest drops at its own step",
+  );
+  const tight = fitRecordsMessages(recordsInput, { maxTokens: impossible.tokens });
+  assert.equal(tight.ok, true);
+  assert.deepEqual(tight.cuts, impossible.cuts);
+  const tightText = rendered(tight);
+  assert.ok(tightText.includes("Ask the ferryman"), "tied due quest survives every cut");
+  assert.ok(tightText.includes("(due day 2, morning)"), "tied due quest keeps its due suffix");
+  assert.ok(tightText.includes("Find a boat"), "quest with no links counts as tied and survives");
+
+  // Cut summarization keeps the early and late fact codes as separate entries.
+  assert.deepEqual(
+    summarizePromptCuts(["side:omit_active_fact", "side:omit_active_fact", "side:omit_due_fact"]),
+    ["side:omit_active_fact×2", "side:omit_due_fact×1"],
+  );
+  const summary = summarizePromptCuts(impossible.cuts);
+  assert.ok(summary.includes("side:omit_active_fact×1"));
+  assert.ok(summary.includes("side:omit_due_fact×1"));
+  assert.ok(summary.indexOf("side:omit_active_fact×1") < summary.indexOf("side:omit_due_fact×1"));
+
+  // Decision output and cuts stay byte-for-byte: every active fact drops in
+  // the early phase in snapshot order, no late phase exists, and no due
+  // suffix renders in decision mode.
+  const impossibleDecision = fitSideMessages(decisionInput, { maxTokens: 1 });
+  assert.equal(impossibleDecision.ok, false);
+  assert.deepEqual(impossibleDecision.cuts, [
+    "side:omit_style_text",
+    "side:decision_drop_older_prose",
+    "side:decision_drop_older_prose",
+    "side:inactive_npc_stub",
+    "side:inactive_npc_omit",
+    "side:omit_closed",
+    "side:drop_active_detail",
+    "side:pressure_minimal",
+    "side:omit_active_fact",
+    "side:omit_active_fact",
+    "side:omit_absent_npc",
+    "side:compact_present_npcs",
+    "side:cut_objectives_120",
+    "side:drop_quest_links",
+    "side:omit_untied_quests",
+  ]);
+  assert.equal(impossibleDecision.cuts.includes("side:omit_due_fact"), false);
+  const tightDecision = fitSideMessages(decisionInput, { maxTokens: impossibleDecision.tokens });
+  assert.equal(tightDecision.ok, true);
+  const tightDecisionText = rendered(tightDecision);
+  assert.equal(tightDecisionText.includes(ordinaryText), false);
+  assert.equal(tightDecisionText.includes(dueText), false, "decision omits due facts in the early phase");
+  assert.equal(tightDecisionText.includes("(due day "), false, "decision mode renders no due suffix");
+  const uncutDecision = fitSideMessages(decisionInput, { maxTokens: 1_000_000 });
+  assert.deepEqual(uncutDecision.cuts, []);
+  assert.deepEqual(uncutDecision.messages, buildDecisionMessages(decisionInput));
+  assert.equal(rendered(uncutDecision).includes("(due day "), false);
 });
 
 test("prompt redaction table: bounded plan visibility, Records lookup-only labels, Decision no plan, and closed scene facts omitted", () => {

@@ -544,7 +544,7 @@ export function HistoryView({
           <dd data-testid={`${testId}-characters`}>{model.charactersText}</dd>
         </div>
         <div>
-          <dt>Prompt token budget</dt>
+          <dt>Estimated prompt token limit (per attempt)</dt>
           <dd data-testid={`${testId}-token-budget`}>{model.tokenBudgetText}</dd>
         </div>
         <div>

@@ -6,6 +6,14 @@
 - Server, parser, test, and build scripts now share common helpers. Prompt text, save version 14, and backup format 14 do not change.
 - Server correction validation now counts Unicode code points like the other field validators. Client input length limits do not change.
 - Opening, act, regenerate, Roll, and Back off now check job capacity before they write the in-progress marker. When the server is full, a turn no longer leaves a stale marker.
+- Plan-family calls now use an 8,192-token output cap on a small known context that cannot keep an 8,000-token prompt budget with the 16,384 cap. A planning attempt can run on those models. Large and unknown contexts keep their current caps.
+- Records now protects facts with a due time when budget pressure cuts the prompt. It cuts facts with no due time first. A fact with a due time stays visible through the early cuts and drops only in the late cuts. GM History shows these late cuts with their own cut code.
+- The History GM data label now reads **Estimated prompt token limit (per attempt)**. The stored value and its meaning do not change.
+- The chapter rules in the README now match the code: a present NPC linked to the main thread does not reset the finale idle count. Only recorded main-thread progress resets it.
+- Backup import now checks the stored campaign after a failed write. When the ready update landed, the import reports success and keeps every document. Cleanup runs only while the campaign is still importing, so a ready campaign is never deleted.
+- Progress validation now rejects parent cycles between Turn nodes. A cycle made the recovery walk loop without end and blocked the campaign list. The new check is iterative, so deep chains cannot overflow the stack. Recovery also keeps a visited guard, so a walk stops instead of looping.
+- Host tests now cover Turn publication faults. They check a Progress write that lands and then fails, a write that never lands, a Turn create that fails after it lands, and a write that returns no result. The tests pin the reply codes, the retry behavior with the same request id, and the cleanup of each case.
+- The JSON reader now tolerates one extra closing brace at the end of a model reply. A reply with one extra `}` still parses. Replies with two extra closers, a trailing bracket, or other broken shapes still fail, and the repair attempt still runs for them.
 
 ## 0.3.0-beta.10
 

@@ -2214,6 +2214,38 @@ test("JSON extraction and fence stripping stay strict", () => {
   assert.equal(classifyCompletion("{}", "length").kind, "capacity");
 });
 
+test("JSON extraction tolerates exactly one extra trailing closer", () => {
+  const recordsShape =
+    '{"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player"]},"npcs":[],"quests":[],"facts":[],"pressures":[],"suggestions":[]}';
+  const expected = JSON.parse(recordsShape);
+
+  // One extra closer parses to the same value.
+  const tolerated = extractJsonObject(recordsShape + "}");
+  assert.equal(tolerated.ok, true);
+  assert.deepEqual(tolerated.ok ? tolerated.value : null, expected);
+
+  // Two extra closers, a trailing bracket, an object after the root closed,
+  // and missing nested closers still fail.
+  assert.deepEqual(extractJsonObject(recordsShape + "}}"), { ok: false, code: "not_json" });
+  assert.deepEqual(extractJsonObject(recordsShape + "]"), { ok: false, code: "not_json" });
+  assert.deepEqual(extractJsonObject(recordsShape + '{"idea":{"text":"x"}}'), {
+    ok: false,
+    code: "not_json",
+  });
+  assert.deepEqual(
+    extractJsonObject('{"recap":"R","npcs":[{"id":"npc:1","operation":"update","summary":"S"}'),
+    { ok: false, code: "not_json" },
+  );
+
+  // Ordinary valid JSON, fenced JSON, non-JSON, arrays, and capacity keep their results.
+  assert.deepEqual(extractJsonObject(recordsShape), { ok: true, value: expected });
+  assert.equal(extractJsonObject("```json\n" + recordsShape + "\n```").ok, true);
+  assert.deepEqual(extractJsonObject("not json"), { ok: false, code: "not_json" });
+  assert.deepEqual(extractJsonObject("[1,2]"), { ok: false, code: "not_object" });
+  assert.equal(classifyCompletion("{}", "length").kind, "capacity");
+  assert.equal(classifyCompletion(recordsShape + "}", "stop").kind, "ok");
+});
+
 test("save and backup versions are 14 only", () => {
   assert.equal(SAVE_VERSION, 14);
   assert.equal(BACKUP_FORMAT_VERSION, 14);

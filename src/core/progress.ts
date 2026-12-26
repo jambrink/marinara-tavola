@@ -352,6 +352,40 @@ export function validateProgressDocument(
         }
       }
     }
+    // Reject parent cycles so every recovery and list walk terminates. The
+    // check runs an iterative child-count peel over the parent-pointer graph:
+    // O(N) time and space with no recursion, so deep chains cannot overflow
+    // the stack. It runs for every caller, bounded or not, and only when node
+    // parsing finished without errors, so every parent id is known here.
+    if (errors.length === 0 && nodes.length > 0) {
+      const parentById = new Map<string, string | null>();
+      const childCount = new Map<string, number>();
+      for (const node of nodes) {
+        parentById.set(node.turnId, node.parentId);
+        if (node.parentId !== null) {
+          childCount.set(node.parentId, (childCount.get(node.parentId) ?? 0) + 1);
+        }
+      }
+      const queue: string[] = [];
+      for (const node of nodes) {
+        if ((childCount.get(node.turnId) ?? 0) === 0) queue.push(node.turnId);
+      }
+      let peeled = 0;
+      for (let head = 0; head < queue.length; head += 1) {
+        const turnId = queue[head];
+        if (turnId === undefined) break;
+        peeled += 1;
+        const parentId = parentById.get(turnId) ?? null;
+        if (parentId !== null) {
+          const remaining = (childCount.get(parentId) ?? 0) - 1;
+          childCount.set(parentId, remaining);
+          if (remaining === 0) queue.push(parentId);
+        }
+      }
+      if (peeled < nodes.length) {
+        errors.push(issue("nodes", "parentId.cycle", "Parent links must not form a cycle."));
+      }
+    }
   }
 
   if (

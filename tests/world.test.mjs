@@ -1191,3 +1191,79 @@ test("snapshot plan requires story, storyStartChapter, and storyChapters", () =>
     );
   }
 });
+
+function progressNodeAt(index, parentId, kind) {
+  const turnId = `tavola:turn:00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  return {
+    turnId,
+    parentId,
+    kind,
+    requestId: `req-${String(index).padStart(12, "0")}`,
+    requestHash: "a".repeat(64),
+    versionKey: RNG,
+    storyPoint: index,
+    recap: "Recap.",
+    createdAt: NOW,
+    schemaVersion: SAVE_VERSION,
+    rulesVersion: SAVE_VERSION,
+    offeredCheckId: null,
+    revealedCheckId: null,
+    chapterEnd: null,
+  };
+}
+
+function progressDocWith(nodes, headTurnId) {
+  return {
+    schemaVersion: SAVE_VERSION,
+    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000001",
+    headTurnId,
+    nodes,
+    inflight: null,
+    interrupted: [],
+    turnLost: null,
+  };
+}
+
+test("progress validation rejects parent cycles and accepts deep acyclic chains", () => {
+  const turnId = (index) => `tavola:turn:00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  const opening = progressNodeAt(1, null, "opening");
+  const act2 = progressNodeAt(2, turnId(1), "act");
+  const act3 = progressNodeAt(3, turnId(2), "act");
+
+  // A valid chain and a branching forest with a shared ancestor both pass.
+  assert.equal(validateProgressDocument(progressDocWith([opening, act2, act3], turnId(3))).ok, true);
+  const branch = progressNodeAt(4, turnId(1), "act");
+  assert.equal(validateProgressDocument(progressDocWith([opening, act2, branch], turnId(4))).ok, true);
+
+  // A self-parent cycle is rejected with the cycle issue.
+  const self = progressNodeAt(2, turnId(2), "act");
+  const selfResult = validateProgressDocument(progressDocWith([opening, self], turnId(2)));
+  assert.equal(selfResult.ok, false);
+  assert.ok(selfResult.errors.some((entry) => entry.code === "parentId.cycle"));
+
+  // A two-node cycle is rejected.
+  const cycleA = progressNodeAt(2, turnId(3), "act");
+  const cycleB = progressNodeAt(3, turnId(2), "act");
+  const cycleResult = validateProgressDocument(progressDocWith([opening, cycleA, cycleB], turnId(2)));
+  assert.equal(cycleResult.ok, false);
+  assert.ok(cycleResult.errors.some((entry) => entry.code === "parentId.cycle"));
+
+  // An unknown parent still reports its own error.
+  const unknown = progressNodeAt(2, turnId(99), "act");
+  const unknownResult = validateProgressDocument(progressDocWith([opening, unknown], turnId(2)));
+  assert.equal(unknownResult.ok, false);
+  assert.ok(unknownResult.errors.some((entry) => entry.code === "parentId.unknown"));
+
+  // A deep chain passes and a deep cycle is rejected without recursion.
+  const depth = 10000;
+  const chain = [progressNodeAt(1, null, "opening")];
+  for (let index = 2; index <= depth; index += 1) {
+    chain.push(progressNodeAt(index, turnId(index - 1), "act"));
+  }
+  assert.equal(validateProgressDocument(progressDocWith(chain, turnId(depth))).ok, true);
+  const deepCycle = chain.slice();
+  deepCycle[1] = progressNodeAt(2, turnId(depth), "act");
+  const deepResult = validateProgressDocument(progressDocWith(deepCycle, turnId(depth)));
+  assert.equal(deepResult.ok, false);
+  assert.ok(deepResult.errors.some((entry) => entry.code === "parentId.cycle"));
+});

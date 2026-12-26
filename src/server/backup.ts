@@ -291,8 +291,7 @@ export class BackupManager {
         try {
           return await this.writeImportedCampaign(value, newCampaignId);
         } catch {
-          await this.safeCleanup(newCampaignId, true);
-          return importFailed();
+          return await this.reconcileFailedImport(newCampaignId);
         }
       });
     } finally {
@@ -306,7 +305,7 @@ export class BackupManager {
     if (value.campaign.seed === null) {
       seed = this.nextSeed();
       if (typeof seed !== "string" || !/^[0-9a-f]{32}$/u.test(seed)) {
-        await this.safeCleanup(newCampaignId, true);
+        await this.safeCleanup(newCampaignId);
         return importFailed();
       }
     }
@@ -319,7 +318,7 @@ export class BackupManager {
         now,
       });
     } catch {
-      await this.safeCleanup(newCampaignId, true);
+      await this.safeCleanup(newCampaignId);
       return importFailed();
     }
 
@@ -328,7 +327,7 @@ export class BackupManager {
       campaignRecord = await this.store.createCampaign(remapped.campaign, now);
     } catch (error) {
       if (isDuplicateError(error)) return conflictResult();
-      await this.safeCleanup(newCampaignId, true);
+      await this.safeCleanup(newCampaignId);
       return importFailed();
     }
 
@@ -345,27 +344,46 @@ export class BackupManager {
         updatedAt: now,
       });
       if (!ready.ok) {
-        await this.safeCleanup(newCampaignId, true);
+        await this.safeCleanup(newCampaignId);
         return importFailed();
       }
       const readyRecord = await this.store.updateCampaign(ready.value, campaignRecord.revision, now);
       if (!readyRecord) {
-        await this.safeCleanup(newCampaignId, true);
-        return importFailed();
+        return await this.reconcileFailedImport(newCampaignId);
       }
       return {
         status: 201,
         body: { campaign: campaignView(ready.value), revision: readyRecord.revision },
       };
     } catch {
-      await this.safeCleanup(newCampaignId, true);
-      return importFailed();
+      return await this.reconcileFailedImport(newCampaignId);
     }
   }
 
-  private async safeCleanup(campaignId: string, force: boolean): Promise<void> {
+  // Reconcile a failed import against the stored Campaign. A landed ready
+  // update means the import committed: report it with the re-read record.
+  // Cleanup runs only while the stored lifecycle is still "importing", so a
+  // ready campaign is never deleted.
+  private async reconcileFailedImport(newCampaignId: string): Promise<RouteResult> {
+    let read;
     try {
-      const result = await this.cleanupImport(campaignId, { force });
+      read = await this.store.readCampaignRecord(newCampaignId);
+    } catch {
+      read = null;
+    }
+    if (read?.ok === true && read.campaign.lifecycle === "ready") {
+      return {
+        status: 201,
+        body: { campaign: campaignView(read.campaign), revision: read.record.revision },
+      };
+    }
+    await this.safeCleanup(newCampaignId);
+    return importFailed();
+  }
+
+  private async safeCleanup(campaignId: string): Promise<void> {
+    try {
+      const result = await this.cleanupImport(campaignId);
       if (result === "kept") {
         this.logger.warn("Tavola could not clean up an interrupted import for campaign %s", campaignId);
       }
@@ -376,8 +394,10 @@ export class BackupManager {
 
   // Cleanup walks only known indexed Turn ids. A missing Turn is fine, a Turn
   // owned by another campaign is never removed, and a failed removal stops so
-  // the Progress manifest and hidden Campaign stay for a later retry.
-  async cleanupImport(campaignId: string, options: { force?: boolean } = {}): Promise<CleanupResult> {
+  // the Progress manifest and hidden Campaign stay for a later retry. Cleanup
+  // runs only while the stored lifecycle is "importing"; a ready campaign is
+  // never deleted.
+  async cleanupImport(campaignId: string): Promise<CleanupResult> {
     let campaignRead;
     try {
       campaignRead = await this.store.readCampaignRecord(campaignId);
@@ -387,7 +407,7 @@ export class BackupManager {
     if (!campaignRead.ok) {
       return campaignRead.reason === "not_found" ? "removed" : "kept";
     }
-    if (options.force !== true && campaignRead.campaign.lifecycle !== "importing") {
+    if (campaignRead.campaign.lifecycle !== "importing") {
       return "not_importing";
     }
 

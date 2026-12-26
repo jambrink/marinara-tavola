@@ -1433,3 +1433,137 @@ test("backup exports and imports a failed chapter Replan Turn that promoted an i
   const reexported = await target.invoke("GET", `/campaigns/${importedCampaignId}/backup`);
   assert.equal(reexported.status, 200, JSON.stringify(reexported.body));
 });
+
+async function exportOpeningEnvelope(t) {
+  const source = await createHost(t, { "conn-1": { chat: queueChat() } });
+  const created = await createCampaign(source);
+  await openCampaign(source, created.campaign.id);
+  const exported = await source.invoke("GET", `/campaigns/${created.campaign.id}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  return exported.body;
+}
+
+test("import reports a landed ready update instead of deleting the campaign", async (t) => {
+  const envelope = await exportOpeningEnvelope(t);
+  const target = await createHost(t, { "conn-1": {} });
+  target.documents.faults.add({
+    op: "update",
+    when: (input) => input.data?.lifecycle === "ready",
+    mode: "error_after_write",
+  });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  assert.equal(imported.body.campaign.lifecycle, "ready");
+  const campaignId = imported.body.campaign.id;
+  const stored = target.documents.peek(campaignId);
+  assert.equal(stored.data.lifecycle, "ready");
+  assert.equal(imported.body.revision, stored.revision, "the response uses the re-read revision");
+  assert.equal(target.documents.calls.remove, 0, "cleanup never runs against a ready campaign");
+  const kinds = [...target.documents.records.values()].map((record) => record.kind).sort();
+  assert.deepEqual(kinds, ["campaign", "progress", "turn"]);
+  const progress = target.documents.peek(progressIdFor(campaignId));
+  assert.equal(progress.data.nodes.length, 1);
+});
+
+test("import never deletes a landed ready campaign when cleanup faults fire", async (t) => {
+  const envelope = await exportOpeningEnvelope(t);
+  const target = await createHost(t, { "conn-1": {} });
+  target.documents.faults.add({
+    op: "update",
+    when: (input) => input.data?.lifecycle === "ready",
+    mode: "error_after_write",
+  });
+  for (const prefix of ["tavola:turn:", "tavola:progress:", "tavola:campaign:"]) {
+    target.documents.faults.add({
+      op: "remove",
+      when: (input) => input.id.startsWith(prefix),
+      mode: "false",
+    });
+  }
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  assert.equal(target.documents.calls.remove, 0, "no removal was attempted against the ready campaign");
+  const kinds = [...target.documents.records.values()].map((record) => record.kind).sort();
+  assert.deepEqual(kinds, ["campaign", "progress", "turn"]);
+});
+
+test("import keeps a landed ready campaign when the reconcile read also fails", async (t) => {
+  const envelope = await exportOpeningEnvelope(t);
+  const target = await createHost(t, { "conn-1": {} });
+  target.documents.faults.add({
+    op: "update",
+    when: (input) => input.data?.lifecycle === "ready",
+    mode: "error_after_write",
+  });
+  target.documents.hooks.beforeUpdate = (input) => {
+    if (input.data?.lifecycle === "ready") {
+      target.documents.faults.add({
+        op: "getById",
+        when: (getInput) => getInput.id.startsWith("tavola:campaign:"),
+        mode: "error",
+      });
+    }
+  };
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 500);
+  assert.equal(imported.body.error, "import_failed");
+  assert.equal(target.documents.calls.remove, 0, "no document was removed");
+  const campaignRecord = [...target.documents.records.values()].find((record) => record.kind === "campaign");
+  assert.equal(campaignRecord.data.lifecycle, "ready", "the landed ready campaign survives");
+  const kinds = [...target.documents.records.values()].map((record) => record.kind).sort();
+  assert.deepEqual(kinds, ["campaign", "progress", "turn"]);
+});
+
+test("import cleans importing residue when a turn write fails before the ready update", async (t) => {
+  const envelope = await exportOpeningEnvelope(t);
+  const target = await createHost(t, { "conn-1": {} });
+  target.documents.faults.add({ op: "create", when: (input) => input.kind === "turn", mode: "error" });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 500);
+  assert.equal(imported.body.error, "import_failed");
+  assert.equal(target.documents.records.size, 0, "importing residue was cleaned");
+});
+
+test("import cleans up when the ready update loses the revision race", async (t) => {
+  const envelope = await exportOpeningEnvelope(t);
+  const target = await createHost(t, { "conn-1": {} });
+  target.documents.faults.add({
+    op: "update",
+    when: (input) => input.data?.lifecycle === "ready",
+    mode: "null",
+  });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 500);
+  assert.equal(imported.body.error, "import_failed");
+  assert.equal(target.documents.records.size, 0, "importing residue was cleaned");
+});
+
+test("a Progress parent cycle classifies as invalid and stays removable", async (t) => {
+  const baseline = await baselineDocumentSet(t);
+  const cyclicTurnId = "tavola:turn:00000000-0000-4000-8000-000000000077";
+  const host = await seedHost(t, baseline.records, {
+    kind: "progress",
+    change: (data) => {
+      const template = data.nodes[data.nodes.length - 1];
+      const cyclic = {
+        ...template,
+        turnId: cyclicTurnId,
+        parentId: cyclicTurnId,
+        kind: "act",
+        requestId: "req-000000000077",
+      };
+      return { ...data, headTurnId: cyclicTurnId, nodes: [...data.nodes, cyclic] };
+    },
+  });
+  const list = await host.invoke("GET", "/campaigns");
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.campaigns.length, 1);
+  assert.equal(list.body.campaigns[0].state, "invalid");
+  const detail = await host.invoke("GET", `/campaigns/${baseline.campaignId}`);
+  assert.equal(detail.status, 409);
+  assert.equal(detail.body.error, "unsupported");
+  const removed = await host.invoke("POST", `/campaigns/${baseline.campaignId}/remove`);
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual(removed.body, { removed: true });
+  assert.equal([...host.documents.records.values()].length, 0);
+});
