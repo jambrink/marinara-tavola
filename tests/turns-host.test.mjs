@@ -2611,7 +2611,7 @@ test("chosen natural 20 sets the instant job roll before the Narrator call and r
     .messages.map((message) => message.content)
     .join("\n");
   assert.ok(narratorPrompt.includes("RESULT (established): Critical success"));
-  assert.ok(narratorPrompt.includes("Achieve the stake and add one small benefit"));
+  assert.ok(narratorPrompt.includes("Achieve the stake within the action the player declared"));
   const decisionsBefore = counters.decision;
   const regen = await commitRegenerate(
     host,

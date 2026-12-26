@@ -894,7 +894,7 @@ test("Check decision validation defaults and drops back off values without losin
   assert.equal(kept.status, "check");
   assert.equal(kept.offer.onBackOff, "Lose the deposit.");
 
-  assert.equal(DECISION_SYSTEM_TEXT.length, 3768);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 4119);
   assert.equal(DECISION_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.decision, true);
   assert.match(DECISION_SYSTEM_TEXT, /"tier": "routine\|easy\|risky\|hard\|desperate"/);
   assert.match(DECISION_SYSTEM_TEXT, /"backOff": "allowed\|none"/);
@@ -971,7 +971,7 @@ test("Records prompt and example match validator operation keys, op values, and 
     "id:quest:N",
     "changes:{title/objective/stakes/status/pressureId/threadId/due}",
     "id:fact:N",
-    "present: player, exact npc:N, or new:npc:N from a create here",
+    "present: only who is still present at turn end (player, exact npc:N, or new:npc:N from a create here)",
   ]) {
     assert.ok(RECORDS_SYSTEM_TEXT.includes(term), term);
   }
@@ -1382,8 +1382,11 @@ test("caps fixture renders within the shared prompt budget", () => {
     assert.ok(fit.messages.at(-1).content.includes("Previous reply:"), `${name} ends with the repair turn`);
   }
 
+  // Near-max prose still fits. The Records system text grew by 1,063 UTF-16
+  // units, so the largest fitting prose dropped from about 11,300 to 10,239
+  // units. This fixture keeps the same small margin under that maximum.
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(11200) },
+    { ...recordsInput, prose: "w".repeat(10100) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1394,7 +1397,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(11200)),
+      .includes("w".repeat(10100)),
   );
 
   const objectiveBoundaryState = structuredClone(state);

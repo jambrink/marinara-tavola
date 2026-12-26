@@ -393,13 +393,13 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     assert.ok(text.length <= cap, `${name} ${text.length} <= ${cap}`);
     assert.equal(text.endsWith(CHILD_SAFETY_RULE), true, name);
   }
-  assert.equal(DECISION_SYSTEM_TEXT.length, 3768);
+  assert.equal(DECISION_SYSTEM_TEXT.length, 4119);
   assert.deepEqual(
     { ...PROMPT_SYSTEM_CAPS },
     {
       narrator: 5500,
-      records: 5100,
-      decision: 3850,
+      records: 6200,
+      decision: 4150,
       plan: 4200,
       storyPlan: 5500,
       replan: 3500,
@@ -1192,16 +1192,22 @@ test("Records cut ladder protects due facts until the late side:omit_due_fact ph
   assert.equal(rendered(uncutDecision).includes("(due day "), false);
 });
 
-test("Decision output matches the frozen main golden at uncut, intermediate, and fully cut budgets", () => {
+test("Decision user output matches the frozen main golden at uncut, intermediate, and fully cut states", () => {
   // Frozen golden evidence derived from the actual main implementation (commit
   // 36c61434cbb47d48fce510512ce90dbdb814c0d6) on 2026-12-26: main's src/core was
   // extracted with git archive and this exact fixture was run through its
-  // fitSideMessages. The exact hashes and cut lists pin the legacy Decision
-  // output, so the Records due-fact refactor cannot silently change it. The
-  // intermediate budget is the largest one that still applies the first
-  // side:omit_active_fact cut, where exactly one active fact has dropped.
+  // fitSideMessages. The hashes below cover the USER messages only, so they pin
+  // the Records due-fact refactor's Decision user output against main. The
+  // pacing change to the Decision stake bullet intentionally replaces the
+  // system text, so full-message hashes, token counts, and fit budgets move;
+  // the user messages and the cut lists must not. The new system text is
+  // pinned separately below. The intermediate budget is derived as the
+  // largest one that still applies the first side:omit_active_fact cut, where
+  // exactly one active fact has dropped; it moved from 2,341 on main because
+  // the system text grew.
   const { decisionInput } = dueFactSideFixture();
   const hashMessages = (messages) => sha256(canonicalJson(messages));
+  const userMessagesOf = (messages) => messages.filter((message) => message.role !== "system");
   const fullyCutCuts = [
     "side:omit_style_text",
     "side:decision_drop_older_prose",
@@ -1220,21 +1226,43 @@ test("Decision output matches the frozen main golden at uncut, intermediate, and
     "side:omit_untied_quests",
   ];
 
+  // The intentional system-text change: the exact new Decision system text.
+  assert.equal(DECISION_SYSTEM_TEXT.length, 4119);
+  assert.equal(
+    sha256(DECISION_SYSTEM_TEXT),
+    "1e17b4a76db571a6456a6f8b69841750a454a1a71c1f873526e7fd7d2eee2b83",
+  );
+  assert.ok(DECISION_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.decision);
+
   const uncut = fitSideMessages(decisionInput, { maxTokens: 1_000_000 });
   assert.equal(uncut.ok, true);
   assert.deepEqual(uncut.cuts, []);
-  assert.equal(uncut.tokens, 2420);
-  assert.equal(uncut.characters, 8529);
+  assert.equal(uncut.messages[0].role, "system");
+  assert.equal(uncut.messages[0].content, DECISION_SYSTEM_TEXT);
+  // Tokens and characters include the new system text. Main measured 2,420
+  // tokens and 8,529 characters with the old system text.
+  assert.equal(uncut.tokens, 2518);
+  assert.equal(uncut.characters, 8880);
+  // Frozen from main: the user messages are byte-identical.
   assert.equal(
-    hashMessages(uncut.messages),
-    "163c6308b106e68bd668d8913975c23ed37ba301d772af34e6263425bc7faa15",
+    hashMessages(userMessagesOf(uncut.messages)),
+    "5ad417cce9f200b913bbe998d45ef3f09230effdcbd421f0e78f8c332e8fb665",
   );
   assert.equal(
-    hashMessages(buildDecisionMessages(decisionInput)),
-    "163c6308b106e68bd668d8913975c23ed37ba301d772af34e6263425bc7faa15",
+    hashMessages(userMessagesOf(buildDecisionMessages(decisionInput))),
+    "5ad417cce9f200b913bbe998d45ef3f09230effdcbd421f0e78f8c332e8fb665",
   );
 
-  const intermediate = fitSideMessages(decisionInput, { maxTokens: 2341 });
+  // Largest budget that still applies the first side:omit_active_fact cut.
+  let low = 1;
+  let high = uncut.tokens;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const cuts = fitSideMessages(decisionInput, { maxTokens: mid }).cuts;
+    if (cuts.includes("side:omit_active_fact")) low = mid;
+    else high = mid - 1;
+  }
+  const intermediate = fitSideMessages(decisionInput, { maxTokens: low });
   assert.equal(intermediate.ok, true);
   assert.deepEqual(intermediate.cuts, [
     "side:omit_style_text",
@@ -1247,27 +1275,28 @@ test("Decision output matches the frozen main golden at uncut, intermediate, and
     "side:pressure_minimal",
     "side:omit_active_fact",
   ]);
-  assert.equal(intermediate.tokens, 1433);
-  assert.equal(intermediate.characters, 5005);
+  assert.equal(intermediate.tokens, 1531);
+  assert.equal(intermediate.characters, 5356);
   assert.equal(
-    hashMessages(intermediate.messages),
-    "e842f4d48e5d3b08b3b2aecf56e38744f2ec989d8ff88b3716d5b2469da53c02",
+    hashMessages(userMessagesOf(intermediate.messages)),
+    "67799e60dc3944be490b310a780ab9a29616239dc8d2efda14185b479beef896",
   );
 
   const fullyCut = fitSideMessages(decisionInput, { maxTokens: 1 });
   assert.equal(fullyCut.ok, false);
   assert.deepEqual(fullyCut.cuts, fullyCutCuts);
-  assert.equal(fullyCut.tokens, 1290);
-  assert.equal(fullyCut.characters, 4493);
+  assert.equal(fullyCut.tokens, 1388);
+  assert.equal(fullyCut.characters, 4844);
 
-  const tight = fitSideMessages(decisionInput, { maxTokens: 1290 });
+  const tight = fitSideMessages(decisionInput, { maxTokens: 1388 });
   assert.equal(tight.ok, true);
   assert.deepEqual(tight.cuts, fullyCutCuts);
-  assert.equal(tight.tokens, 1290);
-  assert.equal(tight.characters, 4493);
+  assert.equal(tight.tokens, 1388);
+  assert.equal(tight.characters, 4844);
+  assert.equal(tight.messages[0].content, DECISION_SYSTEM_TEXT);
   assert.equal(
-    hashMessages(tight.messages),
-    "e5a0f930f50cd84a0ce38f399c98945f56351a1f1e8096c53790d92700b8ec62",
+    hashMessages(userMessagesOf(tight.messages)),
+    "406ae4342540154bc983aafe9c897224a2de7ef4a8980863197c42f9e9e90e26",
   );
 });
 
@@ -1566,15 +1595,25 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.match(recordsText, /ACTIVE_SCENE_FACT/);
   assert.match(recordsText, /CLOSED_CLUE_FACT/);
   assert.equal(recordsText.includes("Thread thread:2 secret"), false);
-  assert.match(records[0].content, /suggestions: 2-3 Ideas, kind say\/do, unless a roll is pending/);
-  assert.match(records[0].content, /known records, Leads, Quests, player description, Carrying items/);
-  assert.match(records[0].content, /Say Ideas: text is exact first-person dialogue, max 30 words/);
-  assert.match(records[0].content, /Do Ideas: text is a short first-person action starting with I/);
-  assert.match(records[0].content, /Never put a label in text\./);
+  assert.match(records[0].content, /suggestions: one array of 3/);
+  assert.match(records[0].content, /unless a roll is pending/);
+  assert.match(records[0].content, /No labels in Say or Do text\./);
   assert.match(
     records[0].content,
-    /Ideas aim at goals, not steps: at least one goes all the way to the current goal \(reaches its person or place, or gets the thing\) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key/,
+    /Say: first-person dialogue, max 30 words, no wrapping quotes or reported speech/,
   );
+  assert.match(records[0].content, /Do: short first-person action starting with I\./);
+  assert.match(records[0].content, /at least 2 Ideas must attempt it directly/);
+  assert.match(records[0].content, /offer 3 safe first moves toward it/);
+  assert.match(records[0].content, /No later part needs arrival, answer, discovery, earlier success/);
+  assert.match(records[0].content, /No Idea promises discovery, answer, compliance, or a cleared goal/);
+  assert.match(records[0].content, /Each Idea begins now at turn-end location, people, and time/);
+  assert.match(
+    records[0].content,
+    /beyond prose, recaps, records, Leads, Quests, description, or Carrying items/,
+  );
+  assert.equal(records[0].content.includes("goes all the way to the current goal"), false);
+  assert.equal(records[0].content.includes("Ideas aim at goals, not steps"), false);
   assert.match(records[0].content, /lookup labels, not public knowledge/);
   assert.match(
     records[0].content,
@@ -2401,8 +2440,15 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
   );
 });
 
-test("Records system text names Carrying, time, and due and stays under the 5100 cap", () => {
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 4970);
+test("Records system text names Carrying, time, and due and stays under the 6200 cap", () => {
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 6033);
+  // Source pin for the composed Records text: the exact UTF-16 length and
+  // sha256 of the string in src/core/prompt.ts. The expected hash is a
+  // literal here, so the test has no dependency on any external file.
+  assert.equal(
+    sha256(RECORDS_SYSTEM_TEXT),
+    "efc9e695661eeae4e4b5945efc01f651233b1ac8ca5aff5d17e5a8e7f6d39a1c",
+  );
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
   const sceneIndex = recordsLines.findIndex((line) => line.startsWith("- scene {location"));
@@ -2418,18 +2464,33 @@ test("Records system text names Carrying, time, and due and stays under the 5100
     true,
   );
   assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
+  // Ideas rules: direct attempts on a present target, first moves toward an
+  // absent one, no dependent chains, no promised results, turn-end grounding.
   assert.equal(
     RECORDS_SYSTEM_TEXT.includes(
-      "Say Ideas: text is exact first-person dialogue, max 30 words. Do Ideas: text is a short first-person action starting with I. Never put a label in text.",
+      "Say: first-person dialogue, max 30 words, no wrapping quotes or reported speech, only to someone present within earshot; if none, use Do only. Do: short first-person action starting with I.",
     ),
     true,
   );
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("No labels in Say or Do text."), true);
   assert.equal(RECORDS_SYSTEM_TEXT.includes("Say Idea:"), false);
   assert.equal(RECORDS_SYSTEM_TEXT.includes("Do Idea:"), false);
-  assert.match(
-    RECORDS_SYSTEM_TEXT,
-    /Ideas aim at goals, not steps: at least one goes all the way to the current goal \(reaches its person or place, or gets the thing\) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key/,
-  );
+  assert.match(RECORDS_SYSTEM_TEXT, /at least 2 Ideas must attempt it directly/);
+  assert.match(RECORDS_SYSTEM_TEXT, /offer 3 safe first moves toward it/);
+  assert.match(RECORDS_SYSTEM_TEXT, /No later part needs arrival, answer, discovery, earlier success/);
+  assert.match(RECORDS_SYSTEM_TEXT, /No Idea promises discovery, answer, compliance, or a cleared goal/);
+  assert.match(RECORDS_SYSTEM_TEXT, /Each Idea begins now at turn-end location, people, and time/);
+  assert.match(RECORDS_SYSTEM_TEXT, /Add a quiet or sideways option when natural/);
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("goes all the way to the current goal"), false);
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("Ideas aim at goals, not steps"), false);
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("at most one is a next step"), false);
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("max one low-key"), false);
+  // learned and Recap rules keep their word guidance.
+  assert.match(RECORDS_SYSTEM_TEXT, /One plain sentence, max 18 words\./);
+  assert.match(RECORDS_SYSTEM_TEXT, /Recap: 1-2 plain sentences, max 40 words, on what changed/);
+  // The scene line keeps who is still present at turn end and drops leavers.
+  assert.match(RECORDS_SYSTEM_TEXT, /present: only who is still present at turn end/);
+  assert.match(RECORDS_SYSTEM_TEXT, /remove anyone the prose showed leaving/);
   assert.match(RECORDS_SYSTEM_TEXT, /unless a roll is pending/);
   assert.match(RECORDS_SYSTEM_TEXT, /Carrying items/);
   assert.match(RECORDS_SYSTEM_TEXT, /time \{part:morning\|afternoon\|evening\|night,days\?\}/);
@@ -2439,6 +2500,7 @@ test("Records system text names Carrying, time, and due and stays under the 5100
   assert.match(RECORDS_SYSTEM_TEXT, /scene: the default, used for most details/);
   assert.match(RECORDS_SYSTEM_TEXT, /days: nights passing this turn; omit if none\./);
   assert.equal(RECORDS_SYSTEM_TEXT.includes("total days passed"), false);
+  assert.equal(recordsLines.at(-1), CHILD_SAFETY_RULE);
 });
 
 test("Records user message renders stored due times on open fact and quest lines only", () => {
@@ -2670,9 +2732,9 @@ test("d20 result labels, outcome directions, Records text, history labels, and h
   });
   const directions = {
     critical_success:
-      "Achieve the stake and add one small benefit from the current situation, such as time, position, goodwill, or a detail in plain view. Otherwise handle it as a success: carry it through to where the stake is secured and end there, with no new question, doubt, demand, or threat about it. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.",
+      "Achieve the stake within the action the player declared and stop where the player's words stop. Add only a critical benefit perceived or gained without another action: information, timing, or an advantage in plain view. On a search, give a better finding; never use it or move past the declared endpoint. A purpose phrase does not authorize another action; an explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.",
     success:
-      "Achieve the stake. Carry the action through to where the stake is secured, skipping the uneventful steps between, and end there. When the action named one step, settle that step and stop there. Add no new question, doubt, demand, or threat about what was won, and nothing new in the way. No other character moves the player character or chooses for them.",
+      "Achieve the stake within the action the player declared. Carry the action through to where the stake is secured, skipping the uneventful steps between, and end there. Stop where the player's words stop: a search for a route ends when the route is found, before the character uses it; a watch, listen, or question ends with what is perceived or learned. A purpose phrase does not authorize another action. An explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won, and nothing new in the way. No other character moves the player character or chooses for them.",
     miss: "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.",
     critical_miss:
       "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.",
@@ -3090,8 +3152,8 @@ test("Decision recent turns render each stored player action before its prose", 
 test("E1 pace system texts have exact lengths, line placement, and the child-safety rule last", () => {
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5436],
-    ["decision", DECISION_SYSTEM_TEXT.length, 3768],
-    ["records", RECORDS_SYSTEM_TEXT.length, 4970],
+    ["decision", DECISION_SYSTEM_TEXT.length, 4119],
+    ["records", RECORDS_SYSTEM_TEXT.length, 6033],
     ["plan", PLAN_SYSTEM_TEXT.length, 4097],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2885],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4271],
@@ -3118,7 +3180,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
 
   const decisionLines = DECISION_SYSTEM_TEXT.split("\n");
   const stakeLine =
-    "- The stake is as far as the player's action reaches: a named goal (get in, get past, get away, win the bargain) is one stake; a named step is that step. Steps toward a goal that nothing contests, or that only carry out a secured goal, need no roll. Judge a whole goal like one step; a longer action is not harder by itself.";
+    '- The stake is as far as the player\'s action reaches, in its own words: a named goal (get in, get past, get away, win the bargain) is one stake; a named step is that step. Write the stake as a present-tense sentence starting with "You", never an imperative or bare verb phrase. Searching, watching, listening, or asking settles the finding, observation, or answer, not the use of it; a purpose phrase such as "to find a way in" does not authorize entry. Explicitly declared later actions remain in scope. Steps toward a goal that nothing contests, or that only carry out a secured goal, need no roll. Judge a whole goal like one step; a longer action is not harder by itself.';
   const rollFitsIndex = decisionLines.findIndex((line) =>
     line.startsWith("A roll fits when the result is uncertain"),
   );
@@ -3141,10 +3203,17 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   );
   assert.equal(
     RECORDS_SYSTEM_TEXT.includes(
-      "Ideas aim at goals, not steps: at least one goes all the way to the current goal (reaches its person or place, or gets the thing) in one action; at most one is a next step; after a miss none retries the closed approach; max one low-key.",
+      "If its person or thing is present at turn end, at least 2 Ideas must attempt it directly: engage, question, take, read, or use the target.",
     ),
     true,
   );
+  assert.equal(
+    RECORDS_SYSTEM_TEXT.includes(
+      "If the target is absent, offer 3 safe first moves toward it, distinct and active.",
+    ),
+    true,
+  );
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("goes all the way to the current goal"), false);
 
   const narratorLines = NARRATOR_SYSTEM_TEMPLATE.split("\n");
   const agencyIndex = narratorLines.findIndex((line) => line.startsWith("- Never add unrequested"));
@@ -3899,7 +3968,7 @@ test("Memory system texts place learned, the pressure rule, and the knows rule e
   const itemsIndex = recordsLines.findIndex((line) => line.startsWith("- Items need op."));
   assert.equal(
     recordsLines[itemsIndex + 1],
-    "- learned (npc create or update, optional): one short sentence on what this person learns on screen this turn from the player character or in their presence; code keeps it on the person. summary: their role and situation now, never what they learned.",
+    "- learned (npc create or update): when an on-screen person learns a specific new fact or name, put it in learned, not summary or nextAction. Use learned only for what they could hear or see and did not already know, not for their own name or mere presence. One plain sentence, max 18 words. summary: their role and situation now, never what they learned.",
   );
   assert.equal(RECORDS_SYSTEM_TEXT.includes("want/nextAction/status/learned?}"), true);
   const pressureRule =
