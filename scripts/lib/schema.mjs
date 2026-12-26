@@ -1,5 +1,5 @@
 // Local checks that mirror the relevant rules of the Engine manifest and catalog schemas.
-// Source baseline: Marinara Engine 2.5.3, commit c5a55b0e430a8a80b68fce284edc54a90cfdc7ac,
+// Source baseline: Marinara Engine 2.5.4, commit 1d64edd2b2a1d78143671fb9532148bdf0076de1,
 // packages/shared/src/schemas/capability-package.schema.ts.
 
 const MANIFEST_KEYS = new Set([

@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const PACKAGE_ID = "tavola";
-export const PINNED_ENGINE_COMMIT = "c5a55b0e430a8a80b68fce284edc54a90cfdc7ac";
+export const PINNED_ENGINE_COMMIT = "1d64edd2b2a1d78143671fb9532148bdf0076de1";
 export const TEST_HOSTNAME = "example.com";
 export const CATALOG_BASE_PATH = "/tavola-catalog";
 export const CATALOG_BASE_URL = `https://${TEST_HOSTNAME}${CATALOG_BASE_PATH}`;

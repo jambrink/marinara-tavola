@@ -278,13 +278,13 @@ Use a separate checkout of Marinara Engine at the baseline commit. Do not change
 
 ```powershell
 git clone https://github.com/Pasta-Devs/Marinara-Engine.git engine
-git -C engine checkout c5a55b0e430a8a80b68fce284edc54a90cfdc7ac
+git -C engine checkout 1d64edd2b2a1d78143671fb9532148bdf0076de1
 cd engine
 corepack pnpm install --frozen-lockfile
 corepack pnpm build
 ```
 
-The script does not build the Engine. It fails when the Engine `HEAD` differs from `c5a55b0e430a8a80b68fce284edc54a90cfdc7ac`.
+The script does not build the Engine. It fails when the Engine `HEAD` differs from `1d64edd2b2a1d78143671fb9532148bdf0076de1`.
 
 The script also needs OpenSSL for the throwaway test certificate authority and an installed Chrome or Edge browser. Git for Windows includes OpenSSL at `C:/Program Files/Git/usr/bin/openssl.exe`. Set `OPENSSL_PATH` to use another OpenSSL binary. The script does not download a browser.
 
@@ -368,22 +368,25 @@ The proxy and test certificate exist only for the proof. For a real installation
 - Package id: `tavola`
 - Package version: `0.3.0-beta.12`
 - Manifest schema version: 2
-- Capability API: 1.341
-- Engine range: `2.5.3` to below `4.0.0`
-- Built against: Marinara Engine `2.5.3`, commit `c5a55b0e430a8a80b68fce284edc54a90cfdc7ac`
+- Capability API: 1.869
+- Engine range: `2.5.4` to below `4.0.0`
+- Built against: Marinara Engine `2.5.4`, commit `1d64edd2b2a1d78143671fb9532148bdf0076de1`
 - Home slot: `home-browser-tab`, element `marinara-capability-tavola`
 
 The Capability API minor is one constant in `src/manifest-meta.mjs`.
 
 ## Capability API requirement
 
-Tavola requires Capability API 1.341 or newer. This value covers the host interfaces that Tavola uses:
+Tavola requires Capability API 1.869 or newer. This value covers the host interfaces that Tavola uses:
 
 - `api.runtime.logger` (1.1) and `api.runtime.persistence.documents` (1.4).
-- The language model facade, with `resolveForRequest` and `fitContext`, and `api.registerPrivilegedRoutes` (1.6).
-- Language model usage fields arrived in Capability API 1.6. The 1.341 minimum is newer than 1.6, so every supported Engine has these fields.
+- The language model facade, with `resolveForRequest` and `fitContext` (1.6).
+- Language model usage fields arrived in Capability API 1.6. The 1.869 minimum is newer than 1.6, so every supported Engine has these fields.
 - The `home-browser-tab` slot and the `homeBrowserTab` contribution with `iconPaths` (1.8).
 - The client host module namespace `__MARINARA_HOST__` for `react`, `react/jsx-runtime`, and `react-dom/client` (1.341).
+- `api.files` and `api.registerRoutes` for package files and web-standard routes (1.866).
+- Parsed `query` and `body` on web-route handler context (1.868).
+- The `media: true` route flag for Engine-media-access file routes (1.869), declared now and used by the art checkpoints.
 
 The client checks `capabilityProps.ui.pickConnection` before it uses the shared connection picker. An Engine without this method shows a message that the picker needs a newer Engine. Tavola does not use the host character or persona pickers.
 

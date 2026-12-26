@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createTavolaService } from "../src/server/service.ts";
-import { registerTavolaRoutes } from "../src/server/routes.ts";
+import { tavolaWebRoutes } from "../src/server/routes.ts";
 import {
   campaignBody,
-  createFakeApp,
   createFakeDocuments,
   createFakeLanguageModels,
   createFakeLogger,
+  createFakeWebHost,
   defaultOpeningRecords,
   finishHost,
   progressIdFor,
@@ -31,14 +31,14 @@ export async function createHost(t, connectionDefinitions = { "conn-1": {} }, op
     { documents: documents.store, languageModels: models.host, logger: logger.logger },
     options,
   );
-  const fakeApp = createFakeApp();
-  registerTavolaRoutes(fakeApp.app, service);
+  const fakeHost = createFakeWebHost();
+  await fakeHost.registerRoutes(tavolaWebRoutes(service), { prefix: "/api/tavola" });
   const host = {
     documents,
     models,
     logger,
     service,
-    invoke: fakeApp.invoke,
+    invoke: fakeHost.invoke,
     cleanup: () => service.dispose(),
   };
   return finishHost(t, host);

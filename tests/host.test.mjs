@@ -4,11 +4,9 @@ import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { activate } from "../src/server/index.ts";
 import { recoverCampaignProgress } from "../src/server/recovery.ts";
 import { createTavolaService } from "../src/server/service.ts";
-import { registerTavolaRoutes } from "../src/server/routes.ts";
 import {
   campaignBody,
   createFakeActivation,
-  createFakeApp,
   createFakeDocuments,
   createFakeLanguageModels,
   createFakeLogger,
@@ -679,4 +677,72 @@ test("recovery keeps turn annotations byte-for-byte through stale inflight and l
   // Both annotation parts survive the clone and the transform byte-for-byte.
   assert.deepEqual(written.turnAnnotations, annotations);
   assert.equal(JSON.stringify(written.turnAnnotations), JSON.stringify(annotations));
+});
+
+test("every route keeps the same admin authorization: all routes register through api.registerRoutes with no media bypass", async (t) => {
+  const host = await setup();
+  t.after(() => host.cleanup());
+
+  // The Engine registers api.registerRoutes routes through the same
+  // registerCapabilityPrivilegedRoutes code path as the older
+  // registerPrivilegedRoutes, so sign-in, admin-secret, and CSRF checks apply
+  // identically. A route with media: true would take the Engine's media-file
+  // access instead of the admin check; no CP1 route may opt out that way.
+  const routes = host.activation.routes();
+  assert.ok(routes.length > 0, "expected routes to be registered");
+  for (const route of routes) {
+    assert.notEqual(
+      route.media,
+      true,
+      `${route.method} ${route.path} must not set media: true; it would bypass the admin check`,
+    );
+    assert.equal(
+      typeof route.handler,
+      "function",
+      `${route.method} ${route.path} must have a handler`,
+    );
+  }
+
+  // All routes share one prefix, so the Engine applies one auth hook set.
+  assert.equal(host.activation.prefix(), "/api/tavola");
+});
+
+test("activate refuses an Engine without api.registerRoutes", async () => {
+  const documents = createFakeDocuments();
+  const models = createFakeLanguageModels({ "conn-1": {} });
+  const logger = createFakeLogger();
+  const context = {
+    package: { id: "tavola", version: "0.1.0" },
+    dataDir: ".scratch",
+    api: {
+      runtime: {
+        persistence: { documents: documents.store },
+        languageModels: models.host,
+        logger: logger.logger,
+      },
+      // No registerRoutes: simulates an Engine older than Capability API 1.866.
+      files: {},
+    },
+  };
+  await assert.rejects(() => activate(context), /web route registration/u);
+});
+
+test("activate refuses an Engine without api.files", async () => {
+  const documents = createFakeDocuments();
+  const models = createFakeLanguageModels({ "conn-1": {} });
+  const logger = createFakeLogger();
+  const context = {
+    package: { id: "tavola", version: "0.1.0" },
+    dataDir: ".scratch",
+    api: {
+      runtime: {
+        persistence: { documents: documents.store },
+        languageModels: models.host,
+        logger: logger.logger,
+      },
+      registerRoutes: async () => () => {},
+      // No files: simulates an Engine older than Capability API 1.866.
+    },
+  };
+  await assert.rejects(() => activate(context), /package files/u);
 });

@@ -1,173 +1,217 @@
 import { BACKUP_MAX_BYTES } from "../core/backup.ts";
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
-import type {
-  CapabilityRouteApp,
-  CapabilityRouteHandler,
-  CapabilityRouteReply,
-  CapabilityRouteRequest,
-} from "./host-types.ts";
+import type { CapabilityWebRoute, CapabilityWebRouteContext } from "./host-types.ts";
 import type { RouteResult, TavolaService } from "./service.ts";
 
-function send(reply: CapabilityRouteReply, result: RouteResult) {
-  reply.code(result.status);
-  reply.send(result.body);
+type RouteHandler = (context: CapabilityWebRouteContext) => Promise<RouteResult> | RouteResult;
+
+function toResponse(result: RouteResult): Response {
+  return Response.json(result.body, { status: result.status });
 }
 
-export function registerTavolaRoutes(app: CapabilityRouteApp, service: TavolaService) {
+// The query string gives an array for a name repeated; route handlers read single
+// values, so the first value is the one Fastify's request.query had.
+function singleQuery(query: CapabilityWebRouteContext["query"]): Record<string, string | undefined> {
+  const result: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(query)) {
+    result[key] = Array.isArray(value) ? value[0] : value;
+  }
+  return result;
+}
+
+export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
   const wrap =
-    (
-      handler: (request: CapabilityRouteRequest) => Promise<RouteResult> | RouteResult,
-    ): CapabilityRouteHandler =>
-    async (request, reply) => {
+    (handler: RouteHandler) =>
+    async (request: Request, context: CapabilityWebRouteContext): Promise<Response> => {
       try {
-        const result = await handler(request);
-        send(reply, result);
+        const result = await handler(context);
+        return toResponse(result);
       } catch (error) {
         service.reportInternalError(error);
-        send(reply, {
+        return toResponse({
           status: 500,
           body: { error: ROUTE_ERROR_CODES.internal, message: "The request failed." },
         });
       }
     };
 
-  app.get(
-    "/connections/:connectionId",
-    wrap((request) => service.handleGetConnection(request.params?.connectionId)),
-  );
-  app.get(
-    "/campaigns",
-    wrap(() => service.handleListCampaigns()),
-  );
-  app.post(
-    "/campaigns",
-    wrap((request) => service.handleCreateCampaign(request.body)),
-  );
-  app.post(
-    "/campaigns/import",
-    { bodyLimit: BACKUP_MAX_BYTES },
-    wrap((request) => service.handleImportCampaign(request.body)),
-  );
-  app.get(
-    "/campaigns/:id",
-    wrap((request) => service.handleGetCampaign(request.params?.id)),
-  );
-  app.get(
-    "/campaigns/:id/backup",
-    wrap((request) => service.handleExportCampaign(request.params?.id)),
-  );
-  app.patch(
-    "/campaigns/:id",
-    wrap((request) => service.handlePatchCampaign(request.params?.id, request.body)),
-  );
-  app.post(
-    "/campaigns/:id/opening",
-    wrap((request) => service.handleStartOpening(request.params?.id, request.body)),
-  );
-  app.post(
-    "/campaigns/:id/remove",
-    wrap((request) => service.handleRemoveCampaign(request.params?.id)),
-  );
-  app.post(
-    "/campaigns/:id/turns",
-    wrap((request) => service.handleStartAct(request.params?.id, request.body)),
-  );
-  app.post(
-    "/campaigns/:id/back-off",
-    wrap((request) => service.handleStartBackOff(request.params?.id, request.body)),
-  );
-  app.post(
-    "/campaigns/:id/roll",
-    wrap((request) => service.handleStartRoll(request.params?.id, request.body)),
-  );
-  app.post(
-    "/campaigns/:id/corrections",
-    wrap((request) => service.handleStartCorrection(request.params?.id, request.body)),
-  );
-  app.post(
-    "/campaigns/:id/regenerate",
-    wrap((request) => service.handleStartRegenerate(request.params?.id, request.body)),
-  );
-  app.post(
-    "/campaigns/:id/head",
-    wrap((request) => service.handleMoveHead(request.params?.id, request.body)),
-  );
-  app.get(
-    "/campaigns/:id/history",
-    wrap((request) => service.handleGetHistory(request.params?.id)),
-  );
-  app.post(
-    "/campaigns/:id/save-points",
-    wrap((request) => service.handleAddSavePoint(request.params?.id, request.body)),
-  );
-  app.patch(
-    "/campaigns/:id/save-points/:savePointId",
-    wrap((request) =>
-      service.handleRenameSavePoint(request.params?.id, request.params?.savePointId, request.body),
-    ),
-  );
-  app.post(
-    "/campaigns/:id/save-points/:savePointId/remove",
-    wrap((request) =>
-      service.handleRemoveSavePoint(request.params?.id, request.params?.savePointId, request.body),
-    ),
-  );
-  app.get(
-    "/campaigns/:id/plans",
-    wrap((request) => service.handleGetPlans(request.params?.id)),
-  );
-  app.get(
-    "/campaigns/:id/turns/:turnId",
-    wrap((request) => service.handleGetTurn(request.params?.id, request.params?.turnId, request.query)),
-  );
-  app.get(
-    "/campaigns/:id/turns/:turnId/feedback",
-    wrap((request) => service.handleGetTurnFeedback(request.params?.id, request.params?.turnId)),
-  );
-  app.patch(
-    "/campaigns/:id/turns/:turnId/feedback",
-    wrap((request) =>
-      service.handlePatchTurnFeedback(request.params?.id, request.params?.turnId, request.body),
-    ),
-  );
-  app.get(
-    "/campaigns/:id/turns/:turnId/speaker-labels",
-    wrap((request) => service.handleGetTurnSpeakerLabels(request.params?.id, request.params?.turnId)),
-  );
-  app.post(
-    "/campaigns/:id/turns/:turnId/speaker-labels/ensure",
-    wrap((request) =>
-      service.handleEnsureTurnSpeakerLabels(request.params?.id, request.params?.turnId, request.body),
-    ),
-  );
-  app.patch(
-    "/campaigns/:id/turns/:turnId/speaker-labels",
-    wrap((request) =>
-      service.handleCorrectTurnSpeakerLabels(request.params?.id, request.params?.turnId, request.body),
-    ),
-  );
-  app.get(
-    "/jobs/:jobId",
-    wrap((request) => service.handleGetJob(request.params?.jobId)),
-  );
-  app.post(
-    "/jobs/:jobId/cancel",
-    wrap((request) => service.handleCancelJob(request.params?.jobId)),
-  );
-  app.post(
-    "/setup-jobs/guided",
-    wrap((request) => service.handleStartGuidedSetup(request.body)),
-  );
-  app.post(
-    "/setup-jobs/pitch",
-    wrap((request) => service.handleStartPitchSetup(request.body)),
-  );
-  app.get(
-    "/setup-jobs/:jobId",
-    wrap((request) => service.handleGetSetupJob(request.params?.jobId)),
-  );
-  app.post(
-    "/setup-jobs/:jobId/cancel",
-    wrap((request) => service.handleCancelSetupJob(request.params?.jobId)),
-  );
+  return [
+    {
+      method: "GET",
+      path: "/connections/:connectionId",
+      handler: wrap((context) => service.handleGetConnection(context.params.connectionId)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns",
+      handler: wrap(() => service.handleListCampaigns()),
+    },
+    {
+      method: "POST",
+      path: "/campaigns",
+      handler: wrap((context) => service.handleCreateCampaign(context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/import",
+      bodyLimit: BACKUP_MAX_BYTES,
+      handler: wrap((context) => service.handleImportCampaign(context.body)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id",
+      handler: wrap((context) => service.handleGetCampaign(context.params.id)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/backup",
+      handler: wrap((context) => service.handleExportCampaign(context.params.id)),
+    },
+    {
+      method: "PATCH",
+      path: "/campaigns/:id",
+      handler: wrap((context) => service.handlePatchCampaign(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/opening",
+      handler: wrap((context) => service.handleStartOpening(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/remove",
+      handler: wrap((context) => service.handleRemoveCampaign(context.params.id)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/turns",
+      handler: wrap((context) => service.handleStartAct(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/back-off",
+      handler: wrap((context) => service.handleStartBackOff(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/roll",
+      handler: wrap((context) => service.handleStartRoll(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/corrections",
+      handler: wrap((context) => service.handleStartCorrection(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/regenerate",
+      handler: wrap((context) => service.handleStartRegenerate(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/head",
+      handler: wrap((context) => service.handleMoveHead(context.params.id, context.body)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/history",
+      handler: wrap((context) => service.handleGetHistory(context.params.id)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/save-points",
+      handler: wrap((context) => service.handleAddSavePoint(context.params.id, context.body)),
+    },
+    {
+      method: "PATCH",
+      path: "/campaigns/:id/save-points/:savePointId",
+      handler: wrap((context) =>
+        service.handleRenameSavePoint(context.params.id, context.params.savePointId, context.body),
+      ),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/save-points/:savePointId/remove",
+      handler: wrap((context) =>
+        service.handleRemoveSavePoint(context.params.id, context.params.savePointId, context.body),
+      ),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/plans",
+      handler: wrap((context) => service.handleGetPlans(context.params.id)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/turns/:turnId",
+      handler: wrap((context) =>
+        service.handleGetTurn(context.params.id, context.params.turnId, singleQuery(context.query)),
+      ),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/turns/:turnId/feedback",
+      handler: wrap((context) =>
+        service.handleGetTurnFeedback(context.params.id, context.params.turnId),
+      ),
+    },
+    {
+      method: "PATCH",
+      path: "/campaigns/:id/turns/:turnId/feedback",
+      handler: wrap((context) =>
+        service.handlePatchTurnFeedback(context.params.id, context.params.turnId, context.body),
+      ),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/turns/:turnId/speaker-labels",
+      handler: wrap((context) =>
+        service.handleGetTurnSpeakerLabels(context.params.id, context.params.turnId),
+      ),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/turns/:turnId/speaker-labels/ensure",
+      handler: wrap((context) =>
+        service.handleEnsureTurnSpeakerLabels(context.params.id, context.params.turnId, context.body),
+      ),
+    },
+    {
+      method: "PATCH",
+      path: "/campaigns/:id/turns/:turnId/speaker-labels",
+      handler: wrap((context) =>
+        service.handleCorrectTurnSpeakerLabels(context.params.id, context.params.turnId, context.body),
+      ),
+    },
+    {
+      method: "GET",
+      path: "/jobs/:jobId",
+      handler: wrap((context) => service.handleGetJob(context.params.jobId)),
+    },
+    {
+      method: "POST",
+      path: "/jobs/:jobId/cancel",
+      handler: wrap((context) => service.handleCancelJob(context.params.jobId)),
+    },
+    {
+      method: "POST",
+      path: "/setup-jobs/guided",
+      handler: wrap((context) => service.handleStartGuidedSetup(context.body)),
+    },
+    {
+      method: "POST",
+      path: "/setup-jobs/pitch",
+      handler: wrap((context) => service.handleStartPitchSetup(context.body)),
+    },
+    {
+      method: "GET",
+      path: "/setup-jobs/:jobId",
+      handler: wrap((context) => service.handleGetSetupJob(context.params.jobId)),
+    },
+    {
+      method: "POST",
+      path: "/setup-jobs/:jobId/cancel",
+      handler: wrap((context) => service.handleCancelSetupJob(context.params.jobId)),
+    },
+  ];
 }

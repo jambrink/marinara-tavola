@@ -1,7 +1,9 @@
-// Structural copies of public capability runtime types from Marinara Engine 2.5.3
-// (commit c5a55b0e430a8a80b68fce284edc54a90cfdc7ac).
-// Sources: packages/shared/src/types/capability-runtime.ts and
-// packages/server/src/services/capability-packages/capability-module-runtime.service.ts.
+// Structural copies of public capability runtime types from Marinara Engine 2.5.4
+// (commit 1d64edd2b2a1d78143671fb9532148bdf0076de1).
+// Sources: packages/shared/src/types/capability-runtime.ts,
+// packages/server/src/services/capability-packages/capability-route-registration.service.ts,
+// packages/server/src/services/capability-packages/capability-package-files.ts, and
+// packages/server/src/platform/folder-file-store.ts.
 // This package does not import Engine modules at runtime.
 
 export interface CapabilityDocumentRecord {
@@ -122,40 +124,65 @@ export interface CapabilityRuntimeLogger {
   error(error: unknown, message: string, ...args: unknown[]): void;
 }
 
-export interface CapabilityRouteRequest {
-  body?: unknown;
-  params?: Record<string, string | undefined>;
-  query?: Record<string, string | undefined>;
-  headers?: Record<string, unknown>;
+// Capability API 1.866 added api.files and api.registerRoutes. The shapes below are
+// structural copies of the Engine's public contract; this package does not import
+// Engine modules.
+
+/** One file entry as api.files.list and api.files.stat return it. */
+export interface CapabilityFileInfo {
+  path: string;
+  kind: string;
+  size: number;
+  lastModified: number;
 }
 
-export interface CapabilityRouteReply {
-  code(status: number): CapabilityRouteReply;
-  send(payload: unknown): unknown;
+/** The package's own folder, DATA_DIR/package-data/<package id> (Capability API 1.866). */
+export interface CapabilityPackageFiles {
+  read(path: string): Promise<Uint8Array | null>;
+  readText(path: string): Promise<string | null>;
+  write(path: string, data: Uint8Array | string, options?: { private?: boolean }): Promise<void>;
+  append(path: string, data: Uint8Array | string, options?: { private?: boolean }): Promise<void>;
+  move(from: string, to: string): Promise<void>;
+  remove(path: string): Promise<boolean>;
+  list(prefix?: string): Promise<CapabilityFileInfo[]>;
+  stat(path: string): Promise<CapabilityFileInfo | null>;
+  serve(
+    path: string,
+    request: Request,
+    options?: { contentType?: string; cacheControl?: string },
+  ): Promise<Response>;
 }
 
-export type CapabilityRouteHandler = (
-  request: CapabilityRouteRequest,
-  reply: CapabilityRouteReply,
-) => Promise<unknown> | unknown;
+/** The second argument a web-route handler receives (Capability API 1.866, query and body since 1.868). */
+export interface CapabilityWebRouteContext {
+  params: Record<string, string>;
+  query: Record<string, string | string[]>;
+  body: unknown;
+}
 
-export interface CapabilityRouteOptions {
+export type CapabilityWebRouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/**
+ * A package route on standard Request and Response (Capability API 1.866).
+ * `path` takes `:name` parameters below the registered prefix.
+ */
+export interface CapabilityWebRoute {
+  method: CapabilityWebRouteMethod;
+  path: string;
+  /** The largest request body in bytes; the Engine's own limit when left out. */
   bodyLimit?: number;
+  /**
+   * Capability API 1.869. A GET route that sends a file a page loads with
+   * `<video>`, `<audio>` or `<img>`: it takes the access the Engine's own media
+   * file routes take instead of the package routes' admin check.
+   */
+  media?: boolean;
+  /**
+   * Returns a Response, or since 1.868 any other value, which the Engine sends
+   * as JSON (`undefined` as an empty 200).
+   */
+  handler(request: Request, context: CapabilityWebRouteContext): unknown;
 }
-
-export interface CapabilityRouteApp {
-  get(path: string, handler: CapabilityRouteHandler): unknown;
-  get(path: string, options: CapabilityRouteOptions, handler: CapabilityRouteHandler): unknown;
-  post(path: string, handler: CapabilityRouteHandler): unknown;
-  post(path: string, options: CapabilityRouteOptions, handler: CapabilityRouteHandler): unknown;
-  patch(path: string, handler: CapabilityRouteHandler): unknown;
-  patch(path: string, options: CapabilityRouteOptions, handler: CapabilityRouteHandler): unknown;
-}
-
-export type CapabilityRoutePlugin = (
-  app: CapabilityRouteApp,
-  options: Record<string, unknown>,
-) => Promise<void> | void;
 
 export interface CapabilityActivationContext {
   package?: { id: string; version: string };
@@ -166,9 +193,12 @@ export interface CapabilityActivationContext {
       languageModels: CapabilityLanguageModelHost;
       logger: CapabilityRuntimeLogger;
     };
-    registerPrivilegedRoutes(
-      routes: CapabilityRoutePlugin,
+    /** Capability API 1.866. Routes on standard Request and Response. */
+    registerRoutes(
+      routes: readonly CapabilityWebRoute[],
       options: { prefix: string },
     ): Promise<() => void | Promise<void>>;
+    /** Capability API 1.866. The package's own folder below the data directory. */
+    files: CapabilityPackageFiles;
   };
 }

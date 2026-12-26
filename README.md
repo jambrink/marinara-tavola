@@ -30,8 +30,8 @@ Tavola uses a plain text interface. It does not require a separate account or ap
 
 ## Requirements
 
-- Marinara Engine 2.5.3 or a compatible later 2.x or 3.x release.
-- Capability API 1.341 or newer.
+- Marinara Engine 2.5.4 or a compatible later 2.x or 3.x release.
+- Capability API 1.869 or newer.
 - A saved Connection that the Narrator can use.
 - Engine administrator access to install, update, or remove the package.
 

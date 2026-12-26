@@ -16,7 +16,7 @@ npm run release:prepare -- --tag v0.3.0-beta.12
 - `npm test` runs the pure core tests, the client logic tests, and the build output tests. It uses no network and no Engine.
 - `npm run build` writes `dist/package`, `dist/tavola-<version>.zip`, and `dist/catalog.json`.
 - `npm run test:host` runs the server routes against the fake host facade.
-- `npm run test:platform` runs the stock-Engine browser proof. It needs a built Engine checkout at commit `c5a55b0e430a8a80b68fce284edc54a90cfdc7ac` in `TAVOLA_ENGINE_DIR`. Read `CONTRIBUTING.md` for the Engine preparation commands and the environment overrides.
+- `npm run test:platform` runs the stock-Engine browser proof. It needs a built Engine checkout at commit `1d64edd2b2a1d78143671fb9532148bdf0076de1` in `TAVOLA_ENGINE_DIR`. Read `CONTRIBUTING.md` for the Engine preparation commands and the environment overrides.
 - `npm run release:prepare` writes the release ZIP, catalog file, and checksums to `release`. Read `CONTRIBUTING.md` for the release steps.
 
 ## Platform proof
@@ -28,7 +28,7 @@ Keep the platform proof free of private paths, private addresses, credentials, a
 ## Source areas
 
 - `src/core/`: pure schemas, validators, prompt builders, rules, and history helpers. No I/O and no Node imports.
-- `src/server/`: activation, privileged routes below `/api/tavola`, document access, history and head moves, and the model adapter.
+- `src/server/`: activation, web routes below `/api/tavola`, document access, history and head moves, and the model adapter.
 - `src/client/`: the `marinara-capability-tavola` custom element, API client, pure UI helpers, and view modules below `src/client/views/`. React comes from the host module namespace.
 - `scripts/`: deterministic build, ZIP, catalog, icon, release, and platform tools.
 - `tests/`: Node test runner suites for pure code, client logic, build output, and the fake host facade.
@@ -73,7 +73,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md#codebase-reference) for developer referenc
 - Every model call uses one system message. The fixed child-safety rule is the last line of that message.
 - Keep same-request replay, request mismatch, one job per campaign, and head-conflict checks. Keep crash and partial-write recovery.
 - Do not import Engine source paths. Use the host facades and local structural types in `src/server/host-types.ts`.
-- Keep the Capability API minor in `src/manifest-meta.mjs`. The package requires Engine 2.5.3 or a compatible later 2.x or 3.x release.
+- Keep the Capability API minor in `src/manifest-meta.mjs`. The package requires Engine 2.5.4 or a compatible later 2.x or 3.x release.
 - Change generated files only through `npm run build` or `npm run release:prepare`. Do not edit `dist` or `release` files by hand.
 - Build and release tests use `--out` with temporary directories. They must not change `dist` or `release`.
 - The catalog base URL must use HTTPS. The catalog is a snapshot and official package updates appear only after the catalog branch is regenerated.

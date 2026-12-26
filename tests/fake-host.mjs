@@ -548,16 +548,87 @@ export function createFakeLanguageModels(definitions = {}) {
   };
 }
 
-export function createFakeApp() {
-  const routes = [];
-  const add = (method) => (routePath, optionsOrHandler, maybeHandler) => {
-    const segments = routePath.split("/").filter(Boolean);
-    const hasOptions = typeof optionsOrHandler !== "function";
-    const options = hasOptions ? (optionsOrHandler ?? {}) : {};
-    const handler = hasOptions ? maybeHandler : optionsOrHandler;
-    routes.push({ method, path: routePath, segments, options, handler });
+export function createFakeFiles() {
+  const store = new Map();
+  const normalize = (path) => String(path).replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
+  return {
+    store,
+    async read(path) {
+      const data = store.get(normalize(path));
+      return data === undefined ? null : data;
+    },
+    async readText(path) {
+      const data = store.get(normalize(path));
+      return data === undefined ? null : new TextDecoder().decode(data);
+    },
+    async write(path, data) {
+      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+      store.set(normalize(path), bytes);
+    },
+    async append(path, data) {
+      const key = normalize(path);
+      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+      const existing = store.get(key);
+      if (existing === undefined) {
+        store.set(key, bytes);
+      } else {
+        const combined = new Uint8Array(existing.length + bytes.length);
+        combined.set(existing, 0);
+        combined.set(bytes, existing.length);
+        store.set(key, combined);
+      }
+    },
+    async move(from, to) {
+      const data = store.get(normalize(from));
+      if (data === undefined) throw new Error(`No file at ${from}`);
+      store.delete(normalize(from));
+      store.set(normalize(to), data);
+    },
+    async remove(path) {
+      return store.delete(normalize(path));
+    },
+    async list(prefix) {
+      const p = prefix === undefined ? "" : normalize(prefix);
+      return [...store.entries()]
+        .filter(([path]) => path.startsWith(p))
+        .map(([path, data]) => ({
+          path,
+          kind: "file",
+          size: data.length,
+          lastModified: 0,
+        }))
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    },
+    async stat(path) {
+      const data = store.get(normalize(path));
+      if (data === undefined) return null;
+      return { path: normalize(path), kind: "file", size: data.length, lastModified: 0 };
+    },
+    async serve(path, request, options = {}) {
+      const data = store.get(normalize(path));
+      if (data === undefined) {
+        return new Response("Not found", { status: 404 });
+      }
+      return new Response(data, {
+        status: 200,
+        headers: { "content-type": options.contentType ?? "application/octet-stream" },
+      });
+    },
   };
-  const app = { get: add("GET"), post: add("POST"), patch: add("PATCH") };
+}
+
+// Simulates the Engine's api.registerRoutes: routes are an array of
+// { method, path, bodyLimit?, media?, handler } objects whose handlers take
+// (request: Request, context: { params, query, body }) and return a Response.
+export function createFakeWebHost() {
+  const routes = [];
+  let registeredPrefix = null;
+
+  async function registerRoutes(routeList, options) {
+    registeredPrefix = options.prefix;
+    routes.push(...routeList);
+    return () => {};
+  }
 
   async function invoke(method, url, body, options = {}) {
     const [pathOnly, rawQuery = ""] = url.split("?");
@@ -566,18 +637,24 @@ export function createFakeApp() {
       if (!pair) continue;
       const [rawKey, ...rest] = pair.split("=");
       const key = decodeURIComponent(rawKey);
-      query[key] = decodeURIComponent(rest.join("="));
+      const value = decodeURIComponent(rest.join("="));
+      if (query[key] !== undefined) {
+        query[key] = Array.isArray(query[key]) ? [...query[key], value] : [query[key], value];
+      } else {
+        query[key] = value;
+      }
     }
     const parts = pathOnly.split("/").filter(Boolean);
     let matched = null;
     let params = {};
     for (const route of routes) {
       if (route.method !== method) continue;
-      if (route.segments.length !== parts.length) continue;
+      const segments = route.path.split("/").filter(Boolean);
+      if (segments.length !== parts.length) continue;
       const candidate = {};
       let ok = true;
-      for (let index = 0; index < route.segments.length; index += 1) {
-        const segment = route.segments[index];
+      for (let index = 0; index < segments.length; index += 1) {
+        const segment = segments[index];
         const part = parts[index];
         if (segment.startsWith(":")) candidate[segment.slice(1)] = decodeURIComponent(part);
         else if (segment !== part) {
@@ -592,36 +669,45 @@ export function createFakeApp() {
       }
     }
     if (!matched) return { status: 404, body: { error: "route_not_found" } };
-    const reply = {
-      statusCode: 200,
-      body: undefined,
-      code(status) {
-        this.statusCode = status;
-        return this;
-      },
-      send(payload) {
-        this.body = payload;
-        return this;
-      },
-    };
     const allowTurnList = matched.path === "/campaigns/:id/remove";
     const previousTurnListAllowed = turnListAllowed;
     if (allowTurnList) turnListAllowed = true;
     try {
-      await matched.handler({ body, params, query, headers: options.headers ?? {} }, reply);
+      const headers = new Headers({ "content-type": "application/json", ...(options.headers ?? {}) });
+      const init = { method, headers };
+      if (body !== undefined && method !== "GET" && method !== "HEAD") {
+        init.body = JSON.stringify(body);
+        init.duplex = "half";
+      }
+      const request = new Request(`http://localhost${url}`, init);
+      const answer = await matched.handler(request, { params, query, body });
+      if (answer instanceof Response) {
+        const text = await answer.text();
+        let responseBody;
+        try {
+          responseBody = JSON.parse(text);
+        } catch {
+          responseBody = text;
+        }
+        return { status: answer.status, body: responseBody };
+      }
+      return { status: 200, body: answer };
     } finally {
       turnListAllowed = previousTurnListAllowed;
     }
-    return { status: reply.statusCode, body: reply.body };
   }
 
-  return { app, routes, invoke };
+  return {
+    registerRoutes,
+    invoke,
+    routes: () => routes,
+    prefix: () => registeredPrefix,
+  };
 }
 
 export function createFakeActivation({ documents, languageModels, logger }) {
-  const fakeApp = createFakeApp();
-  let registeredPrefix = null;
-  let cleanupRoutes = null;
+  const fakeHost = createFakeWebHost();
+  const files = createFakeFiles();
   const context = {
     package: { id: "tavola", version: "0.1.0" },
     dataDir: ".scratch",
@@ -631,19 +717,16 @@ export function createFakeActivation({ documents, languageModels, logger }) {
         languageModels,
         logger,
       },
-      async registerPrivilegedRoutes(plugin, options) {
-        registeredPrefix = options.prefix;
-        await plugin(fakeApp.app, {});
-        cleanupRoutes = () => {};
-        return cleanupRoutes;
-      },
+      registerRoutes: fakeHost.registerRoutes,
+      files,
     },
   };
   return {
     context,
-    fakeApp,
-    prefix: () => registeredPrefix,
-    routes: () => fakeApp.routes,
+    fakeApp: { invoke: fakeHost.invoke },
+    files,
+    prefix: fakeHost.prefix,
+    routes: fakeHost.routes,
   };
 }
 

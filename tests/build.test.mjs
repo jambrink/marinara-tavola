@@ -10,7 +10,7 @@ import { sha256Hex } from "../scripts/lib/hash.mjs";
 import { createDeterministicZip } from "../scripts/lib/zip.mjs";
 import { walkFiles } from "../scripts/lib/walk.mjs";
 import { assertSafeOutputDir, prepareOutputDir, STAGING_MARKER_NAME } from "../scripts/lib/output-guard.mjs";
-import { platformBuildDir } from "../scripts/platform/support.mjs";
+import { platformBuildDir, PINNED_ENGINE_COMMIT } from "../scripts/platform/support.mjs";
 import {
   buildCatalog,
   normalizeCatalogBaseUrl,
@@ -80,9 +80,28 @@ function fakeManifest(id = "tavola", version = "0.1.0") {
 test("package icon is a valid PNG and capability API minor is one constant", async () => {
   const icon = await readFile(path.join(ROOT, "assets", "tavola-tab.png"));
   assert.deepEqual([...icon.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  assert.equal(CAPABILITY_API_MINOR, 341);
+  assert.equal(CAPABILITY_API_MINOR, 869);
   assert.equal(manifestMeta.capabilityApi.minor, CAPABILITY_API_MINOR);
   assert.equal(manifestMeta.capabilityApi.major, 1);
+});
+
+test("manifest declares the minimum Capability API and Engine versions the code uses", () => {
+  // CP1 migrated all routes to api.registerRoutes (1.866) with parsed query and
+  // body on handlers (1.868) and declares 1.869 for the media-route seam used by
+  // later checkpoints. The manifest must not declare less than the code needs.
+  assert.ok(
+    CAPABILITY_API_MINOR >= 869,
+    `Capability API minor ${CAPABILITY_API_MINOR} is below the 869 the route migration needs`,
+  );
+  assert.equal(manifestMeta.capabilityApi.minor, CAPABILITY_API_MINOR);
+  assert.equal(manifestMeta.engine.min, "2.5.4");
+  assert.equal(manifestMeta.builtAgainst.engineVersion, "2.5.4");
+  assert.equal(
+    manifestMeta.builtAgainst.engineCommit,
+    "1d64edd2b2a1d78143671fb9532148bdf0076de1",
+  );
+  // The platform proof pin and the manifest baseline must name the same commit.
+  assert.equal(PINNED_ENGINE_COMMIT, manifestMeta.builtAgainst.engineCommit);
 });
 
 test("deterministic zip output is repeatable and readable by Expand-Archive", async () => {
