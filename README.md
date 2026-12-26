@@ -107,6 +107,18 @@ The Story pitch process uses a separate setup job. Reload rejoins a live job or 
 
 Tavola saves setup drafts and bounded setup state in browser session storage. Committed campaign progress stays in Engine document storage.
 
+### Records model guidance
+
+The Records connection runs the Check decision and Records calls on each fresh act. These calls must finish before the turn commits, so you feel their wait.
+
+A measured check compared three models on the Records and Decision prompts in this 0.3.0-beta.11 source. The Records system text was 6,033 characters, and the Decision system text was 4,119 characters. The check ran the same 56 cases for each model. Each case got one reply, with no repair and no retry. A valid reply passed the response checks, and a Records reply also applied its changes. p90 is the 90th percentile: 90 percent of replies waited that long or less.
+
+- **Kimi K3.2 Flash at high reasoning effort** gave 55 valid and applied replies out of 56. The average wait was 4.7 seconds, and the p90 wait was 7.3 seconds. It is the fastest model in this check and a good choice when wait matters.
+- **Mistral 5 Flash at low reasoning effort** gave 56 valid and applied replies out of 56. The average wait was 9.6 seconds, and the p90 wait was 20.5 seconds. It is the reliability leader in this check.
+- **Mistral 5 Nano at high reasoning effort** gave 43 valid and applied replies out of 56. The output limit cut off 11 replies. The average wait was 14.9 seconds, and the p90 wait was 28.2 seconds. Do not use this model for Records in this version.
+
+Choose Kimi K3.2 Flash for a lower wait. Choose Mistral 5 Flash for the cleanest measured reply rate. Provider speed and availability can differ from these measurements. These numbers come from automatic model replies, not from human play.
+
 ## Play
 
 ### Say and Do
