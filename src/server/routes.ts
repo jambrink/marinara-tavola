@@ -9,16 +9,6 @@ function toResponse(result: RouteResult): Response {
   return Response.json(result.body, { status: result.status });
 }
 
-// The query string gives an array for a name repeated; route handlers read single
-// values, so the first value is the one Fastify's request.query had.
-function singleQuery(query: CapabilityWebRouteContext["query"]): Record<string, string | undefined> {
-  const result: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(query)) {
-    result[key] = Array.isArray(value) ? value[0] : value;
-  }
-  return result;
-}
-
 export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
   const wrap =
     (handler: RouteHandler) =>
@@ -145,15 +135,13 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
       method: "GET",
       path: "/campaigns/:id/turns/:turnId",
       handler: wrap((context) =>
-        service.handleGetTurn(context.params.id, context.params.turnId, singleQuery(context.query)),
+        service.handleGetTurn(context.params.id, context.params.turnId, context.query),
       ),
     },
     {
       method: "GET",
       path: "/campaigns/:id/turns/:turnId/feedback",
-      handler: wrap((context) =>
-        service.handleGetTurnFeedback(context.params.id, context.params.turnId),
-      ),
+      handler: wrap((context) => service.handleGetTurnFeedback(context.params.id, context.params.turnId)),
     },
     {
       method: "PATCH",

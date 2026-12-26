@@ -1498,7 +1498,7 @@ export class TavolaService {
   async handleGetTurn(
     campaignId: unknown,
     turnId: unknown,
-    query?: Record<string, string | undefined>,
+    query?: Record<string, string | string[] | undefined>,
   ): Promise<RouteResult> {
     const issues: ValidationIssue[] = [];
     if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {

@@ -34,7 +34,10 @@ function tavolaElement(page) {
   return page.locator("marinara-capability-tavola").first();
 }
 
-const APP_BANNER_HOST_SELECTOR = 'div[class*="z-[9999]"][class*="max-h-[50dvh]"]';
+// Matches the Engine's AppBannerHost across versions: v2.5.3 used z-[9999],
+// v2.5.4 uses z-(--mari-layer-popup). The fixed positioning, safe-area-inset,
+// and max-h-[50dvh] classes are stable across both.
+const APP_BANNER_HOST_SELECTOR = 'div.fixed[class*="max-h-[50dvh]"][class*="safe-area-inset"]';
 
 // Dismiss Engine app banners through their accessible Dismiss control. A banner
 // without a Dismiss control is a real blocker and must fail the proof.

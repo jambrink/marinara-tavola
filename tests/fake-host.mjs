@@ -550,7 +550,10 @@ export function createFakeLanguageModels(definitions = {}) {
 
 export function createFakeFiles() {
   const store = new Map();
-  const normalize = (path) => String(path).replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
+  const normalize = (path) =>
+    String(path)
+      .replace(/\\/gu, "/")
+      .replace(/^\/+|\/+$/gu, "");
   return {
     store,
     async read(path) {
@@ -620,9 +623,13 @@ export function createFakeFiles() {
 // Simulates the Engine's api.registerRoutes: routes are an array of
 // { method, path, bodyLimit?, media?, handler } objects whose handlers take
 // (request: Request, context: { params, query, body }) and return a Response.
-export function createFakeWebHost() {
+// The `authorized` option simulates the Engine's requirePrivilegedAccess onRequest
+// gate: when false, every non-media route is refused with 403 before its handler runs.
+export function createFakeWebHost(options = {}) {
   const routes = [];
   let registeredPrefix = null;
+  const gateAuthorized = options.authorized !== false;
+  let handlerCallCount = 0;
 
   async function registerRoutes(routeList, options) {
     registeredPrefix = options.prefix;
@@ -669,6 +676,18 @@ export function createFakeWebHost() {
       }
     }
     if (!matched) return { status: 404, body: { error: "route_not_found" } };
+
+    // Simulate the Engine's requirePrivilegedAccess onRequest gate: a request
+    // without privileged authorization is refused with 403 before the handler
+    // runs. Media routes (media: true) skip this gate, as the Engine's do.
+    const requestAuthorized = options.authorized ?? gateAuthorized;
+    if (!requestAuthorized && matched.media !== true) {
+      return {
+        status: 403,
+        body: { error: "Invalid or missing X-Admin-Secret header" },
+      };
+    }
+
     const allowTurnList = matched.path === "/campaigns/:id/remove";
     const previousTurnListAllowed = turnListAllowed;
     if (allowTurnList) turnListAllowed = true;
@@ -680,6 +699,7 @@ export function createFakeWebHost() {
         init.duplex = "half";
       }
       const request = new Request(`http://localhost${url}`, init);
+      handlerCallCount += 1;
       const answer = await matched.handler(request, { params, query, body });
       if (answer instanceof Response) {
         const text = await answer.text();
@@ -702,6 +722,7 @@ export function createFakeWebHost() {
     invoke,
     routes: () => routes,
     prefix: () => registeredPrefix,
+    handlerCalls: () => handlerCallCount,
   };
 }
 

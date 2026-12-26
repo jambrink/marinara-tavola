@@ -96,10 +96,7 @@ test("manifest declares the minimum Capability API and Engine versions the code 
   assert.equal(manifestMeta.capabilityApi.minor, CAPABILITY_API_MINOR);
   assert.equal(manifestMeta.engine.min, "2.5.4");
   assert.equal(manifestMeta.builtAgainst.engineVersion, "2.5.4");
-  assert.equal(
-    manifestMeta.builtAgainst.engineCommit,
-    "1d64edd2b2a1d78143671fb9532148bdf0076de1",
-  );
+  assert.equal(manifestMeta.builtAgainst.engineCommit, "1d64edd2b2a1d78143671fb9532148bdf0076de1");
   // The platform proof pin and the manifest baseline must name the same commit.
   assert.equal(PINNED_ENGINE_COMMIT, manifestMeta.builtAgainst.engineCommit);
 });

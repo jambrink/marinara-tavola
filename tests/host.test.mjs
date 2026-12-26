@@ -4,13 +4,16 @@ import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { activate } from "../src/server/index.ts";
 import { recoverCampaignProgress } from "../src/server/recovery.ts";
 import { createTavolaService } from "../src/server/service.ts";
+import { tavolaWebRoutes } from "../src/server/routes.ts";
 import {
   campaignBody,
   createFakeActivation,
   createFakeDocuments,
   createFakeLanguageModels,
   createFakeLogger,
+  createFakeWebHost,
   turnListCalls,
+  waitForJob,
 } from "./fake-host.mjs";
 import { createHost } from "./host-kit.mjs";
 
@@ -679,32 +682,109 @@ test("recovery keeps turn annotations byte-for-byte through stale inflight and l
   assert.equal(JSON.stringify(written.turnAnnotations), JSON.stringify(annotations));
 });
 
-test("every route keeps the same admin authorization: all routes register through api.registerRoutes with no media bypass", async (t) => {
-  const host = await setup();
-  t.after(() => host.cleanup());
+test("non-admin requests are refused with 403 before the handler on every route", async (t) => {
+  const documents = createFakeDocuments();
+  const models = createFakeLanguageModels({ "conn-1": {} });
+  const logger = createFakeLogger();
+  const service = createTavolaService({
+    documents: documents.store,
+    languageModels: models.host,
+    logger: logger.logger,
+  });
+  t.after(() => service.dispose());
 
-  // The Engine registers api.registerRoutes routes through the same
-  // registerCapabilityPrivilegedRoutes code path as the older
-  // registerPrivilegedRoutes, so sign-in, admin-secret, and CSRF checks apply
-  // identically. A route with media: true would take the Engine's media-file
-  // access instead of the admin check; no CP1 route may opt out that way.
-  const routes = host.activation.routes();
+  // The fake host simulates the Engine's requirePrivilegedAccess onRequest gate:
+  // when authorized is false, every non-media route is refused with 403 before
+  // its handler runs, exactly as the Engine refuses a request that has neither
+  // a sign-in session, loopback ownership, nor the admin secret.
+  const fakeHost = createFakeWebHost({ authorized: false });
+  await fakeHost.registerRoutes(tavolaWebRoutes(service), { prefix: "/api/tavola" });
+
+  const routes = fakeHost.routes();
   assert.ok(routes.length > 0, "expected routes to be registered");
+
+  // Route-wide coverage: every registered route must refuse a non-admin request.
   for (const route of routes) {
+    // No CP1 route may opt out of the admin check via media: true.
     assert.notEqual(
       route.media,
       true,
       `${route.method} ${route.path} must not set media: true; it would bypass the admin check`,
     );
+    const url = route.path.replace(/:([^/]+)/gu, "00000000-0000-4000-8000-000000000001");
+    const result = await fakeHost.invoke(route.method, url, {});
     assert.equal(
-      typeof route.handler,
-      "function",
-      `${route.method} ${route.path} must have a handler`,
+      result.status,
+      403,
+      `${route.method} ${route.path} must refuse a non-admin request with 403, got ${result.status}`,
     );
   }
 
-  // All routes share one prefix, so the Engine applies one auth hook set.
-  assert.equal(host.activation.prefix(), "/api/tavola");
+  // The gate runs before the handler: no handler executed and no document was written.
+  assert.equal(fakeHost.handlerCalls(), 0, "no route handler may run for a non-admin request");
+  assert.equal(documents.calls.create, 0);
+  assert.equal(documents.calls.update, 0);
+  assert.equal(documents.calls.remove, 0);
+  assert.equal(models.calls.resolveForRequest, 0);
+  assert.equal(models.calls.chatComplete, 0);
+
+  // Sanity: the same routes work when authorized, proving the 403 above is the
+  // gate and not a broken route table.
+  const authorizedDocs = createFakeDocuments();
+  const authorizedHost = createFakeWebHost({ authorized: true });
+  const service2 = createTavolaService({
+    documents: authorizedDocs.store,
+    languageModels: createFakeLanguageModels({ "conn-1": {} }).host,
+    logger: createFakeLogger().logger,
+  });
+  t.after(() => service2.dispose());
+  await authorizedHost.registerRoutes(tavolaWebRoutes(service2), { prefix: "/api/tavola" });
+  const list = await authorizedHost.invoke("GET", "/campaigns");
+  assert.equal(list.status, 200, "authorized requests must reach the handler");
+  assert.ok(authorizedHost.handlerCalls() > 0);
+});
+
+test("repeated query values keep the Fastify array behavior: ?gm=1&gm=0 is not GM", async (t) => {
+  const host = await setup();
+  t.after(() => host.cleanup());
+  const created = await createCampaign(host.invoke);
+  const id = created.campaign.id;
+
+  // Open the campaign so a Turn exists to read.
+  const opened = await host.invoke("POST", `/campaigns/${id}/opening`, {
+    requestId: "req-open-gm-test",
+    expectedHeadRequestId: null,
+  });
+  assert.equal(opened.status, 202, JSON.stringify(opened.body));
+  const settled = await waitForJob(host.invoke, opened.body.jobId);
+  assert.equal(settled.body.status, "committed", JSON.stringify(settled.body));
+  const turnId = opened.body.turnId;
+
+  // Single ?gm=1 shows the GM view.
+  const gm = await host.invoke("GET", `/campaigns/${id}/turns/${turnId}?gm=1`);
+  assert.equal(gm.status, 200, JSON.stringify(gm.body));
+  assert.ok(gm.body.gm, "single ?gm=1 must include the GM view");
+
+  // Repeated ?gm=1&gm=0 must NOT show the GM view. Fastify passed an array for
+  // a repeated key, and ["1","0"] === "1" is false. Collapsing to the first
+  // value would wrongly turn this into a GM request.
+  const repeated = await host.invoke("GET", `/campaigns/${id}/turns/${turnId}?gm=1&gm=0`);
+  assert.equal(repeated.status, 200, JSON.stringify(repeated.body));
+  assert.equal(
+    repeated.body.gm,
+    undefined,
+    'repeated ?gm=1&gm=0 must not include the GM view (array !== "1")',
+  );
+
+  // Repeated ?gm=0&gm=1 must also not show the GM view.
+  const repeatedReverse = await host.invoke("GET", `/campaigns/${id}/turns/${turnId}?gm=0&gm=1`);
+  assert.equal(repeatedReverse.status, 200, JSON.stringify(repeatedReverse.body));
+  assert.equal(repeatedReverse.body.gm, undefined);
+
+  // No query at all must not show the GM view.
+  const plain = await host.invoke("GET", `/campaigns/${id}/turns/${turnId}`);
+  assert.equal(plain.status, 200, JSON.stringify(plain.body));
+  assert.equal(plain.body.gm, undefined);
 });
 
 test("activate refuses an Engine without api.registerRoutes", async () => {
