@@ -417,7 +417,8 @@ test("opening Plan salvage order commits code-owned threads and pressure with GM
     narratorText,
     /## Opening location \(the whole area; most of it is not seen yet\)\nYou stand at the river dock\./u,
   );
-  assert.match(narratorText, /The guild holds it\./u);
+  assert.equal(narratorText.includes("The guild holds it."), false);
+  assert.equal(narratorText.includes("lead: The ledger"), false);
   assert.equal(narratorText.includes("Secret one"), false);
   assert.equal(narratorText.includes("Secret two"), false);
   const recordsText = recordsCall.messages.map((message) => message.content).join("\n");

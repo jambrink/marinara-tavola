@@ -25,6 +25,8 @@ import {
   playerCarryingLine,
   playerPresentLabel,
   playerSayLine,
+  hiddenPlayerSayText,
+  sayLineHiddenByProse,
   sceneTimeLabel,
   storyPlanCastLine,
   storyPlanThreadStartedLabel,
@@ -1543,6 +1545,254 @@ test("the player's Say words render once as a quoted line on the offering act on
   assert.equal(playerSayLine({ kind: "roll", action: { kind: "say", text: "Hello." } }), null);
   assert.equal(playerSayLine({ kind: "back_off", action: { kind: "say", text: "Hello." } }), null);
   assert.equal(playerSayLine(null), null);
+});
+
+test("Say hiding covers delivered speech shapes and shows echoes or very short lines", () => {
+  // Full-line spoken delivery shape: prose voices the whole line.
+  const fullDeliverySay =
+    "Before I go on, Captain, is there a cabin where the customs men and their clerks can’t hear what I tell you?";
+  const fullDeliveryProse = `You lean closer and speak low. “${fullDeliverySay}” The captain glances at the door.`;
+  assert.equal(sayLineHiddenByProse(fullDeliverySay, fullDeliveryProse), true);
+  const fullTurn = {
+    kind: "act",
+    action: { kind: "say", text: fullDeliverySay },
+    prose: fullDeliveryProse,
+  };
+  assert.equal(playerSayLine(fullTurn), null);
+  assert.equal(hiddenPlayerSayText(fullTurn), fullDeliverySay);
+
+  // Partly changed delivery shape: window share stays below 0.8, but one exact
+  // run of at least 7 tokens with at least 2 content words carries the line.
+  const partlyChangedSay =
+    "Before I go on, Captain, is there a cabin where the customs men and their clerks can’t hear what I tell you?";
+  const partlyChangedProse =
+    "You ask the captain whether the back room is private. “Customs men and their clerks can t hear you inside,” he answers, tapping the thick door. Outside, gulls cry over the harbor.";
+  assert.equal(sayLineHiddenByProse(partlyChangedSay, partlyChangedProse), true);
+
+  // Seven-token exact run hides without window support; six does not.
+  const runSay = "red blue green yellow purple orange silver gold alpha beta gamma delta epsilon";
+  const farFillers =
+    "stone river cloud pine oak ash elm birch stone river cloud pine oak ash elm birch stone river cloud pine oak ash elm birch";
+  assert.equal(
+    sayLineHiddenByProse(runSay, `red blue green yellow purple orange silver ${farFillers}`),
+    true,
+  );
+  assert.equal(sayLineHiddenByProse(runSay, `red blue green yellow purple orange ${farFillers}`), false);
+
+  // Four-token line with content can hide through the window branch alone.
+  assert.equal(
+    sayLineHiddenByProse("open the green door", 'You say, "open the green door" to the guard.'),
+    true,
+  );
+
+  // NPC-echo shape at the guard ceiling: 12 of 16 tokens match in order
+  // (0.75 < 0.8) with a longest exact run of 6 (< 7), spoken by someone else.
+  const echoSay =
+    "copper harbor lantern bell anchor sail rope mast compass bridge tower gate stone river cloud pine";
+  const echoProse =
+    'She repeats your words slowly: "copper harbor lantern bell anchor sail oak pine rope mast compass bridge tower gate elm ash." The ferryman shakes his head and walks away along the pier.';
+  assert.equal(sayLineHiddenByProse(echoSay, echoProse), false);
+  const echoTurn = { kind: "act", action: { kind: "say", text: echoSay }, prose: echoProse };
+  assert.equal(playerSayLine(echoTurn), `"${echoSay}"`);
+  assert.equal(hiddenPlayerSayText(echoTurn), null);
+
+  // Lines under four tokens never hide even when quoted verbatim.
+  for (const shortSay of ["open the door", "yes", "no thank you", "the door"]) {
+    const shortProse = `You say, "${shortSay}" clearly and loudly to everyone in the room.`;
+    assert.equal(sayLineHiddenByProse(shortSay, shortProse), false, shortSay);
+    const turn = { kind: "act", action: { kind: "say", text: shortSay }, prose: shortProse };
+    assert.equal(playerSayLine(turn), `"${shortSay}"`);
+    assert.equal(hiddenPlayerSayText(turn), null);
+  }
+});
+
+test("Say hiding guards stopwords, token order, duplicates, and window slack width", () => {
+  assert.equal(
+    sayLineHiddenByProse("the of and to in a on it", "A sign reads the of and to in a on it on the wall."),
+    false,
+  );
+  assert.equal(
+    sayLineHiddenByProse("the of and to cat in a on at", "Note: the of and to cat in a on at. End."),
+    false,
+  );
+  assert.equal(
+    sayLineHiddenByProse(
+      "the of and to in a on it is are was be",
+      "Words: the of and to in a on it is are was be appear here.",
+    ),
+    false,
+  );
+  // Two content words are enough to clear the content guard when matched.
+  assert.equal(
+    sayLineHiddenByProse(
+      "the and of to lantern bell on in",
+      'The stone lintel reads "the and of to lantern bell on in" in faded paint.',
+    ),
+    true,
+  );
+
+  // In-order LCS, not bag-of-words overlap, and no double-counted duplicates.
+  assert.equal(
+    sayLineHiddenByProse(
+      "lanterns broad stairs harbor captain ledgers",
+      "ledgers captain harbor stairs broad lanterns",
+    ),
+    false,
+  );
+  assert.equal(
+    sayLineHiddenByProse("alpha bravo charlie delta echo foxtrot", "delta echo foxtrot alpha bravo charlie"),
+    false,
+  );
+  assert.equal(sayLineHiddenByProse("alpha alpha beta gamma", "alpha beta gamma alpha"), false);
+  assert.equal(
+    sayLineHiddenByProse("lantern lantern lantern lantern", "lantern appears once here today"),
+    false,
+  );
+
+  // Window width is Say tokens + 2. Four of five matches meets 0.8 inclusively;
+  // three of five does not and has no seven-token run.
+  assert.equal(
+    sayLineHiddenByProse("copper lantern brass compass north", "copper of the lantern brass compass north"),
+    true,
+  );
+  assert.equal(
+    sayLineHiddenByProse(
+      "copper lantern brass compass north",
+      "copper of the in lantern brass compass north",
+    ),
+    true,
+  );
+  assert.equal(
+    sayLineHiddenByProse(
+      "copper lantern brass compass north",
+      "copper lantern oak pine brass ash elm compass north",
+    ),
+    false,
+  );
+});
+
+test("Say hiding normalizes NFKC, case, and quotes and keeps accents distinct", () => {
+  assert.equal(
+    sayLineHiddenByProse(
+      "“Captain, OPEN — the door… can’t! Ｃａｐｔａｉｎ’s?”",
+      "She turns. “captain — open the door can t captain s,” she says.",
+    ),
+    true,
+  );
+  assert.equal(
+    sayLineHiddenByProse("I can’t hear you in this room", "I can't hear you in this room,\" she says."),
+    true,
+  );
+  // NFKC does not strip accents: cafe in prose does not stand in for café in Say.
+  const accentSay = "north south east west café river mountain";
+  assert.equal(
+    sayLineHiddenByProse(accentSay, "north extra1 extra2 extra3 south east west extra4 cafe river mountain"),
+    false,
+  );
+  assert.equal(
+    sayLineHiddenByProse(accentSay, "north extra1 extra2 extra3 south east west extra4 café river mountain"),
+    true,
+  );
+});
+
+test("Say hiding enforces input character, Say token, and prose token bounds", () => {
+  const phrase = "copper lantern brass compass silver anchor rope mast";
+
+  // Say token bound: 120 tokens. A phrase after token 120 cannot match.
+  const fillerTokens = Array.from({ length: 120 }, (_, index) => `token${index}`).join(" ");
+  const phraseProse = `He says, "${phrase}" and waits.`;
+  assert.equal(sayLineHiddenByProse(`${fillerTokens} ${phrase}`, phraseProse), false);
+  assert.equal(sayLineHiddenByProse(`${phrase} ${fillerTokens}`, phraseProse), true);
+
+  // Input character bound: 100,000 UTF-16 units. Non-token dots add characters
+  // without adding Say tokens, so this exercises the character cap alone.
+  const insideChars = `${".".repeat(99000)} ${phrase}`;
+  const outsideChars = `${".".repeat(100020)} ${phrase}`;
+  assert.ok(insideChars.length < 100000 && outsideChars.length > 100000);
+  assert.equal(sayLineHiddenByProse(insideChars, phraseProse), true);
+  assert.equal(sayLineHiddenByProse(outsideChars, phraseProse), false);
+
+  // Prose token bound: 12,000 tokens. A phrase after prose token 12,000 cannot match.
+  const prosePrefix = "river stone cloud pine ".repeat(3500);
+  assert.equal(sayLineHiddenByProse(phrase, `${prosePrefix}${phrase}`), false);
+  assert.equal(sayLineHiddenByProse(phrase, `${phrase} ${prosePrefix}`), true);
+
+  // Malformed-ish runtime values and empty text fail safe to show.
+  for (const [say, prose] of [
+    ["", "some prose with words"],
+    ["   !!! — “ ” ??? ", "some prose with words"],
+    ["copper lantern brass compass", ""],
+    [null, phrase],
+    [undefined, phrase],
+    [123, 456],
+    [phrase, null],
+    ["\uD800 lone surrogate words here now", "words here now \uDFFF"],
+  ]) {
+    assert.equal(typeof sayLineHiddenByProse(say, prose), "boolean");
+  }
+  assert.equal(sayLineHiddenByProse(null, phrase), false);
+  assert.equal(sayLineHiddenByProse(phrase, null), false);
+});
+
+test("Play and History share Say hiding while GM data and paused check card keep exact words", () => {
+  const originalSay = "  Bring the copper lantern to the east jetty before the fog thickens, captain.  ";
+  const trimmedSay = originalSay.trim();
+  const coveringProse = `You speak into the wind: "*${trimmedSay}*" The jetty creaks underfoot.`;
+
+  const baseDoc = turnFixtureWithNotices([]);
+  const doc = {
+    ...baseDoc,
+    schemaVersion: SAVE_VERSION,
+    rulesVersion: SAVE_VERSION,
+    request: { kind: "act", action: { kind: "say", text: originalSay } },
+    response: { ...baseDoc.response, prose: coveringProse },
+  };
+  assert.equal(SAVE_VERSION, 15);
+
+  // TurnView carries existing action and prose fields; no new Turn field appears.
+  const view = turnView(doc);
+  assert.equal("sayCovered" in view, false);
+  assert.equal(playerSayLine(view), null);
+  assert.equal(hiddenPlayerSayText(view), originalSay);
+  assert.equal(view.action.text, originalSay);
+
+  // The GM view adds no Say field and keeps its existing shape.
+  const gmView = turnGmView(doc);
+  assert.equal("sayCovered" in gmView, false);
+  assert.equal("action" in gmView, false);
+
+  // Uncovered prose keeps the existing quoted display in both paths.
+  const uncoveredDoc = {
+    ...doc,
+    response: { ...doc.response, prose: "The ferryman nods and unties the rope from the post." },
+  };
+  const uncoveredView = turnView(uncoveredDoc);
+  assert.equal(playerSayLine(uncoveredView), `"${trimmedSay}"`);
+  assert.equal(hiddenPlayerSayText(uncoveredView), null);
+
+  // Paused-check card text helper keeps the Say text even when the prose hides it.
+  const pausedCardTurn = { ...view, checkAction: originalSay };
+  assert.equal(playerSayLine(pausedCardTurn), null);
+  assert.equal(publicCheckActionText(pausedCardTurn), originalSay);
+
+  // Non-Say actions and non-act Turn kinds never hide or expose a GM hidden-Say row text.
+  for (const candidate of [
+    { ...view, kind: "roll" },
+    { ...view, kind: "back_off" },
+    { ...view, kind: "opening" },
+    { ...view, kind: "correction" },
+    { ...view, action: { kind: "do", text: trimmedSay } },
+  ]) {
+    assert.equal(playerSayLine(candidate), null);
+    assert.equal(hiddenPlayerSayText(candidate), null);
+  }
+
+  // Missing or non-string prose never hides a displayable Say line.
+  for (const prose of [undefined, null, 42]) {
+    const candidate = { kind: "act", action: { kind: "say", text: trimmedSay }, prose };
+    assert.equal(playerSayLine(candidate), `"${trimmedSay}"`);
+    assert.equal(hiddenPlayerSayText(candidate), null);
+  }
 });
 
 test("Ideas stay collapsed at three chips and off while a check is pending", () => {

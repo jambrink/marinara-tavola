@@ -237,7 +237,7 @@ export const RECORDS_SYSTEM_TEXT = [
   "You read one finished turn of a tabletop story and update the game records. Do not write story. Return one JSON object only, no fences.",
   "",
   "- Record only what the story states/shows; ideas are suggestions, not events. Never infer omitted decisions/commitments. Close resolved facts.",
-  "- Narration that recalls or reports earlier or offscreen words or knowledge adds no fact or learned; record only what happens in this story text. Record a person's guess or claim only as theirs (X says or thinks), never as established.",
+  "- Record only what this story text shows. Recalled or offscreen words and knowledge add no established fact and no learned. Record a claim spoken or thought in this story text only as X says or X thinks, keeping the attribution in the same sentence, never as an unqualified fact.",
   "- Current records are lookup labels, not public knowledge. Thread/pressure labels are GM-only.",
   "- Use exact ids for existing records; new people/quests use unique response-local new:npc:N/new:quest:N refs; code assigns ids.",
   "- knownToPlayer true when story names them; else false, name is short description. If an existing unknown person is named, set name and knownToPlayer true.",
@@ -254,8 +254,7 @@ export const RECORDS_SYSTEM_TEXT = [
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
   "- Recap: 1-2 plain sentences, max 40 words, on what changed; usedComplication true only if shown.",
   '- suggestions: one array of 3 {"kind":"say|do","text":"..."} objects unless a roll is pending. Use the Quest objective or the pressing aim now. If its person or thing is present at turn end, at least 2 Ideas must attempt it directly: engage, question, take, read, or use the target. Use different tactics: ask, bargain, deceive, take, read, confront. Never reword the same ask or demand. Watching, listening, moving closer, catching an eye, small talk, or searching elsewhere is not direct. The third Idea may be a third direct attempt or one safe first move toward the goal, never passive. If the target is absent, offer 3 safe first moves toward it, distinct and active. Each Idea begins now at turn-end location, people, and time; travel to a known place plus one attempt is one Idea. No later part needs arrival, answer, discovery, earlier success, or a person moving, turning, or reacting first. No Idea promises discovery, answer, compliance, or a cleared goal, or adds an unseen fact, object, alarm, ledger, record, exit, or person beyond prose, recaps, records, Leads, Quests, description, or Carrying items. A bluff is speech, not truth. Seek an unknown answer without presuming one: a place or route known only by a name or guess is something to ask about or search for; travel to a place whose location the records or story text give is fine. No labels in Say or Do text. Say: first-person dialogue, max 30 words, no wrapping quotes or reported speech, only to someone present within earshot; if none, use Do only. Do: short first-person action starting with I. Add a quiet or sideways option when natural. Ideas differ in target or tactic; none repeats or opposes the goal. Fit PC.',
-  "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow/sayCovered optional, live ids only; omit empty; no origins/reasons.",
-  "- sayCovered (Say acts only): true if the story text has the player character say or report the speech act of the player's Say line, exact, reworded, or partly changed; false if it shows only a reaction, an action beat, someone else repeating it, or different speech. Omit on other acts.",
+  "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow optional, live ids only; omit empty; no origins/reasons.",
   '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
   "- Limits: 4 ops/kind, 12 total, 3 Ideas of one sentence each. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
   "",
@@ -703,10 +702,35 @@ function pressureMoveText(pressure: WorldSnapshot["pressures"][number]): string 
   return pressure.moves[index] ?? pressure.moves[pressure.moves.length - 1] ?? "";
 }
 
+// Main lead, contact, and secret stay out of the main plan line unless the
+// direction targets the main thread or the contact's NPC is named in the
+// action or newest prose. mainVacant is a strict no-op. Side lines never hide.
+function narratorHidesMainPlanDetails(input: NarratorPromptInput): boolean {
+  const plan = input.plan ?? input.snapshot.plan;
+  if (plan.mainVacant) return false;
+  const main = mainThreadOf(plan);
+  if (!main) return false;
+  const direction =
+    input.direction ?? (input.pushThreadId ? { kind: "push" as const, threadId: input.pushThreadId } : null);
+  if (direction !== null && "threadId" in direction && direction.threadId === main.id) {
+    return false;
+  }
+  const contact = main.contact;
+  if (contact === undefined) return true;
+  const actionText = input.action?.text ?? "";
+  const newestProse = narratorNewestTurnProse(narratorSortedTurns(input));
+  return !input.snapshot.npcs.some(
+    (npc) =>
+      contactMatchesNpc(contact, npc) &&
+      (npcNamedInText(npc.name, actionText) || npcNamedInText(npc.name, newestProse)),
+  );
+}
+
 function renderNarratorPlanLines(
   plan: WorldPlan | null | undefined,
   state: NarratorCutState,
   pushThreadId: string | null | undefined,
+  hideMainDetails: boolean,
 ): string[] {
   if (!plan) return [];
   const lines: string[] = ["Story plan (hidden):", `Hook: ${plan.hook}`];
@@ -718,6 +742,19 @@ function renderNarratorPlanLines(
       const isMain = mainId !== null && thread.id === mainId;
       const inPlayForPrompt = thread.inPlay || thread.id === pushThreadId;
       if (isMain) {
+        if (hideMainDetails) {
+          const parts = [`- ${thread.id}: ${thread.title}`];
+          if (!state.planMainFloor) {
+            if (thread.stage === "turned" || thread.stage === "finale") {
+              parts.push(`turn: ${thread.turn}`);
+            }
+            if (thread.conclusionDeliveredAct > 0) {
+              parts.push(`conclusion: ${thread.conclusion}`);
+            }
+          }
+          lines.push(parts.join(" | "));
+          return;
+        }
         const parts = [`- ${thread.id}: ${thread.title} | lead: ${thread.lead}`];
         if (!state.planMainFloor) {
           if (thread.contact !== undefined) parts.push(`contact: ${thread.contact}`);
@@ -814,6 +851,7 @@ function renderNarratorNotes(
   actionText: string,
   parentProse: string,
   recentPresentIds: readonly string[] | undefined,
+  hideMainDetails: boolean,
 ): string {
   const present = new Set(snapshot.scene.presentIds);
   const lines: string[] = ["GM NOTES (hidden from the player)"];
@@ -930,7 +968,7 @@ function renderNarratorNotes(
       lines.push(parts.join("; "));
     }
   }
-  const planLines = renderNarratorPlanLines(activePlan, state, pushThreadId);
+  const planLines = renderNarratorPlanLines(activePlan, state, pushThreadId, hideMainDetails);
   if (planLines.length > 0) lines.push(...planLines);
   return lines.join("\n");
 }
@@ -1387,9 +1425,13 @@ function narratorCappedRecaps(
   return entries.slice(entries.length - NARRATOR_RECAP_MAX);
 }
 
-function openingNarratorUserContent(input: NarratorPromptInput, state: NarratorCutState): string {
+function openingNarratorUserContent(
+  input: NarratorPromptInput,
+  state: NarratorCutState,
+  hideMainDetails: boolean,
+): string {
   const campaignLines = campaignSection(input.campaign).split("\n");
-  const planLines = renderNarratorPlanLines(input.plan ?? null, state, input.pushThreadId);
+  const planLines = renderNarratorPlanLines(input.plan ?? null, state, input.pushThreadId, hideMainDetails);
   const planBody = planLines.slice(1).join("\n");
   const openingText = input.plan?.opening ?? "";
   const hasOpeningLocation = openingText.trim().length > 0;
@@ -1407,10 +1449,11 @@ function openingNarratorUserContent(input: NarratorPromptInput, state: NarratorC
 }
 
 function renderNarratorMessages(input: NarratorPromptInput, state: NarratorCutState): PromptMessage[] {
+  const hideMainDetails = narratorHidesMainPlanDetails(input);
   if (input.opening) {
     return [
       systemMessage(narratorSystemText(input.campaign)),
-      { role: "user", content: openingNarratorUserContent(input, state) },
+      { role: "user", content: openingNarratorUserContent(input, state, hideMainDetails) },
     ];
   }
   const messages: PromptMessage[] = [
@@ -1461,6 +1504,7 @@ function renderNarratorMessages(input: NarratorPromptInput, state: NarratorCutSt
     input.action?.text ?? "",
     narratorNewestTurnProse(sortedTurns),
     input.recentPresentIds,
+    hideMainDetails,
   );
   const carried = input.carriedEvents ?? input.snapshot.carriedEvents;
   const rollMissPressure =
@@ -1506,6 +1550,7 @@ function narratorFitSteps(
   const snapshot = input.snapshot;
   const activePlan = input.plan ?? snapshot.plan;
   const mainId = mainThreadOf(activePlan)?.id ?? null;
+  const hideMainDetails = narratorHidesMainPlanDetails(input);
   const visibleThreads = () => narratorVisiblePlanThreads(activePlan, input.pushThreadId);
   const inactiveAbsentNpcs = snapshot.npcs.filter(
     (npc) => !present.has(npc.id) && isInactiveNpcStatus(npc.status),
@@ -1592,12 +1637,11 @@ function narratorFitSteps(
         if (state.planMainFloor) return false;
         const main = visibleThreads().find((thread) => mainId !== null && thread.id === mainId);
         if (!main) return false;
-        const hasDetail =
-          main.contact !== undefined ||
-          main.secret.length > 0 ||
-          main.stage === "turned" ||
-          main.stage === "finale" ||
-          main.conclusionDeliveredAct > 0;
+        const hasTurnOrConclusion =
+          main.stage === "turned" || main.stage === "finale" || main.conclusionDeliveredAct > 0;
+        const hasDetail = hideMainDetails
+          ? hasTurnOrConclusion
+          : main.contact !== undefined || main.secret.length > 0 || hasTurnOrConclusion;
         if (!hasDetail) return false;
         state.planMainFloor = true;
         return true;
@@ -1737,8 +1781,9 @@ function narratorFitSteps(
 // older protected turn prose cap. Never cut: the system message, every setup
 // field, the scene line and present people (role, look, speech), the Carrying
 // line after the opening, the newest turn (and the older protected turns until
-// the last step), the plan floor, live pressures in core form, and the final
-// block. On the opening, the opening location block and plan.opening stay.
+// the last step), the plan floor (main title, plus main lead when main detail
+// is shown), live pressures in core form, and the final block. On the opening,
+// the opening location block and plan.opening stay.
 export function fitNarratorMessages(
   input: NarratorPromptInput,
   maxTokens: number = UNKNOWN_PROMPT_TOKEN_BUDGET,

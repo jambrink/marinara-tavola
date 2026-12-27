@@ -400,7 +400,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     { ...PROMPT_SYSTEM_CAPS },
     {
       narrator: 6200,
-      records: 7000,
+      records: 6520,
       decision: 4150,
       plan: 4200,
       storyPlan: 5500,
@@ -843,7 +843,6 @@ test("fit table: every builder measures actual length, follows deterministic cut
       firstCut: "narrator:plan_sides_floor",
       fullCuts: [
         "narrator:plan_sides_floor",
-        "narrator:plan_main_floor",
         "narrator:pressure_minimal",
         "narrator:omit_scene_fact",
         "narrator:quest_omit_offered",
@@ -852,7 +851,8 @@ test("fit table: every builder measures actual length, follows deterministic cut
         assert.match(text, /PLAYER ACTION \(Say\): Ask about the tides\./);
         assert.ok(text.includes("ROLL NEEDED: Cross the gate"));
         assert.ok(text.includes("Hook: Hidden hook text."));
-        assert.ok(text.includes("- thread:1: Thread thread:1 title | lead: Thread thread:1 lead"));
+        assert.ok(text.includes("- thread:1: Thread thread:1 title"));
+        assert.equal(text.includes("lead: Thread thread:1 lead"), false);
         assert.ok(text.includes("- thread:2: Thread thread:2 title"));
         assert.equal(text.includes("Thread thread:3"), false);
         assert.ok(text.includes("Scene: River dock"));
@@ -1457,10 +1457,16 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
   assert.equal(narratorText.includes(campaignDoc.openingPlan), false);
   for (const id of ["thread:1", "thread:2", "thread:3"]) {
     assert.match(narratorText, new RegExp(`${id}: Thread ${id} title`));
+  }
+  // The push targets side thread:3, so main thread:1 hides lead/contact/secret
+  // while visible side threads keep theirs.
+  assert.ok(narratorText.includes("- thread:1: Thread thread:1 title\n"));
+  assert.equal(narratorText.includes("lead: Thread thread:1 lead"), false);
+  assert.equal(narratorText.includes("Thread thread:1 contact"), false);
+  assert.equal(narratorText.includes("Thread thread:1 secret"), false);
+  for (const id of ["thread:2", "thread:3"]) {
     assert.match(narratorText, new RegExp(`lead: Thread ${id} lead`));
   }
-  assert.match(narratorText, /Thread thread:1 contact/);
-  assert.match(narratorText, /Thread thread:1 secret/);
   assert.match(narratorText, /Thread thread:2 contact/);
   assert.match(narratorText, /Thread thread:2 secret/);
   assert.match(narratorText, /Thread thread:3 contact/);
@@ -1521,7 +1527,8 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
     action: { kind: "do", text: "Listen." },
   });
   const noPushText = noPush.map((message) => message.content).join("\n");
-  assert.match(noPushText, /Thread thread:1 secret/);
+  assert.equal(noPushText.includes("Thread thread:1 secret"), false);
+  assert.ok(noPushText.includes("- thread:1: Thread thread:1 title"));
   assert.equal(noPushText.includes("Thread thread:3"), false);
 
   const opening = buildNarratorMessages({
@@ -1539,7 +1546,7 @@ test("prompt redaction table: bounded plan visibility, Records lookup-only label
     /## Opening location \(the whole area; most of it is not seen yet\)\nOpening situation text\./,
   );
   assert.match(openingText, /# Your job\n\nOPENING\n- Write the first scene of the story/);
-  assert.match(openingText, /Thread thread:1 secret/);
+  assert.equal(openingText.includes("Thread thread:1 secret"), false);
   for (const hidden of ["thread:2", "thread:3"]) {
     assert.equal(openingText.includes(`Thread ${hidden}`), false, hidden);
     assert.equal(openingText.includes(`lead: Thread ${hidden}`), false, hidden);
@@ -1707,7 +1714,7 @@ test("opening Narrator message uses one structured user message and the exact jo
     "## Story plan (hidden)",
     "Hook: Opening hook.",
     "Threads:",
-    "- thread:1: Thread thread:1 title | lead: Thread thread:1 lead | contact: Thread thread:1 contact | secret: Thread thread:1 secret",
+    "- thread:1: Thread thread:1 title",
     "",
     OPENING_LOCATION_HEADING,
     "Dusk on the breakwater.",
@@ -2442,14 +2449,15 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
   );
 });
 
-test("Records system text names Carrying, time, and due and stays under the 7000 cap", () => {
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 6775);
+test("Records system text names Carrying, time, and due and stays at the system cap", () => {
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 6520);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 6520);
   // Source pin for the composed Records text: the exact UTF-16 length and
   // sha256 of the string in src/core/prompt.ts. The expected hash is a
   // literal here, so the test has no dependency on any external file.
   assert.equal(
     sha256(RECORDS_SYSTEM_TEXT),
-    "a1447cd415a2d6a57c34b5c9bcb90ce91bc2a5fa97bc4071dfcb3928274d8e85",
+    "ff0e9275486c9d2728e64261316cf5464a7e11ea249da458d435c54de262dd03",
   );
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
@@ -2465,7 +2473,7 @@ test("Records system text names Carrying, time, and due and stays under the 7000
     ),
     true,
   );
-  assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow\/sayCovered optional/);
+  assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
   // Ideas rules: direct attempts on a present target, first moves toward an
   // absent one, no dependent chains, no promised results, turn-end grounding.
   assert.equal(
@@ -3155,7 +3163,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5961],
     ["decision", DECISION_SYSTEM_TEXT.length, 4119],
-    ["records", RECORDS_SYSTEM_TEXT.length, 6775],
+    ["records", RECORDS_SYSTEM_TEXT.length, 6520],
     ["plan", PLAN_SYSTEM_TEXT.length, 4097],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2885],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4271],
@@ -5170,25 +5178,28 @@ test("Narration knowledge, ending, and Records rules match their exact text with
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
   const closeFactsIndex = recordsLines.findIndex((line) => line.endsWith("Close resolved facts."));
   assert.ok(closeFactsIndex > 0);
+  const claimRule =
+    "- Record only what this story text shows. Recalled or offscreen words and knowledge add no established fact and no learned. Record a claim spoken or thought in this story text only as X says or X thinks, keeping the attribution in the same sentence, never as an unqualified fact.";
+  assert.equal(recordsLines[closeFactsIndex + 1], claimRule);
+  assert.equal(recordsLines.filter((line) => line === claimRule).length, 1);
   assert.equal(
-    recordsLines[closeFactsIndex + 1],
-    "- Narration that recalls or reports earlier or offscreen words or knowledge adds no fact or learned; record only what happens in this story text. Record a person's guess or claim only as theirs (X says or thinks), never as established.",
+    RECORDS_SYSTEM_TEXT.includes(
+      "Narration that recalls or reports earlier or offscreen words or knowledge adds no fact or learned",
+    ),
+    false,
   );
   assert.ok(
     RECORDS_SYSTEM_TEXT.includes(
       "A bluff is speech, not truth. Seek an unknown answer without presuming one: a place or route known only by a name or guess is something to ask about or search for; travel to a place whose location the records or story text give is fine. No labels in Say or Do text.",
     ),
   );
+  assert.equal(RECORDS_SYSTEM_TEXT.includes("requires asking present people or searching now"), false);
   assert.ok(
     recordsLines.includes(
-      "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow/sayCovered optional, live ids only; omit empty; no origins/reasons.",
+      "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow optional, live ids only; omit empty; no origins/reasons.",
     ),
   );
-  assert.ok(
-    recordsLines.includes(
-      "- sayCovered (Say acts only): true if the story text has the player character say or report the speech act of the player's Say line, exact, reworded, or partly changed; false if it shows only a reaction, an action beat, someone else repeating it, or different speech. Omit on other acts.",
-    ),
-  );
+  assert.equal(/sayCovered/iu.test(RECORDS_SYSTEM_TEXT), false);
   assert.equal(recordsLines.at(-1), CHILD_SAFETY_RULE);
   assert.equal(RECORDS_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
 
@@ -5250,4 +5261,342 @@ test("Records parser drops raw sayCovered with records_item_dropped and never re
       },
     ]);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Main plan detail gating on the Narrator main thread line.
+
+const MAIN_B_TEST_TITLE = "The Copper Bell";
+const MAIN_B_TEST_LEAD = "A lamp lighter saw a brass token near the ferry gate.";
+const MAIN_B_TEST_CONTACT = "Sera Voss, relic merchant of the quay";
+const MAIN_B_TEST_SECRET = "The bell tower hides a smuggler ledger.";
+const MAIN_B_TEST_TURN = "The bell rings once before dawn.";
+const MAIN_B_TEST_CONCLUSION = "The ferry master opens the locked boathouse.";
+const SIDE_B_TEST_LINE =
+  "- thread:2: Salt Market | lead: A chalk mark on the warehouse door. | contact: Bram Holt | secret: The warehouse holds contraband salt.";
+
+function mainPlanDetailInput({ main = {}, planExtra = {}, snapshotExtra = {}, inputExtra = {} } = {}) {
+  const mainThread = planThread("thread:1", {
+    title: MAIN_B_TEST_TITLE,
+    lead: MAIN_B_TEST_LEAD,
+    contact: MAIN_B_TEST_CONTACT,
+    secret: MAIN_B_TEST_SECRET,
+    turn: MAIN_B_TEST_TURN,
+    conclusion: MAIN_B_TEST_CONCLUSION,
+    stage: "open",
+    conclusionDeliveredAct: 0,
+    inPlay: true,
+    ...main,
+  });
+  const activePlan = plan({
+    threads: [
+      mainThread,
+      planThread("thread:2", {
+        title: "Salt Market",
+        lead: "A chalk mark on the warehouse door.",
+        contact: "Bram Holt",
+        secret: "The warehouse holds contraband salt.",
+        inPlay: true,
+      }),
+    ],
+    ...planExtra,
+  });
+  const snap = snapshot({
+    plan: activePlan,
+    npcs: [
+      { id: "npc:2", name: "Sera Voss", knownToPlayer: true, status: "active", role: "Merchant" },
+      { id: "npc:3", name: "Bram Holt", knownToPlayer: true, status: "active", role: "Porter" },
+    ],
+    scene: { location: "Quay", presentIds: ["player", "npc:3"] },
+    ...snapshotExtra,
+  });
+  return {
+    campaign: campaign(),
+    snapshot: snap,
+    opening: false,
+    recentTurns: [{ storyPoint: 4, prose: "Bram Holt counted crates by the stairs." }],
+    action: { kind: "do", text: "I inspect the fountain rim." },
+    plan: activePlan,
+    ...inputExtra,
+  };
+}
+
+function mainBFullLine(main = {}) {
+  const stage = main.stage ?? "open";
+  const conclusionDeliveredAct = main.conclusionDeliveredAct ?? 0;
+  const contact = Object.hasOwn(main, "contact") ? main.contact : MAIN_B_TEST_CONTACT;
+  const parts = [`- thread:1: ${main.title ?? MAIN_B_TEST_TITLE}`, `lead: ${main.lead ?? MAIN_B_TEST_LEAD}`];
+  if (contact !== undefined) parts.push(`contact: ${contact}`);
+  parts.push(`secret: ${main.secret ?? MAIN_B_TEST_SECRET}`);
+  if (stage === "turned" || stage === "finale") {
+    parts.push(`turn: ${main.turn ?? MAIN_B_TEST_TURN}`);
+  }
+  if (conclusionDeliveredAct > 0) {
+    parts.push(`conclusion: ${main.conclusion ?? MAIN_B_TEST_CONCLUSION}`);
+  }
+  return parts.join(" | ");
+}
+
+function mainBHiddenLine(main = {}) {
+  const stage = main.stage ?? "open";
+  const conclusionDeliveredAct = main.conclusionDeliveredAct ?? 0;
+  const parts = [`- thread:1: ${main.title ?? MAIN_B_TEST_TITLE}`];
+  if (stage === "turned" || stage === "finale") {
+    parts.push(`turn: ${main.turn ?? MAIN_B_TEST_TURN}`);
+  }
+  if (conclusionDeliveredAct > 0) {
+    parts.push(`conclusion: ${main.conclusion ?? MAIN_B_TEST_CONCLUSION}`);
+  }
+  return parts.join(" | ");
+}
+
+function promptLines(messages) {
+  return messages.flatMap((message) => message.content.split("\n"));
+}
+
+function mainBLine(messages) {
+  const lines = promptLines(messages).filter((line) => line.startsWith("- thread:1:"));
+  assert.equal(lines.length, 1, `one main thread line expected, got ${JSON.stringify(lines)}`);
+  return lines[0];
+}
+
+test("Narrator main detail gating hides main lead, contact, and secret when turn does not target main", () => {
+  const input = mainPlanDetailInput({
+    main: { stage: "finale", conclusionDeliveredAct: 3 },
+  });
+  const messages = buildNarratorMessages(input);
+  const expectedHidden =
+    "- thread:1: The Copper Bell | turn: The bell rings once before dawn. | conclusion: The ferry master opens the locked boathouse.";
+  assert.equal(mainBLine(messages), expectedHidden);
+  assert.equal(mainBHiddenLine({ stage: "finale", conclusionDeliveredAct: 3 }), expectedHidden);
+  assert.ok(promptLines(messages).includes(SIDE_B_TEST_LINE));
+  assert.equal(messages[0].content, NARRATOR_SYSTEM_TEMPLATE);
+
+  // Changing hidden fields to other strings changes no message content at all.
+  const otherHiddenFields = buildNarratorMessages(
+    mainPlanDetailInput({
+      main: {
+        stage: "finale",
+        conclusionDeliveredAct: 3,
+        lead: "A different unshown lamp lead entirely.",
+        contact: "Unmatched stranger description",
+        secret: "A completely different hidden ledger location.",
+      },
+    }),
+  );
+  assert.deepEqual(otherHiddenFields, messages);
+});
+
+test("Narrator main detail gating keeps main line when direction targets main thread", () => {
+  const main = { stage: "finale", conclusionDeliveredAct: 2 };
+  const fullLine = mainBFullLine(main);
+  for (const direction of [
+    { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+    { kind: "main_beat", threadId: "thread:1", beat: "conclusion" },
+    { kind: "push", threadId: "thread:1" },
+    { kind: "closing", threadId: "thread:1" },
+    { kind: "world_resolves", threadId: "thread:1" },
+  ]) {
+    const input = mainPlanDetailInput({ main, inputExtra: { direction } });
+    assert.equal(mainBLine(buildNarratorMessages(input)), fullLine, direction.kind);
+  }
+  const fallback = mainPlanDetailInput({
+    main,
+    inputExtra: { direction: null, pushThreadId: "thread:1" },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(fallback)), fullLine);
+
+  // An explicit side direction wins over the pushThreadId fallback.
+  const explicitSideDirection = mainPlanDetailInput({
+    main,
+    inputExtra: { direction: { kind: "push", threadId: "thread:2" }, pushThreadId: "thread:1" },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(explicitSideDirection)), mainBHiddenLine(main));
+});
+
+test("Narrator main detail gating does not keep main line for side or non-thread directions", () => {
+  const main = { stage: "finale", conclusionDeliveredAct: 1 };
+  for (const extra of [
+    { direction: { kind: "push", threadId: "thread:2" }, pushThreadId: "thread:2" },
+    { direction: { kind: "main_beat", threadId: "thread:2", beat: "turn" } },
+    { direction: { kind: "pressure_trigger", pressureId: "pressure:1" } },
+    { direction: { kind: "aftermath" } },
+  ]) {
+    const input = mainPlanDetailInput({ main, inputExtra: extra });
+    const messages = buildNarratorMessages(input);
+    assert.equal(mainBLine(messages), mainBHiddenLine(main));
+    assert.equal(promptLines(messages).includes(MAIN_B_TEST_LEAD), false);
+    assert.equal(promptLines(messages).includes(MAIN_B_TEST_SECRET), false);
+    assert.ok(promptLines(messages).includes(SIDE_B_TEST_LINE));
+  }
+});
+
+test("Narrator main detail gating contact matching and naming boundaries", () => {
+  const main = { stage: "open" };
+  const fullLine = mainBFullLine(main);
+
+  // Full name or first name of the contact NPC in the action keeps the main line.
+  for (const text of ["Where is Sera Voss today?", "I will ask Sera about the mark."]) {
+    const input = mainPlanDetailInput({ main, inputExtra: { action: { kind: "say", text } } });
+    assert.equal(mainBLine(buildNarratorMessages(input)), fullLine);
+  }
+
+  // Whole-word boundary blocks a longer word starting with the contact name.
+  const boundary = mainPlanDetailInput({
+    main,
+    inputExtra: { action: { kind: "do", text: "I examine the Serass signboard." } },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(boundary)), mainBHiddenLine(main));
+
+  // contactMatchesNpc needs a full NPC name or NPC id in contact text.
+  const shortContact = mainPlanDetailInput({
+    main: { ...main, contact: "Sera" },
+    inputExtra: { action: { kind: "do", text: "I ask Sera to come here." } },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(shortContact)), mainBHiddenLine(main));
+
+  const idContact = mainPlanDetailInput({
+    main: { ...main, contact: "npc:2" },
+    inputExtra: { action: { kind: "do", text: "I will find Sera Voss first." } },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(idContact)), mainBFullLine({ ...main, contact: "npc:2" }));
+
+  // Named in newest non-blank prose by storyPoint, even when recentTurns is unsorted.
+  const inNewestProse = mainPlanDetailInput({
+    main,
+    inputExtra: {
+      recentTurns: [
+        { storyPoint: 4, prose: "Sera Voss closed the stall shutters." },
+        { storyPoint: 5, prose: "   " },
+        { storyPoint: 3, prose: "Bram Holt argued over bread." },
+      ],
+    },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(inNewestProse)), fullLine);
+
+  // Named only in older prose does not keep the main line.
+  const inOlderProseOnly = mainPlanDetailInput({
+    main,
+    inputExtra: {
+      recentTurns: [
+        { storyPoint: 3, prose: "Sera Voss closed the stall shutters." },
+        { storyPoint: 4, prose: "Bram Holt argued over bread and a cart rattled past." },
+      ],
+    },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(inOlderProseOnly)), mainBHiddenLine(main));
+
+  // Present contact NPC named in action still keeps.
+  const presentState = mainPlanDetailInput({
+    main,
+    inputExtra: { action: { kind: "say", text: "Sera Voss, tell me about this token." } },
+  });
+  presentState.snapshot.scene.presentIds.push("npc:2");
+  assert.equal(mainBLine(buildNarratorMessages(presentState)), fullLine);
+
+  // Missing contact field hides when direction does not target main.
+  const noContactMain = planThread("thread:1", {
+    title: MAIN_B_TEST_TITLE,
+    lead: MAIN_B_TEST_LEAD,
+    secret: MAIN_B_TEST_SECRET,
+    turn: MAIN_B_TEST_TURN,
+    conclusion: MAIN_B_TEST_CONCLUSION,
+    stage: "open",
+    conclusionDeliveredAct: 0,
+    inPlay: true,
+  });
+  delete noContactMain.contact;
+  const noContactInput = {
+    ...mainPlanDetailInput(),
+    plan: { ...plan(), threads: [noContactMain] },
+  };
+  assert.equal(mainBLine(buildNarratorMessages(noContactInput)), `- thread:1: ${MAIN_B_TEST_TITLE}`);
+
+  // A contact that matches another NPC does not listen for a different NPC name.
+  const neutralProse = [{ storyPoint: 4, prose: "Rain taps against the shutters." }];
+  const otherContact = mainPlanDetailInput({
+    main: { ...main, contact: "Bram Holt at the quay" },
+    inputExtra: {
+      action: { kind: "do", text: "I wave to Sera Voss across the square." },
+      recentTurns: neutralProse,
+    },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(otherContact)), mainBHiddenLine(main));
+  const bramNamed = mainPlanDetailInput({
+    main: { ...main, contact: "Bram Holt at the quay" },
+    inputExtra: { action: { kind: "do", text: "I wave to Bram Holt across the square." } },
+  });
+  assert.equal(
+    mainBLine(buildNarratorMessages(bramNamed)),
+    mainBFullLine({ ...main, contact: "Bram Holt at the quay" }),
+  );
+});
+
+test("Narrator main detail gating is a strict no-op while mainVacant is true", () => {
+  const sideRenderedMainThread = `- thread:1: ${MAIN_B_TEST_TITLE} | lead: ${MAIN_B_TEST_LEAD} | contact: ${MAIN_B_TEST_CONTACT} | secret: ${MAIN_B_TEST_SECRET}`;
+  const vacantInput = mainPlanDetailInput({
+    planExtra: { mainVacant: true },
+    inputExtra: { direction: null, pushThreadId: null },
+  });
+  assert.equal(mainBLine(buildNarratorMessages(vacantInput)), sideRenderedMainThread);
+
+  // input.plan wins over snapshot.plan for the mainVacant check.
+  const baseInput = mainPlanDetailInput();
+  const overrideVacant = {
+    ...baseInput,
+    snapshot: { ...baseInput.snapshot, plan: { ...baseInput.snapshot.plan, mainVacant: false } },
+    plan: { ...baseInput.plan, mainVacant: true },
+  };
+  assert.equal(mainBLine(buildNarratorMessages(overrideVacant)), sideRenderedMainThread);
+});
+
+test("Narrator main detail gating line variants and plan-floor cut behavior", () => {
+  const openLine = `- thread:1: ${MAIN_B_TEST_TITLE}`;
+  assert.equal(mainBLine(buildNarratorMessages(mainPlanDetailInput())), openLine);
+
+  const pipeTurn = "First part | with separator inside turn text.";
+  const pipeInput = mainPlanDetailInput({
+    main: { stage: "turned", turn: pipeTurn },
+  });
+  assert.equal(
+    mainBLine(buildNarratorMessages(pipeInput)),
+    `- thread:1: ${MAIN_B_TEST_TITLE} | turn: ${pipeTurn}`,
+  );
+
+  const finaleMain = { stage: "finale", conclusionDeliveredAct: 2 };
+  const hiddenInput = mainPlanDetailInput({ main: finaleMain });
+  const fullFit = fitNarratorMessages(hiddenInput, estimatePromptTokens(buildNarratorMessages(hiddenInput)));
+  assert.equal(fullFit.ok, true);
+  assert.deepEqual(fullFit.cuts, []);
+  assert.equal(mainBLine(fullFit.messages), mainBHiddenLine(finaleMain));
+  assert.ok(promptLines(fullFit.messages).includes(SIDE_B_TEST_LINE));
+
+  const impossible = fitNarratorMessages(hiddenInput, 1);
+  assert.equal(impossible.ok, false);
+  assert.ok(impossible.cuts.includes("narrator:plan_main_floor"));
+  const tight = fitNarratorMessages(hiddenInput, impossible.tokens);
+  assert.equal(tight.ok, true);
+  assert.equal(tight.tokens, impossible.tokens);
+  assert.equal(mainBLine(tight.messages), openLine);
+  assert.ok(promptLines(tight.messages).includes(`Hook: Hidden hook text.`));
+  assert.ok(promptLines(tight.messages).includes("- thread:2: Salt Market"));
+
+  // Without turn or conclusion on a hidden main line, plan_main_floor has nothing to cut.
+  const openInput = mainPlanDetailInput();
+  const openImpossible = fitNarratorMessages(openInput, 1);
+  assert.equal(openImpossible.cuts.includes("narrator:plan_main_floor"), false);
+  assert.ok(openImpossible.cuts.includes("narrator:plan_sides_floor"));
+  const openTight = fitNarratorMessages(openInput, openImpossible.tokens);
+  assert.equal(openTight.ok, true);
+  assert.equal(openTight.cuts.includes("narrator:plan_main_floor"), false);
+  assert.equal(mainBLine(openTight.messages), openLine);
+
+  // When direction targets main, main lead still survives the plan floor.
+  const keepDirection = { kind: "main_beat", threadId: "thread:1", beat: "turn" };
+  const keepInput = mainPlanDetailInput({ main: finaleMain, inputExtra: { direction: keepDirection } });
+  const keepImpossible = fitNarratorMessages(keepInput, 1);
+  assert.ok(keepImpossible.cuts.includes("narrator:plan_main_floor"));
+  const keepTight = fitNarratorMessages(keepInput, keepImpossible.tokens);
+  assert.equal(keepTight.ok, true);
+  assert.equal(mainBLine(keepTight.messages), `- thread:1: ${MAIN_B_TEST_TITLE} | lead: ${MAIN_B_TEST_LEAD}`);
 });

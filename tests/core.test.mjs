@@ -1959,7 +1959,7 @@ test("Narrator fit order, core survival, opening core, recap cap, and prompt_cap
     "LOOK_PRESENT",
     "SPEECH_PRESENT",
     "HOOK_TEXT",
-    "- thread:1: Thread thread:1 title | lead: Thread thread:1 lead",
+    "- thread:1: Thread thread:1 title",
     "- thread:2: Thread thread:2 title",
     "Pressure pressure:1 (active, progress 1/4): wants Goal pressure:1",
     "Pressure pressure:2 (triggered, progress 4/4): wants Goal pressure:2; established consequence TRIGGERED_CONSEQUENCE",
@@ -1988,6 +1988,7 @@ test("Narrator fit order, core survival, opening core, recap cap, and prompt_cap
     "Thread thread:1 contact",
     "Thread thread:1 turn",
     "Thread thread:1 conclusion",
+    "lead: Thread thread:1 lead",
     "Thread thread:1 lead |",
     "Thread thread:2 lead",
     "SIGN_pressure:1",
@@ -2024,7 +2025,8 @@ test("Narrator fit order, core survival, opening core, recap cap, and prompt_cap
   const openingText = openingTight.messages.map((message) => message.content).join("\n");
   assert.ok(openingText.includes(`${OPENING_LOCATION_HEADING}\nDUSK_ON_BREAKWATER`));
   assert.ok(openingText.includes("Hook: HOOK_TEXT"));
-  assert.ok(openingText.includes("- thread:1: Thread thread:1 title | lead: Thread thread:1 lead"));
+  assert.ok(openingText.includes("- thread:1: Thread thread:1 title"));
+  assert.equal(openingText.includes("lead: Thread thread:1 lead"), false);
   assert.ok(openingText.includes("- thread:2: Thread thread:2 title"));
   assert.ok(openingText.includes("- Length: 150 to 300 words."));
   assert.equal(openingText.split(NARRATOR_SECOND_PERSON_RULE).length - 1, 1);

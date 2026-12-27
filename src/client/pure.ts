@@ -1256,17 +1256,179 @@ export function actActionVerb(kind: string): string {
   return kind;
 }
 
-// On an offering act only, the player's Say words render as the first quoted
-// line above the prose. A Roll or Back off never repeats the Say line.
-export function playerSayLine(
-  turn: { kind?: unknown; action?: { kind?: unknown; text?: unknown } | null } | null | undefined,
-): string | null {
-  if (!turn || turn.kind !== "act") return null;
+const SAY_HIDE_WINDOW_SHARE = 0.8;
+const SAY_HIDE_WINDOW_SLACK = 2;
+const SAY_HIDE_EXACT_RUN_MIN = 7;
+const SAY_HIDE_MIN_SAY_TOKENS = 4;
+const SAY_HIDE_MIN_CONTENT_TOKENS = 2;
+
+const SAY_HIDE_MAX_INPUT_CHARACTERS = 100000;
+const SAY_HIDE_MAX_SAY_TOKENS = 120;
+const SAY_HIDE_MAX_PROSE_TOKENS = 12000;
+
+// Closed English function words and apostrophe fragments. Matches of these
+// words alone never hide the player's Say line.
+const SAY_STOPWORDS: ReadonlySet<string> = new Set(
+  (
+    "a about after again all also am an and any are as at be because been before being " +
+    "below between both but by can cannot could d did do does doing down during each else " +
+    "even few for from further had has have having he her here hers herself him himself " +
+    "his how i if in into is it its itself just ll m me more most my myself no nor not " +
+    "now o of off on once only or other ought our ours ourselves out over own re s same " +
+    "she should so some such t than that the their theirs them themselves then there " +
+    "these they this those through to too under until up us ve very was we were what when " +
+    "where which while who whom why will with would you your yours yourself yourselves"
+  ).split(" "),
+);
+
+function isSayStopword(token: string): boolean {
+  return SAY_STOPWORDS.has(token);
+}
+
+function tokenizeSayText(text: string): string[] {
+  if (text.length === 0) return [];
+  return (
+    text
+      .normalize("NFKC")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  );
+}
+
+function boundedSayTokens(text: string, maxTokens: number): string[] {
+  const slice =
+    text.length > SAY_HIDE_MAX_INPUT_CHARACTERS ? text.slice(0, SAY_HIDE_MAX_INPUT_CHARACTERS) : text;
+  const tokens = tokenizeSayText(slice);
+  return tokens.length > maxTokens ? tokens.slice(0, maxTokens) : tokens;
+}
+
+// Longest common subsequence length. Order-preserving and position-disjoint,
+// so a repeated token never counts twice. Uses two rolling rows.
+function sayLcsLength(a: readonly string[], b: readonly string[]): number {
+  const width = b.length;
+  let prev = new Array<number>(width + 1).fill(0);
+  let curr = new Array<number>(width + 1).fill(0);
+  for (let i = 1; i <= a.length; i += 1) {
+    const left = a[i - 1] ?? "";
+    for (let j = 1; j <= width; j += 1) {
+      const right = b[j - 1] ?? "";
+      const diagonal = prev[j - 1] ?? 0;
+      const above = prev[j] ?? 0;
+      const behind = curr[j - 1] ?? 0;
+      curr[j] = left === right ? diagonal + 1 : Math.max(above, behind);
+    }
+    const swap = prev;
+    prev = curr;
+    curr = swap;
+  }
+  return prev[width] ?? 0;
+}
+
+function sayWindowPasses(
+  sayTokens: readonly string[],
+  proseTokens: readonly string[],
+  sayContentTokens: readonly string[],
+): boolean {
+  const windowSize = sayTokens.length + SAY_HIDE_WINDOW_SLACK;
+  for (let start = 0; start < proseTokens.length; start += 1) {
+    const end = Math.min(proseTokens.length, start + windowSize);
+    const windowTokens = proseTokens.slice(start, end);
+    const matchedCount = sayLcsLength(sayTokens, windowTokens);
+    if (matchedCount / sayTokens.length < SAY_HIDE_WINDOW_SHARE) continue;
+    const windowContentTokens = windowTokens.filter((token) => !isSayStopword(token));
+    if (sayLcsLength(sayContentTokens, windowContentTokens) >= SAY_HIDE_MIN_CONTENT_TOKENS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sayExactRunPasses(sayTokens: readonly string[], proseTokens: readonly string[]): boolean {
+  const sayLength = sayTokens.length;
+  const proseLength = proseTokens.length;
+  if (proseLength === 0) return false;
+  const contentPrefix = new Array<number>(sayLength + 1).fill(0);
+  for (let i = 0; i < sayLength; i += 1) {
+    const token = sayTokens[i] ?? "";
+    contentPrefix[i + 1] = (contentPrefix[i] ?? 0) + (isSayStopword(token) ? 0 : 1);
+  }
+  // Suffix common-run lengths. nextRow holds row i + 1 while currRow fills row i.
+  // Only maximal run starts are checked, once per run.
+  let nextRow = new Uint16Array(proseLength + 1);
+  let currRow = new Uint16Array(proseLength + 1);
+  for (let i = sayLength - 1; i >= 0; i -= 1) {
+    const sayToken = sayTokens[i] ?? "";
+    for (let j = proseLength - 1; j >= 0; j -= 1) {
+      const proseToken = proseTokens[j] ?? "";
+      currRow[j] = sayToken === proseToken ? (nextRow[j + 1] ?? 0) + 1 : 0;
+    }
+    for (let j = 0; j < proseLength; j += 1) {
+      const length = currRow[j] ?? 0;
+      if (length < SAY_HIDE_EXACT_RUN_MIN) continue;
+      if (i > 0 && j > 0 && (sayTokens[i - 1] ?? "") === (proseTokens[j - 1] ?? "")) {
+        continue;
+      }
+      const contentCount = (contentPrefix[i + length] ?? 0) - (contentPrefix[i] ?? 0);
+      if (contentCount >= SAY_HIDE_MIN_CONTENT_TOKENS) return true;
+    }
+    const swap = nextRow;
+    nextRow = currRow;
+    currRow = swap;
+  }
+  return false;
+}
+
+// True when narration prose delivers enough of the Say tokens in order, or in
+// one long exact run, that a separate Say line repeats the prose. Pure and
+// bounded. Computed only from the given strings and never stored.
+export function sayLineHiddenByProse(sayText: string, narrationProse: string): boolean {
+  if (typeof sayText !== "string" || typeof narrationProse !== "string") return false;
+  const sayTokens = boundedSayTokens(sayText, SAY_HIDE_MAX_SAY_TOKENS);
+  if (sayTokens.length < SAY_HIDE_MIN_SAY_TOKENS) return false;
+  const sayContentTokens = sayTokens.filter((token) => !isSayStopword(token));
+  if (sayContentTokens.length < SAY_HIDE_MIN_CONTENT_TOKENS) return false;
+  const proseTokens = boundedSayTokens(narrationProse, SAY_HIDE_MAX_PROSE_TOKENS);
+  if (proseTokens.length === 0) return false;
+  return (
+    sayWindowPasses(sayTokens, proseTokens, sayContentTokens) || sayExactRunPasses(sayTokens, proseTokens)
+  );
+}
+
+export interface PlayerSayTurnInput {
+  kind?: unknown;
+  action?: { kind?: unknown; text?: unknown } | null;
+  prose?: unknown;
+}
+
+type PlayerSayDecision =
+  { kind: "none" } | { kind: "show"; displayText: string } | { kind: "hide"; originalText: string };
+
+function decidePlayerSay(turn: PlayerSayTurnInput | null | undefined): PlayerSayDecision {
+  if (!turn || turn.kind !== "act") return { kind: "none" };
   const action = turn.action;
-  if (!action || action.kind !== "say" || typeof action.text !== "string") return null;
-  const text = action.text.trim();
-  if (text.length === 0) return null;
-  return `"${text}"`;
+  if (!action || action.kind !== "say" || typeof action.text !== "string") return { kind: "none" };
+  const displayText = action.text.trim();
+  if (displayText.length === 0) return { kind: "none" };
+  const prose = typeof turn.prose === "string" ? turn.prose : "";
+  if (sayLineHiddenByProse(action.text, prose)) {
+    return { kind: "hide", originalText: action.text };
+  }
+  return { kind: "show", displayText };
+}
+
+// On an offering act only, the player's Say words render as the first quoted
+// line above the prose unless the prose already delivers them. A Roll or Back
+// off never repeats the Say line. Play and History share this decision.
+export function playerSayLine(turn: PlayerSayTurnInput | null | undefined): string | null {
+  const decision = decidePlayerSay(turn);
+  return decision.kind === "show" ? `"${decision.displayText}"` : null;
+}
+
+// Exact original Say text when playerSayLine hides it above the prose, else
+// null. History GM notes show this text in place of the hidden line.
+export function hiddenPlayerSayText(turn: PlayerSayTurnInput | null | undefined): string | null {
+  const decision = decidePlayerSay(turn);
+  return decision.kind === "hide" ? decision.originalText : null;
 }
 
 export interface StoryInlineSegment {

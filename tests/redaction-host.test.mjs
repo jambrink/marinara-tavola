@@ -456,7 +456,7 @@ test("normal and GM routes follow the redaction table and prompt views stay mini
     .at(0)
     .messages.map((message) => message.content)
     .join("\n");
-  assert.match(openingNarrator, /HIDDEN_MAIN_SECRET/u);
+  assert.equal(openingNarrator.includes("HIDDEN_MAIN_SECRET"), false);
   assert.equal(openingNarrator.includes("HIDDEN_SIDE_SECRET"), false);
   assert.equal(openingNarrator.includes("A flooded river city where the locks stay closed"), false);
   assert.equal(openingNarrator.includes("the player read the pitch"), false);
