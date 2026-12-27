@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER, outcomeDirection } from "../src/core/prompt.ts";
 import { carryingLine, storyEnded } from "../src/core/world.ts";
+import { planOutputExhaustedNotice } from "../src/client/pure.ts";
 import { estimatePromptTokens, planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { computeMaxTokens, PLAN_MAX_OUTPUT_TOKENS } from "../src/server/generator.ts";
 import { callKindOf, decisionCalls, waitForCondition, waitForJob, responseOk } from "./fake-host.mjs";
@@ -5145,4 +5146,368 @@ test("a Roll or Back off resolving a deferred chapter end in the final story cha
       kind,
     );
   }
+});
+
+test("chapter Replan length truncation with text shows output-exhausted Play line and public promotion notice", async (t) => {
+  let chapterReplanCalls = 0;
+  const { chat } = makeChat({
+    plan: [responseOk(twoThreadPlan())],
+    records: [autoFinaleRecords({ closeRecap: "Chapter one ends." })],
+    replan: [
+      (messages) => {
+        const text = messages.map((message) => message.content).join("\n");
+        if (/Chapter Replan:/u.test(text)) {
+          chapterReplanCalls += 1;
+          return {
+            content: '{"threads":[{"title":"Cut off hidden arc","objective":"HIDDEN_TRUNCATED_ARC_TEXT',
+            finishReason: "length",
+          };
+        }
+        return responseOk({ threads: [{ id: "thread:2" }] });
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(host, { storeRawModelOutput: true });
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const closed = await commitUntilChapterEnd(host, campaignId, opening, "req-len-close");
+  assert.equal(closed.turn.chapterEnd, 1);
+
+  const promotedAct = await commitAct(host, campaignId, "req-len-promote", closed.act.requestId, {
+    kind: "do",
+    text: "Begin chapter two.",
+  });
+  const promotedTurn = host.documents.peek(promotedAct.turnId).data;
+  assert.equal(chapterReplanCalls, 1, "length capacity aborts without a repair call");
+  assert.equal(promotedTurn.planCall.status, "failed");
+  assert.equal(promotedTurn.planCall.trigger, "chapter");
+  assert.equal(promotedTurn.planCall.failureCode, "output_exhausted");
+  assert.equal(promotedTurn.planCall.model.finishReason, "length");
+  assert.equal(promotedTurn.planCall.model.repairAttempted, false);
+  assert.equal(promotedTurn.chapterReplanCopy.mode, "promote");
+  assert.equal(promotedTurn.stateAfter.plan.mainVacant, false);
+  assert.equal(promotedTurn.stateAfter.plan.threads[0].id, "thread:2");
+  assert.equal(promotedTurn.stateAfter.plan.planOutputExhaustedAct, promotedTurn.stateAfter.plan.actCount);
+  assert.equal(promotedTurn.notices.filter((n) => n.code === "chapter_replan_promoted").length, 1);
+  assert.equal(promotedTurn.notices.filter((n) => n.code === "chapter_replan_failed").length, 1);
+
+  const expectedNotice = {
+    code: "chapter_replan_promoted",
+    message: "The next chapter plan failed, so an existing side goal now leads the story for now.",
+  };
+  const normal = await host.invoke("GET", `/campaigns/${campaignId}/turns/${promotedAct.turnId}`);
+  assert.equal(normal.status, 200);
+  assert.equal(normal.body.turn.stateAfter.planOutputExhausted, true);
+  assert.deepEqual(planOutputExhaustedNotice(normal.body.turn.stateAfter), {
+    code: "plan_output_exhausted",
+    message:
+      "The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.",
+  });
+  const publicPromotion = normal.body.turn.notices.filter((n) => n.code === "chapter_replan_promoted");
+  assert.deepEqual(publicPromotion, [expectedNotice]);
+  assert.deepEqual(Object.keys(publicPromotion[0]).sort(), ["code", "message"]);
+  assert.equal(
+    normal.body.turn.notices.some((n) => n.code === "chapter_replan_failed"),
+    false,
+  );
+  const publicNoticesJson = JSON.stringify(normal.body.turn.notices);
+  for (const hidden of ["thread:", "HIDDEN_", "Cut off hidden arc", "length", "capacity", "token"]) {
+    assert.equal(publicNoticesJson.includes(hidden), false, hidden);
+  }
+
+  const gm = await host.invoke("GET", `/campaigns/${campaignId}/turns/${promotedAct.turnId}?gm=1`);
+  assert.equal(gm.status, 200);
+  assert.equal(
+    gm.body.gm.notices.some((n) => n.code === "chapter_replan_failed"),
+    true,
+  );
+  assert.equal(
+    gm.body.gm.notices.some((n) => n.code === "chapter_replan_promoted"),
+    true,
+  );
+
+  // Regeneration reuses the stored promote copy and keeps one public notice and the marker.
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-regen-len-promote",
+    promotedAct.turnId,
+    promotedAct.requestId,
+  );
+  const regenStored = host.documents.peek(regenerated.turnId).data;
+  assert.equal(regenStored.chapterReplanCopy.mode, "promote");
+  assert.equal(regenStored.stateAfter.plan.planOutputExhaustedAct, promotedTurn.stateAfter.plan.actCount);
+  const regenNormal = await host.invoke("GET", `/campaigns/${campaignId}/turns/${regenerated.turnId}`);
+  assert.equal(regenNormal.body.turn.stateAfter.planOutputExhausted, true);
+  assert.deepEqual(
+    regenNormal.body.turn.notices.filter((n) => n.code === "chapter_replan_promoted"),
+    [expectedNotice],
+  );
+  assert.equal(
+    regenNormal.body.turn.notices.some((n) => n.code === "chapter_replan_failed"),
+    false,
+  );
+
+  // Backup export and import round-trip accepts the non-empty length exhaustion and public notice.
+  const exported = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body).slice(0, 200));
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(exported.body));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body).slice(0, 300));
+});
+
+test("chapter Replan promotion notice is public on non-length failure and absent without promotion", async (t) => {
+  const failingReplan = (messages) => {
+    const text = messages.map((message) => message.content).join("\n");
+    if (/Chapter Replan:/u.test(text)) return responseOk({ threads: [{ title: "Broken" }] });
+    return responseOk({
+      threads: [
+        { id: "thread:1", title: "Main thread", objective: "Find locks.", lead: "Ledger" },
+        { id: "thread:2", title: "Side thread", objective: "Watch tide.", lead: "Post" },
+      ],
+    });
+  };
+  {
+    const { chat } = makeChat({
+      plan: [responseOk(twoThreadPlan())],
+      records: [autoFinaleRecords({ closeRecap: "Close main." })],
+      replan: [failingReplan],
+    });
+    const host = await createHost(t, { "conn-1": { chat } });
+    const created = await createCampaign(host, { storeRawModelOutput: false });
+    const campaignId = created.campaign.id;
+    const opening = await openCampaign(host, campaignId);
+    const closed = await commitUntilChapterEnd(host, campaignId, opening, "req-fmt-close");
+    const promotedAct = await commitAct(host, campaignId, "req-fmt-promote", closed.act.requestId, {
+      kind: "do",
+      text: "Begin chapter two.",
+    });
+    const stored = host.documents.peek(promotedAct.turnId).data;
+    assert.equal(stored.planCall.failureCode, "format_invalid");
+    assert.equal(stored.chapterReplanCopy.mode, "promote");
+    const normal = await host.invoke("GET", `/campaigns/${campaignId}/turns/${promotedAct.turnId}`);
+    assert.equal(normal.body.turn.stateAfter.planOutputExhausted, false);
+    assert.equal(normal.body.turn.notices.filter((n) => n.code === "chapter_replan_promoted").length, 1);
+    assert.equal(
+      normal.body.turn.notices.some((n) => n.code === "chapter_replan_failed"),
+      false,
+    );
+  }
+  {
+    const { chat } = makeChat({
+      plan: [responseOk(defaultPlan())],
+      records: [autoFinaleRecords({ closeRecap: "Close main." })],
+      replan: [failingReplan],
+    });
+    const host = await createHost(t, { "conn-1": { chat } });
+    const created = await createCampaign(host, { storeRawModelOutput: false });
+    const campaignId = created.campaign.id;
+    const opening = await openCampaign(host, campaignId);
+    const closed = await commitUntilChapterEnd(host, campaignId, opening, "req-noside-close");
+    const failedAct = await commitAct(host, campaignId, "req-noside-fail", closed.act.requestId, {
+      kind: "do",
+      text: "Begin chapter two without sides.",
+    });
+    const stored = host.documents.peek(failedAct.turnId).data;
+    assert.equal(stored.planCall.failureCode, "format_invalid");
+    assert.equal(stored.chapterReplanCopy.mode, "failed");
+    const normal = await host.invoke("GET", `/campaigns/${campaignId}/turns/${failedAct.turnId}`);
+    assert.equal(
+      normal.body.turn.notices.some((n) => n.code === "chapter_replan_promoted"),
+      false,
+    );
+    assert.equal(
+      normal.body.turn.notices.some((n) => n.code === "chapter_replan_failed"),
+      false,
+    );
+  }
+});
+
+test("terminal-only main close stores no recap closeHow or card choice and B A34 does not close", async (t) => {
+  const linkedQuests = [
+    {
+      op: "create",
+      ref: "new:quest:0",
+      title: "First linked task",
+      kind: "side",
+      objective: "Finish the first task.",
+      status: "active",
+      threadId: "thread:1",
+    },
+    {
+      op: "create",
+      ref: "new:quest:1",
+      title: "Second linked task",
+      kind: "side",
+      objective: "Finish the second task.",
+      status: "active",
+      threadId: "thread:1",
+    },
+  ];
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null)],
+    records: [
+      (messages) => {
+        const text = messages.map((message) => message.content).join("\n");
+        if (/Turn type:\s*opening/u.test(text)) {
+          return openingRecordsReply({
+            npcs: [],
+            scene: { location: "River dock", present: ["player"] },
+            quests: linkedQuests,
+          });
+        }
+        if (text.includes("Resolve early linked jobs")) {
+          return recordsReply({
+            recap: "Both linked tasks resolved earlier.",
+            quests: [
+              { op: "update", id: "quest:1", changes: { status: "resolved" } },
+              { op: "update", id: "quest:2", changes: { status: "resolved" } },
+            ],
+          });
+        }
+        if (text.includes("Unanswered offer step")) {
+          return recordsReply({ recap: "An offer is laid out with no answer yet.", quests: [] });
+        }
+        if (text.includes("Open one new linked job")) {
+          return recordsReply({
+            recap: "A fresh linked task appears.",
+            quests: [
+              {
+                op: "create",
+                ref: "new:quest:9",
+                title: "Third linked task",
+                kind: "side",
+                objective: "Finish the third task.",
+                status: "active",
+                threadId: "thread:1",
+              },
+            ],
+          });
+        }
+        if (text.includes("Close third linked job now")) {
+          return recordsReply({
+            recap: "A clerk stamps a ledger while bystanders argue.",
+            quests: [{ op: "update", id: "quest:3", changes: { status: "resolved" } }],
+          });
+        }
+        return recordsReply({ recap: "Time moves on in the city.", quests: [] });
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+
+  const act1 = await commitAct(host, campaignId, "req-tl-a1", opening.requestId, {
+    kind: "do",
+    text: "Resolve early linked jobs.",
+  });
+  await updateStoredTurn(host, act1.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+    turn.stateAfter.plan.threads[0].conclusionDeliveredAct = turn.stateAfter.plan.actCount;
+  });
+
+  // B A34 shape: main at finale, both linked quests closed in earlier turns, no close now.
+  const act2 = await commitAct(host, campaignId, "req-tl-a2", act1.requestId, {
+    kind: "do",
+    text: "Unanswered offer step.",
+  });
+  const act2Turn = host.documents.peek(act2.turnId).data;
+  assert.equal(act2Turn.chapterEnd, null);
+  assert.equal(act2Turn.stateAfter.plan.mainVacant, false);
+  assert.deepEqual(
+    act2Turn.stateAfter.plan.threads.map((thread) => thread.id),
+    ["thread:1"],
+  );
+  assert.equal(act2Turn.stateAfter.plan.pendingChapterEnd, null);
+  assert.equal(act2Turn.stateAfter.plan.closeHow, null);
+  assert.deepEqual(act2Turn.operations.threads.closed, []);
+
+  // A new linked quest opens and then closes in its own turn: terminal-only main close.
+  const act3 = await commitAct(host, campaignId, "req-tl-a3", act2.requestId, {
+    kind: "do",
+    text: "Open one new linked job.",
+  });
+  assert.equal(
+    host.documents.peek(act3.turnId).data.stateAfter.quests.find((q) => q.id === "quest:3")?.status,
+    "active",
+  );
+  const act4 = await commitAct(host, campaignId, "req-tl-a4", act3.requestId, {
+    kind: "do",
+    text: "Close third linked job now.",
+  });
+  const act4Turn = host.documents.peek(act4.turnId).data;
+  assert.equal(act4Turn.chapterEnd, null);
+  assert.equal(act4Turn.stateAfter.plan.mainVacant, true);
+  assert.equal(act4Turn.stateAfter.plan.pendingChapterEnd, "thread:1");
+  assert.equal(act4Turn.stateAfter.plan.closeHow, null);
+  assert.ok(act4Turn.response.recap.length > 0, "recap stays on the Turn without becoming closeHow");
+
+  const regen4 = await commitRegenerate(host, campaignId, "req-tl-regen-a4", act4.turnId, act4.requestId);
+  const regen4Turn = host.documents.peek(regen4.turnId).data;
+  assert.equal(regen4Turn.chapterEnd, null);
+  assert.equal(regen4Turn.stateAfter.plan.closeHow, null);
+  assert.equal(regen4Turn.stateAfter.plan.pendingChapterEnd, "thread:1");
+
+  const beforeNarratorCount = kindPromptTexts(host, "narrator").length;
+  const ended = await commitUntilChapterEnd(host, campaignId, regen4, "req-tl-aftermath");
+  assert.equal(ended.turn.chapterEnd, 1);
+  assert.equal(ended.turn.chapterCard.choice, null);
+  const afterNarratorPrompts = kindPromptTexts(host, "narrator").slice(beforeNarratorCount);
+  assert.ok(afterNarratorPrompts.length > 0);
+  assert.ok(
+    afterNarratorPrompts.some((prompt) =>
+      prompt.includes("The player character just settled the main story."),
+    ),
+    "neutral aftermath line is used when closeHow is null",
+  );
+  assert.ok(
+    afterNarratorPrompts.every(
+      (prompt) => !prompt.includes("The player character settled it: A clerk stamps a ledger"),
+    ),
+    "recap never appears as the settled choice",
+  );
+  const endedNormal = await host.invoke("GET", `/campaigns/${campaignId}/turns/${ended.act.turnId}`);
+  assert.equal(endedNormal.body.turn.chapterCard.choice, null);
+});
+
+test("explicit Records main close still records recap choice on the chapter card", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null)],
+    records: [
+      (messages) => {
+        const text = messages.map((message) => message.content).join("\n");
+        if (/Turn type:\s*opening/u.test(text)) return openingRecordsReply();
+        if (text.includes("Explicit finale close")) {
+          return recordsReply({
+            recap: "You paid the ferryman's price in full.",
+            closedThreads: ["thread:1"],
+          });
+        }
+        return recordsReply({ recap: "The river carries on.", quests: [] });
+      },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.threads[0].stage = "finale";
+    turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 0;
+  });
+  const closed = await commitAct(host, campaignId, "req-explicit-close", opening.requestId, {
+    kind: "do",
+    text: "Explicit finale close.",
+  });
+  const closedTurn = host.documents.peek(closed.turnId).data;
+  assert.equal(closedTurn.stateAfter.plan.pendingChapterEnd, "thread:1");
+  assert.equal(closedTurn.stateAfter.plan.closeHow, "You paid the ferryman's price in full.");
+  const ended = await commitUntilChapterEnd(host, campaignId, closed, "req-explicit-after");
+  assert.equal(ended.turn.chapterEnd, 1);
+  assert.equal(ended.turn.chapterCard.choice, "You paid the ferryman's price in full.");
 });

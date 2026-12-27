@@ -643,6 +643,13 @@ function withOpeningRetry(message: string, kind: TurnJobKind): string {
 function planFailureCode(error: unknown): string {
   if (error instanceof GenerationError) {
     if (error.metrics?.noUsableText === true) return FAILURE_CODES.outputExhausted;
+    if (
+      error.code === FAILURE_CODES.capacity &&
+      typeof error.metrics?.finishReason === "string" &&
+      error.metrics.finishReason.trim().toLowerCase() === "length"
+    ) {
+      return FAILURE_CODES.outputExhausted;
+    }
     return error.code;
   }
   return FAILURE_CODES.internal;

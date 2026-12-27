@@ -31,6 +31,7 @@ import {
   estimatePromptTokens,
   GUIDED_SYSTEM_TEXT,
   largestPromptCharacters,
+  NARRATOR_AFTERMATH_SUFFIX,
   NARRATOR_SECOND_PERSON_RULE,
   NARRATOR_SYSTEM_TEMPLATE,
   OPENING_LOCATION_HEADING,
@@ -400,7 +401,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     { ...PROMPT_SYSTEM_CAPS },
     {
       narrator: 6200,
-      records: 6520,
+      records: 7015,
       decision: 4150,
       plan: 4200,
       storyPlan: 5500,
@@ -2450,14 +2451,14 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 });
 
 test("Records system text names Carrying, time, and due and stays at the system cap", () => {
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 6520);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 6520);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
   // Source pin for the composed Records text: the exact UTF-16 length and
   // sha256 of the string in src/core/prompt.ts. The expected hash is a
   // literal here, so the test has no dependency on any external file.
   assert.equal(
     sha256(RECORDS_SYSTEM_TEXT),
-    "ff0e9275486c9d2728e64261316cf5464a7e11ea249da458d435c54de262dd03",
+    "64ab6f0244ec94412bda1136c39a2e3aa05ec129bd325fe7deef36208f6414d5",
   );
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
@@ -3163,7 +3164,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5961],
     ["decision", DECISION_SYSTEM_TEXT.length, 4119],
-    ["records", RECORDS_SYSTEM_TEXT.length, 6520],
+    ["records", RECORDS_SYSTEM_TEXT.length, 7015],
     ["plan", PLAN_SYSTEM_TEXT.length, 4097],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2885],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4271],
@@ -5599,4 +5600,56 @@ test("Narrator main detail gating line variants and plan-floor cut behavior", ()
   const keepTight = fitNarratorMessages(keepInput, keepImpossible.tokens);
   assert.equal(keepTight.ok, true);
   assert.equal(mainBLine(keepTight.messages), `- thread:1: ${MAIN_B_TEST_TITLE} | lead: ${MAIN_B_TEST_LEAD}`);
+});
+
+test("CP4 Records rules and world_resolves time line fit caps without removing CP3 wording or adding sayCovered", () => {
+  const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
+  const addedLines = [
+    "- When state changes, close the fact it replaces in the same reply. Fact closes do not count against the 4-add fact limit.",
+    "- Set scene.time whenever prose skips ahead through a wait, travel, or a routine cut, even without clock words.",
+    "- Link a quest to the thread it serves: set threadId on quest create to that live thread's id.",
+    "- In scene.present, use new:npc:N only for a person created in this reply and npc:N from Current records for an existing NPC; new: refs do not carry to later turns.",
+  ];
+  for (const line of addedLines) {
+    assert.equal(recordsLines.filter((entry) => entry === line).length, 1, line);
+    assert.equal(/character count|code[- ]point count|\d+\s+characters\b/iu.test(line), false, line);
+  }
+
+  // Existing CP3 Records wording is untouched and sayCovered stays absent.
+  for (const kept of [
+    "threadId optional.",
+    "present: only who is still present at turn end (player, exact npc:N, or new:npc:N from a create here)",
+    "time {part:morning|afternoon|evening|night,days?} if prose shows time passing: part at turn end; days: nights passing this turn; omit if none.",
+    "- Limits: 4 ops/kind, 12 total, 3 Ideas of one sentence each. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
+  ]) {
+    assert.equal(RECORDS_SYSTEM_TEXT.includes(kept), true, kept);
+  }
+  assert.equal(/sayCovered/iu.test(RECORDS_SYSTEM_TEXT), false);
+
+  // Records cap is the exact final system length; Narrator cap and length stay at CP3 values.
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, PROMPT_SYSTEM_CAPS.records);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5961);
+  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 6200);
+  assert.equal(recordsLines.at(-1), CHILD_SAFETY_RULE);
+
+  const worldPlan = plan({ chapter: 1, storyStartChapter: 1, storyChapters: 3 });
+  const base = {
+    campaign: campaign(),
+    snapshot: snapshot({ plan: worldPlan }),
+    plan: worldPlan,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Watch the harbor." },
+  };
+  const worldDirectionText = (threadId) =>
+    buildNarratorMessages({ ...base, direction: { kind: "world_resolves", threadId } })
+      .map((message) => message.content)
+      .join("\n");
+  for (const text of [worldDirectionText("thread:1"), worldDirectionText("thread:missing")]) {
+    assert.ok(text.includes(NARRATOR_AFTERMATH_SUFFIX), text.slice(-600));
+    assert.ok(text.includes("how much time passes"));
+    assert.ok(text.includes("how they leave this place"));
+  }
 });

@@ -16,6 +16,7 @@ export const NOTICE_CODES = Object.freeze({
   chapterPressureLimit: "chapter_pressure_limit",
   chapterPressureMissing: "chapter_pressure_missing",
   chapterReplanFailed: "chapter_replan_failed",
+  chapterReplanPromoted: "chapter_replan_promoted",
   chapterSavePointSkipped: "chapter_save_point_skipped",
   checkDecisionFailed: "check_decision_failed",
   checkDropped: "check_dropped",
@@ -51,6 +52,7 @@ export const NOTICE_CODES = Object.freeze({
 // renders `notice.message` as their label; `records_failed` also gets Correct
 // and History actions.
 export const PUBLIC_TURN_NOTICE_CODES: readonly string[] = Object.freeze([
+  NOTICE_CODES.chapterReplanPromoted,
   NOTICE_CODES.checkDecisionFailed,
   NOTICE_CODES.correctionApplied,
   NOTICE_CODES.recordsFailed,

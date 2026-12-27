@@ -18,7 +18,7 @@ export const CHILD_SAFETY_RULE =
 // cut by the fitter.
 export const PROMPT_SYSTEM_CAPS = Object.freeze({
   narrator: 6200,
-  records: 6520,
+  records: 7015,
   decision: 4150,
   plan: 4200,
   storyPlan: 5500,
@@ -296,7 +296,7 @@ export function buildRepairMessage(input: RepairPacketInput): PromptMessage {
   const errorTextMax = input.errorTextMax ?? 1200;
   const lines: string[] = [];
   for (const entry of input.formatErrors.slice(0, maxLines)) {
-    lines.push(`- ${entry.path || "(root)"}: ${entry.code}`);
+    lines.push(`- ${entry.path || "(root)"}: ${entry.code} — ${entry.message}`);
   }
   const errorText = truncateUtf16Units(lines.join("\n") || "- (root): invalid", errorTextMax);
   const previous = truncateUtf16Units(input.previousOutput, input.previousOutputMax);

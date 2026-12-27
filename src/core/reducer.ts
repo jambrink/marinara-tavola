@@ -322,6 +322,17 @@ function closeHowFromResponse(response: ProbeResponse): string | null {
   return cut.length > 0 ? cut : null;
 }
 
+// An automatic terminal-only close has no established player choice: use an
+// explicit finaleHow when Records supplied one, otherwise null (never recap).
+function closeHowFromFinaleHow(response: ProbeResponse): string | null {
+  const finaleHow = typeof response.finaleHow === "string" ? response.finaleHow.trim() : "";
+  return finaleHow.length > 0 ? finaleHow : null;
+}
+
+function normalizedQuestThreadTitle(title: string): string {
+  return title.toLowerCase().replace(/\p{P}/gu, " ").replace(/\s+/gu, " ").trim();
+}
+
 export function reduceSnapshotResponse(
   response: ProbeResponse,
   options: ReduceSnapshotOptions,
@@ -744,6 +755,13 @@ export function reduceSnapshotResponse(
           "The chapter Replan failed. A side thread was promoted to main.",
         ),
       );
+      notices.push(
+        makeNotice(
+          NOTICE_CODES.chapterReplanPromoted,
+          "planCall",
+          "The next chapter plan failed, so an existing side goal now leads the story for now.",
+        ),
+      );
     } else {
       plan.lastReplanAttemptStoryPoint = storyPoint;
       if (storyEnded(plan)) {
@@ -1071,6 +1089,18 @@ export function reduceSnapshotResponse(
             threadId = op.threadId;
           } else {
             dropOptionalLink(`${path}.threadId`);
+          }
+        } else {
+          // Backstop for an omitted threadId: link only to a single live thread
+          // whose title matches exactly after case, whitespace, and punctuation
+          // normalization. Explicit threadId values are never overridden.
+          const titleKey = normalizedQuestThreadTitle(op.title);
+          if (titleKey.length > 0) {
+            const liveIds = liveThreadIds();
+            const matches = plan.threads.filter(
+              (thread) => liveIds.has(thread.id) && normalizedQuestThreadTitle(thread.title) === titleKey,
+            );
+            if (matches.length === 1 && matches[0] !== undefined) threadId = matches[0].id;
           }
         }
         const status = op.status ?? "offered";
@@ -1425,6 +1455,7 @@ export function reduceSnapshotResponse(
   let closedMainId: string | null = null;
   let mainClosedByWorldResolves = false;
   let mainClosedByPlayer = false;
+  let mainCloseHow: string | null = null;
   let mainCloseIgnored = false;
 
   let progressedIds: Set<string> = new Set<string>();
@@ -1486,7 +1517,13 @@ export function reduceSnapshotResponse(
           return false;
         }
         if (currentMainId !== null && thread.id === currentMainId) {
-          return parentMainId === currentMainId && parentMainStage === "finale";
+          if (parentMainId !== currentMainId || parentMainStage !== "finale") return false;
+          // A main terminal close needs a linked quest that closed in this turn;
+          // quests closed in earlier turns do not close the main thread.
+          return linked.some((quest) => {
+            const before = parent.quests.find((entry) => entry.id === quest.id);
+            return before === undefined || !isClosedQuestStatus(before.status);
+          });
         }
         return true;
       })
@@ -1546,6 +1583,12 @@ export function reduceSnapshotResponse(
       closedMainId !== null &&
       !mainClosedByWorldResolves &&
       (closedRaw.includes(currentMainId as string) || terminalClosed.includes(currentMainId as string));
+    const mainClosedExplicitly = closedMainId !== null && closedRaw.includes(closedMainId);
+    mainCloseHow = !mainClosedByPlayer
+      ? null
+      : mainClosedExplicitly
+        ? closeHowFromResponse(response)
+        : closeHowFromFinaleHow(response);
     for (const id of closedOrder) {
       if (!operations.threads.closed.includes(id)) operations.threads.closed.push(id);
       plan.threads = plan.threads.filter((thread) => thread.id !== id);
@@ -1746,14 +1789,14 @@ export function reduceSnapshotResponse(
     if (mainClosedThisTurn) {
       if (pendingCheck !== null) {
         plan.pendingChapterEnd = closedMainId;
-        plan.closeHow = mainClosedByPlayer ? closeHowFromResponse(response) : null;
+        plan.closeHow = mainCloseHow;
       } else if (mainClosedByWorldResolves) {
         plan.pendingChapterEnd = null;
         plan.closeHow = null;
         endChapter = true;
       } else if (mainClosedByPlayer) {
         plan.pendingChapterEnd = closedMainId;
-        plan.closeHow = closeHowFromResponse(response);
+        plan.closeHow = mainCloseHow;
       } else {
         endChapter = true;
       }

@@ -1385,11 +1385,11 @@ test("caps fixture renders within the shared prompt budget", () => {
     assert.ok(fit.messages.at(-1).content.includes("Previous reply:"), `${name} ends with the repair turn`);
   }
 
-  // Near-max prose still fits. The Records system text is 6,775 UTF-16
-  // units, so the largest fitting prose is about 9,499 units. This fixture
-  // keeps the same small margin under that maximum.
+  // Near-max prose still fits. The Records system text is 7,015 UTF-16
+  // units, so the largest fitting prose is 9,257 units. This fixture keeps a
+  // small margin under that maximum.
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(9360) },
+    { ...recordsInput, prose: "w".repeat(9100) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1400,7 +1400,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(9360)),
+      .includes("w".repeat(9100)),
   );
 
   const objectiveBoundaryState = structuredClone(state);
@@ -2234,25 +2234,67 @@ test("JSON extraction tolerates exactly one extra trailing closer", () => {
   assert.deepEqual(tolerated.ok ? tolerated.value : null, expected);
 
   // Two extra closers, a trailing bracket, an object after the root closed,
-  // and missing nested closers still fail.
-  assert.deepEqual(extractJsonObject(recordsShape + "}}"), { ok: false, code: "not_json" });
-  assert.deepEqual(extractJsonObject(recordsShape + "]"), { ok: false, code: "not_json" });
-  assert.deepEqual(extractJsonObject(recordsShape + '{"idea":{"text":"x"}}'), {
-    ok: false,
-    code: "not_json",
-  });
-  assert.deepEqual(
-    extractJsonObject('{"recap":"R","npcs":[{"id":"npc:1","operation":"update","summary":"S"}'),
-    { ok: false, code: "not_json" },
-  );
+  // and missing nested closers still fail, each with bounded parser feedback.
+  const expectNotJson = (raw) => {
+    const result = extractJsonObject(raw);
+    assert.equal(result.ok, false);
+    assert.equal(result.ok ? "" : result.code, "not_json");
+    assert.equal(typeof (result.ok ? undefined : result.detail), "string");
+    assert.ok(!result.ok && result.detail.length <= 200);
+  };
+  expectNotJson(recordsShape + "}}");
+  expectNotJson(recordsShape + "]");
+  expectNotJson(recordsShape + '{"idea":{"text":"x"}}');
+  expectNotJson('{"recap":"R","npcs":[{"id":"npc:1","operation":"update","summary":"S"}');
+  expectNotJson("not json");
 
   // Ordinary valid JSON, fenced JSON, non-JSON, arrays, and capacity keep their results.
   assert.deepEqual(extractJsonObject(recordsShape), { ok: true, value: expected });
   assert.equal(extractJsonObject("```json\n" + recordsShape + "\n```").ok, true);
-  assert.deepEqual(extractJsonObject("not json"), { ok: false, code: "not_json" });
   assert.deepEqual(extractJsonObject("[1,2]"), { ok: false, code: "not_object" });
   assert.equal(classifyCompletion("{}", "length").kind, "capacity");
   assert.equal(classifyCompletion(recordsShape + "}", "stop").kind, "ok");
+});
+
+test("JSON extraction fixes only a missing closing quote on known boolean keys", () => {
+  for (const [key, value] of [
+    ["usedComplication", "false"],
+    ["usedComplication", "true"],
+    ["newScene", "true"],
+    ["knownToPlayer", "false"],
+  ]) {
+    const malformed = `{"recap":"R","${key}:${value},"scene":{"location":"L"}}`;
+    const result = extractJsonObject(malformed);
+    assert.equal(result.ok, true, malformed);
+    assert.deepEqual(result.ok ? result.value : null, {
+      recap: "R",
+      [key]: value === "true",
+      scene: { location: "L" },
+    });
+  }
+
+  // Well-formed text that merely contains the token inside a string is untouched.
+  const literal = '{"recap":"Said \\"usedComplication:false out loud","usedComplication":false}';
+  assert.equal(extractJsonObject(literal).ok, true);
+
+  // Unknown keys, string values after the colon, and missing braces never get the quote fix.
+  for (const malformed of [
+    '{"recap:false,"usedComplication":false}',
+    '{"sayCovered:false,"usedComplication":false}',
+    '{"usedComplication:maybe,"scene":{}}',
+  ]) {
+    const result = extractJsonObject(malformed);
+    assert.equal(result.ok, false, malformed);
+    assert.equal(result.code, "not_json");
+  }
+
+  // Extra closing brace inside an array (A75 slip) is not repaired before JSON.parse.
+  const extraBrace = '{"facts":[{"op":"close","id":"fact:1"}}],"quests":[]}';
+  const result = extractJsonObject(extraBrace);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "not_json");
+  assert.match(result.detail ?? "", /Expected ',' or '\]' after array element/u);
+  assert.match(result.detail ?? "", /position \d+/u);
 });
 
 test("save and backup versions are 15 only", () => {

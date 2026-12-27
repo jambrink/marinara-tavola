@@ -230,8 +230,14 @@ function sameMessages(
   return true;
 }
 
-function formatErrorsFromExtraction(code: string): ValidationIssue[] {
-  return [{ path: "", code: `json.${code}`, message: "The response is not a JSON object." }];
+function formatErrorsFromExtraction(extraction: { code: string; detail?: string }): ValidationIssue[] {
+  const message =
+    extraction.detail !== undefined && extraction.detail.length > 0
+      ? `JSON syntax error: ${extraction.detail}`
+      : extraction.code === "empty"
+        ? "The response is empty."
+        : "The response is not a JSON object.";
+  return [{ path: "", code: `json.${extraction.code}`, message }];
 }
 
 // Shared model generation: one fit/capacity check, one model call, optional one
@@ -372,7 +378,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     }
     firstRepairIssues = evaluation.repairIssues;
   } else {
-    firstRepairIssues = formatErrorsFromExtraction(firstExtraction.code);
+    firstRepairIssues = formatErrorsFromExtraction(firstExtraction);
   }
 
   metrics.repairAttempted = true;

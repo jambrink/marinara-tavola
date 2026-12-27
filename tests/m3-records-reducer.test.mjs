@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { validateRecordsResponse } from "../src/core/response.ts";
+import { assignRecordId, validateRecordsResponse } from "../src/core/response.ts";
 import { existingFromSnapshot, reduceSnapshotResponse } from "../src/core/reducer.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
 import {
@@ -4555,4 +4555,283 @@ test("knows survives a summary rewrite and a chapter end clue sweep", () => {
   assert.equal(ended.reduced.chapterEnd, 1);
   assert.deepEqual(ended.reduced.snapshot.npcs[0].knows, ["Nell's name"]);
   assert.equal(ended.reduced.snapshot.facts[0].status, "closed");
+});
+
+test("fact closes skip the 4-add per-kind limit, keep global 12 cap, and keep deterministic IDs and notices", () => {
+  const factParent = (count) => {
+    const parent = baseParent();
+    parent.counters.fact = 40;
+    parent.facts = Array.from({ length: count }, (_, index) => ({
+      id: `fact:${index + 1}`,
+      text: `Condition ${index + 1}.`,
+      kind: "condition",
+      status: "active",
+      due: null,
+      dueShownStoryPoint: null,
+    }));
+    return parent;
+  };
+  const closeOp = (n) => ({ op: "close", id: `fact:${n}` });
+  const addOp = (label) => ({ op: "add", text: `New state ${label}.`, kind: "condition" });
+  const kindCapNotices = (notices) =>
+    notices.filter(
+      (notice) =>
+        notice.path.startsWith("records.facts") &&
+        notice.message === "An operation over the kind limit was removed.",
+    );
+  const totalCapNotices = (notices) =>
+    notices.filter(
+      (notice) =>
+        notice.path.startsWith("records.facts") &&
+        notice.message === "An operation over the total limit was removed.",
+    );
+
+  // A118 shape: four closes followed by one add at index 4.
+  const a118Parent = factParent(10);
+  const a118Raw = records({
+    facts: [closeOp(1), closeOp(2), closeOp(3), closeOp(4), addOp("turned")],
+  });
+  const first = reduceActRaw(a118Parent, a118Raw, { probeId: "req-a118" });
+  const second = reduceActRaw(a118Parent, a118Raw, { probeId: "req-a118" });
+  assert.deepEqual(first.validation.value.changes.facts, second.validation.value.changes.facts);
+  assert.deepEqual(first.reduced.operations.facts, second.reduced.operations.facts);
+  assert.deepEqual(first.reduced.notices, second.reduced.notices);
+  assert.equal(kindCapNotices(first.reduced.notices).length, 0);
+  assert.equal(first.reduced.operations.facts.length, 5);
+  assert.deepEqual(first.reduced.operations.facts.slice(0, 4), [
+    { op: "close", id: "fact:1" },
+    { op: "close", id: "fact:2" },
+    { op: "close", id: "fact:3" },
+    { op: "close", id: "fact:4" },
+  ]);
+  assert.deepEqual(first.reduced.operations.facts[4], {
+    op: "add",
+    id: "fact:41",
+    text: "New state turned.",
+    kind: "condition",
+  });
+  assert.equal(first.reduced.snapshot.facts.find((f) => f.id === "fact:41").status, "active");
+  for (let n = 1; n <= 4; n += 1) {
+    assert.equal(first.reduced.snapshot.facts.find((f) => f.id === `fact:${n}`).status, "closed");
+  }
+  assert.equal(first.reduced.snapshot.facts.find((f) => f.id === "fact:5").status, "active");
+  assert.equal(
+    first.validation.value.changes.facts[4].id,
+    assignRecordId("fact", "req-a118", 4),
+    "add keeps its deterministic slot operation index after the four closes",
+  );
+  assert.equal(validateWorldSnapshot(first.reduced.snapshot).ok, true);
+
+  // Two adds then eight closes (10 total): closes after adds also skip the add quota.
+  const afterAdds = reduceActRaw(
+    factParent(12),
+    records({
+      facts: [addOp("a"), addOp("b"), ...Array.from({ length: 8 }, (_, i) => closeOp(i + 1))],
+    }),
+  );
+  assert.equal(afterAdds.reduced.operations.facts.length, 10);
+  assert.equal(afterAdds.reduced.operations.facts.filter((op) => op.op === "add").length, 2);
+  assert.equal(afterAdds.reduced.operations.facts.filter((op) => op.op === "close").length, 8);
+  assert.equal(kindCapNotices(afterAdds.reduced.notices).length, 0);
+
+  // Four adds plus many closes still enforce four adds only.
+  const overAdds = reduceActRaw(
+    factParent(12),
+    records({
+      facts: [
+        ...Array.from({ length: 6 }, (_, i) => closeOp(i + 1)),
+        ...Array.from({ length: 5 }, (_, i) => addOp(`over-${i}`)),
+      ],
+    }),
+  );
+  assert.equal(overAdds.reduced.operations.facts.filter((op) => op.op === "add").length, 4);
+  assert.equal(overAdds.reduced.operations.facts.filter((op) => op.op === "close").length, 6);
+  assert.equal(kindCapNotices(overAdds.reduced.notices).length, 1);
+  assert.equal(kindCapNotices(overAdds.reduced.notices)[0].path, "records.facts[10]");
+
+  // Global 12-op cap stays: 10 closes + 4 adds = 14 fact ops, only 12 apply.
+  const overTotal = reduceActRaw(
+    factParent(12),
+    records({
+      facts: [
+        ...Array.from({ length: 10 }, (_, i) => closeOp(i + 1)),
+        ...Array.from({ length: 4 }, (_, i) => addOp(`cap-${i}`)),
+      ],
+    }),
+  );
+  assert.equal(overTotal.reduced.operations.facts.length, 12);
+  assert.equal(overTotal.reduced.operations.facts.filter((op) => op.op === "close").length, 10);
+  assert.equal(overTotal.reduced.operations.facts.filter((op) => op.op === "add").length, 2);
+  assert.equal(kindCapNotices(overTotal.reduced.notices).length, 0);
+  assert.equal(totalCapNotices(overTotal.reduced.notices).length, 2);
+  assert.deepEqual(
+    totalCapNotices(overTotal.reduced.notices).map((notice) => notice.path),
+    ["records.facts[12]", "records.facts[13]"],
+  );
+  assert.equal(validateWorldSnapshot(overTotal.reduced.snapshot).ok, true);
+});
+
+test("quest create without threadId auto-links only a unique exact normalized live thread title", () => {
+  const makeParent = () => {
+    const parent = baseParent();
+    parent.plan.threads = [
+      planThread("thread:1", { title: "Steal the Map at the Auction" }),
+      planThread("thread:2", { title: "Bell Toll", inPlay: true }),
+      planThread("thread:3", { title: "bell  toll!", inPlay: true }),
+    ];
+    return parent;
+  };
+  const questCreate = (ref, title, extra = {}) => ({
+    op: "create",
+    ref,
+    title,
+    kind: "side",
+    objective: `Objective for ${title}`,
+    ...extra,
+  });
+
+  // Ambiguous normalized title between two live threads, exact unique match, and independent.
+  const ambiguous = reduceActRaw(
+    makeParent(),
+    records({
+      quests: [
+        questCreate("new:quest:1", "  steal THE map, at the AUCTION!! ", { status: "active" }),
+        questCreate("new:quest:2", "Bell, toll."),
+        questCreate("new:quest:3", "Buy bread at dawn"),
+        questCreate("new:quest:4", "Steal the Map at the Auction", { threadId: "thread:2" }),
+      ],
+    }),
+  );
+  const q1 = ambiguous.reduced.snapshot.quests.find((q) => q.id === "quest:11");
+  const q2 = ambiguous.reduced.snapshot.quests.find((q) => q.id === "quest:12");
+  const q3 = ambiguous.reduced.snapshot.quests.find((q) => q.id === "quest:13");
+  const q4 = ambiguous.reduced.snapshot.quests.find((q) => q.id === "quest:14");
+  assert.equal(q1.threadId, "thread:1", "unique normalized match links");
+  assert.equal(
+    ambiguous.reduced.snapshot.plan.threads.find((t) => t.id === "thread:1").lastProgressAct > 0,
+    true,
+    "active auto-linked create feeds existing progress backstop",
+  );
+  assert.equal(q2.threadId, undefined, "two matching live threads leave quest independent");
+  assert.equal(q3.threadId, undefined, "independent quest stays unlinked");
+  assert.equal(q4.threadId, "thread:2", "explicit threadId is never overridden by title match");
+  const q1Op = ambiguous.reduced.operations.quests.find((op) => op.op === "create" && op.id === "quest:11");
+  assert.equal(q1Op.threadId, "thread:1");
+  assert.equal(validateWorldSnapshot(ambiguous.reduced.snapshot).ok, true);
+
+  // Once thread:3 is no longer live, the same title uniquely matches live thread:2.
+  const onlyOneLive = makeParent();
+  onlyOneLive.plan.threads = onlyOneLive.plan.threads.filter((t) => t.id !== "thread:3");
+  const linked = reduceActRaw(onlyOneLive, records({ quests: [questCreate("new:quest:1", "BELL toll")] }));
+  assert.equal(linked.reduced.snapshot.quests[0].threadId, "thread:2");
+  assert.equal(validateWorldSnapshot(linked.reduced.snapshot).ok, true);
+
+  // Regeneration derives the identical auto-link and operations.
+  const regenerated = reduceActRaw(
+    makeParent(),
+    records({
+      quests: [questCreate("new:quest:1", "Steal the Map at the Auction")],
+    }),
+    { regeneration: { copiedCheck: null, storedMove: null } },
+  );
+  const plain = reduceActRaw(
+    makeParent(),
+    records({ quests: [questCreate("new:quest:1", "Steal the Map at the Auction")] }),
+  );
+  assert.deepEqual(regenerated.reduced.operations.quests, plain.reduced.operations.quests);
+  assert.equal(regenerated.reduced.snapshot.quests[0].threadId, "thread:1");
+});
+
+test("scene.present resolves unambiguous same-reply aliases and guards collisions, ambiguity, and stale refs", () => {
+  const presentParent = () => {
+    const parent = baseParent();
+    parent.counters.npc = 5;
+    parent.npcs = [
+      { id: "npc:1", name: "Harbor Clerk", knownToPlayer: true, status: "active" },
+      { id: "npc:5", name: "Lamp Holder", knownToPlayer: true, status: "active" },
+    ];
+    parent.scene = { location: "Dock", presentIds: ["player"] };
+    return parent;
+  };
+  const createNpc = (ref, name) => ({ op: "create", ref, name, knownToPlayer: true });
+  const updateNpc = (id, summary) => ({ op: "update", id, changes: { summary } });
+  const run = (present, npcs, label) =>
+    reduceActRaw(presentParent(), records({ scene: { location: "Dock", present }, npcs }), {
+      probeId: `req-${label}`,
+    });
+  const presentNotices = (result) =>
+    result.reduced.notices.filter((notice) => notice.path.startsWith("records.scene.present"));
+
+  // Forward: npc:8 is not existing and maps to this reply's new:npc:8 create; reducer assigns npc:6.
+  const forward = run(["player", "npc:8"], [createNpc("new:npc:8", "Dock Worker")], "fwd");
+  assert.deepEqual(forward.reduced.snapshot.scene.presentIds, ["player", "npc:6"]);
+  assert.deepEqual(forward.reduced.operations.scene.present, ["player", "npc:6"]);
+  assert.equal(
+    presentNotices(forward).some((n) => n.code === "records_item_dropped"),
+    false,
+  );
+  assert.equal(
+    presentNotices(forward).some((n) => n.code === "records_item_normalized"),
+    true,
+  );
+  assert.equal(validateWorldSnapshot(forward.reduced.snapshot).ok, true);
+
+  // Existing npc:1 always wins over new:npc:1, and the created NPC is never auto-added to present.
+  const collision = run(["player", "npc:1"], [createNpc("new:npc:1", "Another Person")], "collision");
+  assert.deepEqual(collision.reduced.snapshot.scene.presentIds, ["player", "npc:1"]);
+  assert.equal(
+    collision.reduced.snapshot.npcs.some((npc) => npc.name === "Another Person"),
+    true,
+  );
+  assert.equal(presentNotices(collision).length, 0);
+
+  // Anticipated npc:N with a different N from the create's local ref does not resolve.
+  const mismatched = run(["player", "npc:7"], [createNpc("new:npc:8", "Dock Worker")], "mismatch");
+  assert.deepEqual(mismatched.reduced.snapshot.scene.presentIds, ["player"]);
+  assert.ok(presentNotices(mismatched).some((n) => n.code === "records_item_dropped"));
+
+  // Duplicate local create refs and invalid/dropped creates never bind an alias.
+  const duplicates = run(
+    ["player", "npc:2"],
+    [createNpc("new:npc:2", "First"), createNpc("new:npc:2", "Second")],
+    "dups",
+  );
+  assert.deepEqual(duplicates.reduced.snapshot.scene.presentIds, ["player"]);
+  const droppedCreate = run(
+    ["player", "npc:2"],
+    [{ op: "create", ref: "new:npc:2", name: "", knownToPlayer: true }],
+    "drop-create",
+  );
+  assert.deepEqual(droppedCreate.reduced.snapshot.scene.presentIds, ["player"]);
+  assert.ok(presentNotices(droppedCreate).some((n) => n.code === "records_item_dropped"));
+
+  // Reverse: unresolved new:npc:N with exactly one existing-NPC update resolves to that update target,
+  // never to an unrelated existing npc with the same number N.
+  const reverse = run(["player", "new:npc:1"], [updateNpc("npc:5", "Braces in the doorway.")], "rev");
+  assert.deepEqual(reverse.reduced.snapshot.scene.presentIds, ["player", "npc:5"]);
+  assert.equal(
+    presentNotices(reverse).some((n) => n.code === "records_item_dropped"),
+    false,
+  );
+  assert.equal(
+    presentNotices(reverse).some((n) => n.code === "records_item_normalized"),
+    true,
+  );
+
+  // Reverse ambiguity: two distinct updated NPCs leave an unmatched new: ref dropped.
+  const twoUpdates = run(
+    ["player", "new:npc:1"],
+    [updateNpc("npc:1", "One."), updateNpc("npc:5", "Two.")],
+    "two-updates",
+  );
+  assert.deepEqual(twoUpdates.reduced.snapshot.scene.presentIds, ["player"]);
+  assert.ok(presentNotices(twoUpdates).some((n) => n.code === "records_item_dropped"));
+
+  // Stale local ref with no updates, stale non-existing npc:N under a single update, and already-present target stay dropped.
+  const noUpdates = run(["player", "new:npc:5"], [], "stale-new");
+  assert.deepEqual(noUpdates.reduced.snapshot.scene.presentIds, ["player"]);
+  const staleNumeric = run(["player", "npc:42"], [updateNpc("npc:5", "Only.")], "stale-numeric");
+  assert.deepEqual(staleNumeric.reduced.snapshot.scene.presentIds, ["player"]);
+  const alreadyPresent = run(["player", "npc:5", "new:npc:7"], [updateNpc("npc:5", "Again.")], "already");
+  assert.deepEqual(alreadyPresent.reduced.snapshot.scene.presentIds, ["player", "npc:5"]);
 });

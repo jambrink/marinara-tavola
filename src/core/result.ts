@@ -1,7 +1,9 @@
 export type JsonExtraction =
-  { ok: true; value: unknown } | { ok: false; code: "empty" | "not_json" | "not_object" };
+  { ok: true; value: unknown } | { ok: false; code: "empty" | "not_json" | "not_object"; detail?: string };
 
 const FENCED_JSON = /^```json[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/iu;
+const MISSING_BOOLEAN_KEY_QUOTE = /(?<!\\)"(usedComplication|newScene|knownToPlayer)[ \t]*:/gu;
+const PARSER_DETAIL_MAX = 200;
 
 export function stripJsonFence(raw: string): string {
   const trimmed = raw.trim();
@@ -10,27 +12,40 @@ export function stripJsonFence(raw: string): string {
   return (match[1] ?? "").trim();
 }
 
+function parserDetailOf(error: unknown): string | undefined {
+  if (!(error instanceof SyntaxError) || typeof error.message !== "string") return undefined;
+  const clean = error.message.replace(/\s+/gu, " ").trim();
+  return clean.length > 0 ? clean.slice(0, PARSER_DETAIL_MAX) : undefined;
+}
+
 export function extractJsonObject(raw: string | null | undefined): JsonExtraction {
   if (typeof raw !== "string" || raw.trim().length === 0) return { ok: false, code: "empty" };
   const text = stripJsonFence(raw);
-  let parsed: unknown;
+  const asObject = (parsed: unknown): JsonExtraction =>
+    typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? { ok: true, value: parsed }
+      : { ok: false, code: "not_object" };
   try {
-    parsed = JSON.parse(text);
-  } catch {
-    // Tolerate exactly one extra trailing closer. A model can emit one more
-    // `}` than the object needs. Remove only that final character and retry
-    // once. Every other malformed shape still fails here.
-    if (!text.endsWith("}")) return { ok: false, code: "not_json" };
-    try {
-      parsed = JSON.parse(text.slice(0, -1).trimEnd());
-    } catch {
-      return { ok: false, code: "not_json" };
+    return asObject(JSON.parse(text));
+  } catch (firstError) {
+    // Narrow, independent retries on the original text only, never combined:
+    // 1. Insert the missing closing quote on a known boolean key before `:`.
+    // 2. Tolerate exactly one extra trailing `}` closer.
+    const candidates: string[] = [];
+    const quoted = text.replace(MISSING_BOOLEAN_KEY_QUOTE, '"$1":');
+    if (quoted !== text) candidates.push(quoted);
+    if (text.endsWith("}")) candidates.push(text.slice(0, -1).trimEnd());
+    for (const candidate of candidates) {
+      try {
+        const result = asObject(JSON.parse(candidate));
+        if (result.ok) return result;
+      } catch {
+        // Try the next candidate, then report the original parser error.
+      }
     }
+    const detail = parserDetailOf(firstError);
+    return { ok: false, code: "not_json", ...(detail !== undefined ? { detail } : {}) };
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, code: "not_object" };
-  }
-  return { ok: true, value: parsed };
 }
 
 const CAPACITY_FINISH_REASONS = new Set(["length", "max_tokens", "max_output_tokens"]);

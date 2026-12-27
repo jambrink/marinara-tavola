@@ -1306,7 +1306,36 @@ function parseScene(
   stores: Record<RecordKind, KindStore>,
   context: RecordsValidationContext,
   norm: Normalizer,
+  npcChanges: ValidatedChanges["npcs"],
 ): ValidatedSceneChange {
+  // Narrow same-reply fallbacks for scene.present entries that standard
+  // resolution would otherwise drop. Existing npc:N and prebound new:npc:N refs
+  // have already resolved, so an existing ID always wins and an explicit
+  // same-reply create link is never overridden.
+  const resolvePresentAlias = (entry: unknown, current: readonly string[]): string | null => {
+    if (typeof entry !== "string") return null;
+    const ref = entry.trim();
+    if (NPC_ID_PATTERN.test(ref)) {
+      if (Object.prototype.hasOwnProperty.call(context.existing?.npcs ?? {}, ref)) return null;
+      const targetId = stores.npc.localRefs.get(`new:${ref}`);
+      if (targetId === undefined || current.includes(targetId)) return null;
+      const creates = npcChanges.filter((op) => op.op === "create" && op.id === targetId);
+      return creates.length === 1 ? targetId : null;
+    }
+    if (LOCAL_REF_PATTERNS.npc.test(ref)) {
+      const updateTargets = new Set<string>();
+      for (const op of npcChanges) {
+        if (op.op !== "update" || !NPC_ID_PATTERN.test(op.id)) continue;
+        if (!Object.prototype.hasOwnProperty.call(context.existing?.npcs ?? {}, op.id)) continue;
+        updateTargets.add(op.id);
+      }
+      if (updateTargets.size !== 1) return null;
+      const [targetId] = updateTargets;
+      if (targetId === undefined || current.includes(targetId)) return null;
+      return targetId;
+    }
+    return null;
+  };
   const fallbackLocation =
     context.opening || !context.parentSceneLocation ? "Location not recorded" : context.parentSceneLocation;
   let location = fallbackLocation;
@@ -1350,19 +1379,22 @@ function parseScene(
               );
               return;
             }
-            const resolved = resolvePlayerTarget(
-              entry,
-              stores,
-              context,
-              norm,
-              `records.scene.present[${entryIndex}]`,
-            );
+            const presentPath = `records.scene.present[${entryIndex}]`;
+            const resolved = resolvePlayerTarget(entry, stores, context, norm, presentPath);
             if (resolved.value !== undefined) resolvedList.push(resolved.value);
             else if (resolved.dropped) {
-              norm.droppedLink(
-                `records.scene.present[${entryIndex}]`,
-                "An unknown present reference was removed.",
-              );
+              const alias = resolvePresentAlias(entry, resolvedList);
+              if (alias !== null) {
+                norm.normalized(
+                  presentPath,
+                  NPC_ID_PATTERN.test(typeof entry === "string" ? entry.trim() : "")
+                    ? "An anticipated npc reference was matched to its same-reply create."
+                    : "An unmatched local reference was matched to the single updated NPC.",
+                );
+                resolvedList.push(alias);
+              } else {
+                norm.droppedLink(presentPath, "An unknown present reference was removed.");
+              }
             }
           });
           present = resolvedList;
@@ -1744,12 +1776,19 @@ export function validateRecordsResponse(
       return [];
     }
     const slots: ValidationSlot[] = [];
+    let factAdds = 0;
     rawList.forEach((raw, index) => {
       const path = `records.${section}[${index}]`;
-      if (index >= PROBE_LIMITS.opsPerKindMax) {
+      const isFactClose = section === "facts" && isPlainObject(raw) && normalizeFactOp(raw.op) === "close";
+      const overKindLimit =
+        section === "facts"
+          ? !isFactClose && factAdds >= PROBE_LIMITS.opsPerKindMax
+          : index >= PROBE_LIMITS.opsPerKindMax;
+      if (overKindLimit) {
         norm.dropped(path, "An operation over the kind limit was removed.");
         return;
       }
+      if (section === "facts" && !isFactClose) factAdds += 1;
       const currentIndex = opIndex;
       opIndex += 1;
       if (budget <= 0) {
@@ -1910,7 +1949,7 @@ export function validateRecordsResponse(
       stores.quest.threadIds,
     ),
   };
-  changes.scene = parseScene(input.scene, stores, context, norm);
+  changes.scene = parseScene(input.scene, stores, context, norm, changes.npcs);
   return {
     ok: true,
     value: {

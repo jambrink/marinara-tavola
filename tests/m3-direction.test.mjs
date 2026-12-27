@@ -6467,3 +6467,210 @@ test("new_story direction priority, parse, and story copy validation", () => {
   assert.notEqual(copied.dropped, copy.dropped);
   assert.notEqual(copied.plan, copy.plan);
 });
+
+function linkedQuestFor(id, status, threadId = "thread:1") {
+  return {
+    id,
+    title: `Quest ${id}`,
+    kind: "side",
+    status,
+    objective: "Finish the task.",
+    involvedIds: [],
+    threadId,
+    due: null,
+    dueShownStoryPoint: null,
+  };
+}
+
+function finaleMainParent(quests, extraThreads = []) {
+  return arcSnapshot(
+    arcPlan({
+      actCount: 33,
+      threads: [fullThread({ stage: "finale", stageAct: 30, conclusionDeliveredAct: 30 }), ...extraThreads],
+    }),
+    {
+      storyPoint: 33,
+      counters: {
+        quest: Math.max(0, ...quests.map((quest) => Number(quest.id.slice("quest:".length)))),
+        thread: 1 + extraThreads.length,
+      },
+      quests,
+    },
+  );
+}
+
+test("main terminalClosed needs a linked quest closed this turn and never uses recap for automatic close", () => {
+  // B A34 shape: main already at finale, both linked quests resolved in earlier turns,
+  // Records proposes no quest close, no closedThreads, and no finaleHow; recap is not a choice.
+  const a34Parent = finaleMainParent([
+    linkedQuestFor("quest:1", "resolved"),
+    linkedQuestFor("quest:2", "resolved"),
+  ]);
+  const a34 = reduceArc(
+    a34Parent,
+    arcResponse({ recap: "The harbor keeper lays out two terms and waits for an answer." }),
+  );
+  assert.equal(a34.ok, true, JSON.stringify(a34));
+  assert.equal(a34.chapterEnd, null);
+  assert.equal(a34.snapshot.plan.mainVacant, false);
+  assert.deepEqual(
+    a34.snapshot.plan.threads.map((thread) => thread.id),
+    ["thread:1"],
+  );
+  assert.equal(a34.snapshot.plan.pendingChapterEnd, null);
+  assert.equal(a34.snapshot.plan.closeHow, null);
+  assert.deepEqual(a34.operations.threads.closed, []);
+  assert.equal(validateWorldSnapshot(a34.snapshot).ok, true);
+
+  // Side threads keep the prior terminal rule: a side thread whose linked quests closed
+  // earlier still closes without a same-turn quest close, without touching the main.
+  const sideParent = finaleMainParent(
+    [linkedQuestFor("quest:3", "resolved", "thread:2")],
+    [fullThread({ id: "thread:2", title: "Side thread", stage: "open" })],
+  );
+  const sideClose = reduceArc(sideParent, arcResponse({ recap: "Nothing settled for main." }));
+  assert.equal(sideClose.ok, true, JSON.stringify(sideClose));
+  assert.deepEqual(
+    sideClose.snapshot.plan.threads.map((thread) => thread.id),
+    ["thread:1"],
+  );
+  assert.equal(sideClose.snapshot.plan.mainVacant, false);
+  assert.equal(sideClose.chapterEnd, null);
+
+  // A linked quest that closes in THIS turn still terminal-closes the finale main,
+  // but terminal-only close stores closeHow null instead of the recap.
+  const closingParent = finaleMainParent([
+    linkedQuestFor("quest:1", "resolved"),
+    linkedQuestFor("quest:2", "active"),
+  ]);
+  const terminalResponse = arcResponse({
+    recap: "You sealed the bargain and turned away from the desk.",
+    changes: { quests: [{ op: "update", id: "quest:2", changes: { status: "resolved" } }] },
+  });
+  const terminal = reduceArc(closingParent, terminalResponse);
+  assert.equal(terminal.ok, true, JSON.stringify(terminal));
+  assert.equal(terminal.chapterEnd, null);
+  assert.equal(terminal.snapshot.plan.mainVacant, true);
+  assert.equal(terminal.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(terminal.snapshot.plan.closeHow, null, "terminal-only close never stores recap");
+  assert.deepEqual(terminal.operations.threads.closed, ["thread:1"]);
+  assert.equal(validateWorldSnapshot(terminal.snapshot).ok, true);
+
+  const regenerated = reduceArc(closingParent, terminalResponse, {
+    regeneration: { copiedCheck: null, storedMove: null },
+  });
+  assert.equal(regenerated.ok, true, JSON.stringify(regenerated));
+  assert.deepEqual(regenerated.snapshot.plan.closeHow, terminal.snapshot.plan.closeHow);
+  assert.deepEqual(regenerated.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.deepEqual(regenerated.chapterEnd, terminal.chapterEnd);
+
+  // A supplied finaleHow is non-recap support that remains allowed.
+  const withHow = reduceArc(closingParent, { ...terminalResponse, finaleHow: "You sealed the bargain." });
+  assert.equal(withHow.ok, true, JSON.stringify(withHow));
+  assert.equal(withHow.snapshot.plan.closeHow, "You sealed the bargain.");
+
+  // Explicit Records close keeps its existing recap fallback and finaleHow behavior.
+  const explicit = reduceArc(
+    a34Parent,
+    arcResponse({
+      recap: "You settle the main thread yourself.",
+      changes: { threads: { advanced: [], closed: ["thread:1"] } },
+    }),
+  );
+  assert.equal(explicit.ok, true, JSON.stringify(explicit));
+  assert.equal(explicit.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(explicit.snapshot.plan.closeHow, "You settle the main thread yourself.");
+  assert.equal(validateWorldSnapshot(explicit.snapshot).ok, true);
+
+  // Deferred through a later paused-check offer, then Roll or Back off: closeHow stays null
+  // and the chapter ends cleanly with a valid world snapshot.
+  const offerAct = reduceArc(terminal.snapshot, arcResponse({ check: { ...ARC_OFFER } }));
+  assert.equal(offerAct.ok, true, JSON.stringify(offerAct));
+  assert.equal(offerAct.chapterEnd, null);
+  assert.equal(offerAct.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(offerAct.snapshot.plan.closeHow, null);
+  assert.equal(validateWorldSnapshot(offerAct.snapshot).ok, true);
+  for (const kind of ["roll", "back_off"]) {
+    const resolved = reduceArc(offerAct.snapshot, arcResponse(), {
+      kind,
+      checkId: offerAct.snapshot.pendingCheck.id,
+    });
+    assert.equal(resolved.ok, true, JSON.stringify(resolved));
+    assert.equal(resolved.chapterEnd, 1, kind);
+    assert.equal(resolved.snapshot.plan.pendingChapterEnd, null, kind);
+    assert.equal(resolved.snapshot.plan.closeHow, null, kind);
+    assert.equal(validateWorldSnapshot(resolved.snapshot).ok, true, kind);
+  }
+
+  // A same-turn linked quest close on a paused-check offering act still ignores main close.
+  const pausedClose = reduceArc(
+    closingParent,
+    arcResponse({
+      check: { ...ARC_OFFER },
+      changes: { quests: [{ op: "update", id: "quest:2", changes: { status: "resolved" } }] },
+    }),
+  );
+  assert.equal(pausedClose.ok, true, JSON.stringify(pausedClose));
+  assert.equal(pausedClose.snapshot.plan.mainVacant, false);
+  assert.equal(pausedClose.snapshot.plan.closeHow, null);
+  assert.ok(pausedClose.notices.some((notice) => notice.code === "main_close_ignored"));
+});
+
+test("world_resolves direction never ticks the clock automatically when Records omits time", () => {
+  const parent = finaleMainParent([linkedQuestFor("quest:1", "resolved")]);
+  parent.time = { day: 1, part: "evening" };
+  const closed = reduceArc(parent, arcResponse({ recap: "The world settles the question." }), {
+    direction: { kind: "world_resolves", threadId: "thread:1" },
+  });
+  assert.equal(closed.ok, true, JSON.stringify(closed));
+  assert.equal(closed.chapterEnd, 1);
+  assert.deepEqual(closed.snapshot.time, { day: 1, part: "evening" });
+  assert.equal(closed.snapshot.plan.closeHow, null);
+});
+
+test("chapter Replan promote copy emits the plain public notice only for side promotion", () => {
+  const parent = arcSnapshot(
+    arcPlan({
+      actCount: 5,
+      threads: [
+        fullThread({ id: "thread:1" }),
+        fullThread({ id: "thread:2", title: "Side tide road", inPlay: true }),
+      ],
+    }),
+    { storyPoint: 5, counters: { thread: 2 } },
+  );
+  const promoted = promoteSideToMain(parent.plan, "thread:2", 6).plan;
+  const promoteCopy = {
+    mode: "promote",
+    plan: promoted,
+    nextThreadCounter: 2,
+    closedIds: [],
+    pressureCreate: null,
+    pressureNotice: null,
+    dropped: [],
+  };
+  const promotedResult = reduceArc(parent, arcResponse(), {
+    plan: { mode: "chapter_replan", copy: promoteCopy },
+  });
+  assert.equal(promotedResult.ok, true, JSON.stringify(promotedResult));
+  const publicNotices = promotedResult.notices.filter((notice) => notice.code === "chapter_replan_promoted");
+  assert.equal(publicNotices.length, 1);
+  assert.equal(publicNotices[0].message.length <= 300, true);
+  assert.ok(!publicNotices[0].message.includes("thread:"));
+  assert.ok(!publicNotices[0].message.includes("Replan"));
+
+  const failedPlan = { ...parent.plan, threads: parent.plan.threads.map((t) => ({ ...t })) };
+  const failedCopy = { ...promoteCopy, mode: "failed", plan: failedPlan };
+  const failedResult = reduceArc(parent, arcResponse(), {
+    plan: { mode: "chapter_replan", copy: failedCopy },
+  });
+  assert.equal(failedResult.ok, true, JSON.stringify(failedResult));
+  assert.equal(
+    failedResult.notices.some((notice) => notice.code === "chapter_replan_promoted"),
+    false,
+  );
+  assert.equal(
+    failedResult.notices.some((notice) => notice.code === "chapter_replan_failed"),
+    true,
+  );
+});

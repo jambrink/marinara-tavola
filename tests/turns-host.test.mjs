@@ -9,6 +9,8 @@ import { RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
 import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
+import { validateRecordsResponse } from "../src/core/response.ts";
+import { extractJsonObject } from "../src/core/result.ts";
 import {
   buildDecisionMessages,
   estimatePromptTokens,
@@ -3507,4 +3509,176 @@ test("a correction with a null Progress write is rejected as a conflict and clea
   assert.equal(progress.headTurnId, opened.turnId);
   assert.equal(progressNodesForRequest(host, progressId, "req-corr-null").length, 0);
   assert.equal(turnBodiesForRequest(host, "req-corr-null").length, 0);
+});
+
+test("Records JSON extraction feeds exact parser feedback into the repair packet and keeps narrow quote fix local", async () => {
+  const recordsObj = {
+    recap: "The gate opens.",
+    usedComplication: false,
+    scene: { location: "River dock", present: ["player"] },
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    suggestions: [],
+  };
+  const validText = JSON.stringify(recordsObj);
+  const slipText = validText.replace('"usedComplication":false', '"usedComplication:false');
+  assert.notEqual(slipText, validText);
+
+  const evaluateRecords = (raw) => {
+    const validation = validateRecordsResponse(raw, {
+      probeId: "req-json-repair-cp4",
+      opening: false,
+      existing: { npcs: {}, quests: {}, pressures: {}, facts: {} },
+      parentSceneLocation: "River dock",
+      checkPending: false,
+    });
+    if (!validation.ok) {
+      return {
+        ok: false,
+        failure: "format",
+        formatErrors: validation.formatErrors,
+        semanticErrors: validation.semanticErrors,
+        repairIssues: validation.formatErrors,
+      };
+    }
+    return { ok: true, value: validation.value, semanticErrors: validation.semanticErrors };
+  };
+
+  const runGenerator = (replies, evaluate = evaluateRecords) => {
+    const calls = [];
+    let index = 0;
+    const model = {
+      name: "FakeProvider",
+      connectionId: "conn-records",
+      model: "fake-records",
+      maxContext: 100000,
+      maxOutputTokens: 8192,
+      chatComplete: async (messages) => {
+        calls.push(messages);
+        const content = replies[Math.min(index, replies.length - 1)];
+        index += 1;
+        return { content, finishReason: "stop" };
+      },
+      fitContext: (messages, options) => ({
+        messages,
+        maxTokens: options?.maxTokens,
+        estimatedTokensBefore: 100,
+        estimatedTokensAfter: 100,
+        trimmed: false,
+      }),
+    };
+    return {
+      calls,
+      promise: generateWithRepair({
+        model,
+        signal: new AbortController().signal,
+        buildFirstMessages: () => [
+          { role: "system", content: "Records system." },
+          { role: "user", content: "Records user." },
+        ],
+        buildRepairMessages: ({ previousOutput, formatErrors }) => [
+          { role: "system", content: "Records system." },
+          repairTurn("records", previousOutput, formatErrors),
+        ],
+        evaluate,
+      }),
+    };
+  };
+
+  // The missing-quote slip parses and validates on the first try with no repair call.
+  {
+    const { calls, promise } = runGenerator([slipText]);
+    const outcome = await promise;
+    assert.equal(outcome.result.usedComplication, false);
+    assert.equal(outcome.result.recap, "The gate opens.");
+    assert.equal(outcome.metrics.repairAttempted, false);
+    assert.equal(calls.length, 1);
+  }
+
+  // After the quote fix, the object still goes through full validation and normal repair.
+  {
+    const partial = '{"usedComplication:false}';
+    const extracted = extractJsonObject(partial);
+    assert.equal(extracted.ok, true);
+    assert.equal(extracted.value.usedComplication, false);
+    const { calls, promise } = runGenerator([partial, validText]);
+    const outcome = await promise;
+    assert.equal(outcome.result.recap, "The gate opens.");
+    assert.equal(outcome.metrics.repairAttempted, true);
+    assert.equal(outcome.metrics.repairSucceeded, true);
+    assert.equal(calls.length, 2);
+    const repairText = calls[1].map((message) => message.content).join("\n");
+    assert.match(repairText, /records\.missing_key/u);
+  }
+
+  // A75 slip shape: an extra `}` closing the facts array early. No extra-brace fix runs.
+  const withFact = JSON.stringify({
+    ...recordsObj,
+    facts: [{ op: "add", text: "The seal is pressed.", kind: "condition" }],
+  });
+  const a75Like = withFact.replace('"}],"pressures"', '"}}],"pressures"');
+  assert.notEqual(a75Like, withFact);
+  let parserMessage = "";
+  try {
+    JSON.parse(a75Like);
+    assert.fail("a75Like must fail plain JSON.parse");
+  } catch (error) {
+    parserMessage = error.message.replace(/\s+/gu, " ").trim().slice(0, 200);
+  }
+  assert.match(parserMessage, /Expected ',' or '\]' after array element/u);
+  assert.match(parserMessage, /position \d+/u);
+  const positionText = /position \d+/u.exec(parserMessage)[0];
+
+  // Both attempts malformed: exact parser message + position reaches repair packet,
+  // only one repair runs, and the failure is the normal format_invalid path.
+  {
+    let evaluateCalls = 0;
+    const countingEvaluate = (raw) => {
+      evaluateCalls += 1;
+      return evaluateRecords(raw);
+    };
+    const { calls, promise } = runGenerator([a75Like, a75Like], countingEvaluate);
+    await assert.rejects(promise, (error) => {
+      assert.ok(error instanceof GenerationError);
+      assert.equal(error.code, "format_invalid");
+      assert.equal(error.metrics?.repairAttempted, true);
+      assert.equal(error.metrics?.repairSucceeded, false);
+      return true;
+    });
+    assert.equal(calls.length, 2, "one first call and one repair call only");
+    assert.equal(evaluateCalls, 0, "unparseable JSON never reaches full state validation");
+    const repairMessages = calls[1];
+    const repairUser = repairMessages[repairMessages.length - 1].content;
+    const formatBlock = repairUser.split("Format errors:")[1].split("Previous reply:")[0];
+    assert.ok(formatBlock.includes("json.not_json"), formatBlock);
+    assert.ok(formatBlock.includes(parserMessage), formatBlock);
+    assert.ok(formatBlock.includes(positionText), formatBlock);
+    assert.equal(formatBlock.includes("The response is not a JSON object."), false, formatBlock);
+    assert.ok(repairUser.includes("Previous reply:\n" + a75Like.slice(0, 500)));
+  }
+
+  // A75 first attempt followed by valid repair returns to the normal validated result.
+  {
+    let evaluateCalls = 0;
+    const countingEvaluate = (raw) => {
+      evaluateCalls += 1;
+      return evaluateRecords(raw);
+    };
+    const { calls, promise } = runGenerator([a75Like, validText], countingEvaluate);
+    const outcome = await promise;
+    assert.equal(outcome.result.recap, "The gate opens.");
+    assert.equal(outcome.metrics.repairAttempted, true);
+    assert.equal(outcome.metrics.repairSucceeded, true);
+    assert.equal(calls.length, 2);
+    assert.equal(evaluateCalls, 1);
+  }
+
+  // Non-syntax failures and long parser messages stay bounded.
+  assert.deepEqual(extractJsonObject(""), { ok: false, code: "empty" });
+  assert.deepEqual(extractJsonObject("[]"), { ok: false, code: "not_object" });
+  const huge = extractJsonObject(`{"${"x".repeat(5000)}`);
+  assert.equal(huge.ok, false);
+  assert.ok(huge.detail.length <= 200);
 });
