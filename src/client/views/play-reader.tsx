@@ -97,12 +97,17 @@ import {
   writeLineReadMark,
   writeVisitStateForCampaign,
 } from "../storage.ts";
-import { LOOK_PREFS_STORAGE_KEY, ideasToggleResult, type LookPreferences } from "../preferences.ts";
+import { LOOK_PREFS_STORAGE_KEY, type LookPreferences } from "../preferences.ts";
 import { useReducedMotion } from "../use-motion.ts";
 import {
+  HINTS_STORAGE_KEY,
+  chooseCheckHintFocusTarget,
   evaluateHintState,
+  hintChapterCountForPages,
   hintTargetKeys,
   hintViewFor,
+  parseHintBrowserState,
+  planHintStorageEvent,
   retireHintInState,
   sameHintState,
   type HintBrowserState,
@@ -622,6 +627,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     return () => clearInstantRollTimer();
   }, [latestInstantHeadTurnId, campaignId, clearInstantRollTimer]);
 
+  // Enabling reduced motion mid-roll clears the pending timer and reveals at
+  // once (host setting or Look On switched during rolling). Same reveal path as
+  // starting Roll under reduced motion: stored order, announcement, no server calls.
+  useEffect(() => {
+    if (!reducedMotion || instantRollingTurnId === null) return;
+    clearInstantRollTimer();
+    finishInstantReveal(instantRollingTurnId);
+  }, [reducedMotion, instantRollingTurnId, clearInstantRollTimer, finishInstantReveal]);
+
   if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
   useEffect(() => {
     if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
@@ -802,11 +816,35 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [hintState, setHintState] = useState<HintBrowserState>(() => readHintBrowserState());
   const hintStateRef = useRef<HintBrowserState>(hintState);
   const retireHint = useCallback((id: HintId) => {
-    const next = retireHintInState(hintStateRef.current, id);
-    if (sameHintState(next, hintStateRef.current)) return;
-    hintStateRef.current = next;
-    writeHintBrowserState(next);
-    setHintState(next);
+    const candidate = retireHintInState(hintStateRef.current, id);
+    // writeHintBrowserState re-reads stored state and unions retiredIds before writing.
+    const merged = writeHintBrowserState(candidate);
+    hintStateRef.current = merged;
+    setHintState(merged);
+  }, []);
+
+  // Cross-tab storage events union retirements into local state/ref immediately
+  // and adopt canonical stored claims. If a stale external write erased a local
+  // retirement, repair storage through the monotonic writer; converged tabs skip
+  // setItem so listeners never ping-pong writes.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== HINTS_STORAGE_KEY) return;
+      const external =
+        event.key === HINTS_STORAGE_KEY ? parseHintBrowserState(event.newValue) : readHintBrowserState();
+      const plan = planHintStorageEvent(hintStateRef.current, external);
+      if (!sameHintState(plan.next, hintStateRef.current)) {
+        hintStateRef.current = plan.next;
+        setHintState(plan.next);
+      }
+      if (plan.repairStorage) {
+        const persisted = writeHintBrowserState(plan.next);
+        hintStateRef.current = persisted;
+        setHintState(persisted);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   // Refs for scroll/slim bar/check placement.
@@ -1171,6 +1209,43 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     measureReadMarks,
   ]);
 
+  // Staged instant reveal framing: when the concealed staged card unfolds into
+  // roll result + prose, its DOM height grows well beyond the card and the Roll
+  // button unmounts. Pin the live tail to the bottom (never touching focus or
+  // modal state) and re-measure scroll/read marks after layout so the revealed
+  // Turn is read and an immediate reload does not show a false Welcome back
+  // "written while you were away" card over the revealed result.
+  const prevStagedFrameRef = useRef<{ id: string | null; staged: boolean }>({ id: null, staged: false });
+  useEffect(() => {
+    const prev = prevStagedFrameRef.current;
+    prevStagedFrameRef.current = { id: latestInstantHeadTurnId, staged: isHeadInstantStaged };
+    if (
+      !prev.staged ||
+      isHeadInstantStaged ||
+      prev.id === null ||
+      prev.id !== latestInstantHeadTurnId ||
+      !isLiveView ||
+      campaignTab !== "play"
+    ) {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+      measureScrollState();
+      measureReadMarks();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [
+    isHeadInstantStaged,
+    latestInstantHeadTurnId,
+    isLiveView,
+    campaignTab,
+    measureScrollState,
+    measureReadMarks,
+  ]);
+
   // Result and chapter announcements from stored reader data. Runs after the
   // commit refresh and reader fetch settle, so it follows the generic "Turn
   // finished." status message and lands in the single polite live region.
@@ -1292,9 +1367,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     openDrawer({ kind: "person", turnId, personId }, trigger);
   };
 
-  // Ideas open state is per-head React state starting collapsed (CP4/CP5
-  // semantics). Only an explicit Ideas summary click or the Look Ideas control
-  // changes ideasHidden. Scroll never opens/closes Ideas or writes ideasHidden.
+  // Ideas panel open state is per-head React state starting collapsed (CP4/CP5
+  // semantics). The Look ideasHidden preference controls whether the Ideas
+  // summary button is on the writing bar: Shown restores it collapsed, Hidden
+  // removes it. Only explicit clicks write it. Scroll never writes it.
   const [ideasOpen, setIdeasOpen] = useState(false);
   const [ideasHeadTurnId, setIdeasHeadTurnId] = useState<string | null>(headTurnId);
   if (ideasHeadTurnId !== headTurnId) {
@@ -1305,6 +1381,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     isLiveView &&
     liveActionReady &&
     !isHeadInstantStaged &&
+    !lookPrefs.ideasHidden &&
     headTurnView !== null &&
     ideasControlVisible({ turnKind: headTurnView.kind, pendingCheckPresent: pendingCheck !== null });
   const headIdeas = headTurnView ? ideaChips(headTurnView.suggestions) : [];
@@ -1312,13 +1389,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const patchLookPrefs = useCallback((patch: Partial<LookPreferences>) => {
     const next = patchLookPreferences(patch);
     setLookPrefs(next);
-    if (patch.ideasHidden === true) setIdeasOpen(false);
+    if (typeof patch.ideasHidden === "boolean") setIdeasOpen(false);
   }, []);
 
   const handleIdeasToggleClick = () => {
-    const result = ideasToggleResult(ideasOpen);
-    setIdeasOpen(result.open);
-    patchLookPrefs({ ideasHidden: result.ideasHidden });
+    setIdeasOpen((value) => !value);
   };
   const recordsFailure = headTurnView ? recordsFailureNotice(headTurnView.notices) : null;
   const recordsCorrectionTab = recordsCorrectionTarget(headTurnView?.stateAfter);
@@ -1692,6 +1767,18 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () => allTurns.reduce((count, turn) => count + (turn.kind === "act" ? 1 : 0), 0),
     [allTurns],
   );
+  // Conceal the staged instant Turn from scene-run counting and suppress all
+  // hint claiming/display while staged. First hint on this Turn can claim only
+  // after Roll reveal completes.
+  const sceneRunCountForHints = useMemo(() => {
+    if (!currentPage) return 0;
+    const turns =
+      isHeadInstantStaged && latestInstantHeadTurnId
+        ? currentPage.turns.filter((entry) => entry.id !== latestInstantHeadTurnId)
+        : currentPage.turns;
+    return placeRunsForTurns(turns).length;
+  }, [currentPage, isHeadInstantStaged, latestInstantHeadTurnId]);
+  const chapterCountForHints = useMemo(() => hintChapterCountForPages(pages), [pages]);
   const hintContext = useMemo<HintContext>(() => {
     const isPlayTabNow = campaignTab === "play";
     const isLiveNow = isLiveView;
@@ -1703,7 +1790,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       isPlayTab: isPlayTabNow,
       isLiveView: isLiveNow,
       slotTurnId:
-        isPlayTabNow && isLiveNow && liveActionReady && !readerLoading && headTurnId !== null
+        isPlayTabNow &&
+        isLiveNow &&
+        !isHeadInstantStaged &&
+        liveActionReady &&
+        !readerLoading &&
+        headTurnId !== null
           ? headTurnId
           : null,
       overlayOpen: drawerOpen || lightboxOpen || returnCardOpen,
@@ -1713,11 +1805,20 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       canWriteNow: Boolean(liveActionReady && !composerLocked && !sending && !actJobActive),
       composerBarVisible,
       composerInputVisible: composerBarVisible && pendingCheck === null,
+      dockStripVisible: Boolean(
+        isPhoneLayout &&
+        isLiveNow &&
+        liveActionReady &&
+        currentPage !== null &&
+        !pendingCheck &&
+        !phoneDockOpen,
+      ),
       hereBarVisible: composerBarVisible,
+      mastHereVisible: Boolean(isPlayTabNow && sceneBarTurn !== null),
       ideasControlAvailable: showIdeas,
       playerActCount,
-      sceneRunCount: railPlaces.length,
-      chapterCount: Math.max(pages.length + (hasOlderUnloaded ? 1 : 0), livePage?.chapter ?? 1),
+      sceneRunCount: sceneRunCountForHints,
+      chapterCount: chapterCountForHints,
       ideasOpen,
       ideasAuto: false,
       awayFromBottom,
@@ -1735,36 +1836,37 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     awayFromBottom,
     campaignTab,
     composerLocked,
+    chapterCountForHints,
+    currentPage,
     dockChapterClosed,
     drawerOpen,
-    hasOlderUnloaded,
     headTurnId,
     ideasOpen,
+    isHeadInstantStaged,
     latestReaderTurn,
     isLiveView,
     isPhoneLayout,
     isWideRail,
     lightboxOpen,
     liveActionReady,
-    livePage?.chapter,
     lookPrefs.hints,
-    pages.length,
     pendingCheck,
     phoneDockOpen,
     playerActCount,
-    railPlaces.length,
+    sceneRunCountForHints,
     readerLoading,
     resolutionJobActive,
     returnCardOpen,
+    sceneBarTurn,
     sending,
     showIdeas,
   ]);
   const hintEval = useMemo(() => evaluateHintState(hintState, hintContext), [hintContext, hintState]);
   useEffect(() => {
     if (sameHintState(hintEval.state, hintState)) return;
-    hintStateRef.current = hintEval.state;
-    writeHintBrowserState(hintEval.state);
-    setHintState(hintEval.state);
+    const merged = writeHintBrowserState(hintEval.state);
+    hintStateRef.current = merged;
+    setHintState(merged);
   }, [hintEval.state, hintState]);
 
   const visibleHintId = hintEval.visibleHintId;
@@ -1779,19 +1881,86 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const dismissHint = (id: HintId) => {
     retireHint(id);
     requestAnimationFrame(() => {
+      // Focus a target only when it is visible and non-inert; otherwise fall back
+      // to the story scroller so focus never drops to body or a hidden control.
+      const focusOrScroller = (target: HTMLElement | null) => {
+        if (canReceiveFocus(target)) {
+          target.focus({ preventScroll: true });
+          const rootNode = target.getRootNode();
+          const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
+          if (active === target) return;
+        }
+        if (canReceiveFocus(scrollRef.current)) {
+          scrollRef.current.focus({ preventScroll: true });
+        }
+      };
+
+      // Uses the same inline-button visibility measurement as measureScrollState
+      // (limitBottom above dock, Roll and Back off both in scroller), so a clipped
+      // inline Roll is never focused on a short phone even if its own rect exists.
+      const resolveCheckTarget = (): HTMLElement | null => {
+        const scroller = scrollRef.current;
+        const rollBtn = checkRollButtonRef.current;
+        const dockTop =
+          dockRef.current?.getBoundingClientRect().top ?? scroller?.getBoundingClientRect().bottom;
+        let inlineButtonsVisible = false;
+        if (scroller && rollBtn && !resolutionJobActive) {
+          const sr = scroller.getBoundingClientRect();
+          const limitBottom = Math.min(sr.bottom, dockTop ?? sr.bottom);
+          const btnVisibleInScroller = (el: Element | null | undefined) => {
+            if (!el || !canReceiveFocus(el as HTMLElement)) return false;
+            const br = el.getBoundingClientRect();
+            return br.height > 0 && br.top >= sr.top - 0.5 && br.bottom <= limitBottom + 0.5;
+          };
+          const backOffBtn = checkPanelRef.current?.querySelector('[data-testid="check-back-off"]');
+          inlineButtonsVisible =
+            btnVisibleInScroller(rollBtn) && (!backOffBtn || btnVisibleInScroller(backOffBtn));
+        }
+        const rootNode = scroller?.getRootNode();
+        const slimRoll =
+          rootNode instanceof ShadowRoot
+            ? rootNode.querySelector<HTMLButtonElement>('[data-testid="slim-check-roll"]')
+            : typeof document !== "undefined"
+              ? document.querySelector<HTMLButtonElement>('[data-testid="slim-check-roll"]')
+              : null;
+        const slimAvailable = Boolean(
+          slimRoll &&
+          !slimRoll.disabled &&
+          canReceiveFocus(slimRoll) &&
+          slimRoll.getBoundingClientRect().top >= -0.5 &&
+          slimRoll.getBoundingClientRect().bottom <= window.innerHeight + 0.5,
+        );
+        const choice = chooseCheckHintFocusTarget({
+          inlineVisible: inlineButtonsVisible,
+          slimAvailable,
+        });
+        if (choice === "slim" && slimRoll && canReceiveFocus(slimRoll)) return slimRoll;
+        if (choice === "inline" && rollBtn && canReceiveFocus(rollBtn)) return rollBtn;
+        return scrollRef.current;
+      };
+
+      if (isPhoneLayout) {
+        // Never focus the composer textarea on a phone dismiss: focusing it
+        // would pop the virtual keyboard. Use the Write strip (when tucked) or
+        // the story scroller, and a visible Roll target for the check hint.
+        const phoneTarget =
+          id === "check"
+            ? resolveCheckTarget()
+            : canReceiveFocus(stripWriteRef.current)
+              ? stripWriteRef.current
+              : scrollRef.current;
+        focusOrScroller(phoneTarget);
+        return;
+      }
       const fallback =
         id === "check"
-          ? checkRollButtonRef.current
+          ? resolveCheckTarget()
           : id === "turn" || id === "ideas"
             ? textareaRef.current
             : id === "here"
               ? hereBarRef.current
               : null;
-      if (canReceiveFocus(fallback)) {
-        (fallback as HTMLElement).focus({ preventScroll: true });
-        return;
-      }
-      if (canReceiveFocus(scrollRef.current)) scrollRef.current?.focus({ preventScroll: true });
+      focusOrScroller(fallback);
     });
   };
 
@@ -3141,7 +3310,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           {isPlayTab && sceneBarTurn ? (
             <button
               type="button"
-              className="campaign-btn"
+              className={`campaign-btn${hintTargets.has("masthead-here") ? " hint-point" : ""}`}
               aria-haspopup="dialog"
               title="Open Here & Now"
               data-testid="masthead-here-button"
@@ -3554,6 +3723,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 if (!isPhoneLayout) return;
                 const target = event.target;
                 if (!(target instanceof HTMLElement) || target.closest(".dock-strip")) return;
+                // Focusing a dock hint's Got it button never expands the phone dock
+                // or moves the target mid-tap. Only the write strip opens the dock.
+                if (target.closest(".hint-slot")) return;
                 if (target.closest(".composer-region")) setPhoneDockOpen(true);
               }}
             >
@@ -3562,7 +3734,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   <div className="dock-strip">
                     <button
                       type="button"
-                      className="strip-write"
+                      className={`strip-write${hintTargets.has("dock-strip") ? " hint-point" : ""}`}
                       data-testid="dock-strip-write"
                       disabled={!liveActionReady}
                       ref={stripWriteRef}

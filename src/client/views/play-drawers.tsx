@@ -466,8 +466,8 @@ export function LookDrawerBody({
           onSelect={(value) => onChange({ ideasHidden: value === "hidden" })}
         />
         <p className="look-hint">
-          Saved when you click Ideas above the box. Ideas start collapsed on each new turn, and scrolling
-          never changes this setting.
+          Shown restores the Ideas button above the box, collapsed. Hidden removes that button from the
+          writing bar on this device. Only these buttons change this setting.
         </p>
       </fieldset>
 

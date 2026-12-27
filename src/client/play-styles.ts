@@ -992,7 +992,9 @@ export const PLAY_STYLES = `
     .play-ui .return-recaps .recap-btn { padding: 6px 2px; }
   }
 
-  /* CP6 Look preferences: scoped to shadow root, rem units follow host root text */
+  /* CP6 Look preferences and first-time hints: base rules before media overrides
+     so phone rules always win. Check hint rides inside hinge-zone (z-index 31)
+     above the quiet-table scrim (z-index 30) with an opaque raised background. */
   .play-ui .look-intro { margin: 0 0 16px; color: var(--muted); font: 0.7353rem/1.5 var(--sans); }
   .play-ui .look-sample { margin: 10px 0 0; color: var(--ink); font: 400 1.12rem/1.5 var(--serif); }
   .play-ui .look-hint.dim { color: var(--faint); margin-top: 4px; }
@@ -1000,23 +1002,8 @@ export const PLAY_STYLES = `
   .play-ui[data-text-size="large"] .say-line { font-size: 1.2353rem; }
   .play-ui[data-text-size="large"] .check-inline .check-stake { font-size: 1.4706rem; }
   .play-ui[data-text-size="large"] .look-sample { font-size: 1.2353rem; }
-  @media (max-width: 860px) {
-    .play-ui[data-text-size="large"] .prose { font-size: 1.1765rem; line-height: 1.72; }
-    .play-ui[data-text-size="large"] .say-line { font-size: 1.1176rem; }
-    .play-ui .first-note { padding: 7px 10px 8px; gap: 2px; }
-    .play-ui .first-note-text { font-size: 0.7059rem; line-height: 1.4; }
-  }
-  @media (max-width: 860px) and (max-height: 760px) {
-    .play-ui[data-text-size="large"] .check-inline .check-stake { font-size: 1.0588rem; }
-    .play-ui .first-note { padding: 6px 10px 7px; }
-    .play-ui .first-note-text { font-size: 0.6765rem; line-height: 1.38; }
-    .play-ui button.first-note-ok { min-height: 30px; padding: 2px; }
-    .play-ui .first-note.in-stream { margin-bottom: 6px; }
-  }
 
-  /* CP6 first-time hints: check hint rides inside hinge-zone (z-index 31) above
-     the quiet-table scrim (z-index 30). Opaque raised background, full opacity. */
-  .play-ui .hint-slot { margin: 0 0 6px; }
+  .play-ui .hint-slot { max-height: 30vh; overflow-y: auto; overscroll-behavior: contain; margin: 0 0 6px; }
   .play-ui .first-note {
     position: relative; z-index: 31;
     display: grid; gap: 4px;
@@ -1036,6 +1023,31 @@ export const PLAY_STYLES = `
   }
   .play-ui button.first-note-ok:hover { color: var(--ink); }
   .play-ui .hint-point { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: var(--r); }
+
+  @media (max-width: 860px) {
+    .play-ui[data-text-size="large"] .prose { font-size: 1.1765rem; line-height: 1.72; }
+    .play-ui[data-text-size="large"] .say-line { font-size: 1.1176rem; }
+    .play-ui .first-note { padding: 7px 10px 8px; gap: 2px; }
+    .play-ui .first-note-text { font-size: 0.7059rem; line-height: 1.4; }
+    .play-ui button.first-note-ok { min-height: 44px; }
+  }
+  @media (max-width: 860px) and (max-height: 760px) {
+    .play-ui[data-text-size="large"] .check-inline .check-stake { font-size: 1.0588rem; }
+    .play-ui .first-note { padding: 8px 10px 6px; gap: 1px; }
+    .play-ui .first-note-text { font-size: 0.7059rem; line-height: 1.3; }
+    .play-ui button.first-note-ok { min-height: 44px; margin-top: -4px; }
+    .play-ui .first-note.in-stream { margin-bottom: 4px; }
+
+    /* With the first-roll hint above the check on a short phone, keep the hint,
+       odds, stake, rule, cost line, and Roll/Back off controls together (r20). */
+    .play-ui .first-note.in-stream + .check-inline { padding: 8px 12px 9px; }
+    .play-ui .first-note.in-stream + .check-inline .check-kicker { margin-bottom: 2px; }
+    .play-ui .first-note.in-stream + .check-inline .check-heading { margin-bottom: 4px; }
+    .play-ui .first-note.in-stream + .check-inline .check-stake { margin-bottom: 4px; line-height: 1.26; }
+    .play-ui .first-note.in-stream + .check-inline .check-rule { padding: 4px 0; margin-bottom: 4px; }
+    .play-ui .first-note.in-stream + .check-inline .check-natural-note { margin-bottom: 4px; line-height: 1.25; }
+    .play-ui .first-note.in-stream + .check-inline .backoff-cost { margin-bottom: 5px; line-height: 1.3; }
+  }
 
   /* Reduced motion: instant changes, no glides */
   @media (prefers-reduced-motion: reduce) {

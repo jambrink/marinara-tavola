@@ -21,21 +21,22 @@ export const HINT_TABLE = [
     id: "check",
     where: "stream",
     kicker: "Your first roll",
-    text: "The odds and what is at stake are below. Roll to try it, or Back off. The story goes on either way.",
-    forcedText:
-      "This roll cannot be avoided. Check the odds and stake below, then press Roll when you are ready.",
+    text: "Roll to try it, or Back off. The story goes on.",
+    forcedText: "This roll cannot be avoided. Press Roll when ready.",
   },
   {
     id: "turn",
     where: "dock",
     kicker: "Your first turn",
     text: "Write what your character says or does below, pick Say or Do, then press Send. Nothing is sent until you press Send.",
+    narrowText: "Tap Write below to open the box. Type what your character says or does, then press Send.",
   },
   {
     id: "here",
     where: "dock",
     kicker: "Here & Now",
     text: "Here & Now above the box shows the place, the time, and who is with you. Open it for details and notes.",
+    narrowText: "The title and place bar at the top opens Here & Now. Tap it for details, people, and notes.",
   },
   {
     id: "scenes",
@@ -131,6 +132,97 @@ export function serializeHintBrowserState(state: HintBrowserState): string {
   });
 }
 
+// Monotonic retirement union in table order. Never shrinks.
+export function unionHintRetiredIds(a: readonly HintId[], b: readonly HintId[]): HintId[] {
+  return HINT_TABLE.map((entry) => entry.id).filter((id) => a.includes(id) || b.includes(id));
+}
+
+// Merge an incoming write against fresh stored state before persisting.
+// retiredIds are always unioned. On the same Turn the already-stored claim keeps
+// its hintId so a stale writer never causes a same-Turn replacement. A null
+// incoming pair never erases a stored pair.
+export function mergeHintBrowserStates(
+  stored: HintBrowserState,
+  incoming: HintBrowserState,
+): HintBrowserState {
+  const retiredIds = unionHintRetiredIds(stored.retiredIds, incoming.retiredIds);
+  if (stored.turnId !== null && stored.hintId !== null && stored.turnId === incoming.turnId) {
+    return normalizeHintState({
+      retiredIds,
+      turnId: stored.turnId,
+      hintId: stored.hintId,
+    });
+  }
+  if (incoming.turnId !== null && incoming.hintId !== null) {
+    return normalizeHintState({
+      retiredIds,
+      turnId: incoming.turnId,
+      hintId: incoming.hintId,
+    });
+  }
+  return normalizeHintState({
+    retiredIds,
+    turnId: stored.turnId,
+    hintId: stored.hintId,
+  });
+}
+
+// Cross-tab storage event merge into local React state: union retirements from
+// the other tab immediately and adopt the stored canonical slot pair (external
+// writes went through mergeHintBrowserStates, so stored slot is canonical).
+export function mergeHintExternalIntoLocal(
+  local: HintBrowserState,
+  external: HintBrowserState,
+): HintBrowserState {
+  const retiredIds = unionHintRetiredIds(local.retiredIds, external.retiredIds);
+  if (external.turnId !== null && external.hintId !== null) {
+    return normalizeHintState({
+      retiredIds,
+      turnId: external.turnId,
+      hintId: external.hintId,
+    });
+  }
+  return normalizeHintState({
+    retiredIds,
+    turnId: local.turnId,
+    hintId: local.hintId,
+  });
+}
+
+// Plan a cross-tab storage event without writing storage directly in the merge
+// helpers. repairStorage is true only when external storage lost a retirement
+// local still holds; callers then persist through writeHintBrowserState (which
+// re-reads and unions again and skips setItem when already equal), so writes
+// strictly grow the finite retired set and converge without ping-pong loops.
+export function planHintStorageEvent(
+  local: HintBrowserState,
+  external: HintBrowserState,
+): { next: HintBrowserState; repairStorage: boolean } {
+  const next = mergeHintExternalIntoLocal(local, external);
+  const repairStorage = local.retiredIds.some((id) => !external.retiredIds.includes(id));
+  return { next, repairStorage };
+}
+
+// Count actual distinct chapter pages/labels only. An older reader cursor within
+// the same chapter never adds a chapter.
+export function hintChapterCountForPages(pages: ReadonlyArray<{ story: number; chapter: number }>): number {
+  const keys = new Set<string>();
+  for (const page of pages) keys.add(`${page.story}:${page.chapter}`);
+  return keys.size;
+}
+
+// Focus choice for a dismissed check hint: slim Roll when inline is clipped,
+// otherwise inline Roll when visible in the scroller, otherwise story scroller.
+export function chooseCheckHintFocusTarget(input: {
+  inlineVisible: boolean;
+  slimAvailable: boolean;
+}): "slim" | "inline" | "scroller" {
+  if (!input.inlineVisible && input.slimAvailable) return "slim";
+  if (input.inlineVisible) return "inline";
+  if (input.slimAvailable) return "slim";
+  return "scroller";
+}
+
 export function sameHintState(a: HintBrowserState, b: HintBrowserState): boolean {
   return (
     a.turnId === b.turnId &&
@@ -152,7 +244,9 @@ export interface HintContext {
   canWriteNow: boolean;
   composerBarVisible: boolean;
   composerInputVisible: boolean;
+  dockStripVisible: boolean;
   hereBarVisible: boolean;
+  mastHereVisible: boolean;
   ideasControlAvailable: boolean;
   playerActCount: number;
   sceneRunCount: number;
@@ -160,10 +254,17 @@ export interface HintContext {
   ideasOpen: boolean;
   ideasAuto: boolean;
   awayFromBottom: boolean;
+  // True when the reader's active article on the live page is an earlier Turn
+  // (not latestReaderTurn). Never true from initial framing or distance alone.
   readingEarlierTurn: boolean;
   wideRail: boolean;
 }
 
+// Relevance rules over React state. Non-check dock hints require canWriteNow so
+// none steals a brand-new Turn's slot during an unsettled phase before a
+// higher-priority hint's conditions settle. turn/scenes/chapters/records also
+// share !readingEarlierTurn so none claims while the reader is viewing an earlier
+// Turn or while activeTurnId is still catching up to a new head.
 function isRelevantUnretired(id: HintId, context: HintContext): boolean {
   if (!context.enabled || !context.isPlayTab || context.overlayOpen) return false;
   switch (id) {
@@ -174,7 +275,7 @@ function isRelevantUnretired(id: HintId, context: HintContext): boolean {
         context.isLiveView &&
         !context.pendingCheck &&
         context.canWriteNow &&
-        context.composerInputVisible &&
+        (context.composerInputVisible || context.dockStripVisible) &&
         !context.readingEarlierTurn &&
         context.playerActCount === 0
       );
@@ -182,8 +283,8 @@ function isRelevantUnretired(id: HintId, context: HintContext): boolean {
       return (
         context.isLiveView &&
         !context.pendingCheck &&
-        context.hereBarVisible &&
-        !context.readingEarlierTurn &&
+        (context.hereBarVisible || context.mastHereVisible) &&
+        context.canWriteNow &&
         context.playerActCount >= 1
       );
     case "scenes":
@@ -203,7 +304,9 @@ function isRelevantUnretired(id: HintId, context: HintContext): boolean {
         context.chapterCount >= 2
       );
     case "records":
-      return context.isLiveView && !context.pendingCheck;
+      return (
+        context.isLiveView && !context.pendingCheck && context.canWriteNow && !context.readingEarlierTurn
+      );
     case "ideas":
       return (
         context.isLiveView &&
@@ -280,7 +383,20 @@ export function hintViewFor(id: HintId, context: HintContext): HintViewModel {
   let text: string = entry.text;
   if (id === "check" && !context.backOffAllowed && "forcedText" in entry && entry.forcedText) {
     text = entry.forcedText;
-  } else if (!context.wideRail && "narrowText" in entry && entry.narrowText) {
+  } else if (
+    (id === "turn" || id === "here") &&
+    (id === "turn" ? !context.composerInputVisible : !context.hereBarVisible) &&
+    "narrowText" in entry &&
+    entry.narrowText
+  ) {
+    text = entry.narrowText;
+  } else if (
+    id !== "turn" &&
+    id !== "here" &&
+    !context.wideRail &&
+    "narrowText" in entry &&
+    entry.narrowText
+  ) {
     text = entry.narrowText;
   }
   return { id: entry.id, where: entry.where, kicker: entry.kicker, text };
@@ -290,7 +406,9 @@ export type HintTargetKey =
   | "check"
   | "composer-input"
   | "composer-send"
+  | "dock-strip"
   | "here-bar"
+  | "masthead-here"
   | "rail"
   | "your-story"
   | "story-so-far"
@@ -303,9 +421,11 @@ export function hintTargetKeys(id: HintId, context: HintContext): HintTargetKey[
     case "check":
       return ["check"];
     case "turn":
-      return ["composer-input", "composer-send"];
+      return !context.composerInputVisible && context.dockStripVisible
+        ? ["dock-strip"]
+        : ["composer-input", "composer-send"];
     case "here":
-      return ["here-bar"];
+      return context.hereBarVisible ? ["here-bar"] : ["masthead-here"];
     case "scenes":
     case "chapters":
       return context.wideRail ? ["rail"] : ["your-story"];

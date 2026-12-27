@@ -125,13 +125,6 @@ export function serializeLookPreferences(prefs: LookPreferences, packageVersion:
   });
 }
 
-// Ideas open state lives in React state per head and starts collapsed, matching
-// CP4/CP5 semantics. Only ideasHidden is durable. The Ideas summary click is the
-// control that flips both. Scroll never changes open state or ideasHidden.
-export function ideasToggleResult(currentOpen: boolean): {
-  open: boolean;
-  ideasHidden: boolean;
-} {
-  const open = !currentOpen;
-  return { open, ideasHidden: !open };
-}
+// Ideas panel open state lives in React state per head and starts collapsed
+// (CP4/CP5 semantics). The Look ideasHidden preference hides or restores the
+// Ideas summary control itself; Look buttons write it on explicit click only.

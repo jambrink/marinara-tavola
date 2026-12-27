@@ -18,7 +18,6 @@ import {
   PAINT_HINT_TEXT,
   defaultLookPreferences,
   defaultPlayNotesForVersion,
-  ideasToggleResult,
   normalizeLookPreferences,
   parseLookPreferences,
   serializeLookPreferences,
@@ -26,16 +25,23 @@ import {
 import {
   HINTS_STORAGE_KEY,
   HINT_TABLE,
+  chooseCheckHintFocusTarget,
   emptyHintState,
   evaluateHintState,
+  hintChapterCountForPages,
   hintTargetKeys,
   hintViewFor,
   isHintRelevant,
+  mergeHintBrowserStates,
+  mergeHintExternalIntoLocal,
   parseHintBrowserState,
+  planHintStorageEvent,
   retireHintInState,
   sameHintState,
   serializeHintBrowserState,
+  unionHintRetiredIds,
 } from "../src/client/hints.ts";
+import { buildChapterPages } from "../src/client/reader/model.ts";
 import {
   patchLookPreferences,
   readHintBrowserState,
@@ -437,60 +443,44 @@ test("motion combinations cover Match Marinara and On only, with live host and d
   assert.equal(motionOptionsBlock.includes('"Off"'), false);
 });
 
-test("Ideas preference changes only on explicit Ideas control click, never on scroll or auto behavior", () => {
+test("Ideas Look preference has an honest summary visibility effect and click-only writes", () => {
   const ls = makeFakeLocalStorage();
   installLocalStorage(ls);
   resetLocalStateMirror();
 
-  // Pure click mapping: opening clears ideasHidden, closing sets ideasHidden.
-  assert.deepEqual(ideasToggleResult(false), { open: true, ideasHidden: false });
-  assert.deepEqual(ideasToggleResult(true), { open: false, ideasHidden: true });
-
-  // Five user-level sequences over persisted device preference.
-  // 1. Default preference is unhidden and a head starts collapsed.
-  assert.equal(readLookPreferences("0.3.0-beta.11").ideasHidden, false);
-  let ideasOpen = false; // per-head initial open state
-  assert.equal(ideasOpen, false, "collapsed by default");
-
-  // 2. Click to open persists ideasHidden false across rereads.
-  const openResult = ideasToggleResult(ideasOpen);
-  ideasOpen = openResult.open;
-  patchLookPreferences({ ideasHidden: openResult.ideasHidden }, "0.3.0-beta.11");
-  assert.equal(ideasOpen, true);
-  assert.equal(readLookPreferences("0.3.0-beta.11").ideasHidden, false);
-
-  // 3. Click to hide persists ideasHidden true; a new head still starts collapsed and preference stays true.
-  const hideResult = ideasToggleResult(ideasOpen);
-  ideasOpen = hideResult.open;
-  patchLookPreferences({ ideasHidden: hideResult.ideasHidden }, "0.3.0-beta.11");
-  assert.equal(ideasOpen, false);
-  assert.equal(readLookPreferences("0.3.0-beta.11").ideasHidden, true, "hide click persists across reread");
-  const newHeadOpen = false;
-  assert.equal(newHeadOpen, false, "new head starts collapsed");
-  assert.equal(
-    readLookPreferences("0.3.0-beta.11").ideasHidden,
-    true,
-    "per-head collapse never writes preference",
-  );
-
-  // 4. Simulated scroll events never touch storage or Ideas preference.
-  const writesBeforeScroll = ls.calls.set;
-  ls.setItem("tavola:read:v1:other", '{"v":1,"lines":{}}'); // unrelated device storage activity
-  assert.equal(ls.calls.set, writesBeforeScroll + 1, "only unrelated write happened");
-  assert.equal(
-    readLookPreferences("0.3.0-beta.11").ideasHidden,
-    true,
-    "preference unchanged by non-click activity",
-  );
-
-  // 5. Click to show clears ideasHidden back to false and persists.
-  const showResult = ideasToggleResult(false);
-  patchLookPreferences({ ideasHidden: showResult.ideasHidden }, "0.3.0-beta.11");
-  assert.equal(showResult.open, true);
-  assert.equal(readLookPreferences("0.3.0-beta.11").ideasHidden, false, "show click clears ideasHidden");
+  // Device-local ideasHidden persists Look button choices only.
+  assert.equal(readLookPreferences("0.3.0-beta.11").ideasHidden, false, "defaults Shown (summary present)");
+  patchLookPreferences({ ideasHidden: true }, "0.3.0-beta.11");
+  assert.equal(readLookPreferences("0.3.0-beta.11").ideasHidden, true, "Hidden persists across reread");
+  patchLookPreferences({ ideasHidden: false }, "0.3.0-beta.11");
+  assert.equal(readLookPreferences("0.3.0-beta.11").ideasHidden, false, "Shown persists across reread");
 
   const readerSource = readSource("../src/client/views/play-reader.tsx");
-  assert.ok(readerSource.includes("handleIdeasToggleClick()"), "summary click uses preference handler");
+  // Look ideasHidden gates the Ideas summary visibility; panel requires summary shown and ideasOpen.
+  assert.ok(readerSource.includes("!lookPrefs.ideasHidden"), "summary rendering gated by ideasHidden");
+  assert.ok(
+    readerSource.includes("{showIdeas && ideasOpen ? ("),
+    "panel renders only when summary shown and open",
+  );
+
+  // Shown restores collapsed; Hidden closes open panel: patchLookPrefs sets ideasOpen false for any boolean ideasHidden.
+  const patchStart = readerSource.indexOf("const patchLookPrefs = useCallback(");
+  const patchEnd = readerSource.indexOf("const handleIdeasToggleClick", patchStart);
+  assert.ok(patchStart >= 0 && patchEnd > patchStart);
+  const patchBlock = readerSource.slice(patchStart, patchEnd);
+  assert.ok(patchBlock.includes('typeof patch.ideasHidden === "boolean"'));
+  assert.ok(patchBlock.includes("setIdeasOpen(false)"), "Look Ideas change always leaves panel collapsed");
+
+  // Summary click toggles panel open state ONLY and never writes ideasHidden.
+  const toggleStart = readerSource.indexOf("const handleIdeasToggleClick = () => {");
+  const toggleEnd = readerSource.indexOf("};", toggleStart) + 2;
+  assert.ok(toggleStart >= 0 && toggleEnd > toggleStart);
+  const toggleBlock = readerSource.slice(toggleStart, toggleEnd);
+  assert.ok(toggleBlock.includes("setIdeasOpen((value) => !value)"));
+  assert.equal(toggleBlock.includes("patchLookPreferences"), false, "summary click never writes ideasHidden");
+  assert.equal(toggleBlock.includes("patchLookPrefs"), false);
+
+  // Scroll never changes Ideas open state or preference.
   const scrollFnStart = readerSource.indexOf("const measureScrollState = useCallback(");
   const scrollFnEnd = readerSource.indexOf("const jumpToTurnOnScreen", scrollFnStart);
   assert.ok(scrollFnStart >= 0 && scrollFnEnd > scrollFnStart);
@@ -506,7 +496,15 @@ test("Ideas preference changes only on explicit Ideas control click, never on sc
     false,
     "scroll handler never writes Look storage",
   );
-  assert.ok(readerSource.includes("ideasToggleResult(ideasOpen)"), "summary click computes toggle result");
+
+  // CP4 summary accessibility and inline position kept.
+  const detailsAt = readerSource.indexOf('<details className="ideas-box" data-testid="ideas"');
+  const summaryAt = readerSource.indexOf('data-testid="ideas-toggle"', detailsAt);
+  assert.ok(detailsAt > 0 && summaryAt > detailsAt);
+  const summaryTagBlock = readerSource.slice(summaryAt, readerSource.indexOf("</summary>", summaryAt));
+  assert.ok(summaryTagBlock.includes('aria-controls="tavola-ideas-panel"'));
+  assert.ok(summaryTagBlock.includes("event.preventDefault()"));
+  assert.ok(summaryTagBlock.includes("handleIdeasToggleClick()"));
 
   const prefSource = readSource("../src/client/preferences.ts");
   assert.equal(prefSource.includes("localStorage.getItem"), false);
@@ -566,8 +564,9 @@ test("hint table order, whitelist storage codec, and exact {retiredIds,turnId,hi
       throw new Error("blocked");
     },
   });
-  writeHintBrowserState({ retiredIds: ["check"], turnId: "t2", hintId: "turn" });
-  assert.deepEqual(readHintBrowserState(), { retiredIds: ["check"], turnId: "t2", hintId: "turn" });
+  const mergedThrowing = writeHintBrowserState({ retiredIds: ["check"], turnId: "t2", hintId: "turn" });
+  assert.ok(mergedThrowing.retiredIds.includes("check") && mergedThrowing.turnId === "t2");
+  assert.deepEqual(readHintBrowserState(), mergedThrowing);
 });
 
 function baseHintContext(overrides = {}) {
@@ -583,7 +582,9 @@ function baseHintContext(overrides = {}) {
     canWriteNow: true,
     composerBarVisible: true,
     composerInputVisible: true,
+    dockStripVisible: false,
     hereBarVisible: true,
+    mastHereVisible: false,
     ideasControlAvailable: true,
     playerActCount: 0,
     sceneRunCount: 1,
@@ -614,6 +615,18 @@ test("hints relevance rules follow approved triggers over React state", () => {
   assert.equal(forcedView.text.includes("Back off"), false, "forced check hint never offers Back off");
   assert.equal(isHintRelevant("check", [], { ...checkCtx, checkResolving: true }), false);
   assert.equal(isHintRelevant("check", [], { ...checkCtx, isLiveView: false }), false);
+  // Compact one-line check hint bodies on short phones (Got it sits on kicker row).
+  assert.ok(forcedView.text.length <= 52, `forced check hint concise: ${forcedView.text}`);
+  const allowedCheckView = hintViewFor(
+    "check",
+    baseHintContext({ backOffAllowed: true, pendingCheck: true }),
+  );
+  assert.ok(allowedCheckView.text.length <= 52, `allowed check hint concise: ${allowedCheckView.text}`);
+  const hintCardSource = readSource("../src/client/views/hints.tsx");
+  const headAt = hintCardSource.indexOf('className="first-note-head"');
+  const okAt = hintCardSource.indexOf('className="first-note-ok"', headAt);
+  const textPAt = hintCardSource.indexOf('className="first-note-text"', headAt);
+  assert.ok(headAt >= 0 && headAt < okAt && okAt < textPAt, "Got it renders on kicker row before body");
 
   // here waits for at least one player act and is mutually exclusive with turn.
   const earlyHere = baseHintContext({ playerActCount: 0 });
@@ -644,17 +657,99 @@ test("hints relevance rules follow approved triggers over React state", () => {
   assert.equal(isHintRelevant("ideas", [], baseHintContext({ ideasOpen: true, ideasAuto: true })), false);
   assert.equal(isHintRelevant("ideas", [], baseHintContext({ ideasOpen: true, ideasAuto: false })), true);
 
-  // readingEarlierTurn hides turn/here even on a single Turn scrolled to its top,
-  // and reading follows awayFromBottom and hides immediately on scroll back.
-  const readingUp = baseHintContext({ readingEarlierTurn: true, awayFromBottom: false });
-  assert.equal(isHintRelevant("turn", [], readingUp), false);
+  // Initial framing distance from bottom alone never hides turn on the opening
+  // Turn; readingEarlierTurn (active earlier article) hides turn/scenes/chapters.
+  assert.equal(isHintRelevant("turn", [], baseHintContext({ awayFromBottom: true })), true);
+  assert.equal(isHintRelevant("turn", [], baseHintContext({ readingEarlierTurn: true })), false);
+  assert.equal(isHintRelevant("here", [], baseHintContext({ playerActCount: 2, canWriteNow: true })), true);
   assert.equal(
-    isHintRelevant("here", [], baseHintContext({ readingEarlierTurn: true, playerActCount: 2 })),
+    isHintRelevant("here", [], baseHintContext({ playerActCount: 2, canWriteNow: false })),
     false,
+    "Here & Now hint hides during job/wait phase",
   );
+  // No turn/here/scenes/chapters/records/ideas hint may steal a fresh Turn's slot
+  // before canWriteNow settles; reading follows awayFromBottom/readingEarlierTurn.
+  for (const id of ["turn", "here", "scenes", "chapters", "records", "ideas"]) {
+    assert.equal(
+      isHintRelevant(
+        id,
+        [],
+        baseHintContext({
+          canWriteNow: false,
+          playerActCount: 2,
+          sceneRunCount: 3,
+          chapterCount: 3,
+          ideasOpen: true,
+          awayFromBottom: false,
+          readingEarlierTurn: false,
+        }),
+      ),
+      false,
+      `${id} hint never claims an unsettled Turn slot`,
+    );
+  }
   const away = baseHintContext({ awayFromBottom: true, wideRail: false });
   assert.equal(isHintRelevant("reading", [], away), true);
   assert.equal(isHintRelevant("reading", [], { ...away, awayFromBottom: false }), false);
+});
+
+test("phone tucked dock never starves first-turn hint and points at real visible controls", () => {
+  const tuckedCtx = baseHintContext({
+    composerBarVisible: false,
+    composerInputVisible: false,
+    hereBarVisible: false,
+    dockStripVisible: true,
+    mastHereVisible: true,
+    slotTurnId: "opening-turn",
+  });
+  assert.equal(isHintRelevant("records", [], tuckedCtx), true, "records would otherwise claim tucked Turn");
+  assert.equal(isHintRelevant("turn", [], tuckedCtx), true, "turn hint relevant while dock tucked");
+
+  // Fresh 390x700 opening Turn: turn takes the slot ahead of records, with strip target and narrow copy.
+  let res = evaluateHintState(emptyHintState(), tuckedCtx);
+  assert.equal(res.visibleHintId, "turn", "first-turn hint claims opening Turn instead of records");
+  assert.deepEqual(res.state, { retiredIds: [], turnId: "opening-turn", hintId: "turn" });
+  assert.deepEqual(hintTargetKeys("turn", tuckedCtx), ["dock-strip"], "points at dock-strip Write target");
+  const stripCopy = hintViewFor("turn", tuckedCtx).text;
+  assert.ok(stripCopy.includes("Write"), "narrow copy names the Write strip target");
+
+  // Player taps Write to expand dock: same claimed hint follows to visible composer input, no replacement.
+  const expandedCtx = baseHintContext({
+    slotTurnId: "opening-turn",
+    composerBarVisible: true,
+    composerInputVisible: true,
+    dockStripVisible: false,
+  });
+  res = evaluateHintState(res.state, expandedCtx);
+  assert.equal(res.visibleHintId, "turn", "same hint stays on same Turn after dock expands");
+  assert.deepEqual(hintTargetKeys("turn", expandedCtx), ["composer-input", "composer-send"]);
+
+  // Use (Send) retires turn permanently so after first Send it never nags later Turns.
+  const retiredAfterUse = retireHintInState(res.state, "turn");
+  res = evaluateHintState(retiredAfterUse, { ...expandedCtx, slotTurnId: "turn-2", playerActCount: 1 });
+  assert.notEqual(res.visibleHintId, "turn", "turn hint never returns after first action on later Turns");
+
+  // When neither input nor strip is visible (neither shown), turn is not relevant.
+  assert.equal(
+    isHintRelevant("turn", [], { ...tuckedCtx, dockStripVisible: false, composerInputVisible: false }),
+    false,
+  );
+
+  // Here & Now is reachable on tucked phone via masthead Here & Now target once player has acted.
+  const hereTucked = baseHintContext({
+    playerActCount: 1,
+    hereBarVisible: false,
+    mastHereVisible: true,
+    composerBarVisible: false,
+  });
+  assert.equal(isHintRelevant("here", [], hereTucked), true, "here relevant via visible masthead button");
+  assert.deepEqual(hintTargetKeys("here", hereTucked), ["masthead-here"]);
+  assert.ok(hintViewFor("here", hereTucked).text.includes("top"), "masthead narrow copy names top bar");
+  assert.equal(
+    isHintRelevant("here", [], { ...hereTucked, mastHereVisible: false }),
+    false,
+    "here hides if neither bar nor masthead control visible",
+  );
 });
 
 test("hints: first relevant hint takes a Turn, at most one per Turn, irrelevance hides with no replacement", () => {
@@ -767,6 +862,38 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   assert.equal(readerSource.includes("resetHintsBtn"), false);
   assert.ok(readerSource.includes("useReducedMotion(lookPrefs.motion)"));
   assert.ok(readerSource.includes("overlayOpen: drawerOpen || lightboxOpen || returnCardOpen"));
+  // Staged instant hints: staged instant suppresses hint claiming/display and scene count.
+  assert.ok(readerSource.includes("!isHeadInstantStaged &&\n        liveActionReady"));
+  assert.ok(readerSource.includes("entry.id !== latestInstantHeadTurnId"));
+  assert.ok(
+    readerSource.includes("// Staged instant reveal framing:"),
+    "staged reveal reframes revealed Turn in scroller without stealing modal focus",
+  );
+
+  // Cross-tab hint storage: monotonic storage merge before writes and storage event sync.
+  const retireBlock = readerSource.slice(
+    readerSource.indexOf("const retireHint = useCallback("),
+    readerSource.indexOf("// Cross-tab storage events"),
+  );
+  assert.ok(retireBlock.includes("writeHintBrowserState(candidate)"));
+  assert.ok(readerSource.includes("planHintStorageEvent(hintStateRef.current, external)"));
+  const storageMergeSrc = readSource("../src/client/storage.ts");
+  assert.ok(storageMergeSrc.includes("mergeHintBrowserStates(stored, state)"));
+
+  // Mid-roll reduced motion: reduced motion enabled mid-roll clears timer and reveals now.
+  const midRollStart = readerSource.indexOf("if (!reducedMotion || instantRollingTurnId === null) return;");
+  assert.ok(midRollStart > 0);
+  const midRollBlock = readerSource.slice(midRollStart - 30, midRollStart + 220);
+  assert.ok(midRollBlock.includes("clearInstantRollTimer()"));
+  assert.ok(midRollBlock.includes("finishInstantReveal(instantRollingTurnId)"));
+  assert.ok(
+    midRollBlock.indexOf("clearInstantRollTimer()") <
+      midRollBlock.indexOf("finishInstantReveal(instantRollingTurnId)"),
+  );
+
+  // Chapter count hints: chapter count from distinct chapter pages only, never cursor +1.
+  assert.ok(readerSource.includes("chapterCount: chapterCountForHints"));
+  assert.equal(readerSource.includes("hasOlderUnloaded ? 1 : 0"), false);
   assert.ok(readerSource.includes("!drawerOpen && !lightboxOpen && !focusInsideRoot"));
   assert.ok(readerSource.includes("canReceiveFocus(focusTarget)"));
 
@@ -808,9 +935,37 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   assert.ok(historySource.includes("<TurnNotesControl"));
   assert.equal(historySource.includes("playNotes"), false, "History Turn notes unchanged by Look");
 
-  // Reduced motion CSS covers dice/page/reader/art/modal under .play-ui.reduce-motion.
+  // Dismissing dock hints on phones focuses strip or scroller, never textarea keyboard.
+  const dismissStart = readerSource.indexOf("const dismissHint = (id: HintId) => {");
+  const dismissEnd = readerSource.indexOf("const handleSendAction", dismissStart);
+  assert.ok(dismissStart >= 0 && dismissEnd > dismissStart);
+  const dismissBlock = readerSource.slice(dismissStart, dismissEnd);
+  const phoneBranchStart = dismissBlock.indexOf("if (isPhoneLayout) {");
+  const phoneBranchEnd = dismissBlock.indexOf("return;", phoneBranchStart);
+  assert.ok(phoneBranchStart >= 0 && phoneBranchEnd > phoneBranchStart);
+  const phoneBranch = dismissBlock.slice(phoneBranchStart, phoneBranchEnd);
+  assert.equal(phoneBranch.includes("textareaRef"), false, "phone dismiss branch never focuses textarea");
+  assert.ok(phoneBranch.includes("stripWriteRef") && phoneBranch.includes("scrollRef"));
+  assert.ok(
+    readerSource.includes('if (target.closest(".hint-slot")) return;'),
+    "focusing dock hint never auto-expands phone dock mid-tap",
+  );
+
+  // Reduced motion CSS and CP6 hint CSS cascade/bounds pins.
   const stylesSource = readSource("../src/client/play-styles.ts");
   assert.ok(stylesSource.includes(".play-ui.reduce-motion *"));
+  assert.ok(
+    stylesSource.includes(
+      ".play-ui .hint-slot { max-height: 30vh; overflow-y: auto; overscroll-behavior: contain;",
+    ),
+    "r20 hint-slot max-height/overflow/overscroll ported",
+  );
+  const baseOkMin = stylesSource.indexOf("min-height: 32px;");
+  const phoneOk44 = stylesSource.indexOf("min-height: 44px;");
+  assert.ok(baseOkMin > 0 && phoneOk44 > baseOkMin, "44px phone Got it override follows base 32px rule");
+  const shortMediaAt = stylesSource.indexOf("@media (max-width: 860px) and (max-height: 760px)");
+  assert.ok(shortMediaAt > phoneOk44, "short-phone compact overrides come after phone 44px rule and base");
+  assert.ok(stylesSource.includes(".play-ui .first-note.in-stream + .check-inline"));
   assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(stylesSource), false, "no px font sizes in play styles");
   assert.equal(/font:\s*[^;{}]*\dpx/u.test(stylesSource), false, "no px font shorthand in play styles");
 
@@ -830,4 +985,248 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
     "typescript",
   ]);
   assert.ok(PAINT_HINT_TEXT.off.length > 0);
+});
+
+test("Staged instant hints suppress all hint claiming/display and scene counting, allows scene hint after reveal", () => {
+  const beforeStaged = { retiredIds: ["turn", "here"], turnId: "prev-turn", hintId: "records" };
+  // Scene hint would be first relevant IF sceneRunCount were 2; staged suppresses it.
+  const stagedCtx = baseHintContext({
+    slotTurnId: null, // play-reader passes null slotTurnId while isHeadInstantStaged
+    sceneRunCount: 1, // sceneRunCountForHints also excludes concealed instant Turn's new place
+    pendingCheck: false,
+    playerActCount: 2,
+    canWriteNow: true,
+  });
+  const r1 = evaluateHintState(beforeStaged, stagedCtx);
+  assert.equal(r1.visibleHintId, null, "nothing displays while staged, even previously claimed hint");
+  assert.deepEqual(r1.state, beforeStaged, "no Turn claim written while staged");
+
+  const emptyR = evaluateHintState(
+    { retiredIds: ["turn", "here"], turnId: null, hintId: null },
+    { ...stagedCtx, sceneRunCount: 2 },
+  );
+  assert.equal(emptyR.visibleHintId, null, "scene hint never discloses new place before Roll");
+  assert.deepEqual(emptyR.state, {
+    retiredIds: ["turn", "here"],
+    turnId: null,
+    hintId: null,
+  });
+
+  // After Roll reveal (slotTurnId = revealed Turn ID, sceneRunCount = 2 from revealed turns) scene hint claims.
+  const revealedCtx = { ...stagedCtx, slotTurnId: "instant-turn", sceneRunCount: 2 };
+  const r2 = evaluateHintState(emptyR.state, revealedCtx);
+  assert.equal(r2.visibleHintId, "scenes", "first relevant scene hint appears after Roll reveal");
+  assert.equal(r2.state.turnId, "instant-turn", "claim recorded on revealed Turn ID after Roll");
+  assert.equal(r2.state.hintId, "scenes");
+});
+
+test("Check hint focus target chooses slim when inline clipped, else inline or scroller", () => {
+  assert.equal(chooseCheckHintFocusTarget({ inlineVisible: false, slimAvailable: true }), "slim");
+  assert.equal(chooseCheckHintFocusTarget({ inlineVisible: true, slimAvailable: true }), "inline");
+  assert.equal(chooseCheckHintFocusTarget({ inlineVisible: true, slimAvailable: false }), "inline");
+  assert.equal(chooseCheckHintFocusTarget({ inlineVisible: false, slimAvailable: false }), "scroller");
+});
+
+test("Hint writes union retiredIds against fresh storage and keep same-Turn claims coherent", () => {
+  const ls = makeFakeLocalStorage();
+  installLocalStorage(ls);
+  resetLocalStateMirror();
+
+  const tabAInitial = readHintBrowserState(); // stale snapshot {retiredIds:[], turnId:null, hintId:null}
+  const tabBClaimed = writeHintBrowserState({ retiredIds: [], turnId: "T1", hintId: "turn" });
+  assert.deepEqual(tabBClaimed, { retiredIds: [], turnId: "T1", hintId: "turn" });
+
+  // Stale Tab A retires "turn": must preserve Tab B's T1 claim and add "turn" to retiredIds.
+  const tabAWrite = writeHintBrowserState(retireHintInState(tabAInitial, "turn"));
+  assert.deepEqual(tabAWrite, { retiredIds: ["turn"], turnId: "T1", hintId: "turn" });
+  assert.deepEqual(readHintBrowserState(), tabAWrite);
+
+  // Stale whole-object write with empty retiredIds and competing hintId on same Turn cannot undo retirement or replace claim.
+  const staleBlind = writeHintBrowserState({ retiredIds: [], turnId: "T1", hintId: "records" });
+  assert.deepEqual(staleBlind, { retiredIds: ["turn"], turnId: "T1", hintId: "turn" });
+
+  // Another stale write with different turnId still unions retiredIds so "turn" never un-retires.
+  const otherTurnStale = writeHintBrowserState({ retiredIds: [], turnId: "T0-old", hintId: "records" });
+  assert.ok(
+    otherTurnStale.retiredIds.includes("turn"),
+    "retiredIds monotonic across differing turnId writes",
+  );
+
+  // Storage event merge adopts canonical stored slot and unions retirements.
+  const local = { retiredIds: ["turn"], turnId: "T1", hintId: "turn" };
+  const mergedLocal = mergeHintExternalIntoLocal(local, {
+    retiredIds: ["here"],
+    turnId: "T1",
+    hintId: "records",
+  });
+  assert.deepEqual(mergedLocal, { retiredIds: ["turn", "here"], turnId: "T1", hintId: "records" });
+  assert.deepEqual(
+    mergeHintExternalIntoLocal(mergedLocal, {
+      retiredIds: ["turn", "here"],
+      turnId: "T1",
+      hintId: "records",
+    }),
+    mergedLocal,
+    "repeating storage event is idempotent",
+  );
+
+  // Storage event planner repairs storage ONLY when external lost local retirements.
+  const noRepair = planHintStorageEvent(
+    { retiredIds: ["turn"], turnId: "T1", hintId: "turn" },
+    { retiredIds: ["turn"], turnId: "T1", hintId: "turn" },
+  );
+  assert.equal(noRepair.repairStorage, false);
+  assert.deepEqual(noRepair.next, { retiredIds: ["turn"], turnId: "T1", hintId: "turn" });
+
+  const needsRepair = planHintStorageEvent(
+    { retiredIds: ["turn"], turnId: "T1", hintId: "turn" },
+    { retiredIds: [], turnId: "T1", hintId: "turn" },
+  );
+  assert.equal(needsRepair.repairStorage, true, "stale external missing local retirement triggers repair");
+  assert.deepEqual(needsRepair.next.retiredIds, ["turn"]);
+
+  // Pure helpers union in stable table order.
+  assert.deepEqual(unionHintRetiredIds(["ideas", "turn"], ["here", "turn"]), ["turn", "here", "ideas"]);
+  assert.deepEqual(
+    mergeHintBrowserStates(
+      { retiredIds: ["check"], turnId: "T1", hintId: "turn" },
+      { retiredIds: [], turnId: "T1", hintId: "here" },
+    ),
+    { retiredIds: ["check"], turnId: "T1", hintId: "turn" },
+  );
+
+  // Identical write is a storage no-op (no redundant setItem).
+  const callsBefore = ls.calls.set;
+  writeHintBrowserState(otherTurnStale);
+  assert.equal(ls.calls.set, callsBefore, "converged write skips setItem");
+});
+
+test("Simulated two-tab storage-event loops converge in finite steps with zero ping-pong", () => {
+  const shared = makeFakeLocalStorage();
+  installLocalStorage(shared);
+  resetLocalStateMirror();
+
+  try {
+    const initial = { retiredIds: [], turnId: "T1", hintId: "turn" };
+    shared.setItem(HINTS_STORAGE_KEY, serializeHintBrowserState(initial));
+    const tabs = [
+      { state: parseHintBrowserState(shared.getItem(HINTS_STORAGE_KEY)) },
+      { state: parseHintBrowserState(shared.getItem(HINTS_STORAGE_KEY)) },
+    ];
+
+    // Deliver real-shaped storage events to every other tab until no tab writes.
+    // Every write goes through writeHintBrowserState against shared localStorage.
+    const deliverEventToOthers = (sourceIdx) => {
+      const queue = tabs.map((_, i) => i).filter((i) => i !== sourceIdx);
+      let repairs = 0;
+      while (queue.length > 0) {
+        const idx = queue.shift();
+        const external = parseHintBrowserState(shared.getItem(HINTS_STORAGE_KEY));
+        const local = tabs[idx].state;
+        const plan = planHintStorageEvent(local, external);
+        tabs[idx].state = plan.next;
+        if (plan.repairStorage) {
+          const beforeRaw = shared.getItem(HINTS_STORAGE_KEY);
+          tabs[idx].state = writeHintBrowserState(plan.next);
+          repairs += 1;
+          assert.ok(repairs <= 16, "storage repair loop bounded and terminates");
+          const afterRaw = shared.getItem(HINTS_STORAGE_KEY);
+          if (afterRaw !== beforeRaw) {
+            for (let other = 0; other < tabs.length; other += 1) {
+              if (other !== idx && !queue.includes(other)) queue.push(other);
+            }
+          }
+        }
+      }
+    };
+
+    // 1. Tab A retires "turn" via monotonic writer -> Tab B syncs from event.
+    tabs[0].state = writeHintBrowserState(retireHintInState(tabs[0].state, "turn"));
+    deliverEventToOthers(0);
+
+    // 2. Tab B blind stale setItem with empty retiredIds -> Tab A repairs storage.
+    shared.setItem(
+      HINTS_STORAGE_KEY,
+      serializeHintBrowserState({ retiredIds: [], turnId: "T1", hintId: "turn" }),
+    );
+    deliverEventToOthers(1);
+
+    // 3. Tab B retires "here" via monotonic writer while local hintState still holds old slot.
+    tabs[1].state = writeHintBrowserState(retireHintInState(tabs[1].state, "here"));
+    deliverEventToOthers(1);
+
+    // 4. Tab A blind stale claim of "records" on same Turn with empty retiredIds.
+    shared.setItem(
+      HINTS_STORAGE_KEY,
+      serializeHintBrowserState({ retiredIds: [], turnId: "T1", hintId: "records" }),
+    );
+    deliverEventToOthers(0);
+
+    const finalStored = parseHintBrowserState(shared.getItem(HINTS_STORAGE_KEY));
+    assert.deepEqual(finalStored.retiredIds, ["turn", "here"], "retiredIds never un-retire across tabs");
+    for (const tab of tabs) {
+      assert.deepEqual(tab.state, finalStored, "all tabs converge to canonical stored state");
+    }
+
+    // 5. Final converged write does not even touch storage (no ping-pong setItem).
+    const callsBefore = shared.calls.set;
+    writeHintBrowserState(tabs[0].state);
+    assert.equal(shared.calls.set, callsBefore);
+  } finally {
+    resetLocalStateMirror();
+  }
+});
+
+test("More chunks of Chapter 1 never trigger Chapters hint; real distinct chapters do", () => {
+  const mkTurn = (i, chapter, card = null) => ({
+    id: `turn-${i}`,
+    chapterCard: card,
+    story: { number: 1, chapter, chapters: 2 },
+  });
+  const ch1Turns = Array.from({ length: 40 }, (_, i) => mkTurn(i + 1, 1));
+  const chunksNewestFirst = [
+    { tipTurnId: ch1Turns.at(-1).id, turns: ch1Turns.slice(25), before: null },
+    { tipTurnId: ch1Turns[24].id, turns: ch1Turns.slice(0, 25), before: "older-cursor-ch1" },
+  ];
+  const pagesCh1 = buildChapterPages(chunksNewestFirst);
+  assert.equal(pagesCh1.length, 1, "40 Turns in Chapter 1 form one chapter page");
+  const countCh1 = hintChapterCountForPages(pagesCh1);
+  assert.equal(countCh1, 1);
+  assert.equal(
+    isHintRelevant("chapters", [], baseHintContext({ chapterCount: countCh1, canWriteNow: true })),
+    false,
+    "older reader cursor inside Chapter 1 does not enable chapters hint",
+  );
+  // Non-contiguous repeated labels also count once via distinct key set.
+  assert.equal(
+    hintChapterCountForPages([
+      { story: 1, chapter: 1 },
+      { story: 1, chapter: 1 },
+    ]),
+    1,
+  );
+
+  const card = {
+    story: 1,
+    storyChapter: 1,
+    chapter: 1,
+    title: "Story 1 · Chapter 1",
+    storyEnd: false,
+    choice: null,
+    recaps: [],
+  };
+  const mixed = [
+    ...Array.from({ length: 20 }, (_, i) => mkTurn(i + 1, 1)),
+    mkTurn(21, 1, card),
+    ...Array.from({ length: 10 }, (_, i) => mkTurn(22 + i, 2)),
+  ];
+  const pagesTwo = buildChapterPages([{ tipTurnId: "turn-31", turns: mixed, before: null }]);
+  assert.equal(pagesTwo.length, 2);
+  const countTwo = hintChapterCountForPages(pagesTwo);
+  assert.equal(countTwo, 2);
+  assert.equal(
+    isHintRelevant("chapters", [], baseHintContext({ chapterCount: countTwo, canWriteNow: true })),
+    true,
+    "actual second chapter enables chapters hint",
+  );
 });

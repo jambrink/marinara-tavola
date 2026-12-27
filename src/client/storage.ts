@@ -8,6 +8,7 @@ import {
 } from "./preferences.ts";
 import {
   HINTS_STORAGE_KEY,
+  mergeHintBrowserStates,
   parseHintBrowserState,
   serializeHintBrowserState,
   type HintBrowserState,
@@ -357,6 +358,14 @@ export function readHintBrowserState(): HintBrowserState {
   return parseHintBrowserState(readMirroredLocalValue(HINTS_STORAGE_KEY));
 }
 
-export function writeHintBrowserState(state: HintBrowserState): void {
-  writeMirroredLocalValue(HINTS_STORAGE_KEY, serializeHintBrowserState(state));
+// Monotonic write: always re-read the latest stored hint state and union
+// retiredIds before writing (claim and retirement writes alike). Returns the
+// merged state actually persisted so callers can sync React state/ref.
+export function writeHintBrowserState(state: HintBrowserState): HintBrowserState {
+  const raw = readMirroredLocalValue(HINTS_STORAGE_KEY);
+  const stored = parseHintBrowserState(raw);
+  const merged = mergeHintBrowserStates(stored, state);
+  const nextRaw = serializeHintBrowserState(merged);
+  if (nextRaw !== raw) writeMirroredLocalValue(HINTS_STORAGE_KEY, nextRaw);
+  return merged;
 }
