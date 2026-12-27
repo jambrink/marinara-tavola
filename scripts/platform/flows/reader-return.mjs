@@ -1,5 +1,6 @@
 ﻿import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import { SCRIPTED_MARKERS } from "../scripted-provider.mjs";
@@ -178,6 +179,82 @@ export async function runReaderReturnStep(ctx) {
   const readMarkFromStorage = async (lineIdValue) => {
     const state = await localJson(`tavola:read:v1:${campaignId}`);
     return state?.lines?.[lineIdValue] ?? null;
+  };
+
+  // No-spoiler rule for an unread latest live Turn: masthead, dock text and
+  // aria-label, and opened Here & Now from both controls use read material only.
+  const assertHereNowSafeEverywhere = async (label, { unreadTurnId, expectedAnchorTurnId, forbidden }) => {
+    const mastheadText = (await element.locator(".masthead").textContent()) ?? "";
+    const dockBtn = element.locator('[data-testid="here-now-bar"]');
+    const dockText = (await dockBtn.textContent()) ?? "";
+    const dockAria = (await dockBtn.getAttribute("aria-label")) ?? "";
+    const dockAllText = (await element.locator(".play-ui .dock").textContent()) ?? "";
+    for (const bad of forbidden) {
+      assert.equal(mastheadText.includes(bad), false, `${label}: masthead hides ${bad}`);
+      assert.equal(dockText.includes(bad), false, `${label}: dock text hides ${bad}`);
+      assert.equal(dockAria.includes(bad), false, `${label}: dock aria-label hides ${bad}`);
+      assert.equal(dockAllText.includes(bad), false, `${label}: full dock text hides ${bad}`);
+    }
+    for (const triggerTestId of ["masthead-here-button", "here-now-bar"]) {
+      if (triggerTestId === "here-now-bar") {
+        const dockClass = (await element.locator(".play-ui .dock").getAttribute("class")) ?? "";
+        if (dockClass.includes("tucked")) {
+          await element.locator('[data-testid="dock-strip-write"]').click();
+          await delay(150);
+        }
+      }
+      await element.locator(`[data-testid="${triggerTestId}"]`).click();
+      await element.locator('[data-testid="here-now-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+      const panel = element.locator('[data-testid="here-now-panel"]');
+      const panelTurnId = await panel.getAttribute("data-turn-id");
+      const panelText = (await panel.textContent()) ?? "";
+      assert.notEqual(
+        panelTurnId,
+        unreadTurnId,
+        `${label}: Here & Now never keys to unread Turn via ${triggerTestId}`,
+      );
+      if (expectedAnchorTurnId) {
+        assert.equal(
+          panelTurnId,
+          expectedAnchorTurnId,
+          `${label}: Here & Now keys to last read anchor via ${triggerTestId}`,
+        );
+      }
+      for (const bad of forbidden) {
+        assert.equal(
+          panelText.includes(bad),
+          false,
+          `${label}: opened Here & Now via ${triggerTestId} hides ${bad}`,
+        );
+      }
+      await page.keyboard.press("Escape");
+      await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+    }
+  };
+
+  const assertTargetArticleInViewport = async (targetTurnId, label) => {
+    const box = await element.evaluate((host, turnIdValue) => {
+      const root = host.shadowRoot;
+      const sc = root?.querySelector('[data-testid="story-scroll"]');
+      const art = root?.querySelector(`article[data-turn-id="${turnIdValue}"]`);
+      if (!sc || !art) return null;
+      const sr = sc.getBoundingClientRect();
+      const ar = art.getBoundingClientRect();
+      const visibleHeight = Math.max(0, Math.min(ar.bottom, sr.bottom) - Math.max(ar.top, sr.top));
+      return {
+        srTop: sr.top,
+        srBottom: sr.bottom,
+        artTop: ar.top,
+        artBottom: ar.bottom,
+        artHeight: ar.height,
+        inside:
+          ar.top >= sr.top - 4 &&
+          ar.top <= sr.top + (sr.bottom - sr.top) * 0.35 &&
+          visibleHeight >= Math.min(ar.height, sr.bottom - sr.top) * 0.95,
+      };
+    }, targetTurnId);
+    assert.ok(box, `${label}: target article and story scroller exist`);
+    assert.ok(box.inside, `${label}: target article inside scroller viewport: ${JSON.stringify(box)}`);
   };
 
   const openCp5Campaign = async () => {
@@ -380,6 +457,39 @@ export async function runReaderReturnStep(ctx) {
     assert.equal(await element.locator('[data-testid="find-input"]').inputValue(), "");
     assert.equal(await element.locator('[data-testid="story-so-far-panel"]').isVisible(), true);
 
+    // Find Escape-to-clear stops propagation so host window listeners never also act.
+    await element.locator('[data-testid="find-input"]').fill("Wenna");
+    await page.evaluate(() => {
+      window.__hostEscapeSeen = 0;
+      window.__hostEscapeListener = (event) => {
+        if (event.key === "Escape") window.__hostEscapeSeen += 1;
+      };
+      window.addEventListener("keydown", window.__hostEscapeListener, false);
+    });
+    try {
+      await element.locator('[data-testid="find-input"]').focus();
+      await page.keyboard.press("Escape");
+      await waitForCondition(
+        async () => (await element.locator('[data-testid="find-input"]').inputValue()) === "",
+        5_000,
+        "Find Escape cleared non-empty query",
+      );
+      assert.equal(
+        await page.evaluate(() => window.__hostEscapeSeen),
+        0,
+        "consumed Find Escape never reaches host window listener",
+      );
+      assert.equal(await element.locator('[data-testid="story-so-far-panel"]').isVisible(), true);
+    } finally {
+      await page.evaluate(() => {
+        if (window.__hostEscapeListener) {
+          window.removeEventListener("keydown", window.__hostEscapeListener, false);
+        }
+        delete window.__hostEscapeListener;
+        delete window.__hostEscapeSeen;
+      });
+    }
+
     await element.locator('[data-testid="find-input"]').fill("Wenna ledger");
     await waitForCondition(
       async () =>
@@ -416,6 +526,55 @@ export async function runReaderReturnStep(ctx) {
       providerCallsBeforeFind,
       "Find search and open made zero model calls",
     );
+    await assertTargetArticleInViewport(wennaAct.turnId, "cross-chapter Find target");
+
+    // Delayed cross-chapter target: fresh main chunks hold only the live page,
+    // and earlier /reader pages are delayed on the network. Find lazy-loads the
+    // archived Wenna Turn, then jumps to it and lands it inside the viewport.
+    await browserProof.reloadTavola(page);
+    await browserProof.waitForTavolaScreen(page);
+    await openCp5Campaign();
+    await ensurePlayForCampaign();
+    assert.equal(await element.locator(`article[data-turn-id="${wennaAct.turnId}"]`).count(), 0);
+    const delayedReaderRouteRe = /\/api\/tavola\/campaigns\/[^/]+\/reader(?:\?.*)?$/u;
+    let delayedEarlierReads = 0;
+    const delayedReaderHandler = async (route) => {
+      const url = new URL(route.request().url());
+      if (route.request().method() === "GET" && url.searchParams.has("before")) {
+        delayedEarlierReads += 1;
+        await delay(350);
+      }
+      await route.continue();
+    };
+    await page.route(delayedReaderRouteRe, delayedReaderHandler);
+    const callsBeforeDelayedFind = provider.totalCalls();
+    try {
+      await element.locator('[data-testid="story-so-far-button"]').click();
+      await element.locator('[data-testid="find-bar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await element.locator('[data-testid="find-input"]').fill("Wenna ledger");
+      await waitForCondition(
+        async () =>
+          (await element.locator(`[data-testid="find-result"][data-turn-id="${wennaAct.turnId}"]`).count()) >
+          0,
+        25_000,
+        "delayed cross-chapter Find locates archived Wenna Turn",
+      );
+      await element.locator(`[data-testid="find-result"][data-turn-id="${wennaAct.turnId}"]`).first().click();
+      await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 20_000 });
+      await element.locator('[data-testid="page-bar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await waitForCondition(
+        async () =>
+          (await element.evaluate((host) => host.shadowRoot?.activeElement?.getAttribute("data-turn-id"))) ===
+          wennaAct.turnId,
+        10_000,
+        "delayed cross-chapter target receives focus after load",
+      );
+      await assertTargetArticleInViewport(wennaAct.turnId, "delayed cross-chapter Find target");
+      assert.ok(delayedEarlierReads > 0, "cross-chapter jump actually requested delayed earlier pages");
+      assert.equal(provider.totalCalls(), callsBeforeDelayedFind, "delayed Find jump made zero model calls");
+    } finally {
+      await page.unroute(delayedReaderRouteRe, delayedReaderHandler);
+    }
 
     // People group and Back restores Find query.
     await element.locator('[data-testid="page-present"]').click();
@@ -573,6 +732,26 @@ export async function runReaderReturnStep(ctx) {
       '[data-testid="welcome-back-card"]',
       '[data-testid="welcome-back-new-turn"]',
     ]);
+
+    // Binding no-spoiler rule: while latest live Turn is unread, masthead, dock
+    // text/aria, and opened Here & Now use last read material, never Corwin or
+    // the unread glasshouse location.
+    await assertHereNowSafeEverywhere("desktop unread return", {
+      unreadTurnId,
+      expectedAnchorTurnId: anchorTurnId,
+      forbidden: [UNREAD_PERSON, UNREAD_LOCATION, UNREAD_RECAP_PHRASE, UNREAD_FACT_PHRASE],
+    });
+
+    // Welcome back Escape listener only handles Escape inside Tavola's host.
+    await card.waitFor({ state: "visible", timeout: 5_000 });
+    await page.evaluate(() => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true }),
+      );
+    });
+    await delay(150);
+    assert.equal(await card.isVisible(), true, "Welcome back ignores Escape dispatched outside Tavola host");
+    assert.equal(await card.getAttribute("data-unread"), "true");
 
     // Close compensates scroll and focuses story scroller; persist dismissal.
     const closeDelta = await element.evaluate(async (host) => {
@@ -753,6 +932,28 @@ export async function runReaderReturnStep(ctx) {
       10_000,
       "new line at same head starts with its own empty draft",
     );
+
+    // Fresh line branched at an already-read head: before any scroll, Story so
+    // far shows that read recap unlocked and the jump label is Latest turn.
+    await waitForCondition(
+      async () =>
+        ((await element.locator('[data-testid="latest-turn-button"]').textContent()) ?? "").includes(
+          "Latest turn",
+        ),
+      10_000,
+      "fresh line at read branch head shows Latest turn label before scroll",
+    );
+    await element.locator('[data-testid="story-so-far-button"]').click();
+    await element
+      .locator('[data-testid="story-so-far-panel"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const branchHeadRecapRow = element.locator(
+      `[data-testid="story-so-far-recap"][data-turn-id="${headBeforeRestart}"]`,
+    );
+    await branchHeadRecapRow.waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(await branchHeadRecapRow.getAttribute("data-read"), "true");
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
     const lineBDraft = "Draft only on Second Lantern Line";
     await element.locator('[data-testid="composer-text"]').fill(lineBDraft);
@@ -1024,6 +1225,265 @@ export async function runReaderReturnStep(ctx) {
     );
     await element.locator('[data-testid="composer-text"]').fill("");
 
+    // --- Draft survives a no-model correction that creates a new head Turn ---
+    const detailBeforeCorrDraft = await readCampaignDetail(ctx, campaignId);
+    const lineIdBeforeCorr = detailBeforeCorrDraft.progress?.activeLineId ?? null;
+    assert.ok(lineIdBeforeCorr);
+    const headBeforeCorrDraft = detailBeforeCorrDraft.progress?.headTurnId;
+    assert.ok(headBeforeCorrDraft);
+    await scrollStoryTo("bottom");
+    await waitForCondition(
+      async () => (await readMarkFromStorage(lineIdBeforeCorr))?.turnId === headBeforeCorrDraft,
+      10_000,
+      "current head marked read before correction draft carry",
+    );
+    const corrDraftText = "Draft that rides across a no-model correction";
+    await element.locator('[data-testid="composer-kind-do"]').check();
+    await element.locator('[data-testid="composer-text"]').fill(corrDraftText);
+    await waitForCondition(
+      async () => {
+        const map = await localJson(`tavola:drafts:v1:${campaignId}`);
+        return Boolean(map?.entries?.some((entry) => entry.text === corrDraftText));
+      },
+      10_000,
+      "correction draft persisted at pre-correction head slot",
+    );
+    await browserProof.openCampaignTab(page, "people");
+    const npcCorrDetails = element.locator('[data-testid="correction-details-npc-1"]');
+    await npcCorrDetails.locator("summary").click();
+    const npcSummaryField = element.locator('[data-testid="correction-field-npc-1-summary"]');
+    await npcSummaryField.waitFor({ state: "visible", timeout: 10_000 });
+    const prevSummaryValue = await npcSummaryField.inputValue();
+    await npcSummaryField.fill(`${prevSummaryValue} [draft carry proof]`);
+    const corrPostPromise = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "POST" &&
+        /\/api\/tavola\/campaigns\/[^/]+\/corrections$/u.test(new URL(candidate.url()).pathname),
+      { timeout: 20_000 },
+    );
+    void corrPostPromise.catch(() => undefined);
+    await element.locator('[data-testid="correction-save-npc-1"]').click();
+    const corrPostResp = await corrPostPromise;
+    assert.equal(corrPostResp.status(), 200, `no-model correction POST status: ${corrPostResp.status()}`);
+    const corrBody = await corrPostResp.json();
+    assert.equal(corrBody.status, "committed");
+    const corrTurnId = corrBody.turnId;
+    assert.ok(corrTurnId && corrTurnId !== headBeforeCorrDraft, "correction created a new head Turn id");
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) => d.progress?.headTurnId === corrTurnId && d.progress?.inflightJobId === null,
+      "correction head committed",
+      20_000,
+    );
+    await browserProof.openCampaignTab(page, "play");
+    await waitForCondition(
+      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+      15_000,
+      "reader ready after correction head",
+    );
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="composer-text"]').inputValue()) === corrDraftText,
+      10_000,
+      "draft text survives in composer across no-model correction",
+    );
+    assert.equal(
+      await element.locator('[data-testid="composer-kind-do"]').isChecked(),
+      true,
+      "draft kind survives across no-model correction",
+    );
+    await waitForCondition(
+      async () => {
+        const map = await localJson(`tavola:drafts:v1:${campaignId}`);
+        const lineKey = lineIdBeforeCorr ?? "unlisted";
+        const entries = map?.entries ?? [];
+        return (
+          entries.some(
+            (e) => e.lineKey === lineKey && e.headTurnId === corrTurnId && e.text === corrDraftText,
+          ) && !entries.some((e) => e.lineKey === lineKey && e.headTurnId === headBeforeCorrDraft)
+        );
+      },
+      10_000,
+      "stored draft moved to correction head slot and old slot removed on this line only",
+    );
+    assert.equal(
+      (await localJson(`tavola:drafts:v1:${campaignId}`))?.entries?.some(
+        (e) => e.lineKey !== lineIdBeforeCorr && e.text === corrDraftText,
+      ) ?? false,
+      false,
+      "carried correction draft never crosses onto another line",
+    );
+    // Second (stacked) no-model correction: scene location change on World tab.
+    // Draft must carry again to the new correction head, and Story so far, Find,
+    // and Welcome back must use the corrected scene projection on base Turn id.
+    const CORR_LOCATION = "Corrected Brass Lantern Hall";
+    await browserProof.openCampaignTab(page, "world");
+    const sceneCorrDetails = element.locator('[data-testid="correction-details-scene"]');
+    await sceneCorrDetails.locator("summary").click();
+    const sceneLocField = element.locator('[data-testid="correction-field-scene-location"]');
+    await sceneLocField.waitFor({ state: "visible", timeout: 10_000 });
+    await sceneLocField.fill(CORR_LOCATION);
+    const corrPost2Promise = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "POST" &&
+        /\/api\/tavola\/campaigns\/[^/]+\/corrections$/u.test(new URL(candidate.url()).pathname),
+      { timeout: 20_000 },
+    );
+    void corrPost2Promise.catch(() => undefined);
+    await element.locator('[data-testid="correction-save-scene"]').click();
+    const corrPost2Resp = await corrPost2Promise;
+    assert.equal(corrPost2Resp.status(), 200, `scene correction POST status: ${corrPost2Resp.status()}`);
+    const corr2Body = await corrPost2Resp.json();
+    const corrTurn2Id = corr2Body.turnId;
+    assert.ok(corrTurn2Id && corrTurn2Id !== corrTurnId);
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) => d.progress?.headTurnId === corrTurn2Id && d.progress?.inflightJobId === null,
+      "second correction head committed",
+      20_000,
+    );
+    await browserProof.openCampaignTab(page, "play");
+    await waitForCondition(
+      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+      15_000,
+      "reader ready after second correction head",
+    );
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="composer-text"]').inputValue()) === corrDraftText,
+      10_000,
+      "draft survives stacked second no-model correction in composer",
+    );
+    await waitForCondition(
+      async () => {
+        const entries = (await localJson(`tavola:drafts:v1:${campaignId}`))?.entries ?? [];
+        const lineKey = lineIdBeforeCorr ?? "unlisted";
+        return (
+          entries.some(
+            (e) => e.lineKey === lineKey && e.headTurnId === corrTurn2Id && e.text === corrDraftText,
+          ) &&
+          !entries.some(
+            (e) =>
+              e.lineKey === lineKey && (e.headTurnId === headBeforeCorrDraft || e.headTurnId === corrTurnId),
+          )
+        );
+      },
+      10_000,
+      "stacked correction moved stored draft to newest correction head and removed older slots",
+    );
+
+    await element.locator('[data-testid="story-so-far-button"]').click();
+    await element
+      .locator('[data-testid="story-so-far-panel"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const baseReadRow = element.locator(
+      `[data-testid="story-so-far-recap"][data-turn-id="${headBeforeCorrDraft}"]`,
+    );
+    await baseReadRow.waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(await baseReadRow.getAttribute("data-read"), "true");
+    assert.ok(
+      ((await baseReadRow.locator(".recap-meta").textContent()) ?? "").includes(CORR_LOCATION),
+      "Story so far row meta shows corrected location for base story Turn",
+    );
+    await element.locator('[data-testid="find-input"]').fill(CORR_LOCATION);
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="find-result"]').count()) > 0,
+      10_000,
+      "Find matches corrected location projection on read base Turn",
+    );
+    assert.equal(
+      (await element.locator(`[data-testid="find-result"][data-turn-id="${headBeforeCorrDraft}"]`).count()) >
+        0,
+      true,
+      "Find result keys to base Turn id after correction",
+    );
+    await element.locator('[data-testid="find-clear"]').click();
+    await element
+      .locator('[data-testid="welcome-back-open-button"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    await element.locator('[data-testid="welcome-back-open-button"]').click();
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+    await card.waitFor({ state: "visible", timeout: 10_000 });
+    await element.locator('[data-testid="welcome-back-draft"]').waitFor({ state: "visible", timeout: 5_000 });
+    assert.ok(
+      ((await element.locator('[data-testid="welcome-back-draft"]').textContent()) ?? "").includes(
+        corrDraftText,
+      ),
+      "Welcome back draft block shows carried draft after stacked corrections",
+    );
+    assert.equal(
+      ((await element.locator("#tavola-return-title").textContent()) ?? "").trim(),
+      CORR_LOCATION,
+      "Welcome back card location uses corrected scene projection",
+    );
+    assert.equal(
+      await card.getAttribute("data-anchor-turn-id"),
+      headBeforeCorrDraft,
+      "Welcome back anchor keeps base story Turn id after correction",
+    );
+    await element.locator('[data-testid="welcome-back-close"]').click();
+    await card.waitFor({ state: "detached", timeout: 5_000 });
+    await element.locator('[data-testid="composer-text"]').fill("");
+
+    // Cross-tab storage event sync: a stale write from another document fires a
+    // real storage event on this page, and in-memory read rows never regress.
+    await element.locator('[data-testid="story-so-far-button"]').click();
+    await element
+      .locator('[data-testid="story-so-far-panel"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const readTrueBeforeExternal = await element
+      .locator('[data-testid="story-so-far-recap"][data-read="true"]')
+      .count();
+    await page.evaluate(() => {
+      window.__storageEventsSeen = 0;
+      window.__storageEventsListener = (event) => {
+        if (event.key && event.key.startsWith("tavola:read:v1:")) window.__storageEventsSeen += 1;
+      };
+      window.addEventListener("storage", window.__storageEventsListener);
+    });
+    const otherPage = await cp5Context.newPage();
+    try {
+      await otherPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await otherPage.evaluate(
+        ({ cid, firstTurn }) => {
+          localStorage.setItem(
+            `tavola:read:v1:${cid}`,
+            JSON.stringify({
+              v: 1,
+              lines: {
+                unlisted: { turnId: firstTurn, storyPoint: 1, ids: [], chainIds: [firstTurn], updatedAt: 1 },
+              },
+            }),
+          );
+        },
+        { cid: campaignId, firstTurn: headBeforeCorrDraft },
+      );
+      await waitForCondition(
+        async () => (await page.evaluate(() => window.__storageEventsSeen ?? 0)) >= 1,
+        10_000,
+        "real cross-document storage event arrived on Play page",
+      );
+      await delay(200);
+      const readTrueAfterExternal = await element
+        .locator('[data-testid="story-so-far-recap"][data-read="true"]')
+        .count();
+      assert.ok(
+        readTrueAfterExternal >= readTrueBeforeExternal,
+        `cross-tab stale write never regresses in-memory read rows (${readTrueBeforeExternal} -> ${readTrueAfterExternal})`,
+      );
+    } finally {
+      await otherPage.close().catch(() => undefined);
+      await page.evaluate(() => {
+        if (window.__storageEventsListener) {
+          window.removeEventListener("storage", window.__storageEventsListener);
+        }
+        delete window.__storageEventsListener;
+        delete window.__storageEventsSeen;
+      });
+    }
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
     // --- Phone states at 390x700 ---
     await page.setViewportSize({ width: 390, height: 700 });
     await delay(300);
@@ -1044,8 +1504,14 @@ export async function runReaderReturnStep(ctx) {
     await page.keyboard.press("Escape");
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
-    const phoneHeadBefore = (await readCampaignDetail(ctx, campaignId)).progress?.headTurnId;
-    const phoneActiveLineId = (await readCampaignDetail(ctx, campaignId)).progress?.activeLineId;
+    const phoneDetailPre = await readCampaignDetail(ctx, campaignId);
+    // Latest story Turn on the reader chain (not a correction Turn, which has no
+    // article in the stream and is never a read-mark frontier).
+    const phoneReaderPre = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
+    assert.equal(phoneReaderPre.status, 200);
+    const phoneHeadBefore = phoneReaderPre.json.turns.at(-1)?.id ?? null;
+    assert.ok(phoneHeadBefore && phoneHeadBefore !== phoneDetailPre.progress?.inflightJobId);
+    const phoneActiveLineId = phoneDetailPre.progress?.activeLineId;
     assert.ok(phoneActiveLineId);
     await scrollStoryTo("bottom");
     await waitForCondition(
@@ -1126,25 +1592,126 @@ export async function runReaderReturnStep(ctx) {
     const phoneCardBox = await card.boundingBox();
     assert.ok(phoneCardBox && phoneCardBox.x >= 0 && phoneCardBox.x + phoneCardBox.width <= 390.5);
     const phoneCardText = (await card.textContent()) ?? "";
-    for (const bad of ["Juniper Vale", "marmalade compass", "Lantern Jetty Phone Pier"]) {
+    const PHONE_UNREAD_PERSON = "Juniper Vale";
+    const PHONE_UNREAD_LOCATION = "Lantern Jetty Phone Pier";
+    const PHONE_UNREAD_RECAP_PHRASE = "marmalade compass";
+    for (const bad of [PHONE_UNREAD_PERSON, PHONE_UNREAD_LOCATION, PHONE_UNREAD_RECAP_PHRASE]) {
       assert.equal(phoneCardText.includes(bad), false, `phone card hides ${bad}`);
     }
-    // Frame card top at scroller top so header and primary actions sit in view.
-    await element.evaluate((host) => {
-      const root = host.shadowRoot;
-      const c = root?.querySelector('[data-testid="welcome-back-card"]');
-      const scroller = root?.querySelector('[data-testid="story-scroll"]');
-      if (c && scroller) {
-        const sr = scroller.getBoundingClientRect();
-        scroller.scrollTop = Math.max(0, scroller.scrollTop + (c.getBoundingClientRect().top - sr.top) - 8);
-      }
+
+    // Phone masthead, dock text/aria, and opened Here & Now never leak unread
+    // person or location while latest live Turn is unread.
+    await assertHereNowSafeEverywhere("phone unread return", {
+      unreadTurnId: phoneUnreadTurnId,
+      expectedAnchorTurnId: phoneHeadBefore,
+      forbidden: [PHONE_UNREAD_PERSON, PHONE_UNREAD_LOCATION, PHONE_UNREAD_RECAP_PHRASE],
     });
+    await card.waitFor({ state: "visible", timeout: 5_000 });
+
+    // Computed evidence: in natural open framing the whole action row and the
+    // read action sit above the 30px dock top fade at 390x700, with no clipping.
+    await delay(250);
+    const phoneReturnGeometry = await element.evaluate((host) => {
+      const root = host.shadowRoot;
+      const sc = root?.querySelector('[data-testid="story-scroll"]');
+      const dock = root?.querySelector(".play-ui .dock");
+      const cardEl = root?.querySelector('[data-testid="welcome-back-card"]');
+      const actions = cardEl?.querySelector(".return-actions");
+      const readBtn = cardEl?.querySelector('[data-testid="welcome-back-read-last"]');
+      if (!sc || !dock || !cardEl || !actions || !readBtn) return { missing: true };
+      const rect = (el) => {
+        const b = el.getBoundingClientRect();
+        return {
+          top: Math.round(b.top * 10) / 10,
+          bottom: Math.round(b.bottom * 10) / 10,
+          left: Math.round(b.left * 10) / 10,
+          right: Math.round(b.right * 10) / 10,
+          width: Math.round(b.width * 10) / 10,
+          height: Math.round(b.height * 10) / 10,
+        };
+      };
+      const dockRect = rect(dock);
+      const fadeH = parseFloat(getComputedStyle(dock, "::before").height || "30") || 30;
+      const fadeTop = dockRect.top - fadeH;
+      const ar = rect(actions);
+      const rr = rect(readBtn);
+      const cr = rect(cardEl);
+      const scRect = rect(sc);
+      const cx = rr.left + rr.width / 2;
+      const cy = rr.top + rr.height / 2;
+      const hit =
+        typeof root.elementFromPoint === "function"
+          ? root.elementFromPoint(cx, cy)
+          : document.elementFromPoint(cx, cy);
+      const hitInCard = Boolean(hit && (hit === readBtn || readBtn.contains(hit)));
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        dockTop: dockRect.top,
+        fadeHeight: fadeH,
+        fadeTop,
+        scrollerTop: scRect.top,
+        scrollerBottom: scRect.bottom,
+        cardTop: cr.top,
+        cardBottom: cr.bottom,
+        actionsBottom: ar.bottom,
+        readTop: rr.top,
+        readBottom: rr.bottom,
+        readHeight: rr.height,
+        readInViewport: rr.top >= 0 && rr.bottom <= window.innerHeight,
+        readClearOfFade: rr.bottom <= fadeTop + 0.5,
+        actionsClearOfFade: ar.bottom <= fadeTop + 0.5,
+        hitInReadButton: hitInCard,
+      };
+    });
+    writeFileSync(
+      path.join(ctx.evidenceDir, "cp5-phone-welcome-back-geometry.json"),
+      JSON.stringify(phoneReturnGeometry, null, 2),
+    );
+    assert.ok(!phoneReturnGeometry.missing, "phone geometry targets present");
+    assert.equal(phoneReturnGeometry.readInViewport, true, "read action inside 390x700 viewport");
+    assert.equal(
+      phoneReturnGeometry.actionsClearOfFade,
+      true,
+      `Welcome back action row sits above bottom fade: ${JSON.stringify(phoneReturnGeometry)}`,
+    );
+    assert.equal(
+      phoneReturnGeometry.readClearOfFade,
+      true,
+      `Read action sits above bottom fade: ${JSON.stringify(phoneReturnGeometry)}`,
+    );
+    assert.equal(
+      phoneReturnGeometry.hitInReadButton,
+      true,
+      `Read action not covered by overlay/fade: ${JSON.stringify(phoneReturnGeometry)}`,
+    );
+
     await capture("cp5-phone-390x700-welcome-back-unread.png", [
       '[data-testid="welcome-back-card"]',
       '[data-testid="welcome-back-new-turn"]',
+      '[data-testid="welcome-back-read-last"]',
     ]);
     await element.locator('[data-testid="welcome-back-close"]').click();
     await card.waitFor({ state: "detached", timeout: 10_000 });
+
+    // Unread phone recap stays locked in Story so far after card dismissal.
+    await element.locator('[data-testid="story-so-far-button"]').click();
+    await element
+      .locator('[data-testid="story-so-far-panel"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const phoneLockedRecap = element.locator(
+      `[data-testid="story-so-far-recap"][data-turn-id="${phoneUnreadTurnId}"]`,
+    );
+    await phoneLockedRecap.waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(await phoneLockedRecap.getAttribute("data-read"), "false");
+    assert.equal(
+      ((await element.locator('[data-testid="story-so-far-panel"]').textContent()) ?? "").includes(
+        "Juniper Vale met you at the phone proof jetty",
+      ),
+      false,
+      "phone Story so far hides unread recap after card dismissal",
+    );
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
     await page.setViewportSize({ width: 1440, height: 900 });
 
     assert.deepEqual(pageErrors, [], `no page errors during CP5 browser proof: ${pageErrors.join("; ")}`);

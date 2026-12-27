@@ -303,6 +303,7 @@ export function CampaignView({
   traits = null,
   locked = false,
   onRefreshHead,
+  onCorrectionCommitted,
   onAnnounce,
 }: {
   campaignId: string;
@@ -316,6 +317,7 @@ export function CampaignView({
   traits?: CampaignTraits | null;
   locked?: boolean;
   onRefreshHead: () => Promise<CampaignDetailResponse | null>;
+  onCorrectionCommitted?: (nextHeadTurnId: string) => Promise<void>;
   onAnnounce: (message: string) => void;
 }) {
   const [plans, setPlans] = useState<TurnPlansView | null>(null);
@@ -583,7 +585,8 @@ export function CampaignView({
       });
       setFormState(recordKey, { busy: false, error: null, message: "Correction saved." });
       onAnnounce("Correction saved.");
-      await onRefreshHead();
+      if (onCorrectionCommitted) await onCorrectionCommitted(result.turnId);
+      else await onRefreshHead();
     } catch (error: unknown) {
       const mapped = toMappedError(error);
       // An unknown result or a network failure keeps the request id, so the next

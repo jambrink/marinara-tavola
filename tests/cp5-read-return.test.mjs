@@ -31,20 +31,34 @@ import {
   findSearchHint,
   findTokensFor,
   highlightSegments,
+  initialBranchLineReadMark,
   instantRollNeedsStaging,
   lastReadIndexOnChain,
+  lastReadTurnExcluding,
+  latestTurnJumpLabel,
   lineKeyForLineId,
+  mergeReadLineMarks,
+  findPartialScopeText,
   parseStoredDraftMap,
+  serializeStoredDraftMap,
   parseStoredReadState,
   parseVisitState,
   readTurnFlagsForChain,
   searchFindPool,
+  selectSceneContextTurn,
   serializeStoredReadState,
   shouldShowWelcomeBack,
+  stepTurnJump,
   storySoFarRecapRows,
   welcomeBackThreadLine,
   INSTANT_REVEAL_STORAGE_KEY,
 } from "../src/client/pure.ts";
+import { escapeEventTargetsHost, handleModalEscapeKey } from "../src/client/ui/modal.ts";
+import {
+  baseTurnsWithLiveCurrentProjection,
+  liveCurrentReaderProjection,
+} from "../src/client/reader/model.ts";
+import { parseStoredActState, serializeActState } from "../src/client/pure.ts";
 import { PROBE_LIMITS } from "../src/core/limits.ts";
 import {
   clearComposerDraftForSlot,
@@ -384,7 +398,12 @@ test("long-campaign read marks stay O(1) in stored size across thousands of turn
   const manyTurns = Array.from({ length: 1200 }, (_, i) =>
     makeTurn(i + 1, { recap: `Shared lantern word number ${i + 1}` }),
   );
-  const fullMark = mark;
+  const fullMark = advanceReadMark(
+    null,
+    manyTurns,
+    manyTurns.map((t) => t.id),
+    2_000,
+  );
   const pool = buildFindPool({
     chainTurns: manyTurns,
     pageTurns: manyTurns.slice(-25),
@@ -894,23 +913,60 @@ test("drafts: keyed by campaign and line/head Turn, never cross lines, bounded, 
 });
 
 test("Retry versus Check again and clear-only-on-commit draft semantics", () => {
-  // Only ordinary Say/Do commit on the matching slot clears the composer text.
-  assert.deepEqual(draftCommitClearPlan({ kind: "say", text: "Hello" }, true), {
-    removeSubmittedDraft: true,
-    clearComposerText: true,
-  });
-  assert.deepEqual(draftCommitClearPlan({ kind: "do", text: "Go" }, false), {
-    removeSubmittedDraft: true,
-    clearComposerText: false,
-  });
-  assert.deepEqual(draftCommitClearPlan({ kind: "roll", checkId: "c1" }, true), {
-    removeSubmittedDraft: false,
-    clearComposerText: false,
-  });
-  assert.deepEqual(draftCommitClearPlan({ kind: "back_off" }, true), {
-    removeSubmittedDraft: false,
-    clearComposerText: false,
-  });
+  // Only ordinary Say/Do commit on the submission slot clears stored draft; visible
+  // composer clears only when slot and kind/text still match submission.
+  assert.deepEqual(
+    draftCommitClearPlan(
+      { kind: "say", text: "Hello" },
+      {
+        submittedSlot: { activeLineId: LINE_A, headTurnId: turnId(1) },
+        storedAtSubmittedSlot: { kind: "say", text: "Hello" },
+        currentLineId: LINE_A,
+        currentHeadTurnId: turnId(1),
+        currentDraft: { kind: "say", text: "Hello" },
+      },
+    ),
+    { removeSubmittedDraft: true, clearComposerText: true },
+  );
+  assert.deepEqual(
+    draftCommitClearPlan(
+      { kind: "do", text: "Go" },
+      {
+        submittedSlot: { activeLineId: LINE_A, headTurnId: turnId(1) },
+        storedAtSubmittedSlot: { kind: "do", text: "Go" },
+        currentLineId: LINE_B,
+        currentHeadTurnId: turnId(1),
+        currentDraft: { kind: "do", text: "Other line draft" },
+      },
+    ),
+    { removeSubmittedDraft: true, clearComposerText: false },
+  );
+  assert.deepEqual(
+    draftCommitClearPlan(
+      { kind: "roll", checkId: "c1" },
+      {
+        submittedSlot: { activeLineId: LINE_A, headTurnId: turnId(1) },
+        storedAtSubmittedSlot: { kind: "do", text: "Go" },
+        currentLineId: LINE_A,
+        currentHeadTurnId: turnId(1),
+        currentDraft: { kind: "do", text: "Go" },
+      },
+    ),
+    { removeSubmittedDraft: false, clearComposerText: false },
+  );
+  assert.deepEqual(
+    draftCommitClearPlan(
+      { kind: "back_off" },
+      {
+        submittedSlot: null,
+        storedAtSubmittedSlot: null,
+        currentLineId: LINE_A,
+        currentHeadTurnId: turnId(1),
+        currentDraft: { kind: "say", text: "Hi" },
+      },
+    ),
+    { removeSubmittedDraft: false, clearComposerText: false },
+  );
 
   // Real start/terminal decisions: unverified asks to confirm (Check again), never a fresh id.
   assert.deepEqual(decideTerminalFailure("publication_unverified"), { action: "confirm" });
@@ -1007,4 +1063,976 @@ test("Play surfaces: Story so far owns Find and recaps, no Play History button, 
   assert.equal(readerSource.includes("useLayoutEffect"), false, "only host-shim React hooks used");
 
   assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(stylesSource), false, "no px font sizes in play styles");
+});
+
+test("unread-return scene context: masthead, dock, and Here & Now use last read Turn or redact, never unread latest", () => {
+  const t1 = makeTurn(1, { location: "Archive Desk" });
+  const t2 = makeTurn(2, { location: "Archive Reading Desk" });
+  const t3 = makeTurn(3, {
+    location: "Thornwick Glasshouse",
+    people: [{ id: "npc:9", known: true, name: "Corwin Larkspur", label: "Corwin Larkspur" }],
+    recap: "Corwin Larkspur lifts the Coral Lantern.",
+  });
+  const chain = [t1, t2, t3];
+  const readMark = { turnId: t2.id, storyPoint: t2.storyPoint, ids: [], updatedAt: 10 };
+  const lastRead = lastReadTurnExcluding(chain, readMark, t3.id);
+  assert.equal(lastRead?.id, t2.id);
+
+  const hiddenLatest = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestLiveTurnHidden: true,
+    preferredTurn: t3,
+    lastReadTurn: lastRead,
+  });
+  assert.equal(hiddenLatest?.id, t2.id, "scene bar uses last read Turn, not unread latest");
+
+  // Even if a caller passes an unread ambient Turn as preferred, hidden latest wins.
+  const hiddenBeatsAmbient = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestLiveTurnHidden: true,
+    preferredTurn: t3,
+    lastReadTurn: t1,
+  });
+  assert.equal(hiddenBeatsAmbient?.id, t1.id);
+
+  // No read Turn yet: safe redaction (null), never the unread latest Turn.
+  const redacted = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestLiveTurnHidden: true,
+    preferredTurn: t3,
+    lastReadTurn: lastReadTurnExcluding(chain, null, t3.id),
+  });
+  assert.equal(redacted, null);
+
+  // Once latest is read, preferred live context (latest) is used again.
+  const readLatest = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestLiveTurnHidden: false,
+    preferredTurn: t3,
+    lastReadTurn: t2,
+  });
+  assert.equal(readLatest?.id, t3.id);
+
+  // Staged instant keeps pre-staged Turn and earlier pages keep page-local Turn.
+  assert.equal(
+    selectSceneContextTurn({
+      isLiveView: true,
+      instantStaged: true,
+      instantPreStagedTurn: t2,
+      latestLiveTurnHidden: true,
+      preferredTurn: t3,
+      lastReadTurn: t2,
+    })?.id,
+    t2.id,
+  );
+  assert.equal(
+    selectSceneContextTurn({
+      isLiveView: false,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      latestLiveTurnHidden: true,
+      preferredTurn: t1,
+      lastReadTurn: t2,
+    })?.id,
+    t1.id,
+  );
+
+  // Unread recaps stay locked in Story so far under that same mark.
+  const rows = storySoFarRecapRows(chain, [t1, t2, t3], readMark, null);
+  assert.equal(rows[1]?.recap, t2.recap);
+  assert.equal(rows[2]?.read, false);
+  assert.equal(rows[2]?.recap, null);
+});
+
+test("fresh line read state before any scroll: seeded branch read prefix vs unread branch point", () => {
+  const t1 = makeTurn(1);
+  const t2 = makeTurn(2);
+  const t3 = makeTurn(3);
+  const t4 = makeTurn(4);
+  const chainAll = [t1, t2, t3, t4];
+
+  // Source line has read Turns 1-4. Branching at read Turn 4 (or earlier read Turn 3)
+  // seeds that contiguous read prefix on the new line without any scroll.
+  const sourceMark = { turnId: t4.id, storyPoint: t4.storyPoint, ids: [], updatedAt: 50 };
+  const seedAtHead = initialBranchLineReadMark({
+    chainTurns: chainAll,
+    sourceReadMark: sourceMark,
+    fromTurnId: t4.id,
+    now: 60,
+  });
+  assert.deepEqual(seedAtHead, {
+    turnId: t4.id,
+    storyPoint: t4.storyPoint,
+    ids: [],
+    chainIds: [t1.id, t2.id, t3.id, t4.id],
+    updatedAt: 60,
+  });
+
+  const newLineChain = [t1, t2, t3, t4];
+  const flagsAtHead = readTurnFlagsForChain(newLineChain, seedAtHead);
+  assert.deepEqual(flagsAtHead, [true, true, true, true]);
+  assert.equal(latestTurnJumpLabel(flagsAtHead[flagsAtHead.length - 1] === true), "Latest turn ↓");
+  const seededRows = storySoFarRecapRows(newLineChain, newLineChain, seedAtHead, null);
+  assert.equal(
+    seededRows.every((row) => row.read && row.recap !== null),
+    true,
+  );
+  const modelAtHead = buildWelcomeBackModel({
+    chainTurns: newLineChain,
+    readMark: seedAtHead,
+    activeLineName: "Branch line",
+    composer: emptyComposerDraft(),
+    composerCanWrite: true,
+  });
+  assert.equal(modelAtHead?.unread, false, "no New turn block when latest Turn is already read");
+
+  const seedAtEarlierRead = initialBranchLineReadMark({
+    chainTurns: chainAll,
+    sourceReadMark: sourceMark,
+    fromTurnId: t3.id,
+    now: 61,
+  });
+  assert.equal(seedAtEarlierRead?.turnId, t3.id);
+  const earlierChain = [t1, t2, t3];
+  assert.equal(
+    storySoFarRecapRows(earlierChain, earlierChain, seedAtEarlierRead, null).every((r) => r.read),
+    true,
+  );
+
+  // Branching at an UNREAD Turn 4 (source read only through Turn 2) never unlocks
+  // Turns 3-4: Story so far locks them and the label is New turn, not Latest turn.
+  const partialSource = { turnId: t2.id, storyPoint: t2.storyPoint, ids: [], updatedAt: 52 };
+  const seedUnreadBranch = initialBranchLineReadMark({
+    chainTurns: chainAll,
+    sourceReadMark: partialSource,
+    fromTurnId: t4.id,
+    now: 62,
+  });
+  assert.equal(seedUnreadBranch?.turnId, t2.id);
+  const unreadRows = storySoFarRecapRows(newLineChain, newLineChain, seedUnreadBranch, null);
+  assert.deepEqual(
+    unreadRows.map((r) => r.read),
+    [true, true, false, false],
+  );
+  assert.equal(unreadRows[2]?.recap, null);
+  assert.equal(unreadRows[3]?.recap, null);
+  const flagsUnreadBranch = readTurnFlagsForChain(newLineChain, seedUnreadBranch);
+  assert.equal(latestTurnJumpLabel(flagsUnreadBranch.at(-1) === true), "New turn ↓");
+  const modelUnread = buildWelcomeBackModel({
+    chainTurns: newLineChain,
+    readMark: seedUnreadBranch,
+    activeLineName: "Branch line",
+    composer: emptyComposerDraft(),
+    composerCanWrite: true,
+  });
+  assert.equal(modelUnread?.unread, true);
+  assert.match(modelUnread?.newTurnLabel ?? "", /^New turn/u);
+
+  // No source read state at all: fresh line has no read anchor and locks recaps.
+  assert.equal(
+    initialBranchLineReadMark({
+      chainTurns: chainAll,
+      sourceReadMark: null,
+      fromTurnId: t2.id,
+    }),
+    null,
+  );
+  assert.equal(
+    storySoFarRecapRows(newLineChain, newLineChain, null, null).every((r) => !r.read && r.recap === null),
+    true,
+  );
+  assert.equal(latestTurnJumpLabel(false), "New turn ↓");
+});
+
+test("draft carry across no-model correction: new head slot keeps draft, old slot cleaned, lines isolated", () => {
+  const storage = installFakeLocalStorage();
+  try {
+    const lineADraft = { kind: "do", text: "Watch the glasshouse door from the steps" };
+    const lineBDraft = { kind: "say", text: "Speak only on the second line" };
+    const lineAOlder = { kind: "say", text: "Older head slot on line A" };
+    saveComposerDraftForSlot(CID, LINE_A, turnId(1), lineADraft, 100);
+    saveComposerDraftForSlot(CID, LINE_B, turnId(1), lineBDraft, 101);
+    saveComposerDraftForSlot(CID, LINE_A, turnId(2), lineAOlder, 102);
+
+    // Same sequence used by handleCorrectionCommitted in play.tsx.
+    const corrHeadId = turnId(50);
+    saveComposerDraftForSlot(CID, LINE_A, corrHeadId, lineADraft, 200);
+    // During refresh the old slot still holds the draft (never flashes empty).
+    assert.deepEqual(readComposerDraftForSlot(CID, LINE_A, turnId(1)), lineADraft);
+    assert.deepEqual(readComposerDraftForSlot(CID, LINE_A, corrHeadId), lineADraft);
+    clearComposerDraftForSlot(CID, LINE_A, turnId(1));
+
+    assert.deepEqual(readComposerDraftForSlot(CID, LINE_A, corrHeadId), lineADraft);
+    assert.equal(readComposerDraftForSlot(CID, LINE_A, turnId(1)), null);
+    assert.deepEqual(readComposerDraftForSlot(CID, LINE_B, turnId(1)), lineBDraft);
+    assert.deepEqual(readComposerDraftForSlot(CID, LINE_A, turnId(2)), lineAOlder);
+  } finally {
+    storage.restore();
+  }
+
+  // Pure map form of the same carry.
+  let map = { v: 1, entries: [] };
+  map = draftMapPut(map, {
+    activeLineId: LINE_A,
+    headTurnId: turnId(1),
+    draft: { kind: "do", text: "Keep me" },
+    updatedAt: 1,
+  });
+  map = draftMapPut(map, {
+    activeLineId: LINE_B,
+    headTurnId: turnId(1),
+    draft: { kind: "say", text: "Other line" },
+    updatedAt: 2,
+  });
+  const movedNew = draftMapPut(map, {
+    activeLineId: LINE_A,
+    headTurnId: turnId(60),
+    draft: { kind: "do", text: "Keep me" },
+    updatedAt: 3,
+  });
+  const moved = draftMapRemove(movedNew, LINE_A, turnId(1));
+  assert.deepEqual(draftMapGet(moved, LINE_A, turnId(60)), { kind: "do", text: "Keep me" });
+  assert.equal(draftMapGet(moved, LINE_A, turnId(1)), null);
+  assert.deepEqual(draftMapGet(moved, LINE_B, turnId(1)), { kind: "say", text: "Other line" });
+
+  const playSource = readFileSync(new URL("../src/client/views/play.tsx", import.meta.url), "utf8");
+  const campaignSource = readFileSync(new URL("../src/client/views/campaign.tsx", import.meta.url), "utf8");
+  assert.ok(playSource.includes("onCorrectionCommitted={handleCorrectionCommitted}"));
+  const carryStart = playSource.indexOf("const handleCorrectionCommitted = useCallback(");
+  assert.ok(carryStart >= 0);
+  const carryBlock = playSource.slice(carryStart, carryStart + 1600);
+  const saveIdx = carryBlock.indexOf("saveComposerDraftForSlot(");
+  const refreshIdx = carryBlock.indexOf("const refreshed = await refreshDetail()", saveIdx);
+  const clearIdx = carryBlock.indexOf("clearComposerDraftForSlot(", refreshIdx);
+  assert.ok(saveIdx >= 0 && refreshIdx > saveIdx && clearIdx > refreshIdx);
+
+  assert.ok(
+    campaignSource.includes("if (onCorrectionCommitted) await onCorrectionCommitted(result.turnId);"),
+  );
+  const catchIdx = campaignSource.indexOf(
+    "} catch (error: unknown) {",
+    campaignSource.indexOf("startCorrection(campaignId"),
+  );
+  const committedIdx = campaignSource.indexOf("await onCorrectionCommitted(result.turnId)");
+  assert.ok(
+    committedIdx > 0 && committedIdx < catchIdx,
+    "carry runs only on committed correction, never on failure/conflict",
+  );
+});
+
+test("late turn jump: scrolls on first attempt that finds target, then focuses without losing visibility", () => {
+  const scroller = {
+    top: 120,
+    scrollTop: 0,
+    calls: [],
+    getBoundingClientRect() {
+      return { top: this.top, bottom: this.top + 500, height: 500 };
+    },
+    scrollTo({ top, behavior }) {
+      this.calls.push({ top, behavior });
+      this.scrollTop = top;
+    },
+  };
+  const targetNode = {
+    focusedWith: [],
+    focused: false,
+    getBoundingClientRect() {
+      // Target's document-space top is 120 + 900; once scrolled it sits at scroller.top + 24.
+      const docTop = 120 + 900;
+      return { top: docTop - scroller.scrollTop, bottom: docTop - scroller.scrollTop + 180 };
+    },
+    focus(opts) {
+      this.focusedWith.push(opts);
+      this.focused = true;
+    },
+  };
+
+  let scrollCount = 0;
+  const runStep = (attempt, target, alreadyScrolled, focusFailsOnce = false) =>
+    stepTurnJump({
+      attempt,
+      maxAttempts: 30,
+      alreadyScrolled,
+      target,
+      scrollTargetIntoView: (node) => {
+        scrollCount += 1;
+        const sr = scroller.getBoundingClientRect();
+        const r = node.getBoundingClientRect();
+        scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + (r.top - sr.top) - 24), behavior: "auto" });
+      },
+      focusArticle: true,
+      safeToFocus: true,
+      focusTarget: (node) => node.focus({ preventScroll: true }),
+      isTargetFocused: () => {
+        if (focusFailsOnce) {
+          focusFailsOnce = false;
+          return false;
+        }
+        return targetNode.focused;
+      },
+    });
+
+  // Attempts 0 and 1: delayed cross-chapter target is not in DOM yet. No scroll yet.
+  const s0 = runStep(0, null, false);
+  assert.deepEqual(s0, { nextAction: "retry", scrolled: false, focused: false });
+  assert.equal(scrollCount, 0);
+  const s1 = runStep(1, null, s0.scrolled);
+  assert.equal(s1.nextAction, "retry");
+  assert.equal(scrollCount, 0);
+
+  // Attempt 2: target appears late -> scroll happens now, and focus keeps visibility.
+  const s2 = runStep(2, targetNode, s1.scrolled);
+  assert.equal(scrollCount, 1, "scrolls on first attempt that finds target");
+  assert.equal(s2.scrolled, true);
+  assert.equal(s2.focused, true);
+  assert.equal(s2.nextAction, "done");
+  assert.deepEqual(targetNode.focusedWith, [{ preventScroll: true }]);
+  const srAfter = scroller.getBoundingClientRect();
+  const trAfter = targetNode.getBoundingClientRect();
+  assert.ok(
+    trAfter.top >= srAfter.top && trAfter.bottom <= srAfter.bottom,
+    "late target ends inside scroller viewport",
+  );
+
+  // Focus retry after a scroll never re-scrolls or pulls target away.
+  targetNode.focused = false;
+  let callsAfter = 0;
+  const firstFocusFails = stepTurnJump({
+    attempt: 0,
+    maxAttempts: 30,
+    alreadyScrolled: false,
+    target: targetNode,
+    scrollTargetIntoView: () => {
+      callsAfter += 1;
+    },
+    focusArticle: true,
+    safeToFocus: true,
+    focusTarget: () => {},
+    isTargetFocused: () => false,
+  });
+  assert.deepEqual(firstFocusFails, { nextAction: "retry", scrolled: true, focused: false });
+  const secondAttempt = stepTurnJump({
+    attempt: 1,
+    maxAttempts: 30,
+    alreadyScrolled: firstFocusFails.scrolled,
+    target: targetNode,
+    scrollTargetIntoView: () => {
+      callsAfter += 1;
+    },
+    focusArticle: true,
+    safeToFocus: true,
+    focusTarget: () => {
+      targetNode.focused = true;
+    },
+    isTargetFocused: () => targetNode.focused,
+  });
+  assert.equal(callsAfter, 1, "scrolled once, never again on focus retries");
+  assert.deepEqual(secondAttempt, { nextAction: "done", scrolled: true, focused: true });
+
+  // Bounded when target never appears.
+  const exhausted = runStep(30, null, false);
+  assert.equal(exhausted.nextAction, "done");
+
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  const jumpStart = readerSource.indexOf("const jumpToTurnOnScreen = (");
+  const jumpEnd = readerSource.indexOf("const handleJumpTurn", jumpStart);
+  assert.ok(jumpStart >= 0 && jumpEnd > jumpStart);
+  const jumpBlock = readerSource.slice(jumpStart, jumpEnd);
+  assert.ok(jumpBlock.includes("stepTurnJump<HTMLElement>({"));
+  assert.equal(jumpBlock.includes("attempt === 0"), false);
+});
+
+test("Escape ownership: Welcome back ignores outside host paths, Find Escape consumption stops propagation", () => {
+  const tavolaHost = { tagName: "MARINARA-CAPABILITY-TAVOLA" };
+  const innerButton = { tagName: "BUTTON" };
+  const outsideEngineEl = { tagName: "BUTTON", id: "engine-ctrl-k" };
+
+  assert.equal(
+    escapeEventTargetsHost(
+      { key: "Escape", composedPath: () => [innerButton, tavolaHost, { tagName: "BODY" }] },
+      tavolaHost,
+    ),
+    true,
+  );
+  assert.equal(
+    escapeEventTargetsHost(
+      { key: "Escape", composedPath: () => [outsideEngineEl, { tagName: "BODY" }, { tagName: "HTML" }] },
+      tavolaHost,
+    ),
+    false,
+    "Escape from outside Tavola host is not handled by Welcome back",
+  );
+  assert.equal(
+    escapeEventTargetsHost({ key: "Enter", composedPath: () => [innerButton, tavolaHost] }, tavolaHost),
+    false,
+  );
+  assert.equal(escapeEventTargetsHost({ key: "Escape" }, tavolaHost), false);
+
+  const calls = [];
+  const event = {
+    key: "Escape",
+    preventDefault: () => calls.push("preventDefault"),
+    stopPropagation: () => calls.push("stopPropagation"),
+  };
+  let closed = 0;
+  const consumed = handleModalEscapeKey(
+    event,
+    () => true,
+    () => {
+      closed += 1;
+    },
+  );
+  assert.equal(consumed, true);
+  assert.equal(closed, 0, "consumed Find Escape-to-clear does not close drawer");
+  assert.deepEqual(calls, ["preventDefault", "stopPropagation"], "consumed Escape stops host listeners");
+
+  calls.length = 0;
+  const closedByEscape = handleModalEscapeKey(
+    event,
+    () => false,
+    () => {
+      closed += 1;
+    },
+  );
+  assert.equal(closedByEscape, true);
+  assert.equal(closed, 1);
+  assert.deepEqual(calls, ["preventDefault", "stopPropagation"]);
+
+  calls.length = 0;
+  assert.equal(
+    handleModalEscapeKey({ ...event, key: "Tab" }, undefined, () => {
+      closed += 1;
+    }),
+    false,
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(closed, 1);
+
+  const modalSurfaceSource = readFileSync(
+    new URL("../src/client/ui/modal-surface.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(modalSurfaceSource.includes("handleModalEscapeKey("));
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.ok(readerSource.includes("escapeEventTargetsHost(event, hostNode)"));
+});
+
+test("Play shell pins: scene context selector, safe Here & Now drawer, and short-phone action row styles", () => {
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  const stylesSource = readFileSync(new URL("../src/client/play-styles.ts", import.meta.url), "utf8");
+  assert.ok(readerSource.includes("selectSceneContextTurn({"));
+  assert.ok(readerSource.includes("resolveSafeHereDrawerTurn(currentDrawer.turnId)"));
+  assert.ok(readerSource.includes("latestTurnJumpLabel(latestTurnRead)"));
+  assert.ok(readerSource.includes("initialBranchLineReadMark({"));
+  assert.ok(stylesSource.includes(".play-ui .return-actions .page-turn { flex-basis: auto;"));
+  assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(stylesSource), false);
+});
+
+test("regenerated older target and lost-node replacement never inherit read via storyPoint", () => {
+  const t1 = makeTurn(1, { recap: "t1 recap" });
+  const t2 = makeTurn(2, { recap: "t2 recap" });
+  const t3 = makeTurn(3, { recap: "original t3 secret recap" });
+  const t4 = makeTurn(4, { recap: "t4 later head recap" });
+  const chain4 = [t1, t2, t3, t4];
+  const readThroughT4 = advanceReadMark(null, chain4, [t1.id, t2.id, t3.id, t4.id], 1_000);
+  assert.ok(readThroughT4);
+
+  // Regenerate older t3 while later head existed: active chain is t1/t2/t3b (t4 gone).
+  const t3b = makeTurn(3, {
+    id: turnId(301),
+    recap: "brand-new replacement t3b recap with secret phrase ZebraReplacement",
+    location: "Replacement Cellar",
+  });
+  const regenChain = [t1, t2, t3b];
+  assert.deepEqual(readTurnFlagsForChain(regenChain, readThroughT4), [true, true, false]);
+  const rows = storySoFarRecapRows(regenChain, regenChain, readThroughT4, null);
+  assert.deepEqual(
+    rows.map((r) => r.read),
+    [true, true, false],
+  );
+  assert.equal(rows[2]?.recap, null);
+  assert.equal(
+    rows.some((r) => r.recap?.includes("ZebraReplacement")),
+    false,
+  );
+
+  const pool = buildFindPool({
+    chainTurns: regenChain,
+    pageTurns: regenChain,
+    readMark: readThroughT4,
+    isLiveView: true,
+  });
+  assert.equal(searchFindPool(pool, "ZebraReplacement").totalMatches, 0);
+  assert.equal(searchFindPool(pool, "t1 recap").totalMatches, 1);
+
+  const wb = buildWelcomeBackModel({
+    chainTurns: regenChain,
+    readMark: readThroughT4,
+    activeLineName: "Main line",
+    composer: emptyComposerDraft(),
+    composerCanWrite: true,
+  });
+  assert.equal(wb?.unread, true);
+  assert.match(wb?.newTurnLabel ?? "", /^New turn/u);
+  assert.equal(wb?.location, t2.scene.location);
+  assert.equal(
+    wb?.recaps.some((r) => r.turnId === t3b.id),
+    false,
+  );
+  assert.equal(
+    wb?.recaps.some((r) => r.recap.includes("ZebraReplacement")),
+    false,
+  );
+
+  // Rebase on advance keeps deepest surviving read ancestor t2 as frontier.
+  const rebased = advanceReadMark(readThroughT4, regenChain, [], 2_000);
+  assert.equal(rebased?.turnId, t2.id);
+  assert.deepEqual(readTurnFlagsForChain(regenChain, rebased), [true, true, false]);
+
+  // Replacement chain where t4 also replaced by t4b: t1/t2 read, both replacements unread.
+  const t4b = makeTurn(4, { id: turnId(402), recap: "replacement t4b" });
+  assert.deepEqual(readTurnFlagsForChain([t1, t2, t3b, t4b], readThroughT4), [true, true, false, false]);
+
+  // Lost-node replacement at the same storyPoint never becomes read by storyPoint.
+  const t2LostRepl = makeTurn(2, { id: turnId(202), recap: "lost-node replacement text" });
+  assert.deepEqual(readTurnFlagsForChain([t1, t2LostRepl], readThroughT4), [true, false]);
+  const legacyWithoutChainIds = { turnId: t4.id, storyPoint: 4, ids: [t1.id], updatedAt: 5 };
+  assert.deepEqual(
+    readTurnFlagsForChain(regenChain, legacyWithoutChainIds),
+    [true, false, false],
+    "without chainIds only explicit extra IDs count, never storyPoint ordering",
+  );
+});
+
+test("draft clear uses journal submission slot and preserves A->B edits, other lines, and Check again", () => {
+  const submittedSlot = { activeLineId: LINE_A, headTurnId: turnId(10) };
+  const action = { kind: "do", text: "Watch the quay A" };
+
+  // Journal roundtrip with draftSlot; exact 4-key shape without it.
+  const journalState = {
+    requestId: "11111111-2222-4333-8444-555555555555",
+    jobId: "job-9",
+    expectedHeadRequestId: "11111111-2222-4333-8444-666666666666",
+    action,
+    draftSlot: submittedSlot,
+  };
+  const roundTripped = parseStoredActState(serializeActState(journalState));
+  assert.deepEqual(roundTripped, journalState);
+  const legacyRoundTrip = parseStoredActState(
+    serializeActState({
+      requestId: journalState.requestId,
+      jobId: null,
+      expectedHeadRequestId: null,
+      action,
+    }),
+  );
+  assert.deepEqual(Object.keys(legacyRoundTrip).sort(), [
+    "action",
+    "expectedHeadRequestId",
+    "jobId",
+    "requestId",
+  ]);
+
+  // Same slot and matching text -> clear slot and visible text.
+  assert.deepEqual(
+    draftCommitClearPlan(action, {
+      submittedSlot,
+      storedAtSubmittedSlot: { kind: "do", text: "Watch the quay A" },
+      currentLineId: LINE_A,
+      currentHeadTurnId: turnId(10),
+      currentDraft: { kind: "do", text: "Watch the quay A" },
+    }),
+    { removeSubmittedDraft: true, clearComposerText: true },
+  );
+
+  // Edited A -> B on same line+head: unsubmitted B kept in storage and visible.
+  assert.deepEqual(
+    draftCommitClearPlan(action, {
+      submittedSlot,
+      storedAtSubmittedSlot: { kind: "do", text: "Watch the quay B (edited)" },
+      currentLineId: LINE_A,
+      currentHeadTurnId: turnId(10),
+      currentDraft: { kind: "do", text: "Watch the quay B (edited)" },
+    }),
+    { removeSubmittedDraft: false, clearComposerText: false },
+  );
+
+  // Kind changed Say -> Do with same text: visible composer not cleared.
+  assert.equal(
+    draftCommitClearPlan(
+      { kind: "say", text: "Watch the quay A" },
+      {
+        submittedSlot,
+        storedAtSubmittedSlot: { kind: "do", text: "Watch the quay A" },
+        currentLineId: LINE_A,
+        currentHeadTurnId: turnId(10),
+        currentDraft: { kind: "do", text: "Watch the quay A" },
+      },
+    ).clearComposerText,
+    false,
+  );
+
+  // Line/head switch after submit: only submitted slot's stored draft removed;
+  // current line B draft and visible composer untouched (also via Check again state).
+  const storage = installFakeLocalStorage();
+  try {
+    saveComposerDraftForSlot(CID, LINE_A, turnId(10), { kind: "do", text: "Watch the quay A" }, 100);
+    saveComposerDraftForSlot(CID, LINE_B, turnId(10), { kind: "say", text: "Line B unsent words" }, 101);
+    const checkAgainStored = parseStoredActState(serializeActState(journalState));
+    assert.deepEqual(checkAgainStored.draftSlot, submittedSlot);
+
+    const plan = draftCommitClearPlan(checkAgainStored.action, {
+      submittedSlot: checkAgainStored.draftSlot ?? null,
+      storedAtSubmittedSlot: readComposerDraftForSlot(CID, LINE_A, turnId(10)),
+      currentLineId: LINE_B,
+      currentHeadTurnId: turnId(10),
+      currentDraft: { kind: "say", text: "Line B unsent words" },
+    });
+    assert.deepEqual(plan, { removeSubmittedDraft: true, clearComposerText: false });
+    clearComposerDraftForSlot(CID, LINE_A, turnId(10));
+    assert.equal(readComposerDraftForSlot(CID, LINE_A, turnId(10)), null);
+    assert.deepEqual(readComposerDraftForSlot(CID, LINE_B, turnId(10)), {
+      kind: "say",
+      text: "Line B unsent words",
+    });
+  } finally {
+    storage.restore();
+  }
+
+  const playSource = readFileSync(new URL("../src/client/views/play.tsx", import.meta.url), "utf8");
+  assert.ok(playSource.includes("draftSlot,"));
+  assert.ok(playSource.includes("state.draftSlot ?? submittedDraftSlotRef.current"));
+  const applyStart = playSource.indexOf("const applyActDecision = useCallback(");
+  const applyEnd = playSource.indexOf("const applyRegenerateDecision", applyStart);
+  const applyBlock = playSource.slice(applyStart, applyEnd);
+  const committedAt = applyBlock.indexOf('if (decision.action === "committed")');
+  const terminalAt = applyBlock.indexOf('if (decision.action === "terminal")', committedAt);
+  assert.ok(committedAt >= 0 && terminalAt > committedAt);
+  assert.equal(
+    (applyBlock.slice(0, committedAt) + applyBlock.slice(terminalAt)).includes("clearComposerDraftForSlot("),
+    false,
+  );
+});
+
+test("draft serializer/parser budgets agree on 64 max entries across 8 lines with astral/escaped text", () => {
+  const storage = installFakeLocalStorage();
+  try {
+    const lines = Array.from({ length: 8 }, (_, l) => lineId(l + 10));
+    const heads = Array.from({ length: 8 }, (_, h) => turnId(500 + h));
+    const pattern = '🕯\\"\n\u0001harbor';
+    const entries = [];
+    for (let l = 0; l < 8; l += 1) {
+      for (let h = 0; h < 8; h += 1) {
+        const tag = `slot-${l}-${h} `;
+        const filler = Array.from({ length: 300 }, () => pattern).join("");
+        const text = `${tag}${filler}`;
+        const idx = l * 8 + h;
+        const updatedAt = l === 0 && h === 0 ? 1_000_000 : 1_000 + idx;
+        entries.push({
+          lineKey: lines[l],
+          headTurnId: heads[h],
+          kind: h % 2 === 0 ? "do" : "say",
+          text,
+          updatedAt,
+        });
+      }
+    }
+    assert.equal(entries.length, 64);
+
+    const serialized = serializeStoredDraftMap({ v: 1, entries });
+    assert.ok(
+      serialized.length <= DRAFTS_MAX_JSON_CHARS,
+      `serializer output ${serialized.length} <= budget ${DRAFTS_MAX_JSON_CHARS}`,
+    );
+    const parsed = parseStoredDraftMap(serialized);
+    assert.ok(parsed.entries.length > 0, "parser never returns empty for serializer output");
+    assert.ok(parsed.entries.length < 64, "oversize 64-astral set evicted some oldest entries");
+    assert.deepEqual(
+      parsed.entries.map((e) => e.updatedAt).sort((a, b) => b - a),
+      parsed.entries.map((e) => e.updatedAt),
+      "entries stay ordered newest-first",
+    );
+    const minKeptUpdatedAt = Math.min(...parsed.entries.map((e) => e.updatedAt));
+    for (const entry of entries) {
+      if (entry.updatedAt < minKeptUpdatedAt) {
+        assert.equal(draftMapGet(parsed, entry.lineKey, entry.headTurnId), null, "older entry evicted first");
+      }
+    }
+
+    // Simulate real storage seam across 8 lines with 64 entries then reload + next save.
+    // Save oldest first and newest active slot (slot-0-0, updatedAt 1_000_000) last.
+    const byAgeAsc = entries.slice().sort((a, b) => a.updatedAt - b.updatedAt);
+    let now = 1_000_100;
+    for (const entry of byAgeAsc) {
+      saveComposerDraftForSlot(
+        CID,
+        entry.lineKey,
+        entry.headTurnId,
+        { kind: entry.kind, text: entry.text },
+        entry.updatedAt,
+      );
+    }
+    const activeText = readComposerDraftForSlot(CID, lines[0], heads[0])?.text ?? null;
+    assert.ok(activeText && activeText.startsWith("slot-0-0 "), "active newest draft readable before reload");
+    const storedRaw = storage.mem.get(`tavola:drafts:v1:${CID}`);
+    assert.ok(typeof storedRaw === "string" && storedRaw.length <= DRAFTS_MAX_JSON_CHARS);
+
+    // Reload (drop mirror) then next save: never wipes to empty and keeps active draft.
+    resetLocalStateMirror();
+    const activeTextAfterReload = readComposerDraftForSlot(CID, lines[0], heads[0])?.text ?? null;
+    assert.equal(activeTextAfterReload, activeText, "newest draft survives reload roundtrip");
+    const beforeNextSave = parseStoredDraftMap(storedRaw ?? null).entries.length;
+    assert.ok(beforeNextSave > 1, "full-budget set keeps multiple drafts after reload");
+
+    saveComposerDraftForSlot(
+      CID,
+      lines[1],
+      heads[1],
+      { kind: "say", text: "next save after full budget" },
+      ++now,
+    );
+    const afterNext = parseStoredDraftMap(storage.mem.get(`tavola:drafts:v1:${CID}`) ?? null).entries;
+    assert.ok(afterNext.length > 1, "next save does not overwrite budgeted map with a tiny map");
+    assert.equal(readComposerDraftForSlot(CID, lines[1], heads[1])?.text, "next save after full budget");
+    assert.equal((storage.mem.get(`tavola:drafts:v1:${CID}`) ?? "").length <= DRAFTS_MAX_JSON_CHARS, true);
+  } finally {
+    storage.restore();
+  }
+});
+
+test("cross-tab read state never regresses fresh-then-stale and merges after reload", () => {
+  const storage = installFakeLocalStorage();
+  const t1 = makeTurn(1);
+  const t2 = makeTurn(2);
+  const t3 = makeTurn(3);
+  const t4 = makeTurn(4);
+  const t5 = makeTurn(5);
+  const chain = [t1, t2, t3, t4, t5];
+  try {
+    // Writer A (fresh tab 1) reads through t4.
+    resetLocalStateMirror();
+    const markA = advanceReadMark(null, chain, [t1.id, t2.id, t3.id, t4.id], 1_000);
+    writeLineReadMark(CID, LINE_A, markA, chain, 1_000);
+
+    // Independent Writer B (tab 2 with stale in-memory t2 mark) writes stale state.
+    resetLocalStateMirror();
+    const staleB = {
+      turnId: t2.id,
+      storyPoint: t2.storyPoint,
+      ids: [],
+      chainIds: [t1.id, t2.id],
+      updatedAt: 500,
+    };
+    writeLineReadMark(CID, LINE_A, staleB, chain, 2_000);
+
+    // Reload (fresh mirror) reads latest stored state: t1..t4 still read, never t2-only.
+    resetLocalStateMirror();
+    const storedAfterStaleWrite = readLineReadMark(CID, LINE_A);
+    assert.deepEqual(readTurnFlagsForChain(chain, storedAfterStaleWrite), [true, true, true, true, false]);
+
+    // Writer B advances to t5 first; then Writer A with stale t3 mark merges monotonically.
+    writeLineReadMark(
+      CID,
+      LINE_A,
+      advanceReadMark(storedAfterStaleWrite, chain, [t5.id], 3_000),
+      chain,
+      3_000,
+    );
+    resetLocalStateMirror();
+    const staleFromA = advanceReadMark(null, chain, [t1.id, t2.id, t3.id], 2_500);
+    const mergedBack = writeLineReadMark(CID, LINE_A, staleFromA, chain, 4_000);
+    assert.ok(mergedBack);
+    resetLocalStateMirror();
+    const afterReload = readLineReadMark(CID, LINE_A);
+    assert.equal(afterReload?.turnId, t5.id, "frontier never regresses to t3 after t5 was read");
+    assert.deepEqual(readTurnFlagsForChain(chain, afterReload), [true, true, true, true, true]);
+
+    // Pure mergeReadLineMarks unions both writers' reads monotonically (frontier
+    // advances to deepest read, absorbing intervening chain positions).
+    const m1 = { turnId: t3.id, storyPoint: 3, ids: [], chainIds: [t1.id, t2.id, t3.id], updatedAt: 10 };
+    const m2 = { turnId: t2.id, storyPoint: 2, ids: [t4.id], chainIds: [t1.id, t2.id], updatedAt: 11 };
+    const unionMark = mergeReadLineMarks(chain, m1, m2, 12);
+    assert.deepEqual(readTurnFlagsForChain(chain, unionMark), [true, true, true, true, false]);
+  } finally {
+    storage.restore();
+  }
+});
+
+test("correction projection feeds Find, Story so far, Welcome back, and person pools on base Turn id", () => {
+  const t1 = makeTurn(1, { location: "Old dock", recap: "Recap one unchanged" });
+  const t2 = makeTurn(2, {
+    location: "Old dock",
+    recap: "Immutable base recap for t2",
+    people: [{ id: "npc:9", known: true, name: "Old Name", label: "Old Name", role: "Dock hand" }],
+  });
+  const baseTurns = [t1, t2];
+  const headTurnView = {
+    kind: "correction",
+    id: turnId(900),
+    parentId: t2.id,
+    storyPoint: t2.storyPoint,
+    stateAfter: {
+      scene: {
+        location: "Corrected Lantern Hall",
+        presentIds: ["player", "npc:9"],
+        time: { day: 2, part: "afternoon" },
+      },
+      npcs: [
+        {
+          id: "npc:9",
+          name: "Corrected Keeper Zara",
+          knownToPlayer: true,
+          status: "active",
+          role: "Hall keeper",
+        },
+      ],
+      quests: [],
+      facts: [
+        {
+          id: "fact:c1",
+          text: "Corrected fact uniqueQuartzKey is real",
+          kind: "clue",
+          status: "active",
+          due: null,
+        },
+      ],
+      story: { number: 1, chapter: 1, chapters: 2, ended: false },
+    },
+  };
+  const liveCurrent = liveCurrentReaderProjection(t2, headTurnView, { tipConfirmedCurrent: true });
+  const projected = baseTurnsWithLiveCurrentProjection(baseTurns, t2, headTurnView, liveCurrent);
+  const projT2 = projected[1];
+  assert.ok(projT2);
+  assert.equal(projT2.id, t2.id, "base Turn ID preserved");
+  assert.equal(projT2.storyPoint, t2.storyPoint, "base storyPoint preserved");
+  assert.equal(projT2.recap, t2.recap, "immutable recap preserved");
+  assert.equal(projT2.chapterCard, t2.chapterCard, "chapter card reference preserved");
+  assert.equal(projT2.scene.location, "Corrected Lantern Hall");
+  assert.ok(projT2.hereNow.people.some((p) => p.label === "Corrected Keeper Zara"));
+
+  const readMark = advanceReadMark(null, baseTurns, [t1.id, t2.id], 1_000);
+  const rows = storySoFarRecapRows(projected, projected, readMark, null);
+  assert.equal(rows[1]?.recap, "Immutable base recap for t2");
+  assert.ok(rows[1]?.meta.includes("Corrected Lantern Hall"));
+
+  const pool = buildFindPool({
+    chainTurns: projected,
+    pageTurns: projected,
+    readMark,
+    isLiveView: true,
+  });
+  assert.ok(pool.learned.some((item) => item.text.includes("uniqueQuartzKey")));
+  assert.ok(pool.people.some((item) => item.text === "Corrected Keeper Zara"));
+  const personItem = pool.people.find((item) => item.text === "Corrected Keeper Zara");
+  assert.equal(personItem?.action.turnId, t2.id, "person result resolves on base Turn id");
+  assert.ok(!pool.people.some((item) => item.text === "Old Name"));
+
+  const wb = buildWelcomeBackModel({
+    chainTurns: projected,
+    readMark,
+    activeLineName: null,
+    composer: emptyComposerDraft(),
+    composerCanWrite: true,
+  });
+  assert.equal(wb?.location, "Corrected Lantern Hall");
+  assert.ok(wb?.people.some((p) => p.label === "Corrected Keeper Zara"));
+  assert.ok(wb?.recaps.some((r) => r.recap === "Immutable base recap for t2"));
+
+  // Without unread leak: when base t2 is unread, Find people/facts exclude it and
+  // Welcome back stays on read anchor t1 with New turn label and no unread facts.
+  const readOnlyT1 = advanceReadMark(null, baseTurns, [t1.id], 900);
+  const unreadPool = buildFindPool({
+    chainTurns: projected,
+    pageTurns: projected,
+    readMark: readOnlyT1,
+    isLiveView: true,
+  });
+  assert.equal(searchFindPool(unreadPool, "uniqueQuartzKey").totalMatches, 0);
+  assert.equal(searchFindPool(unreadPool, "Corrected Keeper Zara").totalMatches, 0);
+  const wbUnread = buildWelcomeBackModel({
+    chainTurns: projected,
+    readMark: readOnlyT1,
+    activeLineName: null,
+    composer: emptyComposerDraft(),
+    composerCanWrite: true,
+  });
+  assert.equal(wbUnread?.unread, true);
+  assert.equal(wbUnread?.location, "Old dock");
+  assert.ok(!wbUnread?.people.some((p) => p.label === "Corrected Keeper Zara"));
+
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.ok(
+    readerSource.includes(
+      "baseTurnsWithLiveCurrentProjection(allTurns, latestReaderTurn, headTurnView, liveCurrentTurn)",
+    ),
+  );
+  assert.ok(readerSource.includes("chainTurns={projectedSourceTurns}"));
+});
+
+test("Find searches all >2000 loaded recaps with unique oldest match and honest partial scope", () => {
+  const total = 2_300;
+  const manyTurns = Array.from({ length: total }, (_, i) =>
+    makeTurn(i + 1, {
+      recap: i === 0 ? "OnlyOldestQuartzPhrase appears once" : `Harbor ledger routine recap ${i + 1}`,
+    }),
+  );
+  const readMark = advanceReadMark(
+    null,
+    manyTurns,
+    manyTurns.map((t) => t.id),
+    5_000,
+  );
+  const pool = buildFindPool({
+    chainTurns: manyTurns,
+    pageTurns: manyTurns.slice(-25),
+    readMark,
+    isLiveView: true,
+  });
+  assert.equal(pool.searchedRecaps, total);
+  assert.equal(pool.recaps.length, total, "no newest-2000 discard drops older loaded recaps");
+  assert.equal(pool.oldestSearchedStoryPoint, 1);
+
+  const oldestOnly = searchFindPool(pool, "OnlyOldestQuartzPhrase");
+  assert.equal(oldestOnly.totalMatches, 1, "unique match in oldest recap is found");
+  assert.equal(oldestOnly.groups[0]?.items[0]?.action.turnId, manyTurns[0]?.id);
+
+  const common = searchFindPool(pool, "Harbor ledger routine recap");
+  assert.equal(common.groups[0]?.total, total - 1, "honest total count over all loaded recaps");
+  assert.equal(common.groups[0]?.items.length, MAX_FIND_RESULTS_PER_GROUP, "group row cap kept");
+  assert.equal(common.truncated, true);
+
+  const partialText = findPartialScopeText({
+    searchedRecaps: pool.searchedRecaps,
+    reachedPageTurnCount: pool.reachedPageTurnCount,
+    oldestSearchedStoryPoint: 5,
+  });
+  assert.ok(partialText.includes("2,300") || partialText.includes("2300"));
+  assert.ok(partialText.includes("Story point 5"));
+  assert.ok(partialText.includes("omitted") || partialText.includes("before Story point 5"));
+
+  const soFarSource = readFileSync(new URL("../src/client/views/story-so-far.tsx", import.meta.url), "utf8");
+  assert.ok(soFarSource.includes('data-testid="find-partial-note"'));
+  assert.ok(soFarSource.includes('data-testid="find-load-older"'));
+  assert.ok(soFarSource.includes('data-testid="find-empty-scope"'));
+});
+
+test("platform Load earlier keeps strict click and real advancement checks", () => {
+  const src = readFileSync(new URL("../scripts/platform/flows/cp3-bands.mjs", import.meta.url), "utf8");
+  const start = src.indexOf("const loadBtn = element.locator('[data-testid=\"load-earlier-turns\"]');");
+  const end = src.indexOf("if (!navigatedToFirstLoaded)", start);
+  assert.ok(start >= 0 && end > start);
+  const block = src.slice(start, end);
+  assert.ok(block.includes("await loadBtn.click({ timeout: 10_000 });"));
+  assert.equal(block.includes(".catch(() => undefined);\n      await waitForCondition"), false);
+  assert.ok(block.includes("const loadedResp = await responsePromise;"));
+  assert.ok(block.includes("advanced && !state.disabled"));
+  assert.equal(block.includes("return !state.present || !state.disabled;"), false);
 });

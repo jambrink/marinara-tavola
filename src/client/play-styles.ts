@@ -973,6 +973,23 @@ export const PLAY_STYLES = `
     .play-ui .slim-check-bar.is-compact .slim-check-actions .btn { min-height: 40px; min-width: 88px; }
     .play-ui .notes-fold { margin-top: 6px; }
     .play-ui .ideas-list { max-height: 76px; }
+
+    /* Short-phone Welcome back: compact vertical rhythm so the whole action row
+       (including Read the new/last turn) sits above the 30px dock top fade. */
+    .play-ui .return-card { padding: 10px 12px 10px; margin-bottom: 20px; }
+    .play-ui .return-top { margin-bottom: 2px; }
+    .play-ui button.return-close { min-height: 30px; }
+    .play-ui .return-title { font-size: 1.1765rem; line-height: 1.15; }
+    .play-ui .return-when { margin-top: 2px; font-size: 0.6765rem; line-height: 1.3; }
+    .play-ui .return-block { margin-top: 7px; }
+    .play-ui .return-k { margin-bottom: 1px; font-size: 0.5882rem; }
+    .play-ui .return-who, .play-ui .return-aim { font-size: 0.7941rem; line-height: 1.32; }
+    .play-ui button.return-name { min-height: 28px; }
+    .play-ui .return-actions { margin-top: 9px; gap: 6px 8px; align-items: center; }
+    .play-ui .return-actions .btn { min-height: 40px; padding: 0 10px; font-size: 0.7353rem; }
+    .play-ui .return-actions .page-turn { flex-basis: auto; min-height: 40px; margin-top: 0; padding: 4px 2px; }
+    .play-ui .return-recaps-wrap { margin-top: 10px; padding-top: 8px; }
+    .play-ui .return-recaps .recap-btn { padding: 6px 2px; }
   }
 
   /* Reduced motion: instant changes, no glides */

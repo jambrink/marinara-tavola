@@ -6,6 +6,7 @@ import {
   draftMapPut,
   draftMapRemove,
   lineKeyForLineId,
+  mergeReadLineMarks,
   parseRevealedInstantTurnIds,
   parseStoredDraftMap,
   parseStoredReadState,
@@ -17,6 +18,7 @@ import {
   serializeVisitState,
   visitStorageKey,
   type ComposerDraftState,
+  type ReadChainTurn,
   type ReadLineMark,
   type StoredDraftMap,
   type StoredReadState,
@@ -158,19 +160,42 @@ export function readLineReadMark(campaignId: string, activeLineId: string | null
   return state.lines[lineKeyForLineId(activeLineId)] ?? null;
 }
 
+// Monotonic cross-writer write: always re-read the latest stored mark for this
+// line from storage first and merge with the incoming mark so a stale tab never
+// replaces a newer frontier or drops read IDs written by another writer.
+// Returns the merged mark actually persisted.
 export function writeLineReadMark(
   campaignId: string,
   activeLineId: string | null,
   mark: ReadLineMark | null,
-): void {
+  chainTurns?: readonly ReadChainTurn[],
+  now = Date.now(),
+): ReadLineMark | null {
   const key = readStateStorageKey(campaignId);
-  if (!validCampaignStorageKey(campaignId, key)) return;
+  if (!validCampaignStorageKey(campaignId, key)) return mark;
   const prevRaw = readMirroredLocalValue(key);
-  const nextRaw = serializeStoredReadState(
-    readStateWithLineMark(parseStoredReadState(prevRaw), activeLineId, mark),
-  );
-  if (nextRaw === prevRaw) return;
-  writeMirroredLocalValue(key, nextRaw);
+  const prevState = parseStoredReadState(prevRaw);
+  const lineKey = lineKeyForLineId(activeLineId);
+  const storedLineMark = prevState.lines[lineKey] ?? null;
+  let nextMark = mark;
+  if (mark !== null && storedLineMark !== null) {
+    if (chainTurns) {
+      nextMark = mergeReadLineMarks(chainTurns, storedLineMark, mark, now);
+    } else {
+      const newer = storedLineMark.updatedAt > mark.updatedAt ? storedLineMark : mark;
+      nextMark = {
+        ...newer,
+        ids: [...storedLineMark.ids, ...mark.ids.filter((id) => !storedLineMark.ids.includes(id))].slice(-48),
+        chainIds: newer.chainIds ?? [],
+        updatedAt: Math.max(storedLineMark.updatedAt, mark.updatedAt),
+      };
+    }
+  }
+  const nextState = readStateWithLineMark(prevState, activeLineId, nextMark);
+  const nextRaw = serializeStoredReadState(nextState);
+  const persistedMark = parseStoredReadState(nextRaw).lines[lineKey] ?? nextMark;
+  if (nextRaw !== prevRaw) writeMirroredLocalValue(key, nextRaw);
+  return persistedMark;
 }
 
 function readDraftMapForCampaign(campaignId: string): {

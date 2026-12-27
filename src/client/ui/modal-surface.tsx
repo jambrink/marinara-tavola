@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { activeElementFor, collectVisibleFocusables, tabWrapTarget } from "./modal.ts";
+import { activeElementFor, collectVisibleFocusables, handleModalEscapeKey, tabWrapTarget } from "./modal.ts";
 
 let nextDialogId = 1;
 
@@ -65,10 +65,7 @@ export function ModalSurface({
       const node = nodeRef.current;
       if (!node) return;
       if (event.key === "Escape") {
-        if (callbacksRef.current.onEscape?.()) return;
-        event.preventDefault();
-        event.stopPropagation();
-        callbacksRef.current.onClose();
+        handleModalEscapeKey(event, callbacksRef.current.onEscape, callbacksRef.current.onClose);
         return;
       }
       if (event.key === "Tab") {

@@ -422,6 +422,37 @@ export function PlayView({
     }
   }, [campaignId]);
 
+  // A no-model correction commits a new head Turn (a correction Turn) whose
+  // parent was the current draft slot head. Carry this line's draft forward to
+  // the correction head slot so composer text, kind, and Welcome back's draft
+  // block survive the head change without ever crossing lines.
+  const handleCorrectionCommitted = useCallback(
+    async (nextHeadTurnId: string): Promise<void> => {
+      const slot = activeDraftSlotRef.current;
+      const canCarry =
+        slot !== null &&
+        slot.campaignId === campaignId &&
+        nextHeadTurnId !== slot.headTurnId &&
+        !sending &&
+        activeJobId === null;
+      if (!canCarry) {
+        await refreshDetail();
+        return;
+      }
+      const activeLineId = slot.activeLineId;
+      const fromHeadTurnId = slot.headTurnId;
+      saveComposerDraftForSlot(campaignId, activeLineId, nextHeadTurnId, composerRef.current);
+      const refreshed = await refreshDetail();
+      // Remove the old head slot copy only after the new head is confirmed in
+      // detail. Leave the new slot entry untouched so any keystrokes typed
+      // during refresh are kept. Say/Do commits still clear the draft normally.
+      if (refreshed?.progress?.headTurnId === nextHeadTurnId && fromHeadTurnId !== nextHeadTurnId) {
+        clearComposerDraftForSlot(campaignId, activeLineId, fromHeadTurnId);
+      }
+    },
+    [activeJobId, campaignId, refreshDetail, sending],
+  );
+
   // After a History head move, merge the returned head/active line at once and
   // then await a full campaign-detail refresh so lines and activeLineId are
   // authoritative before Play renders its chip, drawer, and rail.
@@ -614,29 +645,32 @@ export function PlayView({
         setActOutcome(null);
         setRetryResolution(null);
         // Commit is the only server-driven event that clears an action draft.
-        // Read the pre-refresh head slot before refreshDetail moves the head.
+        // Clear only the exact submission slot from the request journal, and
+        // clear visible text only when slot and kind/text still match.
         const preDetail = detailRef.current;
-        const preLineId = preDetail?.progress?.activeLineId ?? null;
-        const preHeadTurnId = preDetail?.progress?.headTurnId ?? null;
-        const slot = activeDraftSlotRef.current;
-        const slotMatchesSubmitted =
-          slot !== null && slot.campaignId === campaignId && slot.headTurnId === preHeadTurnId;
-        const clearPlan = draftCommitClearPlan(state.action, slotMatchesSubmitted);
-        if (clearPlan.removeSubmittedDraft) {
-          if (preHeadTurnId !== null) {
-            clearComposerDraftForSlot(campaignId, preLineId, preHeadTurnId);
-          }
-          const submitted = submittedDraftSlotRef.current;
-          if (submitted) {
-            clearComposerDraftForSlot(campaignId, submitted.activeLineId, submitted.headTurnId);
-          }
-          submittedDraftSlotRef.current = null;
+        const curLineId = preDetail?.progress?.activeLineId ?? null;
+        const curHeadTurnId = preDetail?.progress?.headTurnId ?? null;
+        const submittedSlot = state.draftSlot ?? submittedDraftSlotRef.current;
+        const storedAtSubmittedSlot =
+          submittedSlot && submittedSlot.headTurnId !== null
+            ? readComposerDraftForSlot(campaignId, submittedSlot.activeLineId, submittedSlot.headTurnId)
+            : null;
+        const clearPlan = draftCommitClearPlan(state.action, {
+          submittedSlot,
+          storedAtSubmittedSlot,
+          currentLineId: curLineId,
+          currentHeadTurnId: curHeadTurnId,
+          currentDraft: composerRef.current,
+        });
+        if (clearPlan.removeSubmittedDraft && submittedSlot && submittedSlot.headTurnId !== null) {
+          clearComposerDraftForSlot(campaignId, submittedSlot.activeLineId, submittedSlot.headTurnId);
         }
+        submittedDraftSlotRef.current = null;
         if (clearPlan.clearComposerText) {
           const nextComposer: ComposerDraftState = { kind: composerRef.current.kind, text: "" };
           composerRef.current = nextComposer;
           setComposerEntry({
-            slot: preHeadTurnId !== null ? composerDraftSlotKey(preLineId, preHeadTurnId) : null,
+            slot: curHeadTurnId !== null ? composerDraftSlotKey(curLineId, curHeadTurnId) : null,
             value: nextComposer,
           });
         }
@@ -1892,18 +1926,20 @@ export function PlayView({
     if (!headRequestId || text.length === 0) return;
     const action = { kind: composer.kind, text };
     const requestId = generateRequestId();
+    const draftSlot = {
+      activeLineId: detail?.progress?.activeLineId ?? null,
+      headTurnId: detail?.progress?.headTurnId ?? null,
+    };
     const state: ActStorageState = {
       requestId,
       jobId: null,
       expectedHeadRequestId: headRequestId,
       action,
+      draftSlot,
     };
     clearRegenerate(campaignId);
     writeAct(campaignId, state);
-    submittedDraftSlotRef.current = {
-      activeLineId: detail?.progress?.activeLineId ?? null,
-      headTurnId: detail?.progress?.headTurnId ?? null,
-    };
+    submittedDraftSlotRef.current = draftSlot;
     setSending(true);
     setActOutcome(null);
     setPollError(null);
@@ -2444,6 +2480,7 @@ export function PlayView({
                       regeneratePending: regenerateWaiting,
                     })}
                     onRefreshHead={refreshDetail}
+                    onCorrectionCommitted={handleCorrectionCommitted}
                     onAnnounce={onAnnounce}
                   />
                 )

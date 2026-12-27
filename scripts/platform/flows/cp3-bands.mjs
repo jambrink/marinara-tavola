@@ -266,13 +266,22 @@ export async function runInShellBandProof(ctx, page) {
   let navigatedToFirstLoaded = false;
   for (let iter = 0; iter < 40; iter += 1) {
     const loadBtn = element.locator('[data-testid="load-earlier-turns"]');
-    // Read presence and disabled state in one shadow-root snapshot. The button
-    // unmounts as soon as earlier chapters join the chapter-page list, so two
-    // separate locator calls can race and block on a detached button.
+    // Read presence, loading state, and stream chunk identity in one shadow-root
+    // snapshot. The button unmounts as soon as earlier chapters join the chapter
+    // list, so separate locator calls can race on a detached button.
     const readLoadBtn = () =>
       element.evaluate((host) => {
-        const btn = host.shadowRoot?.querySelector('[data-testid="load-earlier-turns"]');
-        return btn ? { present: true, disabled: Boolean(btn.disabled) } : { present: false, disabled: false };
+        const root = host.shadowRoot;
+        const btn = root?.querySelector('[data-testid="load-earlier-turns"]');
+        const arts = Array.from(
+          root?.querySelectorAll('[data-testid="story-scroll"] article[data-turn-id]') ?? [],
+        );
+        return {
+          present: Boolean(btn),
+          disabled: Boolean(btn?.disabled),
+          articleCount: arts.length,
+          firstArticleId: arts[0]?.getAttribute("data-turn-id") ?? null,
+        };
       });
     const btnState = await readLoadBtn();
     if (btnState.present) {
@@ -280,14 +289,34 @@ export async function runInShellBandProof(ctx, page) {
         await delay(200);
         continue;
       }
-      await loadBtn.click({ timeout: 5_000 }).catch(() => undefined);
+      // Require a real earlier-page GET response plus concrete chunk growth (or
+      // button removal) and settled loading state. Never swallow click errors
+      // or accept an immediately still-enabled button as a completed load.
+      const responsePromise = page.waitForResponse(
+        (candidate) => {
+          if (candidate.request().method() !== "GET") return false;
+          const url = new URL(candidate.url());
+          return (
+            /^\/api\/tavola\/campaigns\/[^/]+\/reader$/u.test(url.pathname) && url.searchParams.has("before")
+          );
+        },
+        { timeout: 15_000 },
+      );
+      responsePromise.catch(() => undefined);
+      await loadBtn.click({ timeout: 10_000 });
+      const loadedResp = await responsePromise;
+      assert.equal(loadedResp.status(), 200, "load-earlier reader GET status");
       await waitForCondition(
         async () => {
           const state = await readLoadBtn();
-          return !state.present || !state.disabled;
+          if (!state.present) return true;
+          const advanced =
+            state.articleCount > btnState.articleCount ||
+            (btnState.firstArticleId !== null && state.firstArticleId !== btnState.firstArticleId);
+          return advanced && !state.disabled;
         },
         10_000,
-        "load-earlier request settled",
+        "load-earlier appended chunk and settled loading state",
       );
       continue;
     }

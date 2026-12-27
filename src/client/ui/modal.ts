@@ -5,6 +5,45 @@
 
 export type OverlayKind = "drawer" | "lightbox";
 
+export interface EscapeKeyEventLike {
+  key: string;
+  preventDefault(): void;
+  stopPropagation(): void;
+  composedPath?: () => unknown[];
+}
+
+// Modal Escape handling. When onEscape consumes the key (for example Find
+// Escape-to-clear inside Story so far), prevent default and stop propagation so
+// host listeners never also act on the same key press.
+export function handleModalEscapeKey(
+  event: EscapeKeyEventLike,
+  onEscape: (() => boolean) | undefined,
+  onClose: () => void,
+): boolean {
+  if (event.key !== "Escape") return false;
+  if (onEscape?.()) {
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  onClose();
+  return true;
+}
+
+// Non-modal document-capture overlays (such as inline Welcome back) own Escape
+// only when the event's composed path passes through Tavola's host element, so
+// Escape in Engine chrome, Ctrl+K palettes, or other outside UI is untouched.
+export function escapeEventTargetsHost(
+  event: Pick<EscapeKeyEventLike, "key" | "composedPath">,
+  hostNode: unknown,
+): boolean {
+  if (event.key !== "Escape" || !hostNode || typeof event.composedPath !== "function") return false;
+  const path = event.composedPath();
+  return Array.isArray(path) && path.includes(hostNode);
+}
+
 export const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
   "[href]",

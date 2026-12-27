@@ -38,10 +38,16 @@ import {
   findTokensFor,
   ideaChips,
   ideasControlVisible,
+  initialBranchLineReadMark,
   instantRollNeedsStaging,
   jobCancelAvailable,
   lastReadIndexOnChain,
+  lastReadTurnExcluding,
+  latestTurnJumpLabel,
   lineKeyForLineId,
+  mergeReadLineMarks,
+  readStateStorageKey,
+  sameReadLineMark,
   clientError,
   pendingCheckBackOffAllowed,
   planOutputExhaustedNotice,
@@ -53,7 +59,9 @@ import {
   RECORDS_FAILURE_NOTICE_CODE,
   decideHeadMoveError,
   searchFindPool,
+  selectSceneContextTurn,
   shouldShowWelcomeBack,
+  stepTurnJump,
   type ComposerDraftState,
   type FindItem,
   type FindSearchResult,
@@ -89,9 +97,11 @@ import { ArtLightbox, type ArtLightboxView } from "../art/art-lightbox.tsx";
 import { SlimCheckBar, PendingCheckPanel, StagedInstantCheckCard } from "../checks/pending-check.tsx";
 import { RollResultBand, RollStamp } from "../checks/roll-result.tsx";
 import { ModalSurface } from "../ui/modal-surface.tsx";
+import { escapeEventTargetsHost } from "../ui/modal.ts";
 import { useOverlayInert } from "../ui/use-overlay-inert.ts";
 import {
   appendEarlierChunk,
+  baseTurnsWithLiveCurrentProjection,
   buildChapterPages,
   buildRailModel,
   chapterCombinedTitle,
@@ -838,12 +848,34 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       readingLineRatio: READING_LINE_RATIO,
     });
     const next = advanceReadMark(readMarkRef.current, allTurns, readIdsNow, Date.now());
-    if (next !== readMarkRef.current) {
-      readMarkRef.current = next;
-      setReadMark(next);
-      writeLineReadMark(campaignId, activeLineId, next);
+    // writeLineReadMark merges with fresh storage and writes only when storage
+    // differs, so converging storage after an external stale write costs no
+    // extra localStorage write once converged.
+    const persisted = writeLineReadMark(campaignId, activeLineId, next, allTurns);
+    const effective = persisted ?? next;
+    if (!sameReadLineMark(effective, readMarkRef.current)) {
+      readMarkRef.current = effective;
+      setReadMark(effective);
     }
   }, [activeLineId, allTurns, campaignId, isHeadInstantStaged, latestInstantHeadTurnId]);
+
+  // Cross-tab read state sync: merge external storage writes into this tab's
+  // in-memory mark monotonically so Story so far, Find, and Welcome back never
+  // regress or overwrite another tab's newer read state.
+  useEffect(() => {
+    const key = readStateStorageKey(campaignId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== key) return;
+      const stored = readLineReadMark(campaignId, activeLineId);
+      const merged = mergeReadLineMarks(allTurns, readMarkRef.current, stored);
+      if (!sameReadLineMark(merged, readMarkRef.current)) {
+        readMarkRef.current = merged;
+        setReadMark(merged);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [activeLineId, allTurns, campaignId]);
 
   // Inline Welcome back card state. The model is pinned per open so scrolling
   // or later read marks never rewrite a card that is already on screen.
@@ -1125,6 +1157,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const jumpToTurnOnScreen = (turnId: string, focusArticle = false) => {
     const targetId = turnId;
+    let alreadyScrolled = false;
     const activeInRoot = (scroller: HTMLElement): Element | null => {
       const root = scroller.getRootNode();
       return root instanceof ShadowRoot ? root.activeElement : document.activeElement;
@@ -1133,30 +1166,38 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       const scroller = scrollRef.current;
       if (!scroller) return;
       const target = scroller.querySelector<HTMLElement>(`article[data-turn-id="${CSS.escape(targetId)}"]`);
-      if (!target) {
-        if (attempt < 20) window.setTimeout(() => attemptFocus(attempt + 1), 50);
-        return;
-      }
-      if (attempt === 0) {
-        const sr = scroller.getBoundingClientRect();
-        const r = target.getBoundingClientRect();
-        scroller.scrollTo({
-          top: Math.max(0, scroller.scrollTop + (r.top - sr.top) - 24),
-          behavior: reducedMotion ? "auto" : "smooth",
-        });
-        setActiveTurnId(targetId);
-      }
-      if (!focusArticle) return;
-      const active = activeInRoot(scroller);
-      const safeToFocus =
-        active === null ||
-        active === document.body ||
-        active === target ||
-        active === drawerTriggerRef.current ||
-        (active instanceof HTMLElement && active.dataset.testid === "drawer-close");
-      if (!safeToFocus) return;
-      target.focus({ preventScroll: true });
-      if (activeInRoot(scroller) !== target && attempt < 20) {
+      const result = stepTurnJump<HTMLElement>({
+        attempt,
+        maxAttempts: 30,
+        alreadyScrolled,
+        target,
+        scrollTargetIntoView: (node) => {
+          const sr = scroller.getBoundingClientRect();
+          const r = node.getBoundingClientRect();
+          // Instant placement: focus with preventScroll must never race or
+          // cancel a smooth glide and leave the chosen target off-screen.
+          scroller.scrollTo({
+            top: Math.max(0, scroller.scrollTop + (r.top - sr.top) - 24),
+            behavior: "auto",
+          });
+          setActiveTurnId(targetId);
+        },
+        focusArticle,
+        safeToFocus: (() => {
+          const active = activeInRoot(scroller);
+          return (
+            active === null ||
+            active === document.body ||
+            active === target ||
+            active === drawerTriggerRef.current ||
+            (active instanceof HTMLElement && active.dataset.testid === "drawer-close")
+          );
+        })(),
+        focusTarget: (node) => node.focus({ preventScroll: true }),
+        isTargetFocused: () => activeInRoot(scroller) === target,
+      });
+      alreadyScrolled = result.scrolled;
+      if (result.nextAction === "retry") {
         window.setTimeout(() => attemptFocus(attempt + 1), 50);
       }
     };
@@ -1208,6 +1249,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () =>
       liveCurrentReaderProjection(latestReaderTurn, headTurnView, { tipConfirmedCurrent: liveActionReady }),
     [latestReaderTurn, headTurnView, liveActionReady],
+  );
+  // Correction-corrected scene/hereNow on the base story Turn (base id, recap,
+  // chapter card unchanged) shared by Story so far, Find, Welcome back, and
+  // person resolution. Read flags still key to the base Turn IDs below.
+  const projectedSourceTurns = useMemo(
+    () => baseTurnsWithLiveCurrentProjection(allTurns, latestReaderTurn, headTurnView, liveCurrentTurn),
+    [allTurns, headTurnView, latestReaderTurn, liveCurrentTurn],
+  );
+  const projectedSourceById = useMemo(
+    () => new Map(projectedSourceTurns.map((turn) => [turn.id, turn] as const)),
+    [projectedSourceTurns],
   );
   const stagedTurnIndexInAll = latestInstantHeadTurnId
     ? allTurns.findIndex((entry) => entry.id === latestInstantHeadTurnId)
@@ -1469,6 +1521,18 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       });
       if (result.lines) setLineSummaries(result.lines);
       if (result.maxLines) setMaxLines(result.maxLines);
+      // A new line branched from a Turn you already read starts with the read
+      // prefix up to that branch Turn, never with unread recaps or "New turn"
+      // on a Turn you just read. Branching at an unread Turn seeds nothing past
+      // the last read Turn.
+      if (result.lineId) {
+        const seedMark = initialBranchLineReadMark({
+          chainTurns: allTurns,
+          sourceReadMark: readMark,
+          fromTurnId,
+        });
+        if (seedMark) writeLineReadMark(campaignId, result.lineId, seedMark);
+      }
       await onRefreshCampaignDetail();
       focusComposerAfterBranchRef.current = true;
       setSelectedPageKey(null);
@@ -1505,7 +1569,33 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const chapterTurnedLocally = closingTurnId !== null && turnedClosingIds[closingTurnId] === true;
   const dockChapterClosed = isLiveChapterClosed && !chapterTurnedLocally;
 
-  const sceneBarTurn = currentLiveForUi ?? ambientTurn ?? latestReaderTurn;
+  const chainReadFlags = useMemo(() => readTurnFlagsForChain(allTurns, readMark), [allTurns, readMark]);
+  const latestTurnRead = useMemo(() => {
+    if (!latestReaderTurn) return true;
+    const index = allTurns.findIndex((turn) => turn.id === latestReaderTurn.id);
+    return index >= 0 ? chainReadFlags[index] === true : true;
+  }, [allTurns, chainReadFlags, latestReaderTurn]);
+  const lastReadContextTurn = useMemo(
+    () => lastReadTurnExcluding(allTurns, readMark, latestReaderTurn?.id ?? null),
+    [allTurns, readMark, latestReaderTurn?.id],
+  );
+  // While the latest live Turn is unread (and not an explicitly revealed instant
+  // Turn), masthead, dock Here & Now, and their Here & Now drawer only use read
+  // material — never the unread Turn's location, people, or records.
+  const latestLiveTurnHidden = Boolean(
+    isLiveView &&
+    latestReaderTurn !== null &&
+    !latestTurnRead &&
+    !revealedInstantIds.has(latestReaderTurn.id),
+  );
+  const sceneBarTurn = selectSceneContextTurn({
+    isLiveView,
+    instantStaged: isHeadInstantStaged,
+    instantPreStagedTurn: preStagedTurn,
+    latestLiveTurnHidden,
+    preferredTurn: currentLiveForUi ?? ambientTurn ?? latestReaderTurn,
+    lastReadTurn: lastReadContextTurn,
+  });
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
   const railPlaces = currentPage ? placeRunsForTurns(currentPage.turns) : [];
   const currentDueLine = isLiveView ? readerDueLine(currentLiveForUi ?? latestReaderTurn) : null;
@@ -1516,6 +1606,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const resolveDrawerTurn = (turnId: string): ReaderTurnView | undefined => {
     if (isLiveView && liveCurrentTurn && liveCurrentTurn.id === turnId) return liveCurrentTurn;
     return allTurns.find((entry) => entry.id === turnId);
+  };
+  const resolveSafeHereDrawerTurn = (turnId: string): ReaderTurnView | undefined => {
+    const requested = resolveDrawerTurn(turnId);
+    if (!latestLiveTurnHidden) return requested;
+    if (requested) {
+      const index = allTurns.findIndex((entry) => entry.id === requested.id);
+      if (index >= 0 && chainReadFlags[index] === true) return requested;
+    }
+    return lastReadContextTurn ?? undefined;
   };
 
   // Lazy-loaded earlier reader chunks for Find only. Kept out of the stream's
@@ -1627,16 +1726,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const findChainTurns = useMemo(() => {
     const archiveVisible = chunksWithSpeakerLabels(archiveChunks, speakerEnabled);
-    const merged = flattenReaderChunks([...visibleChunks, ...archiveVisible]);
+    const merged = flattenReaderChunks([...visibleChunks, ...archiveVisible]).map(
+      (entry) => projectedSourceById.get(entry.id) ?? entry,
+    );
     return merged.slice().sort((a, b) => a.storyPoint - b.storyPoint);
-  }, [archiveChunks, speakerEnabled, visibleChunks]);
+  }, [archiveChunks, projectedSourceById, speakerEnabled, visibleChunks]);
 
-  const chainReadFlags = useMemo(() => readTurnFlagsForChain(allTurns, readMark), [allTurns, readMark]);
-  const latestTurnRead = useMemo(() => {
-    if (!latestReaderTurn) return true;
-    const index = allTurns.findIndex((turn) => turn.id === latestReaderTurn.id);
-    return index >= 0 ? chainReadFlags[index] === true : true;
-  }, [allTurns, chainReadFlags, latestReaderTurn]);
+  const projectedDisplayPageTurns = useMemo(
+    () => displayPageTurns.map((entry) => projectedSourceById.get(entry.id) ?? entry),
+    [displayPageTurns, projectedSourceById],
+  );
+
   const lastReadIndex = useMemo(() => lastReadIndexOnChain(allTurns, readMark), [allTurns, readMark]);
   const canOpenWelcomeBack = latestReaderTurn !== null && lastReadIndex >= 0 && !isHeadInstantStaged;
 
@@ -1644,11 +1744,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () =>
       buildFindPool({
         chainTurns: findChainTurns,
-        pageTurns: displayPageTurns,
+        pageTurns: projectedDisplayPageTurns,
         readMark,
         isLiveView,
       }),
-    [displayPageTurns, findChainTurns, isLiveView, readMark],
+    [projectedDisplayPageTurns, findChainTurns, isLiveView, readMark],
   );
 
   useEffect(() => {
@@ -1894,7 +1994,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     });
     if (!eligible) return;
     const model = buildWelcomeBackModel({
-      chainTurns: allTurns,
+      chainTurns: projectedSourceTurns,
       readMark: arrivalMark,
       activeLineName,
       composer,
@@ -1921,6 +2021,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     onAnnounce,
     pendingCheck,
     playChecking,
+    projectedSourceTurns,
     readerLoading,
     resolutionJobActive,
     sending,
@@ -2001,7 +2102,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   useEffect(() => {
     if (!returnCardOpen || drawerOpen || lightboxOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      const root = scrollRef.current?.getRootNode();
+      const hostNode = root instanceof ShadowRoot ? root.host : null;
+      if (!escapeEventTargetsHost(event, hostNode)) return;
       event.preventDefault();
       event.stopPropagation();
       closeReturnCardKeepPlace();
@@ -2087,7 +2190,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const openWelcomeBackFromDrawer = useCallback(() => {
     const model = buildWelcomeBackModel({
-      chainTurns: allTurns,
+      chainTurns: projectedSourceTurns,
       readMark: readMarkRef.current,
       activeLineName,
       composer,
@@ -2105,7 +2208,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     onAnnounce("Welcome back card open.");
   }, [
     activeLineName,
-    allTurns,
+    projectedSourceTurns,
     closeDrawer,
     composer,
     composerCanWrite,
@@ -2474,8 +2577,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const renderDrawerContent = () => {
     if (!currentDrawer) return null;
     if (currentDrawer.kind === "here") {
-      const turn = resolveDrawerTurn(currentDrawer.turnId);
-      if (!turn) return <p className="drawer-meta">That turn is not loaded on this page.</p>;
+      const turn = resolveSafeHereDrawerTurn(currentDrawer.turnId);
+      if (!turn) {
+        return (
+          <p className="drawer-meta" data-testid="here-now-redacted">
+            Read a turn first to see its Here &amp; Now.
+          </p>
+        );
+      }
       const isNow = Boolean(isLiveView && liveCurrentTurn && turn.id === liveCurrentTurn.id);
       return (
         <>
@@ -2499,7 +2608,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       );
     }
     if (currentDrawer.kind === "person") {
-      const turn = resolveDrawerTurn(currentDrawer.turnId);
+      const turn = projectedSourceById.get(currentDrawer.turnId) ?? resolveDrawerTurn(currentDrawer.turnId);
       if (!turn) return <p className="drawer-meta">That turn is not loaded on this page.</p>;
       const person = turn.hereNow.people.find((entry) => entry.id === currentDrawer.personId) ?? null;
       return (
@@ -2521,12 +2630,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       );
     }
     if (currentDrawer.kind === "story-so-far" && currentPage) {
-      const displayPage =
-        displayPageTurns !== currentPage.turns ? { ...currentPage, turns: displayPageTurns } : currentPage;
+      const displayPage = { ...currentPage, turns: projectedDisplayPageTurns };
       return (
         <StorySoFarDrawerBody
           page={displayPage}
-          chainTurns={allTurns}
+          chainTurns={projectedSourceTurns}
           readMark={readMark}
           readingTurnId={readingTurnId}
           isLiveView={isLiveView}
@@ -2536,6 +2644,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           olderLoading={isLiveView && archiveLoading}
           olderError={isLiveView ? archiveError : null}
           hasOlderUnloaded={findHasOlderUnloaded}
+          searchedRecaps={findPool.searchedRecaps}
+          reachedPageTurnCount={findPool.reachedPageTurnCount}
+          oldestSearchedStoryPoint={findPool.oldestSearchedStoryPoint}
           onLoadMoreOlder={() => void loadFindArchiveMore()}
           onRetryOlder={() => void loadFindArchiveMore()}
           jumpError={jumpError}
@@ -2661,12 +2772,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const drawerTitle = () => {
     if (!currentDrawer) return "";
     if (currentDrawer.kind === "here") {
-      const turn = resolveDrawerTurn(currentDrawer.turnId);
-      const isNow = Boolean(isLiveView && turn && liveCurrentTurn && turn.id === liveCurrentTurn.id);
+      const turn = resolveSafeHereDrawerTurn(currentDrawer.turnId);
+      if (!turn) return "Here & Now";
+      const isNow = Boolean(isLiveView && liveCurrentTurn && turn.id === liveCurrentTurn.id);
       return isNow ? "Here & Now" : "Here & Now then";
     }
     if (currentDrawer.kind === "person") {
-      const turn = resolveDrawerTurn(currentDrawer.turnId);
+      const turn = projectedSourceById.get(currentDrawer.turnId) ?? resolveDrawerTurn(currentDrawer.turnId);
       const person = turn?.hereNow.people.find((entry) => entry.id === currentDrawer.personId);
       return person?.label ?? "Person";
     }
@@ -3611,7 +3723,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         window.setTimeout(() => measureReadMarks(), reducedMotion ? 30 : 220);
                       }}
                     >
-                      {latestTurnRead ? "Latest turn ↓" : "New turn ↓"}
+                      {latestTurnJumpLabel(latestTurnRead)}
                     </button>
                   ) : null}
                 </div>

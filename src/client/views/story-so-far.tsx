@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import {
   MAX_FIND_QUERY_CHARS,
   findEmptySearchCopy,
+  findPartialScopeText,
   findSearchHint,
   storySoFarRecapRows,
   type FindItem,
@@ -74,6 +75,9 @@ export function StorySoFarDrawerBody({
   olderLoading,
   olderError,
   hasOlderUnloaded,
+  searchedRecaps,
+  reachedPageTurnCount,
+  oldestSearchedStoryPoint,
   onLoadMoreOlder,
   onRetryOlder,
   jumpError,
@@ -97,6 +101,9 @@ export function StorySoFarDrawerBody({
   olderLoading: boolean;
   olderError: string | null;
   hasOlderUnloaded: boolean;
+  searchedRecaps: number;
+  reachedPageTurnCount: number;
+  oldestSearchedStoryPoint: number | null;
   onLoadMoreOlder: () => void;
   onRetryOlder: () => void;
   jumpError: string | null;
@@ -120,7 +127,8 @@ export function StorySoFarDrawerBody({
   ) : hasOlderUnloaded ? (
     <div className="find-older-note">
       <p className="drawer-meta" data-testid="find-partial-note">
-        Some earlier chapters are not loaded yet and are not included in these results.
+        {findPartialScopeText({ searchedRecaps, reachedPageTurnCount, oldestSearchedStoryPoint })} Load
+        earlier chapters to search the omitted window.
       </p>
       <button
         type="button"
@@ -177,6 +185,12 @@ export function StorySoFarDrawerBody({
               <p className="drawer-meta">
                 {findEmptySearchCopy(isLiveView)} Try a shorter word, or press Clear to browse Story so far.
               </p>
+              {hasOlderUnloaded ? (
+                <p className="drawer-meta" data-testid="find-empty-scope">
+                  {findPartialScopeText({ searchedRecaps, reachedPageTurnCount, oldestSearchedStoryPoint })}{" "}
+                  Not a global no-match until earlier chapters finish loading.
+                </p>
+              ) : null}
             </div>
           ) : (
             <div data-testid="find-results" data-total-matches={findResult.totalMatches}>

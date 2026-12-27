@@ -561,6 +561,38 @@ export function liveCurrentReaderProjection(
   };
 }
 
+// Applies a correction head's public scene/story/hereNow projection onto its
+// base reader story Turn for Story so far, Find, and Welcome back while keeping
+// base Turn ID, storyPoint, immutable prose/recap, and chapterCard identity so
+// read marks and concealment still key to the exact story Turn read.
+export function baseTurnsWithLiveCurrentProjection(
+  baseTurns: readonly ReaderTurnView[],
+  latestBaseTurn: ReaderTurnView | null,
+  headTurnView: { kind: string } | null,
+  liveCurrentTurn: ReaderTurnView | null,
+): ReaderTurnView[] {
+  if (
+    !latestBaseTurn ||
+    !headTurnView ||
+    headTurnView.kind !== "correction" ||
+    !liveCurrentTurn ||
+    (liveCurrentTurn.scene === latestBaseTurn.scene && liveCurrentTurn.hereNow === latestBaseTurn.hereNow)
+  ) {
+    return baseTurns.slice();
+  }
+  const baseId = latestBaseTurn.id;
+  return baseTurns.map((turn) =>
+    turn.id === baseId
+      ? {
+          ...turn,
+          scene: liveCurrentTurn.scene,
+          story: liveCurrentTurn.story,
+          hereNow: liveCurrentTurn.hereNow,
+        }
+      : turn,
+  );
+}
+
 // The page-return bar belongs only to a real selected earlier page while a
 // live page exists. Initial loading or an empty/failed reader shows loading or
 // error state instead, never a no-op return control.

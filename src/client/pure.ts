@@ -1992,11 +1992,17 @@ export function turnJobKindForAction(action: StoredTurnAction): TurnJobKind {
   return "act";
 }
 
+export interface ActDraftSlot {
+  activeLineId: string | null;
+  headTurnId: string | null;
+}
+
 export interface ActStorageState {
   requestId: string | null;
   jobId: string | null;
   expectedHeadRequestId: string | null;
   action: StoredTurnAction | null;
+  draftSlot?: ActDraftSlot;
 }
 
 export const EMPTY_ACT_STATE: Readonly<ActStorageState> = Object.freeze({
@@ -2028,13 +2034,25 @@ function parseActAction(raw: unknown): StoredTurnAction | null {
   return { kind: raw.kind, text };
 }
 
+function parseActDraftSlot(raw: unknown): ActDraftSlot | undefined {
+  if (!isRecord(raw)) return undefined;
+  const activeLineId =
+    raw.activeLineId === null ? null : isValidLineId(raw.activeLineId) ? raw.activeLineId : undefined;
+  const headTurnId =
+    raw.headTurnId === null ? null : isValidTurnId(raw.headTurnId) ? raw.headTurnId : undefined;
+  if (activeLineId === undefined || headTurnId === undefined) return undefined;
+  return { activeLineId, headTurnId };
+}
+
 export function serializeActState(state: ActStorageState): string {
   const action = parseActAction(state.action ?? null);
+  const draftSlot = parseActDraftSlot(state.draftSlot);
   return JSON.stringify({
     requestId: isValidRequestId(state.requestId) ? state.requestId : null,
     jobId: parseStoredJobId(state.jobId),
     expectedHeadRequestId: isValidRequestId(state.expectedHeadRequestId) ? state.expectedHeadRequestId : null,
     action,
+    ...(draftSlot ? { draftSlot } : {}),
   });
 }
 
@@ -2047,6 +2065,7 @@ export function parseStoredActState(raw: string | null): ActStorageState {
     return { ...EMPTY_ACT_STATE };
   }
   if (!isRecord(parsed)) return { ...EMPTY_ACT_STATE };
+  const draftSlot = parseActDraftSlot(parsed.draftSlot);
   return {
     requestId: isValidRequestId(parsed.requestId) ? parsed.requestId : null,
     jobId: parseStoredJobId(typeof parsed.jobId === "string" ? parsed.jobId : null),
@@ -2054,6 +2073,7 @@ export function parseStoredActState(raw: string | null): ActStorageState {
       ? parsed.expectedHeadRequestId
       : null,
     action: parseActAction(parsed.action),
+    ...(draftSlot ? { draftSlot } : {}),
   };
 }
 
@@ -6009,6 +6029,7 @@ export const UNLISTED_LINE_KEY = "unlisted";
 export const READ_STATE_STORAGE_PREFIX = "tavola:read:v1:";
 export const MAX_READ_LINE_MARKS = 64;
 export const MAX_READ_EXTRA_IDS = 48;
+export const MAX_READ_CHAIN_IDS = 24;
 export const READ_STATE_MAX_JSON_CHARS = 262_144;
 export const READ_AT_BOTTOM_PX = 90;
 export const READING_LINE_RATIO = 0.5;
@@ -6025,7 +6046,6 @@ export const VISIT_MAX_JSON_CHARS = 8_192;
 export const MAX_FIND_RESULTS_PER_GROUP = 50;
 export const MAX_FIND_TOKENS = 12;
 export const MAX_FIND_QUERY_CHARS = 200;
-export const MAX_FIND_RECAP_POOL = 2_000;
 export const FIND_TEXT_CACHE_MAX = 4_096;
 
 export interface ReadChainTurn {
@@ -6037,6 +6057,7 @@ export interface ReadLineMark {
   turnId: string;
   storyPoint: number;
   ids: string[];
+  chainIds: string[];
   updatedAt: number;
 }
 
@@ -6081,6 +6102,16 @@ function cpCleanExtraIds(value: unknown): string[] {
   return out.slice(-MAX_READ_EXTRA_IDS);
 }
 
+function cpCleanChainIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const entry of value) {
+    if (!isValidTurnId(entry)) continue;
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out.slice(-MAX_READ_CHAIN_IDS);
+}
+
 function cpParseReadLineMark(value: unknown): ReadLineMark | null {
   if (!isRecord(value)) return null;
   if (!isValidTurnId(value.turnId)) return null;
@@ -6090,24 +6121,48 @@ function cpParseReadLineMark(value: unknown): ReadLineMark | null {
     turnId: value.turnId,
     storyPoint: value.storyPoint,
     ids: cpCleanExtraIds(value.ids),
+    chainIds: cpCleanChainIds(value.chainIds),
     updatedAt: value.updatedAt,
   };
 }
 
+function cpSerializeReadStateLines(entries: readonly (readonly [string, ReadLineMark])[]): string {
+  const lines: Record<string, ReadLineMark> = {};
+  for (const [key, mark] of entries) lines[key] = mark;
+  return JSON.stringify({ v: 1, lines });
+}
+
 export function pruneStoredReadState(state: StoredReadState): StoredReadState {
   const entries = Object.entries(state.lines)
-    .filter(([key]) => cpIsValidLineKey(key))
-    .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-    .slice(0, MAX_READ_LINE_MARKS);
-  const lines: Record<string, ReadLineMark> = {};
-  for (const [key, mark] of entries) {
-    lines[key] = {
-      turnId: mark.turnId,
-      storyPoint: mark.storyPoint,
-      ids: cpCleanExtraIds(mark.ids),
-      updatedAt: mark.updatedAt,
-    };
+    .filter(([key, mark]) => cpIsValidLineKey(key) && mark !== null && typeof mark === "object")
+    .sort((a, b) => b[1].updatedAt - a[1].updatedAt || a[0].localeCompare(b[0]))
+    .slice(0, MAX_READ_LINE_MARKS)
+    .map(([key, mark]) => {
+      const cleanMark: ReadLineMark = {
+        turnId: mark.turnId,
+        storyPoint: mark.storyPoint,
+        ids: cpCleanExtraIds(mark.ids),
+        chainIds: cpCleanChainIds(mark.chainIds),
+        updatedAt: mark.updatedAt,
+      };
+      return [key, cleanMark] as const;
+    });
+  if (cpSerializeReadStateLines(entries).length <= READ_STATE_MAX_JSON_CHARS) {
+    const lines: Record<string, ReadLineMark> = {};
+    for (const [key, mark] of entries) lines[key] = mark;
+    return { v: 1, lines };
   }
+  // Newest lines first: binary-search how many newest line marks fit inside the
+  // same JSON budget the parser enforces, so serialized state never parses empty.
+  let lo = 0;
+  let hi = entries.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (cpSerializeReadStateLines(entries.slice(0, mid)).length <= READ_STATE_MAX_JSON_CHARS) lo = mid;
+    else hi = mid - 1;
+  }
+  const lines: Record<string, ReadLineMark> = {};
+  for (const [key, mark] of entries.slice(0, lo)) lines[key] = mark;
   return { v: 1, lines };
 }
 
@@ -6151,9 +6206,10 @@ export function readStateWithLineMark(
 
 // Shared read flags over one oldest-first chain. A turn is read when it is at or
 // before the frontier turn on that chain, or explicitly listed in extra ids.
-// When the frontier turn is not in the slice, only strictly older story points
-// and explicit ids count, so a regenerated sibling at the same story point
-// stays unread until its own passage is read.
+// When the frontier Turn ID is no longer on this chain (older regeneration,
+// sibling branch, or lost-node replacement), never infer read membership from
+// storyPoint alone: rebase to the deepest surviving known read ancestor from
+// bounded chainIds, and otherwise mark only explicit surviving extra IDs.
 export function readTurnFlagsForChain(turns: readonly ReadChainTurn[], mark: ReadLineMark | null): boolean[] {
   if (!mark) return turns.map(() => false);
   const extra = new Set(mark.ids);
@@ -6161,7 +6217,23 @@ export function readTurnFlagsForChain(turns: readonly ReadChainTurn[], mark: Rea
   if (markIndex >= 0) {
     return turns.map((turn, index) => index <= markIndex || extra.has(turn.id));
   }
-  return turns.map((turn) => turn.storyPoint < mark.storyPoint || extra.has(turn.id));
+  const chainIds = Array.isArray(mark.chainIds) ? mark.chainIds : [];
+  let anchorIdx = -1;
+  if (chainIds.length > 0) {
+    const indexById = new Map<string, number>();
+    turns.forEach((turn, index) => {
+      if (!indexById.has(turn.id)) indexById.set(turn.id, index);
+    });
+    for (let i = chainIds.length - 1; i >= 0; i -= 1) {
+      const id = chainIds[i];
+      const idx = id !== undefined ? indexById.get(id) : undefined;
+      if (idx !== undefined) {
+        anchorIdx = idx;
+        break;
+      }
+    }
+  }
+  return turns.map((turn, index) => (anchorIdx >= 0 && index <= anchorIdx) || extra.has(turn.id));
 }
 
 // Turns read from geometry: a turn whose bottom is at or above the reading line
@@ -6198,12 +6270,22 @@ function cpSameStringList(a: readonly string[], b: readonly string[]): boolean {
 export function sameReadLineMark(a: ReadLineMark | null, b: ReadLineMark | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return a.turnId === b.turnId && a.storyPoint === b.storyPoint && cpSameStringList(a.ids, b.ids);
+  return (
+    a.turnId === b.turnId &&
+    a.storyPoint === b.storyPoint &&
+    cpSameStringList(a.ids, b.ids) &&
+    cpSameStringList(a.chainIds ?? [], b.chainIds ?? [])
+  );
 }
 
-// Monotonic per-line update. Never moves the frontier backward along the chain
-// and never clears a read turn. Returns `current` unchanged when nothing new
-// became read so callers can skip storage writes and re-renders.
+function cpChainIdsUpToIndex(chain: readonly ReadChainTurn[], index: number): string[] {
+  return chain.slice(Math.max(0, index - MAX_READ_CHAIN_IDS + 1), index + 1).map((turn) => turn.id);
+}
+
+// Monotonic per-line update. Never unmarks a Turn that survives on this chain
+// and never infers identity from storyPoint when an ID disappeared. Returns
+// `current` unchanged (same reference) when nothing new became read so callers
+// can skip storage writes and re-renders.
 export function advanceReadMark(
   current: ReadLineMark | null,
   chainTurns: readonly ReadChainTurn[],
@@ -6217,24 +6299,18 @@ export function advanceReadMark(
 
   let lastTrueIdx = -1;
   for (let i = 0; i < unionFlags.length; i += 1) if (unionFlags[i]) lastTrueIdx = i;
-  if (lastTrueIdx < 0) return current;
+  if (lastTrueIdx < 0) {
+    // Nothing read on this chain: keep an explicit extra-only mark clean, or
+    // preserve current when it already yields no chain reads.
+    return current;
+  }
 
   const candidate = chain[lastTrueIdx];
   if (!candidate) return current;
-
-  let frontierTurnId = candidate.id;
-  let frontierStoryPoint = candidate.storyPoint;
-  if (current) {
-    const curIdx = chain.findIndex((turn) => turn.id === current.turnId);
-    if (curIdx < 0 && candidate.storyPoint < current.storyPoint) {
-      frontierTurnId = current.turnId;
-      frontierStoryPoint = current.storyPoint;
-    }
-  }
-
-  const resIdx = chain.findIndex((turn) => turn.id === frontierTurnId);
-  const coveredByPrefix = (index: number): boolean =>
-    resIdx >= 0 ? index <= resIdx : (chain[index]?.storyPoint ?? 0) < frontierStoryPoint;
+  const frontierTurnId = candidate.id;
+  const frontierStoryPoint = candidate.storyPoint;
+  const resIdx = lastTrueIdx;
+  const coveredByPrefix = (index: number): boolean => index <= resIdx;
 
   const extras: string[] = [];
   if (current) {
@@ -6247,7 +6323,6 @@ export function advanceReadMark(
     if (existing >= 0) extras.splice(existing, 1);
     extras.push(turn.id);
   }
-  // Drop extras that the new frontier prefix now covers so the list stays small.
   const finalExtras = extras.filter((id) => {
     const idx = chain.findIndex((turn) => turn.id === id);
     return idx < 0 || !coveredByPrefix(idx);
@@ -6257,9 +6332,146 @@ export function advanceReadMark(
     turnId: frontierTurnId,
     storyPoint: frontierStoryPoint,
     ids: boundedExtras,
+    chainIds: cpChainIdsUpToIndex(chain, resIdx),
     updatedAt: now,
   };
   return sameReadLineMark(current, next) ? current : next;
+}
+
+// Monotonic union of two marks for the same durable line on one chain (used to
+// merge cross-tab writes and storage events without regressing either writer).
+export function mergeReadLineMarks(
+  chainTurns: readonly ReadChainTurn[],
+  a: ReadLineMark | null,
+  b: ReadLineMark | null,
+  now = Date.now(),
+): ReadLineMark | null {
+  if (!a && !b) return null;
+  if (!a) return b;
+  if (!b) return a;
+  const flagsB = readTurnFlagsForChain(chainTurns, b);
+  const bReadIds = chainTurns.filter((_, index) => flagsB[index]).map((turn) => turn.id);
+  const base: ReadLineMark = {
+    ...a,
+    ids: [...a.ids, ...b.ids.filter((id) => !a.ids.includes(id))].slice(-MAX_READ_EXTRA_IDS),
+    chainIds: Array.isArray(a.chainIds) ? a.chainIds : [],
+  };
+  const merged = advanceReadMark(base, chainTurns, bReadIds, Math.max(a.updatedAt, b.updatedAt, now));
+  return merged ?? base;
+}
+
+export function latestTurnJumpLabel(latestTurnRead: boolean): string {
+  return latestTurnRead ? "Latest turn ↓" : "New turn ↓";
+}
+
+// Last read Turn on the chain excluding a named Turn (normally the unread
+// latest Turn), or null when no other Turn on the chain is read.
+export function lastReadTurnExcluding<T extends ReadChainTurn>(
+  chainTurns: readonly T[],
+  readMark: ReadLineMark | null,
+  excludeTurnId: string | null,
+): T | null {
+  const flags = readTurnFlagsForChain(chainTurns, readMark);
+  for (let i = chainTurns.length - 1; i >= 0; i -= 1) {
+    const turn = chainTurns[i];
+    if (turn && flags[i] === true && turn.id !== excludeTurnId) return turn;
+  }
+  return null;
+}
+
+// Public Turn that feeds masthead and dock Here & Now. While the latest live
+// Turn is still unread (and not an explicitly revealed instant Turn), it uses
+// the last read Turn on the chain or null for safe redaction — never the unread
+// Turn. Staged instant keeps its pre-staged Turn (CP3 rule). Earlier pages keep
+// their existing page-local scene Turn.
+export function selectSceneContextTurn<T extends ReadChainTurn>(input: {
+  isLiveView: boolean;
+  instantStaged: boolean;
+  instantPreStagedTurn: T | null;
+  latestLiveTurnHidden: boolean;
+  preferredTurn: T | null;
+  lastReadTurn: T | null;
+}): T | null {
+  if (input.instantStaged) return input.instantPreStagedTurn;
+  if (input.isLiveView && input.latestLiveTurnHidden) return input.lastReadTurn;
+  return input.preferredTurn;
+}
+
+// Initial read mark seeded for a brand-new line branched at fromTurnId from a
+// source line's mark: the contiguous read prefix of the source line up to and
+// including fromTurnId only when that prefix is fully read. No unread or later
+// Turn becomes read; branching at an unread Turn never unlocks its passage.
+export function initialBranchLineReadMark(input: {
+  chainTurns: readonly ReadChainTurn[];
+  sourceReadMark: ReadLineMark | null;
+  fromTurnId: string;
+  now?: number;
+}): ReadLineMark | null {
+  if (!input.sourceReadMark) return null;
+  const fromIndex = input.chainTurns.findIndex((turn) => turn.id === input.fromTurnId);
+  if (fromIndex < 0) return null;
+  const flags = readTurnFlagsForChain(input.chainTurns, input.sourceReadMark);
+  let lastContiguous = -1;
+  for (let i = 0; i <= fromIndex; i += 1) {
+    if (flags[i] !== true) break;
+    lastContiguous = i;
+  }
+  if (lastContiguous < 0) return null;
+  const anchor = input.chainTurns[lastContiguous];
+  if (!anchor) return null;
+  return {
+    turnId: anchor.id,
+    storyPoint: anchor.storyPoint,
+    ids: [],
+    chainIds: cpChainIdsUpToIndex(input.chainTurns, lastContiguous),
+    updatedAt: input.now ?? Date.now(),
+  };
+}
+
+export interface TurnJumpStepInput<TTarget> {
+  attempt: number;
+  maxAttempts: number;
+  alreadyScrolled: boolean;
+  target: TTarget | null;
+  scrollTargetIntoView: (target: TTarget) => void;
+  focusArticle: boolean;
+  safeToFocus: boolean;
+  focusTarget: (target: TTarget) => void;
+  isTargetFocused: () => boolean;
+}
+
+export interface TurnJumpStepResult {
+  nextAction: "retry" | "done";
+  scrolled: boolean;
+  focused: boolean;
+}
+
+// One bounded step of a turn jump. Scrolls on the first step where the target
+// node actually exists (even when a delayed chapter load makes that a later
+// retry), then focuses without scrolling again on later focus retries.
+export function stepTurnJump<TTarget>(input: TurnJumpStepInput<TTarget>): TurnJumpStepResult {
+  const target = input.target;
+  if (!target) {
+    return {
+      nextAction: input.attempt < input.maxAttempts ? "retry" : "done",
+      scrolled: input.alreadyScrolled,
+      focused: false,
+    };
+  }
+  let scrolled = input.alreadyScrolled;
+  if (!scrolled) {
+    input.scrollTargetIntoView(target);
+    scrolled = true;
+  }
+  if (!input.focusArticle || !input.safeToFocus) {
+    return { nextAction: "done", scrolled, focused: false };
+  }
+  input.focusTarget(target);
+  const focused = input.isTargetFocused();
+  if (!focused && input.attempt < input.maxAttempts) {
+    return { nextAction: "retry", scrolled, focused: false };
+  }
+  return { nextAction: "done", scrolled, focused };
 }
 
 // ---------------------------------------------------------------------------
@@ -6315,7 +6527,11 @@ function cpNormalizeDraftEntries(entries: readonly DraftEntry[]): DraftEntry[] {
     const existing = bySlot.get(key);
     if (!existing || clean.updatedAt >= existing.updatedAt) bySlot.set(key, clean);
   }
-  const sorted = Array.from(bySlot.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  const sorted = Array.from(bySlot.values()).sort(
+    (a, b) =>
+      b.updatedAt - a.updatedAt ||
+      `${a.lineKey}|${a.headTurnId}`.localeCompare(`${b.lineKey}|${b.headTurnId}`),
+  );
   const perLine = new Map<string, number>();
   const kept: DraftEntry[] = [];
   for (const entry of sorted) {
@@ -6352,11 +6568,30 @@ export function parseStoredDraftMap(raw: string | null): StoredDraftMap {
       updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : 0,
     });
   }
-  return { v: 1, entries: cpNormalizeDraftEntries(rawEntries) };
+  return { v: 1, entries: cpDraftEntriesWithinBudget(cpNormalizeDraftEntries(rawEntries)) };
+}
+
+function cpDraftEntriesWithinBudget(entries: readonly DraftEntry[]): DraftEntry[] {
+  // entries are sorted newest-first by cpNormalizeDraftEntries. Binary-search
+  // the longest newest-first prefix whose JSON fits the parser's char budget so
+  // deterministic oldest eviction preserves the active/newest draft and the
+  // serializer can never emit JSON the parser would reject as empty.
+  const list = entries.slice();
+  if (JSON.stringify({ v: 1, entries: list }).length <= DRAFTS_MAX_JSON_CHARS) return list;
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const raw = JSON.stringify({ v: 1, entries: list.slice(0, mid) });
+    if (raw.length <= DRAFTS_MAX_JSON_CHARS) lo = mid;
+    else hi = mid - 1;
+  }
+  return list.slice(0, lo);
 }
 
 export function serializeStoredDraftMap(map: StoredDraftMap): string {
-  return JSON.stringify({ v: 1, entries: cpNormalizeDraftEntries(map.entries) });
+  const entries = cpDraftEntriesWithinBudget(cpNormalizeDraftEntries(map.entries));
+  return JSON.stringify({ v: 1, entries });
 }
 
 export function draftMapGet(
@@ -6408,17 +6643,45 @@ export function draftMapRemove(
   return { v: 1, entries: next };
 }
 
+function cpDraftMatchesAction(
+  draft: ComposerDraftState | null,
+  action: { kind: string; text?: string },
+  actionText: string,
+): boolean {
+  return draft !== null && draft.kind === action.kind && draft.text.trim() === actionText;
+}
+
 // Drafts clear only when an ordinary Say/Do turn actually commits (not on a
-// failed job, not on Retry, and not on Check again before the server confirms),
-// or when the player clears the text. A Roll/Back off commit keeps the draft.
+// failed job, not on Retry, and not on Check again before the server confirms).
+// Only the exact submission slot recorded in the request journal is eligible
+// for clearing. Visible composer text clears only when the current line+head
+// matches that submission slot AND kind/text still match the submitted action,
+// so unsubmitted edits A->B and other-line drafts survive commit and Check again.
 export function draftCommitClearPlan(
   action: { kind: string; text?: string } | null,
-  slotMatchesSubmitted: boolean,
+  input: {
+    submittedSlot: { activeLineId: string | null; headTurnId: string | null } | null;
+    storedAtSubmittedSlot: ComposerDraftState | null;
+    currentLineId: string | null;
+    currentHeadTurnId: string | null;
+    currentDraft: ComposerDraftState;
+  },
 ): { removeSubmittedDraft: boolean; clearComposerText: boolean } {
   if (!action || (action.kind !== "say" && action.kind !== "do")) {
     return { removeSubmittedDraft: false, clearComposerText: false };
   }
-  return { removeSubmittedDraft: true, clearComposerText: slotMatchesSubmitted };
+  const actionText = typeof action.text === "string" ? action.text.trim() : "";
+  const submitted = input.submittedSlot;
+  if (!submitted || submitted.headTurnId === null || actionText.length === 0) {
+    return { removeSubmittedDraft: false, clearComposerText: false };
+  }
+  // Never delete a slot whose stored text has already become a newer edit.
+  const removeSubmittedDraft = cpDraftMatchesAction(input.storedAtSubmittedSlot, action, actionText);
+  const sameSlot =
+    submitted.activeLineId === input.currentLineId && submitted.headTurnId === input.currentHeadTurnId;
+  const clearComposerText =
+    removeSubmittedDraft && sameSlot && cpDraftMatchesAction(input.currentDraft, action, actionText);
+  return { removeSubmittedDraft, clearComposerText };
 }
 
 // ---------------------------------------------------------------------------
@@ -6722,6 +6985,9 @@ export interface FindPool {
   learned: FindItem[];
   carry: FindItem[];
   people: FindItem[];
+  searchedRecaps: number;
+  reachedPageTurnCount: number;
+  oldestSearchedStoryPoint: number | null;
 }
 
 export interface FindSourceTurn extends WelcomeBackSourceTurn {
@@ -6736,16 +7002,26 @@ export function buildFindPool(input: {
   readMark: ReadLineMark | null;
   isLiveView: boolean;
 }): FindPool {
-  const pool: FindPool = { recaps: [], learned: [], carry: [], people: [] };
   const chainFlags = readTurnFlagsForChain(input.chainTurns, input.readMark);
   const chainFlagById = new Map<string, boolean>();
   input.chainTurns.forEach((turn, index) => chainFlagById.set(turn.id, chainFlags[index] === true));
 
   const currentPageIds = new Set(input.pageTurns.map((turn) => turn.id));
   const recapSources = input.isLiveView ? input.chainTurns : input.pageTurns;
+  // Search every loaded read recap in the pool before any group cap; never drop
+  // older recaps to a fixed pool window that could hide the only match.
   const readRecapTurns = recapSources.filter((turn) => chainFlagById.get(turn.id) === true);
-  const boundedRecaps = readRecapTurns.slice(-MAX_FIND_RECAP_POOL);
-  boundedRecaps.forEach((turn, index) => {
+  const reachedPageTurnCount = input.pageTurns.filter((turn) => chainFlagById.get(turn.id) === true).length;
+  const pool: FindPool = {
+    recaps: [],
+    learned: [],
+    carry: [],
+    people: [],
+    searchedRecaps: readRecapTurns.length,
+    reachedPageTurnCount,
+    oldestSearchedStoryPoint: readRecapTurns[0]?.storyPoint ?? null,
+  };
+  readRecapTurns.forEach((turn, index) => {
     const ref = cpTurnChapterNumbers(turn);
     const meta =
       input.isLiveView && !currentPageIds.has(turn.id)
@@ -6830,6 +7106,22 @@ export function findEmptySearchCopy(isLiveView: boolean): string {
   return isLiveView
     ? "Recaps from turns you have read here and in earlier chapters, and Learned, Carrying and people from turns you have reached on this page, are searched."
     : "This page's recaps you have read, and Learned, Carrying and people from turns you have reached here, are searched.";
+}
+
+// Exact searched/omitted scope while an older source window remains unloaded.
+export function findPartialScopeText(input: {
+  searchedRecaps: number;
+  reachedPageTurnCount: number;
+  oldestSearchedStoryPoint: number | null;
+}): string {
+  const recapsText = `${input.searchedRecaps} ${input.searchedRecaps === 1 ? "read recap" : "read recaps"}`;
+  const turnsText = `${input.reachedPageTurnCount} ${
+    input.reachedPageTurnCount === 1 ? "reached turn" : "reached turns"
+  } on this page`;
+  if (input.oldestSearchedStoryPoint === null) {
+    return `Searched ${turnsText}; no loaded recaps are in scope yet. Turns before this window are omitted until loaded.`;
+  }
+  return `Searched ${recapsText} and ${turnsText} back to Story point ${input.oldestSearchedStoryPoint}. Earlier turns before Story point ${input.oldestSearchedStoryPoint} are omitted until loaded.`;
 }
 
 export function findTokensFor(query: string): string[] {
