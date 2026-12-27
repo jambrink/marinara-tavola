@@ -111,7 +111,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "POINT OF VIEW",
   "- Describe only what the player perceives or knows. Local names, factions, places, and magic stay unknown until said or shown.",
   "- No hints from nowhere, no explained omens, no secret thoughts of others. Leave strangeness unexplained.",
-  "- Track who knows what. Knowledge spreads only when learned on screen. Outside dialogue, say what happens; avoid perhaps or maybe.",
+  "- Track who knows what. Each person knows their trade and past, common talk and news of their place, their knows list, what they see now, and what happened in front of them, including what they said; GM notes, Carrying, and Facts are not their knowledge. A person may voice a guess from something visible, as a guess; never sure knowledge of hidden things or events they did not witness. Outside dialogue, say what happens; avoid perhaps or maybe.",
   "",
   "INTRODUCE BEFORE YOU REFERENCE",
   "- When a person, place, group, object, or magic first appears, say plainly what it is in the same or next sentence.",
@@ -147,7 +147,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "",
   "LENGTH AND ENDING",
   "- Ordinary turn: 40 to 200 words, more for a requested description, several speakers, or a major scene change.",
-  '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. Do not end with "What do you do?" Do not end on a new obstacle to a goal the player just won.',
+  '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. In your own narration, never tell the player what to do or whom to ask: no recalled advice or suggested next step, and recall only words said on screen. Characters may say what they think in their own voice. Do not end with "What do you do?" Do not end on a new obstacle to a goal the player just won.',
   "",
   "HIDDEN GM NOTES",
   "- GM notes are hidden. Never quote them or use a hidden name until it becomes public in the story.",
@@ -237,6 +237,7 @@ export const RECORDS_SYSTEM_TEXT = [
   "You read one finished turn of a tabletop story and update the game records. Do not write story. Return one JSON object only, no fences.",
   "",
   "- Record only what the story states/shows; ideas are suggestions, not events. Never infer omitted decisions/commitments. Close resolved facts.",
+  "- Narration that recalls or reports earlier or offscreen words or knowledge adds no fact or learned; record only what happens in this story text. Record a person's guess or claim only as theirs (X says or thinks), never as established.",
   "- Current records are lookup labels, not public knowledge. Thread/pressure labels are GM-only.",
   "- Use exact ids for existing records; new people/quests use unique response-local new:npc:N/new:quest:N refs; code assigns ids.",
   "- knownToPlayer true when story names them; else false, name is short description. If an existing unknown person is named, set name and knownToPlayer true.",
@@ -252,8 +253,9 @@ export const RECORDS_SYSTEM_TEXT = [
   "- due {days,part} only on a promise/debt fact or quest when the prose names when it falls due: days ahead (0 = today), part it falls in; map hours and bells to the nearest part. None for vague or event-relative times.",
   '- pressures: status-only [{"id":"pressure:N","status":"active|dormant"}]; Dormant only if story clearly sets threat aside; brief pause, then code wakes.',
   "- Recap: 1-2 plain sentences, max 40 words, on what changed; usedComplication true only if shown.",
-  '- suggestions: one array of 3 {"kind":"say|do","text":"..."} objects unless a roll is pending. Use the Quest objective or the pressing aim now. If its person or thing is present at turn end, at least 2 Ideas must attempt it directly: engage, question, take, read, or use the target. Use different tactics: ask, bargain, deceive, take, read, confront. Never reword the same ask or demand. Watching, listening, moving closer, catching an eye, small talk, or searching elsewhere is not direct. The third Idea may be a third direct attempt or one safe first move toward the goal, never passive. If the target is absent, offer 3 safe first moves toward it, distinct and active. Each Idea begins now at turn-end location, people, and time; travel to a known place plus one attempt is one Idea. No later part needs arrival, answer, discovery, earlier success, or a person moving, turning, or reacting first. No Idea promises discovery, answer, compliance, or a cleared goal, or adds an unseen fact, object, alarm, ledger, record, exit, or person beyond prose, recaps, records, Leads, Quests, description, or Carrying items. A bluff is speech, not truth. No labels in Say or Do text. Say: first-person dialogue, max 30 words, no wrapping quotes or reported speech, only to someone present within earshot; if none, use Do only. Do: short first-person action starting with I. Add a quiet or sideways option when natural. Ideas differ in target or tactic; none repeats or opposes the goal. Fit PC.',
-  "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow optional, live ids only; omit empty; no origins/reasons.",
+  '- suggestions: one array of 3 {"kind":"say|do","text":"..."} objects unless a roll is pending. Use the Quest objective or the pressing aim now. If its person or thing is present at turn end, at least 2 Ideas must attempt it directly: engage, question, take, read, or use the target. Use different tactics: ask, bargain, deceive, take, read, confront. Never reword the same ask or demand. Watching, listening, moving closer, catching an eye, small talk, or searching elsewhere is not direct. The third Idea may be a third direct attempt or one safe first move toward the goal, never passive. If the target is absent, offer 3 safe first moves toward it, distinct and active. Each Idea begins now at turn-end location, people, and time; travel to a known place plus one attempt is one Idea. No later part needs arrival, answer, discovery, earlier success, or a person moving, turning, or reacting first. No Idea promises discovery, answer, compliance, or a cleared goal, or adds an unseen fact, object, alarm, ledger, record, exit, or person beyond prose, recaps, records, Leads, Quests, description, or Carrying items. A bluff is speech, not truth. Seek an unknown answer without presuming one: a place or route known only by a name or guess is something to ask about or search for; travel to a place whose location the records or story text give is fine. No labels in Say or Do text. Say: first-person dialogue, max 30 words, no wrapping quotes or reported speech, only to someone present within earshot; if none, use Do only. Do: short first-person action starting with I. Add a quiet or sideways option when natural. Ideas differ in target or tactic; none repeats or opposes the goal. Fit PC.',
+  "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow/sayCovered optional, live ids only; omit empty; no origins/reasons.",
+  "- sayCovered (Say acts only): true if the story text has the player character say or report the speech act of the player's Say line, exact, reworded, or partly changed; false if it shows only a reaction, an action beat, someone else repeating it, or different speech. Omit on other acts.",
   '- Example: {"recap":"R","usedComplication":false,"scene":{"location":"L","present":["player","new:npc:1"]},"npcs":[{"op":"create","ref":"new:npc:1","name":"N","knownToPlayer":false}],"quests":[],"facts":[{"op":"add","text":"T","kind":"scene"}],"pressures":[],"suggestions":[]}.',
   "- Limits: 4 ops/kind, 12 total, 3 Ideas of one sentence each. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
   "",
@@ -760,7 +762,12 @@ function narratorNpcMode(
   return "full";
 }
 
-function narratorNpcLine(npc: WorldNpc, state: NarratorCutState, knows: readonly string[] = []): string {
+function narratorNpcLine(
+  npc: WorldNpc,
+  state: NarratorCutState,
+  knows: readonly string[] = [],
+  presentNpc = false,
+): string {
   const parts: string[] = [
     `- ${npc.name} (${npc.knownToPlayer ? "known" : "not known"} to the player, status ${npc.status})`,
   ];
@@ -769,6 +776,9 @@ function narratorNpcLine(npc: WorldNpc, state: NarratorCutState, knows: readonly
   if (npc.appearance !== undefined) parts.push(`looks: ${npc.appearance}`);
   if (npc.speech !== undefined) parts.push(`speaks: ${npc.speech}`);
   if (knows.length > 0) parts.push(`knows: ${knows.join("; ")}`);
+  else if (presentNpc && (npc.knows === undefined || npc.knows.length === 0)) {
+    parts.push("knows: none recorded");
+  }
   if (!state.dropNpcPlans) {
     if (npc.want !== undefined) parts.push(`wants: ${npc.want}`);
     if (npc.nextAction !== undefined) parts.push(`next: ${npc.nextAction}`);
@@ -823,7 +833,7 @@ function renderNarratorNotes(
   if (nextDue) {
     lines.push(`Next due: ${nextDue.text}, day ${nextDue.due.day}, ${nextDue.due.part}`);
   }
-  lines.push(carryingLine(snapshot));
+  lines.push(`${carryingLine(snapshot)} Others see these only when shown or handled in front of them.`);
   const activePlan = plan ?? snapshot.plan;
   if (openingScenery && !state.omitOpeningScenery && activePlan.opening.trim().length > 0) {
     lines.push(OPENING_SCENERY_HEADER);
@@ -856,7 +866,7 @@ function renderNarratorNotes(
       peopleLines.push(knows.length > 0 ? `- ${npc.name}: knows: ${knows.join("; ")}` : `- ${npc.name}`);
       continue;
     }
-    peopleLines.push(narratorNpcLine(npc, state, knows));
+    peopleLines.push(narratorNpcLine(npc, state, knows, present.has(npc.id)));
   }
   if (peopleLines.length > 0) {
     lines.push("People:");
@@ -943,15 +953,15 @@ export function resultText(band: CheckBand, offer: Pick<CheckOffer, "onMiss">): 
 
 export function outcomeDirection(band: CheckBand): string {
   if (band === "critical_success") {
-    return "Achieve the stake within the action the player declared and stop where the player's words stop. Add only a critical benefit perceived or gained without another action: information, timing, or an advantage in plain view. On a search, give a better finding; never use it or move past the declared endpoint. A purpose phrase does not authorize another action; an explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.";
+    return "Achieve the stake within the action the player declared and stop where the player's words stop. Add only a critical benefit perceived or gained without another action: information, timing, or an advantage in plain view. On a search, give a better finding; never use it or move past the declared endpoint. A purpose phrase does not authorize another action; an explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player. Information comes from this action in this scene. In your narration, end on the benefit: no recollection, forecast, or words attributed to someone who did not say them on screen.";
   }
   if (band === "success") {
     return "Achieve the stake within the action the player declared. Carry the action through to where the stake is secured, skipping the uneventful steps between, and end there. Stop where the player's words stop: a search for a route ends when the route is found, before the character uses it; a watch, listen, or question ends with what is perceived or learned. A purpose phrase does not authorize another action. An explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won, and nothing new in the way. No other character moves the player character or chooses for them.";
   }
   if (band === "miss") {
-    return "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.";
+    return "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. End on the changed scene: any lead is something there the player character can notice or a person's own words, never your narration recalling advice or suggesting what to try. Do not put a new person at the same spot.";
   }
-  return "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.";
+  return "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. End on the changed scene: any lead is something there the player character can notice or a person's own words, never your narration recalling advice or suggesting what to try. Do not put a new person at the same spot.";
 }
 
 export const NARRATOR_AFTERMATH_SUFFIX =
@@ -1283,10 +1293,17 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
   ].filter((line) => line.length > 0);
   const resultDirection = (band: CheckBand): string =>
     `${outcomeDirection(band)}${input.cornered === true && isMissBand(band) ? NARRATOR_CORNERED_SUFFIX : ""}`;
+  const sayReminderLines =
+    input.action?.kind === "say"
+      ? [
+          "The player's words are already shown above your prose; do not write them again, in full or reworded.",
+        ]
+      : [];
   if (input.roll && input.action) {
     const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
     return withRule([
       actionLine,
+      ...sayReminderLines,
       `RESULT (established): ${resultText(input.roll.result.band, input.roll.offer)}`,
       `Stake: ${input.roll.offer.stake}`,
       ...codeFedLines,
@@ -1317,14 +1334,14 @@ function narratorResolutionBlock(input: NarratorPromptInput): string {
   const actionLine = `PLAYER ACTION (${actionLabel(input.action.kind)}): ${input.action.text}`;
   if (input.checkOffer) {
     const lines = [
-      `${actionLine}\n\nROLL NEEDED: ${input.checkOffer.stake}. Narrate up to the moment it could go either way and stop. Do not say whether it works.`,
+      `${[actionLine, ...sayReminderLines].join("\n")}\n\nROLL NEEDED: ${input.checkOffer.stake}. Narrate up to the moment it could go either way and stop. Do not say whether it works.`,
     ];
     if (input.checkOffer.backOff === "none") {
       lines.push("The danger is already in motion; the player cannot back away from it.");
     }
     return withRule([...lines, ...codeFedLines]);
   }
-  return withRule([actionLine, ...codeFedLines]);
+  return withRule([actionLine, ...sayReminderLines, ...codeFedLines]);
 }
 
 function capNarratorTurnProse(prose: string): string {

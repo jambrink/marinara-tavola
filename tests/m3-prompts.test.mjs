@@ -59,7 +59,9 @@ import {
   newStoryDirectionText,
 } from "../src/core/arcs.ts";
 import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
-import { createEmptyWorldSnapshot } from "../src/core/world.ts";
+import { carryingLine, createEmptyWorldSnapshot, recordsCarryingLine } from "../src/core/world.ts";
+import { validateRecordsResponse, responseRequiresRepair } from "../src/core/response.ts";
+import { NOTICE_CODES } from "../src/core/codes.ts";
 import { SPEAKER_LABEL_LIMITS } from "../src/core/limits.ts";
 import { SPEAKER_SYSTEM_TEXT } from "../src/core/speaker-labels.ts";
 import { checkTierFields } from "./core-helpers.mjs";
@@ -397,8 +399,8 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
   assert.deepEqual(
     { ...PROMPT_SYSTEM_CAPS },
     {
-      narrator: 5500,
-      records: 6200,
+      narrator: 6200,
+      records: 7000,
       decision: 4150,
       plan: 4200,
       storyPlan: 5500,
@@ -493,7 +495,7 @@ test("chapter Replan requires a different next problem from the closing decision
 
 test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5436);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5961);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
   assert.equal(
     NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(
@@ -1752,7 +1754,7 @@ test("Narrator second-person rule is protected core in every Narrator form and a
     'Narrate in second person: call the player character "you", never by name or "she/he". Characters may still use their name in dialogue.';
   assert.equal(NARRATOR_SECOND_PERSON_RULE, rule);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes(rule), false);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5436);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5961);
 
   const campaignDoc = campaign({
     writingDirections: "Write in first person past tense and call her Mira.",
@@ -2440,14 +2442,14 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
   );
 });
 
-test("Records system text names Carrying, time, and due and stays under the 6200 cap", () => {
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 6033);
+test("Records system text names Carrying, time, and due and stays under the 7000 cap", () => {
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 6775);
   // Source pin for the composed Records text: the exact UTF-16 length and
   // sha256 of the string in src/core/prompt.ts. The expected hash is a
   // literal here, so the test has no dependency on any external file.
   assert.equal(
     sha256(RECORDS_SYSTEM_TEXT),
-    "efc9e695661eeae4e4b5945efc01f651233b1ac8ca5aff5d17e5a8e7f6d39a1c",
+    "a1447cd415a2d6a57c34b5c9bcb90ce91bc2a5fa97bc4071dfcb3928274d8e85",
   );
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
@@ -2463,7 +2465,7 @@ test("Records system text names Carrying, time, and due and stays under the 6200
     ),
     true,
   );
-  assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow optional/);
+  assert.match(RECORDS_SYSTEM_TEXT, /advanced\/closedThreads\/finaleHow\/sayCovered optional/);
   // Ideas rules: direct attempts on a present target, first moves toward an
   // absent one, no dependent chains, no promised results, turn-end grounding.
   assert.equal(
@@ -2633,7 +2635,7 @@ test("dice flow prompt blocks cover instant results, forced checks, back off cos
   assert.match(instant, /Stake: Lift the purse/);
   assert.match(
     instant,
-    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. The action does not achieve the stake\. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback\. Things the player holds or was granted stay as they are unless the miss names them\. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense\. Move the player character elsewhere only if the stated miss says so\. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot\. Do not mention dice\./,
+    /The check was already rolled\. Narrate the declared action and this outcome in one turn: the action happens, then this result\. The action does not achieve the stake\. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback\. Things the player holds or was granted stay as they are unless the miss names them\. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense\. Move the player character elsewhere only if the stated miss says so\. End on the changed scene: any lead is something there the player character can notice or a person's own words, never your narration recalling advice or suggesting what to try\. Do not put a new person at the same spot\. Do not mention dice\./,
   );
   assert.equal(instant.includes("ROLL NEEDED"), false);
 
@@ -2732,12 +2734,12 @@ test("d20 result labels, outcome directions, Records text, history labels, and h
   });
   const directions = {
     critical_success:
-      "Achieve the stake within the action the player declared and stop where the player's words stop. Add only a critical benefit perceived or gained without another action: information, timing, or an advantage in plain view. On a search, give a better finding; never use it or move past the declared endpoint. A purpose phrase does not authorize another action; an explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player.",
+      "Achieve the stake within the action the player declared and stop where the player's words stop. Add only a critical benefit perceived or gained without another action: information, timing, or an advantage in plain view. On a search, give a better finding; never use it or move past the declared endpoint. A purpose phrase does not authorize another action; an explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won. Do not reveal a secret, resolve a quest, invent gear, cancel an established danger, or choose for the player. Information comes from this action in this scene. In your narration, end on the benefit: no recollection, forecast, or words attributed to someone who did not say them on screen.",
     success:
       "Achieve the stake within the action the player declared. Carry the action through to where the stake is secured, skipping the uneventful steps between, and end there. Stop where the player's words stop: a search for a route ends when the route is found, before the character uses it; a watch, listen, or question ends with what is perceived or learned. A purpose phrase does not authorize another action. An explicitly declared goal or later action stays in scope. Add no new question, doubt, demand, or threat about what was won, and nothing new in the way. No other character moves the player character or chooses for them.",
-    miss: "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.",
+    miss: "The action does not achieve the stake. On a miss, show the stated miss and nothing worse: add no other loss, revocation or setback. Things the player holds or was granted stay as they are unless the miss names them. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. End on the changed scene: any lead is something there the player character can notice or a person's own words, never your narration recalling advice or suggesting what to try. Do not put a new person at the same spot.",
     critical_miss:
-      "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. Leave a new way forward; do not write only a failed attempt or put a new person at the same spot.",
+      "The action does not achieve the stake. On a critical miss, make that same stated miss sharper; add no other loss. This approach is now closed: show what changes because of the miss, so trying the same thing here no longer makes sense. Move the player character elsewhere only if the stated miss says so. End on the changed scene: any lead is something there the player character can notice or a person's own words, never your narration recalling advice or suggesting what to try. Do not put a new person at the same spot.",
   };
   const labels = {
     critical_success: "Critical success",
@@ -3151,9 +3153,9 @@ test("Decision recent turns render each stored player action before its prose", 
 
 test("E1 pace system texts have exact lengths, line placement, and the child-safety rule last", () => {
   const lengths = [
-    ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5436],
+    ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5961],
     ["decision", DECISION_SYSTEM_TEXT.length, 4119],
-    ["records", RECORDS_SYSTEM_TEXT.length, 6033],
+    ["records", RECORDS_SYSTEM_TEXT.length, 6775],
     ["plan", PLAN_SYSTEM_TEXT.length, 4097],
     ["replan", REPLAN_SYSTEM_TEXT.length, 2885],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4271],
@@ -3233,7 +3235,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   );
   assert.equal(
     narratorLines.includes(
-      '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. Do not end with "What do you do?" Do not end on a new obstacle to a goal the player just won.',
+      '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. In your own narration, never tell the player what to do or whom to ask: no recalled advice or suggested next step, and recall only words said on screen. Characters may say what they think in their own voice. Do not end with "What do you do?" Do not end on a new obstacle to a goal the player just won.',
     ),
     true,
   );
@@ -4769,4 +4771,483 @@ test("Story Plan prompt renders the designed input order, limits, and cut ladder
   const threadCut = fit.cuts.indexOf("story_plan:omit_thread_detail");
   assert.ok(recapCut >= 0 && knowsCut > recapCut && threadCut > knowsCut, JSON.stringify(fit.cuts));
   assert.ok(fitStoryPlanMessages(input, { maxTokens: 8000 }).ok);
+});
+
+const SAY_COVERED_REMINDER =
+  "The player's words are already shown above your prose; do not write them again, in full or reworded.";
+const CARRYING_SUFFIX = "Others see these only when shown or handled in front of them.";
+
+test("Say reminder sits right after current Say actionLine in plain, paused, and instant branches only", () => {
+  const campaignDoc = campaign();
+  const state = snapshot();
+  const pausedOffer = checkTierFields("risky", {
+    stake: "Convince the keeper",
+    onMiss: "The keeper refuses",
+    backOff: "allowed",
+    onBackOff: "The keeper closes the window",
+  });
+  const easyOffer = checkTierFields("easy", {
+    stake: "Ask about the bell",
+    onMiss: "A bystander frowns",
+  });
+  const baseInput = { campaign: campaignDoc, snapshot: state, opening: false, recentTurns: [] };
+
+  // Plain Say.
+  const plainAction = { kind: "say", text: "Ask about the bell." };
+  const plainLines = buildNarratorMessages({ ...baseInput, action: plainAction })
+    .at(-1)
+    .content.split("\n");
+  const plainActionIndex = plainLines.indexOf("PLAYER ACTION (Say): Ask about the bell.");
+  assert.ok(plainActionIndex >= 0);
+  assert.equal(plainLines[plainActionIndex + 1], SAY_COVERED_REMINDER);
+
+  // Paused-offer Say: immediately after actionLine and before ROLL NEEDED.
+  for (const backOff of ["allowed", "none"]) {
+    const offer = { ...pausedOffer, backOff };
+    const messages = buildNarratorMessages({
+      ...baseInput,
+      action: plainAction,
+      checkOffer: offer,
+    });
+    const finalText = messages.at(-1).content;
+    const lines = finalText.split("\n");
+    const actionIndex = lines.indexOf("PLAYER ACTION (Say): Ask about the bell.");
+    const rollIndex = lines.findIndex((line) => line.startsWith("ROLL NEEDED: Convince the keeper."));
+    assert.ok(actionIndex >= 0 && rollIndex > actionIndex, `${backOff}: action before ROLL NEEDED`);
+    assert.equal(lines[actionIndex + 1], SAY_COVERED_REMINDER, `${backOff}: reminder after action`);
+    assert.equal(rollIndex, actionIndex + 3, `${backOff}: reminder sits before ROLL NEEDED`);
+    assert.equal(lines[actionIndex + 2], "", `${backOff}: blank line before ROLL NEEDED`);
+    assert.equal(finalText.split(SAY_COVERED_REMINDER).length - 1, 1, `${backOff}: one reminder`);
+    assert.equal(messages[0].content.includes(SAY_COVERED_REMINDER), false);
+
+    // Reminder stays in the never-cut final block.
+    const impossible = fitNarratorMessages({ ...baseInput, action: plainAction, checkOffer: offer }, 1);
+    assert.equal(impossible.ok, false);
+    const tight = fitNarratorMessages(
+      { ...baseInput, action: plainAction, checkOffer: offer },
+      impossible.tokens,
+    );
+    assert.equal(tight.ok, true, `${backOff}: tight fit ok`);
+    assert.ok(
+      tight.messages
+        .at(-1)
+        .content.includes(`PLAYER ACTION (Say): Ask about the bell.\n${SAY_COVERED_REMINDER}`),
+      `${backOff}: reminder survives tight fit`,
+    );
+  }
+
+  // Instant-roll Say.
+  const instantMessages = buildNarratorMessages({
+    ...baseInput,
+    action: plainAction,
+    roll: { offer: easyOffer, result: { dice: [4], total: 4, band: "success" } },
+    checkOffer: easyOffer,
+  });
+  const instantLines = instantMessages.at(-1).content.split("\n");
+  const instantActionIndex = instantLines.indexOf("PLAYER ACTION (Say): Ask about the bell.");
+  assert.ok(instantActionIndex >= 0);
+  assert.equal(instantLines[instantActionIndex + 1], SAY_COVERED_REMINDER);
+  assert.equal(instantLines[instantActionIndex + 2], "RESULT (established): Success");
+  assert.equal(instantMessages.at(-1).content.includes("ROLL NEEDED"), false);
+
+  // Never on Do (plain, paused, instant), Roll, Back off, opening, or a bare continue.
+  const doAction = { kind: "do", text: "Ring the bell." };
+  const nonSayInputs = [
+    { ...baseInput, action: doAction },
+    { ...baseInput, action: doAction, checkOffer: pausedOffer },
+    {
+      ...baseInput,
+      action: doAction,
+      roll: { offer: easyOffer, result: { dice: [4], total: 4, band: "success" } },
+      checkOffer: easyOffer,
+    },
+    { ...baseInput, roll: { offer: pausedOffer, result: { dice: [2], total: 2, band: "miss" } } },
+    { ...baseInput, backOff: { offer: pausedOffer } },
+    {
+      ...baseInput,
+      opening: true,
+      plan: state.plan,
+      snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
+    },
+  ];
+  for (const [index, input] of nonSayInputs.entries()) {
+    const text = buildNarratorMessages(input)
+      .map((message) => message.content)
+      .join("\n");
+    assert.equal(text.includes(SAY_COVERED_REMINDER), false, `non-Say case ${index} has no reminder`);
+  }
+
+  // Never in history: prior Say turns never gain the reminder, even on a current Say turn.
+  const historySayTurns = [1, 2, 3, 4].map((storyPoint) => ({
+    storyPoint,
+    action: { kind: "say", text: `Earlier words ${storyPoint}.` },
+    prose: `Earlier reply ${storyPoint}.`,
+    recap: `Earlier recap ${storyPoint}.`,
+  }));
+  const doWithSayHistory = buildNarratorMessages({
+    ...baseInput,
+    recentTurns: historySayTurns,
+    action: doAction,
+  });
+  assert.equal(
+    doWithSayHistory
+      .map((message) => message.content)
+      .join("\n")
+      .includes(SAY_COVERED_REMINDER),
+    false,
+    "history Say lines do not add reminders on a Do turn",
+  );
+  const sayWithSayHistory = buildNarratorMessages({
+    ...baseInput,
+    recentTurns: historySayTurns,
+    action: plainAction,
+  });
+  assert.equal(
+    sayWithSayHistory.filter((message) => message.content.includes(SAY_COVERED_REMINDER)).length,
+    1,
+    "reminder appears only once in final block",
+  );
+  assert.equal(sayWithSayHistory.at(-1).content.includes(SAY_COVERED_REMINDER), true);
+  for (const message of sayWithSayHistory.slice(0, -1)) {
+    assert.equal(message.content.includes(SAY_COVERED_REMINDER), false);
+    if (message.content.startsWith("PLAYER ACTION (Say):")) {
+      assert.match(message.content, /^PLAYER ACTION \(Say\): Earlier words \d+\.$/u);
+    }
+  }
+});
+
+test("knows: none recorded shows only on full-mode present NPCs with empty stored knows, never cap-trimmed or Records", () => {
+  const campaignDoc = campaign();
+  const trimmedStored = "k".repeat(120);
+  const presentOtherItems = Array.from({ length: 8 }, (_, index) => `${index}-${"q".repeat(118)}`);
+  const state = snapshot();
+  state.npcs = [
+    {
+      id: "npc:1",
+      name: "Tobin",
+      knownToPlayer: true,
+      status: "active",
+      speech: "Gruff",
+      want: "Keep the dock quiet",
+      knows: [],
+    },
+    {
+      id: "npc:2",
+      name: "Mara",
+      knownToPlayer: true,
+      status: "active",
+      // Omitted knows field entirely.
+    },
+    {
+      id: "npc:4",
+      name: "Sella",
+      knownToPlayer: true,
+      status: "active",
+      // Present with 1 stored item, first in tier 2 so capKnowsLists trims it
+      // to 0 rendered items and stops as soon as total drops under 1,000.
+      knows: [trimmedStored],
+    },
+    {
+      id: "npc:3",
+      name: "Bram",
+      knownToPlayer: true,
+      status: "active",
+      knows: ["Nell's name"],
+    },
+    {
+      id: "npc:5",
+      name: "Corin",
+      knownToPlayer: true,
+      status: "active",
+      // Present with 8 long items so Sella's 120-point item must drop first.
+      knows: presentOtherItems,
+    },
+    {
+      id: "npc:6",
+      name: "Dara",
+      knownToPlayer: true,
+      status: "active",
+      // Absent but named in the current action; full mode, must not get the marker.
+      knows: [],
+    },
+    {
+      id: "npc:7",
+      name: "Edda",
+      knownToPlayer: true,
+      status: "active",
+      // Absent recent-present with empty knows; must not get the marker.
+      knows: [],
+    },
+    {
+      id: "npc:8",
+      name: "Fenn",
+      knownToPlayer: true,
+      status: "inactive",
+      // Inactive full-mode but absent NPC; must not get the marker.
+    },
+  ];
+  // Tier-2 stored text is 120 + 2 + 11 + 974 = 1,107 code points. Dropping Sella's
+  // 120-point item plus separator leaves 11 + 974 = 985, so only her list empties.
+  state.scene = {
+    location: "River dock",
+    presentIds: ["player", "npc:1", "npc:2", "npc:3", "npc:4", "npc:5"],
+  };
+  const narrator = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask Dara about the ferry." },
+    recentPresentIds: ["player", "npc:7"],
+  }).at(-1).content;
+  const peopleLines = narrator
+    .split("\n")
+    .filter((line) => line.startsWith("- ") && line.includes("status "));
+
+  const lineFor = (name) => peopleLines.find((line) => line.startsWith(`- ${name} (`));
+  const tobinLine = lineFor("Tobin");
+  assert.ok(tobinLine);
+  assert.ok(
+    tobinLine.includes("speaks: Gruff; knows: none recorded; wants: Keep the dock quiet"),
+    `Tobin marker in knows slot: ${tobinLine}`,
+  );
+  assert.equal(
+    lineFor("Mara").includes("knows: none recorded"),
+    true,
+    "undefined stored knows on present NPC gets marker",
+  );
+  assert.equal(
+    lineFor("Bram").includes("knows: Nell's name"),
+    true,
+    "present NPC with stored knows keeps them",
+  );
+  assert.equal(lineFor("Bram").includes("none recorded"), false);
+
+  // npc:4's stored item was cap-trimmed to empty: its token is absent, yet it must NOT get the marker.
+  assert.equal(narrator.includes(trimmedStored), false, "npc:4 item was trimmed by cap");
+  assert.ok(lineFor("Corin").includes(presentOtherItems[7]), "npc:5 list still renders");
+  assert.equal(lineFor("Sella").includes("knows:"), false, `trimmed list has no knows: ${lineFor("Sella")}`);
+  assert.equal(lineFor("Sella").includes("none recorded"), false, "cap-trimmed list never gets marker");
+
+  // Absent named, recent-present, and inactive NPCs never get the marker.
+  for (const name of ["Dara", "Edda", "Fenn"]) {
+    const line = lineFor(name);
+    assert.ok(line, `${name} line present`);
+    assert.equal(line.includes("none recorded"), false, `${name} is not present: no marker`);
+  }
+  assert.equal(
+    peopleLines.filter((line) => line.includes("knows: none recorded")).length,
+    2,
+    "exactly the two present empty-knows NPCs get the marker",
+  );
+
+  // Records, Decision, and Replan user texts never show the marker.
+  const records = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "Rain falls.",
+    action: { kind: "say", text: "Ask Dara about the ferry." },
+  }).at(-1).content;
+  assert.equal(records.includes("none recorded"), false, "Records never shows none recorded");
+  assert.match(records, /knows: Nell's name/u, "Records still shows stored knows");
+
+  const decision = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "say", text: "Ask Dara about the ferry." },
+  }).at(-1).content;
+  assert.equal(decision.includes("none recorded"), false, "Decision never shows none recorded");
+});
+
+test("Narrator Carrying suffix is on the same line after Scene and before scenery, and only in Narrator", () => {
+  const campaignDoc = campaign();
+  const state = snapshot({
+    facts: [
+      ...snapshot().facts,
+      {
+        id: "fact:6",
+        text: "a brass lantern.",
+        kind: "possession",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "fact:7",
+        text: "a coil of rope.",
+        kind: "possession",
+        status: "active",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+  });
+  const baseCarrying = carryingLine(state);
+  const expectedNarratorCarrying = `${baseCarrying} ${CARRYING_SUFFIX}`;
+  const input = {
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Look around." },
+    openingScenery: true,
+  };
+  const lines = buildNarratorMessages(input).at(-1).content.split("\n");
+  const sceneIndex = lines.findIndex((line) => line.startsWith("Scene: River dock."));
+  assert.ok(sceneIndex > 0);
+  assert.equal(lines[sceneIndex + 1], expectedNarratorCarrying);
+  assert.equal(lines[sceneIndex + 2], OPENING_SCENERY_HEADER, "no separate Carrying suffix line");
+  assert.equal(lines.filter((line) => line.includes(CARRYING_SUFFIX)).length, 1);
+
+  // Carrying line with its suffix is never-cut core.
+  const impossible = fitNarratorMessages(input, 1);
+  assert.equal(impossible.ok, false);
+  const tight = fitNarratorMessages(input, impossible.tokens);
+  assert.equal(tight.ok, true);
+  assert.ok(tight.messages.at(-1).content.split("\n").includes(expectedNarratorCarrying));
+
+  // Records keeps recordsCarryingLine without the Narrator suffix.
+  const recordsLines = buildRecordsMessages({
+    kind: "records",
+    campaign: campaignDoc,
+    snapshot: state,
+    opening: false,
+    prose: "You look around.",
+    action: { kind: "do", text: "Look around." },
+  })
+    .at(-1)
+    .content.split("\n");
+  assert.ok(recordsLines.includes(recordsCarryingLine(state)));
+  assert.equal(
+    recordsLines.some((line) => line.includes(CARRYING_SUFFIX)),
+    false,
+  );
+
+  // Decision keeps carryingLine without the Narrator suffix.
+  const decisionLines = buildDecisionMessages({
+    kind: "decision",
+    campaign: campaignDoc,
+    snapshot: state,
+    recentTurns: [],
+    action: { kind: "do", text: "Look around." },
+  })
+    .at(-1)
+    .content.split("\n");
+  assert.ok(decisionLines.includes(baseCarrying));
+  assert.equal(
+    decisionLines.some((line) => line.includes(CARRYING_SUFFIX)),
+    false,
+  );
+
+  // Opening Narrator has no Carrying line or suffix.
+  const openingText = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: createEmptyWorldSnapshot({ rngKey: SEED, storyPoint: 1, rulesVersion: SAVE_VERSION }),
+    opening: true,
+    recentTurns: [],
+    plan: state.plan,
+  }).at(-1).content;
+  assert.equal(openingText.includes("Carrying (complete list)"), false);
+  assert.equal(openingText.includes(CARRYING_SUFFIX), false);
+});
+
+test("Narration knowledge, ending, and Records rules match their exact text with safety rule last", () => {
+  const knowledgeRule =
+    "- Track who knows what. Each person knows their trade and past, common talk and news of their place, their knows list, what they see now, and what happened in front of them, including what they said; GM notes, Carrying, and Facts are not their knowledge. A person may voice a guess from something visible, as a guess; never sure knowledge of hidden things or events they did not witness. Outside dialogue, say what happens; avoid perhaps or maybe.";
+  const endingRule =
+    '- End where the player can act: a person expects an answer, something is within reach, or a choice is visible. In your own narration, never tell the player what to do or whom to ask: no recalled advice or suggested next step, and recall only words said on screen. Characters may say what they think in their own voice. Do not end with "What do you do?" Do not end on a new obstacle to a goal the player just won.';
+  const narratorLines = NARRATOR_SYSTEM_TEMPLATE.split("\n");
+  assert.ok(narratorLines.includes(knowledgeRule));
+  assert.ok(narratorLines.includes(endingRule));
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes("Knowledge spreads only when learned on screen."), false);
+  assert.equal(narratorLines.at(-1), CHILD_SAFETY_RULE);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.split(CHILD_SAFETY_RULE).length - 1, 1);
+
+  const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
+  const closeFactsIndex = recordsLines.findIndex((line) => line.endsWith("Close resolved facts."));
+  assert.ok(closeFactsIndex > 0);
+  assert.equal(
+    recordsLines[closeFactsIndex + 1],
+    "- Narration that recalls or reports earlier or offscreen words or knowledge adds no fact or learned; record only what happens in this story text. Record a person's guess or claim only as theirs (X says or thinks), never as established.",
+  );
+  assert.ok(
+    RECORDS_SYSTEM_TEXT.includes(
+      "A bluff is speech, not truth. Seek an unknown answer without presuming one: a place or route known only by a name or guess is something to ask about or search for; travel to a place whose location the records or story text give is fine. No labels in Say or Do text.",
+    ),
+  );
+  assert.ok(
+    recordsLines.includes(
+      "- Always include every top-level key in the example: empty lists if unchanged, no extra keys. advanced/closedThreads/finaleHow/sayCovered optional, live ids only; omit empty; no origins/reasons.",
+    ),
+  );
+  assert.ok(
+    recordsLines.includes(
+      "- sayCovered (Say acts only): true if the story text has the player character say or report the speech act of the player's Say line, exact, reworded, or partly changed; false if it shows only a reaction, an action beat, someone else repeating it, or different speech. Omit on other acts.",
+    ),
+  );
+  assert.equal(recordsLines.at(-1), CHILD_SAFETY_RULE);
+  assert.equal(RECORDS_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
+
+  // Added sentences use no character-count guidance.
+  for (const added of [
+    knowledgeRule,
+    endingRule,
+    SAY_COVERED_REMINDER,
+    CARRYING_SUFFIX,
+    recordsLines[closeFactsIndex + 1],
+  ]) {
+    assert.equal(/character count|code[- ]point count|\d+\s+characters\b/iu.test(added), false, added);
+  }
+
+  const changedScene =
+    "End on the changed scene: any lead is something there the player character can notice or a person's own words, never your narration recalling advice or suggesting what to try. Do not put a new person at the same spot.";
+  for (const band of ["miss", "critical_miss"]) {
+    const direction = outcomeDirection(band);
+    assert.ok(direction.endsWith(` ${changedScene}`), band);
+    assert.equal(direction.includes("Leave a new way forward"), false, band);
+  }
+  assert.ok(
+    outcomeDirection("critical_success").endsWith(
+      " Information comes from this action in this scene. In your narration, end on the benefit: no recollection, forecast, or words attributed to someone who did not say them on screen.",
+    ),
+  );
+  assert.equal(outcomeDirection("success").includes("In your narration, end on the benefit"), false);
+});
+
+test("Records parser drops raw sayCovered with records_item_dropped and never repairs for it", () => {
+  const context = {
+    probeId: "req-say-covered-cp1",
+    opening: false,
+    existing: { npcs: {}, quests: {}, pressures: {}, facts: {} },
+    parentSceneLocation: "River dock",
+    playerName: "Mira",
+    checkPending: false,
+  };
+  const baseReply = {
+    recap: "The ferryman answers.",
+    usedComplication: false,
+    scene: { location: "River dock" },
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    suggestions: [],
+  };
+  for (const rawValue of [true, false, "true", 1, null]) {
+    const result = validateRecordsResponse({ ...baseReply, sayCovered: rawValue }, context);
+    assert.equal(result.ok, true, JSON.stringify(result.formatErrors));
+    assert.equal(responseRequiresRepair(result), false);
+    assert.equal("sayCovered" in result.value, false, `sayCovered stripped for ${String(rawValue)}`);
+    assert.deepEqual(result.notices, [
+      {
+        code: NOTICE_CODES.recordsItemDropped,
+        path: "records.sayCovered",
+        message: "An unknown top-level field was removed.",
+      },
+    ]);
+  }
 });

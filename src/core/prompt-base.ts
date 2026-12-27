@@ -17,8 +17,8 @@ export const CHILD_SAFETY_RULE =
 // Unit-tested system message caps in UTF-16 units. System messages are never
 // cut by the fitter.
 export const PROMPT_SYSTEM_CAPS = Object.freeze({
-  narrator: 5500,
-  records: 6200,
+  narrator: 6200,
+  records: 7000,
   decision: 4150,
   plan: 4200,
   storyPlan: 5500,

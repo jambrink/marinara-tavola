@@ -953,7 +953,10 @@ test("every system message ends with CHILD_SAFETY_RULE and stays under its cap",
     RECORDS_SYSTEM_TEXT,
     /Add max two lasting facts per turn, including the opening, only for later-turn consequences/,
   );
-  assert.equal(/\b(?:revelation|other)\b/u.test(RECORDS_SYSTEM_TEXT), false);
+  const factKindsLine = RECORDS_SYSTEM_TEXT.split("\n").find((line) => line.startsWith("- Fact kinds:"));
+  assert.ok(factKindsLine);
+  assert.equal(/\b(?:revelation|other)\b/u.test(factKindsLine), false);
+  assert.equal(/\bkind:\s*(?:revelation|other)\b/u.test(RECORDS_SYSTEM_TEXT), false);
   assert.match(DECISION_SYSTEM_TEXT, /Buying or paying at a posted price/);
   assert.match(DECISION_SYSTEM_TEXT, /counting exact change, need no roll/);
 });
@@ -1382,11 +1385,11 @@ test("caps fixture renders within the shared prompt budget", () => {
     assert.ok(fit.messages.at(-1).content.includes("Previous reply:"), `${name} ends with the repair turn`);
   }
 
-  // Near-max prose still fits. The Records system text grew by 1,063 UTF-16
-  // units, so the largest fitting prose dropped from about 11,300 to 10,239
-  // units. This fixture keeps the same small margin under that maximum.
+  // Near-max prose still fits. The Records system text is 6,775 UTF-16
+  // units, so the largest fitting prose is about 9,499 units. This fixture
+  // keeps the same small margin under that maximum.
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(10100) },
+    { ...recordsInput, prose: "w".repeat(9360) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1397,7 +1400,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(10100)),
+      .includes("w".repeat(9360)),
   );
 
   const objectiveBoundaryState = structuredClone(state);
