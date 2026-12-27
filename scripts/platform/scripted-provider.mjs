@@ -32,6 +32,8 @@ export const SCRIPTED_MARKERS = Object.freeze({
   speakerUnsupported: "[tavola-scripted:speaker-unsupported]",
 });
 
+export const SCRIPTED_DUE_KNOWS_SAY_TEXT = `Note the promise and ask what the tower keeper saw. ${SCRIPTED_MARKERS.dueKnows}`;
+
 const MARKER_SCENARIOS = new Map([
   ["opening", "opening"],
   ["delay", "opening"],
@@ -342,7 +344,7 @@ export const SCRIPTED_PROSE = Object.freeze({
   recordsFail:
     "The tide gauge needle sticks at the high mark.\n\nThe lower steps vanish under the gray water while the lantern tower waits above.",
   dueKnows:
-    "The warden writes the promise in the harbor ledger while Sister Halden takes her place at the tower foot.\n\nA lantern moves along the quay as the fog thins.",
+    'The warden writes the promise in the harbor ledger while Sister Halden takes her place at the tower foot.\n\nYou turn to the warden. "Note: the promise, and ask what the tower keeper saw!" you tell her, and a lantern moves along the quay as the fog thins.',
   storyIdle:
     "The lantern burns steady over the harbor while the tide works against the quay.\n\nAlong the breakwater, the watch keeps its post.",
   storyClose:

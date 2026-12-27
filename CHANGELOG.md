@@ -1,6 +1,58 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-beta.12
+
+This beta updates Narrator and Records prompts for character knowledge, narration endings, and fact attribution. It hides a separate Say line when the prose already voices your words. It also includes seven playtest fixes for facts, JSON repair, chapter closes, time skips, quest links, present people, and plan failure notices.
+
+**Save compatibility:** This release uses save version 15 and backup format 15. Campaigns and format 15 backups from 0.3.0-beta.11 keep working. Campaigns and backups from 0.3.0-beta.10 (save version 14) and older remain unsupported. Old campaigns appear as unsupported with a Remove action. Old backups are refused and write nothing. There is no migration.
+
+### Narration prompts
+
+- Characters know their trade and past, local talk and news, their `knows` list, and what they see now. They also know what happened in front of them and what they said there. GM notes, Carrying, and Facts are not character knowledge. A character can voice a guess from something visible as a guess. A character never states sure knowledge of hidden things or events they did not see.
+- A present character with an empty `knows` list now shows `knows: none recorded` on their full Narrator line.
+- The Narrator Carrying line adds that other people see carried items only when shown or handled in front of them.
+- The Narrator's own voice no longer tells you what to do or whom to ask. It gives no recalled advice or suggested next step, and it recalls only words said on screen. Characters can still say what they think in their own voice.
+- On a critical success, information comes from the current action in the current scene. The narration ends on the benefit, with no recollection, forecast, or words attributed to someone who did not say them on screen.
+- On a miss or critical miss, the prose ends on the changed scene. Any lead is something you can notice there or a person's own words, not narration recalling advice or suggesting what to try.
+- On a Say turn, the Narrator final block adds a reminder right after your action text. It says your words are already shown above the prose and must not be written again in full or reworded. This reminder appears on plain, paused-check, and instant-roll Say turns. It never appears on Do turns, Roll or Back off turns without a Say action, the opening, or earlier history turns.
+
+### Records prompts
+
+- Records now keeps only what the current story text shows. Recalled or offscreen words and knowledge add no established fact and no `learned` item. A claim spoken or thought in this story text stays attributed to that person. Records writes it only as what the person says or thinks, never as an unqualified fact.
+- Ideas now seek an unknown answer without presuming one. A place or route known only by a name or guess is something to ask about or search for. Travel to a place whose location the records or story text give is still a valid Idea.
+
+### Main plan detail in the Narrator prompt
+
+- The Narrator main thread line now omits `lead`, `contact`, and `secret` in ordinary turns. It still shows them when a direction or push targets the main thread. It also shows them when the main contact's NPC is named in your action or in the newest turn prose. Missing `contact` text counts as hidden detail.
+- A line with hidden main detail keeps the thread title. It also keeps `turn` at the `turned` or `finale` stage and `conclusion` after a delivered conclusion, unless a budget cut removes them.
+- When the main thread is vacant, main detail hiding is a strict no-op. Side thread lines never hide their detail.
+- Under prompt budget pressure, the main plan floor cut now removes `turn` and `conclusion` from a hidden-detail main line. The never-cut plan floor keeps the main thread title, plus `lead` when main detail is shown.
+
+### Say line display and History GM notes
+
+- On a Say act, Play and History show your words as a quoted first line above the prose unless the prose already delivers them. Code computes this at render time from the stored action text and prose. Nothing new is stored on the Turn, there is no `sayCovered` field, and save version stays 15.
+- The rule normalizes case, compatibility forms, and punctuation into word tokens. It never hides a line with fewer than 4 tokens or fewer than 2 non-function tokens. A window match needs a prose span of the line's token count plus 2 tokens. That span must hold at least 80% of the line's tokens in order. It must also hold at least 2 of the line's non-function tokens in order. An exact match needs one exact run of at least 7 tokens with at least 2 non-function tokens in the prose. The line hides on either match.
+- A Roll or Back off turn never repeats the Say line. The paused check panel always keeps `Your action: <text>` with your Say text.
+- With GM notes on in History, a hidden Say line appears inside the GM block. It shows the label **Your words (hidden above the prose):** and then the exact original `action.text`. With GM notes off, that row does not render and the exact original words do not appear in the selected turn body. Normal Turn data still carries exact `action.text`.
+
+### Seven playtest fixes
+
+1. **Fact limits.** Fact `close` operations no longer count against the 4-per-kind fact limit. The 12-operation total limit still applies to all operations, including closes. Records also gets a prompt rule to close the fact a state change replaces in the same reply. A reply with 4 closes and 1 add keeps the add.
+2. **Records JSON repair.** Failed JSON extraction now keeps a bounded parser message of up to 200 characters and passes it in the repair request. A narrow pre-parse candidate inserts the missing closing quote on `usedComplication`, `newScene`, or `knownToPlayer` before `:`. Another candidate removes one extra trailing `}`. Each candidate runs on the original text alone and never combines with the other. Parsed candidates still pass full JSON and Records validation. The shared repair message builder now appends each issue's message text after its path and code.
+3. **Chapter close rules.** At the finale, main-thread closure through linked quests requires a linked quest to close in that same turn. Quests closed in earlier turns do not count. A main thread closed only through linked quests stores `closeHow` from a non-empty `finaleHow` or `null`, never from the recap. An explicit close in `closedThreads` still uses `finaleHow`, then the turn recap cut to 200 code points. A deferred close uses the same `closeHow` value. `world_resolves` still stores no `closeHow`.
+4. **Clock moves.** The `world_resolves` direction now adds the same time-passing cut line as `aftermath`. Records gets a prompt rule to set `scene.time` whenever the prose skips ahead through a wait, travel, or routine cut, even without clock words. Code does not tick time automatically.
+5. **Quest links.** Records gets a prompt rule to set `threadId` on quest create to the thread the quest serves. When quest create omits `threadId`, code links it only if exactly one live thread matches the quest title after lowercasing, punctuation replacement, and whitespace normalization. Explicit `threadId` values are never overridden.
+6. **Who is present.** The Records prompt now specifies `new:npc:N` only for a person created in this reply and `npc:N` for an existing NPC. Code resolves two narrow same-reply references when standard resolution drops them. An unknown `npc:N` can resolve to its single matching `new:npc:N` create from this reply. A `new:npc:N` can resolve to one existing NPC. That NPC must be the only existing NPC updated in this reply. Also, no raw NPC create in this reply may claim that local ref, including a create that later drops. Existing IDs and valid create refs resolve first. Ambiguous references still drop with a notice, and code never adds a created NPC to `scene.present` on its own.
+7. **Plan failure notices.** When a chapter Replan fails and promotes a side thread, the turn adds a public notice. The text is `The next chapter plan failed, so an existing side goal now leads the story for now.` For Replan, chapter Replan, and Story Plan calls, some capacity failures now count as `output_exhausted`. This applies when the model reply has `finishReason` set to `length`. An output-exhausted failure stamps `planOutputExhaustedAct` on the failed plan state. Play then shows the persistent output-exhausted line, and cold Replan keeps its 8-act wait.
+
+### System caps and versions
+
+- Package version is 0.3.0-beta.12. Save version stays 15.
+- System caps in UTF-16 characters are now Narrator 6,200, Records 7,015, Decision 4,150, Plan 4,200, Story Plan 5,500, Replan 3,500, and chapter Replan 4,400.
+- System text lengths are Narrator 5,961, Records 7,015, and Decision 4,119 characters.
+- The platform proof now hides a scripted Say act's quoted line through the rule in Play and History. It reuses an existing scripted Say turn so it adds no turn jobs to the Engine. It checks GM notes off and on, the exact History GM disclosure text, and paused-card Say text. All of these display checks make no extra model calls.
+
+## 0.3.0-beta.11
 
 - Core modules now hold single copies of limits, ID patterns, wire codes, and status predicates.
 - Server, parser, test, and build scripts now share common helpers.

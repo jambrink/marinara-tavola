@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
 import {
-  SCRIPTED_MARKERS,
+  SCRIPTED_DUE_KNOWS_SAY_TEXT,
   SCRIPTED_MODEL_ID,
   SCRIPTED_PROSE,
   SCRIPTED_RECORDS,
 } from "../scripted-provider.mjs";
+import { sayLineHiddenByProse } from "../../../src/client/pure.ts";
 import {
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
+  findKeysDeep,
   openActiveCampaign,
   readCampaignPlans,
+  readGmTurn,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -92,15 +95,29 @@ export async function runBeta9Step(ctx) {
     "typed start opening scenarios",
   );
 
-  // One Say act sets a promise fact due time and two NPC knows entries.
-  const actText = `Note the promise and ask what the tower keeper saw. ${SCRIPTED_MARKERS.dueKnows}`;
+  // One Say act sets a promise fact due time and two NPC knows entries. Its
+  // scripted prose also voices the Say words, so the rule hides the separate
+  // Say line. Reusing this turn keeps the Engine within its 64-job limit with
+  // no extra model calls.
+  const actText = SCRIPTED_DUE_KNOWS_SAY_TEXT;
+  const spokenFragment = "the promise, and ask what the tower keeper saw";
+  assert.equal(sayLineHiddenByProse(actText, SCRIPTED_PROSE.dueKnows), true, "due-knows Say is covered");
+  assert.equal(
+    SCRIPTED_PROSE.dueKnows.toLowerCase().includes(actText.toLowerCase()),
+    false,
+    "due-knows prose does not contain the exact original Say string",
+  );
   const callsBeforeAct = provider.totalCalls();
   const actUi = await browserProof.sendActViaUi(page, { kind: "say", text: actText });
   const actTurnId = actUi.body.turnId;
   const actRequestId = actUi.body.requestId;
   assert.equal(actUi.requestBody?.expectedHeadRequestId, openingRequestId, "due-knows act expected head");
   assert.deepEqual(actUi.requestBody?.action, { kind: "say", text: actText }, "due-knows act payload");
-  await browserProof.waitForPlayAction(page, actText, 40_000);
+  await element
+    .locator('[data-testid="story"]')
+    .filter({ hasText: spokenFragment })
+    .first()
+    .waitFor({ state: "visible", timeout: 40_000 });
   await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
   const actDetail = await waitForCampaignDetail(
     ctx,
@@ -126,6 +143,168 @@ export async function runBeta9Step(ctx) {
     ["dueKnows", "dueKnows", "dueKnows"],
     "due-knows act scenarios",
   );
+  const callsAfterAct = provider.totalCalls();
+  assert.equal(callsAfterAct, callsBeforeAct + 3, "due-knows act made exactly its three calls");
+
+  // Say hide storage and view invariants: exact action text and prose are kept,
+  // no sayCovered key exists anywhere in Turn detail or normal or GM views.
+  assert.deepEqual(
+    actDetail.headTurn?.action,
+    { kind: "say", text: actText },
+    "stored due-knows action keeps exact Say text",
+  );
+  const actTurnResponse = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(actTurnId)}`,
+  );
+  assert.equal(actTurnResponse.status, 200, "due-knows turn GET status");
+  const actView = actTurnResponse.json?.turn;
+  assert.deepEqual(actView?.action, { kind: "say", text: actText }, "normal view keeps exact action");
+  assert.equal(actView?.prose, SCRIPTED_PROSE.dueKnows, "normal view keeps exact prose");
+  const actGm = await readGmTurn(ctx, campaignId, actTurnId, "due-knows act");
+  assert.equal(actGm.gm.records?.status, "applied", "due-knows Records applied");
+  assert.deepEqual(
+    findKeysDeep({ headTurn: actDetail.headTurn, view: actView, gm: actGm }, ["sayCovered"]),
+    [],
+    "no sayCovered key in headTurn, normal view, or GM view",
+  );
+
+  const selectPathTurn = async (turnId, fragment) => {
+    await browserProof.openCampaignTab(page, "history");
+    await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+    await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+    const entry = element
+      .locator('[data-testid="history-path"]')
+      .locator(`[data-testid="history-entry-${turnId}"]`)
+      .first();
+    await entry.waitFor({ state: "visible", timeout: 15_000 });
+    await entry.click();
+    await waitForCondition(
+      async () => (await entry.getAttribute("aria-pressed")) === "true",
+      15_000,
+      `History selected Turn ${turnId}`,
+    );
+    await element
+      .locator('[data-testid="history-turn-story"]')
+      .filter({ hasText: fragment })
+      .first()
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+  };
+
+  // Play with GM notes off: the quoted Say line is absent and exact words are
+  // present only in the prose's own spelling, never as the original Say line.
+  const assertPlayHidesSay = async (label) => {
+    await element
+      .locator('[data-testid="story"]')
+      .filter({ hasText: spokenFragment })
+      .first()
+      .waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(await element.locator('[data-testid="turn-say"]').count(), 0, `${label}: no turn-say`);
+    assert.equal(await element.locator('[data-testid="turn-action"]').count(), 0, `${label}: no turn-action`);
+    assert.equal(await element.locator('[data-testid="pending-check"]').count(), 0, `${label}: no check`);
+    const playText = await element.locator('[data-testid="play-turn"]').innerText();
+    assert.ok(playText.includes(spokenFragment), `${label}: Play shows the spoken words in prose`);
+    assert.equal(playText.includes(actText), false, `${label}: exact Say text absent from Play`);
+    assert.equal(playText.includes(`"${actText}"`), false, `${label}: quoted original Say absent from Play`);
+  };
+  await assertPlayHidesSay("Play with GM notes off");
+
+  // History with GM notes off: no quoted Say line, no GM row, exact words stay
+  // hidden in the selected turn body.
+  await selectPathTurn(actTurnId, spokenFragment);
+  assert.equal(
+    await element.locator('[data-testid="history-turn-say"]').count(),
+    0,
+    "History GM notes off hides quoted Say line",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-turn-action"]').count(),
+    0,
+    "History GM notes off hides Say action label",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-gm-hidden-say"]').count(),
+    0,
+    "History GM notes off renders no hidden Say GM row",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-turn-gm"]').count(),
+    0,
+    "History GM notes off renders no GM block",
+  );
+  const historyOffText = await element.locator('[data-testid="history-selected-turn"]').innerText();
+  assert.ok(historyOffText.includes(spokenFragment), "History GM notes off keeps prose");
+  assert.equal(historyOffText.includes(actText), false, "History GM notes off keeps exact words hidden");
+
+  // History with GM notes on: the quoted Say line stays absent and the GM
+  // block shows exact textContent with the exact original words.
+  await browserProof.openCampaignTab(page, "people");
+  const sayGmToggle = element.locator('[data-testid="gm-notes-toggle"]');
+  await sayGmToggle.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await sayGmToggle.getAttribute("aria-pressed")) !== "true") {
+    await sayGmToggle.click();
+  }
+  await waitForCondition(
+    async () => (await sayGmToggle.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "GM notes on for hidden Say disclosure",
+  );
+  await selectPathTurn(actTurnId, spokenFragment);
+  await element
+    .locator('[data-testid="history-gm-hidden-say"]')
+    .waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await element.locator('[data-testid="history-turn-say"]').count(),
+    0,
+    "History GM notes on still hides quoted Say line",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-turn-gm"] [data-testid="history-gm-hidden-say"]').count(),
+    1,
+    "history-gm-hidden-say sits inside history-turn-gm",
+  );
+  const hiddenSayRow = element.locator('[data-testid="history-gm-hidden-say"]');
+  assert.equal(await hiddenSayRow.count(), 1, "exactly one history-gm-hidden-say row");
+  assert.equal(
+    await hiddenSayRow.textContent(),
+    `Your words (hidden above the prose): ${actText}`,
+    "history-gm-hidden-say exact textContent",
+  );
+  await ui.capture("platform-beta9-history-hidden-say.png", '[data-testid="history-gm-hidden-say"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="history-gm-hidden-say"]'],
+  });
+
+  // With GM notes still on, the opening Turn has no hidden Say GM row.
+  await selectPathTurn(openingTurnId, "Fog rolls over the harbor");
+  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await element.locator('[data-testid="history-gm-hidden-say"]').count(),
+    0,
+    "opening Turn has no hidden Say GM row",
+  );
+
+  // Restore GM notes off and Play tab so the Due and knows checks below start
+  // from the same state as before. Confirm head did not move and no model calls
+  // ran during any of these display checks.
+  await browserProof.openCampaignTab(page, "people");
+  if ((await sayGmToggle.getAttribute("aria-pressed")) !== "false") {
+    await sayGmToggle.click();
+  }
+  await waitForCondition(
+    async () => (await sayGmToggle.getAttribute("aria-pressed")) === "false",
+    10_000,
+    "GM notes restored to off",
+  );
+  await browserProof.openCampaignTab(page, "play");
+  await assertPlayHidesSay("Play after History return with GM notes off");
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) => detail.progress?.headTurnId === actTurnId && detail.progress?.inflightJobId === null,
+    "head unchanged after History Say checks",
+  );
+  assert.equal(provider.totalCalls(), callsAfterAct, "Say hide display checks made no provider calls");
 
   const snapshot = actDetail.headTurn?.stateAfter;
   const promiseFact = snapshot.facts.find((fact) => fact.text === PROMISE_TEXT);
@@ -336,7 +515,7 @@ export async function runBeta9Step(ctx) {
 
   return {
     summary:
-      "A scripted Records reply set a promise due time and NPC knows entries. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
+      "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The quoted Say line hid through the rule in Play and History, GM notes off kept the exact words out of view, GM notes on showed history-gm-hidden-say with the exact Your words (hidden above the prose): text, and no sayCovered field or extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     act: {
@@ -367,6 +546,20 @@ export async function runBeta9Step(ctx) {
       correctedDueLine,
     },
     reload: { dueLineShown: true, knowsShown: true, gmNotesKept: true },
+    sayHide: {
+      turnId: actTurnId,
+      actionTextStoredUnchanged: true,
+      sayCoveredFieldAbsent: true,
+      recordsApplied: true,
+      playQuotedSayAbsentWithGmOffAndOn: true,
+      historyQuotedSayAbsentWithGmOffAndOn: true,
+      gmOffExactWordsHidden: true,
+      gmOnDisclosureExactTextContent: true,
+      nonHiddenTurnHasNoGmRow: true,
+      headUnchanged: true,
+      providerCallsForTurn: actCalls.length,
+      providerCallsAfterTurn: 0,
+    },
     providerCalls: provider.summary(),
     screenshotChecks: ui.screenshotChecks,
     screenshots: ui.screenshots,

@@ -1666,6 +1666,16 @@ export async function runStoryStep(ctx) {
     rulesVersion: CHECK_RULES_VERSION,
   });
   assert.equal(await ui.textOf("check-action"), `Your action: ${check2Text}`, "second check action line");
+  assert.equal(
+    await ui.textOf("turn-say"),
+    `"${check2Text}"`,
+    "paused Say turn shows the quoted Say line above prose when prose does not cover it",
+  );
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeCheck2 + 3,
+    "paused Say card and Say line checks made no extra provider calls",
+  );
   assert.equal(await ui.textOf("check-tier"), "Desperate", "second check tier");
   assert.equal(await ui.textOf("check-stake"), check2Offer.stake, "second check stake");
   assert.equal(check2Offer.backOff, "allowed", "second check allows Back off");
@@ -2065,7 +2075,7 @@ export async function runStoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening wrote the scripted Plan traits to the Campaign in one revision bump and showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn and revision with no provider call and no traits write. The browser covered Say, Do, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act. A separate Speaker Proof campaign covered speaker labels: Off by default with zero label calls on a quoted opening, the Settings connection picker and separate Save, a held label reply while the Turn committed and plain prose showed, labels with a visible You after release and no reload, click, focus, scroll, or live-region change, exactly one provider call across server and client ensure and polling, an older History Turn ensure with a stale-response guard, per-quote keyboard correction with persistence and zero model calls, neutral Not sure treatment for a hidden name with no correction choice, Off hiding stored labels and stopping calls, a persisted invalid reply that needed a manual Retry, and an unsupported quote layout that explained itself with no Retry.",
+      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening wrote the scripted Plan traits to the Campaign in one revision bump and showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn and revision with no provider call and no traits write. The browser covered Say, Do, the quoted Say line and pending-card action text on a paused Say act, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act. A separate Speaker Proof campaign covered speaker labels: Off by default with zero label calls on a quoted opening, the Settings connection picker and separate Save, a held label reply while the Turn committed and plain prose showed, labels with a visible You after release and no reload, click, focus, scroll, or live-region change, exactly one provider call across server and client ensure and polling, an older History Turn ensure with a stale-response guard, per-quote keyboard correction with persistence and zero model calls, neutral Not sure treatment for a hidden name with no correction choice, Off hiding stored labels and stopping calls, a persisted invalid reply that needed a manual Retry, and an unsupported quote layout that explained itself with no Retry.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle: openingTitle,

@@ -22,7 +22,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.3.0-beta.11
+npm run release:prepare -- --tag v0.3.0-beta.12
 ```
 
 - `npm run check` runs Prettier check, TypeScript strict check, and the source boundary check.
@@ -202,7 +202,7 @@ npm run build -- --base-url https://example.com/tavola --mirror official-catalog
 
 The mirror build copies each other entry without changes to its URL, hash, or size. It adds the Tavola entry or replaces the Tavola entry in place.
 
-The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.3.0-beta.11 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
+The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.3.0-beta.12 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
 
 Set the build output directory with `--out <dir>` or `TAVOLA_BUILD_OUT`. The default is `dist`. The build tests use this option with temporary directories. The build refuses a non-empty output directory that has no staging marker from an earlier build. The default `dist` directory is the only output directory inside the repository that the build accepts.
 
@@ -213,7 +213,7 @@ npm run build -- --out C:\temp\tavola-build
 Set the catalog provenance URL with `--catalog-url`. It accepts an `https://` URL only. When omitted, the provenance URL is `<base-url>/catalog.json`.
 
 ```powershell
-npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.3.0-beta.11 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
+npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.3.0-beta.12 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
 ```
 
 The build output is deterministic. The same source and options give byte-identical files and hashes.
@@ -223,7 +223,7 @@ The build output is deterministic. The same source and options give byte-identic
 `npm run release:prepare` builds the release assets for a public GitHub Release and a raw GitHub catalog branch.
 
 ```powershell
-npm run release:prepare -- --tag v0.3.0-beta.11
+npm run release:prepare -- --tag v0.3.0-beta.12
 ```
 
 The command builds in a temporary directory and writes these files to `release`:
@@ -316,7 +316,7 @@ The proof has ten steps:
 
    - Manual Start with an empty Story pitch saves a draft, runs Pitch, and approves the exact pitch before the opening.
    - The browser checks **Planning the story** with Cancel shown, then the delayed **Writing the story** phase. It then reloads and replays the opening after an Engine restart.
-   - It also runs Say and Do turns, phase labels, collapsed fill-only Ideas, Leads and Quests, world time, the Carrying list, and the World character traits line. It checks the quoted Say line and that a Say act has no Do action label. It checks closed scene fact visibility in public and GM Facts.
+   - It also runs Say and Do turns, phase labels, collapsed fill-only Ideas, Leads and Quests, world time, the Carrying list, and the World character traits line. It checks the quoted Say line and that a Say act has no Do action label. On a paused Say check it checks both `Your action: <text>` on the card and the quoted Say line above the prose. It checks closed scene fact visibility in public and GM Facts.
    - It checks the collapsed Story plan spoiler, the Planning default in Settings, and the Records Connection picker and clear state. It also checks one Records failure with working links.
    - It runs a risky check with Roll by keyboard, a desperate check with Back off and its cost, a forced hard check with Roll only, an easy instant check with the job roll and Ideas, the act admission text, and a no-model correction. It checks the d20 target lines, the natural note, the d20 roll line, and the absence of a partial success band and cost rows. It also checks GM notes with the unknown NPC known-name control.
    - It checks the turn notes row below the composer: thumb set, switch, and clear by mouse and keyboard, add, edit, and cancel with the draft retained, a confirmed save that moves no focus or scroll, plain-text multiline note rendering with no HTML parsing, reload persistence, confirmed deletion that keeps the rating, and zero provider calls for every note operation.
@@ -325,7 +325,7 @@ The proof has ten steps:
 
 5. `history`: the browser starts a campaign with a typed Story pitch and checks that no Pitch call runs. History regenerates an act with a check. The new version has new prose and makes no Plan, Replan, or Check decision call. The browser moves to a previous version, loads a save point, and checks the History check d20 target line and the History GM data block while GM notes are on. The block shows timing, the Story plan call, Narrator, Check decision, and Records status, with prompt characters, estimated prompt token limits per attempt, prompt cuts, and provider prompt tokens shown separately for each available model. Each call shows raw model output in a collapsed section. The block never shows pre-rolled dice. GM notes on the story campaign show its Pitch history row. The flow also checks the turn notes row after the selected turn body and before Versions: it annotates the exact selected Turn id, the Versions head-move control reaches the original inactive version because it has no path entry in that graph, that version keeps its own rating and note while the sibling stays empty, and every note operation and head move makes no provider call.
 6. `backup`: the browser exports a format 15 backup, refuses a format 14 backup and a format 4 backup from 0.3.0-beta.2 with the older-version message, imports the valid backup through Campaigns, checks the remapped campaign, world time, pitch history, character traits, the cleared Planning connection, and the missing connection state, and plays one Act with Check decision, Narrator, and Records calls.
-7. `beta9`: a scripted Records reply sets a promise due time and NPC `knows` entries. The World tab shows the Due line. People shows both knows lists with GM notes on. No-model corrections change the due day and part and the `npc:1` knows list with no provider call. After a reload, the World tab shows the corrected Due line and People shows the corrected knows list.
+7. `beta9`: a scripted Records reply sets a promise due time and NPC `knows` entries on a Say act whose scripted prose also voices the Say words. The flow covers the Say hide rule on that existing turn. The quoted Say line is absent in Play and History with GM notes off and on. GM notes off keep exact `action.text` out of the selected turn body. GM notes on show `history-gm-hidden-say` inside `history-turn-gm` with exact `textContent` `Your words (hidden above the prose): <original>`. No `sayCovered` key appears in Turn detail, normal view, or GM view. Those display checks and GM toggles make no provider calls, and GM notes return to off before the knows checks. Reusing this turn avoids adding a turn job to `JobManager`, whose `DEFAULT_MAX_JOBS` cap is 64 for a 10-minute TTL. The World tab shows the Due line. People shows both knows lists with GM notes on. No-model corrections change the due day and part and the `npc:1` knows list with no provider call. After a reload, the World tab shows the corrected Due line and People shows the corrected knows list.
 8. `finite_story`: a scripted two-chapter story runs to its story end. The chapter Replan opens chapter 2. The chapter cards mark chapter 2 as the story end. The World tab shows the story-end line. Play shows **Story complete** and the new-story prompt. The next act runs the Story Plan with the `story` call, a `new_story` direction, and a fresh main thread. The story counters move to story 2 at chapter 3. The old quest stays active. The unreferenced resolved pressure is removed, and the new story pressure is created. The World tab shows `Story 2 · Chapter 1 of 2`.
 9. `responsive`: one Play screen runs at 390 CSS px and at 200% host text size. It checks overflow, labels, removed Try controls, keyboard fill from collapsed Ideas, and keyboard operation.
 10. `secrets_scan`: the final scan checks the platform evidence directory and repository files for the per-run credentials and the scripted provider key.
@@ -366,7 +366,7 @@ The proxy and test certificate exist only for the proof. For a real installation
 ## Package baseline
 
 - Package id: `tavola`
-- Package version: `0.3.0-beta.11`
+- Package version: `0.3.0-beta.12`
 - Manifest schema version: 2
 - Capability API: 1.341
 - Engine range: `2.5.3` to below `4.0.0`
