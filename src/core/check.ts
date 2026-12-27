@@ -434,7 +434,8 @@ export function validateCheckOffer(
       }
     }
   }
-  if (matchedTier !== null && CHECK_TIER_TABLE[matchedTier].instant) {
+  // Pause versus instant follows the GM's base tier, never the edge-shifted tier.
+  if (baseTier !== null && CHECK_TIER_TABLE[baseTier].instant) {
     if (backOff === "none") {
       errors.push(
         issue(`${path}.backOff`, "check.backOff", "An instant check offer cannot disallow backing off."),
@@ -628,6 +629,12 @@ export function validatePendingCheck(
   } else {
     offer = offerResult.value;
   }
+  if (offer && isInstantOffer(offer)) {
+    errors.push(
+      issue(`${path}.offer`, "pendingCheck.instant_offer", "An instant base-tier check cannot stay pending."),
+    );
+    valid = false;
+  }
   let result: CheckResult | null = null;
   if (!offer) {
     if (!isPlainObject(input.result)) {
@@ -793,9 +800,15 @@ export function rollActCheck(input: {
   };
 }
 
-export function isInstantOffer(offer: Pick<CheckOffer, "count" | "sides" | "successAt">): boolean {
-  const tier = checkTierFor(offer);
-  return tier !== null && CHECK_TIER_TABLE[tier].instant;
+// Code rolls Routine and Easy base tiers inside the offering act. A shifted
+// tier changes the target and odds, never whether the act pauses. A forced
+// check (backOff "none") therefore only exists on a paused base tier.
+export function isInstantOffer(offer: Pick<CheckOffer, "baseTier">): boolean {
+  return (
+    typeof offer.baseTier === "string" &&
+    Object.prototype.hasOwnProperty.call(CHECK_TIER_TABLE, offer.baseTier) &&
+    CHECK_TIER_TABLE[offer.baseTier as CheckTier].instant
+  );
 }
 
 // Exact BigInt distribution for one 1d20 check. Success includes critical

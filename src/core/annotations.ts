@@ -11,8 +11,9 @@ import {
 } from "./issues.ts";
 import { NPC_ID_PATTERN, TURN_ANNOTATION_LIMITS } from "./limits.ts";
 
-export const TURN_ANNOTATION_KEYS = ["turnId", "feedback", "speaker"] as const;
+export const TURN_ANNOTATION_KEYS = ["turnId", "feedback", "speaker", "bookmark"] as const;
 export const TURN_FEEDBACK_KEYS = ["rating", "note", "feedbackRevision"] as const;
+export const TURN_BOOKMARK_KEYS = ["revision", "markedAt"] as const;
 export const SPEAKER_ANNOTATION_KEYS = ["status", "quotes", "failureCode", "updatedAt"] as const;
 export const SPEAKER_QUOTE_KEYS = ["q", "speaker", "origin"] as const;
 
@@ -48,10 +49,16 @@ export interface SpeakerAnnotationData {
   updatedAt: string;
 }
 
+export interface TurnBookmark {
+  revision: number;
+  markedAt: string;
+}
+
 export interface TurnAnnotation {
   turnId: string;
   feedback?: TurnFeedback;
   speaker?: SpeakerAnnotationData;
+  bookmark?: TurnBookmark;
 }
 
 export type TurnAnnotationsResult =
@@ -202,6 +209,28 @@ function parseSpeakerAnnotation(raw: unknown, path: string): PartResult<SpeakerA
   };
 }
 
+function parseTurnBookmark(raw: unknown, path: string): PartResult<TurnBookmark> {
+  if (!isPlainObject(raw)) {
+    return { value: null, errors: [issue(path, "bookmark.type", "Bookmark must be an object.")] };
+  }
+  const errors: ValidationIssue[] = unknownKeys(raw, TURN_BOOKMARK_KEYS, path);
+  if (!isPositiveInteger(raw.revision)) {
+    errors.push(
+      issue(`${path}.revision`, "bookmark.revision.invalid", "Bookmark revision must be a positive integer."),
+    );
+  }
+  if (typeof raw.markedAt !== "string" || Number.isNaN(Date.parse(raw.markedAt))) {
+    errors.push(
+      issue(`${path}.markedAt`, "bookmark.markedAt.invalid", "Bookmark markedAt must be an ISO date string."),
+    );
+  }
+  if (errors.length > 0) return { value: null, errors };
+  return {
+    value: { revision: raw.revision as number, markedAt: raw.markedAt as string },
+    errors,
+  };
+}
+
 // Structural validation for the shared Progress turnAnnotations collection.
 // Turn-aware checks (quote coverage against the Turn scanner, NPC membership
 // against stateAfter) belong to the speaker feature and never run here. The
@@ -249,9 +278,10 @@ export function validateTurnAnnotations(
     }
     const hasFeedback = Object.prototype.hasOwnProperty.call(raw, "feedback");
     const hasSpeaker = Object.prototype.hasOwnProperty.call(raw, "speaker");
-    if (!hasFeedback && !hasSpeaker) {
+    const hasBookmark = Object.prototype.hasOwnProperty.call(raw, "bookmark");
+    if (!hasFeedback && !hasSpeaker && !hasBookmark) {
       recordErrors.push(
-        issue(recordPath, "annotation.empty", "An annotation needs a feedback or speaker part."),
+        issue(recordPath, "annotation.empty", "An annotation needs a feedback, speaker, or bookmark part."),
       );
     }
     let feedback: TurnFeedback | undefined;
@@ -266,11 +296,18 @@ export function validateTurnAnnotations(
       if (parsed.value === null) recordErrors.push(...parsed.errors);
       else speaker = parsed.value;
     }
+    let bookmark: TurnBookmark | undefined;
+    if (hasBookmark) {
+      const parsed = parseTurnBookmark(raw.bookmark, `${recordPath}.bookmark`);
+      if (parsed.value === null) recordErrors.push(...parsed.errors);
+      else bookmark = parsed.value;
+    }
     if (recordErrors.length === 0) {
       annotations.push({
         turnId: turnId as string,
         ...(feedback !== undefined ? { feedback } : {}),
         ...(speaker !== undefined ? { speaker } : {}),
+        ...(bookmark !== undefined ? { bookmark } : {}),
       });
     }
     for (const entry of recordErrors) pushError(entry);
@@ -286,9 +323,10 @@ export function validateTurnAnnotations(
 }
 
 // Merge one feedback part into a copy of the collection for one Turn. A null
-// feedback removes the part and drops the wrapper when no speaker part
-// remains. Other records and the speaker part keep their values untouched.
-// The caller checks the count and canonical size bounds before writing.
+// feedback removes the part and drops the wrapper when no other part remains.
+// Other records and the speaker and bookmark parts keep their values
+// untouched. The caller checks the count and canonical size bounds before
+// writing.
 export function mergeTurnFeedback(
   annotations: readonly TurnAnnotation[],
   turnId: string,
@@ -302,11 +340,12 @@ export function mergeTurnFeedback(
       continue;
     }
     found = true;
-    if (feedback === null && annotation.speaker === undefined) continue;
+    if (feedback === null && annotation.speaker === undefined && annotation.bookmark === undefined) continue;
     next.push({
       turnId,
       ...(feedback !== null ? { feedback } : {}),
       ...(annotation.speaker !== undefined ? { speaker: annotation.speaker } : {}),
+      ...(annotation.bookmark !== undefined ? { bookmark: annotation.bookmark } : {}),
     });
   }
   if (!found && feedback !== null) {
@@ -326,10 +365,11 @@ export function feedbackEqualsDesired(
 }
 
 // Merge one speaker part into a copy of the collection for one Turn. A null
-// speaker removes the part and drops the wrapper when no feedback part
-// remains. Other records and the feedback part keep their values untouched,
-// byte-for-byte; feedbackRevision is never read or incremented here. The
-// caller checks the count and canonical size bounds before writing.
+// speaker removes the part and drops the wrapper when no feedback or bookmark
+// part remains. Other records and the feedback and bookmark parts keep their
+// values untouched, byte-for-byte; feedbackRevision and bookmark revision are
+// never read or incremented here. The caller checks the count and canonical
+// size bounds before writing.
 export function mergeTurnSpeaker(
   annotations: readonly TurnAnnotation[],
   turnId: string,
@@ -343,17 +383,53 @@ export function mergeTurnSpeaker(
       continue;
     }
     found = true;
-    if (speaker === null && annotation.feedback === undefined) continue;
+    if (speaker === null && annotation.feedback === undefined && annotation.bookmark === undefined) continue;
     next.push({
       turnId,
       ...(annotation.feedback !== undefined ? { feedback: annotation.feedback } : {}),
       ...(speaker !== null ? { speaker } : {}),
+      ...(annotation.bookmark !== undefined ? { bookmark: annotation.bookmark } : {}),
     });
   }
   if (!found && speaker !== null) {
     next.push({ turnId, speaker });
   }
   return next;
+}
+
+// Merge one bookmark part into a copy of the collection for one Turn. A null
+// bookmark removes the part and drops the wrapper when no feedback or speaker
+// part remains. Feedback (with its revision) and speaker data keep their
+// values untouched.
+export function mergeTurnBookmark(
+  annotations: readonly TurnAnnotation[],
+  turnId: string,
+  bookmark: TurnBookmark | null,
+): TurnAnnotation[] {
+  const next: TurnAnnotation[] = [];
+  let found = false;
+  for (const annotation of annotations) {
+    if (annotation.turnId !== turnId) {
+      next.push(annotation);
+      continue;
+    }
+    found = true;
+    if (bookmark === null && annotation.feedback === undefined && annotation.speaker === undefined) continue;
+    next.push({
+      turnId,
+      ...(annotation.feedback !== undefined ? { feedback: annotation.feedback } : {}),
+      ...(annotation.speaker !== undefined ? { speaker: annotation.speaker } : {}),
+      ...(bookmark !== null ? { bookmark } : {}),
+    });
+  }
+  if (!found && bookmark !== null) {
+    next.push({ turnId, bookmark });
+  }
+  return next;
+}
+
+export function bookmarkMatchesDesired(stored: TurnBookmark | null, marked: boolean): boolean {
+  return (stored !== null) === marked;
 }
 
 // Deep equality for two speaker parts, used to recognize a write that landed

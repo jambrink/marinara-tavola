@@ -19,7 +19,8 @@ import type {
 // Pure reader view-model derivations. Everything here reads only the current
 // reader page data (and the already-public head Turn fields passed explicitly
 // by the caller): no head-turn lookups for historical rows, no invented
-// titles, no prototype labels, and no lines/bookmarks before their checkpoint.
+// titles, and no prototype labels. Named-line and bookmark view helpers live
+// in ./lines.ts.
 
 export interface TurnChapterRef {
   story: number;

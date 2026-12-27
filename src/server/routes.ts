@@ -104,6 +104,23 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
     },
     {
       method: "GET",
+      path: "/campaigns/:id/lines",
+      handler: wrap((context) => service.handleGetLines(context.params.id)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/lines",
+      handler: wrap((context) => service.handleCreateLine(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/lines/:lineId/select",
+      handler: wrap((context) =>
+        service.handleSelectLine(context.params.id, context.params.lineId, context.body),
+      ),
+    },
+    {
+      method: "GET",
       path: "/campaigns/:id/history",
       handler: wrap((context) => service.handleGetHistory(context.params.id)),
     },
@@ -153,6 +170,18 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
       path: "/campaigns/:id/turns/:turnId/feedback",
       handler: wrap((context) =>
         service.handlePatchTurnFeedback(context.params.id, context.params.turnId, context.body),
+      ),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/turns/:turnId/bookmark",
+      handler: wrap((context) => service.handleGetTurnBookmark(context.params.id, context.params.turnId)),
+    },
+    {
+      method: "PATCH",
+      path: "/campaigns/:id/turns/:turnId/bookmark",
+      handler: wrap((context) =>
+        service.handlePatchTurnBookmark(context.params.id, context.params.turnId, context.body),
       ),
     },
     {

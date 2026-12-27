@@ -703,6 +703,11 @@ test("reader pages never expose GM-only fields, hidden values, or future records
     kind: "do",
     text: "Ask about the lock.",
   });
+  const marked = await host.invoke("PATCH", `/campaigns/${campaignId}/turns/${opened.turnId}/bookmark`, {
+    marked: true,
+    expectedBookmarkRevision: null,
+  });
+  assert.equal(marked.status, 200);
 
   const page = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
   assert.equal(page.status, 200, JSON.stringify(page.body));
@@ -750,10 +755,18 @@ test("reader pages never expose GM-only fields, hidden values, or future records
     "pressureId",
     "speaker",
     "quotes",
+    "feedback",
+    "turnAnnotations",
+    "bookmark",
+    "markedAt",
+    "note",
+    "revision",
   ]) {
     assert.equal(serialized.includes(`"${key}"`), false, key);
   }
   const opening = page.body.turns[0];
+  assert.equal(opening.bookmarked, true, "bookmark flag projects publicly on marked Turn");
+  assert.equal(opening.bookmarkRevision, 1, "bookmark revision projects publicly on marked Turn");
   assert.equal(opening.hereNow.people.length, 1);
   const person = opening.hereNow.people[0];
   assert.deepEqual(Object.keys(person).sort(), ["id", "known", "label", "name", "notes", "role"].sort());

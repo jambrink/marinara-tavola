@@ -407,6 +407,8 @@ test(`Turn and Progress schema ${SAVE_VERSION} validate a correction and its nod
     interrupted: [],
     turnLost: null,
     turnAnnotations: [],
+    lines: [],
+    activeLineId: null,
   };
   assert.equal(validateProgressDocument(progress).ok, true);
 });
@@ -1224,6 +1226,8 @@ function progressDocWith(nodes, headTurnId) {
     interrupted: [],
     turnLost: null,
     turnAnnotations: [],
+    lines: [],
+    activeLineId: null,
   };
 }
 

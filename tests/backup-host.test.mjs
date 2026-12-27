@@ -252,7 +252,7 @@ test(`format ${SAVE_VERSION} export and import round-trip and clear connection i
   const envelope = exported.body;
   assert.equal(envelope.format, BACKUP_FORMAT);
   assert.equal(envelope.formatVersion, BACKUP_FORMAT_VERSION);
-  assert.equal(envelope.formatVersion, 15);
+  assert.equal(envelope.formatVersion, 16);
   assert.equal(envelope.turns.length, 6);
   assert.equal(envelope.progress.nodes.length, 6);
   const exportedTarget = envelope.turns.find((turn) => turn.requestId === target.requestId);
@@ -476,8 +476,8 @@ test(`format ${SAVE_VERSION} backup round-trips an instant act with Ideas and a 
 test("older backups, including 0.3.0-beta.2 format 4, are refused with backup_unsupported and write nothing", async (t) => {
   const target = await createHost(t, { "conn-1": {} });
   target.documents.resetCalls();
-  assert.equal(SAVE_VERSION - 1, 14, "format 14 is the previous format");
-  for (const version of [1, 2, 3, 4, 5, 13, 14, SAVE_VERSION - 1]) {
+  assert.equal(SAVE_VERSION - 1, 15, "format 15 is the previous format");
+  for (const version of [1, 2, 3, 4, 5, 13, 14, 15, SAVE_VERSION - 1]) {
     const response = await target.invoke("POST", "/campaigns/import", {
       format: BACKUP_FORMAT,
       formatVersion: version,

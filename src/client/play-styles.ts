@@ -193,7 +193,7 @@ export const PLAY_STYLES = `
   .play-ui .main { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
   .play-ui .recap {
     flex: 0 0 var(--rail-w); width: var(--rail-w); min-height: 0; overflow-y: auto; overflow-x: hidden;
-    scrollbar-width: thin; padding: 18px 14px 24px 18px; display: flex; flex-direction: column;
+    scrollbar-width: thin; padding: 18px 14px 56px 18px; scroll-padding-bottom: 56px; display: flex; flex-direction: column;
   }
   .play-ui .rail-title { margin: 0 0 4px; color: var(--faint); font: 650 0.5882rem/1.3 var(--sans); letter-spacing: .18em; text-transform: uppercase; }
   .play-ui .rail-story { margin: 12px 0 0; }
@@ -227,10 +227,10 @@ export const PLAY_STYLES = `
   .play-ui .stage { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .play-ui .scroll {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
-    scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; scroll-padding-top: 20px;
+    scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; scroll-padding-top: 20px; scroll-padding-bottom: 56px;
   }
   .play-ui .scroll:focus { outline-offset: -3px; }
-  .play-ui .stream { padding: 16px var(--gutter) 48px; padding-right: calc(var(--gutter) + var(--notes-w)); }
+  .play-ui .stream { padding: 16px var(--gutter) 64px; padding-right: calc(var(--gutter) + var(--notes-w)); }
   .play-ui .stream-note { max-width: var(--prose-w); margin: 20px auto; color: var(--muted); font-size: 0.8235rem; }
   .play-ui .stream-error { max-width: var(--prose-w); margin: 20px auto; display: grid; gap: 10px; color: var(--miss); }
   .play-ui .load-earlier-row { max-width: var(--prose-w); margin: 8px auto 22px; display: flex; justify-content: center; }
@@ -293,6 +293,16 @@ export const PLAY_STYLES = `
   }
   .play-ui .ti-btn svg { width: 13px; height: 13px; }
   .play-ui .ti-btn:hover { color: var(--ink); border-color: var(--line); background: var(--raised); }
+  .play-ui button.ti-btn.ti-mark[aria-pressed="true"] { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 35%, transparent); }
+  .play-ui .ti-mark[aria-pressed="true"] svg { fill: currentColor; }
+  .play-ui .turn-fork-wrap { display: inline-flex; align-items: baseline; }
+  .play-ui button.turn-fork {
+    background: none; border: 0; padding: 0; min-height: 0; min-width: 0; color: var(--faint);
+    font: inherit; letter-spacing: inherit; text-transform: inherit;
+    text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  }
+  .play-ui button.turn-fork:hover { color: var(--amber-bright); text-decoration-style: solid; }
+  .play-ui .bookmark-error { margin: 6px 0 0; color: var(--miss); font: 0.7059rem/1.4 var(--sans); }
 
   .play-ui .say-line { margin: 0 0 16px; font: 400 1.12rem/1.5 var(--serif); color: var(--say); overflow-wrap: anywhere; }
   .play-ui .say-k { font: 650 0.5882rem/1 var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--amber); margin-right: 6px; }
@@ -338,8 +348,12 @@ export const PLAY_STYLES = `
   .play-ui .presence-static { border-color: var(--line); color: var(--muted); }
 
   /* Margin "In this scene" + first-seen notes */
+  /* Margin flows with its turn (no sticky pinning under the dock and no nested
+     scroll trap). Bottom padding on .stream and .recap plus scroll-padding
+     clears the 30px dock fade so a normal wheel scroll exposes the last item
+     fully above the bar. */
   .play-ui .turn-notes { grid-column: 3; justify-self: start; align-self: start; width: var(--notes-w); margin-left: 2rem; padding-top: 28px; font-family: var(--sans); }
-  .play-ui .turn-notes-inner { position: sticky; top: 16px; }
+  .play-ui .turn-notes-inner { position: static; }
   .play-ui .scene-note { margin: 0 0 18px; }
   .play-ui .scene-note-label { display: block; margin-bottom: 8px; color: var(--faint); font: 650 0.5294rem/1.3 var(--sans); letter-spacing: .16em; text-transform: uppercase; }
   .play-ui .scene-note-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -489,14 +503,26 @@ export const PLAY_STYLES = `
   .play-ui .slim-check-bar.is-compact .slim-check-text { display: none; }
   .play-ui .slim-check-bar.is-compact { justify-content: flex-end; }
 
-  /* Action bar dock */
+  /* Action bar dock: r20 30px top fade above the bar box (no border, no shadow).
+     The fade sits in ::before above dock.top so the story scroller still ends
+     flush at dock.top and never slides under the bar. */
   .play-ui .dock {
     flex: 0 0 auto; position: relative; z-index: 4;
     display: flex; flex-direction: column;
-    background: color-mix(in srgb, var(--bg) 96%, transparent);
-    border-top: 1px solid var(--line); max-height: 76%; overflow: hidden;
+    margin-top: 0;
+    background: color-mix(in srgb, var(--bg) 95%, transparent);
+    border-top: 0; box-shadow: none; max-height: 76%; overflow: visible;
   }
-  .play-ui .dock-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 8px var(--gutter) 8px; }
+  .play-ui .dock::before {
+    content: ""; position: absolute; left: 0; right: 0; top: -30px; height: 30px;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 0%, transparent) 0, color-mix(in srgb, var(--bg) 95%, transparent) 30px);
+    pointer-events: none;
+  }
+  .play-ui .dock-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 4px var(--gutter) 8px; }
+  .play-ui .dock.chapter-closed .now-line,
+  .play-ui .dock.chapter-closed form#tavola-action-form,
+  .play-ui .dock.chapter-closed .play-notes-slot,
+  .play-ui .dock.chapter-closed .dock-strip { display: none !important; }
   .play-ui .dock-strip { display: none; flex: 0 0 auto; align-items: center; gap: 8px; }
   .play-ui button.strip-write {
     flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -506,7 +532,17 @@ export const PLAY_STYLES = `
   .play-ui .strip-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.7647rem; }
   .play-ui .strip-cta { flex: 0 0 auto; padding: 6px 12px; border-radius: 4px; background: var(--amber); color: var(--on-amber); font: 650 0.7353rem var(--sans); }
   .play-ui .composer-region { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; max-width: var(--prose-w); width: 100%; margin: 0 auto; }
-  .play-ui .now-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; min-width: 0; }
+  .play-ui .now-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; min-width: 0; }
+  .play-ui button.line-chip {
+    display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; max-width: 11rem;
+    background: none; border: 1px solid transparent; border-radius: var(--r);
+    padding: 3px 8px; min-height: 32px; color: var(--muted); font: 600 0.7059rem/1.25 var(--sans);
+  }
+  .play-ui button.line-chip:hover { border-color: var(--line-strong); color: var(--ink); }
+  .play-ui .line-chip-glyph { width: 14px; height: 14px; flex: 0 0 auto; color: var(--faint); }
+  .play-ui .line-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .play-ui button.line-chip:not(.is-main) { border-color: var(--line-strong); color: var(--ink); }
+  .play-ui button.line-chip:not(.is-main) .line-chip-glyph { color: var(--amber); }
   .play-ui button.hn {
     display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; flex: 1 1 auto;
     background: none; border: 1px solid transparent; border-radius: var(--r); padding: 3px 8px;
@@ -529,15 +565,15 @@ export const PLAY_STYLES = `
   .play-ui .intent-option.is-active { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 30%, transparent); }
   .play-ui .intent-option:has(input:disabled) { opacity: .6; cursor: not-allowed; }
 
-  .play-ui .ideas-box { margin: 0 0 8px; border: 0; }
+  .play-ui .ideas-box { margin: 0 0 4px; border: 0; }
   .play-ui summary.ideas-summary {
-    display: inline-flex; align-items: center; width: auto; min-height: 28px; padding: 2px 10px;
+    display: inline-flex; align-items: center; width: auto; min-height: 26px; padding: 2px 10px;
     border: 1px solid var(--line-strong); border-radius: 4px; color: var(--muted); font: 600 0.6765rem/1 var(--sans); cursor: pointer; list-style: none;
   }
   .play-ui .ideas-summary::-webkit-details-marker { display: none; }
   .play-ui .ideas-summary:hover, .play-ui .ideas-box[open] .ideas-summary { color: var(--amber-bright); border-color: var(--amber-dark); }
-  .play-ui .ideas-panel { margin-top: 6px; padding: 6px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-  .play-ui .ideas-head { margin: 2px 0 6px; font: 0.6765rem/1.4 var(--sans); color: var(--faint); }
+  .play-ui .ideas-panel { margin: 2px 0 0; padding: 0; border-top: 0; border-bottom: 0; }
+  .play-ui .ideas-head { margin: 0 0 4px; font: 0.6765rem/1.4 var(--sans); color: var(--faint); }
   .play-ui .ideas-list { list-style: none; margin: 0; padding: 0; max-height: 168px; overflow-y: auto; overflow-x: hidden; }
   .play-ui .ideas-list li { border-bottom: 1px solid var(--line); }
   .play-ui .ideas-list li:last-child { border-bottom: 0; }
@@ -571,9 +607,11 @@ export const PLAY_STYLES = `
   .play-ui .page-bar-where { margin: 0 0 8px; color: var(--muted); font-size: 0.7647rem; }
   .play-ui .page-bar-where b { color: var(--ink); font-weight: 600; }
   .play-ui .page-bar-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+  .play-ui .page-branch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+  .play-ui .page-branch-row .small-btn { min-height: 32px; }
 
   /* Quiet play-notes row after composer */
-  .play-ui .play-notes-slot { position: relative; flex: 0 0 auto; width: 100%; max-width: var(--prose-w); margin: 6px auto 0; padding-bottom: 20px; }
+  .play-ui .play-notes-slot { position: relative; flex: 0 0 auto; width: 100%; max-width: var(--prose-w); margin: 2px auto 0; padding-bottom: 14px; }
   .play-ui .play-notes-slot [data-testid="turn-notes-notice"] {
     position: absolute; left: 0; bottom: 0; margin: 0; line-height: 0.9412rem; font-size: 0.6471rem;
   }
@@ -600,6 +638,29 @@ export const PLAY_STYLES = `
     padding: 4px 0; min-height: 28px; min-width: 0; border-radius: 3px;
   }
   .play-ui .rail-link:hover { color: var(--amber-bright); }
+
+  /* Story lines, other-lines rail block, branch form */
+  .play-ui .rail-lines { margin: 0 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  .play-ui .rail-lines-k { margin: 0 0 6px; color: var(--faint); font: 650 0.5882rem/1.3 var(--sans); letter-spacing: .08em; text-transform: uppercase; }
+  .play-ui button.rail-line { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 6px 2px; min-height: 32px; color: var(--muted); font: 500 0.7647rem/1.35 var(--sans); }
+  .play-ui .rail-line small { display: block; color: var(--faint); font-size: 0.6471rem; margin-top: 2px; }
+  .play-ui button.rail-line:hover { color: var(--ink); background: color-mix(in srgb, var(--raised) 50%, transparent); }
+  .play-ui .lines-intro { margin: 0 0 14px; color: var(--muted); font-size: 0.7353rem; line-height: 1.55; }
+  .play-ui .line-row .recap-text b { font: 400 1rem/1.3 var(--serif); color: var(--ink); }
+  .play-ui .line-row-sub { display: block; margin-top: 3px; color: var(--muted); font: 0.7353rem/1.5 var(--sans); }
+  .play-ui .line-row:disabled { cursor: default; opacity: .6; }
+  .play-ui .lines-alone { margin: 14px 0 0; color: var(--muted); font: italic 0.8235rem/1.5 var(--serif); }
+  .play-ui .branch-form-label { display: block; margin: 16px 0 6px; color: var(--faint); font: 650 0.6471rem/1.3 var(--sans); letter-spacing: .14em; text-transform: uppercase; }
+  .play-ui .branch-name-input {
+    width: 100%; min-height: 42px; padding: 8px 11px;
+    background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--r);
+    color: var(--ink); font: 0.8235rem/1.4 var(--sans);
+  }
+  .play-ui .branch-name-input:hover { border-color: var(--amber-dark); }
+  .play-ui .branch-from-row { margin-top: 18px; }
+  .play-ui .back-row { margin-top: 14px; }
+  .play-ui .turn-page-btn { margin-top: 22px; }
+  .play-ui .marked-list { margin-top: 8px; }
 
   /* Non-play tabs inside the themed shell */
   .play-ui .play-subview {
@@ -765,7 +826,7 @@ export const PLAY_STYLES = `
     .play-ui .hn-open { display: none; }
     .play-ui .compose-line { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
     .play-ui .ideas-list { max-height: 88px; }
-    .play-ui .ideas-panel { margin-top: 4px; padding: 4px 0; }
+    .play-ui .ideas-panel { margin-top: 2px; padding: 0; }
     .play-ui button.idea-btn { padding: 5px 4px; min-height: 32px; }
     .play-ui textarea.action-input { min-height: 48px; font-size: 0.9412rem; }
     .play-ui button.compose-send { min-width: 76px; min-height: 48px; padding: 0 12px; }
@@ -791,6 +852,8 @@ export const PLAY_STYLES = `
     .play-ui .mast-actions .mast-btn { padding: 0 8px; }
     .play-ui .intent-option { padding: 2px 8px; }
     .play-ui .key-hint { display: none; }
+    .play-ui button.line-chip.is-main { display: none; }
+    .play-ui button.line-chip:not(.is-main) { padding: 3px 6px; }
   }
 
   /* While a check is pending, the blocked write box stays mounted (disabled) but collapses
@@ -855,5 +918,8 @@ export const PLAY_STYLES = `
     .play-ui .q, .play-ui .say-text, .play-ui .roll-result-title, .play-ui .check-title { color: CanvasText; }
     .play-ui .q { text-decoration: underline; text-underline-offset: 2px; }
     .play-ui .quiet-scrim, .play-ui .bgwrap { display: none; }
+    .play-ui .dock::before { display: none; }
+    .play-ui .dock { background: Canvas; border-top: 1px solid ButtonText; }
+    .play-ui .branch-name-input { border-color: ButtonText; background: Field; color: FieldText; }
   }
 `;

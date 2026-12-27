@@ -12,6 +12,7 @@ import {
   readCampaignDetail,
   readClipboardText,
   shellFitSnapshot,
+  waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
 import { runInShellBandProof } from "./cp3-bands.mjs";
@@ -295,6 +296,405 @@ async function inspectPlayScreen(page, label) {
       radioSelectedByKeyboard: true,
       textEntryWorks: true,
     },
+  };
+}
+
+async function runCp4StoryLinesProof(ctx, page, captureOn) {
+  const finite = ctx.flowResults.finite_story;
+  assert.ok(finite?.campaignId && finite?.campaignTitle, "finite_story campaign available for CP4 checks");
+  const campaignId = finite.campaignId;
+  const element = page.locator("marinara-capability-tavola").first();
+  const provider = ctx.scriptedProvider;
+  const playDrawer = element.locator('[data-testid="play-drawer"]');
+
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await delay(200);
+  await browserProof.reloadTavola(page);
+  await openActiveCampaign(page, finite.campaignTitle);
+  await waitForCondition(
+    async () => (await element.locator(".play-ui .recap .chap-btn").count()) >= 2,
+    15_000,
+    "CP4 campaign reader loaded multiple chapters into rail",
+  );
+  await waitForCondition(
+    async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+    10_000,
+    "CP4 live reader ready",
+  );
+
+  // 1. No Play History entry in masthead, dock footer, rail, or line/Here bar; History tab works.
+  const playHistoryEntries = await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const found = [];
+    for (const selector of [
+      ".play-ui .masthead",
+      ".play-ui .dock-foot",
+      ".play-ui .recap",
+      ".play-ui .now-line",
+    ]) {
+      const scope = root.querySelector(selector);
+      if (!scope) continue;
+      for (const control of scope.querySelectorAll("button, a")) {
+        if ((control.textContent ?? "").replace(/\s+/gu, " ").trim() === "History") found.push(selector);
+      }
+    }
+    return found;
+  });
+  assert.deepEqual(playHistoryEntries, [], "Play has no History button or link outside the campaign tabs");
+  await browserProof.openCampaignTab(page, "history");
+  await browserProof.openCampaignTab(page, "play");
+  await waitForCondition(
+    async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+    10_000,
+    "live reader ready after History tab round-trip",
+  );
+
+  const detailStart = await readCampaignDetail(ctx, campaignId);
+  assert.ok(Array.isArray(detailStart.progress?.lines), "Progress summary exposes lines array");
+  assert.ok(detailStart.progress.lines.length >= 1, "opened campaign has its Main line");
+  assert.ok(
+    detailStart.progress.lines.some((line) => line.id === detailStart.progress.activeLineId),
+    "activeLineId names one of the stored lines",
+  );
+  const callsBeforeCp4 = provider.totalCalls();
+
+  // 2. Bookmarks: toggle on, read route + public reader projection, Marked drawer, reload persistence, clear.
+  const bmTurnId = await element
+    .locator(".play-ui article[data-turn-id]")
+    .last()
+    .getAttribute("data-turn-id");
+  assert.ok(bmTurnId, "live page has a rendered Turn to bookmark");
+  const bmPath = `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(bmTurnId)}/bookmark`;
+  const bmBefore = await ctx.api(bmPath);
+  assert.equal(bmBefore.status, 200);
+  assert.equal(bmBefore.json?.bookmark ?? null, null, "turn starts unmarked on the fresh finite campaign");
+  const bmSelector = `.play-ui article[data-turn-id="${bmTurnId}"] [data-testid="turn-bookmark"]`;
+  const bmButton = element.locator(bmSelector);
+  await bmButton.scrollIntoViewIfNeeded();
+  assert.equal(await bmButton.getAttribute("aria-pressed"), "false");
+  await bmButton.click();
+  await waitForCondition(
+    async () => (await bmButton.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "bookmark button pressed state true after mark",
+  );
+  const bmAfter = await ctx.api(bmPath);
+  assert.equal(bmAfter.status, 200);
+  assert.equal(bmAfter.json?.bookmark?.revision, 1, "bookmark route returns revision 1 bookmark");
+  assert.ok(!Number.isNaN(Date.parse(bmAfter.json?.bookmark?.markedAt ?? "")), "bookmark has ISO markedAt");
+
+  const readerMarked = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader?tipTurnId=${encodeURIComponent(bmTurnId)}`,
+  );
+  assert.equal(readerMarked.status, 200);
+  const markedReaderTurn = readerMarked.json.turns.find((turn) => turn.id === bmTurnId);
+  assert.ok(markedReaderTurn, "reader page at bookmarked tip contains the marked Turn");
+  assert.equal(markedReaderTurn.bookmarked, true, "reader projects bookmarked true");
+  assert.equal(markedReaderTurn.bookmarkRevision, 1, "reader projects bookmarkRevision 1");
+  for (const hiddenKey of ["bookmark", "markedAt", "feedback", "turnAnnotations"]) {
+    assert.equal(hiddenKey in markedReaderTurn, false, `reader Turn omits raw ${hiddenKey}`);
+  }
+
+  await element.locator('[data-testid="marked-button"]').click();
+  await element.locator('[data-testid="marked-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element
+    .locator(`[data-testid="marked-item"][data-turn-id="${bmTurnId}"]`)
+    .waitFor({ state: "visible", timeout: 10_000 });
+  const markedMeta = await element
+    .locator(`[data-testid="marked-item"][data-turn-id="${bmTurnId}"] .recap-meta`)
+    .textContent();
+  assert.match(markedMeta ?? "", /Story \d+ · Chapter \d+/u, "Marked item labels Story N · Chapter M");
+  await captureOn(page, "cp4-marked-drawer-1440-dark.png", ".play-ui", {
+    block: "center",
+    mustBeVisible: [
+      '[data-testid="marked-panel"]',
+      `[data-testid="marked-item"][data-turn-id="${bmTurnId}"]`,
+    ],
+  });
+  await page.keyboard.press("Escape");
+  await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+
+  await browserProof.reloadTavola(page);
+  await openActiveCampaign(page, finite.campaignTitle);
+  const bmAfterReload = element.locator(bmSelector);
+  await bmAfterReload.waitFor({ state: "attached", timeout: 15_000 });
+  await waitForCondition(
+    async () => (await bmAfterReload.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "bookmark survives full browser reload",
+  );
+  await bmAfterReload.scrollIntoViewIfNeeded();
+  await bmAfterReload.click();
+  await waitForCondition(
+    async () => (await bmAfterReload.getAttribute("aria-pressed")) === "false",
+    10_000,
+    "bookmark removed by second click",
+  );
+  const bmCleared = await ctx.api(bmPath);
+  assert.equal(bmCleared.status, 200);
+  assert.equal(bmCleared.json?.bookmark ?? null, null, "cleared bookmark is null on the server");
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeCp4,
+    "bookmark set, read, drawer, reload, and clear made zero model calls",
+  );
+
+  // 3. Ordinary reader browsing: earlier chapter page, page-bar controls, no writes, no head move, no lines.
+  const beforeBrowse = await readCampaignDetail(ctx, campaignId);
+  const progressLineSnapshot = (detail) =>
+    JSON.stringify({
+      lines: detail.progress.lines,
+      activeLineId: detail.progress.activeLineId,
+      headTurnId: detail.progress.headTurnId,
+    });
+  const beforeBrowseSnapshot = progressLineSnapshot(beforeBrowse);
+  const firstRailChapter = element.locator(".play-ui .recap .chap-btn").first();
+  const firstChapterKey = await firstRailChapter.getAttribute("data-chapter-key");
+  assert.ok(firstChapterKey, "first rail chapter has a chapter key");
+  const railStoryLabels = await element.locator(".play-ui .recap .rail-story-title").allTextContents();
+  assert.ok(
+    railStoryLabels.length >= 1 && railStoryLabels.every((text) => /^Story \d+$/u.test(text.trim())),
+    "rail story labels use Story N",
+  );
+
+  await firstRailChapter.click();
+  await element.locator('[data-testid="page-bar"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator('[data-testid="composer-text"]').count(),
+    0,
+    "earlier page renders no composer",
+  );
+  assert.match(
+    ((await element.locator('[data-testid="page-bar-where"]').textContent()) ?? "").trim(),
+    /An earlier page · Story \d+ · Chapter \d+/u,
+    "page bar names Story N and Chapter M",
+  );
+  await element.locator('[data-testid="chapter-card"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.match(
+    ((await element.locator('[data-testid="chapter-card-title"]').textContent()) ?? "").trim(),
+    /^Story \d+ · Chapter \d+$/u,
+    "earlier page chapter card uses stored Story N · Chapter M title",
+  );
+  assert.equal(
+    await element.locator('[data-testid="turn-page-button"]').count(),
+    0,
+    "earlier page never shows live Turn the page button",
+  );
+  assert.equal(
+    await element.locator('[data-testid="page-branch-button"]').isEnabled(),
+    true,
+    "page branch button enabled on earlier page",
+  );
+
+  // Page next and Back to where I was are pure local reading moves.
+  await element.locator('[data-testid="page-next"]').click();
+  await delay(200);
+  await element.locator('[data-testid="page-present"]').click();
+  await element.locator('[data-testid="page-bar"]').waitFor({ state: "detached", timeout: 10_000 });
+  const afterBrowse = await readCampaignDetail(ctx, campaignId);
+  assert.equal(
+    progressLineSnapshot(afterBrowse),
+    beforeBrowseSnapshot,
+    "reader browsing changed no line, activeLineId, or head",
+  );
+  assert.equal(provider.totalCalls(), callsBeforeCp4, "reader browsing made zero model calls");
+
+  const linesApi = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/lines`);
+  assert.equal(linesApi.status, 200);
+  assert.equal(linesApi.json?.maxLines, 32, "lines route reports maxLines 32");
+  assert.equal(linesApi.json?.lines?.length, beforeBrowse.progress.lines.length);
+
+  // 4. Branch from this page: creates one named line {fork=tip=page target}, moves head to tip, leaves Main tip alone.
+  await element.locator(`.play-ui .recap .chap-btn[data-chapter-key="${firstChapterKey}"]`).click();
+  await element.locator('[data-testid="page-bar"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element
+    .locator(".play-ui article[data-turn-id]")
+    .first()
+    .waitFor({ state: "visible", timeout: 10_000 });
+  const pageTurnIds = await element
+    .locator(".play-ui article[data-turn-id]")
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-turn-id")));
+  const branchTargetTurnId = pageTurnIds[pageTurnIds.length - 1];
+  assert.ok(branchTargetTurnId, "earlier page has a last Turn as branch target");
+
+  await element.locator('[data-testid="page-branch-button"]').click();
+  await element.locator('[data-testid="branch-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator('[data-testid="branch-panel"]').getAttribute("data-turn-id"),
+    branchTargetTurnId,
+    "Branch from this page opens the branch form on the page's last Turn",
+  );
+  await element.locator('[data-testid="branch-name-input"]').fill("Platform side line");
+  await element.locator('[data-testid="branch-start"]').click();
+  await element.locator('[data-testid="branch-panel"]').waitFor({ state: "detached", timeout: 15_000 });
+
+  const detailAfterBranch = await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === branchTargetTurnId &&
+      detail.progress?.lines?.length === beforeBrowse.progress.lines.length + 1,
+    "branch creation committed head at page target and added one line",
+    15_000,
+  );
+  const newLineId = detailAfterBranch.progress.activeLineId;
+  const newLine = detailAfterBranch.progress.lines.find((line) => line.id === newLineId);
+  assert.ok(newLine, "activeLineId after branch names the new line");
+  assert.equal(newLine.name, "Platform side line");
+  assert.equal(newLine.forkTurnId, branchTargetTurnId);
+  assert.equal(newLine.tipTurnId, branchTargetTurnId);
+  const priorActiveId = beforeBrowse.progress.activeLineId;
+  const priorLineBefore = beforeBrowse.progress.lines.find((line) => line.id === priorActiveId);
+  const priorLineAfter = detailAfterBranch.progress.lines.find((line) => line.id === priorActiveId);
+  assert.equal(
+    priorLineAfter.tipTurnId,
+    priorLineBefore.tipTurnId,
+    "branch never rewrote the other line's tip backward",
+  );
+
+  // If the chosen page ended a chapter, the live chapter-closed state shows Turn the page locally first.
+  const turnPageAfterBranch = element.locator('[data-testid="turn-page-button"]');
+  if ((await turnPageAfterBranch.count()) > 0 && (await turnPageAfterBranch.isVisible().catch(() => false))) {
+    await turnPageAfterBranch.click();
+  }
+  const chip = element.locator('[data-testid="line-chip"]');
+  await chip.waitFor({ state: "visible", timeout: 10_000 });
+  await waitForCondition(
+    async () => ((await chip.textContent()) ?? "").includes("Platform side line"),
+    10_000,
+    "line chip shows the new line name",
+  );
+
+  // 5. Lines drawer lists every real line; selecting the original line opens its own tip.
+  await chip.click();
+  await element.locator('[data-testid="lines-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="line-row"]').count()) === detailAfterBranch.progress.lines.length,
+    10_000,
+    "Lines drawer lists all stored lines",
+  );
+  await captureOn(page, "cp4-lines-drawer-1440-dark.png", ".play-ui", {
+    block: "center",
+    mustBeVisible: ['[data-testid="lines-panel"]'],
+  });
+  await element.locator(`[data-testid="line-row"][data-line-id="${priorActiveId}"]`).click();
+  await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+  const detailAfterSelect = await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.activeLineId === priorActiveId &&
+      detail.progress?.headTurnId === priorLineBefore.tipTurnId,
+    "selecting the original line opened its tip",
+    15_000,
+  );
+  assert.equal(
+    detailAfterSelect.progress.lines.length,
+    detailAfterBranch.progress.lines.length,
+    "line select created no line",
+  );
+  assert.equal(
+    detailAfterSelect.progress.lines.find((line) => line.id === newLineId).tipTurnId,
+    branchTargetTurnId,
+    "new line tip stayed at its fork while inactive",
+  );
+
+  // Returning to the original line in a later story shows the branch line under "Your other lines" on the rail.
+  await chip.waitFor({ state: "visible", timeout: 10_000 });
+  const railOtherLines = element.locator('[data-testid="rail-other-lines"]');
+  if ((await railOtherLines.count()) > 0) {
+    const otherTexts = await element.locator('[data-testid="rail-other-line"]').allTextContents();
+    assert.ok(
+      otherTexts.some((text) => text.includes("Platform side line")),
+      "rail other-lines lists the branch line name",
+    );
+  }
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeCp4,
+    "branch creation, line switch, and drawer reads made zero model calls",
+  );
+
+  // At desktop widths the margin notes column intentionally sits inside the
+  // story stream's reserved right padding beyond article.turn's text box, so
+  // measure horizontal containment on the document, host, and story scroller
+  // (including the margin notes' right edges) rather than phone item boxes.
+  const overflow = await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const sc = root.querySelector('[data-testid="story-scroll"]');
+    const scRect = sc?.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const marginNotesOutsideScroller = [];
+    if (scRect) {
+      for (const note of root.querySelectorAll(".play-ui article.turn > .turn-notes")) {
+        const r = note.getBoundingClientRect();
+        if (r.width > 0 && r.right > scRect.right + 1) {
+          marginNotesOutsideScroller.push(Math.round(r.right - scRect.right));
+        }
+      }
+    }
+    return {
+      documentOk: document.documentElement.scrollWidth <= vw,
+      hostOk: host.scrollWidth <= host.clientWidth + 1,
+      scrollerOk: sc ? sc.scrollWidth <= sc.clientWidth + 1 : false,
+      scrollerInViewport: scRect ? scRect.left >= 0 && scRect.right <= vw : false,
+      marginNotesOutsideScroller,
+      viewportWidth: vw,
+      documentScrollWidth: document.documentElement.scrollWidth,
+      hostScrollWidth: host.scrollWidth,
+      scrollerScrollWidth: sc?.scrollWidth ?? null,
+      scrollerClientWidth: sc?.clientWidth ?? null,
+    };
+  });
+  assert.equal(
+    overflow.documentOk,
+    true,
+    `CP4 desktop document has no horizontal overflow: ${JSON.stringify(overflow)}`,
+  );
+  assert.equal(
+    overflow.hostOk,
+    true,
+    `CP4 desktop host has no horizontal overflow: ${JSON.stringify(overflow)}`,
+  );
+  assert.equal(
+    overflow.scrollerOk,
+    true,
+    `CP4 story scroller has no horizontal overflow: ${JSON.stringify(overflow)}`,
+  );
+  assert.equal(
+    overflow.scrollerInViewport,
+    true,
+    `CP4 story scroller is inside the viewport: ${JSON.stringify(overflow)}`,
+  );
+  assert.deepEqual(
+    overflow.marginNotesOutsideScroller,
+    [],
+    `CP4 margin notes stay inside the story scroller: ${JSON.stringify(overflow)}`,
+  );
+
+  return {
+    campaignId,
+    noPlayHistoryEntry: true,
+    bookmark: {
+      turnId: bmTurnId,
+      persistedAcrossReload: true,
+      markedDrawerListed: true,
+      readerPublicFlagsOnly: true,
+    },
+    browsingChangedNoLinesOrHead: true,
+    branch: {
+      lineId: newLineId,
+      name: newLine.name,
+      forkTurnId: newLine.forkTurnId,
+      tipTurnId: newLine.tipTurnId,
+      originalLineTipPreserved: true,
+      selectOpenedOriginalTip: true,
+    },
+    linesMax: linesApi.json.maxLines,
+    desktopOverflow: overflow,
+    providerCallsDelta: provider.totalCalls() - callsBeforeCp4,
   };
 }
 
@@ -1171,13 +1571,16 @@ export async function runResponsiveStep(ctx) {
   const bandProof = await runInShellBandProof(ctx, page);
   screenshots.push(...bandProof.screenshots);
 
+  const cp4LinesBookmarks = await runCp4StoryLinesProof(ctx, page, captureOn);
+
   return {
     summary:
-      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell.",
+      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls.",
     viewport: { width: 390, height: 844 },
     normal,
     zoom,
     cp3: { ...cp3Evidence, inShellBands: bandProof },
+    cp4: { linesBookmarks: cp4LinesBookmarks },
     screenshotChecks,
     inShellCaptures: bandProof.captures,
     screenshots,

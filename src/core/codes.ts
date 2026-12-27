@@ -187,6 +187,7 @@ export const ROUTE_ERROR_CODES = Object.freeze({
   invalidBackup: "invalid_backup",
   invalidInput: "invalid_input",
   jobRunning: "job_running",
+  linesFull: "lines_full",
   noOpening: "no_opening",
   notDraft: "not_draft",
   notFound: "not_found",

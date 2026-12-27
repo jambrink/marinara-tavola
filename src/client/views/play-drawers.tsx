@@ -15,6 +15,8 @@ import {
   type ReaderChapterPage,
 } from "../reader/model.ts";
 import type { ReaderTurnView } from "../reader/types.ts";
+import type { LineSummaryView } from "../api.ts";
+import { otherLineChapterCaption } from "../reader/lines.ts";
 import { SpeakerPortrait } from "../art/portrait.tsx";
 
 type PersonRow = ReaderTurnView["hereNow"]["people"][number];
@@ -43,6 +45,9 @@ export function RailBook({
   activeTurnId,
   onSelectChapter,
   onJumpTurn,
+  otherLines = [],
+  labelTurns,
+  onSelectLine,
   idPrefix = "rail",
 }: {
   rail: RailModel;
@@ -50,11 +55,33 @@ export function RailBook({
   activeTurnId: string | null;
   onSelectChapter: (key: string, trigger: HTMLButtonElement) => void;
   onJumpTurn: (turnId: string, trigger: HTMLButtonElement | null) => void;
+  otherLines?: readonly LineSummaryView[];
+  labelTurns?: readonly ReaderTurnView[];
+  onSelectLine?: (lineId: string) => void;
   idPrefix?: string;
 }) {
   const runs = placeRunsForTurns(pageTurns);
+  const labelSource = labelTurns ?? pageTurns;
   return (
     <div className="rail-book" data-testid={idPrefix === "rail" ? "rail-book" : undefined}>
+      {otherLines.length > 0 && onSelectLine ? (
+        <div className="rail-lines" data-testid={idPrefix === "rail" ? "rail-other-lines" : undefined}>
+          <p className="rail-lines-k">Your other lines</p>
+          {otherLines.map((line) => (
+            <button
+              type="button"
+              className="rail-line"
+              key={line.id}
+              data-line-id={line.id}
+              data-testid="rail-other-line"
+              onClick={() => onSelectLine(line.id)}
+            >
+              {line.name}
+              <small>{otherLineChapterCaption(line, labelSource)}</small>
+            </button>
+          ))}
+        </div>
+      ) : null}
       {rail.stories.map((story) => (
         <section className="rail-story" key={story.story} data-story={story.story}>
           <span className="rail-story-title">{story.label}</span>
@@ -110,11 +137,17 @@ export function HereNowDrawerBody({
   isNow,
   playerName,
   onOpenPerson,
+  onBranchFromTurn,
+  branchDisabled = false,
+  branchDisabledReason = null,
 }: {
   turn: ReaderTurnView;
   isNow: boolean;
   playerName: string;
   onOpenPerson: (personId: string, trigger: HTMLButtonElement) => void;
+  onBranchFromTurn?: (turnId: string, trigger: HTMLButtonElement) => void;
+  branchDisabled?: boolean;
+  branchDisabledReason?: string | null;
 }) {
   const people = turn.hereNow.people;
   const learned = learnedOnlyFacts(turn);
@@ -197,6 +230,24 @@ export function HereNowDrawerBody({
 
       <h3>Carrying</h3>
       <TextList items={turn.hereNow.carrying} empty="Nothing noted." />
+      {onBranchFromTurn ? (
+        <div className="back-row branch-from-row">
+          <button
+            type="button"
+            className="btn secondary"
+            data-testid="branch-from-turn-button"
+            disabled={branchDisabled}
+            onClick={(event) => onBranchFromTurn(turn.id, event.currentTarget)}
+          >
+            Branch from this turn
+          </button>
+          {branchDisabled && branchDisabledReason ? (
+            <p className="drawer-meta" data-testid="branch-button-reason">
+              {branchDisabledReason}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <p className="sr-only">{chapterCombinedTitle(ref.story, ref.chapter)}</p>
     </div>
   );

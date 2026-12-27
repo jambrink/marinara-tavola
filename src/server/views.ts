@@ -750,7 +750,8 @@ export interface ReaderPersonPositionView {
 // story, introduction positions, and the public Here & Now derived from this
 // Turn's own public projection. Raw stateAfter, operations, plan calls,
 // threads, pressures, model metrics, and every other GM-only value stay out.
-// Bookmarks stay absent until the annotations checkpoint.
+// Bookmark state projects as a public boolean and revision only; raw
+// annotation records, notes, and timestamps never enter the reader view.
 export interface ReaderTurnView {
   id: string;
   parentId: string | null;
@@ -772,6 +773,8 @@ export interface ReaderTurnView {
   // Public display labels for stored ready speaker rows when speaker labels
   // are enabled for the campaign. Already masked; never raw speaker tokens.
   speakerLabels: { q: number; label: string }[];
+  bookmarked: boolean;
+  bookmarkRevision: number | null;
 }
 
 // Projects one Turn for the reader. The check is the Turn's own offered check,
@@ -783,6 +786,7 @@ export function readerTurnView(
     offeringCheck?: PublicCheckView | null;
     introductions?: ReaderPersonPositionView[];
     speakerLabels?: { q: number; label: string }[];
+    bookmark?: { revision: number; markedAt: string } | null;
   } = {},
 ): ReaderTurnView {
   const action: TurnActionView | null =
@@ -823,6 +827,8 @@ export function readerTurnView(
     }),
     introductions: options.introductions ?? [],
     speakerLabels: (options.speakerLabels ?? []).map((entry) => ({ q: entry.q, label: entry.label })),
+    bookmarked: (options.bookmark ?? null) !== null,
+    bookmarkRevision: options.bookmark ? options.bookmark.revision : null,
   };
 }
 

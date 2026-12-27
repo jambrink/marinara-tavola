@@ -1,7 +1,10 @@
 import {
+  bookmarkMatchesDesired,
   feedbackEqualsDesired,
+  mergeTurnBookmark,
   mergeTurnFeedback,
   type FeedbackRating,
+  type TurnBookmark,
   type TurnFeedback,
 } from "../core/annotations.ts";
 import { canonicalJsonLength, codePointsAtMost } from "../core/canonical.ts";
@@ -30,6 +33,8 @@ import type { TavolaDocumentStore } from "./store.ts";
 export const FEEDBACK_BODY_MAX_BYTES = 16 * 1024;
 
 const FEEDBACK_BODY_KEYS = ["rating", "note", "expectedFeedbackRevision"] as const;
+const BOOKMARK_BODY_KEYS = ["marked", "expectedBookmarkRevision"] as const;
+export const BOOKMARK_BODY_MAX_BYTES = FEEDBACK_BODY_MAX_BYTES;
 const CAS_ATTEMPTS_MAX = 3;
 
 export interface TurnFeedbackHost {
@@ -280,7 +285,7 @@ export async function patchTurnFeedback(
         return { status: 200, body: { feedback: nextFeedback } };
       }
       // Document CAS miss: loop with a fresh read and re-merge only the
-      // feedback part. Concurrent different-Turn or speaker writes merge.
+      // feedback part. Concurrent different-Turn, speaker, or bookmark writes merge.
     }
     return {
       status: 409,
@@ -289,5 +294,149 @@ export async function patchTurnFeedback(
         message: "The campaign changed. Try again.",
       },
     };
+  });
+}
+
+interface BookmarkPatchBody {
+  marked: boolean;
+  expectedBookmarkRevision: number | null;
+}
+
+function validateBookmarkBody(
+  body: unknown,
+): { ok: true; value: BookmarkPatchBody } | { ok: false; issues: ValidationIssue[] } {
+  const checked = plainBodyValidator(body, BOOKMARK_BODY_KEYS);
+  if (!checked.ok) return { ok: false, issues: checked.issues };
+  const issues = checked.issues;
+  const input = checked.body;
+  if (!Object.prototype.hasOwnProperty.call(input, "marked")) {
+    issues.push(issue("marked", "marked.required"));
+  } else if (typeof input.marked !== "boolean") {
+    issues.push(issue("marked", "marked.invalid"));
+  }
+  let expectedBookmarkRevision: number | null = null;
+  if (!Object.prototype.hasOwnProperty.call(input, "expectedBookmarkRevision")) {
+    issues.push(issue("expectedBookmarkRevision", "expectedBookmarkRevision.required"));
+  } else if (input.expectedBookmarkRevision !== null) {
+    if (!isPositiveInteger(input.expectedBookmarkRevision)) {
+      issues.push(issue("expectedBookmarkRevision", "expectedBookmarkRevision.invalid"));
+    } else {
+      expectedBookmarkRevision = input.expectedBookmarkRevision;
+    }
+  }
+  if (issues.length > 0) return { ok: false, issues };
+  return {
+    ok: true,
+    value: { marked: input.marked as boolean, expectedBookmarkRevision },
+  };
+}
+
+function bookmarkConflictResult(bookmark: TurnBookmark | null): RouteResult {
+  return {
+    status: 409,
+    body: {
+      error: ROUTE_ERROR_CODES.conflict,
+      bookmark,
+      message: "The bookmark changed elsewhere. Reload it and try again.",
+    },
+  };
+}
+
+export async function getTurnBookmark(
+  host: TurnFeedbackHost,
+  campaignId: unknown,
+  turnId: unknown,
+): Promise<RouteResult> {
+  const params = validateParams(campaignId, turnId);
+  if (!params.ok) return invalidInput(params.issues);
+  return host.queue.run(params.campaignId, async () => {
+    const loaded = await host.loadCampaign(params.campaignId);
+    if (!loaded.ok) return loaded.result;
+    const target = await readTargetTurn(host, params.campaignId, params.turnId);
+    if (!target.ok) return target.result;
+    const record = target.progress.turnAnnotations.find((entry) => entry.turnId === params.turnId);
+    return { status: 200, body: { bookmark: record?.bookmark ?? null } };
+  });
+}
+
+export async function patchTurnBookmark(
+  host: TurnFeedbackHost,
+  campaignId: unknown,
+  turnId: unknown,
+  body: unknown,
+): Promise<RouteResult> {
+  const params = validateParams(campaignId, turnId);
+  if (!params.ok) return invalidInput(params.issues);
+  if (jsonByteLength(body) > BOOKMARK_BODY_MAX_BYTES) return bodyTooLarge();
+  const validated = validateBookmarkBody(body);
+  if (!validated.ok) return invalidInput(validated.issues);
+  const marked = validated.value.marked;
+  const expectedBookmarkRevision = validated.value.expectedBookmarkRevision;
+  return host.queue.run(params.campaignId, async () => {
+    const loaded = await host.loadCampaign(params.campaignId);
+    if (!loaded.ok) return loaded.result;
+    const target = await readTargetTurn(host, params.campaignId, params.turnId);
+    if (!target.ok) return target.result;
+    let lastStored: TurnBookmark | null = null;
+    for (let attempt = 0; attempt < CAS_ATTEMPTS_MAX; attempt += 1) {
+      const progressRead = await host.store.readProgress(params.campaignId);
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
+      if (!progressRead.progress || !progressRead.record) return notFoundResult();
+      const progress = progressRead.progress;
+      const record = progress.turnAnnotations.find((entry) => entry.turnId === params.turnId);
+      const stored = record?.bookmark ?? null;
+      lastStored = stored;
+      // Same-value no-op runs before the revision guard and never writes.
+      if (bookmarkMatchesDesired(stored, marked)) {
+        return { status: 200, body: { bookmark: stored } };
+      }
+      const currentToken = stored === null ? null : stored.revision;
+      if (expectedBookmarkRevision !== currentToken) {
+        return bookmarkConflictResult(stored);
+      }
+      const nextBookmark: TurnBookmark | null = marked
+        ? {
+            revision: stored === null ? 1 : stored.revision + 1,
+            markedAt: host.nowIso(),
+          }
+        : null;
+      const nextAnnotations = mergeTurnBookmark(progress.turnAnnotations, params.turnId, nextBookmark);
+      const length = canonicalJsonLength(nextAnnotations);
+      if (
+        length === null ||
+        length > TURN_ANNOTATION_LIMITS.charactersMax ||
+        nextAnnotations.length > progress.nodes.length
+      ) {
+        return annotationsFullResult();
+      }
+      let saved: CapabilityDocumentRecord | null = null;
+      try {
+        saved = await host.store.updateProgress(
+          { ...progress, turnAnnotations: nextAnnotations },
+          progressRead.record.revision,
+          host.nowIso(),
+        );
+      } catch {
+        const reread = await host.store.readProgress(params.campaignId);
+        if (reread.ok && reread.progress) {
+          const landed =
+            reread.progress.turnAnnotations.find((entry) => entry.turnId === params.turnId)?.bookmark ?? null;
+          if (bookmarkMatchesDesired(landed, marked)) {
+            return { status: 200, body: { bookmark: landed } };
+          }
+        }
+        return {
+          status: 500,
+          body: {
+            error: ROUTE_ERROR_CODES.internal,
+            message: "The bookmark was not saved. Try again.",
+          },
+        };
+      }
+      if (saved) {
+        return { status: 200, body: { bookmark: nextBookmark } };
+      }
+    }
+    return bookmarkConflictResult(lastStored);
   });
 }

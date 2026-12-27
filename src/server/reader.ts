@@ -236,6 +236,9 @@ export async function getReaderPage(
     // ones, and project each through the public redaction. Resolution Turns
     // (roll and back off) carry their resolved public offering check even when
     // the offering Turn sits on another page.
+    const annotationsByTurn = new Map(
+      (progress?.turnAnnotations ?? []).map((annotation) => [annotation.turnId, annotation]),
+    );
     const loadedTurns: { turn: TurnDocument; view: ReaderTurnView }[] = [];
     let skippedUnreadable = walk.plan.skippedLost;
     for (const turnId of walk.plan.turnIds) {
@@ -249,7 +252,13 @@ export async function getReaderPage(
         (turn.kind === "roll" || turn.kind === "back_off") && checkId !== null && progress !== null
           ? await offeringCheckForResolution(host, nodesById, cache, cid, turn, checkId)
           : null;
-      loadedTurns.push({ turn, view: readerTurnView(turn, { offeringCheck }) });
+      loadedTurns.push({
+        turn,
+        view: readerTurnView(turn, {
+          offeringCheck,
+          bookmark: annotationsByTurn.get(turn.id)?.bookmark ?? null,
+        }),
+      });
     }
 
     // Phase 2: membership under the byte cap measured on the final projected
@@ -258,9 +267,6 @@ export async function getReaderPage(
     // the one-Turn progress exception guarantees termination. Reads are cached
     // across iterations.
     const byteCap = host.readerPageByteCap ?? READER_PAGE_BYTE_CAP;
-    const annotationsByTurn = new Map(
-      (progress?.turnAnnotations ?? []).map((annotation) => [annotation.turnId, annotation]),
-    );
     let members = loadedTurns;
     for (let iteration = 0; iteration <= loadedTurns.length; iteration += 1) {
       const pageTurns = members

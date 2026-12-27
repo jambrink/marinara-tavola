@@ -24,7 +24,7 @@ import {
   truncateModelText,
 } from "../src/core/text.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
-import { CHECK_RULES_VERSION, CHECK_TIER_TABLE, shiftedTier } from "../src/core/check.ts";
+import { CHECK_RULES_VERSION, CHECK_TIER_TABLE, isInstantOffer, shiftedTier } from "../src/core/check.ts";
 import { parsePlanResponse } from "../src/core/plan.ts";
 import {
   matchTraitEdge,
@@ -771,6 +771,7 @@ test("Check decision edge matching shifts the tier and gates routine Say offers"
   assert.equal(strength.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
   assert.equal(strength.offer.baseTier, "risky");
   assert.equal(shiftedTier(strength.offer.baseTier, strength.offer.edge.kind), "easy");
+  assert.equal(isInstantOffer(strength.offer), false, "risky base eased to easy still pauses");
 
   const weakness = validateCheckDecision(
     { check: { ...baseCheck, tier: "easy", edge: "brawling" } },
@@ -779,6 +780,11 @@ test("Check decision edge matching shifts the tier and gates routine Say offers"
   assert.equal(weakness.status, "check");
   assert.equal(weakness.offer.successAt, CHECK_TIER_TABLE.risky.successAt);
   assert.equal(weakness.offer.edge.kind, "weakness");
+  assert.equal(
+    isInstantOffer(weakness.offer),
+    true,
+    "easy base hardened to risky target still rolls at once",
+  );
 
   const unknown = validateCheckDecision({ check: { ...baseCheck, edge: "archery" } }, { traits });
   assert.equal(unknown.status, "check");
@@ -815,13 +821,22 @@ test("Check decision edge matching shifts the tier and gates routine Say offers"
   );
   assert.deepEqual(shiftedSay, { ok: true, status: "none", checkDropped: true });
 
-  const forcedToInstant = validateCheckDecision(
+  // Pause and forced Roll-only follow baseTier, never the shifted target tier.
+  const riskyStrengthForced = validateCheckDecision(
     { check: { ...baseCheck, tier: "risky", edge: "charm", backOff: "none", onBackOff: "Drop it." } },
     { traits },
   );
-  assert.equal(forcedToInstant.offer.backOff, "allowed");
-  assert.equal("onBackOff" in forcedToInstant.offer, false);
-  assert.equal(forcedToInstant.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
+  assert.equal(riskyStrengthForced.offer.backOff, "none");
+  assert.equal("onBackOff" in riskyStrengthForced.offer, false);
+  assert.equal(riskyStrengthForced.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
+
+  const easyWeaknessForced = validateCheckDecision(
+    { check: { ...baseCheck, tier: "easy", edge: "brawling", backOff: "none", onBackOff: "Drop it." } },
+    { traits },
+  );
+  assert.equal(easyWeaknessForced.offer.backOff, "allowed");
+  assert.equal("onBackOff" in easyWeaknessForced.offer, false);
+  assert.equal(easyWeaknessForced.offer.successAt, CHECK_TIER_TABLE.risky.successAt);
 
   for (const length of [344, 500]) {
     const text = "x".repeat(length);
@@ -2297,10 +2312,10 @@ test("JSON extraction fixes only a missing closing quote on known boolean keys",
   assert.match(result.detail ?? "", /position \d+/u);
 });
 
-test("save and backup versions are 15 only", () => {
-  assert.equal(SAVE_VERSION, 15);
-  assert.equal(BACKUP_FORMAT_VERSION, 15);
-  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [15]);
+test("save and backup versions are 16 only", () => {
+  assert.equal(SAVE_VERSION, 16);
+  assert.equal(BACKUP_FORMAT_VERSION, 16);
+  assert.deepEqual([...BACKUP_FORMAT_VERSIONS], [16]);
 });
 
 test("Carrying line is closed, code-built, and kept by Narrator, Records, and decision fits", () => {

@@ -83,7 +83,8 @@ const FLOW_STEPS = [
   },
   {
     id: "responsive",
-    title: "Play at 390 CSS px and 200% text: overflow, labels, Ideas, and keyboard",
+    title:
+      "Play at 390 CSS px and 200% text, stored roll bands, and CP4 bookmarks, Marked, named lines, and earlier-page branch",
     run: runResponsiveStep,
   },
 ];

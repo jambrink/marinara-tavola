@@ -2419,6 +2419,7 @@ export type MappedErrorKind =
   | "regenerate_revealed"
   | "not_in_version_group"
   | "save_points_full"
+  | "lines_full"
   | "annotations_full"
   | "turn_not_indexed"
   | "save_point_not_found"
@@ -2788,6 +2789,15 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       ...base,
       kind: "save_points_full",
       message: "A campaign can keep at most 100 save points.",
+    };
+  }
+  if (status === 409 && code === ROUTE_ERROR_CODES.linesFull) {
+    return {
+      ...base,
+      kind: "lines_full",
+      message:
+        serverMessage ??
+        "This campaign already has the maximum of 32 lines. You can still read and switch between your existing lines, but a new line cannot be started.",
     };
   }
   if (status === 409 && code === ROUTE_ERROR_CODES.annotationsFull) {
@@ -5176,6 +5186,14 @@ export function decideHeadMoveError(error: MappedError): HeadMoveErrorDecision {
       refreshHistory: true,
     };
   }
+  if (error.kind === "lines_full") {
+    return {
+      title: "Line limit reached",
+      message: historyErrorMessage(error),
+      refreshHead: false,
+      refreshHistory: true,
+    };
+  }
   if (error.kind === "turn_lost" || error.kind === "not_found" || error.kind === "save_point_not_found") {
     return {
       title: "The head did not move",
@@ -5315,6 +5333,8 @@ export function historyErrorMessage(error: MappedError): string {
     turn_not_indexed: "The turn is not in campaign history.",
     save_point_not_found: "The save point no longer exists.",
     save_points_full: "A campaign can keep at most 100 save points.",
+    lines_full:
+      "This campaign already has the maximum of 32 lines. You can still read and switch between your existing lines, but a new line cannot be started.",
     conflict: "The campaign changed elsewhere. Reloaded the latest campaign. Try again.",
     request_mismatch: "This request was already used for a different action. Start again.",
     not_found: "The requested item was not found.",

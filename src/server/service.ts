@@ -21,9 +21,19 @@ import {
 import { BACKUP_MAX_BYTES } from "../core/backup.ts";
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { isNodeInVersionGroup } from "../core/history.ts";
-import { isValidTurnId } from "../core/ids.ts";
+import { isValidLineId, isValidTurnId } from "../core/ids.ts";
 import { isPositiveInteger, type ValidationIssue } from "../core/issues.ts";
-import { PROGRESS_LIMITS, type Progress, type ProgressNode } from "../core/progress.ts";
+import {
+  PROGRESS_LIMITS,
+  cloneProgressLines,
+  defaultLineNameFor,
+  normalizeProgressLineName,
+  planExplicitHeadMoveLine,
+  planNamedLineCreate,
+  type Progress,
+  type ProgressLine,
+  type ProgressNode,
+} from "../core/progress.ts";
 import type { TurnDocument } from "../core/turn.ts";
 import type {
   CapabilityDocumentRecord,
@@ -59,7 +69,14 @@ import {
 import { SetupJobService, type SetupJobManagerOptions } from "./setup-jobs.ts";
 import { plansView, turnGmView, turnView, type TurnView } from "./views.ts";
 import { getReaderPage, type ReaderHost } from "./reader.ts";
-import { getTurnFeedback, patchTurnFeedback, type TurnFeedbackHost } from "./turn-feedback.ts";
+import {
+  getTurnBookmark,
+  getTurnFeedback,
+  patchTurnBookmark,
+  patchTurnFeedback,
+  type TurnFeedbackHost,
+} from "./turn-feedback.ts";
+import { lineSummariesFor, type LinesView } from "./lines.ts";
 import { SpeakerLabelsModule, type SpeakerLabelsHost } from "./speaker-labels.ts";
 
 export { PACKAGE_ID };
@@ -86,6 +103,7 @@ export interface TavolaServiceDeps {
 
 export interface TavolaServiceOptions {
   randomUUID?: () => string;
+  randomLineUuid?: () => string;
   randomSeed?: () => string;
   now?: () => string;
   jobManager?: JobManager;
@@ -116,6 +134,8 @@ interface ProgressSummary {
   nodeCount: number;
   inflightJobId: string | null;
   turnLost: { at: string; lostTurnIds: string[] } | null;
+  lines: ProgressLine[];
+  activeLineId: string | null;
 }
 
 function laterTimestamp(left: string, right: string | null | undefined): string {
@@ -273,6 +293,84 @@ function campaignNotReady(): RouteResult {
   };
 }
 
+export const LINES_FULL_MESSAGE =
+  "This campaign already has the maximum of 32 lines. You can still read and switch between your existing lines, but a new line cannot be started.";
+
+function linesFullResult(): RouteResult {
+  return {
+    status: 409,
+    body: {
+      error: ROUTE_ERROR_CODES.linesFull,
+      message: LINES_FULL_MESSAGE,
+      maxLines: PROGRESS_LIMITS.linesMax,
+    },
+  };
+}
+
+export type CreateLineBodyValidation =
+  | { ok: true; name: string | undefined; fromTurnId: string; expectedHeadRequestId: string | null }
+  | { ok: false; issues: ValidationIssue[] };
+
+export function validateCreateLineBody(body: unknown): CreateLineBodyValidation {
+  const checked = plainBodyValidator(body, ["name", "fromTurnId", "expectedHeadRequestId"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
+  let expectedHeadRequestId: string | null = null;
+  if (input.expectedHeadRequestId === null) {
+    expectedHeadRequestId = null;
+  } else if (
+    typeof input.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(input.expectedHeadRequestId)
+  ) {
+    issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
+  } else {
+    expectedHeadRequestId = input.expectedHeadRequestId;
+  }
+  let name: string | undefined;
+  if (input.name !== undefined) {
+    const normalized = normalizeProgressLineName(input.name, "Line");
+    if (typeof input.name !== "string" || normalized === null) {
+      issues.push(issue("name", "name.invalid"));
+    } else {
+      name = input.name;
+    }
+  }
+  let fromTurnId: string | null = null;
+  if (typeof input.fromTurnId !== "string" || !isValidTurnId(input.fromTurnId)) {
+    issues.push(issue("fromTurnId", "fromTurnId.invalid"));
+  } else {
+    fromTurnId = input.fromTurnId;
+  }
+  if (issues.length > 0 || fromTurnId === null) {
+    return bodyValidationFailure(issues);
+  }
+  return { ok: true, name, fromTurnId, expectedHeadRequestId };
+}
+
+export type SelectLineBodyValidation =
+  { ok: true; expectedHeadRequestId: string | null } | { ok: false; issues: ValidationIssue[] };
+
+export function validateSelectLineBody(body: unknown): SelectLineBodyValidation {
+  const checked = plainBodyValidator(body, ["expectedHeadRequestId"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
+  let expectedHeadRequestId: string | null = null;
+  if (input.expectedHeadRequestId === null) {
+    expectedHeadRequestId = null;
+  } else if (
+    typeof input.expectedHeadRequestId !== "string" ||
+    !REQUEST_ID_PATTERN.test(input.expectedHeadRequestId)
+  ) {
+    issues.push(issue("expectedHeadRequestId", "expectedHeadRequestId.invalid"));
+  } else {
+    expectedHeadRequestId = input.expectedHeadRequestId;
+  }
+  if (issues.length > 0) return bodyValidationFailure(issues);
+  return { ok: true, expectedHeadRequestId };
+}
+
 function isDuplicateError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /unique|duplicate|constraint|already exists/i.test(message);
@@ -284,6 +382,7 @@ export class TavolaService {
   private readonly languageModels: CapabilityLanguageModelHost;
   private readonly logger: CapabilityRuntimeLogger;
   private readonly uuid: () => string;
+  private readonly lineUuid: () => string;
   private readonly seed: () => string;
   private readonly nowIso: () => string;
   private readonly recovered = new Set<string>();
@@ -300,6 +399,7 @@ export class TavolaService {
     this.languageModels = deps.languageModels;
     this.logger = deps.logger;
     this.uuid = options.randomUUID ?? nodeRandomUUID;
+    this.lineUuid = options.randomLineUuid ?? nodeRandomUUID;
     this.seed = options.randomSeed ?? (() => nodeRandomBytes(16).toString("hex"));
     this.nowIso = options.now ?? (() => new Date().toISOString());
     this.speakerModelTimeoutMs = options.speakerModelTimeoutMs;
@@ -325,6 +425,7 @@ export class TavolaService {
       logger: this.logger,
       now: this.nowIso,
       uuid: this.uuid,
+      lineUuid: this.lineUuid,
       nextSeed: () => this.nextSeed(),
       onTurnCommitted: (campaignId, turnId) => this.speakerLabels().scheduleEnsure(campaignId, turnId),
     });
@@ -663,6 +764,8 @@ export class TavolaService {
                   lostTurnIds: [...progress.turnLost.lostTurnIds],
                 }
               : null,
+            lines: cloneProgressLines(progress.lines),
+            activeLineId: progress.activeLineId,
           }
         : {
             headTurnId: null,
@@ -670,6 +773,8 @@ export class TavolaService {
             nodeCount: 0,
             inflightJobId: null,
             turnLost: null,
+            lines: [],
+            activeLineId: null,
           };
       return {
         status: 200,
@@ -1139,6 +1244,227 @@ export class TavolaService {
     return { ok: true };
   }
 
+  private headConflictNullResult(): RouteResult {
+    return {
+      status: 409,
+      body: {
+        error: ROUTE_ERROR_CODES.headConflict,
+        message: "The campaign head changed. Refresh and try again.",
+        headTurnId: null,
+        headRequestId: null,
+      },
+    };
+  }
+
+  private progressStoredInvalidResult(): RouteResult {
+    return {
+      status: 500,
+      body: {
+        error: ROUTE_ERROR_CODES.storedInvalid,
+        message: "The stored progress document is not valid.",
+      },
+    };
+  }
+
+  // Runs inside the campaign queue. Applies campaign write guards, first-touch
+  // and loss recovery (so line tips are repaired before any move), and the
+  // expectedHeadRequestId compare-and-swap check. Makes no writes on a healthy
+  // state.
+  private async prepareHeadMoveInQueue(
+    campaignId: string,
+    expectedHeadRequestId: string | null,
+    mode: HeadMoveMode,
+  ): Promise<
+    | {
+        ok: true;
+        campaign: Campaign;
+        progress: Progress;
+        progressRecord: CapabilityDocumentRecord;
+        headNode: ProgressNode | null;
+      }
+    | { ok: false; result: RouteResult }
+  > {
+    const campaignRead = await this.loadCampaignForWrite(campaignId);
+    if (!campaignRead.ok) return { ok: false, result: campaignRead.result };
+    const campaign = campaignRead.campaign;
+    if (campaign.lifecycle === "importing") return { ok: false, result: campaignNotReady() };
+    const active = this.jobs.activeJobForCampaign(campaignId);
+    if (active) {
+      return {
+        ok: false,
+        result: { status: 409, body: { error: ROUTE_ERROR_CODES.jobRunning, jobId: active } },
+      };
+    }
+    const progressRead = await this.store.readProgress(campaignId);
+    if (!progressRead.ok) return { ok: false, result: unsupportedCampaign(progressRead.reason) };
+    let progress = progressRead.progress;
+    let progressRecord = progressRead.record;
+    if (progress && (progress.inflight !== null || progress.nodes.some((node) => node.lost === true))) {
+      const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
+      if (!recovered.ok) {
+        if (recovered.reason === "unsupported") {
+          return { ok: false, result: unsupportedCampaign(recovered.kind) };
+        }
+        if (recovered.reason === "invalid_progress") {
+          return { ok: false, result: this.progressStoredInvalidResult() };
+        }
+        return {
+          ok: false,
+          result: {
+            status: 409,
+            body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
+          },
+        };
+      }
+      progress = recovered.progress;
+      progressRecord = recovered.record;
+    }
+    if (!progress) return { ok: false, result: this.headConflictNullResult() };
+    let headNode: ProgressNode | null = null;
+    if (progress.headTurnId !== null) {
+      headNode = progress.nodes.find((entry) => entry.turnId === progress.headTurnId) ?? null;
+      if (!headNode) return { ok: false, result: this.progressStoredInvalidResult() };
+      if (expectedHeadRequestId !== headNode.requestId) {
+        return {
+          ok: false,
+          result: {
+            status: 409,
+            body: {
+              error: ROUTE_ERROR_CODES.headConflict,
+              message: "The campaign head changed. Refresh and try again.",
+              headTurnId: headNode.turnId,
+              headRequestId: headNode.requestId,
+            },
+          },
+        };
+      }
+    } else if (progress.nodes.length === 0 || expectedHeadRequestId !== null || mode === "version") {
+      return { ok: false, result: this.headConflictNullResult() };
+    }
+    if (!progressRecord) return { ok: false, result: this.progressStoredInvalidResult() };
+    return { ok: true, campaign, progress, progressRecord, headNode };
+  }
+
+  // Runs inside the campaign queue. Verifies the target Turn body is indexed,
+  // not lost, owned by this campaign, and loadable, marking and reporting
+  // missing bodies through the existing loss paths.
+  private async loadTargetForHeadMoveInQueue(
+    campaign: Campaign,
+    progress: Progress,
+    progressRecord: CapabilityDocumentRecord,
+    headNode: ProgressNode | null,
+    targetNode: ProgressNode,
+  ): Promise<{ ok: true; targetTurn: TurnDocument } | { ok: false; result: RouteResult }> {
+    const campaignId = campaign.id;
+    if (targetNode.lost === true) {
+      return {
+        ok: false,
+        result: { status: 409, body: { error: ROUTE_ERROR_CODES.turnLost, message: "This turn was lost." } },
+      };
+    }
+    const targetRead = await this.store.readTurn(targetNode.turnId);
+    if (!targetRead.ok) {
+      if (targetRead.reason === "not_found") {
+        if (headNode !== null && targetNode.turnId === headNode.turnId) {
+          const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
+          if (!recovered.ok) {
+            if (recovered.reason === "unsupported") {
+              return { ok: false, result: unsupportedCampaign(recovered.kind) };
+            }
+            if (recovered.reason === "invalid_progress") {
+              return { ok: false, result: this.progressStoredInvalidResult() };
+            }
+            return {
+              ok: false,
+              result: {
+                status: 409,
+                body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
+              },
+            };
+          }
+          return {
+            ok: false,
+            result: {
+              status: 409,
+              body: {
+                error: ROUTE_ERROR_CODES.turnLost,
+                message: "The turn body is missing and was marked lost.",
+              },
+            },
+          };
+        }
+        const marked = await this.markProgressNodeLost(
+          campaignId,
+          progress,
+          progressRecord,
+          targetNode.turnId,
+        );
+        if (!marked.ok) return marked;
+        return {
+          ok: false,
+          result: {
+            status: 409,
+            body: {
+              error: ROUTE_ERROR_CODES.turnLost,
+              message: "The turn body is missing and was marked lost.",
+            },
+          },
+        };
+      }
+      return { ok: false, result: unsupportedCampaign(targetRead.reason) };
+    }
+    if (targetRead.turn.campaignId !== campaignId) {
+      return {
+        ok: false,
+        result: {
+          status: 500,
+          body: { error: ROUTE_ERROR_CODES.storedInvalid, message: "The stored turn document is not valid." },
+        },
+      };
+    }
+    return { ok: true, targetTurn: targetRead.turn };
+  }
+
+  private async commitHeadMoveProgressInQueue(
+    campaignId: string,
+    nextProgress: Progress,
+    progressRecord: CapabilityDocumentRecord,
+  ): Promise<RouteResult | null> {
+    const saved = await this.store.updateProgress(nextProgress, progressRecord.revision, this.nowIso());
+    if (!saved) {
+      const latest = await this.store.readProgress(campaignId);
+      return {
+        status: 409,
+        body: {
+          error: ROUTE_ERROR_CODES.conflict,
+          currentRevision: latest.ok && latest.record ? latest.record.revision : undefined,
+        },
+      };
+    }
+    return null;
+  }
+
+  private async headMoveSuccessBody(input: {
+    campaign: Campaign;
+    nextProgress: Progress;
+    targetNode: ProgressNode;
+    targetTurn: TurnDocument;
+    status: "moved" | "unchanged";
+    extra?: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    const { campaign, nextProgress, targetNode, targetTurn } = input;
+    return {
+      status: input.status,
+      headTurnId: targetNode.turnId,
+      headRequestId: targetNode.requestId,
+      activeLineId: nextProgress.activeLineId,
+      headTurn: turnView(targetTurn, await this.checkActionForTurn(nextProgress, targetTurn), {
+        chapterSavePointSkipped: this.chapterSavePointSkipped(campaign, targetTurn),
+      }),
+      ...(input.extra ?? {}),
+    };
+  }
+
   async handleMoveHead(campaignId: unknown, body: unknown): Promise<RouteResult> {
     if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
       return invalidInput([issue("id", "id.invalid")]);
@@ -1147,86 +1473,16 @@ export class TavolaService {
     const validation = validateHeadMoveBody(body);
     if (!validation.ok) return invalidInput(validation.issues);
     return this.queue.run(campaignId, async () => {
-      const campaignRead = await this.loadCampaignForWrite(campaignId);
-      if (!campaignRead.ok) return campaignRead.result;
-      const campaign = campaignRead.campaign;
-      if (campaign.lifecycle === "importing") return campaignNotReady();
-      const active = this.jobs.activeJobForCampaign(campaignId);
-      if (active) {
-        return { status: 409, body: { error: ROUTE_ERROR_CODES.jobRunning, jobId: active } };
-      }
-      const progressRead = await this.store.readProgress(campaignId);
-      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
-      let progress = progressRead.progress;
-      let progressRecord = progressRead.record;
-      if (progress && progress.inflight) {
-        const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
-        if (!recovered.ok) {
-          if (recovered.reason === "unsupported") return unsupportedCampaign(recovered.kind);
-          if (recovered.reason === "invalid_progress") {
-            return {
-              status: 500,
-              body: {
-                error: ROUTE_ERROR_CODES.storedInvalid,
-                message: "The stored progress document is not valid.",
-              },
-            };
-          }
-          return {
-            status: 409,
-            body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
-          };
-        }
-        progress = recovered.progress;
-        progressRecord = recovered.record;
-      }
-      const headConflictNull = {
-        status: 409,
-        body: {
-          error: ROUTE_ERROR_CODES.headConflict,
-          message: "The campaign head changed. Refresh and try again.",
-          headTurnId: null,
-          headRequestId: null,
-        },
-      };
-      if (!progress) {
-        return headConflictNull;
-      }
-      let headNode: ProgressNode | null = null;
-      if (progress.headTurnId !== null) {
-        headNode = progress.nodes.find((entry) => entry.turnId === progress?.headTurnId) ?? null;
-        if (!headNode) {
-          return {
-            status: 500,
-            body: {
-              error: ROUTE_ERROR_CODES.storedInvalid,
-              message: "The stored progress document is not valid.",
-            },
-          };
-        }
-        if (validation.expectedHeadRequestId !== headNode.requestId) {
-          return {
-            status: 409,
-            body: {
-              error: ROUTE_ERROR_CODES.headConflict,
-              message: "The campaign head changed. Refresh and try again.",
-              headTurnId: headNode.turnId,
-              headRequestId: headNode.requestId,
-            },
-          };
-        }
-      } else {
-        if (
-          progress.nodes.length === 0 ||
-          validation.expectedHeadRequestId !== null ||
-          validation.mode === "version"
-        ) {
-          return headConflictNull;
-        }
-      }
+      const prep = await this.prepareHeadMoveInQueue(
+        campaignId,
+        validation.expectedHeadRequestId,
+        validation.mode,
+      );
+      if (!prep.ok) return prep.result;
+      const { campaign, progress, progressRecord, headNode } = prep;
       let targetNode: ProgressNode | undefined;
       if (validation.mode === "version") {
-        if (!headNode) return headConflictNull;
+        if (!headNode) return this.headConflictNullResult();
         targetNode = progress.nodes.find((entry) => entry.turnId === validation.turnId);
         if (!targetNode) {
           return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
@@ -1267,107 +1523,273 @@ export class TavolaService {
           };
         }
       }
-      if (targetNode.lost === true) {
-        return { status: 409, body: { error: ROUTE_ERROR_CODES.turnLost, message: "This turn was lost." } };
+      const targetCheck = await this.loadTargetForHeadMoveInQueue(
+        campaign,
+        progress,
+        progressRecord,
+        headNode,
+        targetNode,
+      );
+      if (!targetCheck.ok) return targetCheck.result;
+
+      // Explicit version, branch, or save-point move: reuse a line whose tip is
+      // the target or create {fork=tip=target}; never rewrite an existing tip.
+      const plan = planExplicitHeadMoveLine({
+        lines: progress.lines,
+        activeLineId: progress.activeLineId,
+        targetTurnId: targetNode.turnId,
+        targetStoryPoint: targetNode.storyPoint,
+        createLineId: () => this.lineUuid(),
+      });
+      if (!plan.ok) return linesFullResult();
+
+      const headMoves = headNode === null || headNode.turnId !== targetNode.turnId;
+      if (!headMoves && !plan.changed) {
+        return {
+          status: 200,
+          body: await this.headMoveSuccessBody({
+            campaign,
+            nextProgress: progress,
+            targetNode,
+            targetTurn: targetCheck.targetTurn,
+            status: "unchanged",
+            extra: { lineId: plan.lineId, activeLineId: plan.activeLineId, lineCreated: false },
+          }),
+        };
       }
-      const targetRead = await this.store.readTurn(targetNode.turnId);
-      if (!targetRead.ok) {
-        if (targetRead.reason === "not_found") {
-          if (headNode !== null && targetNode.turnId === headNode.turnId) {
-            // A missing current head must never stay selected. Reuse the recovery
-            // head-loss walk so the head moves to the nearest loadable ancestor.
-            const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
-            if (!recovered.ok) {
-              if (recovered.reason === "unsupported") return unsupportedCampaign(recovered.kind);
-              if (recovered.reason === "invalid_progress") {
-                return {
-                  status: 500,
-                  body: {
-                    error: ROUTE_ERROR_CODES.storedInvalid,
-                    message: "The stored progress document is not valid.",
-                  },
-                };
-              }
-              return {
-                status: 409,
-                body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
-              };
-            }
-            return {
-              status: 409,
-              body: {
-                error: ROUTE_ERROR_CODES.turnLost,
-                message: "The turn body is missing and was marked lost.",
-              },
-            };
+      const nextProgress: Progress = {
+        ...progress,
+        headTurnId: targetNode.turnId,
+        lines: cloneProgressLines(plan.lines),
+        activeLineId: plan.activeLineId,
+      };
+      const failure = await this.commitHeadMoveProgressInQueue(campaignId, nextProgress, progressRecord);
+      if (failure) return failure;
+      return {
+        status: 200,
+        body: await this.headMoveSuccessBody({
+          campaign,
+          nextProgress,
+          targetNode,
+          targetTurn: targetCheck.targetTurn,
+          status: headMoves ? "moved" : "unchanged",
+          extra: { lineId: plan.lineId, activeLineId: plan.activeLineId, lineCreated: plan.created },
+        }),
+      };
+    });
+  }
+
+  async handleGetLines(campaignId: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    return this.queue.run(campaignId, async () => {
+      const loaded = await this.loadCampaignForRead(campaignId);
+      if (!loaded.ok) return loaded.result;
+      const progressRead = await this.store.readProgress(campaignId);
+      if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
+      return {
+        status: 200,
+        body: await lineSummariesFor(progressRead.progress, this.store, campaignId, PROGRESS_LIMITS.linesMax),
+      };
+    });
+  }
+
+  async handleCreateLine(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    if (jsonByteLength(body) > TURN_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateCreateLineBody(body);
+    if (!validation.ok) return invalidInput(validation.issues);
+    return this.queue.run(campaignId, async () => {
+      const prep = await this.prepareHeadMoveInQueue(campaignId, validation.expectedHeadRequestId, "branch");
+      if (!prep.ok) return prep.result;
+      const { campaign, progress, progressRecord, headNode } = prep;
+      const targetNode = progress.nodes.find((entry) => entry.turnId === validation.fromTurnId);
+      if (!targetNode) {
+        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Turn not found." } };
+      }
+      const targetCheck = await this.loadTargetForHeadMoveInQueue(
+        campaign,
+        progress,
+        progressRecord,
+        headNode,
+        targetNode,
+      );
+      if (!targetCheck.ok) return targetCheck.result;
+      const name = normalizeProgressLineName(validation.name, defaultLineNameFor(targetNode.storyPoint));
+      if (name === null) {
+        return invalidInput([issue("name", "name.invalid")]);
+      }
+      const plan = planNamedLineCreate({
+        lines: progress.lines,
+        name,
+        fromTurnId: targetNode.turnId,
+        createLineId: () => this.lineUuid(),
+      });
+      if (!plan.ok) return linesFullResult();
+      const nextProgress: Progress = {
+        ...progress,
+        headTurnId: targetNode.turnId,
+        lines: plan.lines,
+        activeLineId: plan.activeLineId,
+      };
+      const failure = await this.commitHeadMoveProgressInQueue(campaignId, nextProgress, progressRecord);
+      if (failure) return failure;
+      const linesView: LinesView = await lineSummariesFor(
+        nextProgress,
+        this.store,
+        campaignId,
+        PROGRESS_LIMITS.linesMax,
+      );
+      return {
+        status: 200,
+        body: await this.headMoveSuccessBody({
+          campaign,
+          nextProgress,
+          targetNode,
+          targetTurn: targetCheck.targetTurn,
+          status: "moved",
+          extra: {
+            lineId: plan.line.id,
+            line: linesView.lines.find((entry) => entry.id === plan.line.id) ?? null,
+            lines: linesView.lines,
+            maxLines: linesView.maxLines,
+          },
+        }),
+      };
+    });
+  }
+
+  async handleSelectLine(campaignId: unknown, lineId: unknown, body: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    if (typeof lineId !== "string" || !isValidLineId(lineId)) {
+      return invalidInput([issue("lineId", "lineId.invalid")]);
+    }
+    if (jsonByteLength(body) > TURN_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateSelectLineBody(body);
+    if (!validation.ok) return invalidInput(validation.issues);
+    return this.queue.run(campaignId, async () => {
+      const prep = await this.prepareHeadMoveInQueue(campaignId, validation.expectedHeadRequestId, "branch");
+      if (!prep.ok) return prep.result;
+      const { campaign, progressRecord: initialRecord, progress: initialProgress } = prep;
+      if (!initialProgress) return this.headConflictNullResult();
+      const initialHeadNode = prep.headNode;
+
+      type LineAttempt =
+        | {
+            ok: true;
+            progress: Progress;
+            record: CapabilityDocumentRecord;
+            line: ProgressLine;
+            targetNode: ProgressNode;
+            targetTurn: TurnDocument;
           }
-          const marked = await this.markProgressNodeLost(
-            campaignId,
-            progress,
-            progressRecord,
-            targetNode.turnId,
-          );
-          if (!marked.ok) return marked.result;
+        | { ok: false; result: RouteResult };
+
+      const attempt = async (
+        progress: Progress,
+        record: CapabilityDocumentRecord,
+        headNode: ProgressNode | null,
+      ): Promise<LineAttempt> => {
+        const line = progress.lines.find((entry) => entry.id === lineId);
+        if (!line) {
           return {
-            status: 409,
-            body: {
-              error: ROUTE_ERROR_CODES.turnLost,
-              message: "The turn body is missing and was marked lost.",
+            ok: false,
+            result: { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Line not found." } },
+          };
+        }
+        const targetNode = progress.nodes.find((entry) => entry.turnId === line.tipTurnId);
+        if (!targetNode) {
+          return {
+            ok: false,
+            result: {
+              status: 409,
+              body: { error: ROUTE_ERROR_CODES.turnLost, message: "The line tip is missing." },
             },
           };
         }
-        return unsupportedCampaign(targetRead.reason);
-      }
-      if (targetRead.turn.campaignId !== campaignId) {
+        const targetCheck = await this.loadTargetForHeadMoveInQueue(
+          campaign,
+          progress,
+          record,
+          headNode,
+          targetNode,
+        );
+        if (!targetCheck.ok) return targetCheck;
         return {
-          status: 500,
-          body: { error: ROUTE_ERROR_CODES.storedInvalid, message: "The stored turn document is not valid." },
+          ok: true,
+          progress,
+          record,
+          line,
+          targetNode,
+          targetTurn: targetCheck.targetTurn,
         };
+      };
+
+      // Selecting a line opens its stored tip. It never creates a line and
+      // never rewrites any healthy tip, so it works at the line cap too. If
+      // the tip body was lost, recovery moves the tip to its nearest loadable
+      // ancestor first and that repaired tip opens.
+      let result = await attempt(initialProgress, initialRecord, initialHeadNode);
+      if (!result.ok && (result.result.body as { error?: string }).error === ROUTE_ERROR_CODES.turnLost) {
+        const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
+        if (recovered.ok && recovered.progress && recovered.record) {
+          const nextHeadNode =
+            recovered.progress.headTurnId !== null
+              ? (recovered.progress.nodes.find((entry) => entry.turnId === recovered.progress?.headTurnId) ??
+                initialHeadNode)
+              : null;
+          result = await attempt(recovered.progress, recovered.record, nextHeadNode);
+        }
       }
-      if (headNode !== null && targetNode.turnId === headNode.turnId) {
+      if (!result.ok) return result.result;
+      const { progress, record, line, targetNode, targetTurn } = result;
+      const unchanged = progress.activeLineId === line.id && progress.headTurnId === line.tipTurnId;
+      if (unchanged) {
         return {
           status: 200,
-          body: {
+          body: await this.headMoveSuccessBody({
+            campaign,
+            nextProgress: progress,
+            targetNode,
+            targetTurn,
             status: "unchanged",
-            headTurnId: headNode.turnId,
-            headRequestId: headNode.requestId,
-            headTurn: turnView(targetRead.turn, await this.checkActionForTurn(progress, targetRead.turn), {
-              chapterSavePointSkipped: this.chapterSavePointSkipped(campaign, targetRead.turn),
-            }),
-          },
+            extra: { lineId: line.id, activeLineId: line.id },
+          }),
         };
       }
-      if (!progressRecord) {
-        return {
-          status: 500,
-          body: {
-            error: ROUTE_ERROR_CODES.storedInvalid,
-            message: "The stored progress document is not valid.",
-          },
-        };
-      }
-      const nextProgress: Progress = { ...progress, headTurnId: targetNode.turnId };
-      const saved = await this.store.updateProgress(nextProgress, progressRecord.revision, this.nowIso());
-      if (!saved) {
-        const latest = await this.store.readProgress(campaignId);
-        return {
-          status: 409,
-          body: {
-            error: ROUTE_ERROR_CODES.conflict,
-            currentRevision: latest.ok && latest.record ? latest.record.revision : undefined,
-          },
-        };
-      }
+      const nextProgress: Progress = {
+        ...progress,
+        headTurnId: line.tipTurnId,
+        activeLineId: line.id,
+      };
+      const failure = await this.commitHeadMoveProgressInQueue(campaignId, nextProgress, record);
+      if (failure) return failure;
+      const linesView: LinesView = await lineSummariesFor(
+        nextProgress,
+        this.store,
+        campaignId,
+        PROGRESS_LIMITS.linesMax,
+      );
       return {
         status: 200,
-        body: {
+        body: await this.headMoveSuccessBody({
+          campaign,
+          nextProgress,
+          targetNode,
+          targetTurn,
           status: "moved",
-          headTurnId: targetNode.turnId,
-          headRequestId: targetNode.requestId,
-          headTurn: turnView(targetRead.turn, await this.checkActionForTurn(nextProgress, targetRead.turn), {
-            chapterSavePointSkipped: this.chapterSavePointSkipped(campaign, targetRead.turn),
-          }),
-        },
+          extra: {
+            lineId: line.id,
+            line: linesView.lines.find((entry) => entry.id === line.id) ?? null,
+            lines: linesView.lines,
+            maxLines: linesView.maxLines,
+          },
+        }),
       };
     });
   }
@@ -1637,6 +2059,14 @@ export class TavolaService {
 
   async handlePatchTurnFeedback(campaignId: unknown, turnId: unknown, body: unknown): Promise<RouteResult> {
     return patchTurnFeedback(this.turnFeedbackHost(), campaignId, turnId, body);
+  }
+
+  async handleGetTurnBookmark(campaignId: unknown, turnId: unknown): Promise<RouteResult> {
+    return getTurnBookmark(this.turnFeedbackHost(), campaignId, turnId);
+  }
+
+  async handlePatchTurnBookmark(campaignId: unknown, turnId: unknown, body: unknown): Promise<RouteResult> {
+    return patchTurnBookmark(this.turnFeedbackHost(), campaignId, turnId, body);
   }
 
   // The speaker labels module is created lazily so campaigns that never use

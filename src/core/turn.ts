@@ -3484,6 +3484,10 @@ export function validateTurnDocument(
     if (kind === "roll") {
       if (!offer) {
         errors.push(issue("response.check", "check.required", "A roll turn needs the resolved check."));
+      } else if (isInstantOffer(offer)) {
+        errors.push(
+          issue("response.check", "check.instant_roll", "A roll turn resolves a paused base-tier check."),
+        );
       }
       if (snapshot.pendingCheck) {
         errors.push(

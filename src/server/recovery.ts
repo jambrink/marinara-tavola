@@ -1,6 +1,12 @@
 import type { Campaign } from "../core/campaign.ts";
 import type { ValidationIssue } from "../core/issues.ts";
-import { PROGRESS_LIMITS, type Progress, type ProgressInterruptedEntry } from "../core/progress.ts";
+import {
+  PROGRESS_LIMITS,
+  cloneProgressLines,
+  isTurnOnChain,
+  type Progress,
+  type ProgressInterruptedEntry,
+} from "../core/progress.ts";
 import type { CapabilityDocumentRecord } from "./host-types.ts";
 import type { JobManager } from "./jobs.ts";
 import type { CampaignQueue } from "./queue.ts";
@@ -56,7 +62,10 @@ function cloneProgress(progress: Progress): Progress {
             },
           }
         : {}),
+      ...(annotation.bookmark !== undefined ? { bookmark: { ...annotation.bookmark } } : {}),
     })),
+    lines: cloneProgressLines(progress.lines),
+    activeLineId: progress.activeLineId,
   };
 }
 
@@ -69,6 +78,8 @@ async function transformProgress(
 ): Promise<{ progress: Progress; changed: boolean }> {
   const working = cloneProgress(progress);
   let changed = false;
+  const lostIds = new Set<string>(working.turnLost?.lostTurnIds ?? []);
+  let discoveredLost = false;
 
   if (working.inflight) {
     const inflight = working.inflight;
@@ -95,8 +106,6 @@ async function transformProgress(
   if (working.headTurnId !== null) {
     let cursor: string | null = working.headTurnId;
     const visited = new Set<string>();
-    const lostIds = new Set<string>(working.turnLost?.lostTurnIds ?? []);
-    let discoveredLost = false;
     let cyclic = false;
     while (cursor !== null) {
       if (visited.has(cursor)) {
@@ -138,12 +147,68 @@ async function transformProgress(
       working.headTurnId = cursor;
       changed = true;
     }
-    if (discoveredLost) {
-      working.turnLost = {
-        at: nowIso(),
-        lostTurnIds: Array.from(lostIds).slice(-PROGRESS_LIMITS.lostTurnIdsMax),
-      };
+  }
+
+  // Named line tips: a healthy tip (loadable, owned, not marked lost) never
+  // moves, active or inactive. A lost tip moves to its nearest loadable
+  // ancestor; forkTurnId stays on the new tip's chain. All changes land in
+  // the same single Progress write below.
+  if (working.lines.length > 0) {
+    const nodeById = new Map(working.nodes.map((node) => [node.turnId, node]));
+    const turnCache = new Map<string, boolean>();
+    const loadableTurn = async (turnId: string): Promise<boolean> => {
+      const cached = turnCache.get(turnId);
+      if (cached !== undefined) return cached;
+      const read = await store.readTurn(turnId);
+      const ok = read.ok && read.turn.campaignId === campaign.id;
+      turnCache.set(turnId, ok);
+      return ok;
+    };
+    for (let index = 0; index < working.lines.length; index += 1) {
+      const line = working.lines[index];
+      if (!line) continue;
+      const tipNode = nodeById.get(line.tipTurnId);
+      if (tipNode && tipNode.lost !== true && (await loadableTurn(line.tipTurnId))) {
+        continue;
+      }
+      const visited = new Set<string>();
+      let cursor: string | null = line.tipTurnId;
+      let foundId: string | null = null;
+      while (cursor !== null && !visited.has(cursor)) {
+        visited.add(cursor);
+        const node = nodeById.get(cursor);
+        if (!node) {
+          cursor = null;
+          break;
+        }
+        if (node.lost !== true && (await loadableTurn(cursor))) {
+          foundId = cursor;
+          break;
+        }
+        if (node.lost !== true) {
+          node.lost = true;
+          changed = true;
+        }
+        if (!lostIds.has(node.turnId)) {
+          lostIds.add(node.turnId);
+          discoveredLost = true;
+          changed = true;
+        }
+        cursor = node.parentId;
+      }
+      if (foundId !== null && foundId !== line.tipTurnId) {
+        const forkTurnId = isTurnOnChain(working.nodes, line.forkTurnId, foundId) ? line.forkTurnId : foundId;
+        working.lines[index] = { ...line, forkTurnId, tipTurnId: foundId };
+        changed = true;
+      }
     }
+  }
+
+  if (discoveredLost) {
+    working.turnLost = {
+      at: nowIso(),
+      lostTurnIds: Array.from(lostIds).slice(-PROGRESS_LIMITS.lostTurnIdsMax),
+    };
   }
 
   return { progress: working, changed };
@@ -189,6 +254,28 @@ export async function recoverCampaignProgress(
         };
       }
       cursor = node.parentId;
+    }
+    // Also classify line tip chains that branch away from the head chain so a
+    // lost inactive tip never causes recovery to skip an unsupported Turn.
+    for (const line of read.progress.lines) {
+      let tipCursor: string | null = line.tipTurnId;
+      const tipVisited = new Set<string>();
+      while (tipCursor !== null && !tipVisited.has(tipCursor) && !visited.has(tipCursor)) {
+        tipVisited.add(tipCursor);
+        visited.add(tipCursor);
+        const node = read.progress.nodes.find((entry) => entry.turnId === tipCursor);
+        if (!node) break;
+        const turnRead = await store.readTurn(tipCursor);
+        if (!turnRead.ok && turnRead.reason !== "not_found") {
+          return {
+            ok: false,
+            reason: "unsupported",
+            kind: turnRead.reason,
+            errors: turnRead.errors,
+          };
+        }
+        tipCursor = node.parentId;
+      }
     }
     const transformed = await transformProgress(store, jobs, campaign, read.progress, nowIso);
     if (!transformed.changed) {

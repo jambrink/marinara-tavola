@@ -1,3 +1,4 @@
+import { randomUUID as nodeRandomUUID } from "node:crypto";
 import {
   CAMPAIGN_LIMITS,
   prepareCampaignFirstMutation,
@@ -138,6 +139,8 @@ import {
 import { PLAYER_REF, PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
 import {
   PROGRESS_SCHEMA_VERSION,
+  cloneProgressLines,
+  linesAfterCommittedTurn,
   progressNodeFromTurn,
   type Progress,
   type ProgressInflight,
@@ -242,6 +245,9 @@ export interface TurnPipelineDeps {
   logger: CapabilityRuntimeLogger;
   now: () => string;
   uuid: () => string;
+  // Independent generator for named line IDs so line creation never shifts
+  // injected Turn, job, or campaign ID sequences.
+  lineUuid?: () => string;
   nextSeed: () => string;
   // Fire-and-forget hook after a model Turn commits. Covered kinds are
   // openings, acts, Roll, Back off, and regenerated prose; synchronous
@@ -712,6 +718,7 @@ export class TurnPipeline {
   private readonly logger: CapabilityRuntimeLogger;
   private readonly now: () => string;
   private readonly uuid: () => string;
+  private readonly lineUuid: () => string;
   private readonly nextSeed: () => string;
   private readonly onTurnCommitted?: (campaignId: string, turnId: string) => void;
 
@@ -723,6 +730,7 @@ export class TurnPipeline {
     this.logger = deps.logger;
     this.now = deps.now;
     this.uuid = deps.uuid;
+    this.lineUuid = deps.lineUuid ?? nodeRandomUUID;
     this.nextSeed = deps.nextSeed;
     this.onTurnCommitted = deps.onTurnCommitted;
   }
@@ -1668,6 +1676,8 @@ export class TurnPipeline {
           interrupted: [],
           turnLost: null,
           turnAnnotations: [],
+          lines: [],
+          activeLineId: null,
         };
         await this.store.createProgress(newProgress, startedAt);
       } else {
@@ -2327,11 +2337,26 @@ export class TurnPipeline {
     }
 
     const guardMatches = current.headTurnId === guardHeadTurnId;
+    const nextNodes = [...current.nodes, progressNodeFromTurn(turn)];
+    // Only a committed new Turn that moves the head advances the active line's
+    // tip, in this same CAS. A guard mismatch indexes an alternative without
+    // moving the head or any line tip.
+    const lineState = linesAfterCommittedTurn({
+      lines: current.lines,
+      activeLineId: current.activeLineId,
+      nodes: nextNodes,
+      turnId,
+      guardHeadTurnId,
+      headMoved: guardMatches,
+      createLineId: () => this.lineUuid(),
+    });
     const nextProgress: Progress = {
       ...current,
       headTurnId: guardMatches ? turnId : current.headTurnId,
-      nodes: [...current.nodes, progressNodeFromTurn(turn)],
+      nodes: nextNodes,
       inflight: null,
+      lines: cloneProgressLines(lineState.lines),
+      activeLineId: lineState.activeLineId,
     };
     let saved = null;
     try {

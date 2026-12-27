@@ -835,6 +835,8 @@ function wellFormedTurn(overrides = {}) {
       carrying: [],
     },
     introductions: [{ npcId: "npc:1", paragraphIndex: 0, kind: "introduced", label: "Mara Quell" }],
+    bookmarked: false,
+    bookmarkRevision: null,
     ...overrides,
   };
 }

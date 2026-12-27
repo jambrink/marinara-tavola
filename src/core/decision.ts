@@ -70,11 +70,10 @@ export function offerForCheckTier(input: {
 }): CheckOffer {
   const finalTier = shiftedTier(input.baseTier, input.edge?.kind ?? null);
   const thresholds = CHECK_TIER_TABLE[finalTier];
-  const backOff: CheckBackOff = thresholds.instant ? "allowed" : (input.backOff ?? "allowed");
+  const baseInstant = CHECK_TIER_TABLE[input.baseTier].instant;
+  const backOff: CheckBackOff = baseInstant ? "allowed" : (input.backOff ?? "allowed");
   const onBackOff =
-    !thresholds.instant && backOff === "allowed" && input.onBackOff !== undefined
-      ? input.onBackOff
-      : undefined;
+    !baseInstant && backOff === "allowed" && input.onBackOff !== undefined ? input.onBackOff : undefined;
   return {
     count: thresholds.count,
     sides: thresholds.sides,
@@ -133,8 +132,9 @@ export function validateCheckDecision(
   }
   const match = matchTraitEdge(context.traits ?? null, rawCheck.edge);
   const edge = match.edge;
-  const finalTier = shiftedTier(baseTier, edge?.kind ?? null);
-  const instant = CHECK_TIER_TABLE[finalTier].instant;
+  // The target and odds use the edge-shifted tier; pause versus instant and
+  // Back off availability follow the GM's base tier.
+  const instant = CHECK_TIER_TABLE[baseTier].instant;
   const linkDropped =
     Object.prototype.hasOwnProperty.call(rawCheck, "pressureId") &&
     rawCheck.pressureId !== undefined &&

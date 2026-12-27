@@ -1,6 +1,6 @@
 import type { Campaign } from "../core/campaign.ts";
 import { versionGroupForNode } from "../core/history.ts";
-import type { Progress, ProgressNode } from "../core/progress.ts";
+import { cloneProgressLines, type Progress, type ProgressLine, type ProgressNode } from "../core/progress.ts";
 import type { TurnKind } from "../core/turn.ts";
 
 export const HISTORY_BRANCH_TIP_LIMIT = 20;
@@ -76,6 +76,8 @@ export interface HistoryView {
   inflight: HistoryInflightView | null;
   staleInflight: boolean;
   turnLost: { at: string; lostTurnIds: string[] } | null;
+  lines: ProgressLine[];
+  activeLineId: string | null;
 }
 
 function pathNodesToHead(progress: Progress | null): ProgressNode[] {
@@ -210,5 +212,7 @@ export function historyViewFor(input: {
     turnLost: progress?.turnLost
       ? { at: progress.turnLost.at, lostTurnIds: [...progress.turnLost.lostTurnIds] }
       : null,
+    lines: cloneProgressLines(progress?.lines ?? []),
+    activeLineId: progress?.activeLineId ?? null,
   };
 }

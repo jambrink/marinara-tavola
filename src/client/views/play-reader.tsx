@@ -11,9 +11,15 @@ import {
 import { PROBE_LIMITS } from "../../core/limits.ts";
 import { CHAPTER_CARD_STORY_CONTINUE_TEXT, CHAPTER_CARD_STORY_END_LABEL } from "../../core/arcs.ts";
 import {
+  createLine,
+  getLines,
   getReader,
+  getTurnBookmark,
+  patchTurnBookmark,
+  selectLine,
   toMappedError,
   type CampaignDetailResponse,
+  type LineSummaryView,
   type OpeningJobView,
   type TurnView,
 } from "../api.ts";
@@ -35,8 +41,22 @@ import {
   recordsFailureNotice,
   RECORDS_FAILURE_NOTICE_CODE,
   parseRevealedInstantTurnIds,
+  decideHeadMoveError,
   type ComposerDraftState,
 } from "../pure.ts";
+import {
+  bookmarkFlagFor,
+  bookmarkFlagMapFromTurns,
+  branchLaterTurnCount,
+  branchTurnLabel,
+  activeLineDisplayName,
+  activeProgressLine,
+  forkLineCountAt,
+  otherLinesForRail,
+  turnsUpToPage,
+  LINES_MAX,
+  type BookmarkFlagState,
+} from "../reader/lines.ts";
 import type { MappedError } from "../pure.ts";
 import type { PublicCheckView } from "../../core/check.ts";
 import { readLocalValue, writeLocalValue } from "../storage.ts";
@@ -68,6 +88,7 @@ import {
   placeRunsForTurns,
   turnMetaKindLabel,
   type TurnChapterRef,
+  canAppendEarlierChunk,
   type ReaderChapterPage,
 } from "../reader/model.ts";
 import type { ReaderPage, ReaderTurnView } from "../reader/types.ts";
@@ -92,6 +113,7 @@ import {
   SceneHeadingView,
   StorySoFarDrawerBody,
 } from "./play-drawers.tsx";
+import { BranchDrawerBody, LinesDrawerBody, MarkedDrawerBody } from "./story-lines-drawer.tsx";
 
 export type PlaySectionTab = CampaignTab | "play" | "history" | "settings";
 
@@ -111,6 +133,9 @@ type DrawerEntry =
   | { kind: "story-so-far" }
   | { kind: "rail" }
   | { kind: "look" }
+  | { kind: "lines" }
+  | { kind: "branch"; turnId: string }
+  | { kind: "marked" }
   | { kind: "notes"; turnId: string };
 
 export interface SpeakerStatusProps {
@@ -160,6 +185,7 @@ export interface PlayReaderViewProps {
   actOutcomeElement: ReactNode;
   regenerateProgressElement: ReactNode;
   playChecking: boolean;
+  onRefreshCampaignDetail: () => Promise<CampaignDetailResponse | null>;
 }
 
 function turnDomId(id: string): string {
@@ -270,6 +296,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     actOutcomeElement,
     regenerateProgressElement,
     playChecking,
+    onRefreshCampaignDetail,
   } = props;
 
   const headTurnView: TurnView | null = detail.headTurn;
@@ -627,6 +654,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, [campaignId, oldestCursor, headTurnId]);
 
   // Drawers, lightbox, and focus/inert stack.
+  const markedEpochRef = useRef(0);
+  const markedAbortRef = useRef<AbortController | null>(null);
+  const [markedLoading, setMarkedLoading] = useState(false);
+  const [markedError, setMarkedError] = useState<string | null>(null);
   const [drawerStack, setDrawerStack] = useState<DrawerEntry[]>([]);
   const currentDrawer = drawerStack[drawerStack.length - 1] ?? null;
   const drawerOpen = currentDrawer !== null;
@@ -649,7 +680,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     fallbackRef: hereBarRef,
   });
 
-  // Keep focus inside the drawer when navigating its internal stack.
+  // Keep focus inside the drawer when navigating its internal stack. A child
+  // view that focused its own input on mount keeps that focus.
   const drawerDepthRef = useRef(0);
   useEffect(() => {
     if (
@@ -658,10 +690,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       drawerDepthRef.current > 0 &&
       !lightboxOpen
     ) {
-      const closeButton = drawerNodeRef.current?.querySelector<HTMLButtonElement>(
-        '[data-testid="drawer-close"]',
-      );
-      closeButton?.focus({ preventScroll: true });
+      const rootNode = drawerNodeRef.current?.getRootNode();
+      const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
+      if (!active || !drawerNodeRef.current?.contains(active)) {
+        const closeButton = drawerNodeRef.current?.querySelector<HTMLButtonElement>(
+          '[data-testid="drawer-close"]',
+        );
+        closeButton?.focus({ preventScroll: true });
+      }
     }
     drawerDepthRef.current = drawerStack.length;
   }, [drawerOpen, drawerStack.length, lightboxOpen]);
@@ -671,6 +707,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     setDrawerStack((previous) => [...previous, entry]);
   };
   const closeDrawer = () => {
+    markedEpochRef.current += 1;
+    markedAbortRef.current?.abort();
+    markedAbortRef.current = null;
+    setMarkedLoading(false);
     setDrawerStack([]);
   };
   const popDrawer = () => {
@@ -999,6 +1039,287 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const themeVars = tone.vars as unknown as CSSProperties;
   const rail = useMemo(() => buildRailModel(pages, currentPage?.key ?? null), [pages, currentPage?.key]);
 
+  // Named lines from Progress plus read-only public line summaries for labels.
+  const progressLines = useMemo(() => detail.progress?.lines ?? [], [detail.progress?.lines]);
+  const activeLineId = detail.progress?.activeLineId ?? null;
+  const activeLineName = activeLineDisplayName(progressLines, activeLineId);
+  const activeLineRecord = activeProgressLine(progressLines, activeLineId);
+  const [lineSummaries, setLineSummaries] = useState<LineSummaryView[]>([]);
+  const [maxLines, setMaxLines] = useState<number>(LINES_MAX);
+  const [lineActionBusy, setLineActionBusy] = useState(false);
+  const lineActionBusyRef = useRef(false);
+  const [lineBusyLineId, setLineBusyLineId] = useState<string | null>(null);
+  const [lineActionError, setLineActionError] = useState<string | null>(null);
+  const [branchError, setBranchError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getLines(campaignId, controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        setLineSummaries(response.lines);
+        setMaxLines(response.maxLines);
+      })
+      .catch(() => {
+        // Basic Progress line records still render without summary labels.
+      });
+    return () => controller.abort();
+  }, [campaignId, historyEpoch, headTurnId, activeLineId]);
+
+  useEffect(
+    () => () => {
+      markedAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  const lineSummariesForUi = useMemo<LineSummaryView[]>(
+    () =>
+      progressLines.map((pl) => {
+        const found = lineSummaries.find(
+          (line) =>
+            line.id === pl.id &&
+            line.tipTurnId === pl.tipTurnId &&
+            line.forkTurnId === pl.forkTurnId &&
+            line.name === pl.name,
+        );
+        return (
+          found ?? {
+            id: pl.id,
+            name: pl.name,
+            forkTurnId: pl.forkTurnId,
+            tipTurnId: pl.tipTurnId,
+            fork: null,
+            tip: null,
+          }
+        );
+      }),
+    [progressLines, lineSummaries],
+  );
+
+  const otherRailLines = useMemo(
+    () => otherLinesForRail(lineSummariesForUi, activeLineId, currentPage?.key ?? null, allTurns),
+    [lineSummariesForUi, activeLineId, currentPage?.key, allTurns],
+  );
+
+  // Bookmarks: reader flags plus this tab's confirmed writes / conflict reads.
+  const [bookmarkOverrides, setBookmarkOverrides] = useState<Record<string, BookmarkFlagState>>({});
+  const bookmarkBusyRef = useRef<Set<string>>(new Set());
+  const [bookmarkBusyIds, setBookmarkBusyIds] = useState<ReadonlySet<string>>(new Set());
+  const [bookmarkErrors, setBookmarkErrors] = useState<Record<string, string>>({});
+  useEffect(() => {
+    setBookmarkOverrides({});
+    setBookmarkErrors({});
+  }, [campaignId]);
+
+  const baseBookmarks = useMemo(() => bookmarkFlagMapFromTurns(allTurns), [allTurns]);
+  const bookmarks = useMemo(
+    () => ({ ...baseBookmarks, ...bookmarkOverrides }),
+    [baseBookmarks, bookmarkOverrides],
+  );
+
+  const runBookmarkToggle = async (turnId: string) => {
+    if (bookmarkBusyRef.current.has(turnId)) return;
+    const current = bookmarkFlagFor(bookmarks, turnId);
+    const desiredMarked = !current.marked;
+    bookmarkBusyRef.current.add(turnId);
+    setBookmarkBusyIds(new Set(bookmarkBusyRef.current));
+    setBookmarkErrors((previous) => {
+      const next = { ...previous };
+      delete next[turnId];
+      return next;
+    });
+    try {
+      const saved = await patchTurnBookmark(campaignId, turnId, {
+        marked: desiredMarked,
+        expectedBookmarkRevision: current.revision,
+      });
+      setBookmarkOverrides((previous) => ({
+        ...previous,
+        [turnId]: { marked: saved !== null, revision: saved?.revision ?? null },
+      }));
+      onAnnounce(saved ? "Moment marked. It is kept in Marked." : "Mark removed.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      if (mapped.status === 409 && mapped.kind === "conflict") {
+        try {
+          const fresh = await getTurnBookmark(campaignId, turnId);
+          setBookmarkOverrides((previous) => ({
+            ...previous,
+            [turnId]: { marked: fresh !== null, revision: fresh?.revision ?? null },
+          }));
+          onAnnounce("The bookmark changed elsewhere. The current mark is shown; press again to change it.");
+        } catch (refreshError: unknown) {
+          const message = toMappedError(refreshError).message;
+          setBookmarkErrors((previous) => ({ ...previous, [turnId]: message }));
+          onAnnounce(message);
+        }
+      } else {
+        setBookmarkErrors((previous) => ({ ...previous, [turnId]: mapped.message }));
+        onAnnounce(mapped.message);
+      }
+    } finally {
+      bookmarkBusyRef.current.delete(turnId);
+      setBookmarkBusyIds(new Set(bookmarkBusyRef.current));
+    }
+  };
+
+  const markedSourceTurns = useMemo(
+    () => turnsUpToPage(allTurns, currentPage?.turns ?? []),
+    [allTurns, currentPage],
+  );
+  const markedTurns = useMemo(
+    () => markedSourceTurns.filter((turn) => bookmarkFlagFor(bookmarks, turn.id).marked),
+    [markedSourceTurns, bookmarks],
+  );
+
+  // Loads older reader pages on this same tip chain (read-only) so Marked
+  // includes earlier chapters' marks up to the page on screen. Never moves
+  // head and never creates or touches lines.
+  const loadMarkedOlderPages = useCallback(async () => {
+    const epoch = ++markedEpochRef.current;
+    markedAbortRef.current?.abort();
+    const controller = new AbortController();
+    markedAbortRef.current = controller;
+    setMarkedLoading(true);
+    setMarkedError(null);
+    try {
+      for (let guard = 0; guard < 80; guard += 1) {
+        const currentChunks = chunksRef.current;
+        const cursor = currentChunks[currentChunks.length - 1]?.before ?? null;
+        if (cursor === null) break;
+        const expectedTip = currentChunks[0]?.tipTurnId ?? null;
+        const page = await getReader(
+          campaignId,
+          {
+            before: cursor,
+            ...(expectedTip !== null ? { tipTurnId: expectedTip } : {}),
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted || epoch !== markedEpochRef.current) return;
+        if (!canAppendEarlierChunk(currentChunks, page, cursor, expectedTip) || page.before === cursor) {
+          break;
+        }
+        const next = [...currentChunks, page];
+        chunksRef.current = next;
+        setChunks(next);
+      }
+    } catch (error: unknown) {
+      if (controller.signal.aborted || epoch !== markedEpochRef.current) return;
+      setMarkedError(toMappedError(error).message);
+    } finally {
+      if (epoch === markedEpochRef.current && !controller.signal.aborted) {
+        setMarkedLoading(false);
+        if (markedAbortRef.current === controller) markedAbortRef.current = null;
+      }
+    }
+  }, [campaignId]);
+
+  const openMarked = (trigger: HTMLButtonElement) => {
+    setMarkedError(null);
+    openDrawer({ kind: "marked" }, trigger);
+    void loadMarkedOlderPages();
+  };
+
+  const openLinesDrawer = (trigger: HTMLElement | null) => {
+    setLineActionError(null);
+    openDrawer({ kind: "lines" }, trigger);
+  };
+
+  const runSelectLineById = async (lineId: string) => {
+    if (lineActionBusyRef.current || turnJobActive || resolutionJobActive || sending) return;
+    const targetLine = lineSummariesForUi.find((line) => line.id === lineId);
+    lineActionBusyRef.current = true;
+    setLineActionBusy(true);
+    setLineBusyLineId(lineId);
+    setLineActionError(null);
+    try {
+      const result = await selectLine(campaignId, lineId, { expectedHeadRequestId: headRequestId });
+      if (result.lines) setLineSummaries(result.lines);
+      if (result.maxLines) setMaxLines(result.maxLines);
+      await onRefreshCampaignDetail();
+      setSelectedPageKey(null);
+      closeDrawer();
+      onAnnounce(`Now on ${targetLine?.name ?? "that line"}.`);
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      const decision = decideHeadMoveError(mapped);
+      setLineActionError(mapped.message);
+      onAnnounce(mapped.message);
+      if (decision.refreshHead || decision.refreshHistory || mapped.kind === "lines_full") {
+        await onRefreshCampaignDetail();
+      }
+    } finally {
+      lineActionBusyRef.current = false;
+      setLineActionBusy(false);
+      setLineBusyLineId(null);
+    }
+  };
+
+  const openBranchDrawerForTurn = (turnId: string, trigger: HTMLElement | null) => {
+    setBranchError(null);
+    openDrawer({ kind: "branch", turnId }, trigger);
+  };
+
+  const focusComposerAfterBranchRef = useRef(false);
+  useEffect(() => {
+    if (!liveActionReady || !focusComposerAfterBranchRef.current) return;
+    focusComposerAfterBranchRef.current = false;
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true });
+    });
+  }, [liveActionReady]);
+
+  const runStartBranch = async (fromTurnId: string, name: string, fromLabel: string) => {
+    if (lineActionBusyRef.current) return;
+    lineActionBusyRef.current = true;
+    setLineActionBusy(true);
+    setBranchError(null);
+    try {
+      const result = await createLine(campaignId, {
+        name,
+        fromTurnId,
+        expectedHeadRequestId: headRequestId,
+      });
+      if (result.lines) setLineSummaries(result.lines);
+      if (result.maxLines) setMaxLines(result.maxLines);
+      await onRefreshCampaignDetail();
+      focusComposerAfterBranchRef.current = true;
+      setSelectedPageKey(null);
+      closeDrawer();
+      const createdName = result.lines?.find((line) => line.id === result.lineId)?.name ?? name;
+      onAnnounce(`New line started: ${createdName}. You are at ${fromLabel}.`);
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      setBranchError(mapped.message);
+      onAnnounce(mapped.message);
+      if (mapped.status === 409 || mapped.kind === "head_conflict" || mapped.kind === "job_running") {
+        await onRefreshCampaignDetail();
+      }
+    } finally {
+      lineActionBusyRef.current = false;
+      setLineActionBusy(false);
+    }
+  };
+
+  const branchJobBusy = turnJobActive || resolutionJobActive || sending;
+  const branchButtonDisabled = branchJobBusy || lineActionBusy;
+  const branchButtonReason = branchButtonDisabled
+    ? lineActionBusy
+      ? "Changing lines. Your choice is being saved."
+      : "Finish or cancel the turn in progress before starting a line."
+    : null;
+
+  const isLiveChapterClosed = Boolean(isLiveView && currentPage?.chapterCard && !isHeadInstantStaged);
+  const closingTurnId =
+    isLiveChapterClosed && currentPage
+      ? (currentPage.turns[currentPage.turns.length - 1]?.id ?? currentPage.key)
+      : null;
+  const [turnedClosingIds, setTurnedClosingIds] = useState<Record<string, true>>({});
+  const chapterTurnedLocally = closingTurnId !== null && turnedClosingIds[closingTurnId] === true;
+  const dockChapterClosed = isLiveChapterClosed && !chapterTurnedLocally;
+
   const sceneBarTurn = currentLiveForUi ?? ambientTurn ?? latestReaderTurn;
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
   const railPlaces = currentPage ? placeRunsForTurns(currentPage.turns) : [];
@@ -1087,6 +1408,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const previous = index > 0 ? currentPage?.turns[index - 1] : undefined;
     const showSceneHead = index === 0 || !previous || previous.scene.location !== turn.scene.location;
     const time = timeLabel(turn.scene.time);
+    const bm = bookmarkFlagFor(bookmarks, turn.id, {
+      marked: turn.bookmarked,
+      bookmarkRevision: turn.bookmarkRevision,
+    });
+    const forkCount = forkLineCountAt(progressLines, turn.id);
     const articleAriaTime = stagedInstant && preStagedTurn ? timeLabel(preStagedTurn.scene.time) : time;
     const articleAriaLocation =
       stagedInstant && preStagedTurn ? preStagedTurn.scene.location : turn.scene.location;
@@ -1107,6 +1433,28 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             <div className={`turn-meta${turn.kind === "roll" ? " is-roll" : ""}`}>
               <span className="turn-label">
                 {turnMetaKindLabel(turn)}
+                <button
+                  type="button"
+                  className="ti-btn ti-mark"
+                  aria-pressed={bm.marked}
+                  aria-label={bm.marked ? "Marked. Remove the mark" : "Mark this moment"}
+                  title={bm.marked ? "Marked. Remove the mark" : "Mark this moment"}
+                  data-testid="turn-bookmark"
+                  data-turn-id={turn.id}
+                  disabled={bookmarkBusyIds.has(turn.id)}
+                  onClick={() => void runBookmarkToggle(turn.id)}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4.5 2h7v12L8 11.2 4.5 14z" />
+                  </svg>
+                </button>
                 <button
                   type="button"
                   className="ti-btn"
@@ -1131,9 +1479,32 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   >
                     {time}
                   </button>
+                  {forkCount > 0 ? (
+                    <span className="turn-fork-wrap">
+                      <span className="turn-meta-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        className="turn-fork"
+                        aria-haspopup="dialog"
+                        title="Open Story lines"
+                        data-testid="turn-fork-note"
+                        onClick={(event) => openLinesDrawer(event.currentTarget)}
+                      >
+                        {forkCount + 1} lines from this turn
+                      </button>
+                    </span>
+                  ) : null}
                 </span>
               ) : null}
             </div>
+
+            {bookmarkErrors[turn.id] ? (
+              <p className="bookmark-error" role="alert" data-testid="bookmark-error">
+                {bookmarkErrors[turn.id]}
+              </p>
+            ) : null}
 
             {turn.kind === "roll" ? (
               <RollResultBand
@@ -1324,6 +1695,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             isNow={isNow}
             playerName={playerName}
             onOpenPerson={(personId, btn) => openDrawer({ kind: "person", turnId: turn.id, personId }, btn)}
+            onBranchFromTurn={(turnId, btn) => openBranchDrawerForTurn(turnId, btn)}
+            branchDisabled={branchButtonDisabled}
+            branchDisabledReason={branchButtonReason}
           />
         </>
       );
@@ -1378,7 +1752,72 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             selectPage(key);
           }}
           onJumpTurn={onJumpPlaceFromDrawer}
+          otherLines={otherRailLines}
+          labelTurns={allTurns}
+          onSelectLine={(lineId) => {
+            closeDrawer();
+            void runSelectLineById(lineId);
+          }}
           idPrefix="drawer-rail"
+        />
+      );
+    }
+    if (currentDrawer.kind === "lines") {
+      return (
+        <LinesDrawerBody
+          lines={lineSummariesForUi}
+          fallbackLines={progressLines}
+          activeLineId={activeLineId}
+          loadedTurns={allTurns}
+          maxLines={maxLines}
+          busy={lineActionBusy}
+          busyLineId={lineBusyLineId}
+          turnJobActive={turnJobActive || actJobActive}
+          sending={sending}
+          resolutionJobActive={resolutionJobActive}
+          error={lineActionError}
+          onSelectLine={(lineId) => void runSelectLineById(lineId)}
+          onOpenCurrentLine={() => {
+            closeDrawer();
+            backToLive();
+          }}
+        />
+      );
+    }
+    if (currentDrawer.kind === "branch") {
+      const turn = resolveDrawerTurn(currentDrawer.turnId);
+      if (!turn) return <p className="drawer-meta">That turn is not loaded on this page.</p>;
+      const liveLast = livePage?.turns[livePage.turns.length - 1] ?? null;
+      const fromEarlierPage = liveLast !== null && turnChapterRef(turn).key !== turnChapterRef(liveLast).key;
+      return (
+        <BranchDrawerBody
+          key={turn.id}
+          turn={turn}
+          activeLineName={activeLineName}
+          laterCount={branchLaterTurnCount(turn.id, allTurns)}
+          fromEarlierPage={fromEarlierPage}
+          lineCount={progressLines.length}
+          linesMax={maxLines}
+          turnJobActive={turnJobActive || actJobActive}
+          sending={sending}
+          resolutionJobActive={resolutionJobActive}
+          busy={lineActionBusy}
+          error={branchError}
+          onCancel={closeDrawer}
+          onBack={popDrawer}
+          showBack={drawerStack.length > 1}
+          onStart={(name) => void runStartBranch(turn.id, name, branchTurnLabel(turn.storyPoint))}
+        />
+      );
+    }
+    if (currentDrawer.kind === "marked") {
+      return (
+        <MarkedDrawerBody
+          turns={markedTurns}
+          loading={markedLoading}
+          error={markedError}
+          onRetry={() => void loadMarkedOlderPages()}
+          onJumpTurn={handleJumpTurn}
         />
       );
     }
@@ -1417,6 +1856,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
     if (currentDrawer.kind === "story-so-far") return "Story so far";
     if (currentDrawer.kind === "rail") return "Your story";
+    if (currentDrawer.kind === "lines") return "Story lines";
+    if (currentDrawer.kind === "branch") {
+      const turn = currentDrawer.turnId ? resolveDrawerTurn(currentDrawer.turnId) : null;
+      return turn ? `New line from ${branchTurnLabel(turn.storyPoint)}` : "New line";
+    }
+    if (currentDrawer.kind === "marked") return "Marked moments";
     if (currentDrawer.kind === "look") return "Look";
     if (currentDrawer.kind === "notes") return "Turn notes";
     return "";
@@ -1611,6 +2056,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   activeTurnId={activeTurnId}
                   onSelectChapter={(key) => selectPage(key)}
                   onJumpTurn={(turnId) => jumpToTurnOnScreen(turnId)}
+                  otherLines={otherRailLines}
+                  labelTurns={allTurns}
+                  onSelectLine={(lineId) => void runSelectLineById(lineId)}
                 />
                 {currentDueLine ? (
                   <p className="recap-note rail-due-note" data-testid="rail-due-line">
@@ -1730,6 +2178,25 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 <li key={index}>{recap}</li>
                               ))}
                             </ul>
+                          ) : null}
+                          {isLiveView && closingTurnId !== null && !chapterTurnedLocally ? (
+                            <button
+                              type="button"
+                              className="btn primary turn-page-btn"
+                              data-testid="turn-page-button"
+                              onClick={() => {
+                                setTurnedClosingIds((previous) => ({
+                                  ...previous,
+                                  [closingTurnId]: true,
+                                }));
+                                onAnnounce("Turned the page. Write your next action to continue.");
+                                requestAnimationFrame(() => {
+                                  textareaRef.current?.focus({ preventScroll: true });
+                                });
+                              }}
+                            >
+                              {currentPage.chapterCard.storyEnd ? "Next chapter" : "Turn the page →"}
+                            </button>
                           ) : null}
                         </section>
                       ) : null}
@@ -1869,7 +2336,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             </div>
 
             <div
-              className={`dock${!isLiveView ? " is-page" : ""}${pendingCheck && isLiveView && liveActionReady ? " is-check-pending" : ""}${isPhoneLayout && isLiveView && liveActionReady && !pendingCheck && !phoneDockOpen ? " tucked" : ""}`}
+              className={`dock${!isLiveView ? " is-page" : ""}${dockChapterClosed ? " chapter-closed" : ""}${pendingCheck && isLiveView && liveActionReady ? " is-check-pending" : ""}${isPhoneLayout && isLiveView && liveActionReady && !pendingCheck && !phoneDockOpen ? " tucked" : ""}`}
               ref={dockRef}
               role="region"
               aria-label="Write your turn"
@@ -1960,10 +2427,56 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           Back to where I was
                         </button>
                       </div>
+                      {currentPage && currentPage.turns.length > 0 ? (
+                        <div className="page-branch-row">
+                          <button
+                            type="button"
+                            className="btn secondary small-btn"
+                            data-testid="page-branch-button"
+                            disabled={branchButtonDisabled}
+                            onClick={(event) => {
+                              const target = currentPage.turns[currentPage.turns.length - 1];
+                              if (target) openBranchDrawerForTurn(target.id, event.currentTarget);
+                            }}
+                          >
+                            Branch from this page
+                          </button>
+                          {branchButtonDisabled && branchButtonReason ? (
+                            <span className="drawer-meta page-branch-reason">{branchButtonReason}</span>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   ) : isLiveView ? (
                     <>
                       <div className="now-line">
+                        <button
+                          type="button"
+                          className={`line-chip${activeLineRecord === null || progressLines[0]?.id === activeLineId ? " is-main" : ""}`}
+                          aria-haspopup="dialog"
+                          aria-label={`Story lines. Now on ${activeLineName}. Open`}
+                          title={`Story lines — now on ${activeLineName}`}
+                          data-testid="line-chip"
+                          onClick={(event) => openLinesDrawer(event.currentTarget)}
+                        >
+                          <svg className="line-chip-glyph" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                            <path
+                              d="M4 3.2v4c0 2.7 1.7 4.2 4.6 5"
+                              stroke="currentColor"
+                              strokeWidth="1.4"
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d="M4 7.2c3.7.9 6.3 2.4 9.1 5"
+                              stroke="currentColor"
+                              strokeWidth="1.4"
+                              strokeLinecap="round"
+                              opacity=".55"
+                            />
+                            <circle cx="4" cy="3" r="1.5" fill="currentColor" />
+                          </svg>
+                          <span className="line-chip-name">{activeLineName}</span>
+                        </button>
                         <button
                           type="button"
                           className="hn"
@@ -2204,6 +2717,24 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                     onClick={(event) => openDrawer({ kind: "story-so-far" }, event.currentTarget)}
                   >
                     Story so far
+                  </button>
+                  <button
+                    type="button"
+                    className="rail-link"
+                    aria-haspopup="dialog"
+                    data-testid="lines-button"
+                    onClick={(event) => openLinesDrawer(event.currentTarget)}
+                  >
+                    Lines
+                  </button>
+                  <button
+                    type="button"
+                    className="rail-link"
+                    aria-haspopup="dialog"
+                    data-testid="marked-button"
+                    onClick={(event) => openMarked(event.currentTarget)}
+                  >
+                    {markedTurns.length > 0 ? `Marked (${markedTurns.length})` : "Marked"}
                   </button>
                   {isPhoneLayout && headTurnView ? (
                     <button

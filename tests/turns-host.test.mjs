@@ -918,6 +918,8 @@ test("a Records reducer failure takes the prose fallback with the parent records
       interrupted: [],
       turnLost: null,
       turnAnnotations: [],
+      lines: [],
+      activeLineId: null,
     },
     createdAt: NOW,
     updatedAt: NOW,
@@ -2413,6 +2415,14 @@ test("edge traits shift stored checks, routine Say offers drop with a debug noti
       decisionReply({ tier: "routine", stake: "Ask the keeper", onMiss: "M" }),
       decisionCheckReply({ tier: "risky", stake: "Bluff the keeper", onMiss: "M", edge: "CHARM" }),
       decisionCheckReply({
+        tier: "easy",
+        stake: "Wade the flooded stair",
+        onMiss: "The surge sweeps you back",
+        edge: "brawling",
+        backOff: "none",
+        onBackOff: "Lose the oar.",
+      }),
+      decisionCheckReply({
         tier: "risky",
         stake: "Outrun the keeper",
         onMiss: "M",
@@ -2480,6 +2490,8 @@ test("edge traits shift stored checks, routine Say offers drop with a debug noti
     decisionPrompt.includes("Character traits: strengths: charm, stealth, trickery; weakness: brawling"),
   );
 
+  // Binding base-tier rule, direction 1: Risky base with a strength eases the
+  // target to Easy (6) and still PAUSES for Roll.
   const doTurn = await commitAct(host, campaignId, "req-edge-strength", say.requestId, {
     kind: "do",
     text: "Bluff the keeper.",
@@ -2490,16 +2502,48 @@ test("edge traits shift stored checks, routine Say offers drop with a debug noti
   assert.deepEqual(doData.response.check.edge, { label: "charm", kind: "strength" });
   assert.equal(doData.response.check.successAt, CHECK_TIER_TABLE.easy.successAt);
   assert.equal(doData.response.check.backOff, "allowed");
-  assert.equal(doData.stateAfter.pendingCheck, null);
-  assert.ok(doData.roll);
+  assert.notEqual(doData.stateAfter.pendingCheck, null, "risky base pauses even at easy target");
+  assert.equal(doData.roll, null, "paused risky base stores no act roll");
   const detail2 = await host.invoke("GET", `/campaigns/${campaignId}`);
   assert.equal(detail2.body.headTurn.check.tier, "easy");
   assert.equal(detail2.body.headTurn.check.baseTier, "risky");
   assert.deepEqual(detail2.body.headTurn.check.edge, { label: "charm", kind: "strength" });
   assert.deepEqual(detail2.body.headTurn.check.percent, { success: 75, miss: 25 });
   assert.equal("onCost" in detail2.body.headTurn.check, false);
+  assert.ok(
+    detail2.body.headTurn.stateAfter.pendingCheck !== null &&
+      detail2.body.headTurn.check.id === detail2.body.headTurn.stateAfter.pendingCheck.id,
+  );
+  assert.deepEqual(detail2.body.headTurn.suggestions, [], "paused check offers no Ideas");
+  const strengthRoll = await commitRoll(
+    host,
+    campaignId,
+    "req-edge-strength-roll",
+    doTurn.requestId,
+    doData.stateAfter.pendingCheck.id,
+  );
+  assert.ok(strengthRoll.turnId);
 
-  const unknownTurn = await commitAct(host, campaignId, "req-edge-unknown", doTurn.requestId, {
+  // Binding base-tier rule, direction 2: Easy base with a weakness hardens the
+  // target to Risky (11) and still rolls INSTANTLY in the act.
+  const easyWeak = await commitAct(host, campaignId, "req-edge-easy-weak", strengthRoll.requestId, {
+    kind: "do",
+    text: "Wade the flooded stair.",
+  });
+  const easyWeakData = host.documents.peek(easyWeak.turnId).data;
+  assert.equal(easyWeakData.response.check.baseTier, "easy");
+  assert.deepEqual(easyWeakData.response.check.edge, { label: "brawling", kind: "weakness" });
+  assert.equal(easyWeakData.response.check.successAt, CHECK_TIER_TABLE.risky.successAt);
+  assert.equal(easyWeakData.response.check.backOff, "allowed", "instant base cannot disallow Back off");
+  assert.equal("onBackOff" in easyWeakData.response.check, false, "instant base carries no back-off cost");
+  assert.equal(easyWeakData.stateAfter.pendingCheck, null, "easy base never leaves a pending check");
+  assert.ok(easyWeakData.roll, "easy base hardened to risky target still rolls at once");
+  const easyWeakDetail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(easyWeakDetail.body.headTurn.check.tier, "risky", "target tier stays shifted Risky");
+  assert.equal(easyWeakDetail.body.headTurn.check.baseTier, "easy");
+  assert.deepEqual(easyWeakDetail.body.headTurn.check.percent, { success: 50, miss: 50 });
+
+  const unknownTurn = await commitAct(host, campaignId, "req-edge-unknown", easyWeak.requestId, {
     kind: "do",
     text: "Outrun the keeper.",
   });
@@ -2535,9 +2579,25 @@ test("edge traits shift stored checks, routine Say offers drop with a debug noti
   assert.equal(forcedData.response.check.baseTier, "risky");
   assert.deepEqual(forcedData.response.check.edge, { label: "charm", kind: "strength" });
   assert.equal(forcedData.response.check.successAt, CHECK_TIER_TABLE.easy.successAt);
-  assert.equal(forcedData.response.check.backOff, "allowed");
+  // Forced check on a paused base tier stays Roll-only even when eased to Easy target.
+  assert.equal(forcedData.response.check.backOff, "none");
   assert.equal("onBackOff" in forcedData.response.check, false);
-  assert.equal(forcedData.stateAfter.pendingCheck, null);
+  assert.notEqual(forcedData.stateAfter.pendingCheck, null);
+  assert.equal(forcedData.roll, null);
+  const refusedBackOff = await host.invoke("POST", `/campaigns/${campaignId}/back-off`, {
+    requestId: "req-edge-forced-backoff",
+    expectedHeadRequestId: forced.requestId,
+    checkId: forcedData.stateAfter.pendingCheck.id,
+  });
+  assert.equal(refusedBackOff.status, 409);
+  assert.equal(refusedBackOff.body.error, "back_off_not_allowed");
+  await commitRoll(
+    host,
+    campaignId,
+    "req-edge-forced-roll",
+    forced.requestId,
+    forcedData.stateAfter.pendingCheck.id,
+  );
 
   const latest = await host.invoke("GET", `/campaigns/${campaignId}`);
   const edit = await host.invoke("PATCH", `/campaigns/${campaignId}`, {

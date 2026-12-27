@@ -11,6 +11,12 @@ export function isValidTurnId(value: unknown): value is string {
   return typeof value === "string" && TURN_ID_PATTERN.test(value);
 }
 
+const LINE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+export function isValidLineId(value: unknown): value is string {
+  return typeof value === "string" && LINE_ID_PATTERN.test(value);
+}
+
 export function isValidCampaignDocumentId(value: unknown): value is string {
   return typeof value === "string" && CAMPAIGN_ID_PATTERN.test(value);
 }

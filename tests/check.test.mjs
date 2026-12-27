@@ -226,7 +226,7 @@ test("check offer validation and result validation reject mismatched tiers, edge
     id: checkIdFor(2, RNG2),
     rulesVersion: SAVE_VERSION,
     storyPoint: 2,
-    offer: checkTierFields("easy", { stake: "S", onMiss: "M" }),
+    offer: checkTierFields("risky", { stake: "S", onMiss: "M" }),
   };
   const validNatural = { dice: [20], total: 20, band: "critical_success" };
   assert.equal(validatePendingCheck({ ...base, result: validNatural }).ok, true);
@@ -255,7 +255,38 @@ test("check offer validation and result validation reject mismatched tiers, edge
     }).ok,
     false,
   );
-  assert.equal(validatePendingCheck({ ...base, result: { dice: [8], total: 8, band: "miss" } }).ok, false);
+  assert.equal(validatePendingCheck({ ...base, result: { dice: [12], total: 12, band: "miss" } }).ok, false);
+  // An instant base-tier offer (even shifted to a Risky target) never sits pending.
+  const easyWeakened = offerForCheckTier({
+    baseTier: "easy",
+    edge: { label: "brawling", kind: "weakness" },
+    stake: "S",
+    onMiss: "M",
+  });
+  assert.equal(
+    validatePendingCheck({
+      ...base,
+      offer: easyWeakened,
+      result: { dice: [8], total: 8, band: "miss" },
+    }).ok,
+    false,
+  );
+  // A paused base-tier offer (even eased to an Easy target) stays valid pending.
+  const riskyStrengthened = offerForCheckTier({
+    baseTier: "risky",
+    edge: { label: "charm", kind: "strength" },
+    stake: "S",
+    onMiss: "M",
+    backOff: "none",
+  });
+  assert.equal(
+    validatePendingCheck({
+      ...base,
+      offer: riskyStrengthened,
+      result: { dice: [8], total: 8, band: "success" },
+    }).ok,
+    true,
+  );
 });
 
 test("a decided check offer pre-rolls from the tier and keeps an active pressure link", () => {
@@ -736,7 +767,7 @@ test("offerForCheckTier applies edge shifts, clamps, and forced instant rules", 
       backOff: "none",
       onBackOff: "Drop the coin.",
       wantTier: "easy",
-      wantBackOff: "allowed",
+      wantBackOff: "none",
       wantCost: undefined,
     },
     {
@@ -745,7 +776,25 @@ test("offerForCheckTier applies edge shifts, clamps, and forced instant rules", 
       backOff: "none",
       onBackOff: "Drop the coin.",
       wantTier: "risky",
-      wantBackOff: "none",
+      wantBackOff: "allowed",
+      wantCost: undefined,
+    },
+    {
+      baseTier: "risky",
+      edge: { label: "charm", kind: "strength" },
+      backOff: "allowed",
+      onBackOff: "Lose the coin.",
+      wantTier: "easy",
+      wantBackOff: "allowed",
+      wantCost: "Lose the coin.",
+    },
+    {
+      baseTier: "easy",
+      edge: { label: "brawling", kind: "weakness" },
+      backOff: "allowed",
+      onBackOff: "Lose the coin.",
+      wantTier: "risky",
+      wantBackOff: "allowed",
       wantCost: undefined,
     },
   ];
@@ -764,6 +813,11 @@ test("offerForCheckTier applies edge shifts, clamps, and forced instant rules", 
     assert.equal(offer.backOff, row.wantBackOff, row.baseTier);
     assert.equal(offer.onBackOff, row.wantCost, row.baseTier);
     assert.equal("onBackOff" in offer, row.wantCost !== undefined, row.baseTier);
+    assert.equal(
+      isInstantOffer(offer),
+      row.baseTier === "routine" || row.baseTier === "easy",
+      `instant follows baseTier ${row.baseTier}`,
+    );
     const validated = validateCheckOffer(offer);
     assert.equal(validated.ok, true, `${row.baseTier}: ${JSON.stringify(validated.errors)}`);
   }

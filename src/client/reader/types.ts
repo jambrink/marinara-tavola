@@ -64,6 +64,8 @@ export interface ReaderTurnView {
   hereNow: ReaderHereNowView;
   introductions: ReaderPersonPositionView[];
   speakerLabels: { q: number; label: string }[];
+  bookmarked: boolean;
+  bookmarkRevision: number | null;
 }
 
 export interface ReaderPage {
@@ -354,6 +356,16 @@ function parseTurn(value: unknown): ReaderTurnView | undefined {
       speakerLabels.push({ q: raw.q, label: raw.label });
     }
   }
+  if (typeof value.bookmarked !== "boolean") return undefined;
+  const bookmarkRevision =
+    value.bookmarkRevision === null || value.bookmarkRevision === undefined
+      ? null
+      : isInteger(value.bookmarkRevision) && value.bookmarkRevision >= 1
+        ? value.bookmarkRevision
+        : undefined;
+  if (bookmarkRevision === undefined) return undefined;
+  if (value.bookmarked && bookmarkRevision === null) return undefined;
+  if (!value.bookmarked && bookmarkRevision !== null) return undefined;
   return {
     id: value.id,
     parentId: value.parentId,
@@ -373,6 +385,8 @@ function parseTurn(value: unknown): ReaderTurnView | undefined {
     hereNow,
     introductions,
     speakerLabels,
+    bookmarked: value.bookmarked,
+    bookmarkRevision,
   };
 }
 

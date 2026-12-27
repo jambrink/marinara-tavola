@@ -768,6 +768,13 @@ export async function composerState(page) {
 
 export async function sendActViaUi(page, action) {
   const element = tavolaElement(page);
+  // A live page resting on a chapter-end card shows a local "Turn the page" control
+  // instead of the composer until the player turns the page. Turning it is local only.
+  const turnPage = element.locator('[data-testid="turn-page-button"]');
+  if ((await turnPage.count()) > 0 && (await turnPage.isVisible().catch(() => false))) {
+    await turnPage.click();
+  }
+  await element.locator('[data-testid="composer-text"]').waitFor({ state: "visible", timeout: 15_000 });
   await element.locator(`[data-testid="composer-kind-${action.kind}"]`).check();
   await element.locator('[data-testid="composer-text"]').fill(action.text);
   const send = element.locator('[data-testid="composer-send"]');

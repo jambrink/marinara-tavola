@@ -11,7 +11,7 @@ import {
   type ValidationIssue,
   type ValidationOptions,
 } from "./issues.ts";
-import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
+import { isValidCampaignDocumentId, isValidLineId, isValidTurnId } from "./ids.ts";
 import { PROBE_LIMITS, RNG_KEY_PATTERN, SAFE_REQUEST_ID_PATTERN, SHA256_HEX_PATTERN } from "./limits.ts";
 import { CHECK_ID_PATTERN } from "./check.ts";
 import { SAVE_VERSION } from "./save-version.ts";
@@ -23,7 +23,16 @@ export const PROGRESS_DOCUMENT_KIND = "progress";
 export const PROGRESS_LIMITS = Object.freeze({
   interruptedMax: 16,
   lostTurnIdsMax: 64,
+  linesMax: 32,
+  lineNameCodePointsMax: 80,
 });
+
+export interface ProgressLine {
+  id: string;
+  name: string;
+  forkTurnId: string;
+  tipTurnId: string;
+}
 
 export interface ProgressNode {
   turnId: string;
@@ -100,6 +109,8 @@ export interface Progress {
   interrupted: ProgressInterruptedEntry[];
   turnLost: ProgressTurnLost | null;
   turnAnnotations: TurnAnnotation[];
+  lines: ProgressLine[];
+  activeLineId: string | null;
 }
 
 export type ProgressValidationResult =
@@ -121,7 +132,10 @@ const PROGRESS_KEYS = [
   "interrupted",
   "turnLost",
   "turnAnnotations",
+  "lines",
+  "activeLineId",
 ] as const;
+const LINE_KEYS = ["id", "name", "forkTurnId", "tipTurnId"] as const;
 const NODE_KEYS = [
   "turnId",
   "parentId",
@@ -417,6 +431,110 @@ export function validateProgressDocument(
     errors.push(issue("headTurnId", "headTurnId.unknown", "Head turn must be indexed in nodes."));
   }
 
+  const lines: ProgressLine[] = [];
+  const lineIds = new Set<string>();
+  if (errors.length < errorLimit) {
+    if (!Array.isArray(input.lines)) {
+      errors.push(issue("lines", "lines.type", "Lines must be an array."));
+    } else {
+      if (input.lines.length > PROGRESS_LIMITS.linesMax) {
+        errors.push(issue("lines", "lines.too_long", "Lines must hold at most 32 entries."));
+      }
+      for (let index = 0; index < input.lines.length && errors.length < errorLimit; index += 1) {
+        const raw = input.lines[index];
+        const path = `lines[${index}]`;
+        if (!isPlainObject(raw)) {
+          errors.push(issue(path, "line.type", "A line must be an object."));
+          continue;
+        }
+        const recordErrors: ValidationIssue[] = unknownKeys(
+          raw,
+          LINE_KEYS,
+          path,
+          Math.max(0, errorLimit - errors.length),
+        );
+        if (!isValidLineId(raw.id)) {
+          recordErrors.push(issue(`${path}.id`, "line.id.invalid", "Line id must be a UUID."));
+        } else if (lineIds.has(raw.id)) {
+          recordErrors.push(issue(`${path}.id`, "line.id.duplicate", "Line id is repeated."));
+        }
+        if (
+          typeof raw.name !== "string" ||
+          raw.name.trim().length === 0 ||
+          !codePointsAtMost(raw.name, PROGRESS_LIMITS.lineNameCodePointsMax)
+        ) {
+          recordErrors.push(
+            issue(
+              `${path}.name`,
+              "line.name.invalid",
+              "Line name must be non-blank text of at most 80 code points.",
+            ),
+          );
+        }
+        if (typeof raw.forkTurnId !== "string" || !isValidTurnId(raw.forkTurnId)) {
+          recordErrors.push(
+            issue(`${path}.forkTurnId`, "line.forkTurnId.invalid", "Fork turn id is invalid."),
+          );
+        } else if (!nodeIds.has(raw.forkTurnId)) {
+          recordErrors.push(
+            issue(`${path}.forkTurnId`, "line.forkTurnId.unknown", "Fork turn must be indexed in nodes."),
+          );
+        }
+        if (typeof raw.tipTurnId !== "string" || !isValidTurnId(raw.tipTurnId)) {
+          recordErrors.push(issue(`${path}.tipTurnId`, "line.tipTurnId.invalid", "Tip turn id is invalid."));
+        } else if (!nodeIds.has(raw.tipTurnId)) {
+          recordErrors.push(
+            issue(`${path}.tipTurnId`, "line.tipTurnId.unknown", "Tip turn must be indexed in nodes."),
+          );
+        }
+        if (recordErrors.length === 0) {
+          lines.push({
+            id: raw.id as string,
+            name: raw.name as string,
+            forkTurnId: raw.forkTurnId as string,
+            tipTurnId: raw.tipTurnId as string,
+          });
+          lineIds.add(raw.id as string);
+        }
+        for (const entry of recordErrors) {
+          if (errors.length >= errorLimit) break;
+          errors.push(entry);
+        }
+      }
+      if (errors.length < errorLimit) {
+        for (const line of lines) {
+          if (errors.length >= errorLimit) break;
+          if (!isTurnOnChain(nodes, line.forkTurnId, line.tipTurnId)) {
+            errors.push(
+              issue(
+                `lines.${line.id}.forkTurnId`,
+                "line.fork_not_ancestor",
+                "Fork turn must be on the tip turn's parent chain.",
+              ),
+            );
+          }
+        }
+      }
+    }
+  }
+
+  let activeLineId: string | null = null;
+  if (errors.length < errorLimit) {
+    if (input.activeLineId === null) {
+      activeLineId = null;
+    } else if (typeof input.activeLineId === "string") {
+      if (!isValidLineId(input.activeLineId) || !lineIds.has(input.activeLineId)) {
+        errors.push(
+          issue("activeLineId", "activeLineId.unknown", "Active line id must name a stored line or be null."),
+        );
+      } else {
+        activeLineId = input.activeLineId;
+      }
+    } else {
+      errors.push(issue("activeLineId", "activeLineId.invalid", "Active line id must be a string or null."));
+    }
+  }
+
   let inflight: ProgressInflight | null = null;
   if (errors.length < errorLimit && input.inflight !== null) {
     if (!isPlainObject(input.inflight)) {
@@ -599,6 +717,8 @@ export function validateProgressDocument(
       interrupted,
       turnLost,
       turnAnnotations,
+      lines,
+      activeLineId,
     },
   };
 }
@@ -629,4 +749,174 @@ export function readProgress(data: unknown, options: ProgressValidationOptions =
     kind: "invalid",
     errors: [issue("schemaVersion", "schemaVersion.invalid", `Schema version must be ${SAVE_VERSION}.`)],
   };
+}
+
+export function cloneProgressLines(lines: readonly ProgressLine[]): ProgressLine[] {
+  return lines.map((line) => ({ ...line }));
+}
+
+type ChainNode = { turnId: string; parentId: string | null };
+
+// True when ancestorTurnId is tipTurnId itself or a parent-chain ancestor of it.
+export function isTurnOnChain(
+  nodes: readonly ChainNode[],
+  ancestorTurnId: string,
+  tipTurnId: string,
+): boolean {
+  const byId = new Map<string, string | null>();
+  for (const node of nodes) byId.set(node.turnId, node.parentId);
+  if (!byId.has(ancestorTurnId) || !byId.has(tipTurnId)) return false;
+  const seen = new Set<string>();
+  let cursor: string | null = tipTurnId;
+  while (cursor !== null && !seen.has(cursor)) {
+    if (cursor === ancestorTurnId) return true;
+    seen.add(cursor);
+    cursor = byId.get(cursor) ?? null;
+  }
+  return false;
+}
+
+export const MAIN_LINE_NAME = "Main line";
+
+export function defaultLineNameFor(storyPoint: number): string {
+  return `From Story point ${storyPoint}`;
+}
+
+// Trims a line name. Empty or omitted names become the fallback label. Null
+// means the value was non-string or exceeded 80 code points after trimming.
+export function normalizeProgressLineName(value: unknown, fallback: string): string | null {
+  if (value === undefined)
+    return codePointsAtMost(fallback, PROGRESS_LIMITS.lineNameCodePointsMax) ? fallback : null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  const candidate = trimmed.length === 0 ? fallback : trimmed;
+  return codePointsAtMost(candidate, PROGRESS_LIMITS.lineNameCodePointsMax) ? candidate : null;
+}
+
+export type LinePlanResult =
+  | {
+      ok: true;
+      lines: ProgressLine[];
+      activeLineId: string;
+      changed: boolean;
+      created: boolean;
+      lineId: string;
+    }
+  | { ok: false; reason: "lines_full" };
+
+// Explicit version, branch, or save-point head move: reuse a line whose tip is
+// the target (never rewriting any tip), else create {fork=tip=target} under
+// the cap and make it active. Reading never calls this helper.
+export function planExplicitHeadMoveLine(input: {
+  lines: readonly ProgressLine[];
+  activeLineId: string | null;
+  targetTurnId: string;
+  targetStoryPoint: number;
+  createLineId: () => string;
+}): LinePlanResult {
+  const matching =
+    input.lines.find((line) => line.id === input.activeLineId && line.tipTurnId === input.targetTurnId) ??
+    input.lines.find((line) => line.tipTurnId === input.targetTurnId);
+  if (matching) {
+    const changed = input.activeLineId !== matching.id;
+    return {
+      ok: true,
+      lines: cloneProgressLines(input.lines),
+      activeLineId: matching.id,
+      changed,
+      created: false,
+      lineId: matching.id,
+    };
+  }
+  if (input.lines.length >= PROGRESS_LIMITS.linesMax) return { ok: false, reason: "lines_full" };
+  const line: ProgressLine = {
+    id: input.createLineId(),
+    name: defaultLineNameFor(input.targetStoryPoint),
+    forkTurnId: input.targetTurnId,
+    tipTurnId: input.targetTurnId,
+  };
+  return {
+    ok: true,
+    lines: [...input.lines, line],
+    activeLineId: line.id,
+    changed: true,
+    created: true,
+    lineId: line.id,
+  };
+}
+
+export type NamedLineCreateResult =
+  | { ok: true; line: ProgressLine; lines: ProgressLine[]; activeLineId: string }
+  | { ok: false; reason: "lines_full" };
+
+// Branch form creation: always adds a new named line with fork=tip=fromTurnId
+// (shared tips are allowed) and makes it the active line.
+export function planNamedLineCreate(input: {
+  lines: readonly ProgressLine[];
+  name: string;
+  fromTurnId: string;
+  createLineId: () => string;
+}): NamedLineCreateResult {
+  if (input.lines.length >= PROGRESS_LIMITS.linesMax) return { ok: false, reason: "lines_full" };
+  const line: ProgressLine = {
+    id: input.createLineId(),
+    name: input.name,
+    forkTurnId: input.fromTurnId,
+    tipTurnId: input.fromTurnId,
+  };
+  return { ok: true, line, lines: [...input.lines, line], activeLineId: line.id };
+}
+
+// Only a committed new Turn that actually becomes the head advances the active
+// line's tip. Head moves never call this helper; no head move rewrites a tip.
+export function linesAfterCommittedTurn(input: {
+  lines: ProgressLine[];
+  activeLineId: string | null;
+  nodes: readonly ChainNode[];
+  turnId: string;
+  guardHeadTurnId: string | null;
+  headMoved: boolean;
+  createLineId: () => string;
+}): { lines: ProgressLine[]; activeLineId: string | null } {
+  if (!input.headMoved) {
+    return { lines: input.lines, activeLineId: input.activeLineId };
+  }
+  const advance = (line: ProgressLine): ProgressLine => {
+    const forkTurnId = isTurnOnChain(input.nodes, line.forkTurnId, input.turnId)
+      ? line.forkTurnId
+      : input.turnId;
+    return { ...line, forkTurnId, tipTurnId: input.turnId };
+  };
+  const active = input.lines.find((line) => line.id === input.activeLineId) ?? null;
+  if (active) {
+    const nextLine = advance(active);
+    const changed = nextLine.tipTurnId !== active.tipTurnId || nextLine.forkTurnId !== active.forkTurnId;
+    if (!changed) return { lines: input.lines, activeLineId: input.activeLineId };
+    return {
+      lines: input.lines.map((line) => (line.id === nextLine.id ? nextLine : line)),
+      activeLineId: nextLine.id,
+    };
+  }
+  // Adopt a line already standing at the pre-commit head, or create the Main
+  // line on the opening commit. Never fail a Turn commit on the line cap.
+  const adoptable =
+    input.guardHeadTurnId !== null
+      ? input.lines.find((line) => line.tipTurnId === input.guardHeadTurnId)
+      : undefined;
+  if (adoptable) {
+    return {
+      lines: input.lines.map((line) => (line.id === adoptable.id ? advance(adoptable) : line)),
+      activeLineId: adoptable.id,
+    };
+  }
+  if (input.lines.length === 0) {
+    const mainLine: ProgressLine = {
+      id: input.createLineId(),
+      name: MAIN_LINE_NAME,
+      forkTurnId: input.turnId,
+      tipTurnId: input.turnId,
+    };
+    return { lines: [...input.lines, mainLine], activeLineId: mainLine.id };
+  }
+  return { lines: input.lines, activeLineId: input.activeLineId };
 }

@@ -12,7 +12,7 @@ import {
   type CampaignSavePoint,
 } from "./campaign.ts";
 import { canonicalJson } from "./canonical.ts";
-import type { CheckSha256 } from "./check.ts";
+import { isInstantOffer, type CheckSha256 } from "./check.ts";
 import { applyCorrection, correctionOnlyClosesRecords } from "./correction.ts";
 import { targetCheckIdFor } from "./history.ts";
 import { isValidTurnId } from "./ids.ts";
@@ -22,7 +22,9 @@ import {
   PROGRESS_SCHEMA_VERSION,
   progressNodeFromTurn,
   validateProgressDocument,
+  cloneProgressLines,
   type Progress,
+  type ProgressLine,
   type ProgressNode,
 } from "./progress.ts";
 import { RULES } from "./rules.ts";
@@ -44,6 +46,8 @@ export interface BackupProgress {
   headTurnId: string | null;
   nodes: ProgressNode[];
   turnAnnotations: TurnAnnotation[];
+  lines: ProgressLine[];
+  activeLineId: string | null;
 }
 
 export interface BackupEnvelope {
@@ -83,7 +87,14 @@ export interface RemappedBackup {
 }
 
 const ENVELOPE_KEYS = ["format", "formatVersion", "exportedAt", "campaign", "progress", "turns"] as const;
-const PROGRESS_ENVELOPE_KEYS = ["schemaVersion", "headTurnId", "nodes", "turnAnnotations"] as const;
+const PROGRESS_ENVELOPE_KEYS = [
+  "schemaVersion",
+  "headTurnId",
+  "nodes",
+  "turnAnnotations",
+  "lines",
+  "activeLineId",
+] as const;
 
 function cloneValue<T>(value: T): T {
   if (Array.isArray(value)) return value.map((entry) => cloneValue(entry)) as T;
@@ -121,6 +132,8 @@ export function buildBackupEnvelope(input: BuildBackupInput): BackupEnvelope {
       headTurnId: input.progress?.headTurnId ?? null,
       nodes,
       turnAnnotations: input.progress === null ? [] : cloneValue(input.progress.turnAnnotations),
+      lines: input.progress === null ? [] : cloneProgressLines(input.progress.lines),
+      activeLineId: input.progress === null ? null : input.progress.activeLineId,
     },
     turns: input.turns.map((turn) => cloneValue(turn)),
   };
@@ -310,6 +323,8 @@ export function validateBackupEnvelope(
             interrupted: [],
             turnLost: null,
             turnAnnotations: rawProgress.turnAnnotations,
+            lines: rawProgress.lines,
+            activeLineId: rawProgress.activeLineId,
           },
           { errorLimit: remainingErrors() },
         );
@@ -322,6 +337,8 @@ export function validateBackupEnvelope(
             headTurnId: progressDoc.headTurnId,
             nodes: progressDoc.nodes,
             turnAnnotations: progressDoc.turnAnnotations,
+            lines: cloneProgressLines(progressDoc.lines),
+            activeLineId: progressDoc.activeLineId,
           };
         }
       }
@@ -1049,6 +1066,17 @@ export function validateBackupEnvelope(
           "A roll must resolve the parent pending check.",
         );
       }
+      if (
+        parentPending !== null &&
+        (isInstantOffer(parentPending.offer) ||
+          (turn.response.check !== undefined && !sameCanonical(turn.response.check, parentPending.offer)))
+      ) {
+        add(
+          `turns[${index}].response.check`,
+          "backup.check_offer_mismatch",
+          "A roll must use the parent's paused base-tier check offer.",
+        );
+      }
       if (requestCheckId === null || node.revealedCheckId !== requestCheckId) {
         add(
           `progress.nodes[${index}].revealedCheckId`,
@@ -1070,6 +1098,15 @@ export function validateBackupEnvelope(
           `turns[${index}].request.checkId`,
           "backup.back_off_not_allowed",
           "A back off cannot follow a check that does not allow it.",
+        );
+      } else if (
+        isInstantOffer(parentPending.offer) ||
+        (turn.response.check !== undefined && !sameCanonical(turn.response.check, parentPending.offer))
+      ) {
+        add(
+          `turns[${index}].response.check`,
+          "backup.check_offer_mismatch",
+          "A back off must resolve the parent's paused base-tier check offer.",
         );
       }
       if (node.revealedCheckId !== null) {
@@ -1254,7 +1291,15 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
         turnId: mapTurnId(annotation.turnId) as string,
         ...(annotation.feedback !== undefined ? { feedback: cloneValue(annotation.feedback) } : {}),
         ...(annotation.speaker !== undefined ? { speaker: cloneValue(annotation.speaker) } : {}),
+        ...(annotation.bookmark !== undefined ? { bookmark: cloneValue(annotation.bookmark) } : {}),
       })),
+      lines: value.progress.lines.map((line) => ({
+        id: line.id,
+        name: line.name,
+        forkTurnId: mapTurnId(line.forkTurnId) as string,
+        tipTurnId: mapTurnId(line.tipTurnId) as string,
+      })),
+      activeLineId: value.progress.activeLineId,
     };
   }
 

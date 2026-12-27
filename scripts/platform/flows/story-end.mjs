@@ -295,6 +295,11 @@ export async function runStoryEndStep(ctx) {
   );
   await element.locator('[data-testid="tab-play"]').click();
   await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  const turnPageAfterWorld = element.locator('[data-testid="turn-page-button"]');
+  if ((await turnPageAfterWorld.count()) > 0) {
+    await turnPageAfterWorld.waitFor({ state: "visible", timeout: 15_000 });
+    await turnPageAfterWorld.click();
+  }
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   // The next fresh act runs the Story Plan and opens the new story.

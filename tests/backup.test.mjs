@@ -316,6 +316,8 @@ function progressFor(turns) {
     interrupted: [],
     turnLost: null,
     turnAnnotations: [],
+    lines: [],
+    activeLineId: null,
   };
 }
 

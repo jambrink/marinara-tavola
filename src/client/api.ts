@@ -1,4 +1,5 @@
-import type { FeedbackRating, TurnFeedback } from "../core/annotations.ts";
+import type { FeedbackRating, TurnBookmark, TurnFeedback } from "../core/annotations.ts";
+import type { ProgressLine } from "../core/progress.ts";
 import type { CheckBand, CheckEdge, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CampaignTraits } from "../core/traits.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
@@ -223,6 +224,8 @@ export interface HistoryResponse {
   inflight: HistoryInflight | null;
   staleInflight?: boolean;
   turnLost: { at: string; lostTurnIds: string[] } | null;
+  lines?: ProgressLine[];
+  activeLineId?: string | null;
 }
 
 export type HeadMoveRequest =
@@ -234,6 +237,43 @@ export interface HeadMoveResponse {
   headTurnId: string;
   headRequestId: string;
   headTurn: TurnView;
+  lineId?: string;
+  activeLineId?: string | null;
+}
+
+export interface LineTurnSummaryView {
+  turnId: string;
+  storyPoint: number;
+  kind: string;
+  recap: string;
+  location: string | null;
+  time: WorldTime | null;
+  story: number | null;
+  storyChapter: number | null;
+}
+
+export interface LineSummaryView {
+  id: string;
+  name: string;
+  forkTurnId: string;
+  tipTurnId: string;
+  fork: LineTurnSummaryView | null;
+  tip: LineTurnSummaryView | null;
+}
+
+export interface LinesResponse {
+  lines: LineSummaryView[];
+  activeLineId: string | null;
+  maxLines: number;
+}
+
+export interface LineActionResponse extends HeadMoveResponse {
+  lineId: string;
+  line?: LineSummaryView | null;
+  lines?: LineSummaryView[];
+  activeLineId: string;
+  maxLines?: number;
+  lineCreated?: boolean;
 }
 
 export interface ProgressSummary {
@@ -242,6 +282,8 @@ export interface ProgressSummary {
   nodeCount: number;
   inflightJobId: string | null;
   turnLost: { at: string; lostTurnIds: string[] } | null;
+  lines?: ProgressLine[];
+  activeLineId?: string | null;
 }
 
 export interface PublicNpcView {
@@ -861,12 +903,7 @@ export async function getReader(
   return page;
 }
 
-export async function moveHead(campaignId: string, input: HeadMoveRequest): Promise<HeadMoveResponse> {
-  const payload = await requestJson<unknown>({
-    method: "POST",
-    path: `/campaigns/${encodeURIComponent(campaignId)}/head`,
-    body: input,
-  });
+function parseHeadMoveRecord(payload: unknown): Record<string, unknown> {
   const record =
     typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
   if (
@@ -880,7 +917,130 @@ export async function moveHead(campaignId: string, input: HeadMoveRequest): Prom
   ) {
     throw new TavolaApiError(clientError("The head move response was not valid."));
   }
+  return record;
+}
+
+export async function moveHead(campaignId: string, input: HeadMoveRequest): Promise<HeadMoveResponse> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/head`,
+    body: input,
+  });
+  parseHeadMoveRecord(payload);
   return payload as HeadMoveResponse;
+}
+
+function parseLineTurnSummary(value: unknown): LineTurnSummaryView | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.turnId !== "string" ||
+    typeof record.storyPoint !== "number" ||
+    typeof record.kind !== "string" ||
+    typeof record.recap !== "string"
+  ) {
+    return null;
+  }
+  return record as unknown as LineTurnSummaryView;
+}
+
+export function parseLineSummary(value: unknown): LineSummaryView | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.id !== "string" ||
+    typeof record.name !== "string" ||
+    typeof record.forkTurnId !== "string" ||
+    typeof record.tipTurnId !== "string"
+  ) {
+    return null;
+  }
+  const fork = record.fork === null ? null : parseLineTurnSummary(record.fork);
+  const tip = record.tip === null ? null : parseLineTurnSummary(record.tip);
+  if (record.fork !== null && fork === null) return null;
+  if (record.tip !== null && tip === null) return null;
+  return {
+    id: record.id,
+    name: record.name,
+    forkTurnId: record.forkTurnId,
+    tipTurnId: record.tipTurnId,
+    fork,
+    tip,
+  };
+}
+
+export function parseLinesResponse(payload: unknown): LinesResponse {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    throw new TavolaApiError(clientError("The lines response was not valid."));
+  }
+  const record = payload as Record<string, unknown>;
+  if (!Array.isArray(record.lines) || typeof record.maxLines !== "number" || record.maxLines < 1) {
+    throw new TavolaApiError(clientError("The lines response was not valid."));
+  }
+  const lines: LineSummaryView[] = [];
+  for (const raw of record.lines) {
+    const parsed = parseLineSummary(raw);
+    if (parsed === null) {
+      throw new TavolaApiError(clientError("The lines response was not valid."));
+    }
+    lines.push(parsed);
+  }
+  const activeLineId = typeof record.activeLineId === "string" ? record.activeLineId : null;
+  return { lines, activeLineId, maxLines: Math.floor(record.maxLines) };
+}
+
+export async function getLines(campaignId: string, signal?: AbortSignal): Promise<LinesResponse> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/lines`,
+    signal,
+  });
+  return parseLinesResponse(payload);
+}
+
+function parseLineActionResponse(payload: unknown): LineActionResponse {
+  const record = parseHeadMoveRecord(payload);
+  if (typeof record.lineId !== "string" || typeof record.activeLineId !== "string") {
+    throw new TavolaApiError(clientError("The line response was not valid."));
+  }
+  if (Array.isArray(record.lines)) {
+    for (const item of record.lines) {
+      if (parseLineSummary(item) === null) {
+        throw new TavolaApiError(clientError("The line response was not valid."));
+      }
+    }
+  }
+  return record as unknown as LineActionResponse;
+}
+
+export async function createLine(
+  campaignId: string,
+  input: { name?: string; fromTurnId: string; expectedHeadRequestId: string | null },
+  signal?: AbortSignal,
+): Promise<LineActionResponse> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/lines`,
+    body: input,
+    signal,
+  });
+  return parseLineActionResponse(payload);
+}
+
+export async function selectLine(
+  campaignId: string,
+  lineId: string,
+  input: { expectedHeadRequestId: string | null },
+  signal?: AbortSignal,
+): Promise<LineActionResponse> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/lines/${encodeURIComponent(lineId)}/select`,
+    body: input,
+    signal,
+  });
+  return parseLineActionResponse(payload);
 }
 
 export async function startOpening(campaignId: string, requestId: string): Promise<OpeningStartPayload> {
@@ -1093,6 +1253,76 @@ export async function patchTurnFeedback(
     signal,
   });
   return parseTurnFeedbackResponse(payload);
+}
+
+export type { TurnBookmark } from "../core/annotations.ts";
+
+export interface TurnBookmarkPatchInput {
+  marked: boolean;
+  expectedBookmarkRevision: number | null;
+}
+
+function parseTurnBookmarkValue(raw: unknown): TurnBookmark | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  if (
+    typeof record.revision !== "number" ||
+    !Number.isInteger(record.revision) ||
+    record.revision < 1 ||
+    typeof record.markedAt !== "string" ||
+    record.markedAt.length === 0
+  ) {
+    return undefined;
+  }
+  return { revision: record.revision, markedAt: record.markedAt };
+}
+
+export function parseTurnBookmarkResponse(payload: unknown): TurnBookmark | null {
+  if (typeof payload !== "object" || payload === null) {
+    throw new TavolaApiError(clientError("The bookmark response was not valid."));
+  }
+  const record = payload as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(record, "bookmark")) {
+    throw new TavolaApiError(clientError("The bookmark response was not valid."));
+  }
+  const bookmark = parseTurnBookmarkValue(record.bookmark);
+  if (bookmark === undefined) {
+    throw new TavolaApiError(clientError("The bookmark response was not valid."));
+  }
+  return bookmark;
+}
+
+function bookmarkPath(campaignId: string, turnId: string): string {
+  return `/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}/bookmark`;
+}
+
+export async function getTurnBookmark(
+  campaignId: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<TurnBookmark | null> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: bookmarkPath(campaignId, turnId),
+    signal,
+  });
+  return parseTurnBookmarkResponse(payload);
+}
+
+export async function patchTurnBookmark(
+  campaignId: string,
+  turnId: string,
+  input: TurnBookmarkPatchInput,
+  signal?: AbortSignal,
+): Promise<TurnBookmark | null> {
+  const payload = await requestJson<unknown>({
+    method: "PATCH",
+    path: bookmarkPath(campaignId, turnId),
+    body: input,
+    signal,
+  });
+  return parseTurnBookmarkResponse(payload);
 }
 
 export type {
