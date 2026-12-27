@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { TURN_ANNOTATION_LIMITS } from "../src/core/limits.ts";
 import {
@@ -39,6 +40,7 @@ import {
   turnsUpToPage,
 } from "../src/client/reader/lines.ts";
 import { parseLinesResponse, parseTurnBookmarkResponse } from "../src/client/api.ts";
+import { PLAY_STYLES } from "../src/client/play-styles.ts";
 
 const NOW = "2026-12-26T12:00:00.000Z";
 const LATER = "2026-12-26T12:05:00.000Z";
@@ -731,4 +733,107 @@ test("client line, branch, and bookmark pure helpers derive from real data and e
   assert.equal(parsedLines.lines.length, 2);
   assert.equal(parsedLines.activeLineId, "l2");
   assert.throws(() => parseLinesResponse({ lines: [{ id: "x" }], activeLineId: null, maxLines: 32 }));
+});
+
+test("CP4 reader markup and styles pin sticky margin, inline Ideas row, fixed bookmark label, and r20 page-turn copy", () => {
+  assert.match(PLAY_STYLES, /\.play-ui \.turn-notes \{[^}]*align-self: stretch;/u);
+  assert.match(PLAY_STYLES, /\.play-ui \.turn-notes-inner \{ position: sticky; top: 22px; \}/u);
+  assert.ok(PLAY_STYLES.includes("padding: 16px var(--gutter) 64px"), "bottom padding on stream kept");
+  assert.match(PLAY_STYLES, /\.play-ui \.turn-meta-sep \{[^}]*margin-right: 6px;/u);
+  assert.match(PLAY_STYLES, /\.play-ui \.turn-meta-right \{[^}]*text-transform: none;/u);
+  assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(PLAY_STYLES), false, "no px font sizes in play styles");
+
+  const source = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.ok(source.includes('aria-label="Mark this moment"'), "bookmark accessible name is fixed");
+  assert.equal(
+    source.includes("aria-label={bm.marked"),
+    false,
+    "bookmark aria-label never switches to a command",
+  );
+
+  const pageBtnStart = source.indexOf('data-testid="turn-page-button"');
+  const pageBtnEnd = source.indexOf("</button>", pageBtnStart);
+  const pageBtnBlock = source.slice(pageBtnStart, pageBtnEnd);
+  assert.ok(
+    pageBtnBlock.includes('"Turn the page: a new story \u2192"'),
+    "story-end button uses r20 Turn the page wording",
+  );
+  assert.ok(pageBtnBlock.includes('"Turn the page \u2192"'), "chapter-end button keeps Turn the page arrow");
+  assert.equal(pageBtnBlock.includes("Next chapter"), false, "Next chapter wording removed");
+
+  const idx = (needle, from = 0) => {
+    const found = source.indexOf(needle, from);
+    assert.ok(found >= from && found !== -1, `found ${needle}`);
+    return found;
+  };
+  const composeRightAt = idx('className="compose-right"');
+  const lineChipAt = idx('data-testid="line-chip"');
+  const ideasAt = idx('data-testid="ideas"', composeRightAt);
+  const ideasToggleAt = idx('data-testid="ideas-toggle"', ideasAt);
+  const intentSwitchAt = idx('className="intent-switch"', composeRightAt);
+  const formAt = idx('id="tavola-action-form"', composeRightAt);
+  const ideasPanelAt = idx('id="tavola-ideas-panel"', formAt);
+  const composerTextAt = idx('data-testid="composer-text"', formAt);
+  assert.ok(lineChipAt < composeRightAt, "line chip is in Here & Now row before compose-right");
+  assert.ok(
+    composeRightAt < ideasAt &&
+      ideasAt < ideasToggleAt &&
+      ideasToggleAt < intentSwitchAt &&
+      intentSwitchAt < formAt &&
+      formAt < ideasPanelAt &&
+      ideasPanelAt < composerTextAt,
+    "Ideas summary sits in Here & Now row before Say/Do and panel renders above composer input",
+  );
+  const detailsEnd = source.indexOf("</details>", ideasAt);
+  assert.ok(detailsEnd > ideasToggleAt && detailsEnd < formAt, "Ideas details closes before the form panel");
+  assert.equal(
+    source.slice(ideasAt, detailsEnd).includes('className="ideas-panel"'),
+    false,
+    "panel div is not inside flex-row details",
+  );
+});
+
+test("History head moves await full campaign-detail refresh and select missing tip probes side-effect-free", () => {
+  const historySource = readFileSync(new URL("../src/client/views/history.tsx", import.meta.url), "utf8");
+  assert.ok(
+    historySource.includes("await onHeadMoved(result);"),
+    "History awaits onHeadMoved before announcing",
+  );
+
+  const playSource = readFileSync(new URL("../src/client/views/play.tsx", import.meta.url), "utf8");
+  const applyAt = playSource.indexOf("const applyHeadMoved = useCallback(");
+  assert.ok(applyAt >= 0, "applyHeadMoved present");
+  const applyEnd = playSource.indexOf("const applyCampaignWrite", applyAt);
+  const applyBlock = playSource.slice(applyAt, applyEnd);
+  assert.ok(
+    applyBlock.includes("await refreshDetail();"),
+    "applyHeadMoved awaits full campaign-detail refresh",
+  );
+  assert.ok(
+    applyBlock.includes("activeLineId: result.activeLineId"),
+    "applyHeadMoved also merges returned activeLineId",
+  );
+
+  const serviceSource = readFileSync(new URL("../src/server/service.ts", import.meta.url), "utf8");
+  const selectAt = serviceSource.indexOf("async handleSelectLine(");
+  const historyHandlerAt = serviceSource.indexOf("async handleGetHistory(", selectAt);
+  const selectBlock = serviceSource.slice(selectAt, historyHandlerAt);
+  assert.equal(
+    selectBlock.includes("loadTargetForHeadMoveInQueue("),
+    false,
+    "select never probes via side-effecting loadTargetForHeadMoveInQueue",
+  );
+  assert.equal(
+    selectBlock.includes("markProgressNodeLost("),
+    false,
+    "select never writes standalone lost markers before recovery",
+  );
+  assert.ok(
+    selectBlock.includes("if (!recovered.ok) return this.recoveryFailureResult(recovered);"),
+    "recovery failure propagated",
+  );
+  assert.ok(
+    selectBlock.includes("const freshRead = await this.store.readProgress(campaignId);"),
+    "re-reads after recovery",
+  );
 });

@@ -617,6 +617,171 @@ async function runCp4StoryLinesProof(ctx, page, captureOn) {
     "branch creation, line switch, and drawer reads made zero model calls",
   );
 
+  // 6. History head moves (reuse and create) refresh lines and activeLineId so
+  // Play chip, Lines drawer aria-current and membership, and rail all update
+  // without a page reload.
+  const verifyPlayLineUiAfterHistory = async ({
+    expectedLineId,
+    expectedLineName,
+    expectedLineCount,
+    label,
+  }) => {
+    await browserProof.openCampaignTab(page, "play");
+    await waitForCondition(
+      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+      15_000,
+      `${label}: live reader ready after switching from History to Play`,
+    );
+    const tp = element.locator('[data-testid="turn-page-button"]');
+    if ((await tp.count()) > 0 && (await tp.isVisible().catch(() => false))) {
+      await tp.click();
+    }
+    const chipAfter = element.locator('[data-testid="line-chip"]');
+    await chipAfter.waitFor({ state: "visible", timeout: 10_000 });
+    await waitForCondition(
+      async () => ((await chipAfter.textContent()) ?? "").includes(expectedLineName),
+      10_000,
+      `${label}: Play line chip shows updated line name ${expectedLineName}`,
+    );
+    await chipAfter.click();
+    await element.locator('[data-testid="lines-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="line-row"]').count()) === expectedLineCount,
+      10_000,
+      `${label}: Lines drawer membership matches stored line count ${expectedLineCount}`,
+    );
+    assert.equal(
+      await element
+        .locator(`[data-testid="line-row"][data-line-id="${expectedLineId}"]`)
+        .getAttribute("aria-current"),
+      "true",
+      `${label}: selected line row has aria-current true`,
+    );
+    assert.equal(
+      await element.locator('[data-testid="line-row"][aria-current="true"]').count(),
+      1,
+      `${label}: exactly one line row marked aria-current`,
+    );
+    await page.keyboard.press("Escape");
+    await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+
+    // Rail update: prior line's tip sits in Story 2 while current line sits in Story 1,
+    // so "Your other lines" on the rail lists the prior line name and not the active one.
+    const railTexts = await element
+      .locator('[data-testid="rail-other-lines"] [data-testid="rail-other-line"]')
+      .allTextContents();
+    assert.ok(
+      railTexts.some((text) => text.includes(priorLineBefore.name)),
+      `${label}: rail other-lines updated to show the inactive prior line (${JSON.stringify(railTexts)})`,
+    );
+    assert.ok(
+      railTexts.every((text) => !text.includes(expectedLineName)),
+      `${label}: active line is not listed under rail other-lines (${JSON.stringify(railTexts)})`,
+    );
+    return {
+      chipText: ((await chipAfter.textContent()) ?? "").trim(),
+      railOtherLines: railTexts,
+      drawerLineCount: expectedLineCount,
+      ariaCurrentVerified: true,
+    };
+  };
+
+  // Reuse: History branch move to the existing tip of "Platform side line".
+  await browserProof.openCampaignTab(page, "history");
+  const historyEntryReuse = element.locator(`[data-testid="history-entry-${branchTargetTurnId}"]`);
+  await historyEntryReuse.waitFor({ state: "attached", timeout: 15_000 });
+  await historyEntryReuse.click();
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="history-branch"]').count()) === 1 &&
+      (await element.locator('[data-testid="history-branch"]').isEnabled()),
+    15_000,
+    "History branch control enabled for existing line tip",
+  );
+  const reuseLinesCountBefore = detailAfterBranch.progress.lines.length;
+  await element.locator('[data-testid="history-branch"]').click();
+  await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === branchTargetTurnId &&
+      detail.progress?.activeLineId === newLineId &&
+      detail.progress?.lines?.length === reuseLinesCountBefore,
+    "History branch move to existing line tip reused that line",
+    20_000,
+  );
+  const historyReuseUi = await verifyPlayLineUiAfterHistory({
+    expectedLineId: newLineId,
+    expectedLineName: "Platform side line",
+    expectedLineCount: reuseLinesCountBefore,
+    label: "History line reuse",
+  });
+
+  // Create: History branch move to an earlier non-tip Story 1 Turn creates a new line.
+  await browserProof.openCampaignTab(page, "history");
+  const readerForNonTip = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader?tipTurnId=${encodeURIComponent(branchTargetTurnId)}`,
+  );
+  assert.equal(readerForNonTip.status, 200);
+  const currentTipIds = new Set(
+    (await readCampaignDetail(ctx, campaignId)).progress.lines.map((line) => line.tipTurnId),
+  );
+  const nonTipCandidates = readerForNonTip.json.turns.filter(
+    (turn) =>
+      !turn.chapterCard &&
+      turn.story?.number === 1 &&
+      turn.id !== branchTargetTurnId &&
+      !currentTipIds.has(turn.id),
+  );
+  assert.ok(nonTipCandidates.length > 0, "found a non-tip Story 1 ancestor for History line creation test");
+  const createTargetTurnId = nonTipCandidates[nonTipCandidates.length - 1].id;
+
+  const historyEntryCreate = element.locator(`[data-testid="history-entry-${createTargetTurnId}"]`);
+  await historyEntryCreate.waitFor({ state: "attached", timeout: 15_000 });
+  await historyEntryCreate.click();
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="history-branch"]').count()) === 1 &&
+      (await element.locator('[data-testid="history-branch"]').isEnabled()),
+    15_000,
+    "History branch control enabled for non-tip Turn",
+  );
+  await element.locator('[data-testid="history-branch"]').click();
+  const detailAfterHistoryCreate = await waitForCampaignDetail(
+    ctx,
+    campaignId,
+    (detail) =>
+      detail.progress?.headTurnId === createTargetTurnId &&
+      detail.progress?.lines?.length === reuseLinesCountBefore + 1,
+    "History branch move to non-tip Turn created one new line",
+    20_000,
+  );
+  const createdActiveLineId = detailAfterHistoryCreate.progress.activeLineId;
+  const createdActiveLine = detailAfterHistoryCreate.progress.lines.find(
+    (line) => line.id === createdActiveLineId,
+  );
+  assert.ok(createdActiveLine, "activeLineId after History create names the new line");
+  const historyCreateUi = await verifyPlayLineUiAfterHistory({
+    expectedLineId: createdActiveLineId,
+    expectedLineName: createdActiveLine.name,
+    expectedLineCount: reuseLinesCountBefore + 1,
+    label: "History line create",
+  });
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeCp4,
+    "History reuse and create head moves with refreshes made zero model calls",
+  );
+  const historyHeadMoves = {
+    reuse: historyReuseUi,
+    create: {
+      ...historyCreateUi,
+      createdLineName: createdActiveLine.name,
+      lineCountAfterCreate: reuseLinesCountBefore + 1,
+    },
+    noReloadRequired: true,
+  };
+
   // At desktop widths the margin notes column intentionally sits inside the
   // story stream's reserved right padding beyond article.turn's text box, so
   // measure horizontal containment on the document, host, and story scroller
@@ -692,6 +857,7 @@ async function runCp4StoryLinesProof(ctx, page, captureOn) {
       originalLineTipPreserved: true,
       selectOpenedOriginalTip: true,
     },
+    historyHeadMoves,
     linesMax: linesApi.json.maxLines,
     desktopOverflow: overflow,
     providerCallsDelta: provider.totalCalls() - callsBeforeCp4,

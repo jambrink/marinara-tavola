@@ -1666,3 +1666,236 @@ test("real client API functions parse real server line, head, reader, and bookma
     globalThis.fetch = originalFetch;
   }
 });
+
+test("select missing line tip writes all lost markers and tip repairs in one Progress update before optional selection", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: makeChat() } });
+  const created = await createCampaign(host);
+  const cid = created.campaign.id;
+  const pid = progressIdFor(cid);
+
+  // Case A: active line tip (also current head) lost two bodies deep -> exactly one combined recovery write, no selection write needed.
+  const opened = await openCampaign(host, cid);
+  const a = await commitAct(host, cid, "req-lost-a", opened.requestId, { kind: "do", text: "Anchor a" });
+  const lineB = await host.invoke("POST", `/campaigns/${cid}/lines`, {
+    name: "Active fragile",
+    fromTurnId: a.turnId,
+    expectedHeadRequestId: a.requestId,
+  });
+  assert.equal(lineB.status, 200);
+  const lineBId = lineB.body.lineId;
+  const c1 = await commitAct(host, cid, "req-lost-c1", a.requestId, { kind: "do", text: "Fragile c1" });
+  const c2 = await commitAct(host, cid, "req-lost-c2", c1.requestId, { kind: "do", text: "Fragile c2" });
+  assert.equal(progressData(host, cid).activeLineId, lineBId);
+  assert.equal(progressData(host, cid).headTurnId, c2.turnId);
+
+  for (const tid of [c2.turnId, c1.turnId]) {
+    const rec = host.documents.peek(tid);
+    assert.equal(await host.documents.store.remove("tavola", tid, rec.revision), true);
+  }
+
+  const updatePayloads = [];
+  host.documents.hooks.beforeUpdate = async (input) => {
+    if (input.id === pid) updatePayloads.push(structuredClone(input.data));
+  };
+  host.documents.resetCalls();
+  const resA = await host.invoke("POST", `/campaigns/${cid}/lines/${lineBId}/select`, {
+    expectedHeadRequestId: c2.requestId,
+  });
+  host.documents.hooks.beforeUpdate = null;
+
+  assert.equal(resA.status, 200, JSON.stringify(resA.body));
+  assert.equal(resA.body.status, "unchanged", "after tip repair head and active line already match tip");
+  assert.equal(resA.body.headTurnId, a.turnId);
+  assert.equal(
+    updatePayloads.length,
+    1,
+    `expected exactly one Progress update for combined recovery, got ${updatePayloads.length}`,
+  );
+  assert.equal(host.documents.calls.update, 1, "no other Progress or document updates");
+  assert.equal(progressData(host, cid).lines.find((l) => l.id === lineBId).tipTurnId, a.turnId);
+  assert.equal(progressData(host, cid).headTurnId, a.turnId);
+  assert.equal(progressData(host, cid).nodes.find((n) => n.turnId === c1.turnId).lost, true);
+  assert.equal(progressData(host, cid).nodes.find((n) => n.turnId === c2.turnId).lost, true);
+  const oneWrite = updatePayloads[0];
+  assert.ok(
+    oneWrite.turnLost.lostTurnIds.includes(c1.turnId) && oneWrite.turnLost.lostTurnIds.includes(c2.turnId),
+  );
+  assert.deepEqual(progressData(host, cid), oneWrite, "every change landed in that single write");
+  assertProgressValid(host, cid);
+
+  // Case B: inactive line tip missing -> one recovery write plus one selection-only write.
+  const host2 = await createHost(t, { "conn-1": { chat: makeChat() } });
+  const created2 = await createCampaign(host2);
+  const cid2 = created2.campaign.id;
+  const pid2 = progressIdFor(cid2);
+  const opened2 = await openCampaign(host2, cid2);
+  const mainAnchor = await commitAct(host2, cid2, "req-lost2-a", opened2.requestId, {
+    kind: "do",
+    text: "Main anchor",
+  });
+  const mainLineId = mainLine(host2, cid2).id;
+  const lineB2 = await host2.invoke("POST", `/campaigns/${cid2}/lines`, {
+    name: "Inactive fragile",
+    fromTurnId: mainAnchor.turnId,
+    expectedHeadRequestId: mainAnchor.requestId,
+  });
+  const lineB2Id = lineB2.body.lineId;
+  const d1 = await commitAct(host2, cid2, "req-lost2-d1", mainAnchor.requestId, {
+    kind: "do",
+    text: "Inactive tip d1",
+  });
+  const selMain = await host2.invoke("POST", `/campaigns/${cid2}/lines/${mainLineId}/select`, {
+    expectedHeadRequestId: d1.requestId,
+  });
+  assert.equal(selMain.status, 200);
+  assert.equal(progressData(host2, cid2).activeLineId, mainLineId);
+  assert.equal(progressData(host2, cid2).lines.find((l) => l.id === lineB2Id).tipTurnId, d1.turnId);
+
+  const recD1 = host2.documents.peek(d1.turnId);
+  assert.equal(await host2.documents.store.remove("tavola", d1.turnId, recD1.revision), true);
+
+  const payloads2 = [];
+  host2.documents.hooks.beforeUpdate = async (input) => {
+    if (input.id === pid2) payloads2.push(structuredClone(input.data));
+  };
+  host2.documents.resetCalls();
+  const resB = await host2.invoke("POST", `/campaigns/${cid2}/lines/${lineB2Id}/select`, {
+    expectedHeadRequestId: mainAnchor.requestId,
+  });
+  host2.documents.hooks.beforeUpdate = null;
+
+  assert.equal(resB.status, 200, JSON.stringify(resB.body));
+  assert.equal(resB.body.status, "moved");
+  assert.equal(resB.body.headTurnId, mainAnchor.turnId, "opens repaired tip at anchor");
+  assert.equal(
+    payloads2.length,
+    2,
+    `expected one recovery write and one selection write, got ${payloads2.length}`,
+  );
+  // First write is pure recovery: tip and lost markers repaired, head and activeLineId untouched.
+  assert.equal(payloads2[0].lines.find((l) => l.id === lineB2Id).tipTurnId, mainAnchor.turnId);
+  assert.equal(payloads2[0].nodes.find((n) => n.turnId === d1.turnId).lost, true);
+  assert.equal(payloads2[0].headTurnId, mainAnchor.turnId);
+  assert.equal(payloads2[0].activeLineId, mainLineId, "recovery write does not switch active line");
+  // Second write is selection only: lines and nodes unchanged from recovery payload.
+  assert.equal(payloads2[1].activeLineId, lineB2Id);
+  assert.equal(payloads2[1].headTurnId, mainAnchor.turnId);
+  assert.deepEqual(payloads2[1].lines, payloads2[0].lines, "selection write never rewrites lines");
+  assert.deepEqual(payloads2[1].nodes, payloads2[0].nodes, "selection write never changes lost markers");
+  assertProgressValid(host2, cid2);
+});
+
+test("select missing tip with unsupported Turn on another inactive line refuses unsupported with zero writes", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: makeChat() } });
+  const created = await createCampaign(host);
+  const cid = created.campaign.id;
+  const opened = await openCampaign(host, cid);
+  const a = await commitAct(host, cid, "req-sup-a", opened.requestId, { kind: "do", text: "Anchor" });
+  const mainLineId = mainLine(host, cid).id;
+
+  const bCreate = await host.invoke("POST", `/campaigns/${cid}/lines`, {
+    name: "Missing tip line",
+    fromTurnId: a.turnId,
+    expectedHeadRequestId: a.requestId,
+  });
+  const bLineId = bCreate.body.lineId;
+  const f1 = await commitAct(host, cid, "req-sup-f1", a.requestId, { kind: "do", text: "Tip to lose" });
+
+  const selMain1 = await host.invoke("POST", `/campaigns/${cid}/lines/${mainLineId}/select`, {
+    expectedHeadRequestId: f1.requestId,
+  });
+  assert.equal(selMain1.status, 200);
+
+  const cCreate = await host.invoke("POST", `/campaigns/${cid}/lines`, {
+    name: "Unsupported line",
+    fromTurnId: a.turnId,
+    expectedHeadRequestId: a.requestId,
+  });
+  assert.equal(cCreate.status, 200, JSON.stringify(cCreate.body));
+  const g1 = await commitAct(host, cid, "req-sup-g1", a.requestId, { kind: "do", text: "Unsupported child" });
+
+  // Return to Main so both B and C are inactive and head is healthy at a.
+  const selMain2 = await host.invoke("POST", `/campaigns/${cid}/lines/${mainLineId}/select`, {
+    expectedHeadRequestId: g1.requestId,
+  });
+  assert.equal(selMain2.status, 200);
+  assert.equal(progressData(host, cid).headTurnId, a.turnId);
+
+  // Selected line B tip body missing (not yet marked lost); inactive line C has an unsupported Turn body.
+  const recF1 = host.documents.peek(f1.turnId);
+  assert.equal(await host.documents.store.remove("tavola", f1.turnId, recF1.revision), true);
+  await seedStoredTurn(host, g1.turnId, (turn) => {
+    turn.schemaVersion = SAVE_VERSION - 1;
+  });
+
+  const progressBefore = structuredClone(progressData(host, cid));
+  host.documents.resetCalls();
+  const res = await host.invoke("POST", `/campaigns/${cid}/lines/${bLineId}/select`, {
+    expectedHeadRequestId: a.requestId,
+  });
+
+  assert.equal(res.status, 409, JSON.stringify(res.body));
+  assert.equal(
+    res.body.error,
+    ROUTE_ERROR_CODES.unsupported,
+    `expected unsupported, got ${JSON.stringify(res.body)}`,
+  );
+  assert.notEqual(res.body.error, ROUTE_ERROR_CODES.turnLost);
+  assert.equal(host.documents.calls.update, 0, "zero Progress updates before unsupported refusal");
+  assert.equal(host.documents.calls.create, 0, "zero document creates");
+  assert.equal(host.documents.calls.remove, 0, "zero document removes");
+  assert.deepEqual(progressData(host, cid), progressBefore, "stored Progress byte-for-byte unchanged");
+});
+
+test("select missing tip with recovery CAS conflict returns 409 conflict and never turn_lost or partial writes", async (t) => {
+  const host = await createHost(t, { "conn-1": { chat: makeChat() } });
+  const created = await createCampaign(host);
+  const cid = created.campaign.id;
+  const pid = progressIdFor(cid);
+  const opened = await openCampaign(host, cid);
+  const a = await commitAct(host, cid, "req-cas-c-a", opened.requestId, { kind: "do", text: "Anchor" });
+  const mainLineId = mainLine(host, cid).id;
+  const bCreate = await host.invoke("POST", `/campaigns/${cid}/lines`, {
+    name: "Cas conflict line",
+    fromTurnId: a.turnId,
+    expectedHeadRequestId: a.requestId,
+  });
+  const bLineId = bCreate.body.lineId;
+  const c = await commitAct(host, cid, "req-cas-c-c", a.requestId, { kind: "do", text: "Tip c" });
+  const selMain = await host.invoke("POST", `/campaigns/${cid}/lines/${mainLineId}/select`, {
+    expectedHeadRequestId: c.requestId,
+  });
+  assert.equal(selMain.status, 200);
+
+  const recC = host.documents.peek(c.turnId);
+  assert.equal(await host.documents.store.remove("tavola", c.turnId, recC.revision), true);
+  const progressBefore = structuredClone(progressData(host, cid));
+  const revisionBefore = host.documents.peek(pid).revision;
+
+  host.documents.resetCalls();
+  host.documents.faults.add({
+    op: "update",
+    mode: "null",
+    times: 10,
+    when: (input) => input.id === pid,
+  });
+
+  const res = await host.invoke("POST", `/campaigns/${cid}/lines/${bLineId}/select`, {
+    expectedHeadRequestId: a.requestId,
+  });
+
+  assert.equal(res.status, 409, JSON.stringify(res.body));
+  assert.equal(
+    res.body.error,
+    ROUTE_ERROR_CODES.conflict,
+    `expected conflict, got ${JSON.stringify(res.body)}`,
+  );
+  assert.notEqual(res.body.error, ROUTE_ERROR_CODES.turnLost);
+  const progressAttempts = host.documents.calls.callLog.filter(
+    (entry) => entry.op === "update" && entry.id === pid,
+  ).length;
+  assert.equal(progressAttempts, 3, `bounded three recovery CAS attempts, got ${progressAttempts}`);
+  assert.equal(host.documents.calls.update, 3, "selection CAS never attempted after failed recovery");
+  assert.equal(host.documents.peek(pid).revision, revisionBefore, "no Progress write landed");
+  assert.deepEqual(progressData(host, cid), progressBefore, "stored Progress unchanged after CAS misses");
+});

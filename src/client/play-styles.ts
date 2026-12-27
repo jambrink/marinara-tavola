@@ -280,7 +280,8 @@ export const PLAY_STYLES = `
   .play-ui .turn-meta.is-roll { border-bottom: 0; padding-bottom: 0; margin-bottom: 6px; }
   .play-ui .turn-meta.is-roll .turn-label { color: var(--amber); }
   .play-ui .turn-label { display: inline-flex; align-items: center; gap: 8px; }
-  .play-ui .turn-meta-right { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+  .play-ui .turn-meta-right { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; letter-spacing: .06em; text-transform: none; }
+  .play-ui .turn-meta-sep { color: var(--faint); margin-right: 6px; letter-spacing: .06em; text-transform: none; }
   .play-ui button.then-link {
     background: none; border: 0; padding: 4px 0; min-height: 28px; min-width: 0; border-radius: 3px;
     color: var(--muted); font: inherit; letter-spacing: .03em; text-transform: none;
@@ -347,13 +348,12 @@ export const PLAY_STYLES = `
   .play-ui button.presence-chip:hover { border-color: var(--amber-dark); background: var(--raised); }
   .play-ui .presence-static { border-color: var(--line); color: var(--muted); }
 
-  /* Margin "In this scene" + first-seen notes */
-  /* Margin flows with its turn (no sticky pinning under the dock and no nested
-     scroll trap). Bottom padding on .stream and .recap plus scroll-padding
-     clears the 30px dock fade so a normal wheel scroll exposes the last item
-     fully above the bar. */
-  .play-ui .turn-notes { grid-column: 3; justify-self: start; align-self: start; width: var(--notes-w); margin-left: 2rem; padding-top: 28px; font-family: var(--sans); }
-  .play-ui .turn-notes-inner { position: static; }
+  /* Margin "In this scene" + first-seen notes: r20 sticky-within-turn pair.
+     The outer grid item stretches with its turn while the inner block pins at
+     22px from the scroller top and leaves with the turn bottom. Bottom padding
+     and scroll-padding keep the last items reachable above the dock and fade. */
+  .play-ui .turn-notes { grid-column: 3; justify-self: start; align-self: stretch; width: var(--notes-w); margin-left: 2rem; padding-top: 28px; font-family: var(--sans); }
+  .play-ui .turn-notes-inner { position: sticky; top: 22px; }
   .play-ui .scene-note { margin: 0 0 18px; }
   .play-ui .scene-note-label { display: block; margin-bottom: 8px; color: var(--faint); font: 650 0.5294rem/1.3 var(--sans); letter-spacing: .16em; text-transform: uppercase; }
   .play-ui .scene-note-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -565,21 +565,25 @@ export const PLAY_STYLES = `
   .play-ui .intent-option.is-active { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 30%, transparent); }
   .play-ui .intent-option:has(input:disabled) { opacity: .6; cursor: not-allowed; }
 
-  .play-ui .ideas-box { margin: 0 0 4px; border: 0; }
+  /* Ideas button sits inline in the Here & Now row inside .compose-right next to
+     Say/Do (r20 placement). The open panel renders in normal flow above the
+     composer input inside the form. */
+  .play-ui .ideas-box { margin: 0; border: 0; }
   .play-ui summary.ideas-summary {
-    display: inline-flex; align-items: center; width: auto; min-height: 26px; padding: 2px 10px;
-    border: 1px solid var(--line-strong); border-radius: 4px; color: var(--muted); font: 600 0.6765rem/1 var(--sans); cursor: pointer; list-style: none;
+    display: inline-flex; align-items: center; justify-content: center; width: auto; min-height: 32px; padding: 0 11px;
+    border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--muted); font: 600 0.6765rem/1 var(--sans); cursor: pointer; list-style: none;
   }
   .play-ui .ideas-summary::-webkit-details-marker { display: none; }
-  .play-ui .ideas-summary:hover, .play-ui .ideas-box[open] .ideas-summary { color: var(--amber-bright); border-color: var(--amber-dark); }
-  .play-ui .ideas-panel { margin: 2px 0 0; padding: 0; border-top: 0; border-bottom: 0; }
-  .play-ui .ideas-head { margin: 0 0 4px; font: 0.6765rem/1.4 var(--sans); color: var(--faint); }
-  .play-ui .ideas-list { list-style: none; margin: 0; padding: 0; max-height: 168px; overflow-y: auto; overflow-x: hidden; }
+  .play-ui .ideas-summary:hover { border-color: var(--amber-dark); color: var(--ink); }
+  .play-ui .ideas-box[open] .ideas-summary { color: var(--amber-bright); border-color: var(--amber-dark); background: color-mix(in srgb, var(--amber) 6%, transparent); }
+  .play-ui .ideas-panel { margin: 0 0 8px; padding: 0; border: 0; }
+  .play-ui .ideas-head { margin: 0 0 4px; font: 0.6471rem/1.5 var(--sans); color: var(--faint); }
+  .play-ui .ideas-list { list-style: none; margin: 0; padding: 0; max-height: 178px; overflow-y: auto; overflow-x: hidden; }
   .play-ui .ideas-list li { border-bottom: 1px solid var(--line); }
   .play-ui .ideas-list li:last-child { border-bottom: 0; }
   .play-ui button.idea-btn {
-    display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; width: 100%; text-align: left;
-    background: none; border: 0; padding: 7px 4px; min-height: 36px; color: var(--prose); font: 0.8235rem/1.45 var(--serif);
+    display: grid; grid-template-columns: 2rem minmax(0, 1fr); align-items: baseline; gap: 6px 10px; width: 100%; text-align: left;
+    background: none; border: 0; padding: 8px 4px; min-height: 40px; color: var(--prose); font: 0.8824rem/1.45 var(--serif);
   }
   .play-ui button.idea-btn:hover { background: color-mix(in srgb, var(--amber) 8%, transparent); color: var(--ink); }
   .play-ui .idea-kind { font: 650 0.5882rem/1.5 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--amber); }
@@ -599,8 +603,8 @@ export const PLAY_STYLES = `
   .play-ui textarea.action-input:focus { border-left-color: var(--amber); background: var(--panel); }
   .play-ui .action-input::placeholder { color: var(--faint); }
   .play-ui button.compose-send { min-width: 88px; min-height: 46px; padding: 0 18px; font-size: 0.8235rem; }
-  .play-ui .compose-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 4px; }
-  .play-ui .key-hint { color: var(--faint); font-size: 0.6471rem; }
+  .play-ui .compose-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 4px; min-height: 0; }
+  .play-ui .key-hint { color: var(--faint); font-size: 0.6471rem; line-height: 1.3; }
   .play-ui .composer-blocked-line { margin: 0; color: var(--muted); font: 0.7059rem/1.4 var(--sans); }
 
   .play-ui .page-bar { padding: 4px 0 2px; }
@@ -826,7 +830,7 @@ export const PLAY_STYLES = `
     .play-ui .hn-open { display: none; }
     .play-ui .compose-line { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
     .play-ui .ideas-list { max-height: 88px; }
-    .play-ui .ideas-panel { margin-top: 2px; padding: 0; }
+    .play-ui .ideas-panel { margin: 0 0 6px; padding: 0; }
     .play-ui button.idea-btn { padding: 5px 4px; min-height: 32px; }
     .play-ui textarea.action-input { min-height: 48px; font-size: 0.9412rem; }
     .play-ui button.compose-send { min-width: 76px; min-height: 48px; padding: 0 12px; }
@@ -851,9 +855,11 @@ export const PLAY_STYLES = `
     .play-ui button.camp-tab { padding: 3px 6px; font-size: 0.6471rem; }
     .play-ui .mast-actions .mast-btn { padding: 0 8px; }
     .play-ui .intent-option { padding: 2px 8px; }
+    .play-ui .compose-right { gap: 6px; }
+    .play-ui summary.ideas-summary { padding: 0 8px; }
     .play-ui .key-hint { display: none; }
     .play-ui button.line-chip.is-main { display: none; }
-    .play-ui button.line-chip:not(.is-main) { padding: 3px 6px; }
+    .play-ui button.line-chip:not(.is-main) { padding: 3px 6px; max-width: 7.5rem; }
   }
 
   /* While a check is pending, the blocked write box stays mounted (disabled) but collapses
@@ -909,7 +915,7 @@ export const PLAY_STYLES = `
   @media (forced-colors: active) {
     .play-ui button, .play-ui .btn, .play-ui .check-inline, .play-ui .turn-main, .play-ui .scene-head,
     .play-ui .drawer, .play-ui .art-lightbox, .play-ui .chip, .play-ui .seg, .play-ui .intent-switch,
-    .play-ui textarea.action-input, .play-ui .composer-region {
+    .play-ui summary.ideas-summary, .play-ui textarea.action-input, .play-ui .composer-region {
       border-color: ButtonText;
     }
     .play-ui .btn.primary, .play-ui button.camp-tab[aria-pressed="true"] {

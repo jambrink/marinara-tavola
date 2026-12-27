@@ -253,7 +253,7 @@ Records sets `threadId` on a new quest for the thread it serves. If a quest crea
 
 ### Ideas
 
-The Records step can offer 0 to 3 **Ideas**. The **Ideas** control starts collapsed. Select it to show the chips. An Idea chip fills the Say or Do composer for review. It does not send the action. Records accepts object Ideas and plain text that starts with `Say:` or `Do:`. A plain-text Idea with an invalid prefix or no text is dropped with a notice.
+The Records step can offer 0 to 3 **Ideas**. The **Ideas** button sits inline in the bar above the composer, next to **Say** and **Do**, and starts collapsed. Select it to show the list above the action box. An Idea fills the Say or Do composer for review. It does not send the action. Records accepts object Ideas and plain text that starts with `Say:` or `Do:`. A plain-text Idea with an invalid prefix or no text is dropped with a notice.
 
 An act that pauses for a check has no Ideas. Resolve the check with Roll or Back off first. Instant acts, Roll Turns, and Back off Turns can show Ideas.
 
@@ -330,7 +330,7 @@ A campaign starts on **Main line**. Each stored line has a name, a fork turn, an
 
 ### Bookmarks
 
-Each turn's label row has a bookmark button (**Mark this moment**). Select it to bookmark that turn. Select it again to remove the bookmark.
+Each turn's label row has a bookmark button. Its accessible name is always **Mark this moment**, and screen readers announce whether it is pressed (bookmarked). Select it to bookmark that turn. Select it again to remove the bookmark.
 
 - **Marked** in the dock footer lists the bookmarked turns on your current line's chain up to the page you are reading. Opening **Marked** loads older pages on that chain if needed. Selecting a marked item opens its chapter page and scrolls to that turn without moving the head or creating a line.
 - A bookmark belongs to the exact Turn. A regenerated version starts unmarked. Bookmarks stay with their Turn across versions, lines, and save points.
@@ -394,7 +394,7 @@ On chapter end:
 - Tavola tries to add a save point named `Chapter N`. If the save-point list is full or the save conflicts, the turn still commits and a notice says the chapter save point was not saved.
 - History marks the chapter end on the turn.
 
-Play groups turns into chapter pages. The rail lists **Story N** and **Chapter M** and only shows chapters up to the page on screen. On the live page right after a chapter closes, the chapter card shows its stored title, recaps, and choice, and the composer stays hidden until you select **Turn the page →** (**Next chapter** on a story end card). Turning the page only happens on your screen and makes no model call or save. Opening an earlier chapter from the rail shows **An earlier page** with its stored chapter card and no composer. **← Earlier**, **Next →**, and **Back to where I was** move only your view. They never move the campaign head or create a line. **Branch from this page** on an earlier page starts a new named line at that page's last turn.
+Play groups turns into chapter pages. The rail lists **Story N** and **Chapter M** and only shows chapters up to the page on screen. On the live page right after a chapter closes, the chapter card shows its stored title, recaps, and choice, and the composer stays hidden until you select **Turn the page →** (**Turn the page: a new story →** on a story end card). Turning the page only happens on your screen and makes no model call or save. Opening an earlier chapter from the rail shows **An earlier page** with its stored chapter card and no composer. **← Earlier**, **Next →**, and **Back to where I was** move only your view. They never move the campaign head or create a line. **Branch from this page** on an earlier page starts a new named line at that page's last turn.
 
 On the next fresh act, one chapter Replan runs on the Planning connection with the closing turn prose and recap, the NPCs present in the chapter, the what-people-know section, the absent-people section, the story phase line, and the choices you made so far in this story. The phase line says how many chapters the story has and whether this is the final chapter. It sets new thread casts, selects a new main thread, may reuse an in-play side thread at `open`, revises or drops sides, and adds one new pressure. A thread id that does not name an in-play side thread is ignored with a hidden GM notice, and the first thread becomes a new main with a new id. The chapter starts at `open` with a fresh stage clock. Missing pressure leaves the chapter with no new pressure and shows a notice.
 

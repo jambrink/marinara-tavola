@@ -56,7 +56,7 @@ import {
 import { REQUEST_ID_PATTERN, isValidJobId, sha256Hex } from "./identity.ts";
 import { JobManager, type JobManagerOptions } from "./jobs.ts";
 import { CampaignQueue } from "./queue.ts";
-import { recoverCampaignProgress, scheduleClearInflight } from "./recovery.ts";
+import { recoverCampaignProgress, scheduleClearInflight, type RecoveryOutcome } from "./recovery.ts";
 import { PACKAGE_ID, TavolaDocumentStore, worstUnsupportedCampaignReason } from "./store.ts";
 import {
   TurnPipeline,
@@ -1266,6 +1266,15 @@ export class TavolaService {
     };
   }
 
+  private recoveryFailureResult(outcome: Extract<RecoveryOutcome, { ok: false }>): RouteResult {
+    if (outcome.reason === "unsupported") return unsupportedCampaign(outcome.kind);
+    if (outcome.reason === "invalid_progress") return this.progressStoredInvalidResult();
+    return {
+      status: 409,
+      body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
+    };
+  }
+
   // Runs inside the campaign queue. Applies campaign write guards, first-touch
   // and loss recovery (so line tips are repaired before any move), and the
   // expectedHeadRequestId compare-and-swap check. Makes no writes on a healthy
@@ -1301,21 +1310,7 @@ export class TavolaService {
     let progressRecord = progressRead.record;
     if (progress && (progress.inflight !== null || progress.nodes.some((node) => node.lost === true))) {
       const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
-      if (!recovered.ok) {
-        if (recovered.reason === "unsupported") {
-          return { ok: false, result: unsupportedCampaign(recovered.kind) };
-        }
-        if (recovered.reason === "invalid_progress") {
-          return { ok: false, result: this.progressStoredInvalidResult() };
-        }
-        return {
-          ok: false,
-          result: {
-            status: 409,
-            body: { error: ROUTE_ERROR_CODES.conflict, message: "The campaign changed. Try again." },
-          },
-        };
-      }
+      if (!recovered.ok) return { ok: false, result: this.recoveryFailureResult(recovered) };
       progress = recovered.progress;
       progressRecord = recovered.record;
     }
@@ -1675,79 +1670,77 @@ export class TavolaService {
     return this.queue.run(campaignId, async () => {
       const prep = await this.prepareHeadMoveInQueue(campaignId, validation.expectedHeadRequestId, "branch");
       if (!prep.ok) return prep.result;
-      const { campaign, progressRecord: initialRecord, progress: initialProgress } = prep;
-      if (!initialProgress) return this.headConflictNullResult();
-      const initialHeadNode = prep.headNode;
+      const { campaign } = prep;
+      let progress = prep.progress;
+      let record = prep.progressRecord;
+      if (!progress || !record) return this.headConflictNullResult();
 
-      type LineAttempt =
+      // Side-effect-free tip probe: never writes a standalone lost marker.
+      // Any missing or lost-marked tip goes through one atomic recovery first
+      // so lost markers and line-tip repairs land in a single Progress write.
+      type ProbeResult =
         | {
             ok: true;
-            progress: Progress;
-            record: CapabilityDocumentRecord;
+            needsRecovery: false;
             line: ProgressLine;
             targetNode: ProgressNode;
             targetTurn: TurnDocument;
           }
+        | { ok: true; needsRecovery: true }
         | { ok: false; result: RouteResult };
 
-      const attempt = async (
-        progress: Progress,
-        record: CapabilityDocumentRecord,
-        headNode: ProgressNode | null,
-      ): Promise<LineAttempt> => {
-        const line = progress.lines.find((entry) => entry.id === lineId);
+      const probe = async (currentProgress: Progress): Promise<ProbeResult> => {
+        const line = currentProgress.lines.find((entry) => entry.id === lineId);
         if (!line) {
           return {
             ok: false,
             result: { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Line not found." } },
           };
         }
-        const targetNode = progress.nodes.find((entry) => entry.turnId === line.tipTurnId);
-        if (!targetNode) {
+        const targetNode = currentProgress.nodes.find((entry) => entry.turnId === line.tipTurnId);
+        if (!targetNode || targetNode.lost === true) return { ok: true, needsRecovery: true };
+        const targetRead = await this.store.readTurn(targetNode.turnId);
+        if (!targetRead.ok) {
+          if (targetRead.reason === "not_found") return { ok: true, needsRecovery: true };
+          return { ok: false, result: unsupportedCampaign(targetRead.reason) };
+        }
+        if (targetRead.turn.campaignId !== campaignId) {
           return {
             ok: false,
             result: {
-              status: 409,
-              body: { error: ROUTE_ERROR_CODES.turnLost, message: "The line tip is missing." },
+              status: 500,
+              body: {
+                error: ROUTE_ERROR_CODES.storedInvalid,
+                message: "The stored turn document is not valid.",
+              },
             },
           };
         }
-        const targetCheck = await this.loadTargetForHeadMoveInQueue(
-          campaign,
-          progress,
-          record,
-          headNode,
-          targetNode,
-        );
-        if (!targetCheck.ok) return targetCheck;
-        return {
-          ok: true,
-          progress,
-          record,
-          line,
-          targetNode,
-          targetTurn: targetCheck.targetTurn,
-        };
+        return { ok: true, needsRecovery: false, line, targetNode, targetTurn: targetRead.turn };
       };
 
       // Selecting a line opens its stored tip. It never creates a line and
-      // never rewrites any healthy tip, so it works at the line cap too. If
-      // the tip body was lost, recovery moves the tip to its nearest loadable
-      // ancestor first and that repaired tip opens.
-      let result = await attempt(initialProgress, initialRecord, initialHeadNode);
-      if (!result.ok && (result.result.body as { error?: string }).error === ROUTE_ERROR_CODES.turnLost) {
+      // never rewrites any healthy tip, so it works at the line cap too.
+      let probed = await probe(progress);
+      if (!probed.ok) return probed.result;
+      if (probed.needsRecovery) {
         const recovered = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
-        if (recovered.ok && recovered.progress && recovered.record) {
-          const nextHeadNode =
-            recovered.progress.headTurnId !== null
-              ? (recovered.progress.nodes.find((entry) => entry.turnId === recovered.progress?.headTurnId) ??
-                initialHeadNode)
-              : null;
-          result = await attempt(recovered.progress, recovered.record, nextHeadNode);
+        if (!recovered.ok) return this.recoveryFailureResult(recovered);
+        const freshRead = await this.store.readProgress(campaignId);
+        if (!freshRead.ok) return unsupportedCampaign(freshRead.reason);
+        if (!freshRead.progress || !freshRead.record) return this.progressStoredInvalidResult();
+        progress = freshRead.progress;
+        record = freshRead.record;
+        probed = await probe(progress);
+        if (!probed.ok) return probed.result;
+        if (probed.needsRecovery) {
+          return {
+            status: 409,
+            body: { error: ROUTE_ERROR_CODES.turnLost, message: "The line tip was lost." },
+          };
         }
       }
-      if (!result.ok) return result.result;
-      const { progress, record, line, targetNode, targetTurn } = result;
+      const { line, targetNode, targetTurn } = probed;
       const unchanged = progress.activeLineId === line.id && progress.headTurnId === line.tipTurnId;
       if (unchanged) {
         return {

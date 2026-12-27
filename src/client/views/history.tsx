@@ -125,7 +125,7 @@ export function HistoryView({
   onStartRegenerate: (targetTurnId: string) => void;
   onRetryRegenerate: (targetTurnId: string) => void;
   onCheckAgainRegenerate: () => void;
-  onHeadMoved: (result: HeadMoveResponse) => void;
+  onHeadMoved: (result: HeadMoveResponse) => void | Promise<void>;
   onRefreshHead: () => Promise<unknown>;
   onCampaignUpdated: (response: CampaignWriteResponse) => void;
   onOpenCorrection?: () => void;
@@ -418,7 +418,7 @@ export function HistoryView({
         selectedTurnIdRef.current = movedTurnId;
         setSelectedTurnId(movedTurnId);
       }
-      onHeadMoved(result);
+      await onHeadMoved(result);
       onAnnounce(result.status === "moved" ? `Head moved. ${label}.` : "Already at that turn.");
     } catch (error: unknown) {
       const mapped = toMappedError(error);

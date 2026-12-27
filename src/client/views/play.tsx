@@ -344,24 +344,31 @@ export function PlayView({
     }
   }, [campaignId]);
 
-  const applyHeadMoved = useCallback((result: HeadMoveResponse) => {
-    setDetail((previous) => {
-      if (!previous) return previous;
-      return {
-        ...previous,
-        progress: previous.progress
-          ? {
-              ...previous.progress,
-              headTurnId: result.headTurnId,
-              headRequestId: result.headRequestId,
-            }
-          : previous.progress,
-        headTurn: result.headTurn,
-      };
-    });
-    setRegenerateOutcome(null);
-    setHistoryEpoch((value) => value + 1);
-  }, []);
+  // After a History head move, merge the returned head/active line at once and
+  // then await a full campaign-detail refresh so lines and activeLineId are
+  // authoritative before Play renders its chip, drawer, and rail.
+  const applyHeadMoved = useCallback(
+    async (result: HeadMoveResponse): Promise<void> => {
+      setDetail((previous) => {
+        if (!previous) return previous;
+        return {
+          ...previous,
+          progress: previous.progress
+            ? {
+                ...previous.progress,
+                headTurnId: result.headTurnId,
+                headRequestId: result.headRequestId,
+                ...(result.activeLineId !== undefined ? { activeLineId: result.activeLineId } : {}),
+              }
+            : previous.progress,
+          headTurn: result.headTurn,
+        };
+      });
+      setRegenerateOutcome(null);
+      await refreshDetail();
+    },
+    [refreshDetail],
+  );
 
   const applyCampaignWrite = useCallback((response: CampaignWriteResponse) => {
     setDetail((previous) =>

@@ -1437,8 +1437,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   type="button"
                   className="ti-btn ti-mark"
                   aria-pressed={bm.marked}
-                  aria-label={bm.marked ? "Marked. Remove the mark" : "Mark this moment"}
-                  title={bm.marked ? "Marked. Remove the mark" : "Mark this moment"}
+                  aria-label="Mark this moment"
+                  title="Mark this moment"
                   data-testid="turn-bookmark"
                   data-turn-id={turn.id}
                   disabled={bookmarkBusyIds.has(turn.id)}
@@ -2189,13 +2189,16 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                   ...previous,
                                   [closingTurnId]: true,
                                 }));
+                                if (isPhoneLayout) setPhoneDockOpen(true);
                                 onAnnounce("Turned the page. Write your next action to continue.");
                                 requestAnimationFrame(() => {
                                   textareaRef.current?.focus({ preventScroll: true });
                                 });
                               }}
                             >
-                              {currentPage.chapterCard.storyEnd ? "Next chapter" : "Turn the page →"}
+                              {currentPage.chapterCard.storyEnd
+                                ? "Turn the page: a new story →"
+                                : "Turn the page →"}
                             </button>
                           ) : null}
                         </section>
@@ -2515,6 +2518,22 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         </button>
 
                         <div className="compose-right">
+                          {showIdeas ? (
+                            <details className="ideas-box" data-testid="ideas" open={ideasOpen}>
+                              <summary
+                                data-testid="ideas-toggle"
+                                className="ideas-summary"
+                                aria-controls="tavola-ideas-panel"
+                                title="Ideas from the GM fill the box; nothing is sent"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  setIdeasOpen((value) => !value);
+                                }}
+                              >
+                                Ideas
+                              </summary>
+                            </details>
+                          ) : null}
                           <div className="intent-switch" role="group" aria-label="Kind of move">
                             <label className={`intent-option${composer.kind === "say" ? " is-active" : ""}`}>
                               <input
@@ -2574,47 +2593,35 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           Your action
                         </span>
 
-                        {showIdeas ? (
-                          <details className="ideas-box" data-testid="ideas" open={ideasOpen}>
-                            <summary
-                              data-testid="ideas-toggle"
-                              className="ideas-summary"
-                              onClick={(event) => {
-                                event.preventDefault();
-                                setIdeasOpen((value) => !value);
-                              }}
-                            >
-                              Ideas
-                            </summary>
-                            <div className="ideas-panel">
-                              <p className="ideas-head">
-                                Ideas from the GM. Choosing one fills the box; nothing is sent.
+                        {showIdeas && ideasOpen ? (
+                          <div className="ideas-panel" id="tavola-ideas-panel">
+                            <p className="ideas-head">
+                              Ideas from the GM. Choosing one fills the box; nothing is sent.
+                            </p>
+                            {headIdeas.length > 0 ? (
+                              <ul className="ideas-list" data-testid="ideas-list">
+                                {headIdeas.map((suggestion, index) => (
+                                  <li key={index}>
+                                    <button
+                                      type="button"
+                                      className="idea-btn"
+                                      data-testid={`idea-${index}`}
+                                      data-choice-kind={suggestion.kind}
+                                      disabled={composerLocked || !liveActionReady}
+                                      onClick={() => onFillChoice(suggestion)}
+                                    >
+                                      <span className="idea-kind">{choiceKindLabel(suggestion.kind)}</span>
+                                      <span>{suggestion.text}</span>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="idea-empty" data-testid="ideas-empty">
+                                No ideas were offered.
                               </p>
-                              {headIdeas.length > 0 ? (
-                                <ul className="ideas-list" data-testid="ideas-list">
-                                  {headIdeas.map((suggestion, index) => (
-                                    <li key={index}>
-                                      <button
-                                        type="button"
-                                        className="idea-btn"
-                                        data-testid={`idea-${index}`}
-                                        data-choice-kind={suggestion.kind}
-                                        disabled={composerLocked || !liveActionReady}
-                                        onClick={() => onFillChoice(suggestion)}
-                                      >
-                                        <span className="idea-kind">{choiceKindLabel(suggestion.kind)}</span>{" "}
-                                        <span>{suggestion.text}</span>
-                                      </button>
-                                    </li>
-                                  ))}
-                                </ul>
-                              ) : (
-                                <p className="idea-empty" data-testid="ideas-empty">
-                                  No ideas were offered.
-                                </p>
-                              )}
-                            </div>
-                          </details>
+                            )}
+                          </div>
                         ) : null}
 
                         {liveActionReady ? actOutcomeElement : null}
