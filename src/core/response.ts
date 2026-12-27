@@ -1307,6 +1307,7 @@ function parseScene(
   context: RecordsValidationContext,
   norm: Normalizer,
   npcChanges: ValidatedChanges["npcs"],
+  claimedCreateRefs: ReadonlySet<string>,
 ): ValidatedSceneChange {
   // Narrow same-reply fallbacks for scene.present entries that standard
   // resolution would otherwise drop. Existing npc:N and prebound new:npc:N refs
@@ -1323,6 +1324,7 @@ function parseScene(
       return creates.length === 1 ? targetId : null;
     }
     if (LOCAL_REF_PATTERNS.npc.test(ref)) {
+      if (claimedCreateRefs.has(ref)) return null;
       const updateTargets = new Set<string>();
       for (const op of npcChanges) {
         if (op.op !== "update" || !NPC_ID_PATTERN.test(op.id)) continue;
@@ -1619,6 +1621,22 @@ function questCreateCandidate(raw: unknown): boolean {
     if (typeof raw.stakes !== "string" || raw.stakes.trim().length === 0) return false;
   }
   return true;
+}
+
+// Every local ref claimed by a raw NPC create in this reply, including creates
+// later dropped as invalid, duplicate, or over a slot limit. A claimed ref is
+// never an unambiguous reference to a single updated NPC.
+function collectClaimedNpcCreateRefs(rawList: unknown): ReadonlySet<string> {
+  const refs = new Set<string>();
+  if (!Array.isArray(rawList)) return refs;
+  for (const raw of rawList) {
+    if (!isPlainObject(raw)) continue;
+    if (normalizeOp(raw.op) !== "create" && implicitOpFor("npc", raw) !== "create") continue;
+    if (typeof raw.ref !== "string") continue;
+    const ref = raw.ref.trim();
+    if (LOCAL_REF_PATTERNS.npc.test(ref)) refs.add(ref);
+  }
+  return refs;
 }
 
 function collectDuplicateRefs(rawList: readonly ValidationSlot[], kind: "npc" | "quest"): Set<string> {
@@ -1949,7 +1967,14 @@ export function validateRecordsResponse(
       stores.quest.threadIds,
     ),
   };
-  changes.scene = parseScene(input.scene, stores, context, norm, changes.npcs);
+  changes.scene = parseScene(
+    input.scene,
+    stores,
+    context,
+    norm,
+    changes.npcs,
+    collectClaimedNpcCreateRefs(input.npcs),
+  );
   return {
     ok: true,
     value: {

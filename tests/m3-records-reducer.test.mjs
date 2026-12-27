@@ -4835,3 +4835,135 @@ test("scene.present resolves unambiguous same-reply aliases and guards collision
   const alreadyPresent = run(["player", "npc:5", "new:npc:7"], [updateNpc("npc:5", "Again.")], "already");
   assert.deepEqual(alreadyPresent.reduced.snapshot.scene.presentIds, ["player", "npc:5"]);
 });
+
+test("scene.present reverse alias refuses refs claimed by any raw create and never auto-adds creates", () => {
+  const presentParent = () => {
+    const parent = baseParent();
+    parent.counters.npc = 5;
+    parent.npcs = [
+      { id: "npc:1", name: "Harbor Clerk", knownToPlayer: true, status: "active" },
+      { id: "npc:5", name: "Lamp Holder", knownToPlayer: true, status: "active" },
+    ];
+    parent.scene = { location: "Dock", presentIds: ["player"] };
+    return parent;
+  };
+  const updateNpc = (id, summary) => ({ op: "update", id, changes: { summary } });
+  const run = (present, npcs, label, omitPresent = false) =>
+    reduceActRaw(
+      presentParent(),
+      records({
+        scene: omitPresent ? { location: "Dock" } : { location: "Dock", present },
+        npcs,
+      }),
+      { probeId: `req-${label}` },
+    );
+  const expectRefDropped = (result, index) => {
+    assert.deepEqual(result.validation.value.changes.scene.present, ["player"]);
+    assert.deepEqual(result.reduced.snapshot.scene.presentIds, ["player"]);
+    const path = `records.scene.present[${index}]`;
+    assert.ok(
+      result.reduced.notices.some(
+        (notice) =>
+          notice.path === path &&
+          notice.code === "records_item_dropped" &&
+          notice.message === "An unknown present reference was removed.",
+      ),
+      JSON.stringify(result.reduced.notices),
+    );
+    assert.equal(
+      result.reduced.notices.some(
+        (notice) => notice.path === path && notice.code === "records_item_normalized",
+      ),
+      false,
+    );
+    assert.equal(validateWorldSnapshot(result.reduced.snapshot).ok, true);
+  };
+
+  // Invalid create claiming new:npc:1 + one update to npc:5: present ref drops, never maps to npc:5.
+  for (const [label, invalidCreate] of [
+    ["invalid-missing-known", { op: "create", ref: "new:npc:1", name: "Unflagged" }],
+    ["invalid-empty-name", { op: "create", ref: "new:npc:1", name: "", knownToPlayer: true }],
+    ["invalid-implicit-op", { ref: "new:npc:1", name: "", knownToPlayer: true }],
+  ]) {
+    const result = run(
+      ["player", "new:npc:1"],
+      [invalidCreate, updateNpc("npc:5", "Braces in the doorway.")],
+      label,
+    );
+    expectRefDropped(result, 1);
+    assert.equal(result.reduced.snapshot.npcs.length, 2, "invalid create stays dropped");
+  }
+
+  // Duplicate creates claiming new:npc:1 + one update to npc:5: present ref drops, never maps to npc:5.
+  const duplicateClaim = run(
+    ["player", "new:npc:1"],
+    [
+      { op: "create", ref: "new:npc:1", name: "First Claim", knownToPlayer: true },
+      { op: "create", ref: " new:npc:1 ", name: "Second Claim", knownToPlayer: true },
+      updateNpc("npc:5", "Braces in the doorway."),
+    ],
+    "dup-claim",
+  );
+  expectRefDropped(duplicateClaim, 1);
+  assert.equal(duplicateClaim.reduced.snapshot.npcs.length, 2, "both duplicate creates dropped");
+
+  // Over-cap raw create beyond npcSlots also claims its ref and blocks the reverse fallback.
+  const overCapClaim = run(
+    ["player", "new:npc:1"],
+    [
+      updateNpc("npc:5", "A."),
+      updateNpc("npc:5", "B."),
+      updateNpc("npc:5", "C."),
+      updateNpc("npc:5", "D."),
+      { op: "create", ref: "new:npc:1", name: "Over Cap", knownToPlayer: true },
+    ],
+    "over-cap-claim",
+  );
+  expectRefDropped(overCapClaim, 1);
+
+  // Valid create still resolves by its own new:npc:N ref even with an update present,
+  // and an anticipated npc:N forward alias still resolves through its prebound create.
+  const validWithUpdate = run(
+    ["player", "new:npc:1"],
+    [
+      { op: "create", ref: "new:npc:1", name: "Newcomer", knownToPlayer: true },
+      updateNpc("npc:5", "Updated holder."),
+    ],
+    "valid-plus-update",
+  );
+  assert.deepEqual(validWithUpdate.reduced.snapshot.scene.presentIds, ["player", "npc:6"]);
+  assert.equal(validWithUpdate.reduced.snapshot.scene.presentIds.includes("npc:5"), false);
+
+  const forwardAnticipated = run(
+    ["player", "npc:8"],
+    [
+      { op: "create", ref: "new:npc:8", name: "Dock Worker", knownToPlayer: true },
+      updateNpc("npc:5", "Also here."),
+    ],
+    "forward-with-update",
+  );
+  assert.deepEqual(forwardAnticipated.reduced.snapshot.scene.presentIds, ["player", "npc:6"]);
+
+  // Created and updated NPCs are never auto-added when omitted from present.
+  const omitted = run(
+    ["player"],
+    [
+      { op: "create", ref: "new:npc:1", name: "Newcomer", knownToPlayer: true },
+      updateNpc("npc:5", "Offscreen update."),
+    ],
+    "no-autoad",
+  );
+  assert.deepEqual(omitted.reduced.snapshot.scene.presentIds, ["player"]);
+  assert.equal(
+    omitted.reduced.snapshot.npcs.some((npc) => npc.id === "npc:6"),
+    true,
+  );
+
+  const omittedField = run(
+    [],
+    [{ op: "create", ref: "new:npc:1", name: "Newcomer", knownToPlayer: true }],
+    "no-autoad-omit",
+    true,
+  );
+  assert.deepEqual(omittedField.reduced.snapshot.scene.presentIds, ["player"]);
+});
