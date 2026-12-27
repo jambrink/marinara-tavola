@@ -33,7 +33,7 @@ This beta updates Narrator and Records prompts for character knowledge, narratio
 - On a Say act, Play and History show your words as a quoted first line above the prose unless the prose already delivers them. Code computes this at render time from the stored action text and prose. Nothing new is stored on the Turn, there is no `sayCovered` field, and save version stays 15.
 - The rule normalizes case, compatibility forms, and punctuation into word tokens. It never hides a line with fewer than 4 tokens or fewer than 2 non-function tokens. A window match needs a prose span of the line's token count plus 2 tokens. That span must hold at least 80% of the line's tokens in order. It must also hold at least 2 of the line's non-function tokens in order. An exact match needs one exact run of at least 7 tokens with at least 2 non-function tokens in the prose. The line hides on either match.
 - A Roll or Back off turn never repeats the Say line. The paused check panel always keeps `Your action: <text>` with your Say text.
-- With GM notes on in History, a hidden Say line appears inside the GM block. It shows the label **Your words (hidden above the prose):** and then the exact original `action.text`. With GM notes off, that row does not render and the exact original words do not appear in the selected turn body. Normal Turn data still carries exact `action.text`.
+- With GM notes on in History, a hidden Say line appears inside the GM block. It shows the label **Your words (hidden above the prose):** and then the exact original `action.text`. With GM notes off, the separate quoted Say line and that GM row do not render. The narration prose still renders as written and can repeat your words verbatim. Normal Turn data still carries exact `action.text`.
 
 ### Seven playtest fixes
 
@@ -50,7 +50,7 @@ This beta updates Narrator and Records prompts for character knowledge, narratio
 - Package version is 0.3.0-beta.12. Save version stays 15.
 - System caps in UTF-16 characters are now Narrator 6,200, Records 7,015, Decision 4,150, Plan 4,200, Story Plan 5,500, Replan 3,500, and chapter Replan 4,400.
 - System text lengths are Narrator 5,961, Records 7,015, and Decision 4,119 characters.
-- The platform proof now hides a scripted Say act's quoted line through the rule in Play and History. It reuses an existing scripted Say turn so it adds no turn jobs to the Engine. It checks GM notes off and on, the exact History GM disclosure text, and paused-card Say text. All of these display checks make no extra model calls.
+- The platform proof now hides a scripted Say act's quoted line through the rule in Play and History. It reuses an existing scripted Say turn so it adds no turn jobs to the Engine. It checks Play and History with GM notes off and on. It also checks the exact History GM disclosure text and paused-card Say text. All of these display checks make no extra model calls.
 
 ## 0.3.0-beta.11
 

@@ -284,6 +284,10 @@ export async function runBeta9Step(ctx) {
     "opening Turn has no hidden Say GM row",
   );
 
+  // Play with GM notes on: Play still omits turn-say above the covering prose.
+  await browserProof.openCampaignTab(page, "play");
+  await assertPlayHidesSay("Play with GM notes on");
+
   // Restore GM notes off and Play tab so the Due and knows checks below start
   // from the same state as before. Confirm head did not move and no model calls
   // ran during any of these display checks.
@@ -515,7 +519,7 @@ export async function runBeta9Step(ctx) {
 
   return {
     summary:
-      "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The quoted Say line hid through the rule in Play and History, GM notes off kept the exact words out of view, GM notes on showed history-gm-hidden-say with the exact Your words (hidden above the prose): text, and no sayCovered field or extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
+      "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The quoted Say line hid through the rule in Play with GM notes off and on and in History with GM notes off and on. History GM notes off rendered no Say or disclosure row and kept this non-verbatim fixture's exact words out of view. History GM notes on showed history-gm-hidden-say with the exact Your words (hidden above the prose): text, and no sayCovered field or extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     act: {
@@ -551,6 +555,8 @@ export async function runBeta9Step(ctx) {
       actionTextStoredUnchanged: true,
       sayCoveredFieldAbsent: true,
       recordsApplied: true,
+      playQuotedSayAbsentWithGmOff: true,
+      playQuotedSayAbsentWithGmOn: true,
       playQuotedSayAbsentWithGmOffAndOn: true,
       historyQuotedSayAbsentWithGmOffAndOn: true,
       gmOffExactWordsHidden: true,
