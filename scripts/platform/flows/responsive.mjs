@@ -111,6 +111,26 @@ async function ensureIdeasClosed(page) {
   );
 }
 
+async function ensureLiveInstantRevealed(page) {
+  const card = page
+    .locator("marinara-capability-tavola")
+    .first()
+    .locator('[data-testid="instant-check-card"]');
+  if ((await card.count()) === 0 || !(await card.isVisible().catch(() => false))) return false;
+  await card.locator('[data-testid="instant-check-roll"]').click();
+  await waitForCondition(
+    async () => (await card.count()) === 0,
+    10_000,
+    "staged instant card revealed to show live prose and Ideas",
+  );
+  await page
+    .locator("marinara-capability-tavola")
+    .first()
+    .locator('[data-testid="story"]')
+    .waitFor({ state: "visible", timeout: 10_000 });
+  return true;
+}
+
 async function readComputedFonts(page) {
   return page.evaluate(() => {
     const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
@@ -169,6 +189,7 @@ async function inspectPlayScreen(page, label) {
   await browserProof.waitForPlay(page);
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 30_000 });
   await ensurePhoneDockExpanded(page);
+  await ensureLiveInstantRevealed(page);
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
   await waitForCondition(
     async () => {
@@ -1009,6 +1030,7 @@ export async function runResponsiveStep(ctx) {
     await delay(400);
     await browserProof.closeMobileSidebar(zoomPage);
     await ensurePhoneDockExpanded(zoomPage);
+    await ensureLiveInstantRevealed(zoomPage);
     const baselineFonts = await readComputedFonts(zoomPage);
     assert.ok(
       baselineFonts.prosePx && baselineFonts.prosePx > 0,

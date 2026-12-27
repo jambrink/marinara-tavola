@@ -5926,3 +5926,60 @@ export function setupStageLabel(stage: SetupStage): string {
   if (stage === "review") return "Pitch review";
   return "Edit setup";
 }
+
+// Client-only staged reveal of an already code-rolled instant check on the
+// newest live Turn. Stores only revealed Turn IDs in safe local storage; before
+// Roll nothing is written, so a reload still shows the staged card. Once revealed
+// the Turn ID stays stored and later reloads show the normal unstaged Turn.
+export const INSTANT_REVEAL_STORAGE_KEY = "tavola:instant-reveals:v1";
+export const MAX_REVEALED_INSTANT_TURNS = 256;
+export const INSTANT_STAGED_ROLL_MS = 600;
+const INSTANT_REVEAL_ID_MAX_CHARS = 160;
+
+export function parseRevealedInstantTurnIds(raw: string | null): string[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: string[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== "string" || entry.length === 0 || entry.length > INSTANT_REVEAL_ID_MAX_CHARS) {
+      continue;
+    }
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out.slice(-MAX_REVEALED_INSTANT_TURNS);
+}
+
+export function addRevealedInstantTurnId(ids: readonly string[], turnId: string): string[] {
+  const clean = parseRevealedInstantTurnIds(JSON.stringify(ids));
+  if (typeof turnId !== "string" || turnId.length === 0 || turnId.length > INSTANT_REVEAL_ID_MAX_CHARS) {
+    return clean;
+  }
+  return [...clean.filter((id) => id !== turnId), turnId].slice(-MAX_REVEALED_INSTANT_TURNS);
+}
+
+// Only the newest live Turn with a code-rolled instant act roll and public check
+// stages. Earlier Turns, earlier pages, non-live readers, stale readers, and
+// already-revealed Turns never stage. CP4 base-tier rule is unchanged here.
+export function instantRollNeedsStaging(input: {
+  turnKind: string;
+  hasRoll: boolean;
+  hasCheck: boolean;
+  isLiveHead: boolean;
+  readerReady: boolean;
+  revealed: boolean;
+}): boolean {
+  return (
+    input.turnKind === "act" &&
+    input.hasRoll &&
+    input.hasCheck &&
+    input.isLiveHead &&
+    input.readerReady &&
+    !input.revealed
+  );
+}

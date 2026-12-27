@@ -2405,7 +2405,7 @@ export async function runStoryStep(ctx) {
     .filter((call) => call.callKind === "decision");
   assert.equal(forcedDecisionCalls.length, 1, "forced Roll made no new Check decision call");
 
-  // Fourth check flow: an easy instant check rolls at once with no Roll panel and keeps Ideas.
+  // Fourth check flow: an easy instant check rolls in code during the act job, then stages a client-only reveal.
   const check4StoryPoint = 11;
   const check4Text = `Cross the flooded stair before the surge climbs higher. ${SCRIPTED_MARKERS.checkInstant}`;
   const callsBeforeCheck4 = provider.totalCalls();
@@ -2458,7 +2458,7 @@ export async function runStoryStep(ctx) {
   assert.equal(check4JobRoll.band, expectedCheck4Result.band, "instant job roll band");
   assert.equal(check4JobRoll.stake, check4Offer.stake, "instant job roll stake");
   await browserProof.waitForPlayAction(page, check4Text, 40_000);
-  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="instant-check-card"]').waitFor({ state: "visible", timeout: 15_000 });
   const check4Detail = await waitForCampaignDetail(
     ctx,
     campaignId,
@@ -2499,53 +2499,329 @@ export async function runStoryStep(ctx) {
     .callsForScenario("checkInstant")
     .filter((call) => call.callKind === "decision");
   assert.equal(instantDecisionCalls.length, 1, "instant act made one Check decision call");
+  const stagedCard = element.locator('[data-testid="instant-check-card"]');
+  assert.equal(await stagedCard.getAttribute("data-phase"), "staged", "instant card starts staged");
+  assert.equal(await stagedCard.locator("button").count(), 1, "staged card has only one button (Roll)");
+  assert.equal(
+    await stagedCard.locator('[data-testid="instant-check-roll"]').isEnabled(),
+    true,
+    "staged Roll enabled",
+  );
+  assert.equal(
+    await stagedCard.getByRole("button", { name: "Back off", exact: true }).count(),
+    0,
+    "staged instant card has no Back off",
+  );
+  assert.equal(
+    await element.locator('[data-testid="check-back-off"], [data-testid="slim-check-back-off"]').count(),
+    0,
+    "no Back off control anywhere while instant staged",
+  );
   assert.equal(
     await element.locator('[data-testid="pending-check"]').count(),
     0,
-    "instant act shows no Roll panel after commit",
-  );
-  assert.equal(await element.locator('[data-testid="roll-result"]').count(), 1, "instant act shows its roll");
-  assert.equal(await ui.textOf("roll-line"), expectedCheck4RollLine, "instant act roll line");
-  assert.equal(
-    await element.locator('[data-testid="roll-result"]').getAttribute("data-die"),
-    String(expectedCheck4Result.dice[0]),
-    "instant act tiny die shows the stored raw die",
+    "staged instant is not a paused pending check",
   );
   assert.equal(
-    await element.locator('[data-testid="roll-result"]').getAttribute("data-band"),
-    expectedCheck4Result.band,
-    "instant act carries the stored band",
+    await element.locator('[data-testid="slim-check-bar"]').count(),
+    0,
+    "no slim bar while instant staged",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="turn-action"]').textContent()) ?? "").trim(),
+    `You did ${check4Text}`,
+    "staged view shows only player action line above card",
+  );
+  assert.equal(
+    await element.locator('[data-testid="story"]').count(),
+    0,
+    "instant prose held back before Roll",
+  );
+  assert.equal(
+    await element.locator('[data-testid="roll-result"]').count(),
+    0,
+    "stored roll band held back before Roll",
+  );
+  assert.equal(
+    await element.locator(`article[data-turn-id="${check4TurnId}"] .roll-instant`).count(),
+    0,
+    "no instant roll line before Roll",
+  );
+  assert.equal(await element.locator('[data-testid="ideas"]').count(), 0, "Ideas held back before Roll");
+  assert.equal(await ui.textOf("check-stake"), check4Offer.stake, "staged card stake");
+  assert.equal(
+    ((await stagedCard.locator(".check-odds strong").textContent()) ?? "").trim(),
+    `${expectedCheck4Public.percent.success}%`,
+    "staged card odds",
+  );
+  assert.equal(
+    ((await stagedCard.locator('[data-testid="check-target"]').textContent()) ?? "").trim(),
+    `d20, needs ${CHECK_TIER_TABLE.easy.successAt}+`,
+    "staged card target",
+  );
+  const stagedCardText = (await stagedCard.textContent()) ?? "";
+  assert.equal(stagedCardText.includes(check4Offer.onMiss), false, "no miss outcome text before Roll");
+  assert.equal(stagedCardText.includes(expectedCheck4RollLine), false, "no stored roll line before Roll");
+  assert.equal(
+    (await liveRegionText(element)).includes(expectedCheck4RollLine),
+    false,
+    "live region does not announce stored result before Roll",
+  );
+
+  await element.locator('[data-testid="here-now-bar"]').click();
+  await element.locator('[data-testid="here-now-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator('[data-testid="here-now-panel"]').getAttribute("data-turn-id"),
+    check4Detail.headTurn?.parentId ?? null,
+    "Here & Now stays on pre-turn state while instant card staged",
+  );
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+  await ui.capture("cp3-instant-staged-card-1440-dark.png", '[data-testid="instant-check-card"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="instant-check-roll"]', '[data-testid="check-stake"]'],
+  });
+
+  // Export stays complete and unstaged even while the live card is staged.
+  const callsBeforeStagedExport = provider.totalCalls();
+  await element.locator('[data-testid="copy-turn-button"]').click();
+  await waitForCondition(
+    async () => {
+      const text = await readClipboardText(page);
+      return text.includes(expectedCheck4RollLine) && text.includes(`You did: ${check4Text}`);
+    },
+    5_000,
+    "Copy turn while staged exports full canonical roll line and action",
+  );
+  const stagedProseText = (check4Detail.headTurn?.prose ?? "").trim();
+  const stagedProseSnippet = stagedProseText.slice(0, 30);
+  assert.ok(stagedProseSnippet.length >= 10, "stored instant prose present on Turn");
+  assert.ok(
+    (await readClipboardText(page)).includes(stagedProseSnippet),
+    "Copy turn while staged includes stored prose hidden on screen",
+  );
+
+  const stagedReaderResp = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
+  assert.equal(stagedReaderResp.status, 200, "reader API while instant staged");
+  const stagedReaderTurns = stagedReaderResp.json.turns;
+  const stagedPageModel = buildChapterPages([
+    {
+      tipTurnId: stagedReaderResp.json.tipTurnId,
+      headTurnId: stagedReaderResp.json.headTurnId,
+      turns: stagedReaderTurns,
+      before: stagedReaderResp.json.before,
+      skippedUnreadable: stagedReaderResp.json.skippedUnreadable,
+    },
+  ]).at(-1);
+  assert.ok(stagedPageModel, "page model for staged export check");
+  const expectedStagedChapterMd = chapterMarkdown(stagedPageModel, stagedReaderTurns);
+  assert.ok(
+    expectedStagedChapterMd.split("\n").includes(expectedCheck4RollLine),
+    "chapter Markdown has canonical line",
+  );
+  assert.ok(expectedStagedChapterMd.includes(stagedProseSnippet), "chapter Markdown includes stored prose");
+
+  await element.locator('[data-testid="story-so-far-button"]').click();
+  await element.locator('[data-testid="story-so-far-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="copy-chapter-button"]').click();
+  await waitForCondition(
+    async () => (await readClipboardText(page)) === expectedStagedChapterMd,
+    5_000,
+    "Copy chapter while staged equals complete unstaged Markdown",
+  );
+  const stagedDlPromise = page.waitForEvent("download", { timeout: 10_000 });
+  await element.locator('[data-testid="export-chapter-button"]').click();
+  const stagedDl = await stagedDlPromise;
+  const stagedDlPath = await stagedDl.path();
+  assert.ok(stagedDlPath, "staged chapter download path");
+  assert.equal(
+    await readFile(stagedDlPath, "utf8"),
+    `${expectedStagedChapterMd}\n`,
+    "downloaded chapter .md while staged equals complete unstaged Markdown",
+  );
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeStagedExport,
+    "export while staged made zero provider calls",
+  );
+
+  // Reload before pressing Roll shows the staged card again.
+  await browserProof.reloadTavola(page);
+  await browserProof.waitForPlay(page);
+  await element.locator('[data-testid="instant-check-card"]').waitFor({ state: "visible", timeout: 20_000 });
+  await waitForCondition(
+    async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+    10_000,
+    "reader ready after pre-Roll reload",
+  );
+  assert.equal(
+    await element.locator('[data-testid="instant-check-card"]').count(),
+    1,
+    "reload before Roll shows staged card again",
+  );
+  assert.equal(
+    await element.locator('[data-testid="story"]').count(),
+    0,
+    "prose still hidden after reload before Roll",
+  );
+  assert.equal(
+    await element.locator('[data-testid="roll-result"]').count(),
+    0,
+    "stored roll still hidden after reload before Roll",
+  );
+  assert.equal(
+    await element.locator('[data-testid="ideas"]').count(),
+    0,
+    "Ideas still hidden after reload before Roll",
+  );
+  assert.equal(
+    await element.locator('[data-testid="instant-check-card"] button').count(),
+    1,
+    "no Back off after reload before Roll",
+  );
+
+  // Roll focus and non-reduced reveal order, announcement, and zero calls.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const stagedRollBtn = element.locator('[data-testid="instant-check-roll"]');
+  await stagedRollBtn.focus();
+  assert.equal(
+    await stagedRollBtn.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "staged Roll receives focus as on a paused check",
+  );
+
+  const nonGetRequests = [];
+  const onNonGetRequest = (req) => {
+    try {
+      const pathname = new URL(req.url()).pathname;
+      if (req.method() !== "GET" && pathname.startsWith("/api/tavola/")) {
+        nonGetRequests.push(`${req.method()} ${pathname}`);
+      }
+    } catch {
+      // Ignore non-URL requests.
+    }
+  };
+  page.on("request", onNonGetRequest);
+  const callsBeforeInstantReveal = provider.totalCalls();
+  try {
+    await page.keyboard.press("Enter");
+    await element
+      .locator('[data-testid="instant-check-card"][data-phase="rolling"] .rolling-die-svg')
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await element
+      .locator('[data-testid="instant-check-card"]')
+      .waitFor({ state: "detached", timeout: 10_000 });
+    await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 10_000 });
+    await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 10_000 });
+  } finally {
+    page.off("request", onNonGetRequest);
+  }
+
+  assert.equal(
+    await element.locator('[data-testid="pending-check"]').count(),
+    0,
+    "revealed instant Turn has no paused check panel",
+  );
+  assert.equal(
+    await ui.textOf("roll-line"),
+    expectedCheck4RollLine,
+    "revealed instant roll line matches stored roll",
   );
   assert.equal(
     await ui.textOf("roll-line"),
     sharedRollLine(expectedCheck4Public, expectedCheck4Result, true),
-    "instant act line equals shared stored-roll formatter line",
+    "revealed line equals shared formatter",
   );
+  assert.equal(
+    await element.locator('[data-testid="roll-result"]').getAttribute("data-die"),
+    String(expectedCheck4Result.dice[0]),
+    "revealed tiny die shows stored raw die",
+  );
+  assert.equal(
+    await element.locator('[data-testid="roll-result"]').getAttribute("data-band"),
+    expectedCheck4Result.band,
+    "revealed result carries stored band",
+  );
+  assert.equal(
+    await element.locator('[data-testid="roll-result"]').evaluate((node) => {
+      const story = node.getRootNode()?.querySelector('[data-testid="story"]');
+      return Boolean(story && node.compareDocumentPosition(story) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }),
+    true,
+    "stored result presentation appears before prose in DOM order",
+  );
+  await waitForCondition(
+    async () => (await liveRegionText(element)).includes(expectedCheck4RollLine),
+    10_000,
+    "reveal announces the stored instant roll result line",
+  );
+  await element.locator('[data-testid="ideas"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator('[data-testid="ideas"]').evaluate((n) => n.open),
+    false,
+    "Ideas return collapsed after reveal",
+  );
+  await element.locator('[data-testid="here-now-bar"]').click();
+  await element.locator('[data-testid="here-now-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator('[data-testid="here-now-panel"]').getAttribute("data-turn-id"),
+    check4TurnId,
+    "Here & Now updates to instant Turn after Roll reveal",
+  );
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+  assert.deepEqual(nonGetRequests, [], "staged reveal made zero non-GET API requests");
+  assert.equal(provider.totalCalls(), callsBeforeInstantReveal, "staged reveal made zero model calls");
+  const detailAfterInstantReveal = await readCampaignDetail(ctx, campaignId);
+  assert.equal(
+    detailAfterInstantReveal.progress?.headTurnId,
+    check4TurnId,
+    "staged reveal did not move head Turn",
+  );
+  assert.deepEqual(
+    detailAfterInstantReveal.headTurn?.roll,
+    { checkId: check4CheckId, ...expectedCheck4Result },
+    "stored roll unchanged by client reveal (no reroll)",
+  );
+  assert.equal(
+    await element.locator('[data-testid="composer-text"]').isDisabled(),
+    false,
+    "composer enabled after instant reveal",
+  );
+
+  // Reload after reveal keeps Turn revealed.
+  await browserProof.reloadTavola(page);
+  await browserProof.waitForPlay(page);
+  await waitForCondition(
+    async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+    10_000,
+    "reader ready after post-reveal reload",
+  );
+  assert.equal(
+    await element.locator('[data-testid="instant-check-card"]').count(),
+    0,
+    "no staged card after reload when already revealed",
+  );
+  await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await ui.textOf("roll-line"),
+    expectedCheck4RollLine,
+    "persisted reveal shows stored roll line after reload",
+  );
+  assert.ok(
+    await element.locator('[data-testid="ideas"]').isVisible(),
+    "persisted reveal shows Ideas after reload",
+  );
+
   await ui.capture("cp3-instant-roll-1440-dark.png", '[data-testid="play-turn"]', {
     block: "start",
     mustBeVisible: ['[data-testid="roll-result"]'],
   });
-  assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "instant act can show Ideas");
-  {
-    const callsBeforeInstantCopy = provider.totalCalls();
-    await element.locator('[data-testid="copy-turn-button"]').click();
-    await waitForCondition(
-      async () => {
-        const text = await readClipboardText(page);
-        return text.includes(expectedCheck4RollLine) && text.includes(`You did: ${check4Text}`);
-      },
-      5_000,
-      "instant check Copy writes action and canonical instant roll line",
-    );
-    const copiedInstant = await readClipboardText(page);
-    assert.ok(copiedInstant.includes(sharedRollLine(expectedCheck4Public, expectedCheck4Result, true)));
-    assert.equal(
-      provider.totalCalls(),
-      callsBeforeInstantCopy,
-      "instant check Copy made zero provider calls",
-    );
-  }
-
   // CP-9 speaker labels browser proof. A separate campaign keeps the speaker
   // call expectations isolated from the main story campaign.
   const speakerEvidence = await runSpeakerProofSegment(ctx, page, ui, element, provider, connection);
@@ -2562,7 +2838,7 @@ export async function runStoryStep(ctx) {
   const providerSummary = provider.summary();
   return {
     summary:
-      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening wrote the scripted Plan traits to the Campaign in one revision bump and showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn and revision with no provider call and no traits write. The browser covered Say, Do, the quoted Say line and pending-card action text on a paused Say act, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, had no Roll panel, kept its stored roll and Ideas, and completed in one act. A separate Speaker Proof campaign covered speaker labels: Off by default with zero label calls on a quoted opening, the Settings connection picker and separate Save, a held label reply while the Turn committed and plain prose showed, labels with a visible You after release and no reload, click, focus, scroll, or live-region change, exactly one provider call across server and client ensure and polling, an older History Turn ensure with a stale-response guard, per-quote keyboard correction with persistence and zero model calls, neutral Not sure treatment for a hidden name with no correction choice, Off hiding stored labels and stopping calls, a persisted invalid reply that needed a manual Retry, and an unsupported quote layout that explained itself with no Retry.",
+      "Manual Start with an empty Story pitch saved a draft, ran Pitch, and approved the exact rendered pitch before the opening. The opening wrote the scripted Plan traits to the Campaign in one revision bump and showed Planning the story then Writing the story, reloaded and rejoined the running job, and a real Engine restart and same-request replay returned the same opening Turn and revision with no provider call and no traits write. The browser covered Say, Do, the quoted Say line and pending-card action text on a paused Say act, Idea fill, no-model correction, phase labels, Leads and Quests, World time and Carrying, GM Story plan spoilers, GM and public Facts, Records picker state, and a Records failure with working links. Decided checks ran Check decision, Narrator, and Records calls. A risky check resolved by Roll and showed the stored dice without a new decision call. A desperate check allowed Back off with its cost and resolved with no dice reveal. A forced hard check showed only Roll and resolved by Roll. An easy instant check showed the job roll before the Narrator call, staged a client-only Roll card with stake, odds, and no Back off that held back its prose, stored roll band, Ideas, and Here & Now changes until Roll, exported complete while staged, reloaded staged before Roll and revealed after Roll, and revealed the stored roll then prose in order with Roll focus, a live-region announcement, and no new server or model call. A separate Speaker Proof campaign covered speaker labels: Off by default with zero label calls on a quoted opening, the Settings connection picker and separate Save, a held label reply while the Turn committed and plain prose showed, labels with a visible You after release and no reload, click, focus, scroll, or live-region change, exactly one provider call across server and client ensure and polling, an older History Turn ensure with a stale-response guard, per-quote keyboard correction with persistence and zero model calls, neutral Not sure treatment for a hidden name with no correction choice, Off hiding stored labels and stopping calls, a persisted invalid reply that needed a manual Retry, and an unsupported quote layout that explained itself with no Retry.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle: openingTitle,
@@ -2803,6 +3079,10 @@ export async function runStoryStep(ctx) {
       },
       rollLine: expectedCheck4RollLine,
       noRollPanel: true,
+      stagedClientReveal: true,
+      reloadBeforeAndAfterVerified: true,
+      exportUnstagedWhileStaged: true,
+      zeroRevealServerAndModelCalls: true,
       ideasShown: true,
       publicCheck: expectedCheck4Public,
       providerCalls: check4Calls.map((call) => ({

@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  INSTANT_REVEAL_STORAGE_KEY,
+  INSTANT_STAGED_ROLL_MS,
+  MAX_REVEALED_INSTANT_TURNS,
+  addRevealedInstantTurnId,
+  instantRollNeedsStaging,
+  parseRevealedInstantTurnIds,
+} from "../src/client/pure.ts";
+import { readLocalValue, writeLocalValue } from "../src/client/storage.ts";
+import {
   acquirePendingLock,
   actActionVerb,
   actStorageKey,
@@ -6310,4 +6319,103 @@ test("out-of-order correction responses keep both new labels through the coordin
     { q: 1, speaker: "npc:2" },
     { q: 2, speaker: "unknown" },
   ]);
+});
+
+test("instant reveal storage codec persists per Turn ID safely and stays bounded", () => {
+  assert.equal(INSTANT_REVEAL_STORAGE_KEY.includes("instant-reveals"), true);
+  assert.ok(INSTANT_STAGED_ROLL_MS > 0 && INSTANT_STAGED_ROLL_MS <= 2000);
+  assert.deepEqual(parseRevealedInstantTurnIds(null), []);
+  assert.deepEqual(parseRevealedInstantTurnIds("not json"), []);
+  assert.deepEqual(parseRevealedInstantTurnIds("{}"), []);
+  assert.deepEqual(
+    parseRevealedInstantTurnIds(
+      JSON.stringify(["tavola:turn:a", "", 12, null, "tavola:turn:a", "tavola:turn:b"]),
+    ),
+    ["tavola:turn:a", "tavola:turn:b"],
+  );
+
+  let ids = [];
+  ids = addRevealedInstantTurnId(ids, "tavola:turn:one");
+  ids = addRevealedInstantTurnId(ids, "tavola:turn:two");
+  assert.deepEqual(ids, ["tavola:turn:one", "tavola:turn:two"]);
+  ids = addRevealedInstantTurnId(ids, "tavola:turn:one");
+  assert.deepEqual(ids, ["tavola:turn:two", "tavola:turn:one"], "re-reveal dedupes and moves id to newest");
+  assert.deepEqual(addRevealedInstantTurnId(ids, ""), ids, "blank turn id ignored");
+  assert.deepEqual(addRevealedInstantTurnId(ids, "x".repeat(200)), ids, "oversized turn id ignored");
+
+  // Round-trip through JSON and bounded FIFO cap.
+  assert.deepEqual(parseRevealedInstantTurnIds(JSON.stringify(ids)), ids);
+  for (let i = 0; i < MAX_REVEALED_INSTANT_TURNS + 25; i += 1) {
+    ids = addRevealedInstantTurnId(ids, `tavola:turn:bulk-${i}`);
+  }
+  assert.equal(ids.length, MAX_REVEALED_INSTANT_TURNS, "stored list capped at max size");
+  const parsed = parseRevealedInstantTurnIds(JSON.stringify(ids));
+  assert.deepEqual(parsed, ids, "round-trip keeps all bounded ids");
+  assert.equal(ids.includes("tavola:turn:bulk-0"), false, "oldest ids evicted first");
+  assert.equal(ids.at(-1), `tavola:turn:bulk-${MAX_REVEALED_INSTANT_TURNS + 24}`);
+});
+
+test("instant staging predicate stages only the unrevealed newest live ready instant act Turn", () => {
+  const base = {
+    turnKind: "act",
+    hasRoll: true,
+    hasCheck: true,
+    isLiveHead: true,
+    readerReady: true,
+    revealed: false,
+  };
+  assert.equal(instantRollNeedsStaging(base), true);
+  for (const patch of [
+    { turnKind: "roll" },
+    { turnKind: "opening" },
+    { turnKind: "back_off" },
+    { hasRoll: false },
+    { hasCheck: false },
+    { isLiveHead: false },
+    { readerReady: false },
+    { revealed: true },
+  ]) {
+    assert.equal(instantRollNeedsStaging({ ...base, ...patch }), false, JSON.stringify(patch));
+  }
+});
+
+test("safe local storage wrappers survive missing or throwing localStorage and round-trip values", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  try {
+    Object.defineProperty(globalThis, "localStorage", { value: undefined, configurable: true });
+    assert.equal(readLocalValue(INSTANT_REVEAL_STORAGE_KEY), null);
+    assert.doesNotThrow(() => writeLocalValue(INSTANT_REVEAL_STORAGE_KEY, "[]"));
+
+    const mem = new Map();
+    const fakeStorage = {
+      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+      setItem: (k, v) => mem.set(k, String(v)),
+      removeItem: (k) => mem.delete(k),
+    };
+    Object.defineProperty(globalThis, "localStorage", { value: fakeStorage, configurable: true });
+    writeLocalValue(INSTANT_REVEAL_STORAGE_KEY, JSON.stringify(["tavola:turn:persisted"]));
+    assert.equal(readLocalValue(INSTANT_REVEAL_STORAGE_KEY), JSON.stringify(["tavola:turn:persisted"]));
+    writeLocalValue(INSTANT_REVEAL_STORAGE_KEY, null);
+    assert.equal(readLocalValue(INSTANT_REVEAL_STORAGE_KEY), null);
+
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem() {
+          throw new Error("blocked");
+        },
+        setItem() {
+          throw new Error("blocked");
+        },
+        removeItem() {
+          throw new Error("blocked");
+        },
+      },
+    });
+    assert.equal(readLocalValue(INSTANT_REVEAL_STORAGE_KEY), null);
+    assert.doesNotThrow(() => writeLocalValue(INSTANT_REVEAL_STORAGE_KEY, "[]"));
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  }
 });

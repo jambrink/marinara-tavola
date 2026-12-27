@@ -18,9 +18,13 @@ import {
   type TurnView,
 } from "../api.ts";
 import {
+  INSTANT_REVEAL_STORAGE_KEY,
+  INSTANT_STAGED_ROLL_MS,
+  addRevealedInstantTurnId,
   choiceKindLabel,
   ideaChips,
   ideasControlVisible,
+  instantRollNeedsStaging,
   jobCancelAvailable,
   clientError,
   pendingCheckBackOffAllowed,
@@ -30,12 +34,14 @@ import {
   recordsCorrectionTarget,
   recordsFailureNotice,
   RECORDS_FAILURE_NOTICE_CODE,
+  parseRevealedInstantTurnIds,
   type ComposerDraftState,
 } from "../pure.ts";
 import type { MappedError } from "../pure.ts";
 import type { PublicCheckView } from "../../core/check.ts";
+import { readLocalValue, writeLocalValue } from "../storage.ts";
 import { ArtLightbox, type ArtLightboxView } from "../art/art-lightbox.tsx";
-import { SlimCheckBar, PendingCheckPanel } from "../checks/pending-check.tsx";
+import { SlimCheckBar, PendingCheckPanel, StagedInstantCheckCard } from "../checks/pending-check.tsx";
 import { RollResultBand, RollStamp } from "../checks/roll-result.tsx";
 import { ModalSurface } from "../ui/modal-surface.tsx";
 import { useOverlayInert } from "../ui/use-overlay-inert.ts";
@@ -447,6 +453,89 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     errorPresent: readerError !== null,
   });
 
+  const revealedInstantListRef = useRef<string[] | null>(null);
+  if (revealedInstantListRef.current === null) {
+    revealedInstantListRef.current = parseRevealedInstantTurnIds(readLocalValue(INSTANT_REVEAL_STORAGE_KEY));
+  }
+  const [revealedInstantIds, setRevealedInstantIds] = useState<ReadonlySet<string>>(
+    () => new Set(revealedInstantListRef.current ?? []),
+  );
+  const [instantRollingTurnId, setInstantRollingTurnId] = useState<string | null>(null);
+  const instantRollTimerRef = useRef<number | null>(null);
+  const pendingInstantAnnounceRef = useRef<string | null>(null);
+
+  const latestInstantHeadTurnId = latestReaderTurn?.id ?? null;
+  const isHeadInstantStaged = Boolean(
+    isLiveView &&
+    latestReaderTurn &&
+    latestReaderTurn.check !== null &&
+    instantRollNeedsStaging({
+      turnKind: latestReaderTurn.kind,
+      hasRoll: latestReaderTurn.roll !== null,
+      hasCheck: latestReaderTurn.check !== null,
+      isLiveHead: true,
+      readerReady: liveActionReady,
+      revealed: latestInstantHeadTurnId !== null && revealedInstantIds.has(latestInstantHeadTurnId),
+    }),
+  );
+
+  const clearInstantRollTimer = useCallback(() => {
+    if (instantRollTimerRef.current !== null) {
+      window.clearTimeout(instantRollTimerRef.current);
+      instantRollTimerRef.current = null;
+    }
+  }, []);
+
+  const finishInstantReveal = useCallback((turnId: string) => {
+    const next = addRevealedInstantTurnId(revealedInstantListRef.current ?? [], turnId);
+    revealedInstantListRef.current = next;
+    writeLocalValue(INSTANT_REVEAL_STORAGE_KEY, JSON.stringify(next));
+    pendingInstantAnnounceRef.current = turnId;
+    setRevealedInstantIds(new Set(next));
+    setInstantRollingTurnId((current) => (current === turnId ? null : current));
+  }, []);
+
+  const onStagedInstantRoll = useCallback(
+    (turnId: string) => {
+      if (!isHeadInstantStaged || latestInstantHeadTurnId !== turnId || instantRollingTurnId !== null) {
+        return;
+      }
+      clearInstantRollTimer();
+      if (reducedMotion) {
+        finishInstantReveal(turnId);
+        return;
+      }
+      setInstantRollingTurnId(turnId);
+      instantRollTimerRef.current = window.setTimeout(() => {
+        instantRollTimerRef.current = null;
+        finishInstantReveal(turnId);
+      }, INSTANT_STAGED_ROLL_MS);
+    },
+    [
+      isHeadInstantStaged,
+      latestInstantHeadTurnId,
+      instantRollingTurnId,
+      reducedMotion,
+      clearInstantRollTimer,
+      finishInstantReveal,
+    ],
+  );
+
+  useEffect(() => {
+    setInstantRollingTurnId(null);
+    return () => clearInstantRollTimer();
+  }, [latestInstantHeadTurnId, campaignId, clearInstantRollTimer]);
+
+  useEffect(() => {
+    const targetId = pendingInstantAnnounceRef.current;
+    if (!targetId || !revealedInstantIds.has(targetId)) return;
+    pendingInstantAnnounceRef.current = null;
+    const turn = allTurns.find((entry) => entry.id === targetId);
+    if (!turn || turn.id !== headTurnId) return;
+    const result = resultAnnouncementForTurn(turn, allTurns);
+    if (result) onAnnounce(result);
+  }, [revealedInstantIds, allTurns, headTurnId, onAnnounce]);
+
   if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
   useEffect(() => {
     if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
@@ -776,11 +865,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     announcedTurnRef.current = latest.id;
     announcedChapterRef.current = turnChapterRef(latest);
     if (latest.id !== headTurnId) return; // A correction head: its own status already announced.
+    if (isHeadInstantStaged) return; // Staged instant card announces its stored result on Roll reveal.
     const result = resultAnnouncementForTurn(latest, allTurns);
     const chapter = chapterAdvanceAnnouncement(turnChapterRef(latest), previousChapter);
     const combined = [result, chapter].filter((part): part is string => Boolean(part)).join(" ");
     if (combined) onAnnounce(combined);
-  }, [allTurns, headTurnId, onAnnounce]);
+  }, [allTurns, headTurnId, isHeadInstantStaged, onAnnounce]);
 
   const selectPage = (key: string, toLiveOverride?: boolean) => {
     if (!livePage) return;
@@ -844,6 +934,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const showIdeas =
     isLiveView &&
     liveActionReady &&
+    !isHeadInstantStaged &&
     headTurnView !== null &&
     ideasControlVisible({ turnKind: headTurnView.kind, pendingCheckPresent: pendingCheck !== null });
   const headIdeas = headTurnView ? ideaChips(headTurnView.suggestions) : [];
@@ -860,7 +951,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () => liveCurrentReaderProjection(latestReaderTurn, headTurnView),
     [latestReaderTurn, headTurnView],
   );
-  const currentLiveForUi = isLiveView ? (liveCurrentTurn ?? latestReaderTurn) : null;
+  const stagedTurnIndexInAll = latestInstantHeadTurnId
+    ? allTurns.findIndex((entry) => entry.id === latestInstantHeadTurnId)
+    : -1;
+  const preStagedTurn =
+    isHeadInstantStaged && stagedTurnIndexInAll > 0 ? (allTurns[stagedTurnIndexInAll - 1] ?? null) : null;
+  const currentLiveForUi = isLiveView ? (preStagedTurn ?? liveCurrentTurn ?? latestReaderTurn) : null;
   const currentHourPart = currentLiveForUi?.scene.time.part ?? ambientTurn?.scene.time.part ?? "evening";
   const tone = useMemo(
     () => deriveHourTone(resolvedTheme, currentHourPart),
@@ -943,6 +1039,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const renderTurn = (turn: ReaderTurnView, index: number) => {
     const isHeadTurn = Boolean(isLiveView && latestReaderTurn && turn.id === latestReaderTurn.id);
+    const stagedInstant = Boolean(isHeadTurn && isHeadInstantStaged && turn.check !== null);
     const useInteractiveSpeaker =
       speakerEnabled &&
       isHeadTurn &&
@@ -952,16 +1049,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const previous = index > 0 ? currentPage?.turns[index - 1] : undefined;
     const showSceneHead = index === 0 || !previous || previous.scene.location !== turn.scene.location;
     const time = timeLabel(turn.scene.time);
+    const articleAriaTime = stagedInstant && preStagedTurn ? timeLabel(preStagedTurn.scene.time) : time;
+    const articleAriaLocation =
+      stagedInstant && preStagedTurn ? preStagedTurn.scene.location : turn.scene.location;
 
     return (
       <Fragment key={turn.id}>
-        {showSceneHead ? <SceneHeadingView turn={turn} onOpenHereThen={openHereThen} /> : null}
+        {showSceneHead && !stagedInstant ? (
+          <SceneHeadingView turn={turn} onOpenHereThen={openHereThen} />
+        ) : null}
         <article
           className={`turn${isHeadTurn ? " is-current" : ""}`}
           id={turnDomId(turn.id)}
           data-turn-id={turn.id}
           tabIndex={-1}
-          aria-label={`${time}, ${turn.scene.location}`}
+          aria-label={`${articleAriaTime}, ${articleAriaLocation}`}
         >
           <div className="turn-main">
             <div className={`turn-meta${turn.kind === "roll" ? " is-roll" : ""}`}>
@@ -978,19 +1080,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   <CopyIcon />
                 </button>
               </span>
-              <span className="turn-meta-right">
-                <button
-                  type="button"
-                  className="then-link"
-                  aria-haspopup="dialog"
-                  aria-label={`${time}: Here and Now as it was at this turn`}
-                  title="Here & Now as it was then"
-                  data-testid={isHeadTurn ? "turn-time-then-link" : undefined}
-                  onClick={(event) => openHereThen(turn.id, event.currentTarget)}
-                >
-                  {time}
-                </button>
-              </span>
+              {!stagedInstant ? (
+                <span className="turn-meta-right">
+                  <button
+                    type="button"
+                    className="then-link"
+                    aria-haspopup="dialog"
+                    aria-label={`${time}: Here and Now as it was at this turn`}
+                    title="Here & Now as it was then"
+                    data-testid={isHeadTurn ? "turn-time-then-link" : undefined}
+                    onClick={(event) => openHereThen(turn.id, event.currentTarget)}
+                  >
+                    {time}
+                  </button>
+                </span>
+              ) : null}
             </div>
 
             {turn.kind === "roll" ? (
@@ -1022,7 +1126,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                     <RollStamp turn={turn} allTurns={allTurns} />
                   </p>
                 )}
-                {turn.roll ? (
+                {stagedInstant && turn.check ? (
+                  <StagedInstantCheckCard
+                    check={turn.check}
+                    rolling={instantRollingTurnId === turn.id}
+                    reducedMotion={reducedMotion}
+                    canResolve={liveActionReady}
+                    onRoll={() => onStagedInstantRoll(turn.id)}
+                  />
+                ) : turn.roll ? (
                   <RollResultBand
                     turn={turn}
                     allTurns={allTurns}
@@ -1046,7 +1158,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               </div>
             ) : null}
 
-            {turn.prose.trim().length > 0 ? (
+            {!stagedInstant && turn.prose.trim().length > 0 ? (
               <div className="prose">
                 <StoryProse
                   prose={turn.prose}
@@ -1061,7 +1173,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               </div>
             ) : null}
 
-            {isHeadTurn && useInteractiveSpeaker ? (
+            {isHeadTurn && !stagedInstant && useInteractiveSpeaker ? (
               <SpeakerLabelStatus
                 note={speakerStatus.note}
                 offersRetry={speakerStatus.offersRetry}
@@ -1072,13 +1184,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               />
             ) : null}
 
-            {isHeadTurn && turn.recap ? (
+            {isHeadTurn && !stagedInstant && turn.recap ? (
               <p className="turn-recap-line" data-testid="play-recap" title="Turn recap">
                 {turn.recap}
               </p>
             ) : null}
 
-            {isHeadTurn && headTurnView && headTurnView.notices.length > 0 ? (
+            {isHeadTurn && !stagedInstant && headTurnView && headTurnView.notices.length > 0 ? (
               <ul className="turn-notice-list" data-testid="notices">
                 {headTurnView.notices.map((notice, noticeIndex) => (
                   <li key={`${notice.code}:${noticeIndex}`} data-testid="notice" className="turn-notice-item">
@@ -1120,32 +1232,34 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             ) : null}
           </div>
 
-          <aside className="turn-notes turn-scene-notes" aria-label={`Scene and notes for ${time}`}>
-            <div className="turn-notes-inner">
-              <div className="scene-note">
-                <span className="scene-note-label">In this scene</span>
-                {turn.hereNow.people.length === 0 ? (
-                  <p className="alone-note">Only you here.</p>
-                ) : (
-                  <ul className="scene-note-list">
-                    {turn.hereNow.people.map((person) => (
-                      <li key={person.id}>
-                        <button
-                          type="button"
-                          className="who-row"
-                          aria-haspopup="dialog"
-                          onClick={(event) => openPersonFromHere(turn.id, person.id, event.currentTarget)}
-                        >
-                          <span className="who-name">{person.label}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+          {!stagedInstant ? (
+            <aside className="turn-notes turn-scene-notes" aria-label={`Scene and notes for ${time}`}>
+              <div className="turn-notes-inner">
+                <div className="scene-note">
+                  <span className="scene-note-label">In this scene</span>
+                  {turn.hereNow.people.length === 0 ? (
+                    <p className="alone-note">Only you here.</p>
+                  ) : (
+                    <ul className="scene-note-list">
+                      {turn.hereNow.people.map((person) => (
+                        <li key={person.id}>
+                          <button
+                            type="button"
+                            className="who-row"
+                            aria-haspopup="dialog"
+                            onClick={(event) => openPersonFromHere(turn.id, person.id, event.currentTarget)}
+                          >
+                            <span className="who-name">{person.label}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <PinnedNotesForTurn turn={turn} allTurns={allTurns} hasOlderUnloaded={hasOlderUnloaded} />
               </div>
-              <PinnedNotesForTurn turn={turn} allTurns={allTurns} hasOlderUnloaded={hasOlderUnloaded} />
-            </div>
-          </aside>
+            </aside>
+          ) : null}
         </article>
       </Fragment>
     );
@@ -1311,8 +1425,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               const rootNode = event.currentTarget.getRootNode();
               const focusTarget = () => {
                 const target =
-                  (pendingCheck && liveActionReady && rootNode instanceof ShadowRoot
-                    ? rootNode.querySelector<HTMLElement>('[data-testid="check-roll"]')
+                  (rootNode instanceof ShadowRoot
+                    ? (rootNode.querySelector<HTMLElement>(
+                        '[data-testid="instant-check-roll"]:not([disabled])',
+                      ) ??
+                      (pendingCheck && liveActionReady
+                        ? rootNode.querySelector<HTMLElement>('[data-testid="check-roll"]')
+                        : null))
                     : null) ??
                   (rootNode instanceof ShadowRoot
                     ? rootNode.querySelector<HTMLElement>('[data-testid="composer-text"]:not([disabled])')
@@ -1320,7 +1439,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 if (target) target.focus();
                 else scrollRef.current?.focus();
               };
-              if (!pendingCheck && isPhoneLayout) {
+              if (!pendingCheck && !isHeadInstantStaged && isPhoneLayout) {
                 setPhoneDockOpen(true);
                 requestAnimationFrame(focusTarget);
               } else {

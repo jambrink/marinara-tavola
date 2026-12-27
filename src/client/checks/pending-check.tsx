@@ -185,6 +185,72 @@ export function PendingCheckPanel({
   );
 }
 
+export function StagedInstantCheckCard({
+  check,
+  rolling,
+  reducedMotion,
+  canResolve,
+  onRoll,
+}: {
+  check: PublicCheckView;
+  rolling: boolean;
+  reducedMotion: boolean;
+  canResolve: boolean;
+  onRoll: () => void;
+}) {
+  const p = pendingCheckPresentation(check);
+  return (
+    <section
+      className={`check-inline${rolling ? " is-rolling" : " is-offered"}`}
+      aria-label={rolling ? "Rolling check" : p.title}
+      data-testid="instant-check-card"
+      data-phase={rolling ? "rolling" : "staged"}
+    >
+      <p className="check-kicker">The GM calls for a roll</p>
+      <div className="check-heading">
+        <h3 className="check-title">{p.title}</h3>
+        <p className="check-odds">
+          <strong>{p.oddsText}</strong> success
+        </p>
+      </div>
+      <p className="check-stake" data-testid="check-stake">
+        {p.stake}
+      </p>
+      <p className="check-rule" aria-label={p.ruleAria}>
+        {p.strengthText ? <span className="check-strength">{p.strengthText}</span> : null}
+        <span data-testid="check-target">{p.targetText}</span>
+      </p>
+      {rolling ? (
+        <div className="rolling-block" data-testid="instant-check-running">
+          <TumblingDie reducedMotion={reducedMotion} />
+          <div className="rolling-copy">
+            <p className="status-phase">Rolling…</p>
+          </div>
+        </div>
+      ) : (
+        <div className="check-actions-row is-forced">
+          <div className="roll-cta">
+            <span className="die-box" aria-hidden="true">
+              <Die20 />
+            </span>
+            <button
+              type="button"
+              className="btn primary roll-btn"
+              data-testid="instant-check-roll"
+              aria-label="Roll"
+              disabled={!canResolve}
+              onClick={onRoll}
+            >
+              <span>Roll</span>
+              <small aria-hidden="true">{p.rollSubline}</small>
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export interface SlimCheckBarProps {
   visible: boolean;
   compact: boolean;
