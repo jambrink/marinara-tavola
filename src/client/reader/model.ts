@@ -482,6 +482,7 @@ export function chunksWithSpeakerLabels(chunks: readonly ReaderPage[], enabled: 
 export interface LiveCurrentHeadInput {
   id: string;
   kind: string;
+  parentId?: string | null;
   storyPoint: number;
   stateAfter: {
     npcs: Parameters<typeof readerHereNow>[0]["npcs"];
@@ -503,13 +504,25 @@ export interface LiveCurrentHeadInput {
 // Current live UI projection for a correction head. The reader walk skips
 // correction Turns, so the latest story row on screen can precede the corrected
 // scene. This builds only the current scene/hereNow projection from the head
-// Turn's public stateAfter; historical rows and prose stay untouched.
+// Turn's public stateAfter; historical rows and prose stay untouched. Ordinary
+// non-correction heads never project onto a mismatched cached story row. A
+// correction projects only onto the base Turn it directly corrects (parentId)
+// or once the reader tip is confirmed current.
 export function liveCurrentReaderProjection(
   base: ReaderTurnView | null,
   head: LiveCurrentHeadInput | null,
+  options?: { tipConfirmedCurrent?: boolean },
 ): ReaderTurnView | null {
   if (head === null || base === null) return base;
-  if (head.kind !== "correction" && base.id === head.id) return base;
+  // Non-correction heads never project onto a mismatched cached story row: keep
+  // the base reader projection until reader data for that head is displayed.
+  if (head.kind !== "correction") return base;
+  // A correction projects onto the displayed base only when it directly
+  // corrects that base Turn or when the reader tip is confirmed current.
+  const appliesToBase =
+    options?.tipConfirmedCurrent === true ||
+    (typeof head.parentId === "string" && head.parentId !== null && head.parentId === base.id);
+  if (!appliesToBase) return base;
   const facts = head.stateAfter.facts.flatMap((fact) =>
     fact.kind === undefined
       ? []

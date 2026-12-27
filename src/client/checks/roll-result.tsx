@@ -26,6 +26,7 @@ export function RollResultBand({
         data-die={formatted.dieFace}
         data-testid={tid("result")}
         role="group"
+        tabIndex={-1}
         aria-label={`Roll result: ${formatted.bandLabel}`}
       >
         <span className="die-tiny" aria-hidden="true">
@@ -53,6 +54,7 @@ export function RollResultBand({
       data-band={formatted.band}
       data-testid={tid("result")}
       role="group"
+      tabIndex={-1}
       aria-label={`Roll result: ${formatted.bandLabel}`}
     >
       <span className="die-mini" aria-hidden="true">

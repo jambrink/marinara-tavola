@@ -5963,23 +5963,17 @@ export function addRevealedInstantTurnId(ids: readonly string[], turnId: string)
   return [...clean.filter((id) => id !== turnId), turnId].slice(-MAX_REVEALED_INSTANT_TURNS);
 }
 
-// Only the newest live Turn with a code-rolled instant act roll and public check
-// stages. Earlier Turns, earlier pages, non-live readers, stale readers, and
-// already-revealed Turns never stage. CP4 base-tier rule is unchanged here.
+// Concealment stages only the displayed newest live story Turn with a code-rolled
+// instant act roll and public check. It deliberately does not read reader
+// readiness: same-head loading or refresh failures must keep the unrevealed Turn
+// concealed while Roll itself is disabled until liveActionReady. Earlier Turns,
+// earlier pages, non-live views, and already-revealed Turns never stage.
 export function instantRollNeedsStaging(input: {
   turnKind: string;
   hasRoll: boolean;
   hasCheck: boolean;
   isLiveHead: boolean;
-  readerReady: boolean;
   revealed: boolean;
 }): boolean {
-  return (
-    input.turnKind === "act" &&
-    input.hasRoll &&
-    input.hasCheck &&
-    input.isLiveHead &&
-    input.readerReady &&
-    !input.revealed
-  );
+  return input.turnKind === "act" && input.hasRoll && input.hasCheck && input.isLiveHead && !input.revealed;
 }

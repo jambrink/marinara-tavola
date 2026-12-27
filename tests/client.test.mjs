@@ -9,6 +9,7 @@ import {
   parseRevealedInstantTurnIds,
 } from "../src/client/pure.ts";
 import { readLocalValue, writeLocalValue } from "../src/client/storage.ts";
+import { readerHeadTipReady } from "../src/client/reader/model.ts";
 import {
   acquirePendingLock,
   actActionVerb,
@@ -6355,28 +6356,43 @@ test("instant reveal storage codec persists per Turn ID safely and stays bounded
   assert.equal(ids.at(-1), `tavola:turn:bulk-${MAX_REVEALED_INSTANT_TURNS + 24}`);
 });
 
-test("instant staging predicate stages only the unrevealed newest live ready instant act Turn", () => {
+test("instant staging predicate stages the unrevealed newest live instant act Turn independent of reader readiness", () => {
   const base = {
     turnKind: "act",
     hasRoll: true,
     hasCheck: true,
     isLiveHead: true,
-    readerReady: true,
     revealed: false,
   };
   assert.equal(instantRollNeedsStaging(base), true);
+  assert.equal(
+    instantRollNeedsStaging({ ...base, readerReady: false }),
+    true,
+    "same-head loading or failed refresh never unstages concealment",
+  );
   for (const patch of [
     { turnKind: "roll" },
     { turnKind: "opening" },
+    { turnKind: "correction" },
     { turnKind: "back_off" },
     { hasRoll: false },
     { hasCheck: false },
     { isLiveHead: false },
-    { readerReady: false },
     { revealed: true },
   ]) {
     assert.equal(instantRollNeedsStaging({ ...base, ...patch }), false, JSON.stringify(patch));
   }
+  assert.equal(
+    readerHeadTipReady({
+      loadedTipTurnId: "turn:head",
+      headTurnId: "turn:head",
+      loadedTurnCount: 3,
+      loading: true,
+      errorPresent: false,
+    }),
+    false,
+    "Roll readiness stays false during loading while concealment stays staged",
+  );
 });
 
 test("safe local storage wrappers survive missing or throwing localStorage and round-trip values", () => {

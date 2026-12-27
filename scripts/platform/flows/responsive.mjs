@@ -117,6 +117,11 @@ async function ensureLiveInstantRevealed(page) {
     .first()
     .locator('[data-testid="instant-check-card"]');
   if ((await card.count()) === 0 || !(await card.isVisible().catch(() => false))) return false;
+  await waitForCondition(
+    async () => card.locator('[data-testid="instant-check-roll"]').isEnabled(),
+    15_000,
+    "staged instant Roll enabled after live reader settles before revealing for layout measurement",
+  );
   await card.locator('[data-testid="instant-check-roll"]').click();
   await waitForCondition(
     async () => (await card.count()) === 0,

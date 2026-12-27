@@ -296,6 +296,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   );
   const [phoneDockOpen, setPhoneDockOpen] = useState(false);
   const readerEpochRef = useRef(0);
+  const retryKeepPageRef = useRef(false);
   const earlierAbortRef = useRef<AbortController | null>(null);
   const readerLoadingEarlierRef = useRef(false);
   const chunksRef = useRef<ReaderPage[]>([]);
@@ -369,6 +370,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const preservePages = speakerChanged && previousNewestTip !== null && previousNewestTip === headTurnId;
     const requestedPageCount = preservePages ? Math.max(1, chunksRef.current.length) : 1;
 
+    const keepSelectedPageOnRetry = retryKeepPageRef.current;
+    retryKeepPageRef.current = false;
     setReaderLoading(true);
     setReaderError(null);
     setReaderLoadingEarlier(false);
@@ -399,7 +402,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         chunksRef.current = collected;
         setChunks(collected);
         setLoadedTipTurnId(headTurnId);
-        if (!preservePages) setSelectedPageKey(null);
+        if (!preservePages && !keepSelectedPageOnRetry) setSelectedPageKey(null);
         setReaderLoading(false);
         setReaderError(null);
       } catch (error: unknown) {
@@ -462,7 +465,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   );
   const [instantRollingTurnId, setInstantRollingTurnId] = useState<string | null>(null);
   const instantRollTimerRef = useRef<number | null>(null);
-  const pendingInstantAnnounceRef = useRef<string | null>(null);
+  const pendingInstantRevealRef = useRef<string | null>(null);
 
   const latestInstantHeadTurnId = latestReaderTurn?.id ?? null;
   const isHeadInstantStaged = Boolean(
@@ -474,7 +477,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       hasRoll: latestReaderTurn.roll !== null,
       hasCheck: latestReaderTurn.check !== null,
       isLiveHead: true,
-      readerReady: liveActionReady,
       revealed: latestInstantHeadTurnId !== null && revealedInstantIds.has(latestInstantHeadTurnId),
     }),
   );
@@ -490,14 +492,19 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const next = addRevealedInstantTurnId(revealedInstantListRef.current ?? [], turnId);
     revealedInstantListRef.current = next;
     writeLocalValue(INSTANT_REVEAL_STORAGE_KEY, JSON.stringify(next));
-    pendingInstantAnnounceRef.current = turnId;
+    pendingInstantRevealRef.current = turnId;
     setRevealedInstantIds(new Set(next));
     setInstantRollingTurnId((current) => (current === turnId ? null : current));
   }, []);
 
   const onStagedInstantRoll = useCallback(
     (turnId: string) => {
-      if (!isHeadInstantStaged || latestInstantHeadTurnId !== turnId || instantRollingTurnId !== null) {
+      if (
+        !liveActionReady ||
+        !isHeadInstantStaged ||
+        latestInstantHeadTurnId !== turnId ||
+        instantRollingTurnId !== null
+      ) {
         return;
       }
       clearInstantRollTimer();
@@ -512,6 +519,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       }, INSTANT_STAGED_ROLL_MS);
     },
     [
+      liveActionReady,
       isHeadInstantStaged,
       latestInstantHeadTurnId,
       instantRollingTurnId,
@@ -527,14 +535,39 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, [latestInstantHeadTurnId, campaignId, clearInstantRollTimer]);
 
   useEffect(() => {
-    const targetId = pendingInstantAnnounceRef.current;
+    const targetId = pendingInstantRevealRef.current;
     if (!targetId || !revealedInstantIds.has(targetId)) return;
-    pendingInstantAnnounceRef.current = null;
+    pendingInstantRevealRef.current = null;
+
+    const rootNode = layoutRef.current?.getRootNode();
+    const shadowActive = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
+    const shadowHost = rootNode instanceof ShadowRoot ? rootNode.host : null;
+    const docActive = document.activeElement;
+    const focusInsideRoot =
+      shadowActive !== null && shadowActive !== shadowHost && shadowActive !== document.body;
+    const focusElsewhereInDocument =
+      docActive !== null &&
+      docActive !== document.body &&
+      docActive !== document.documentElement &&
+      docActive !== shadowHost;
+    const focusLost = !focusInsideRoot && !focusElsewhereInDocument;
+    if (focusLost) {
+      const article = scrollRef.current?.querySelector<HTMLElement>(
+        `article[data-turn-id="${CSS.escape(targetId)}"]`,
+      );
+      const focusTarget =
+        article?.querySelector<HTMLElement>('[data-testid="roll-result"]') ??
+        article?.querySelector<HTMLElement>(".roll-instant") ??
+        article ??
+        null;
+      focusTarget?.focus({ preventScroll: true });
+    }
+
     const turn = allTurns.find((entry) => entry.id === targetId);
-    if (!turn || turn.id !== headTurnId) return;
+    if (!turn) return;
     const result = resultAnnouncementForTurn(turn, allTurns);
     if (result) onAnnounce(result);
-  }, [revealedInstantIds, allTurns, headTurnId, onAnnounce]);
+  }, [revealedInstantIds, allTurns, onAnnounce]);
 
   if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
   useEffect(() => {
@@ -948,8 +981,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       ? (currentPage?.turns[currentPage.turns.length - 1] ?? null)
       : (currentPage?.turns[0] ?? null));
   const liveCurrentTurn = useMemo(
-    () => liveCurrentReaderProjection(latestReaderTurn, headTurnView),
-    [latestReaderTurn, headTurnView],
+    () =>
+      liveCurrentReaderProjection(latestReaderTurn, headTurnView, { tipConfirmedCurrent: liveActionReady }),
+    [latestReaderTurn, headTurnView, liveActionReady],
   );
   const stagedTurnIndexInAll = latestInstantHeadTurnId
     ? allTurns.findIndex((entry) => entry.id === latestInstantHeadTurnId)
@@ -969,6 +1003,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
   const railPlaces = currentPage ? placeRunsForTurns(currentPage.turns) : [];
   const currentDueLine = isLiveView ? readerDueLine(currentLiveForUi ?? latestReaderTurn) : null;
+  const displayPageTurns =
+    currentPage && isLiveView && isHeadInstantStaged && latestInstantHeadTurnId
+      ? currentPage.turns.filter((entry) => entry.id !== latestInstantHeadTurnId)
+      : (currentPage?.turns ?? []);
   const resolveDrawerTurn = (turnId: string): ReaderTurnView | undefined => {
     if (isLiveView && liveCurrentTurn && liveCurrentTurn.id === turnId) return liveCurrentTurn;
     return allTurns.find((entry) => entry.id === turnId);
@@ -1314,9 +1352,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
     if (currentDrawer.kind === "story-so-far" && currentPage) {
       const pagesUpTo = pages.slice(0, currentPageIndex + 1);
+      const displayPage =
+        displayPageTurns !== currentPage.turns ? { ...currentPage, turns: displayPageTurns } : currentPage;
       return (
         <StorySoFarDrawerBody
-          page={currentPage}
+          page={displayPage}
           pagesUpToCurrent={pagesUpTo}
           allTurns={allTurns}
           campaignTitle={campaignTitle}
@@ -1331,7 +1371,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       return (
         <RailBook
           rail={rail}
-          pageTurns={currentPage?.turns ?? []}
+          pageTurns={displayPageTurns}
           activeTurnId={activeTurnId}
           onSelectChapter={(key) => {
             closeDrawer();
@@ -1390,6 +1430,39 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     : resolutionJobActive || sending
       ? "The check is being resolved."
       : null;
+
+  const retryReaderRefresh = () => {
+    retryKeepPageRef.current = true;
+    setReaderAttempt((value) => value + 1);
+  };
+
+  const readerRefreshNotice = (
+    <div
+      className="status-block reader-stale-box"
+      data-testid="reader-stale-notice"
+      data-has-error={readerError ? "true" : "false"}
+    >
+      <p className="status-phase">{readerError ? "Latest turn not loaded" : "Loading the latest turn"}</p>
+      <p className="status-hint">
+        {readerError
+          ? "You are reading a cached page. Sending and checks are paused until the latest turn loads."
+          : "Sending and checks wait until the latest turn arrives. Your draft is kept."}
+      </p>
+      {readerError ? (
+        <div className="stream-error" data-testid="reader-error">
+          <p>{readerError.message}</p>
+          <button
+            type="button"
+            className="btn secondary"
+            data-testid="reader-retry"
+            onClick={retryReaderRefresh}
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
 
   return (
     <div
@@ -1534,7 +1607,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 <p className="rail-title">Your story</p>
                 <RailBook
                   rail={rail}
-                  pageTurns={currentPage?.turns ?? []}
+                  pageTurns={displayPageTurns}
                   activeTurnId={activeTurnId}
                   onSelectChapter={(key) => selectPage(key)}
                   onJumpTurn={(turnId) => jumpToTurnOnScreen(turnId)}
@@ -1604,6 +1677,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         </div>
                       ) : null}
 
+                      {isEarlierPageView && !liveActionReady ? readerRefreshNotice : null}
+
                       {readerEarlierError ? (
                         <div className="stream-error" data-testid="reader-earlier-error">
                           <p>{readerEarlierError.message}</p>
@@ -1620,7 +1695,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
                       {currentPage.turns.map((turn, index) => renderTurn(turn, index))}
 
-                      {currentPage.chapterCard ? (
+                      {currentPage.chapterCard && !isHeadInstantStaged ? (
                         <section
                           className="chapter-close"
                           aria-label={currentPage.chapterCard.title}
@@ -1728,35 +1803,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             </div>
                           ) : null}
 
-                          {!liveActionReady ? (
-                            <div
-                              className="status-block reader-stale-box"
-                              data-testid="reader-stale-notice"
-                              data-has-error={readerError ? "true" : "false"}
-                            >
-                              <p className="status-phase">
-                                {readerError ? "Latest turn not loaded" : "Loading the latest turn"}
-                              </p>
-                              <p className="status-hint">
-                                {readerError
-                                  ? "You are reading a cached page. Sending and checks are paused until the latest turn loads."
-                                  : "Sending and checks wait until the latest turn arrives. Your draft is kept."}
-                              </p>
-                              {readerError ? (
-                                <div className="stream-error" data-testid="reader-error">
-                                  <p>{readerError.message}</p>
-                                  <button
-                                    type="button"
-                                    className="btn secondary"
-                                    data-testid="reader-retry"
-                                    onClick={() => setReaderAttempt((value) => value + 1)}
-                                  >
-                                    Retry
-                                  </button>
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
+                          {!liveActionReady ? readerRefreshNotice : null}
 
                           {pendingCheck && liveActionReady ? (
                             <div className="hinge-zone" data-testid="hinge-zone">
@@ -1835,12 +1882,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               }}
             >
               <div className="dock-inner">
-                {isPhoneLayout ? (
+                {isPhoneLayout && liveActionReady && isLiveView && currentPage !== null ? (
                   <div className="dock-strip">
                     <button
                       type="button"
                       className="strip-write"
                       data-testid="dock-strip-write"
+                      disabled={!liveActionReady}
                       ref={stripWriteRef}
                       onClick={() => {
                         setPhoneDockOpen(true);

@@ -1721,6 +1721,7 @@ test("correction head live-current projection updates current UI fields and leav
   const snapshotBase = {
     id: "turn:correction",
     kind: "correction",
+    parentId: base.id,
     storyPoint: 4,
     stateAfter: {
       npcs: [
@@ -1807,6 +1808,46 @@ test("correction head live-current projection updates current UI fields and leav
   assert.equal(unknownProjected.hereNow.people[0].known, false);
   assert.equal(unknownProjected.hereNow.people[0].label, "Stranger");
   assert.ok(!JSON.stringify(unknownProjected.hereNow.people[0]).includes("Secret Name"));
+
+  // Non-correction mismatch never projects new head state onto cached base story row.
+  for (const options of [undefined, { tipConfirmedCurrent: false }, { tipConfirmedCurrent: true }]) {
+    const mismatchAct = liveCurrentReaderProjection(
+      base,
+      {
+        ...snapshotBase,
+        id: "turn:new-act",
+        kind: "act",
+        parentId: base.id,
+      },
+      options,
+    );
+    assert.equal(mismatchAct, base, `non-correction mismatch returns base (${JSON.stringify(options)})`);
+    assert.equal(mismatchAct.scene.location, "Old quay");
+    assert.equal(mismatchAct.scene.time.part, "morning");
+  }
+
+  // Correction with a different parent projects only once tip is confirmed current.
+  const unrelatedCorrection = {
+    ...snapshotBase,
+    id: "turn:other-correction",
+    parentId: "turn:some-other-base",
+  };
+  assert.equal(liveCurrentReaderProjection(base, unrelatedCorrection), base);
+  assert.equal(liveCurrentReaderProjection(base, unrelatedCorrection, { tipConfirmedCurrent: false }), base);
+  const confirmedUnrelated = liveCurrentReaderProjection(base, unrelatedCorrection, {
+    tipConfirmedCurrent: true,
+  });
+  assert.equal(confirmedUnrelated.id, "turn:other-correction");
+  assert.equal(confirmedUnrelated.scene.location, "Lantern pier");
+
+  // Correction directly naming the displayed base parent projects immediately even while tip unconfirmed.
+  const directUnconfirmed = liveCurrentReaderProjection(
+    base,
+    { ...snapshotBase, parentId: base.id },
+    { tipConfirmedCurrent: false },
+  );
+  assert.equal(directUnconfirmed.id, "turn:correction");
+  assert.equal(directUnconfirmed.scene.location, "Lantern pier");
 });
 
 test("cached non-head speaker labels gate static rendering and copy/Markdown on current enabled state", () => {
