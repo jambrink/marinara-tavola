@@ -189,11 +189,15 @@ export async function runReaderReturnStep(ctx) {
     const dockText = (await dockBtn.textContent()) ?? "";
     const dockAria = (await dockBtn.getAttribute("aria-label")) ?? "";
     const dockAllText = (await element.locator(".play-ui .dock").textContent()) ?? "";
+    const railDueCount = await element.locator('[data-testid="rail-due-line"]').count();
+    const railDueText =
+      railDueCount > 0 ? ((await element.locator('[data-testid="rail-due-line"]').textContent()) ?? "") : "";
     for (const bad of forbidden) {
       assert.equal(mastheadText.includes(bad), false, `${label}: masthead hides ${bad}`);
       assert.equal(dockText.includes(bad), false, `${label}: dock text hides ${bad}`);
       assert.equal(dockAria.includes(bad), false, `${label}: dock aria-label hides ${bad}`);
       assert.equal(dockAllText.includes(bad), false, `${label}: full dock text hides ${bad}`);
+      assert.equal(railDueText.includes(bad), false, `${label}: rail Due line hides ${bad}`);
     }
     for (const triggerTestId of ["masthead-here-button", "here-now-bar"]) {
       if (triggerTestId === "here-now-bar") {
@@ -648,7 +652,15 @@ export async function runReaderReturnStep(ctx) {
       location: UNREAD_LOCATION,
       present: ["player", "new:npc:0"],
       npcs: [npcCreate(UNREAD_PERSON, "Glasshouse keeper")],
-      facts: [{ op: "add", text: `Corwin Larkspur hid the ${UNREAD_FACT_PHRASE}.`, kind: "clue" }],
+      facts: [
+        { op: "add", text: `Corwin Larkspur hid the ${UNREAD_FACT_PHRASE}.`, kind: "clue" },
+        {
+          op: "add",
+          text: `Meet ${UNREAD_PERSON} at ${UNREAD_LOCATION} for the glasshouse ledger receipt.`,
+          kind: "promise",
+          due: { days: 10, part: "morning" },
+        },
+      ],
     });
     custom.enabled = true;
     provider.holdNarratorCalls();
@@ -741,6 +753,11 @@ export async function runReaderReturnStep(ctx) {
       expectedAnchorTurnId: anchorTurnId,
       forbidden: [UNREAD_PERSON, UNREAD_LOCATION, UNREAD_RECAP_PHRASE, UNREAD_FACT_PHRASE],
     });
+    assert.equal(
+      await element.locator('[data-testid="rail-due-line"]').count(),
+      0,
+      "rail Due line hidden while latest Turn is unread and read anchor has no due records",
+    );
 
     // Welcome back Escape listener only handles Escape inside Tavola's host.
     await card.waitFor({ state: "visible", timeout: 5_000 });
@@ -782,7 +799,36 @@ export async function runReaderReturnStep(ctx) {
     await lockedRow.waitFor({ state: "visible", timeout: 10_000 });
     assert.equal(await lockedRow.getAttribute("data-read"), "false");
     assert.match((await lockedRow.textContent()) ?? "", /Read this turn to see its recap\./u);
-    const soFarPanelText = (await element.locator('[data-testid="story-so-far-panel"]').textContent()) ?? "";
+    const forbiddenUnreadMeta = [
+      UNREAD_PERSON,
+      UNREAD_LOCATION,
+      UNREAD_RECAP_PHRASE,
+      UNREAD_FACT_PHRASE,
+      "glasshouse ledger receipt",
+    ];
+    const lockedMetaText = ((await lockedRow.locator(".recap-meta").textContent()) ?? "").trim();
+    assert.ok(
+      lockedMetaText === `Story point ${storedUnread.storyPoint}` ||
+        lockedMetaText === `Story point ${storedUnread.storyPoint} · Reading here`,
+      `locked Story so far row meta is a neutral Story point label with no unread location or time: ${lockedMetaText}`,
+    );
+    const fullSoFarPanelText =
+      (await element.locator('[data-testid="story-so-far-panel"]').textContent()) ?? "";
+    const fullRailNavText =
+      (await element.locator('nav[aria-label="Stories, chapters and places"]').textContent()) ?? "";
+    for (const bad of forbiddenUnreadMeta) {
+      assert.equal(
+        fullSoFarPanelText.includes(bad),
+        false,
+        `full Story so far drawer hides unread metadata/recap/places/people/due: ${bad}`,
+      );
+      assert.equal(
+        fullRailNavText.includes(bad),
+        false,
+        `full left rail hides unread location/person/due text: ${bad}`,
+      );
+    }
+    const soFarPanelText = fullSoFarPanelText;
     assert.equal(
       soFarPanelText.includes(UNREAD_RECAP_PHRASE),
       false,
@@ -874,6 +920,22 @@ export async function runReaderReturnStep(ctx) {
       async () => (await readMarkFromStorage(mainLineId))?.turnId === headBeforeRestart,
       10_000,
       "current head marked read before restart-with-draft check",
+    );
+    // The due record seeded on the earlier unread Turn now appears on the rail
+    // Due line because the stream reached and read past that Turn.
+    await waitForCondition(
+      async () => {
+        const dueText =
+          ((await element
+            .locator('[data-testid="rail-due-line"]')
+            .textContent()
+            .catch(() => "")) ??
+            "") ||
+          "";
+        return dueText.includes(UNREAD_PERSON) && dueText.includes("glasshouse ledger receipt");
+      },
+      10_000,
+      "rail Due line shows the seeded due record once the carrying Turn is read",
     );
 
     // Browser restart: clear sessionStorage after pagehide handlers run (localStorage kept).
@@ -1703,13 +1765,35 @@ export async function runReaderReturnStep(ctx) {
     );
     await phoneLockedRecap.waitFor({ state: "visible", timeout: 10_000 });
     assert.equal(await phoneLockedRecap.getAttribute("data-read"), "false");
+    const phoneForbiddenMeta = [
+      PHONE_UNREAD_PERSON,
+      PHONE_UNREAD_LOCATION,
+      PHONE_UNREAD_RECAP_PHRASE,
+      "Juniper Vale met you at the phone proof jetty",
+    ];
+    const phoneSoFarFullText =
+      (await element.locator('[data-testid="story-so-far-panel"]').textContent()) ?? "";
+    const phoneLeftRailText =
+      (await element.locator('nav[aria-label="Stories, chapters and places"]').textContent()) ?? "";
     assert.equal(
-      ((await element.locator('[data-testid="story-so-far-panel"]').textContent()) ?? "").includes(
-        "Juniper Vale met you at the phone proof jetty",
-      ),
+      (await phoneLockedRecap.locator(".recap-meta").textContent())?.includes("Lantern Jetty") ?? false,
       false,
-      "phone Story so far hides unread recap after card dismissal",
+      "phone locked row meta has no unread location",
     );
+    for (const bad of phoneForbiddenMeta) {
+      assert.equal(phoneSoFarFullText.includes(bad), false, `phone full Story so far drawer hides ${bad}`);
+      assert.equal(phoneLeftRailText.includes(bad), false, `phone left rail hides ${bad}`);
+    }
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+    // Phone rail drawer (Your story) also carries no unread Places or due text.
+    await element.locator('[data-testid="your-story-button"]').click();
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+    const phoneRailDrawerText = (await element.locator('[data-testid="play-drawer"]').textContent()) ?? "";
+    for (const bad of phoneForbiddenMeta) {
+      assert.equal(phoneRailDrawerText.includes(bad), false, `phone rail drawer hides ${bad}`);
+    }
     await page.keyboard.press("Escape");
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
     await page.setViewportSize({ width: 1440, height: 900 });

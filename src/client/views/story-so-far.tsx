@@ -117,8 +117,11 @@ export function StorySoFarDrawerBody({
   onDownloadLoaded: () => void;
 }) {
   const searching = findQuery.trim().length > 0;
-  const runs = placeRunsForTurns(page.turns);
   const rows = storySoFarRecapRows(chainTurns, page.turns, readMark, readingTurnId);
+  // No-spoiler tightening over r20: Places and their jump targets only include
+  // Turns the shared read mark says the player has read.
+  const readRowIds = new Set(rows.filter((row) => row.read).map((row) => row.turnId));
+  const runs = placeRunsForTurns(page.turns.filter((turn) => readRowIds.has(turn.id)));
 
   const partialOlderNote = olderError ? null : olderLoading ? (
     <p className="drawer-meta" data-testid="find-older-loading">

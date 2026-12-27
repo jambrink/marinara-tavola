@@ -6051,6 +6051,7 @@ export const FIND_TEXT_CACHE_MAX = 4_096;
 export interface ReadChainTurn {
   id: string;
   storyPoint: number;
+  createdAt?: string;
 }
 
 export interface ReadLineMark {
@@ -6058,6 +6059,7 @@ export interface ReadLineMark {
   storyPoint: number;
   ids: string[];
   chainIds: string[];
+  maxCreatedAt: string;
   updatedAt: number;
 }
 
@@ -6112,6 +6114,10 @@ function cpCleanChainIds(value: unknown): string[] {
   return out.slice(-MAX_READ_CHAIN_IDS);
 }
 
+function cpCleanCreatedAtWatermark(value: unknown): string {
+  return typeof value === "string" && value.length <= 64 ? value : "";
+}
+
 function cpParseReadLineMark(value: unknown): ReadLineMark | null {
   if (!isRecord(value)) return null;
   if (!isValidTurnId(value.turnId)) return null;
@@ -6122,6 +6128,7 @@ function cpParseReadLineMark(value: unknown): ReadLineMark | null {
     storyPoint: value.storyPoint,
     ids: cpCleanExtraIds(value.ids),
     chainIds: cpCleanChainIds(value.chainIds),
+    maxCreatedAt: cpCleanCreatedAtWatermark(value.maxCreatedAt),
     updatedAt: value.updatedAt,
   };
 }
@@ -6143,6 +6150,7 @@ export function pruneStoredReadState(state: StoredReadState): StoredReadState {
         storyPoint: mark.storyPoint,
         ids: cpCleanExtraIds(mark.ids),
         chainIds: cpCleanChainIds(mark.chainIds),
+        maxCreatedAt: cpCleanCreatedAtWatermark(mark.maxCreatedAt),
         updatedAt: mark.updatedAt,
       };
       return [key, cleanMark] as const;
@@ -6206,10 +6214,12 @@ export function readStateWithLineMark(
 
 // Shared read flags over one oldest-first chain. A turn is read when it is at or
 // before the frontier turn on that chain, or explicitly listed in extra ids.
-// When the frontier Turn ID is no longer on this chain (older regeneration,
-// sibling branch, or lost-node replacement), never infer read membership from
-// storyPoint alone: rebase to the deepest surviving known read ancestor from
-// bounded chainIds, and otherwise mark only explicit surviving extra IDs.
+// When the frontier Turn ID is no longer on this chain (older regeneration or
+// lost-node replacement), never infer read membership from storyPoint: walk the
+// longest contiguous surviving prefix of known read IDs or Turns created before
+// the read-epoch creation watermark (`maxCreatedAt`), plus explicit `ids`.
+// Replacement Turns created at or after the watermark break that run and start
+// unread, even with identical createdAt at the boundary (strict `<` at ties).
 export function readTurnFlagsForChain(turns: readonly ReadChainTurn[], mark: ReadLineMark | null): boolean[] {
   if (!mark) return turns.map(() => false);
   const extra = new Set(mark.ids);
@@ -6218,22 +6228,21 @@ export function readTurnFlagsForChain(turns: readonly ReadChainTurn[], mark: Rea
     return turns.map((turn, index) => index <= markIndex || extra.has(turn.id));
   }
   const chainIds = Array.isArray(mark.chainIds) ? mark.chainIds : [];
-  let anchorIdx = -1;
-  if (chainIds.length > 0) {
-    const indexById = new Map<string, number>();
-    turns.forEach((turn, index) => {
-      if (!indexById.has(turn.id)) indexById.set(turn.id, index);
-    });
-    for (let i = chainIds.length - 1; i >= 0; i -= 1) {
-      const id = chainIds[i];
-      const idx = id !== undefined ? indexById.get(id) : undefined;
-      if (idx !== undefined) {
-        anchorIdx = idx;
-        break;
-      }
-    }
+  const knownChainIds = new Set(chainIds);
+  const watermark = typeof mark.maxCreatedAt === "string" ? mark.maxCreatedAt : "";
+  let runEndIdx = -1;
+  for (let i = 0; i < turns.length; i += 1) {
+    const turn = turns[i];
+    if (!turn) break;
+    const created = typeof turn.createdAt === "string" && turn.createdAt.length > 0 ? turn.createdAt : null;
+    const verified =
+      watermark !== "" && created !== null
+        ? created < watermark || knownChainIds.has(turn.id)
+        : knownChainIds.has(turn.id);
+    if (!verified) break;
+    runEndIdx = i;
   }
-  return turns.map((turn, index) => (anchorIdx >= 0 && index <= anchorIdx) || extra.has(turn.id));
+  return turns.map((turn, index) => (runEndIdx >= 0 && index <= runEndIdx) || extra.has(turn.id));
 }
 
 // Turns read from geometry: a turn whose bottom is at or above the reading line
@@ -6274,12 +6283,22 @@ export function sameReadLineMark(a: ReadLineMark | null, b: ReadLineMark | null)
     a.turnId === b.turnId &&
     a.storyPoint === b.storyPoint &&
     cpSameStringList(a.ids, b.ids) &&
-    cpSameStringList(a.chainIds ?? [], b.chainIds ?? [])
+    cpSameStringList(a.chainIds ?? [], b.chainIds ?? []) &&
+    (a.maxCreatedAt ?? "") === (b.maxCreatedAt ?? "")
   );
 }
 
 function cpChainIdsUpToIndex(chain: readonly ReadChainTurn[], index: number): string[] {
   return chain.slice(Math.max(0, index - MAX_READ_CHAIN_IDS + 1), index + 1).map((turn) => turn.id);
+}
+
+function cpMaxCreatedAtThrough(chain: readonly ReadChainTurn[], index: number): string {
+  let best = "";
+  for (let i = 0; i <= index && i < chain.length; i += 1) {
+    const c = chain[i]?.createdAt;
+    if (typeof c === "string" && c.length > 0 && c > best) best = c;
+  }
+  return best;
 }
 
 // Monotonic per-line update. Never unmarks a Turn that survives on this chain
@@ -6333,6 +6352,7 @@ export function advanceReadMark(
     storyPoint: frontierStoryPoint,
     ids: boundedExtras,
     chainIds: cpChainIdsUpToIndex(chain, resIdx),
+    maxCreatedAt: cpMaxCreatedAtThrough(chain, resIdx),
     updatedAt: now,
   };
   return sameReadLineMark(current, next) ? current : next;
@@ -6424,6 +6444,7 @@ export function initialBranchLineReadMark(input: {
     storyPoint: anchor.storyPoint,
     ids: [],
     chainIds: cpChainIdsUpToIndex(input.chainTurns, lastContiguous),
+    maxCreatedAt: cpMaxCreatedAtThrough(input.chainTurns, lastContiguous),
     updatedAt: input.now ?? Date.now(),
   };
 }
@@ -6675,13 +6696,87 @@ export function draftCommitClearPlan(
   if (!submitted || submitted.headTurnId === null || actionText.length === 0) {
     return { removeSubmittedDraft: false, clearComposerText: false };
   }
-  // Never delete a slot whose stored text has already become a newer edit.
-  const removeSubmittedDraft = cpDraftMatchesAction(input.storedAtSubmittedSlot, action, actionText);
+  // Never delete a stored slot whose text has become a newer edit, and clear
+  // visible composer independently of storage deletion so a null stored draft
+  // with matching visible text still clears. A newer stored edit at that slot
+  // blocks visible clearing too so storage edits are never contradicted.
+  const storedMatches =
+    input.storedAtSubmittedSlot !== null &&
+    cpDraftMatchesAction(input.storedAtSubmittedSlot, action, actionText);
+  const removeSubmittedDraft = storedMatches;
   const sameSlot =
     submitted.activeLineId === input.currentLineId && submitted.headTurnId === input.currentHeadTurnId;
   const clearComposerText =
-    removeSubmittedDraft && sameSlot && cpDraftMatchesAction(input.currentDraft, action, actionText);
+    sameSlot &&
+    cpDraftMatchesAction(input.currentDraft, action, actionText) &&
+    (input.storedAtSubmittedSlot === null || storedMatches);
   return { removeSubmittedDraft, clearComposerText };
+}
+
+function cpSameDraftExact(a: ComposerDraftState | null, b: ComposerDraftState): boolean {
+  return a !== null && a.kind === b.kind && a.text === b.text;
+}
+
+// Reconciles a correction draft carry after awaiting detail refresh. Re-reads
+// both slots at the call site and decides from captured A, current old slot, and
+// current new slot so edits typed during refresh (A->B) are carried forward
+// rather than overwritten by our stale copy of A and lost on old-slot cleanup.
+export function correctionDraftCarryReconcile(input: {
+  capturedDraft: ComposerDraftState;
+  oldSlotDraft: ComposerDraftState | null;
+  newSlotDraft: ComposerDraftState | null;
+  applyVisibleDraft: boolean;
+}): {
+  setNewDraft: boolean;
+  newDraftValue: ComposerDraftState | null;
+  clearNewDraft: boolean;
+  clearOldDraft: boolean;
+  visibleDraft: ComposerDraftState | null;
+} {
+  const cap = input.capturedDraft;
+  const oldD = input.oldSlotDraft;
+  const newD = input.newSlotDraft;
+  const visible = (draft: ComposerDraftState) =>
+    input.applyVisibleDraft ? { kind: draft.kind, text: draft.text } : null;
+
+  if (oldD === null) {
+    const clearNewDraft = cpSameDraftExact(newD, cap);
+    return {
+      setNewDraft: false,
+      newDraftValue: null,
+      clearNewDraft,
+      clearOldDraft: false,
+      visibleDraft: clearNewDraft ? visible({ kind: cap.kind, text: "" }) : null,
+    };
+  }
+  if (cpSameDraftExact(oldD, cap)) {
+    return {
+      setNewDraft: false,
+      newDraftValue: null,
+      clearNewDraft: false,
+      clearOldDraft: true,
+      visibleDraft: input.applyVisibleDraft ? (newD ?? { kind: cap.kind, text: "" }) : null,
+    };
+  }
+  // Old slot changed to newer B during refresh.
+  const newSlotStillCopyOfA = newD === null || cpSameDraftExact(newD, cap);
+  if (newSlotStillCopyOfA) {
+    return {
+      setNewDraft: true,
+      newDraftValue: { kind: oldD.kind, text: oldD.text },
+      clearNewDraft: false,
+      clearOldDraft: true,
+      visibleDraft: visible(oldD),
+    };
+  }
+  // New slot has an independent edit D: preserve both B (old) and D (new).
+  return {
+    setNewDraft: false,
+    newDraftValue: null,
+    clearNewDraft: false,
+    clearOldDraft: false,
+    visibleDraft: visible(newD),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -6960,7 +7055,9 @@ export function storySoFarRecapRows(
     const read = flagById.get(turn.id) === true;
     rows.push({
       turnId: turn.id,
-      meta: `${cpTurnTimeText(turn)} · ${turn.scene.location}`,
+      // No-spoiler tightening over r20: unread rows show only a safe Story point
+      // label, never their location or world-time metadata.
+      meta: read ? `${cpTurnTimeText(turn)} · ${turn.scene.location}` : `Story point ${turn.storyPoint}`,
       recap: read ? turn.recap : null,
       read,
       current: readingTurnId !== null && turn.id === readingTurnId,

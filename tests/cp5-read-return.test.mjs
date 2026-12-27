@@ -18,6 +18,7 @@ import {
   buildFindPool,
   buildWelcomeBackModel,
   computeReadTurnIds,
+  correctionDraftCarryReconcile,
   createFindTextCache,
   decideActEntry,
   decideActStartError,
@@ -57,6 +58,8 @@ import { escapeEventTargetsHost, handleModalEscapeKey } from "../src/client/ui/m
 import {
   baseTurnsWithLiveCurrentProjection,
   liveCurrentReaderProjection,
+  placeRunsForTurns,
+  readerDueLine,
 } from "../src/client/reader/model.ts";
 import { parseStoredActState, serializeActState } from "../src/client/pure.ts";
 import { PROBE_LIMITS } from "../src/core/limits.ts";
@@ -99,6 +102,7 @@ function makeTurn(n, overrides = {}) {
   return {
     id: overrides.id ?? turnId(n),
     storyPoint: overrides.storyPoint ?? n,
+    createdAt: overrides.createdAt ?? new Date(Date.UTC(2026, 0, 1, 0, n, 0)).toISOString(),
     kind: "act",
     recap: overrides.recap ?? `Recap ${n}`,
     scene,
@@ -226,7 +230,11 @@ test("read marks: reading-line frontier is monotonic, branch-safe, and regenerat
   assert.deepEqual(readTurnFlagsForChain([t1, t2, t3, t4], mark), [true, true, true, false]);
 
   // Regenerating t3 creates sibling t3b at the same story point: t3b is not auto-read.
-  const t3b = makeTurn(3, { id: turnId(103), recap: "Regenerated sibling" });
+  const t3b = makeTurn(3, {
+    id: turnId(103),
+    recap: "Regenerated sibling",
+    createdAt: "2026-01-02T00:00:00.000Z",
+  });
   const regenChain = [t1, t2, t3b, t4];
   assert.deepEqual(readTurnFlagsForChain(regenChain, mark), [true, true, false, false]);
 
@@ -1173,6 +1181,7 @@ test("fresh line read state before any scroll: seeded branch read prefix vs unre
     storyPoint: t4.storyPoint,
     ids: [],
     chainIds: [t1.id, t2.id, t3.id, t4.id],
+    maxCreatedAt: t4.createdAt,
     updatedAt: 60,
   });
 
@@ -1308,7 +1317,8 @@ test("draft carry across no-model correction: new head slot keeps draft, old slo
   assert.ok(playSource.includes("onCorrectionCommitted={handleCorrectionCommitted}"));
   const carryStart = playSource.indexOf("const handleCorrectionCommitted = useCallback(");
   assert.ok(carryStart >= 0);
-  const carryBlock = playSource.slice(carryStart, carryStart + 1600);
+  const carryEnd = playSource.indexOf("  const applyHeadMoved", carryStart);
+  const carryBlock = playSource.slice(carryStart, carryEnd > carryStart ? carryEnd : carryStart + 4000);
   const saveIdx = carryBlock.indexOf("saveComposerDraftForSlot(");
   const refreshIdx = carryBlock.indexOf("const refreshed = await refreshDetail()", saveIdx);
   const clearIdx = carryBlock.indexOf("clearComposerDraftForSlot(", refreshIdx);
@@ -1550,6 +1560,7 @@ test("regenerated older target and lost-node replacement never inherit read via 
     id: turnId(301),
     recap: "brand-new replacement t3b recap with secret phrase ZebraReplacement",
     location: "Replacement Cellar",
+    createdAt: "2026-02-01T00:00:00.000Z",
   });
   const regenChain = [t1, t2, t3b];
   assert.deepEqual(readTurnFlagsForChain(regenChain, readThroughT4), [true, true, false]);
@@ -1598,11 +1609,19 @@ test("regenerated older target and lost-node replacement never inherit read via 
   assert.deepEqual(readTurnFlagsForChain(regenChain, rebased), [true, true, false]);
 
   // Replacement chain where t4 also replaced by t4b: t1/t2 read, both replacements unread.
-  const t4b = makeTurn(4, { id: turnId(402), recap: "replacement t4b" });
+  const t4b = makeTurn(4, {
+    id: turnId(402),
+    recap: "replacement t4b",
+    createdAt: "2026-02-01T00:01:00.000Z",
+  });
   assert.deepEqual(readTurnFlagsForChain([t1, t2, t3b, t4b], readThroughT4), [true, true, false, false]);
 
   // Lost-node replacement at the same storyPoint never becomes read by storyPoint.
-  const t2LostRepl = makeTurn(2, { id: turnId(202), recap: "lost-node replacement text" });
+  const t2LostRepl = makeTurn(2, {
+    id: turnId(202),
+    recap: "lost-node replacement text",
+    createdAt: "2026-02-01T00:02:00.000Z",
+  });
   assert.deepEqual(readTurnFlagsForChain([t1, t2LostRepl], readThroughT4), [true, false]);
   const legacyWithoutChainIds = { turnId: t4.id, storyPoint: 4, ids: [t1.id], updatedAt: 5 };
   assert.deepEqual(
@@ -2024,6 +2043,48 @@ test("Find searches all >2000 loaded recaps with unique oldest match and honest 
   assert.ok(soFarSource.includes('data-testid="find-empty-scope"'));
 });
 
+test("rail Due line uses sceneBarTurn so unread due records stay hidden until Turn is read", () => {
+  const anchor = makeTurn(1, { location: "Archive Reading Desk" });
+  anchor.hereNow.learned = [];
+  const unreadLatest = makeTurn(2, { location: "Thornwick Glasshouse" });
+  unreadLatest.hereNow.learned = [
+    {
+      id: "fact:due1",
+      text: "Meet Corwin Larkspur at Thornwick Glasshouse for the glasshouse ledger receipt.",
+      kind: "promise",
+      due: { day: 11, part: "morning" },
+      dueShownStoryPoint: null,
+    },
+  ];
+  assert.equal(readerDueLine(anchor), null, "read anchor has no due line");
+  const unreadDueText = readerDueLine(unreadLatest);
+  assert.ok(unreadDueText && unreadDueText.includes("Corwin Larkspur"));
+
+  const whileUnread = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestLiveTurnHidden: true,
+    preferredTurn: unreadLatest,
+    lastReadTurn: anchor,
+  });
+  assert.equal(readerDueLine(whileUnread), null, "rail Due line empty while latest is unread");
+
+  const afterRead = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestLiveTurnHidden: false,
+    preferredTurn: unreadLatest,
+    lastReadTurn: anchor,
+  });
+  assert.ok(readerDueLine(afterRead)?.includes("Corwin Larkspur"), "due appears once Turn read");
+
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.ok(readerSource.includes("readerDueLine(sceneBarTurn)"));
+  assert.equal(readerSource.includes("readerDueLine(currentLiveForUi ?? latestReaderTurn)"), false);
+});
+
 test("platform Load earlier keeps strict click and real advancement checks", () => {
   const src = readFileSync(new URL("../scripts/platform/flows/cp3-bands.mjs", import.meta.url), "utf8");
   const start = src.indexOf("const loadBtn = element.locator('[data-testid=\"load-earlier-turns\"]');");
@@ -2035,4 +2096,216 @@ test("platform Load earlier keeps strict click and real advancement checks", () 
   assert.ok(block.includes("const loadedResp = await responsePromise;"));
   assert.ok(block.includes("advanced && !state.disabled"));
   assert.equal(block.includes("return !state.present || !state.disabled;"), false);
+});
+
+test("unread Story so far metadata and Places never expose unread location or time (no-spoiler over r20)", () => {
+  const t1 = makeTurn(1, { location: "Archive Reading Desk" });
+  const t2 = makeTurn(2, { location: "Thornwick Glasshouse" });
+  const chain = [t1, t2];
+  const readMark = advanceReadMark(null, chain, [t1.id], 1_000);
+  const rows = storySoFarRecapRows(chain, chain, readMark, null);
+  assert.equal(rows[0]?.read, true);
+  assert.ok(rows[0]?.meta.includes("Archive Reading Desk"));
+  assert.equal(rows[1]?.read, false);
+  assert.equal(rows[1]?.meta, `Story point ${t2.storyPoint}`);
+  assert.equal(rows[1]?.recap, null);
+  assert.equal(rows[1]?.meta.includes("Thornwick"), false);
+
+  const readOnlyPageTurns = chain.filter((turn) => rows.find((r) => r.turnId === turn.id)?.read);
+  const runs = placeRunsForTurns(readOnlyPageTurns);
+  assert.equal(
+    runs.some((run) => run.location === "Thornwick Glasshouse"),
+    false,
+  );
+  assert.equal(
+    runs.some((run) => run.location === "Archive Reading Desk"),
+    true,
+  );
+
+  const soFarSource = readFileSync(new URL("../src/client/views/story-so-far.tsx", import.meta.url), "utf8");
+  assert.ok(soFarSource.includes("page.turns.filter((turn) => readRowIds.has(turn.id))"));
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.equal(
+    (readerSource.match(/pageTurns=\{readPageTurnsForRail\}/gu) ?? []).length,
+    2,
+    "both rail RailBook instances receive read-only Places pageTurns",
+  );
+});
+
+test("100-Turn chain regeneration beyond MAX_READ_CHAIN_IDS keeps surviving reads and new replacement unread", () => {
+  const chain100 = Array.from({ length: 100 }, (_, i) => makeTurn(i + 1));
+  const mark = advanceReadMark(
+    null,
+    chain100,
+    chain100.map((t) => t.id),
+    10_000,
+  );
+  assert.ok(mark && mark.chainIds.length === 24);
+
+  // Regenerate t50 (50 positions behind the old frontier t100, beyond chainIds).
+  const t50b = makeTurn(50, {
+    id: turnId(950),
+    recap: "Replacement passage OnlyRegenToken after target 50",
+    location: "Replacement Workshop Hall",
+    createdAt: "2026-02-05T12:00:00.000Z",
+  });
+  const newChain = [...chain100.slice(0, 49), t50b];
+  const expectedFlags = [...Array.from({ length: 49 }, () => true), false];
+  assert.deepEqual(readTurnFlagsForChain(newChain, mark), expectedFlags);
+  assert.equal(readTurnFlagsForChain(newChain, mark)[0], true, "t1 stays read");
+  assert.equal(readTurnFlagsForChain(newChain, mark)[1], true, "t2 stays read");
+
+  const rows = storySoFarRecapRows(newChain, newChain, mark, null);
+  assert.equal(rows[49]?.read, false);
+  assert.equal(rows[49]?.recap, null);
+  assert.equal(rows[49]?.meta, "Story point 50");
+  assert.equal(rows[49]?.meta.includes("Replacement Workshop Hall"), false);
+  assert.equal(
+    rows.slice(0, 49).every((r) => r.read && r.recap !== null),
+    true,
+  );
+
+  const pool = buildFindPool({
+    chainTurns: newChain,
+    pageTurns: newChain,
+    readMark: mark,
+    isLiveView: true,
+  });
+  assert.equal(searchFindPool(pool, "OnlyRegenToken").totalMatches, 0);
+
+  // Storage roundtrip keeps watermark and chainIds and identical flags.
+  const roundTrip = parseStoredReadState(serializeStoredReadState({ v: 1, lines: { [LINE_A]: mark } })).lines[
+    LINE_A
+  ];
+  assert.ok(roundTrip);
+  assert.equal(roundTrip?.maxCreatedAt, mark.maxCreatedAt);
+  assert.deepEqual(readTurnFlagsForChain(newChain, roundTrip), expectedFlags);
+  const serializedOne = serializeStoredReadState({ v: 1, lines: { [LINE_A]: roundTrip } });
+  assert.ok(serializedOne.length < 2_000, `single mark stays compact: ${serializedOne.length}`);
+
+  // Identical createdAt tie with watermark never marks replacement read (strict < at tie).
+  const tieReplacement = makeTurn(50, {
+    id: turnId(951),
+    recap: "Same-timestamp replacement",
+    createdAt: mark.maxCreatedAt,
+  });
+  assert.deepEqual(readTurnFlagsForChain([...chain100.slice(0, 49), tieReplacement], mark), expectedFlags);
+});
+
+test("correction draft carry reconciliation after deferred refresh handles A->B and independent new edits", () => {
+  const H0 = turnId(100);
+  const C1 = turnId(101);
+  const A = { kind: "do", text: "Draft A before correction refresh" };
+  const B = { kind: "do", text: "Draft B edited while refresh awaited" };
+
+  const storage = installFakeLocalStorage();
+  try {
+    // Pre-refresh copy of A to new head slot, then user edits A->B on old slot during await.
+    saveComposerDraftForSlot(CID, LINE_A, H0, A, 10);
+    saveComposerDraftForSlot(CID, LINE_A, C1, A, 11);
+    saveComposerDraftForSlot(CID, LINE_A, H0, B, 12);
+
+    // After refresh re-read both slots and reconcile.
+    const plan = correctionDraftCarryReconcile({
+      capturedDraft: A,
+      oldSlotDraft: readComposerDraftForSlot(CID, LINE_A, H0),
+      newSlotDraft: readComposerDraftForSlot(CID, LINE_A, C1),
+      applyVisibleDraft: true,
+    });
+    assert.equal(plan.setNewDraft, true);
+    assert.equal(plan.clearOldDraft, true);
+    assert.deepEqual(plan.visibleDraft, B);
+    if (plan.setNewDraft && plan.newDraftValue) {
+      saveComposerDraftForSlot(CID, LINE_A, C1, plan.newDraftValue, 13);
+    }
+    if (plan.clearOldDraft) clearComposerDraftForSlot(CID, LINE_A, H0);
+    assert.deepEqual(readComposerDraftForSlot(CID, LINE_A, C1), B);
+    assert.equal(readComposerDraftForSlot(CID, LINE_A, H0), null);
+  } finally {
+    storage.restore();
+  }
+
+  // Old cleared during refresh removes our stale A copy at new slot only.
+  const clearedPlan = correctionDraftCarryReconcile({
+    capturedDraft: A,
+    oldSlotDraft: null,
+    newSlotDraft: A,
+    applyVisibleDraft: true,
+  });
+  assert.deepEqual(clearedPlan, {
+    setNewDraft: false,
+    newDraftValue: null,
+    clearNewDraft: true,
+    clearOldDraft: false,
+    visibleDraft: { kind: A.kind, text: "" },
+  });
+
+  // Independent edit D at new slot is not overwritten; B at old slot is kept too.
+  const D = { kind: "say", text: "Independent edit at new slot" };
+  const bothEdited = correctionDraftCarryReconcile({
+    capturedDraft: A,
+    oldSlotDraft: B,
+    newSlotDraft: D,
+    applyVisibleDraft: true,
+  });
+  assert.deepEqual(bothEdited, {
+    setNewDraft: false,
+    newDraftValue: null,
+    clearNewDraft: false,
+    clearOldDraft: false,
+    visibleDraft: D,
+  });
+
+  const playSource = readFileSync(new URL("../src/client/views/play.tsx", import.meta.url), "utf8");
+  const idx = playSource.indexOf("const handleCorrectionCommitted = useCallback(");
+  const block = playSource.slice(idx, idx + 3500);
+  const refreshIdx = block.indexOf("const refreshed = await refreshDetail()");
+  assert.ok(refreshIdx >= 0);
+  assert.ok(
+    block.indexOf("readComposerDraftForSlot(campaignId, activeLineId, fromHeadTurnId)", refreshIdx) >
+      refreshIdx,
+  );
+  assert.ok(
+    block.indexOf("readComposerDraftForSlot(campaignId, activeLineId, nextHeadTurnId)", refreshIdx) >
+      refreshIdx,
+  );
+  assert.ok(block.includes("correctionDraftCarryReconcile({"));
+});
+
+test("ordinary commit clears matching visible draft when stored draft is null without deleting stored edits", () => {
+  const action = { kind: "do", text: "Pull the lever once" };
+  const submittedSlot = { activeLineId: LINE_A, headTurnId: turnId(7) };
+
+  assert.deepEqual(
+    draftCommitClearPlan(action, {
+      submittedSlot,
+      storedAtSubmittedSlot: null,
+      currentLineId: LINE_A,
+      currentHeadTurnId: turnId(7),
+      currentDraft: { kind: "do", text: "Pull the lever once" },
+    }),
+    { removeSubmittedDraft: false, clearComposerText: true },
+  );
+
+  assert.deepEqual(
+    draftCommitClearPlan(action, {
+      submittedSlot,
+      storedAtSubmittedSlot: null,
+      currentLineId: LINE_A,
+      currentHeadTurnId: turnId(7),
+      currentDraft: { kind: "do", text: "Different newer visible text" },
+    }),
+    { removeSubmittedDraft: false, clearComposerText: false },
+  );
+
+  assert.deepEqual(
+    draftCommitClearPlan(action, {
+      submittedSlot,
+      storedAtSubmittedSlot: { kind: "do", text: "Newer stored edit B" },
+      currentLineId: LINE_A,
+      currentHeadTurnId: turnId(7),
+      currentDraft: { kind: "do", text: "Pull the lever once" },
+    }),
+    { removeSubmittedDraft: false, clearComposerText: false },
+  );
 });

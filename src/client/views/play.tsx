@@ -50,6 +50,7 @@ import {
   clipText,
   clientError,
   composerDraftSlotKey,
+  correctionDraftCarryReconcile,
   composerLocked as composerLockedFor,
   composerStorageKey,
   connectionModelLabel,
@@ -441,13 +442,39 @@ export function PlayView({
       }
       const activeLineId = slot.activeLineId;
       const fromHeadTurnId = slot.headTurnId;
-      saveComposerDraftForSlot(campaignId, activeLineId, nextHeadTurnId, composerRef.current);
+      const capturedDraft: ComposerDraftState = {
+        kind: composerRef.current.kind,
+        text: composerRef.current.text,
+      };
+      saveComposerDraftForSlot(campaignId, activeLineId, nextHeadTurnId, capturedDraft);
       const refreshed = await refreshDetail();
-      // Remove the old head slot copy only after the new head is confirmed in
-      // detail. Leave the new slot entry untouched so any keystrokes typed
-      // during refresh are kept. Say/Do commits still clear the draft normally.
+      // Re-read BOTH slots after refresh. Remove old only if unchanged A; if old
+      // changed to newer B during refresh, carry B forward without overwriting
+      // any independent edit already written at the new slot.
       if (refreshed?.progress?.headTurnId === nextHeadTurnId && fromHeadTurnId !== nextHeadTurnId) {
-        clearComposerDraftForSlot(campaignId, activeLineId, fromHeadTurnId);
+        const oldSlotDraft = readComposerDraftForSlot(campaignId, activeLineId, fromHeadTurnId);
+        const newSlotDraft = readComposerDraftForSlot(campaignId, activeLineId, nextHeadTurnId);
+        const plan = correctionDraftCarryReconcile({
+          capturedDraft,
+          oldSlotDraft,
+          newSlotDraft,
+          applyVisibleDraft: (refreshed.progress?.activeLineId ?? null) === activeLineId,
+        });
+        if (plan.setNewDraft && plan.newDraftValue) {
+          saveComposerDraftForSlot(campaignId, activeLineId, nextHeadTurnId, plan.newDraftValue);
+        } else if (plan.clearNewDraft) {
+          clearComposerDraftForSlot(campaignId, activeLineId, nextHeadTurnId);
+        }
+        if (plan.clearOldDraft) {
+          clearComposerDraftForSlot(campaignId, activeLineId, fromHeadTurnId);
+        }
+        if (plan.visibleDraft) {
+          composerRef.current = plan.visibleDraft;
+          setComposerEntry({
+            slot: composerDraftSlotKey(activeLineId, nextHeadTurnId),
+            value: plan.visibleDraft,
+          });
+        }
       }
     },
     [activeJobId, campaignId, refreshDetail, sending],

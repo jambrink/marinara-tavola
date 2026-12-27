@@ -1598,7 +1598,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   });
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
   const railPlaces = currentPage ? placeRunsForTurns(currentPage.turns) : [];
-  const currentDueLine = isLiveView ? readerDueLine(currentLiveForUi ?? latestReaderTurn) : null;
+  // Rail Due line follows the same safe scene context Turn as masthead/dock so
+  // an unread latest Turn's due records never surface before the Turn is read.
+  const currentDueLine = isLiveView ? readerDueLine(sceneBarTurn) : null;
   const displayPageTurns =
     currentPage && isLiveView && isHeadInstantStaged && latestInstantHeadTurnId
       ? currentPage.turns.filter((entry) => entry.id !== latestInstantHeadTurnId)
@@ -1735,6 +1737,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const projectedDisplayPageTurns = useMemo(
     () => displayPageTurns.map((entry) => projectedSourceById.get(entry.id) ?? entry),
     [displayPageTurns, projectedSourceById],
+  );
+  // Rail Places paths only include read Turns (no-spoiler tightening over r20).
+  const readFlagByTurnId = useMemo(
+    () => new Map(allTurns.map((turn, index) => [turn.id, chainReadFlags[index] === true] as const)),
+    [allTurns, chainReadFlags],
+  );
+  const readPageTurnsForRail = useMemo(
+    () => projectedDisplayPageTurns.filter((turn) => readFlagByTurnId.get(turn.id) === true),
+    [projectedDisplayPageTurns, readFlagByTurnId],
   );
 
   const lastReadIndex = useMemo(() => lastReadIndexOnChain(allTurns, readMark), [allTurns, readMark]);
@@ -2672,7 +2683,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       return (
         <RailBook
           rail={rail}
-          pageTurns={displayPageTurns}
+          pageTurns={readPageTurnsForRail}
           activeTurnId={activeTurnId}
           onSelectChapter={(key) => {
             closeDrawer();
@@ -2980,7 +2991,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 <p className="rail-title">Your story</p>
                 <RailBook
                   rail={rail}
-                  pageTurns={displayPageTurns}
+                  pageTurns={readPageTurnsForRail}
                   activeTurnId={activeTurnId}
                   onSelectChapter={(key) => selectPage(key)}
                   onJumpTurn={(turnId) => jumpToTurnOnScreen(turnId)}
