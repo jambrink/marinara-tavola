@@ -12,7 +12,6 @@ import {
   timeLabel,
   turnChapterRef,
   type RailModel,
-  type ReaderChapterPage,
 } from "../reader/model.ts";
 import type { ReaderTurnView } from "../reader/types.ts";
 import type { LineSummaryView } from "../api.ts";
@@ -313,109 +312,6 @@ export function PersonDrawerBody({
           </div>
         </>
       ) : null}
-    </div>
-  );
-}
-
-export function StorySoFarDrawerBody({
-  page,
-  pagesUpToCurrent,
-  allTurns,
-  campaignTitle,
-  onJumpTurn,
-  onCopyChapter,
-  onDownloadChapter,
-  onDownloadLoaded,
-}: {
-  page: ReaderChapterPage;
-  pagesUpToCurrent: readonly ReaderChapterPage[];
-  allTurns: readonly ReaderTurnView[];
-  campaignTitle: string;
-  onJumpTurn: (turnId: string, trigger: HTMLButtonElement | null) => void;
-  onCopyChapter: () => void;
-  onDownloadChapter: () => void;
-  onDownloadLoaded: () => void;
-}) {
-  void pagesUpToCurrent;
-  void allTurns;
-  void campaignTitle;
-  const runs = placeRunsForTurns(page.turns);
-  const activeTurnId = page.turns[page.turns.length - 1]?.id ?? null;
-  return (
-    <div data-testid="story-so-far-panel">
-      <p className="standing-note">
-        Recaps of the turns on this page. Turn notes stay private and are left out of copy and saved text.
-      </p>
-      {runs.length > 0 ? (
-        <>
-          <h3>Places</h3>
-          <div className="place-row">
-            {runs.map((run) => (
-              <button
-                type="button"
-                className="btn secondary small-btn"
-                key={run.key}
-                onClick={(event) => onJumpTurn(run.firstTurnId, event.currentTarget)}
-              >
-                {run.location}
-              </button>
-            ))}
-          </div>
-        </>
-      ) : null}
-      <h3>Turn recaps</h3>
-      {page.turns.length === 0 ? (
-        <p className="drawer-meta">No turns on this page yet.</p>
-      ) : (
-        <ul className="recap-list">
-          {page.turns.map((turn) => (
-            <li key={turn.id}>
-              <button
-                type="button"
-                className="recap-btn"
-                aria-current={turn.id === activeTurnId ? "true" : undefined}
-                onClick={(event) => onJumpTurn(turn.id, event.currentTarget)}
-              >
-                <span className="recap-meta">
-                  {timeLabel(turn.scene.time)} · {turn.scene.location}
-                </span>
-                <span className="recap-text">{turn.recap}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <h3>Save as text</h3>
-      <p className="look-hint">
-        Markdown with your lines, stored roll lines, and story prose. Notes and hidden GM data are not
-        included.
-      </p>
-      <div className="export-row">
-        <button
-          type="button"
-          className="btn secondary"
-          data-testid="copy-chapter-button"
-          onClick={onCopyChapter}
-        >
-          Copy this chapter
-        </button>
-        <button
-          type="button"
-          className="btn secondary"
-          data-testid="export-chapter-button"
-          onClick={onDownloadChapter}
-        >
-          This chapter (.md)
-        </button>
-        <button
-          type="button"
-          className="btn secondary"
-          data-testid="export-loaded-button"
-          onClick={onDownloadLoaded}
-        >
-          Loaded pages (.md)
-        </button>
-      </div>
     </div>
   );
 }

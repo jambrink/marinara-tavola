@@ -23,6 +23,9 @@ Current source version: Tavola 0.3.0-beta.12. This beta updates the Narrator and
 - Correct campaign records without a model call.
 - Regenerate a response without changing its stored check, edge, dice, or world move. Regeneration makes no Plan, Replan, or Check decision call and never resolves the Planning Connection.
 - Open earlier versions, branch from an earlier turn, and create named save points. Keep named story lines to play several branches side by side, and bookmark moments to find them again in **Marked**.
+- Catch up in **Story so far**. It shows turn recaps on the current page once you read the turn, places to jump to, and Markdown export. Use **Find** in Story so far to search recaps you have read, including earlier chapters, plus Learned, Carrying, and people from turns you have reached on this page. Find never calls a model, and choosing a result opens that passage on its page or opens the person panel.
+- See **Welcome back** on a fresh return after a 60-minute break, after a browser restart with a saved draft, or when a newer latest Turn is unread. An unread latest Turn appears only as **New turn**, with people and recaps from your last read Turn. Close it, press Escape, or use **Resume**. Actions dismiss it for that head across reloads. Reopen it from **Story so far** with **Welcome back**.
+- Your action draft saves on this device for the campaign, durable line, and head Turn. It survives reload and browser restart and flushes on page hide. It never crosses lines, even when two lines share a head. It clears only when you clear the box or when your Say or Do action commits. **Retry** sends a fresh request with the same text. **Check again** checks the stored request id so an unconfirmed turn is not written twice.
 - Export a campaign backup from Setup or Settings and import it from Campaigns.
 - Use Tavola in a narrow browser window, on a phone, or through an HTTP LAN address.
 

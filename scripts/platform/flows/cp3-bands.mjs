@@ -266,14 +266,26 @@ export async function runInShellBandProof(ctx, page) {
   let navigatedToFirstLoaded = false;
   for (let iter = 0; iter < 40; iter += 1) {
     const loadBtn = element.locator('[data-testid="load-earlier-turns"]');
-    if ((await loadBtn.count()) > 0) {
-      if (!(await loadBtn.isEnabled())) {
+    // Read presence and disabled state in one shadow-root snapshot. The button
+    // unmounts as soon as earlier chapters join the chapter-page list, so two
+    // separate locator calls can race and block on a detached button.
+    const readLoadBtn = () =>
+      element.evaluate((host) => {
+        const btn = host.shadowRoot?.querySelector('[data-testid="load-earlier-turns"]');
+        return btn ? { present: true, disabled: Boolean(btn.disabled) } : { present: false, disabled: false };
+      });
+    const btnState = await readLoadBtn();
+    if (btnState.present) {
+      if (btnState.disabled) {
         await delay(200);
         continue;
       }
-      await loadBtn.click();
+      await loadBtn.click({ timeout: 5_000 }).catch(() => undefined);
       await waitForCondition(
-        async () => (await loadBtn.count()) === 0 || !(await loadBtn.isDisabled()),
+        async () => {
+          const state = await readLoadBtn();
+          return !state.present || !state.disabled;
+        },
         10_000,
         "load-earlier request settled",
       );

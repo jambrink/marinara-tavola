@@ -9,6 +9,7 @@ export interface ModalSurfaceProps {
   isTop: boolean;
   onClose: () => void;
   children: ReactNode;
+  beforeBody?: ReactNode;
   footer?: ReactNode;
   dialogRef?: (node: HTMLElement | null) => void;
   testId?: string;
@@ -16,6 +17,7 @@ export interface ModalSurfaceProps {
   className?: string;
   bodyClassName?: string;
   onStep?: ((delta: -1 | 1) => void) | undefined;
+  onEscape?: (() => boolean) | undefined;
   stageInteractiveClose?: boolean;
 }
 
@@ -29,6 +31,7 @@ export function ModalSurface({
   isTop,
   onClose,
   children,
+  beforeBody,
   footer,
   dialogRef,
   testId,
@@ -36,6 +39,7 @@ export function ModalSurface({
   className = "",
   bodyClassName,
   onStep,
+  onEscape,
 }: ModalSurfaceProps) {
   const nodeRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -43,8 +47,8 @@ export function ModalSurface({
   if (!titleIdRef.current) {
     titleIdRef.current = `tavola-dialog-title-${nextDialogId++}`;
   }
-  const callbacksRef = useRef({ onClose, onStep });
-  callbacksRef.current = { onClose, onStep };
+  const callbacksRef = useRef({ onClose, onStep, onEscape });
+  callbacksRef.current = { onClose, onStep, onEscape };
 
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true });
@@ -61,6 +65,7 @@ export function ModalSurface({
       const node = nodeRef.current;
       if (!node) return;
       if (event.key === "Escape") {
+        if (callbacksRef.current.onEscape?.()) return;
         event.preventDefault();
         event.stopPropagation();
         callbacksRef.current.onClose();
@@ -142,7 +147,14 @@ export function ModalSurface({
             Close
           </button>
         </div>
-        {kind === "drawer" ? <div className={bodyClass}>{children}</div> : children}
+        {kind === "drawer" ? (
+          <>
+            {beforeBody}
+            <div className={bodyClass}>{children}</div>
+          </>
+        ) : (
+          children
+        )}
         {footer}
       </section>
     </>

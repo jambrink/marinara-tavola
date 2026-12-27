@@ -17,7 +17,7 @@ import {
 } from "../core/check.ts";
 import { rollBonusMath, storedRollLine } from "../core/roll-format.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
-import { isValidTurnId } from "../core/ids.ts";
+import { isValidLineId, isValidTurnId } from "../core/ids.ts";
 import { traitsLineText, type CampaignTraits } from "../core/traits.ts";
 import {
   FACT_KINDS,
@@ -5996,4 +5996,984 @@ export function instantRollNeedsStaging(input: {
   revealed: boolean;
 }): boolean {
   return input.turnKind === "act" && input.hasRoll && input.hasCheck && input.isLiveHead && !input.revealed;
+}
+
+// ===========================================================================
+// CP5: device-local read marks, composer drafts, visit state, and Find pool.
+// Pure state and projection helpers only. Storage I/O lives in storage.ts.
+// All stored shapes are validated field by field and bounded on parse.
+// ===========================================================================
+
+export const UNLISTED_LINE_KEY = "unlisted";
+
+export const READ_STATE_STORAGE_PREFIX = "tavola:read:v1:";
+export const MAX_READ_LINE_MARKS = 64;
+export const MAX_READ_EXTRA_IDS = 48;
+export const READ_STATE_MAX_JSON_CHARS = 262_144;
+export const READ_AT_BOTTOM_PX = 90;
+export const READING_LINE_RATIO = 0.5;
+
+export const DRAFTS_STORAGE_PREFIX = "tavola:drafts:v1:";
+export const MAX_DRAFTS_PER_LINE = 8;
+export const MAX_DRAFTS_PER_CAMPAIGN = 64;
+export const DRAFTS_MAX_JSON_CHARS = 131_072;
+
+export const VISIT_STORAGE_PREFIX = "tavola:visit:v1:";
+export const VISIT_AWAY_MS = 60 * 60 * 1_000;
+export const VISIT_MAX_JSON_CHARS = 8_192;
+
+export const MAX_FIND_RESULTS_PER_GROUP = 50;
+export const MAX_FIND_TOKENS = 12;
+export const MAX_FIND_QUERY_CHARS = 200;
+export const MAX_FIND_RECAP_POOL = 2_000;
+export const FIND_TEXT_CACHE_MAX = 4_096;
+
+export interface ReadChainTurn {
+  id: string;
+  storyPoint: number;
+}
+
+export interface ReadLineMark {
+  turnId: string;
+  storyPoint: number;
+  ids: string[];
+  updatedAt: number;
+}
+
+export interface StoredReadState {
+  v: 1;
+  lines: Record<string, ReadLineMark>;
+}
+
+export function emptyStoredReadState(): StoredReadState {
+  return { v: 1, lines: {} };
+}
+
+// Durable line key for per-line device state. Falls back to one stable bucket
+// only when Progress reports no valid named line id.
+export function lineKeyForLineId(activeLineId: string | null | undefined): string {
+  return isValidLineId(activeLineId) ? activeLineId : UNLISTED_LINE_KEY;
+}
+
+function cpIsValidLineKey(key: string): boolean {
+  return key === UNLISTED_LINE_KEY || isValidLineId(key);
+}
+
+function cpIsFiniteNonNegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function cpIsPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 1_000_000_000;
+}
+
+export function readStateStorageKey(campaignId: string): string {
+  return `${READ_STATE_STORAGE_PREFIX}${campaignId}`;
+}
+
+function cpCleanExtraIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const entry of value) {
+    if (!isValidTurnId(entry)) continue;
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out.slice(-MAX_READ_EXTRA_IDS);
+}
+
+function cpParseReadLineMark(value: unknown): ReadLineMark | null {
+  if (!isRecord(value)) return null;
+  if (!isValidTurnId(value.turnId)) return null;
+  if (!cpIsPositiveInt(value.storyPoint)) return null;
+  if (!cpIsFiniteNonNegative(value.updatedAt)) return null;
+  return {
+    turnId: value.turnId,
+    storyPoint: value.storyPoint,
+    ids: cpCleanExtraIds(value.ids),
+    updatedAt: value.updatedAt,
+  };
+}
+
+export function pruneStoredReadState(state: StoredReadState): StoredReadState {
+  const entries = Object.entries(state.lines)
+    .filter(([key]) => cpIsValidLineKey(key))
+    .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+    .slice(0, MAX_READ_LINE_MARKS);
+  const lines: Record<string, ReadLineMark> = {};
+  for (const [key, mark] of entries) {
+    lines[key] = {
+      turnId: mark.turnId,
+      storyPoint: mark.storyPoint,
+      ids: cpCleanExtraIds(mark.ids),
+      updatedAt: mark.updatedAt,
+    };
+  }
+  return { v: 1, lines };
+}
+
+export function parseStoredReadState(raw: string | null): StoredReadState {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > READ_STATE_MAX_JSON_CHARS) {
+    return emptyStoredReadState();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return emptyStoredReadState();
+  }
+  if (!isRecord(parsed) || parsed.v !== 1 || !isRecord(parsed.lines)) {
+    return emptyStoredReadState();
+  }
+  const lines: Record<string, ReadLineMark> = {};
+  for (const [key, rawMark] of Object.entries(parsed.lines)) {
+    if (!cpIsValidLineKey(key)) continue;
+    const mark = cpParseReadLineMark(rawMark);
+    if (mark) lines[key] = mark;
+  }
+  return pruneStoredReadState({ v: 1, lines });
+}
+
+export function serializeStoredReadState(state: StoredReadState): string {
+  return JSON.stringify(pruneStoredReadState(state));
+}
+
+export function readStateWithLineMark(
+  state: StoredReadState,
+  activeLineId: string | null,
+  mark: ReadLineMark | null,
+): StoredReadState {
+  const key = lineKeyForLineId(activeLineId);
+  const lines: Record<string, ReadLineMark> = { ...state.lines };
+  if (mark === null) delete lines[key];
+  else lines[key] = { ...mark, ids: cpCleanExtraIds(mark.ids) };
+  return pruneStoredReadState({ v: 1, lines });
+}
+
+// Shared read flags over one oldest-first chain. A turn is read when it is at or
+// before the frontier turn on that chain, or explicitly listed in extra ids.
+// When the frontier turn is not in the slice, only strictly older story points
+// and explicit ids count, so a regenerated sibling at the same story point
+// stays unread until its own passage is read.
+export function readTurnFlagsForChain(turns: readonly ReadChainTurn[], mark: ReadLineMark | null): boolean[] {
+  if (!mark) return turns.map(() => false);
+  const extra = new Set(mark.ids);
+  const markIndex = turns.findIndex((turn) => turn.id === mark.turnId);
+  if (markIndex >= 0) {
+    return turns.map((turn, index) => index <= markIndex || extra.has(turn.id));
+  }
+  return turns.map((turn) => turn.storyPoint < mark.storyPoint || extra.has(turn.id));
+}
+
+// Turns read from geometry: a turn whose bottom is at or above the reading line
+// (mid-screen of the story scroller in r20), or every turn on the page when the
+// reader has reached the reachable page bottom.
+export function computeReadTurnIds(input: {
+  turnIds: readonly string[];
+  bottoms: readonly number[];
+  scrollerHeight: number;
+  distFromBottom: number;
+  bottomThresholdPx?: number;
+  readingLineRatio?: number;
+}): string[] {
+  const threshold = input.bottomThresholdPx ?? READ_AT_BOTTOM_PX;
+  const ratio = input.readingLineRatio ?? READING_LINE_RATIO;
+  const count = Math.min(input.turnIds.length, input.bottoms.length);
+  if (input.distFromBottom < threshold) return input.turnIds.slice(0, count);
+  const lineY = input.scrollerHeight * ratio;
+  const out: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const bottom = input.bottoms[i];
+    const id = input.turnIds[i];
+    if (id !== undefined && bottom !== undefined && bottom <= lineY) out.push(id);
+  }
+  return out;
+}
+
+function cpSameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+export function sameReadLineMark(a: ReadLineMark | null, b: ReadLineMark | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.turnId === b.turnId && a.storyPoint === b.storyPoint && cpSameStringList(a.ids, b.ids);
+}
+
+// Monotonic per-line update. Never moves the frontier backward along the chain
+// and never clears a read turn. Returns `current` unchanged when nothing new
+// became read so callers can skip storage writes and re-renders.
+export function advanceReadMark(
+  current: ReadLineMark | null,
+  chainTurns: readonly ReadChainTurn[],
+  readTurnIdsNow: readonly string[],
+  now: number,
+): ReadLineMark | null {
+  const chain = chainTurns.filter((turn) => typeof turn.id === "string" && turn.id.length > 0);
+  const prevFlags = readTurnFlagsForChain(chain, current);
+  const nowSet = new Set(readTurnIdsNow);
+  const unionFlags = chain.map((turn, index) => prevFlags[index] === true || nowSet.has(turn.id));
+
+  let lastTrueIdx = -1;
+  for (let i = 0; i < unionFlags.length; i += 1) if (unionFlags[i]) lastTrueIdx = i;
+  if (lastTrueIdx < 0) return current;
+
+  const candidate = chain[lastTrueIdx];
+  if (!candidate) return current;
+
+  let frontierTurnId = candidate.id;
+  let frontierStoryPoint = candidate.storyPoint;
+  if (current) {
+    const curIdx = chain.findIndex((turn) => turn.id === current.turnId);
+    if (curIdx < 0 && candidate.storyPoint < current.storyPoint) {
+      frontierTurnId = current.turnId;
+      frontierStoryPoint = current.storyPoint;
+    }
+  }
+
+  const resIdx = chain.findIndex((turn) => turn.id === frontierTurnId);
+  const coveredByPrefix = (index: number): boolean =>
+    resIdx >= 0 ? index <= resIdx : (chain[index]?.storyPoint ?? 0) < frontierStoryPoint;
+
+  const extras: string[] = [];
+  if (current) {
+    for (const id of current.ids) if (!extras.includes(id)) extras.push(id);
+  }
+  for (let i = 0; i < chain.length; i += 1) {
+    const turn = chain[i];
+    if (!turn || !unionFlags[i] || coveredByPrefix(i)) continue;
+    const existing = extras.indexOf(turn.id);
+    if (existing >= 0) extras.splice(existing, 1);
+    extras.push(turn.id);
+  }
+  // Drop extras that the new frontier prefix now covers so the list stays small.
+  const finalExtras = extras.filter((id) => {
+    const idx = chain.findIndex((turn) => turn.id === id);
+    return idx < 0 || !coveredByPrefix(idx);
+  });
+  const boundedExtras = finalExtras.slice(-MAX_READ_EXTRA_IDS);
+  const next: ReadLineMark = {
+    turnId: frontierTurnId,
+    storyPoint: frontierStoryPoint,
+    ids: boundedExtras,
+    updatedAt: now,
+  };
+  return sameReadLineMark(current, next) ? current : next;
+}
+
+// ---------------------------------------------------------------------------
+// Composer drafts: keyed by campaign (storage key) and durable line + head Turn.
+// ---------------------------------------------------------------------------
+
+export interface DraftEntry {
+  lineKey: string;
+  headTurnId: string;
+  kind: "say" | "do";
+  text: string;
+  updatedAt: number;
+}
+
+export interface StoredDraftMap {
+  v: 1;
+  entries: DraftEntry[];
+}
+
+export function draftsStorageKey(campaignId: string): string {
+  return `${DRAFTS_STORAGE_PREFIX}${campaignId}`;
+}
+
+export function emptyStoredDraftMap(): StoredDraftMap {
+  return { v: 1, entries: [] };
+}
+
+export function composerDraftSlotKey(activeLineId: string | null, headTurnId: string): string {
+  return `${lineKeyForLineId(activeLineId)}|${headTurnId}`;
+}
+
+function cpNormalizeDraftText(text: string): string {
+  return truncateCodePoints(text, PROBE_LIMITS.actionTextMax);
+}
+
+function cpCleanDraftEntry(raw: DraftEntry): DraftEntry | null {
+  if (!cpIsValidLineKey(raw.lineKey)) return null;
+  if (!isValidTurnId(raw.headTurnId)) return null;
+  const kind = raw.kind === "do" ? "do" : raw.kind === "say" ? "say" : null;
+  if (kind === null || typeof raw.text !== "string") return null;
+  const text = cpNormalizeDraftText(raw.text);
+  if (text.trim().length === 0) return null;
+  const updatedAt = cpIsFiniteNonNegative(raw.updatedAt) ? raw.updatedAt : 0;
+  return { lineKey: raw.lineKey, headTurnId: raw.headTurnId, kind, text, updatedAt };
+}
+
+function cpNormalizeDraftEntries(entries: readonly DraftEntry[]): DraftEntry[] {
+  const bySlot = new Map<string, DraftEntry>();
+  for (const raw of entries) {
+    const clean = cpCleanDraftEntry(raw);
+    if (!clean) continue;
+    const key = `${clean.lineKey}|${clean.headTurnId}`;
+    const existing = bySlot.get(key);
+    if (!existing || clean.updatedAt >= existing.updatedAt) bySlot.set(key, clean);
+  }
+  const sorted = Array.from(bySlot.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  const perLine = new Map<string, number>();
+  const kept: DraftEntry[] = [];
+  for (const entry of sorted) {
+    if (kept.length >= MAX_DRAFTS_PER_CAMPAIGN) break;
+    const count = perLine.get(entry.lineKey) ?? 0;
+    if (count >= MAX_DRAFTS_PER_LINE) continue;
+    perLine.set(entry.lineKey, count + 1);
+    kept.push(entry);
+  }
+  return kept;
+}
+
+export function parseStoredDraftMap(raw: string | null): StoredDraftMap {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > DRAFTS_MAX_JSON_CHARS) {
+    return emptyStoredDraftMap();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return emptyStoredDraftMap();
+  }
+  if (!isRecord(parsed) || parsed.v !== 1 || !Array.isArray(parsed.entries)) {
+    return emptyStoredDraftMap();
+  }
+  const rawEntries: DraftEntry[] = [];
+  for (const item of parsed.entries) {
+    if (!isRecord(item)) continue;
+    rawEntries.push({
+      lineKey: typeof item.lineKey === "string" ? item.lineKey : "",
+      headTurnId: typeof item.headTurnId === "string" ? item.headTurnId : "",
+      kind: item.kind === "do" ? "do" : item.kind === "say" ? "say" : ("invalid" as "say"),
+      text: typeof item.text === "string" ? item.text : "",
+      updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : 0,
+    });
+  }
+  return { v: 1, entries: cpNormalizeDraftEntries(rawEntries) };
+}
+
+export function serializeStoredDraftMap(map: StoredDraftMap): string {
+  return JSON.stringify({ v: 1, entries: cpNormalizeDraftEntries(map.entries) });
+}
+
+export function draftMapGet(
+  map: StoredDraftMap,
+  activeLineId: string | null,
+  headTurnId: string,
+): ComposerDraftState | null {
+  const lineKey = lineKeyForLineId(activeLineId);
+  for (const entry of map.entries) {
+    if (entry.lineKey === lineKey && entry.headTurnId === headTurnId) {
+      return { kind: entry.kind, text: entry.text };
+    }
+  }
+  return null;
+}
+
+export function draftMapPut(
+  map: StoredDraftMap,
+  input: {
+    activeLineId: string | null;
+    headTurnId: string;
+    draft: ComposerDraftState;
+    updatedAt: number;
+  },
+): StoredDraftMap {
+  const lineKey = lineKeyForLineId(input.activeLineId);
+  const rest = map.entries.filter(
+    (entry) => !(entry.lineKey === lineKey && entry.headTurnId === input.headTurnId),
+  );
+  const clean = cpCleanDraftEntry({
+    lineKey,
+    headTurnId: input.headTurnId,
+    kind: input.draft.kind === "do" ? "do" : "say",
+    text: input.draft.text,
+    updatedAt: input.updatedAt,
+  });
+  const next = clean ? [...rest, clean] : rest;
+  return { v: 1, entries: cpNormalizeDraftEntries(next) };
+}
+
+export function draftMapRemove(
+  map: StoredDraftMap,
+  activeLineId: string | null,
+  headTurnId: string,
+): StoredDraftMap {
+  const lineKey = lineKeyForLineId(activeLineId);
+  const next = map.entries.filter((entry) => !(entry.lineKey === lineKey && entry.headTurnId === headTurnId));
+  if (next.length === map.entries.length) return map;
+  return { v: 1, entries: next };
+}
+
+// Drafts clear only when an ordinary Say/Do turn actually commits (not on a
+// failed job, not on Retry, and not on Check again before the server confirms),
+// or when the player clears the text. A Roll/Back off commit keeps the draft.
+export function draftCommitClearPlan(
+  action: { kind: string; text?: string } | null,
+  slotMatchesSubmitted: boolean,
+): { removeSubmittedDraft: boolean; clearComposerText: boolean } {
+  if (!action || (action.kind !== "say" && action.kind !== "do")) {
+    return { removeSubmittedDraft: false, clearComposerText: false };
+  }
+  return { removeSubmittedDraft: true, clearComposerText: slotMatchesSubmitted };
+}
+
+// ---------------------------------------------------------------------------
+// Visit state and Welcome back model (shared read mark only).
+// ---------------------------------------------------------------------------
+
+export interface VisitState {
+  lastVisitAt: number | null;
+  dismissedHeadTurnId: string | null;
+  sessionToken: string | null;
+}
+
+export function visitStorageKey(campaignId: string): string {
+  return `${VISIT_STORAGE_PREFIX}${campaignId}`;
+}
+
+export function emptyVisitState(): VisitState {
+  return { lastVisitAt: null, dismissedHeadTurnId: null, sessionToken: null };
+}
+
+export function parseVisitState(raw: string | null): VisitState {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > VISIT_MAX_JSON_CHARS) {
+    return emptyVisitState();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return emptyVisitState();
+  }
+  if (!isRecord(parsed)) return emptyVisitState();
+  const lastVisitAt = cpIsFiniteNonNegative(parsed.lastVisitAt) ? parsed.lastVisitAt : null;
+  const dismissedHeadTurnId = isValidTurnId(parsed.dismissedHeadTurnId) ? parsed.dismissedHeadTurnId : null;
+  const sessionToken =
+    typeof parsed.sessionToken === "string" &&
+    parsed.sessionToken.length > 0 &&
+    parsed.sessionToken.length <= 128
+      ? parsed.sessionToken
+      : null;
+  return { lastVisitAt, dismissedHeadTurnId, sessionToken };
+}
+
+export function serializeVisitState(state: VisitState): string {
+  return JSON.stringify({
+    lastVisitAt: cpIsFiniteNonNegative(state.lastVisitAt) ? state.lastVisitAt : null,
+    dismissedHeadTurnId: isValidTurnId(state.dismissedHeadTurnId) ? state.dismissedHeadTurnId : null,
+    sessionToken:
+      typeof state.sessionToken === "string" && state.sessionToken.length <= 128 ? state.sessionToken : null,
+  });
+}
+
+export function shouldShowWelcomeBack(input: {
+  freshMount: boolean;
+  isLiveView: boolean;
+  campaignTabPlay: boolean;
+  jobActive: boolean;
+  pendingCheckPresent: boolean;
+  instantStaged: boolean;
+  headTurnId: string | null;
+  latestTurnId: string | null;
+  lastReadTurnId: string | null;
+  dismissedHeadTurnId: string | null;
+  nowMs: number;
+  lastVisitAt: number | null;
+  browserRestart: boolean;
+  hasDraftAtHead: boolean;
+}): boolean {
+  if (!input.freshMount || !input.isLiveView || !input.campaignTabPlay) return false;
+  if (input.jobActive || input.pendingCheckPresent || input.instantStaged) return false;
+  if (!input.headTurnId || !input.latestTurnId) return false;
+  if (!input.lastReadTurnId) return false;
+  if (input.dismissedHeadTurnId === input.headTurnId) return false;
+  const unreadLatest = input.lastReadTurnId !== input.latestTurnId;
+  const awayLongEnough =
+    input.lastVisitAt !== null &&
+    Number.isFinite(input.nowMs - input.lastVisitAt) &&
+    input.nowMs - input.lastVisitAt >= VISIT_AWAY_MS;
+  const restartWithDraft = input.browserRestart && input.hasDraftAtHead;
+  return unreadLatest || awayLongEnough || restartWithDraft;
+}
+
+export interface WelcomeBackSourceTurn extends ReadChainTurn {
+  recap: string;
+  scene: { location: string; time: WorldTime };
+  story: { number: number; chapter: number };
+  chapterCard: { story: number; storyChapter: number } | null;
+  hereNow: {
+    people: readonly { id: string; label: string; known: boolean; role?: string }[];
+    quests: readonly {
+      id: string;
+      title: string;
+      status: string;
+      objective: string;
+      due?: WorldTime | null;
+      dueShownStoryPoint?: number | null;
+    }[];
+    learned: readonly {
+      id: string;
+      kind: string;
+      text: string;
+      due?: WorldTime | null;
+      dueShownStoryPoint?: number | null;
+    }[];
+  };
+}
+
+export interface WelcomeBackModel {
+  anchorTurnId: string;
+  lastReadTurnId: string;
+  unread: boolean;
+  newTurnLabel: string;
+  primaryReadLabel: string;
+  location: string;
+  whenLine: string;
+  people: { id: string; label: string }[];
+  thread: { label: string; text: string } | null;
+  showDraft: boolean;
+  draftKindLabel: "Say" | "Do";
+  draftText: string;
+  recaps: { turnId: string; meta: string; recap: string }[];
+}
+
+const CP_QUEST_STATUS_LABEL: Record<string, string> = {
+  offered: "Offered",
+  active: "Active",
+  resolved: "Resolved",
+  closed: "Closed",
+};
+
+const CP_FACT_KIND_LABEL: Record<string, string> = {
+  clue: "Learned",
+  injury: "Hurt",
+  condition: "Condition",
+  promise: "Promised",
+  debt: "Owed",
+  possession: "Carrying",
+};
+
+function cpTurnChapterNumbers(turn: WelcomeBackSourceTurn): { story: number; chapter: number } {
+  if (turn.chapterCard) {
+    return { story: turn.chapterCard.story, chapter: turn.chapterCard.storyChapter };
+  }
+  return { story: turn.story.number, chapter: turn.story.chapter };
+}
+
+function cpTurnTimeText(turn: { scene: { time: WorldTime } }): string {
+  return formatWorldTime(turn.scene.time);
+}
+
+export function welcomeBackThreadLine(turn: WelcomeBackSourceTurn): { label: string; text: string } | null {
+  const activeQuest = turn.hereNow.quests.find((quest) => quest.status === "active");
+  if (activeQuest) {
+    return { label: "Quest · Active", text: `${activeQuest.title}. ${activeQuest.objective}` };
+  }
+  const dueLine = worldDueLine({
+    facts: turn.hereNow.learned.map((fact) => ({
+      id: fact.id,
+      text: fact.text,
+      status: "active",
+      due: fact.due ?? null,
+      dueShownStoryPoint: fact.dueShownStoryPoint ?? null,
+    })),
+    quests: turn.hereNow.quests.map((quest) => ({
+      id: quest.id,
+      title: quest.title,
+      status: quest.status,
+      due: quest.due ?? null,
+      dueShownStoryPoint: quest.dueShownStoryPoint ?? null,
+    })),
+  });
+  if (dueLine) return { label: "Due", text: dueLine.replace(/^Due:\s*/, "") };
+  const owed = turn.hereNow.learned.filter((fact) => fact.kind === "promise" || fact.kind === "debt");
+  const lastOwed = owed[owed.length - 1];
+  if (lastOwed) {
+    return { label: CP_FACT_KIND_LABEL[lastOwed.kind] ?? "Promised", text: lastOwed.text };
+  }
+  const firstQuest = turn.hereNow.quests[0];
+  if (firstQuest) {
+    const statusLabel = CP_QUEST_STATUS_LABEL[firstQuest.status] ?? firstQuest.status;
+    return { label: `Quest · ${statusLabel}`, text: firstQuest.title };
+  }
+  return null;
+}
+
+export function lastReadIndexOnChain(
+  chainTurns: readonly ReadChainTurn[],
+  readMark: ReadLineMark | null,
+): number {
+  const flags = readTurnFlagsForChain(chainTurns, readMark);
+  for (let i = flags.length - 1; i >= 0; i -= 1) if (flags[i]) return i;
+  return -1;
+}
+
+// Builds the Welcome back view model strictly from read turns on the chain.
+// Unread turns never contribute location, people, quests, records, or recaps.
+export function buildWelcomeBackModel(input: {
+  chainTurns: readonly WelcomeBackSourceTurn[];
+  readMark: ReadLineMark | null;
+  activeLineName: string | null;
+  composer: ComposerDraftState;
+  composerCanWrite: boolean;
+}): WelcomeBackModel | null {
+  const { chainTurns } = input;
+  if (chainTurns.length === 0) return null;
+  const anchorIdx = lastReadIndexOnChain(chainTurns, input.readMark);
+  if (anchorIdx < 0) return null;
+  const anchor = chainTurns[anchorIdx];
+  const latest = chainTurns[chainTurns.length - 1];
+  if (!anchor || !latest) return null;
+
+  const unread = anchor.id !== latest.id;
+  const ref = cpTurnChapterNumbers(anchor);
+  const whenBase = `${cpTurnTimeText(anchor)} · Story ${ref.story} · Chapter ${ref.chapter}`;
+  const whenLine = input.activeLineName ? `${whenBase} · ${input.activeLineName}` : whenBase;
+  const thread = welcomeBackThreadLine(anchor);
+  const showDraft = input.composerCanWrite && input.composer.text.trim().length > 0;
+
+  const readRecaps: { turnId: string; meta: string; recap: string }[] = [];
+  const flags = readTurnFlagsForChain(chainTurns, input.readMark);
+  for (let i = 0; i <= anchorIdx && i < chainTurns.length; i += 1) {
+    const turn = chainTurns[i];
+    if (!turn || !flags[i]) continue;
+    readRecaps.push({
+      turnId: turn.id,
+      meta: `Story point ${turn.storyPoint} · ${cpTurnTimeText(turn)} · ${turn.scene.location}`,
+      recap: turn.recap,
+    });
+  }
+
+  return {
+    anchorTurnId: anchor.id,
+    lastReadTurnId: anchor.id,
+    unread,
+    newTurnLabel: unread ? `New turn · Story point ${latest.storyPoint}` : "",
+    primaryReadLabel: unread ? "Read the new turn" : "Read the last turn",
+    location: anchor.scene.location,
+    whenLine,
+    people: anchor.hereNow.people.map((person) => ({ id: person.id, label: person.label })),
+    thread,
+    showDraft,
+    draftKindLabel: input.composer.kind === "do" ? "Do" : "Say",
+    draftText: showDraft ? input.composer.text : "",
+    recaps: readRecaps.slice(-3),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Story so far rows and Find pool/search. Recaps and records come only from
+// turns the shared read mark says the player has read.
+// ---------------------------------------------------------------------------
+
+export interface StorySoFarRecapRow {
+  turnId: string;
+  meta: string;
+  recap: string | null;
+  read: boolean;
+  current: boolean;
+}
+
+export function storySoFarRecapRows(
+  chainTurns: readonly (ReadChainTurn & { recap: string; scene: { location: string; time: WorldTime } })[],
+  pageTurns: readonly { id: string }[],
+  readMark: ReadLineMark | null,
+  readingTurnId: string | null,
+): StorySoFarRecapRow[] {
+  const flags = readTurnFlagsForChain(chainTurns, readMark);
+  const flagById = new Map<string, boolean>();
+  chainTurns.forEach((turn, index) => flagById.set(turn.id, flags[index] === true));
+  const byId = new Map<string, (typeof chainTurns)[number]>();
+  for (const turn of chainTurns) byId.set(turn.id, turn);
+
+  const rows: StorySoFarRecapRow[] = [];
+  for (const pageTurn of pageTurns) {
+    const turn = byId.get(pageTurn.id);
+    if (!turn) continue;
+    const read = flagById.get(turn.id) === true;
+    rows.push({
+      turnId: turn.id,
+      meta: `${cpTurnTimeText(turn)} · ${turn.scene.location}`,
+      recap: read ? turn.recap : null,
+      read,
+      current: readingTurnId !== null && turn.id === readingTurnId,
+    });
+  }
+  return rows;
+}
+
+export type FindGroupKey = "recaps" | "learned" | "carry" | "people";
+
+export interface FindItem {
+  key: string;
+  meta: string;
+  text: string;
+  sub?: string;
+  matchText: string;
+  action: { kind: "turn"; turnId: string } | { kind: "person"; turnId: string; personId: string };
+}
+
+export interface FindPool {
+  recaps: FindItem[];
+  learned: FindItem[];
+  carry: FindItem[];
+  people: FindItem[];
+}
+
+export interface FindSourceTurn extends WelcomeBackSourceTurn {
+  hereNow: WelcomeBackSourceTurn["hereNow"] & {
+    carrying: readonly string[];
+  };
+}
+
+export function buildFindPool(input: {
+  chainTurns: readonly FindSourceTurn[];
+  pageTurns: readonly FindSourceTurn[];
+  readMark: ReadLineMark | null;
+  isLiveView: boolean;
+}): FindPool {
+  const pool: FindPool = { recaps: [], learned: [], carry: [], people: [] };
+  const chainFlags = readTurnFlagsForChain(input.chainTurns, input.readMark);
+  const chainFlagById = new Map<string, boolean>();
+  input.chainTurns.forEach((turn, index) => chainFlagById.set(turn.id, chainFlags[index] === true));
+
+  const currentPageIds = new Set(input.pageTurns.map((turn) => turn.id));
+  const recapSources = input.isLiveView ? input.chainTurns : input.pageTurns;
+  const readRecapTurns = recapSources.filter((turn) => chainFlagById.get(turn.id) === true);
+  const boundedRecaps = readRecapTurns.slice(-MAX_FIND_RECAP_POOL);
+  boundedRecaps.forEach((turn, index) => {
+    const ref = cpTurnChapterNumbers(turn);
+    const meta =
+      input.isLiveView && !currentPageIds.has(turn.id)
+        ? `Story ${ref.story} · Chapter ${ref.chapter} · Story point ${turn.storyPoint} · ${cpTurnTimeText(turn)} · ${turn.scene.location}`
+        : `Story point ${turn.storyPoint} · ${cpTurnTimeText(turn)} · ${turn.scene.location}`;
+    pool.recaps.push({
+      key: `recap:${turn.id}:${index}`,
+      meta,
+      text: turn.recap,
+      matchText: `${meta} ${turn.recap}`,
+      action: { kind: "turn", turnId: turn.id },
+    });
+  });
+
+  // Reached turns on the page on screen only: never head state and never an
+  // unread or concealed turn's snapshot.
+  const reachedPageTurns = input.pageTurns.filter((turn) => chainFlagById.get(turn.id) === true);
+  const knowledgeTurn = reachedPageTurns[reachedPageTurns.length - 1];
+  if (!knowledgeTurn) return pool;
+
+  knowledgeTurn.hereNow.learned.forEach((fact, index) => {
+    const source =
+      reachedPageTurns.find((turn) => turn.hereNow.learned.some((entry) => entry.id === fact.id)) ??
+      knowledgeTurn;
+    const meta = `${CP_FACT_KIND_LABEL[fact.kind] ?? "Learned"} · ${cpTurnTimeText(source)}`;
+    pool.learned.push({
+      key: `learned:${fact.id}:${index}`,
+      meta,
+      text: fact.text,
+      matchText: `${meta} ${fact.text}`,
+      action: { kind: "turn", turnId: source.id },
+    });
+  });
+
+  knowledgeTurn.hereNow.carrying.forEach((text, index) => {
+    const source = reachedPageTurns.find((turn) => turn.hereNow.carrying.includes(text)) ?? knowledgeTurn;
+    const meta = `Carrying · ${cpTurnTimeText(source)}`;
+    pool.carry.push({
+      key: `carry:${index}:${text.slice(0, 24)}`,
+      meta,
+      text,
+      matchText: `${meta} ${text}`,
+      action: { kind: "turn", turnId: source.id },
+    });
+  });
+
+  const peopleById = new Map<string, { label: string; sub: string; turnId: string }>();
+  for (const turn of reachedPageTurns) {
+    for (const person of turn.hereNow.people) {
+      peopleById.set(person.id, {
+        label: person.label,
+        sub: person.known && person.role ? person.role : "",
+        turnId: turn.id,
+      });
+    }
+  }
+  let personIndex = 0;
+  for (const [personId, entry] of peopleById) {
+    const presentNow = knowledgeTurn.hereNow.people.some((person) => person.id === personId);
+    const meta = `${presentNow ? "With you" : "Known so far"} · ${cpTurnTimeText(knowledgeTurn)}`;
+    pool.people.push({
+      key: `person:${personId}:${personIndex}`,
+      meta,
+      text: entry.label,
+      sub: entry.sub,
+      matchText: `${meta} ${entry.label} ${entry.sub}`,
+      action: { kind: "person", turnId: entry.turnId, personId },
+    });
+    personIndex += 1;
+  }
+
+  return pool;
+}
+
+export function findSearchHint(isLiveView: boolean): string {
+  return isLiveView
+    ? "Searches recaps you have read here and in earlier chapters, and Learned, Carrying and people from turns you have reached on this page."
+    : "Searches recaps you have read on this page, and Learned, Carrying and people from turns you have reached here. Later pages stay hidden.";
+}
+
+export function findEmptySearchCopy(isLiveView: boolean): string {
+  return isLiveView
+    ? "Recaps from turns you have read here and in earlier chapters, and Learned, Carrying and people from turns you have reached on this page, are searched."
+    : "This page's recaps you have read, and Learned, Carrying and people from turns you have reached here, are searched.";
+}
+
+export function findTokensFor(query: string): string[] {
+  return query
+    .slice(0, MAX_FIND_QUERY_CHARS)
+    .toLowerCase()
+    .trim()
+    .split(/\s+/u)
+    .filter((token) => token.length > 0)
+    .slice(0, MAX_FIND_TOKENS);
+}
+
+export function createFindTextCache(maxEntries = FIND_TEXT_CACHE_MAX): {
+  lower: (text: string) => string;
+} {
+  const bound = Math.max(32, Math.floor(maxEntries));
+  const map = new Map<string, string>();
+  return {
+    lower(text: string): string {
+      const hit = map.get(text);
+      if (hit !== undefined) return hit;
+      const value = text.toLowerCase();
+      if (map.size >= bound) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+      }
+      map.set(text, value);
+      return value;
+    },
+  };
+}
+
+export interface HighlightSegment {
+  text: string;
+  match: boolean;
+}
+
+// Splits text into plain and highlighted ranges without regular expressions
+// built from user input. Overlapping token matches merge cleanly.
+export function highlightSegments(text: string, tokens: readonly string[]): HighlightSegment[] {
+  if (text.length === 0) return [];
+  const cleanTokens = tokens
+    .filter((token) => token.length > 0)
+    .slice(0, MAX_FIND_TOKENS)
+    .sort((a, b) => b.length - a.length);
+  if (cleanTokens.length === 0) return [{ text, match: false }];
+  const lower = text.toLowerCase();
+  const ranges: [number, number][] = [];
+  for (const token of cleanTokens) {
+    const needle = token.toLowerCase();
+    if (!needle) continue;
+    let from = 0;
+    while (from < lower.length) {
+      const at = lower.indexOf(needle, from);
+      if (at < 0) break;
+      ranges.push([at, at + needle.length]);
+      from = at + Math.max(1, needle.length);
+      if (ranges.length >= 1_000) break;
+    }
+  }
+  if (ranges.length === 0) return [{ text, match: false }];
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: [number, number][] = [];
+  for (const [start, end] of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  const out: HighlightSegment[] = [];
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) out.push({ text: text.slice(cursor, start), match: false });
+    out.push({ text: text.slice(start, end), match: true });
+    cursor = end;
+  }
+  if (cursor < text.length) out.push({ text: text.slice(cursor), match: false });
+  return out;
+}
+
+export interface FindResultGroup {
+  key: FindGroupKey;
+  title: string;
+  total: number;
+  items: FindItem[];
+}
+
+export interface FindSearchResult {
+  groups: FindResultGroup[];
+  totalMatches: number;
+  truncated: boolean;
+}
+
+export const EMPTY_FIND_RESULT: FindSearchResult = {
+  groups: [],
+  totalMatches: 0,
+  truncated: false,
+};
+
+export function searchFindPool(
+  pool: FindPool,
+  query: string,
+  options?: {
+    cache?: { lower: (text: string) => string };
+    maxPerGroup?: number;
+  },
+): FindSearchResult {
+  const tokens = findTokensFor(query);
+  if (tokens.length === 0) return EMPTY_FIND_RESULT;
+  const cache = options?.cache ?? createFindTextCache();
+  const maxPerGroup = Math.max(1, Math.floor(options?.maxPerGroup ?? MAX_FIND_RESULTS_PER_GROUP));
+
+  const matchItems = (items: readonly FindItem[]): { total: number; items: FindItem[] } => {
+    const matched: FindItem[] = [];
+    let total = 0;
+    for (const item of items) {
+      const hay = cache.lower(item.matchText);
+      let ok = true;
+      for (const token of tokens) {
+        if (!hay.includes(token)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      total += 1;
+      if (matched.length < maxPerGroup) matched.push(item);
+    }
+    return { total, items: matched };
+  };
+
+  const specs: { key: FindGroupKey; title: string; items: FindItem[] }[] = [
+    { key: "recaps", title: "Turn recaps", items: pool.recaps },
+    { key: "learned", title: "Learned", items: pool.learned },
+    { key: "carry", title: "Carrying", items: pool.carry },
+    { key: "people", title: "People", items: pool.people },
+  ];
+  const groups: FindResultGroup[] = [];
+  let totalMatches = 0;
+  let truncated = false;
+  for (const spec of specs) {
+    const { total, items } = matchItems(spec.items);
+    totalMatches += total;
+    if (total > items.length) truncated = true;
+    if (total > 0) groups.push({ key: spec.key, title: spec.title, total, items });
+  }
+  return { groups, totalMatches, truncated };
 }

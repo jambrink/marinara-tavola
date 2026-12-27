@@ -725,7 +725,68 @@ export const PLAY_STYLES = `
   .play-ui .recap-btn:hover { background: color-mix(in srgb, var(--amber) 7%, transparent); }
   .play-ui .recap-meta { display: block; margin-bottom: 4px; color: var(--amber); font-size: 0.6176rem; letter-spacing: .06em; text-transform: uppercase; }
   .play-ui .recap-text { display: block; color: var(--prose); font: 0.8235rem/1.55 var(--serif); overflow-wrap: anywhere; }
+  .play-ui .recap-locked { color: var(--faint); font: italic 0.7647rem/1.5 var(--serif); }
+  .play-ui button.page-turn {
+    margin-top: 16px; background: none; border: 0; padding: 6px 4px; min-height: 36px; border-radius: 3px;
+    color: var(--muted); font: 600 0.7059rem/1.3 var(--sans); letter-spacing: .03em; text-align: left;
+  }
+  .play-ui button.page-turn:hover { color: var(--amber-bright); text-decoration: underline; text-underline-offset: 3px; }
   .play-ui .export-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+  /* r20 Welcome back, Previously fold, and Story so far Find */
+  .play-ui .return-card {
+    max-width: var(--prose-w); margin: 0 auto 40px; padding: 18px 20px 16px;
+    background: var(--panel); color: var(--ink);
+    border: 1px solid var(--line-strong); border-top: 2px solid var(--amber-dark); border-radius: var(--r);
+  }
+  .play-ui .return-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+  .play-ui .return-top .check-kicker { margin: 0; text-shadow: none; }
+  .play-ui button.return-close { background: none; border: 0; padding: 4px 2px; min-height: 32px; border-radius: 3px; color: var(--muted); font: 600 0.7059rem/1.3 var(--sans); }
+  .play-ui button.return-close:hover { color: var(--amber-bright); text-decoration: underline; text-underline-offset: 3px; }
+  .play-ui .return-title { margin: 0; font: 400 1.5294rem/1.15 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
+  .play-ui .return-when { margin: 4px 0 0; color: var(--muted); font: 0.7353rem/1.45 var(--sans); }
+  .play-ui .return-block { margin-top: 13px; }
+  .play-ui .return-k { display: block; margin: 0 0 3px; color: var(--faint); font: 650 0.6176rem/1.3 var(--sans); letter-spacing: .15em; text-transform: uppercase; }
+  .play-ui .return-who, .play-ui .return-aim { margin: 0; font: 400 0.8529rem/1.5 var(--serif); color: var(--prose); }
+  .play-ui button.return-name {
+    background: none; border: 0; padding: 1px 0; border-radius: 2px;
+    color: var(--ink); font: inherit; text-align: left;
+  }
+  .play-ui button.return-name:hover { color: var(--amber-bright); text-decoration: underline; text-underline-offset: 3px; }
+  .play-ui .return-sep { color: var(--faint); margin: 0; }
+  .play-ui .return-draft { margin: 0; padding: 6px 0 0; font: italic 0.8529rem/1.5 var(--serif); color: var(--say); overflow-wrap: anywhere; }
+  .play-ui .return-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; }
+  .play-ui .return-actions .page-turn { margin-top: 0; min-height: 40px; padding: 6px 2px; }
+  .play-ui .return-recaps-wrap { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .play-ui .return-recaps .recap-btn { padding: 9px 2px; }
+  .play-ui .return-recaps .recap-meta { margin-bottom: 3px; }
+  .play-ui .return-recaps li:last-child .recap-btn { border-bottom: 0; padding-bottom: 2px; }
+
+  .play-ui .prev-fold { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--line); text-align: left; }
+  .play-ui .prev-fold > summary { cursor: pointer; padding: 8px 4px; min-height: 36px; border-radius: 3px; color: var(--muted); font: 600 0.7353rem/1.35 var(--sans); }
+  .play-ui .prev-fold > summary:hover { color: var(--amber-bright); }
+  .play-ui .prev-fold > summary .prev-sum-sub { color: var(--faint); font-weight: 400; margin-left: 6px; }
+  .play-ui .prev-list { margin: 6px 0 4px; }
+  .play-ui .prev-recap { padding: 8px 2px; border-bottom: 1px solid var(--line); }
+  .play-ui .prev-fold .prev-open-page { display: inline-block; margin: 6px 4px 4px; }
+
+  .play-ui .find-bar { flex: 0 0 auto; padding: 12px 20px 11px; border-bottom: 1px solid var(--line-strong); background: var(--panel); }
+  .play-ui .find-row { display: flex; align-items: center; gap: 10px; }
+  .play-ui .find-label { flex: 0 0 auto; color: var(--faint); font: 650 0.6176rem/1.3 var(--sans); letter-spacing: .15em; text-transform: uppercase; }
+  .play-ui .find-input {
+    flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 6px 11px;
+    border: 1px solid var(--line-strong); border-left: 2px solid var(--amber-dark); border-radius: 3px;
+    background: color-mix(in srgb, var(--bg) 72%, transparent); color: var(--ink);
+    font: 0.8529rem/1.35 var(--sans);
+  }
+  .play-ui .find-input::placeholder { color: var(--faint); }
+  .play-ui .find-input:focus { outline: 2px solid var(--amber); outline-offset: 2px; border-left-color: var(--amber); }
+  .play-ui .find-hint { margin: 7px 0 0; font-size: 0.7059rem; line-height: 1.45; }
+  .play-ui .find-mark { background: color-mix(in srgb, var(--amber) 12%, transparent); color: var(--amber); border-radius: 2px; }
+  .play-ui .find-group-h { margin: 20px 0 8px; color: var(--faint); font: 650 0.6176rem/1.3 var(--sans); letter-spacing: .16em; text-transform: uppercase; }
+  .play-ui .find-group-h.first { margin-top: 2px; }
+  .play-ui .find-older-note { margin-bottom: 12px; display: grid; gap: 8px; justify-items: start; }
+
   .play-ui .drawer-notes-slot .tavola-turn-notes button { min-height: 34px; padding: 4px 10px; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 5px; font-size: 0.7059rem; }
   .play-ui .drawer-notes-slot textarea { background: var(--bg); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 5px; padding: 8px; width: 100%; }
 
@@ -849,6 +910,15 @@ export const PLAY_STYLES = `
     .play-ui .art-lightbox { padding: 12px; }
     .play-ui .art-lb-title { font-size: 1.1176rem; }
     .play-ui .art-lb-foot { flex-direction: column; align-items: stretch; }
+    .play-ui .return-card { padding: 15px 15px 13px; margin-bottom: 30px; }
+    .play-ui .return-title { font-size: 1.3529rem; }
+    .play-ui .return-actions { gap: 8px; }
+    .play-ui .return-actions .btn { min-height: 44px; }
+    .play-ui .return-actions .page-turn { flex-basis: 100%; min-height: 40px; text-align: left; }
+    .play-ui button.return-name { min-height: 32px; display: inline-flex; align-items: center; vertical-align: middle; }
+    .play-ui .find-input { min-height: 42px; font-size: 0.9412rem; }
+    .play-ui .find-bar { padding: 10px 14px; }
+    .play-ui [data-testid="find-clear"] { min-height: 42px; }
   }
   @media (max-width: 430px) {
     .play-ui { --gutter: 14px; }
@@ -860,6 +930,12 @@ export const PLAY_STYLES = `
     .play-ui .key-hint { display: none; }
     .play-ui button.line-chip.is-main { display: none; }
     .play-ui button.line-chip:not(.is-main) { padding: 3px 6px; max-width: 7.5rem; }
+    .play-ui .return-card { padding: 13px 13px 12px; }
+    .play-ui .return-block { margin-top: 10px; }
+    .play-ui .return-recaps-wrap { margin-top: 12px; }
+    .play-ui .return-actions .btn { flex: 1 1 auto; padding: 0 12px; }
+    .play-ui .prev-fold > summary { padding: 8px 2px; }
+    .play-ui .prev-fold > summary .prev-sum-sub { display: block; margin: 1px 0 0 14px; }
   }
 
   /* While a check is pending, the blocked write box stays mounted (disabled) but collapses
@@ -927,5 +1003,11 @@ export const PLAY_STYLES = `
     .play-ui .dock::before { display: none; }
     .play-ui .dock { background: Canvas; border-top: 1px solid ButtonText; }
     .play-ui .branch-name-input { border-color: ButtonText; background: Field; color: FieldText; }
+    .play-ui .return-card, .play-ui .find-bar, .play-ui .find-input { border-color: CanvasText; }
+    .play-ui .return-card { border-top: 2px solid Highlight; }
+    .play-ui button.return-name, .play-ui button.return-close { color: LinkText; text-decoration: underline; }
+    .play-ui .find-input:focus { outline-color: Highlight; }
+    .play-ui .find-mark { background: Highlight; color: HighlightText; }
+    .play-ui .prev-fold, .play-ui .prev-recap { border-color: CanvasText; }
   }
 `;

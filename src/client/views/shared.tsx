@@ -16,6 +16,7 @@ import {
   labelledStoryParagraphs,
   normalizeBackupError,
   pitchHistoryRowDisplays,
+  highlightSegments,
   recordsModelDisplayLabel,
   storyParagraphs,
   type CampaignTextField,
@@ -619,6 +620,23 @@ export function ExportBackupSection({
           {exporting ? "Exporting..." : "Export backup"}
         </button>
       </div>
+    </>
+  );
+}
+
+export function HighlightedText({ text, tokens }: { text: string; tokens: readonly string[] }) {
+  const segments = highlightSegments(text, tokens);
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.match ? (
+          <mark className="find-mark" key={index}>
+            {segment.text}
+          </mark>
+        ) : (
+          <Fragment key={index}>{segment.text}</Fragment>
+        ),
+      )}
     </>
   );
 }

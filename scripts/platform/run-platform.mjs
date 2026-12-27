@@ -10,6 +10,7 @@ import { runBackupStep } from "./flows/backup.mjs";
 import { runBeta9Step } from "./flows/due-knows.mjs";
 import { runHistoryStep } from "./flows/history.mjs";
 import { runCatalogStep, runInstallStep } from "./flows/install.mjs";
+import { runReaderReturnStep } from "./flows/reader-return.mjs";
 import { runResponsiveStep } from "./flows/responsive.mjs";
 import { runSetupStep } from "./flows/setup.mjs";
 import { runStoryStep } from "./flows/story.mjs";
@@ -80,6 +81,11 @@ const FLOW_STEPS = [
     id: "finite_story",
     title: "Scripted provider: finite story end, chapter cards, Story Plan, and a new story",
     run: runStoryEndStep,
+  },
+  {
+    id: "reader_return",
+    title: "Read state, lazy-loaded cross-chapter Find, safe Welcome back, and per-line drafts",
+    run: runReaderReturnStep,
   },
   {
     id: "responsive",

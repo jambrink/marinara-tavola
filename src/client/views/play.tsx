@@ -15,7 +15,13 @@ import {
   type HeadMoveResponse,
   type OpeningJobView,
 } from "../api.ts";
-import { readSessionValue, writeSessionValue } from "../storage.ts";
+import {
+  clearComposerDraftForSlot,
+  readComposerDraftForSlot,
+  readSessionValue,
+  saveComposerDraftForSlot,
+  writeSessionValue,
+} from "../storage.ts";
 import {
   acquirePendingLock,
   actStorageKey,
@@ -43,6 +49,7 @@ import {
   clearSavedStoreRawOutputEdit,
   clipText,
   clientError,
+  composerDraftSlotKey,
   composerLocked as composerLockedFor,
   composerStorageKey,
   connectionModelLabel,
@@ -60,6 +67,7 @@ import {
   decideRegenerateJobGone,
   decideRegenerateStartError,
   decideTerminalFailure,
+  draftCommitClearPlan,
   elapsedMsForJob,
   gmNotesStorageKey,
   historyErrorMessage,
@@ -80,7 +88,6 @@ import {
   outcomeForHead,
   parseGmNotesFlag,
   parseStoredActState,
-  parseStoredComposer,
   parseStoredOpeningState,
   parseStoredRegenerateState,
   recordsCorrectionTarget,
@@ -92,7 +99,6 @@ import {
   resolutionActionAvailable,
   retryRegenerateState,
   serializeActState,
-  serializeComposerDraft,
   serializeGmNotesFlag,
   serializeOpeningState,
   serializeRegenerateState,
@@ -184,14 +190,6 @@ function writeRegenerate(campaignId: string, state: RegenerateStorageState): voi
 
 function clearRegenerate(campaignId: string): void {
   writeSessionValue(regenerateStorageKey(campaignId), null);
-}
-
-function readComposer(campaignId: string): ComposerDraftState {
-  return parseStoredComposer(readSessionValue(composerStorageKey(campaignId))) ?? emptyComposerDraft();
-}
-
-function writeComposer(campaignId: string, state: ComposerDraftState): void {
-  writeSessionValue(composerStorageKey(campaignId), serializeComposerDraft(state));
 }
 
 function outcomeForStartError(error: MappedError): PlayOutcome {
@@ -301,7 +299,53 @@ export function PlayView({
   const [gmNotesOn, setGmNotesOn] = useState<boolean>(() =>
     parseGmNotesFlag(readSessionValue(gmNotesStorageKey(campaignId))),
   );
-  const [composer, setComposer] = useState<ComposerDraftState>(() => readComposer(campaignId));
+  const draftActiveLineId = detail?.progress?.activeLineId ?? null;
+  const draftHeadTurnId = detail?.progress?.headTurnId ?? null;
+  const draftSlotKey =
+    draftHeadTurnId !== null ? composerDraftSlotKey(draftActiveLineId, draftHeadTurnId) : null;
+  const [composerEntry, setComposerEntry] = useState<{
+    slot: string | null;
+    value: ComposerDraftState;
+  }>(() => ({ slot: null, value: emptyComposerDraft() }));
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
+  const composerRef = useRef<ComposerDraftState>(composerEntry.value);
+  const activeDraftSlotRef = useRef<{
+    campaignId: string;
+    activeLineId: string | null;
+    headTurnId: string;
+    key: string;
+  } | null>(null);
+  const submittedDraftSlotRef = useRef<{
+    activeLineId: string | null;
+    headTurnId: string | null;
+  } | null>(null);
+  const activeSlotRecord =
+    draftSlotKey !== null && draftHeadTurnId !== null
+      ? {
+          campaignId,
+          activeLineId: draftActiveLineId,
+          headTurnId: draftHeadTurnId,
+          key: draftSlotKey,
+        }
+      : null;
+  let composer: ComposerDraftState;
+  if (composerEntry.slot !== draftSlotKey) {
+    // Adjust composer slot synchronously during render (React re-renders before
+    // committing DOM), so a new line or head never paints or accepts input on
+    // the previous slot's draft, kind, or controls before a passive effect runs.
+    const stored =
+      draftSlotKey !== null && draftHeadTurnId !== null
+        ? readComposerDraftForSlot(campaignId, draftActiveLineId, draftHeadTurnId)
+        : null;
+    composer = stored ?? { kind: composerRef.current.kind, text: "" };
+    composerRef.current = composer;
+    setComposerEntry({ slot: draftSlotKey, value: composer });
+  } else {
+    composer = composerEntry.value;
+    composerRef.current = composer;
+  }
+  activeDraftSlotRef.current = activeSlotRecord;
   const currentHeadRequestIdRef = useRef<string | null>(null);
   currentHeadRequestIdRef.current = detail?.progress?.headRequestId ?? null;
   const connectionModelResponse = useConnectionModel(detail?.campaign?.narratorConnectionId ?? null);
@@ -321,9 +365,43 @@ export function PlayView({
     setRegeneratePending(false);
   }, []);
 
+  const handleComposerChange = useCallback(
+    (update: ComposerDraftState | ((prev: ComposerDraftState) => ComposerDraftState)) => {
+      const next = typeof update === "function" ? update(composerRef.current) : update;
+      composerRef.current = next;
+      setComposerEntry({ slot: draftSlotKey, value: next });
+      // Persist in the event handler so localStorage for this slot is already
+      // current before any line/head switch, refresh, or page hide can happen.
+      if (draftSlotKey !== null) {
+        saveComposerDraftForSlot(campaignId, draftActiveLineId, draftHeadTurnId, next);
+      }
+    },
+    [campaignId, draftActiveLineId, draftHeadTurnId, draftSlotKey],
+  );
+
+  const flushComposerDraftNow = useCallback(() => {
+    const slot = activeDraftSlotRef.current;
+    if (!slot) return;
+    saveComposerDraftForSlot(slot.campaignId, slot.activeLineId, slot.headTurnId, composerRef.current);
+  }, []);
+
+  // Legacy per-campaign session composer storage no longer holds action drafts.
   useEffect(() => {
-    writeComposer(campaignId, composer);
-  }, [campaignId, composer]);
+    writeSessionValue(composerStorageKey(campaignId), null);
+  }, [campaignId]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushComposerDraftNow();
+    };
+    window.addEventListener("pagehide", flushComposerDraftNow);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", flushComposerDraftNow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      flushComposerDraftNow();
+    };
+  }, [campaignId, flushComposerDraftNow]);
 
   useEffect(() => {
     writeSessionValue(gmNotesStorageKey(campaignId), serializeGmNotesFlag(gmNotesOn));
@@ -535,13 +613,32 @@ export function PlayView({
         setPollError(null);
         setActOutcome(null);
         setRetryResolution(null);
-        if (isOrdinaryActAction(state.action)) {
-          const action = state.action;
-          setComposer((previous) =>
-            previous.kind === action.kind && previous.text.trim() === action.text
-              ? { ...previous, text: "" }
-              : previous,
-          );
+        // Commit is the only server-driven event that clears an action draft.
+        // Read the pre-refresh head slot before refreshDetail moves the head.
+        const preDetail = detailRef.current;
+        const preLineId = preDetail?.progress?.activeLineId ?? null;
+        const preHeadTurnId = preDetail?.progress?.headTurnId ?? null;
+        const slot = activeDraftSlotRef.current;
+        const slotMatchesSubmitted =
+          slot !== null && slot.campaignId === campaignId && slot.headTurnId === preHeadTurnId;
+        const clearPlan = draftCommitClearPlan(state.action, slotMatchesSubmitted);
+        if (clearPlan.removeSubmittedDraft) {
+          if (preHeadTurnId !== null) {
+            clearComposerDraftForSlot(campaignId, preLineId, preHeadTurnId);
+          }
+          const submitted = submittedDraftSlotRef.current;
+          if (submitted) {
+            clearComposerDraftForSlot(campaignId, submitted.activeLineId, submitted.headTurnId);
+          }
+          submittedDraftSlotRef.current = null;
+        }
+        if (clearPlan.clearComposerText) {
+          const nextComposer: ComposerDraftState = { kind: composerRef.current.kind, text: "" };
+          composerRef.current = nextComposer;
+          setComposerEntry({
+            slot: preHeadTurnId !== null ? composerDraftSlotKey(preLineId, preHeadTurnId) : null,
+            value: nextComposer,
+          });
         }
         setChecking(true);
         const refreshed = await refreshDetail();
@@ -1803,6 +1900,10 @@ export function PlayView({
     };
     clearRegenerate(campaignId);
     writeAct(campaignId, state);
+    submittedDraftSlotRef.current = {
+      activeLineId: detail?.progress?.activeLineId ?? null,
+      headTurnId: detail?.progress?.headTurnId ?? null,
+    };
     setSending(true);
     setActOutcome(null);
     setPollError(null);
@@ -1842,6 +1943,7 @@ export function PlayView({
     };
     clearRegenerate(campaignId);
     writeAct(campaignId, state);
+    submittedDraftSlotRef.current = null;
     setSending(true);
     setActOutcome(null);
     setPollError(null);
@@ -1861,11 +1963,10 @@ export function PlayView({
 
   const fillChoice = (choice: { kind: string; text: string }) => {
     const filled = applyChoiceToComposer(choice);
-    setComposer((previous) => ({
-      ...previous,
+    handleComposerChange({
       kind: filled.kind,
       text: filled.text.slice(0, PROBE_LIMITS.actionTextMax),
-    }));
+    });
     const label = filled.kind === "say" ? "Say" : "Do";
     onAnnounce(`Idea text filled the ${label} action.`);
   };
@@ -2375,7 +2476,7 @@ export function PlayView({
               cancelBlocked={cancelBlocked}
               pollError={pollError}
               composer={composer}
-              onComposerChange={setComposer}
+              onComposerChange={handleComposerChange}
               onSend={() => void startActRequest()}
               onResolve={(kind, checkId) => void startResolutionRequest(kind, checkId)}
               onCancelJob={() => void cancelRunning()}

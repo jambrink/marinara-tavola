@@ -1249,6 +1249,11 @@ export async function startScriptedProvider(options = {}) {
   // sleeps are involved.
   const speakerControl = { hold: false, replyFor: null };
   const speakerHolds = new Set();
+  // Narrator hold/release and optional non-speaker reply override for bounded
+  // browser proofs (same hold-until-release pattern as speakerControl).
+  const narratorControl = { hold: false };
+  const narratorHolds = new Set();
+  let replyOverride = null;
   let nextCallId = 1;
 
   function nextScenarioCall(scenario) {
@@ -1315,6 +1320,29 @@ export async function startScriptedProvider(options = {}) {
         cancel: () => settle("aborted"),
       };
       speakerHolds.add(entry);
+      response.on("close", onClose);
+    });
+  }
+
+  function waitForNarratorRelease(response, call) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (outcome) => {
+        if (settled) return;
+        settled = true;
+        narratorHolds.delete(entry);
+        response.off("close", onClose);
+        if (outcome === "aborted") finishCall(call, "aborted");
+        resolve(outcome);
+      };
+      const onClose = () => {
+        if (!response.writableEnded) settle("aborted");
+      };
+      const entry = {
+        release: () => settle("completed"),
+        cancel: () => settle("aborted"),
+      };
+      narratorHolds.add(entry);
       response.on("close", onClose);
     });
   }
@@ -1392,7 +1420,12 @@ export async function startScriptedProvider(options = {}) {
       const outcome = await waitForSpeakerRelease(response, call);
       if (outcome === "aborted") return;
     }
-    if (content === null) {
+    let finalContent = content;
+    if (callKind !== "speaker" && replyOverride) {
+      const custom = replyOverride({ callKind, scenario, marker, kindIndex, messages });
+      if (custom !== undefined) finalContent = custom;
+    }
+    if (finalContent === null) {
       const status = scenario === "unknown" ? 400 : 500;
       const sent = sendJson(response, status, {
         error: { message: "The scripted provider has no reply for this call.", type: "server_error" },
@@ -1400,7 +1433,11 @@ export async function startScriptedProvider(options = {}) {
       finishCall(call, sent ? "completed" : "aborted");
       return;
     }
-    const sent = sendJson(response, 200, completionBody(content, call.id));
+    if (callKind === "narrator" && narratorControl.hold) {
+      const outcome = await waitForNarratorRelease(response, call);
+      if (outcome === "aborted") return;
+    }
+    const sent = sendJson(response, 200, completionBody(finalContent, call.id));
     finishCall(call, sent ? "completed" : "aborted");
   }
 
@@ -1491,6 +1528,19 @@ export async function startScriptedProvider(options = {}) {
     clearSpeakerReply() {
       speakerControl.replyFor = null;
     },
+    holdNarratorCalls() {
+      narratorControl.hold = true;
+    },
+    releaseNarratorCalls() {
+      narratorControl.hold = false;
+      for (const entry of [...narratorHolds]) entry.release();
+    },
+    setReplyOverride(replyFor) {
+      replyOverride = typeof replyFor === "function" ? replyFor : null;
+    },
+    clearReplyOverride() {
+      replyOverride = null;
+    },
     summary() {
       const byScenario = {};
       const byCallKind = {};
@@ -1531,6 +1581,7 @@ export async function startScriptedProvider(options = {}) {
     async close() {
       for (const entry of [...pendingDelays]) entry.cancel();
       for (const entry of [...speakerHolds]) entry.cancel();
+      for (const entry of [...narratorHolds]) entry.cancel();
       for (const socket of sockets) socket.destroy();
       await new Promise((resolve) => server.close(() => resolve()));
       return true;
