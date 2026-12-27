@@ -53,8 +53,11 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       .map((route) => `${route.method} ${route.path}`)
       .sort(),
     [
+      "GET /art/owners",
       "GET /campaigns",
       "GET /campaigns/:id",
+      "GET /campaigns/:id/art",
+      "GET /campaigns/:id/art/:assetId",
       "GET /campaigns/:id/backup",
       "GET /campaigns/:id/history",
       "GET /campaigns/:id/lines",
@@ -713,25 +716,45 @@ test("non-admin requests are refused with 403 before the handler on every route"
   const routes = fakeHost.routes();
   assert.ok(routes.length > 0, "expected routes to be registered");
 
-  // Route-wide coverage: every registered route must refuse a non-admin request.
+  // Route-wide coverage: every non-media route must refuse a non-admin request.
+  // Only the explicit art image media GET route may opt into Engine media-file
+  // access (media: true) for direct <img> display on admin-secret devices.
+  const mediaRoutes = routes.filter((route) => route.media === true);
+  assert.deepEqual(
+    mediaRoutes.map((route) => `${route.method} ${route.path}`),
+    ["GET /campaigns/:id/art/:assetId"],
+    "only the registered art image GET route may use media: true",
+  );
+  let nonMediaHandlersBefore = 0;
   for (const route of routes) {
-    // No CP1 route may opt out of the admin check via media: true.
-    assert.notEqual(
-      route.media,
-      true,
-      `${route.method} ${route.path} must not set media: true; it would bypass the admin check`,
-    );
     const url = route.path.replace(/:([^/]+)/gu, "00000000-0000-4000-8000-000000000001");
+    if (route.media === true) {
+      // Engine media access skips the package admin gate, so the handler runs
+      // and must serve only registered campaign art (404 for unknown ids) with
+      // zero document writes.
+      const mediaResult = await fakeHost.invoke(route.method, url, {});
+      assert.ok(
+        mediaResult.status === 400 || mediaResult.status === 404,
+        `unknown media asset must be refused (400 or 404), got ${mediaResult.status}`,
+      );
+      continue;
+    }
+    nonMediaHandlersBefore = fakeHost.handlerCalls();
     const result = await fakeHost.invoke(route.method, url, {});
     assert.equal(
       result.status,
       403,
       `${route.method} ${route.path} must refuse a non-admin request with 403, got ${result.status}`,
     );
+    assert.equal(fakeHost.handlerCalls(), nonMediaHandlersBefore, "non-media handler must not run");
   }
 
-  // The gate runs before the handler: no handler executed and no document was written.
-  assert.equal(fakeHost.handlerCalls(), 0, "no route handler may run for a non-admin request");
+  // Only the media route handler executed above; no document was written.
+  assert.equal(
+    fakeHost.handlerCalls(),
+    mediaRoutes.length,
+    "no non-media route handler may run for a non-admin request",
+  );
   assert.equal(documents.calls.create, 0);
   assert.equal(documents.calls.update, 0);
   assert.equal(documents.calls.remove, 0);

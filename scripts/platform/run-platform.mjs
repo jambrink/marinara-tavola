@@ -226,6 +226,7 @@ async function main() {
     evidenceDir,
     engineBase: null,
     engineProcess: null,
+    engineEnv: null,
     catalogServer: null,
     browser: null,
     browserContext: null,
@@ -377,6 +378,7 @@ async function main() {
       credentials,
       providerLocalUrlsEnabled: true,
     });
+    ctx.engineEnv = env;
     const tlsAudit = auditTlsVerificationEnv(env, certs.caCert);
     if (!tlsAudit.ok) {
       throw new Error(`TLS verification environment audit failed: ${tlsAudit.problems.join("; ")}`);

@@ -4,6 +4,7 @@ import { tavolaWebRoutes } from "../src/server/routes.ts";
 import {
   campaignBody,
   createFakeDocuments,
+  createFakeFiles,
   createFakeLanguageModels,
   createFakeLogger,
   createFakeWebHost,
@@ -27,8 +28,16 @@ export async function createHost(t, connectionDefinitions = { "conn-1": {} }, op
   const documents = createFakeDocuments();
   const models = createFakeLanguageModels(connectionDefinitions);
   const logger = createFakeLogger();
+  const files = options.files ?? createFakeFiles();
   const service = createTavolaService(
-    { documents: documents.store, languageModels: models.host, logger: logger.logger },
+    {
+      documents: documents.store,
+      languageModels: models.host,
+      logger: logger.logger,
+      files,
+      ...(options.resources !== undefined ? { resources: options.resources } : {}),
+      ...(options.sprites !== undefined ? { sprites: options.sprites } : {}),
+    },
     options,
   );
   const fakeHost = createFakeWebHost();
@@ -37,6 +46,7 @@ export async function createHost(t, connectionDefinitions = { "conn-1": {} }, op
     documents,
     models,
     logger,
+    files,
     service,
     invoke: fakeHost.invoke,
     cleanup: () => service.dispose(),

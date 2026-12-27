@@ -25,11 +25,30 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
       }
     };
 
+  const wrapRaw =
+    (handler: (request: Request, context: CapabilityWebRouteContext) => Promise<Response> | Response) =>
+    async (request: Request, context: CapabilityWebRouteContext): Promise<Response> => {
+      try {
+        return await handler(request, context);
+      } catch (error) {
+        service.reportInternalError(error);
+        return toResponse({
+          status: 500,
+          body: { error: ROUTE_ERROR_CODES.internal, message: "The request failed." },
+        });
+      }
+    };
+
   return [
     {
       method: "GET",
       path: "/connections/:connectionId",
       handler: wrap((context) => service.handleGetConnection(context.params.connectionId)),
+    },
+    {
+      method: "GET",
+      path: "/art/owners",
+      handler: wrap((context) => service.handleGetArtOwners(context.query)),
     },
     {
       method: "GET",
@@ -128,6 +147,19 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
       method: "GET",
       path: "/campaigns/:id/reader",
       handler: wrap((context) => service.handleGetReader(context.params.id, context.query)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/art",
+      handler: wrap((context) => service.handleGetCampaignArt(context.params.id, context.query)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/art/:assetId",
+      media: true,
+      handler: wrapRaw((request, context) =>
+        service.handleServeArtAsset(context.params.id, context.params.assetId, request),
+      ),
     },
     {
       method: "POST",

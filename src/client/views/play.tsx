@@ -2328,6 +2328,9 @@ export function PlayView({
         setPendingSettings((previous) => clearPendingStoreRawOutputEdit(previous, campaignId))
       }
       capabilityProps={capabilityProps}
+      introducedNpcs={(detail?.headTurn?.stateAfter.npcs ?? [])
+        .filter((npc) => npc.knownToPlayer)
+        .map((npc) => ({ id: npc.id, label: npc.name }))}
       onCampaignUpdated={applyCampaignWrite}
       onRefreshCampaign={refreshDetail}
       onAnnounce={onAnnounce}

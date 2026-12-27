@@ -184,6 +184,61 @@ export interface CapabilityWebRoute {
   handler(request: Request, context: CapabilityWebRouteContext): unknown;
 }
 
+// Capability API 1.819 (characters), 1.834 (sprites), and 1.838 (persona card
+// records). Structural copies of public Capability host contracts; this
+// package never imports Engine modules or calls private card REST routes.
+
+export interface CapabilityCharacterRowLike {
+  id: string;
+  data?: unknown;
+  avatarPath?: string | null;
+}
+
+export interface CapabilityPersonaRecordLike {
+  id: string;
+  data?: unknown;
+  avatarPath?: string | null;
+}
+
+export interface CapabilityCharacterPageLike {
+  items: CapabilityCharacterRowLike[];
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
+export interface CapabilityResourceHostLike {
+  listCharacters?(characterIds?: string[]): Promise<CapabilityCharacterRowLike[]>;
+  getCharacters?(characterIds?: string[]): Promise<CapabilityCharacterRowLike[]>;
+  listPersonas?(personaIds?: string[]): Promise<CapabilityPersonaRecordLike[]>;
+  listCharactersPage?(options: {
+    limit: number;
+    offset: number;
+    search?: string;
+    sort?: string;
+    favoriteFilter?: string;
+    includeBuiltIn?: boolean;
+  }): Promise<CapabilityCharacterPageLike>;
+}
+
+export interface CapabilitySpriteDisplayLike {
+  url?: string;
+  mimeType?: string;
+}
+
+export type CapabilitySpriteResolutionLike =
+  | { source: "selected"; sprite: CapabilitySpriteDisplayLike }
+  | { source: "library"; sprite: CapabilitySpriteDisplayLike; match?: string }
+  | { source: "reference"; references?: unknown[] }
+  | { source: "none" };
+
+export interface CapabilitySpriteHostLike {
+  resolve(
+    ownerId: string,
+    request: { kind: "expression" | "full-body"; expression?: string | null },
+  ): Promise<CapabilitySpriteResolutionLike>;
+}
+
 export interface CapabilityActivationContext {
   package?: { id: string; version: string };
   dataDir?: string;
@@ -192,6 +247,8 @@ export interface CapabilityActivationContext {
       persistence: { documents: CapabilityDocumentStore };
       languageModels: CapabilityLanguageModelHost;
       logger: CapabilityRuntimeLogger;
+      resources?: CapabilityResourceHostLike;
+      sprites?: CapabilitySpriteHostLike;
     };
     /** Capability API 1.866. Routes on standard Request and Response. */
     registerRoutes(

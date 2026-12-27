@@ -2,6 +2,7 @@ import type { FeedbackRating, TurnBookmark, TurnFeedback } from "../core/annotat
 import type { ProgressLine } from "../core/progress.ts";
 import type { CheckBand, CheckEdge, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CampaignTraits } from "../core/traits.ts";
+import type { ArtOwnersView, ArtPlaceView, ArtPortraitView, CampaignArtView, OwnerRef } from "../core/art.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
 import type { WorldTime } from "../core/world.ts";
@@ -127,6 +128,10 @@ export interface Campaign {
   lifecycle: "ready" | "importing";
   savePoints: Array<{ id: string; name: string; turnId: string; createdAt: string }>;
   chapterSavePointSkips?: string[];
+  playerOwner?: OwnerRef | null;
+  npcLinks?: Record<string, OwnerRef>;
+  imageConnectionId?: string | null;
+  artDirection?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -723,6 +728,9 @@ export interface CampaignCreateInput extends CampaignFieldsShape {
   planConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
+  playerOwner?: OwnerRef | null;
+  imageConnectionId?: string | null;
+  artDirection?: string;
 }
 
 export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
@@ -734,6 +742,10 @@ export interface CampaignPatchInput extends Partial<CampaignFieldsShape> {
   openingPlan?: string;
   storeRawModelOutput?: boolean;
   traits?: CampaignTraits | null;
+  playerOwner?: OwnerRef | null;
+  npcLinks?: Record<string, OwnerRef | null>;
+  imageConnectionId?: string | null;
+  artDirection?: string;
 }
 
 export function listCampaigns(signal?: AbortSignal): Promise<CampaignListResponse> {
@@ -901,6 +913,142 @@ export async function getReader(
     throw new TavolaApiError(clientError("The reader response was not valid."));
   }
   return page;
+}
+
+function isArtRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isSameOriginImagePath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 1 &&
+    value.length <= 2048 &&
+    value.startsWith("/") &&
+    !value.startsWith("//")
+  );
+}
+
+export function parseCampaignArtView(payload: unknown): CampaignArtView | null {
+  if (!isArtRecord(payload)) return null;
+  if (payload.turnId !== null && typeof payload.turnId !== "string") return null;
+  if (typeof payload.placeKey !== "string" || !isArtRecord(payload.portraits)) return null;
+  let place: ArtPlaceView | null = null;
+  if (payload.place !== null) {
+    if (!isArtRecord(payload.place)) return null;
+    const raw = payload.place;
+    if (
+      typeof raw.assetId !== "string" ||
+      !isSameOriginImagePath(raw.url) ||
+      typeof raw.width !== "number" ||
+      !Number.isInteger(raw.width) ||
+      raw.width < 1 ||
+      typeof raw.height !== "number" ||
+      !Number.isInteger(raw.height) ||
+      raw.height < 1
+    ) {
+      return null;
+    }
+    place = { assetId: raw.assetId, url: raw.url, width: raw.width, height: raw.height };
+  }
+  const portraits: Record<string, ArtPortraitView> = {};
+  for (const key of Object.keys(payload.portraits)) {
+    const raw = (payload.portraits as Record<string, unknown>)[key];
+    if (!isArtRecord(raw) || !Array.isArray(raw.urls)) continue;
+    const urls: string[] = [];
+    for (const url of raw.urls) {
+      if (isSameOriginImagePath(url) && !urls.includes(url)) urls.push(url);
+    }
+    if (urls.length === 0) continue;
+    const source =
+      raw.source === "assignment" || raw.source === "sprite" || raw.source === "avatar"
+        ? raw.source
+        : "avatar";
+    portraits[key] = { urls, source };
+  }
+  return { turnId: payload.turnId, placeKey: payload.placeKey, place, portraits };
+}
+
+// Reads resolved art for one viewed Turn. Art eligibility and spoiler gating
+// are enforced server-side; this read makes no model calls and moves no head.
+export async function getCampaignArt(
+  campaignId: string,
+  turnId?: string | null,
+  signal?: AbortSignal,
+): Promise<CampaignArtView> {
+  const query = turnId ? `?turnId=${encodeURIComponent(turnId)}` : "";
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art${query}`,
+    signal,
+  });
+  const parsed = parseCampaignArtView(payload);
+  if (parsed === null) {
+    throw new TavolaApiError(clientError("The campaign art response was not valid."));
+  }
+  return parsed;
+}
+
+export function parseArtOwnersView(payload: unknown): ArtOwnersView | null {
+  if (!isArtRecord(payload) || !isArtRecord(payload.characters) || !Array.isArray(payload.personas)) {
+    return null;
+  }
+  const chars = payload.characters;
+  if (
+    !Array.isArray(chars.items) ||
+    typeof chars.offset !== "number" ||
+    typeof chars.limit !== "number" ||
+    typeof chars.hasMore !== "boolean"
+  ) {
+    return null;
+  }
+  const parseChoice = (raw: unknown) => {
+    if (!isArtRecord(raw) || typeof raw.id !== "string" || typeof raw.name !== "string") return null;
+    if (!raw.id) return null;
+    return { id: raw.id, name: raw.name };
+  };
+  const items: { id: string; name: string }[] = [];
+  for (const raw of chars.items) {
+    const choice = parseChoice(raw);
+    if (!choice) return null;
+    items.push(choice);
+  }
+  const personas: { id: string; name: string }[] = [];
+  for (const raw of payload.personas) {
+    const choice = parseChoice(raw);
+    if (!choice) return null;
+    personas.push(choice);
+  }
+  return {
+    characters: {
+      items,
+      offset: chars.offset,
+      limit: chars.limit,
+      hasMore: chars.hasMore,
+    },
+    personas,
+  };
+}
+
+export async function getArtOwners(
+  params: { limit?: number; offset?: number; search?: string } = {},
+  signal?: AbortSignal,
+): Promise<ArtOwnersView> {
+  const search = new URLSearchParams();
+  if (params.limit !== undefined) search.set("limit", String(params.limit));
+  if (params.offset !== undefined) search.set("offset", String(params.offset));
+  if (params.search !== undefined && params.search.length > 0) search.set("search", params.search);
+  const query = search.toString();
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/art/owners${query.length > 0 ? `?${query}` : ""}`,
+    signal,
+  });
+  const parsed = parseArtOwnersView(payload);
+  if (parsed === null) {
+    throw new TavolaApiError(clientError("The owner choices response was not valid."));
+  }
+  return parsed;
 }
 
 function parseHeadMoveRecord(payload: unknown): Record<string, unknown> {

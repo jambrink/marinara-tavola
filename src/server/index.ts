@@ -24,6 +24,9 @@ export async function activate(context: CapabilityActivationContext): Promise<()
     documents: runtime.persistence.documents,
     languageModels: runtime.languageModels,
     logger: runtime.logger,
+    files: context.api.files,
+    ...(runtime.resources ? { resources: runtime.resources } : {}),
+    ...(runtime.sprites ? { sprites: runtime.sprites } : {}),
   });
   const cleanupRoutes = await context.api.registerRoutes(tavolaWebRoutes(service), {
     prefix: PACKAGE_ROUTE_PREFIX,

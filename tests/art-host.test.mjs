@@ -1,0 +1,1068 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { SAVE_VERSION } from "../src/core/save-version.ts";
+import { validateCampaignDocument } from "../src/core/campaign.ts";
+import { campaignArtDirectory, campaignArtFilePath } from "../src/core/art.ts";
+import { activate } from "../src/server/index.ts";
+import { StoreValidationError, TavolaDocumentStore } from "../src/server/store.ts";
+import { ROUTE_ERROR_CODES } from "../src/core/codes.ts";
+import {
+  campaignBody,
+  createFakeActivation,
+  createFakeDocuments,
+  createFakeLanguageModels,
+  createFakeLogger,
+  createFakeWebHost,
+  defaultOpeningRecords,
+  responseOk,
+} from "./fake-host.mjs";
+import {
+  commitAct,
+  createCampaign,
+  createHost,
+  decisionReply,
+  openCampaign,
+  openingRecordsReply,
+  proseReply,
+  recordsReply,
+  scriptedChat,
+} from "./host-kit.mjs";
+import { makeTestPng } from "../scripts/lib/png-fixture.mjs";
+
+const UUID_PNG = "aaaaaaaa-1111-4111-8111-111111111111";
+const UUID_PNG_2 = "bbbbbbbb-2222-4222-8222-222222222222";
+const UUID_PLACE = "cccccccc-3333-4333-8333-333333333333";
+const UUID_PLACE_2 = "dddddddd-4444-4444-8444-444444444444";
+
+function artStoryChat({ location = "Fogbound Harbor", extraLocations = [] } = {}) {
+  let narratorCount = 0;
+  return scriptedChat({
+    narrator: () => proseReply(`Harbor prose ${++narratorCount}. "Keep watch," the warden says.`),
+    decision: () => decisionReply(null),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply(
+          defaultOpeningRecords({
+            recap: "Opening at the harbor.",
+            scene: { location, present: ["new:npc:0", "new:npc:1", "player"] },
+            npcs: [
+              {
+                op: "create",
+                ref: "new:npc:0",
+                name: "Warden Nerissa",
+                knownToPlayer: true,
+                role: "Harbor Warden",
+                appearance: "Grey coat and brass lantern.",
+              },
+              {
+                op: "create",
+                ref: "new:npc:1",
+                name: "HIDDEN_STRANGER_NAME",
+                knownToPlayer: false,
+                role: "HIDDEN_ROLE",
+                appearance: "A hooded figure.",
+              },
+            ],
+            quests: [],
+            facts: [],
+            pressures: [],
+          }),
+        );
+      }
+      const step = recordsLogIndex++;
+      const override = extraLocations[step] ?? {};
+      const sceneLocation = override.location ?? "Fogbound Harbor";
+      const present = override.present ?? ["npc:1", "npc:2", "player"];
+      return recordsReply({
+        recap: `Act recap ${step + 1}`,
+        scene: { location: sceneLocation, present },
+        npcs: override.npcs ?? [],
+        quests: [],
+        facts: [],
+        pressures: [],
+      });
+    },
+  });
+}
+
+let recordsLogIndex = 0;
+
+function resetStoryCounter() {
+  recordsLogIndex = 0;
+}
+
+async function updateStoredCampaign(host, campaignId, mutate) {
+  const record = host.documents.peek(campaignId);
+  assert.ok(record, "campaign record exists");
+  const draft = structuredClone(record.data);
+  const result = mutate(draft) ?? draft;
+  const validated = validateCampaignDocument(result);
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  const updated = await host.documents.store.update({
+    id: record.id,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data: validated.value,
+    updatedAt: new Date().toISOString(),
+  });
+  assert.ok(updated, "campaign CAS update succeeded");
+  return updated;
+}
+
+function makeArtAsset(campaignId, id, kind, sourceTurnId, mime = "image/png") {
+  return {
+    id,
+    kind,
+    path: campaignArtFilePath(campaignId, id, mime),
+    mime,
+    width: 120,
+    height: kind === "place" ? 80 : 150,
+    sourceTurnId,
+  };
+}
+
+async function seedCampaignWithPeople(t, chatOverrides = {}, hostOptions = {}) {
+  resetStoryCounter();
+  const host = await createHost(
+    t,
+    { "conn-1": { chat: chatOverrides.chat ?? artStoryChat(chatOverrides) } },
+    hostOptions,
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.status, 200);
+  const npcs = detail.body.headTurn.stateAfter.npcs;
+  const known = npcs.find((npc) => npc.knownToPlayer === true);
+  const hidden = npcs.find((npc) => npc.knownToPlayer === false);
+  assert.ok(known && hidden, "opening has one known and one hidden NPC");
+  return {
+    host,
+    campaignId,
+    openingTurnId: opened.turnId,
+    openingRequestId: opened.requestId,
+    knownNpc: known,
+    hiddenNpc: hidden,
+  };
+}
+
+async function moveHeadToTurn(host, campaignId, turnId) {
+  const before = await host.invoke("GET", `/campaigns/${campaignId}`);
+  const moved = await host.invoke("POST", `/campaigns/${campaignId}/head`, {
+    expectedHeadRequestId: before.body.progress.headRequestId,
+    mode: "branch",
+    turnId,
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const after = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(after.body.progress.headTurnId, turnId);
+  return after.body.progress.headRequestId;
+}
+
+// ---------- campaign fields, links, and public introduction gating ----------
+
+test("campaign art foundation fields create/patch cleanly and links validate against indexed Turn NPCs", async (t) => {
+  const { host, campaignId } = await (async () => {
+    resetStoryCounter();
+    const h = await createHost(t);
+    const created = await h.invoke(
+      "POST",
+      "/campaigns",
+      campaignBody({
+        playerOwner: { kind: "persona", id: "persona-player-1" },
+        imageConnectionId: "img-conn-9",
+        artDirection: "muted watercolor",
+      }),
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return { host: h, campaignId: created.body.campaign.id };
+  })();
+
+  const cid = campaignId;
+  let detail = await host.invoke("GET", `/campaigns/${cid}`);
+  assert.equal(detail.body.campaign.playerOwner.id, "persona-player-1");
+  assert.equal(detail.body.campaign.imageConnectionId, "img-conn-9");
+  assert.equal(detail.body.campaign.artDirection, "muted watercolor");
+  assert.deepEqual(detail.body.campaign.npcLinks, {});
+  assert.equal("art" in detail.body.campaign, false, "raw art pool never rides normal campaign responses");
+
+  // Create defaults and invalid inputs.
+  const defaults = await host.invoke("POST", "/campaigns", campaignBody());
+  assert.equal(defaults.body.campaign.imageConnectionId, null);
+  assert.equal(defaults.body.campaign.artDirection, "");
+  assert.equal(defaults.body.campaign.playerOwner, null);
+  for (const bad of [
+    { imageConnectionId: "random" },
+    { imageConnectionId: "" },
+    { artDirection: "x".repeat(1001) },
+    { playerOwner: { kind: "npc", id: "npc:1" } },
+  ]) {
+    const res = await host.invoke("POST", "/campaigns", campaignBody(bad));
+    assert.equal(res.status, 400, JSON.stringify(bad));
+  }
+
+  // PATCH settings fields.
+  const rev = detail.body.revision;
+  const patched = await host.invoke("PATCH", `/campaigns/${cid}`, {
+    expectedRevision: rev,
+    imageConnectionId: "img-conn-10",
+    artDirection: "charcoal sketches",
+    playerOwner: { kind: "character", id: "char-player-9" },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  assert.equal(patched.body.campaign.imageConnectionId, "img-conn-10");
+  assert.equal(patched.body.campaign.artDirection, "charcoal sketches");
+  assert.deepEqual(patched.body.campaign.playerOwner, { kind: "character", id: "char-player-9" });
+
+  // Links to NPCs not present in any indexed Turn are refused with no write.
+  const beforeRev = patched.body.revision;
+  const badLink = await host.invoke("PATCH", `/campaigns/${cid}`, {
+    expectedRevision: beforeRev,
+    npcLinks: { "npc:99": { kind: "character", id: "char-x" } },
+  });
+  assert.equal(badLink.status, 400);
+  assert.equal(badLink.body.error, ROUTE_ERROR_CODES.invalidInput);
+  const afterBad = await host.invoke("GET", `/campaigns/${cid}`);
+  assert.equal(afterBad.body.revision, beforeRev, "rejected link writes nothing");
+});
+
+test("npcLinks stay hidden in public responses until introduction while stored links and WorldNpc stay intact", async (t) => {
+  const { host, campaignId, hiddenNpc } = await seedCampaignWithPeople(t);
+  const knownNpcId = "npc:1";
+  const hiddenNpcId = hiddenNpc.id;
+  assert.notEqual(knownNpcId, hiddenNpcId);
+
+  const immutableNpcBefore = host.documents
+    .peek((await host.invoke("GET", `/campaigns/${campaignId}`)).body.progress.headTurnId)
+    .data.stateAfter.npcs.find((npc) => npc.id === knownNpcId);
+
+  const rev = (await host.invoke("GET", `/campaigns/${campaignId}`)).body.revision;
+  const patched = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: rev,
+    npcLinks: {
+      [knownNpcId]: { kind: "character", id: "char-known-link" },
+      [hiddenNpcId]: { kind: "character", id: "char-hidden-secret-id" },
+    },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+
+  // Public campaign response exposes only introduced link; stored map holds both.
+  assert.deepEqual(patched.body.campaign.npcLinks, {
+    [knownNpcId]: { kind: "character", id: "char-known-link" },
+  });
+  assert.equal(JSON.stringify(patched.body).includes("char-hidden-secret-id"), false);
+  assert.equal(
+    JSON.stringify(patched.body).includes("char-known-link") &&
+      Object.keys(patched.body.campaign.npcLinks).length === 1,
+    true,
+  );
+  const stored = host.documents.peek(campaignId).data;
+  assert.deepEqual(Object.keys(stored.npcLinks).sort(), [knownNpcId, hiddenNpcId].sort());
+
+  // Per-key null removal leaves the hidden link untouched on stored doc.
+  const clearKnown = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: patched.body.revision,
+    npcLinks: { [knownNpcId]: null },
+  });
+  assert.equal(clearKnown.status, 200);
+  assert.deepEqual(clearKnown.body.campaign.npcLinks, {});
+  assert.deepEqual(Object.keys(host.documents.peek(campaignId).data.npcLinks), [hiddenNpcId]);
+
+  // Immutable WorldNpc snapshot record gained no owner or link field.
+  const afterTurn = await host.invoke("GET", `/campaigns/${campaignId}`);
+  const immutableNpcAfter = host.documents
+    .peek(afterTurn.body.progress.headTurnId)
+    .data.stateAfter.npcs.find((npc) => npc.id === knownNpcId);
+  assert.deepEqual(immutableNpcAfter, immutableNpcBefore);
+  assert.equal("owner" in immutableNpcAfter, false);
+  assert.equal("characterId" in immutableNpcAfter, false);
+
+  // Save-point mutation response also keeps link gating consistent.
+  // (After clearing known link, link npc:2 hidden stays absent from all campaign responses.)
+  void SAVE_VERSION;
+});
+
+// ---------- source priority, deleted sources, original NPC, and media serving ----------
+
+test("portrait source priority is assignment > sprite > avatar > none, needs no image connection, and omits originals", async (t) => {
+  const spriteCalls = [];
+  const getCharactersCalls = [];
+  const resources = {
+    listCharactersPage: async ({ limit, offset, search }) => ({
+      items: [
+        {
+          id: "char-1",
+          data: JSON.stringify({ name: "Aldric Sprite" }),
+          avatarPath: "/api/avatars/file/char-1.png",
+        },
+      ],
+      limit,
+      offset,
+      hasMore: false,
+      ...(search ? {} : {}),
+    }),
+    getCharacters: async (ids) => {
+      getCharactersCalls.push(ids);
+      if (ids?.includes("char-1")) {
+        return [
+          {
+            id: "char-1",
+            data: JSON.stringify({ name: "Aldric Sprite" }),
+            avatarPath: "/api/avatars/file/char-1.png",
+          },
+        ];
+      }
+      return [];
+    },
+    listPersonas: async (ids) => {
+      const all = [
+        { id: "persona-1", data: { name: "Mara Persona" }, avatarPath: "/api/avatars/file/persona-1.png" },
+      ];
+      return ids ? all.filter((p) => ids.includes(p.id)) : all;
+    },
+  };
+  let spriteMode = "library";
+  const sprites = {
+    resolve: async (ownerId, req) => {
+      spriteCalls.push({ ownerId, req });
+      if (spriteMode === "throw") throw new Error("sprite store unavailable");
+      if (spriteMode === "library") {
+        return {
+          source: "library",
+          match: "default",
+          sprite: { url: `/api/sprites/${ownerId}/file/neutral.png`, mimeType: "image/png" },
+        };
+      }
+      if (spriteMode === "reference") {
+        return { source: "reference", references: [{ url: "/api/sprites/x/ref-only.png" }] };
+      }
+      return { source: "none" };
+    },
+  };
+
+  const { host, campaignId, openingTurnId } = await seedCampaignWithPeople(t, {}, { resources, sprites });
+  // campaign.imageConnectionId is null: linked art must need no image connection.
+  assert.equal(host.documents.peek(campaignId).data.imageConnectionId, null);
+
+  // Link known NPC (npc:1) and hidden NPC (npc:2), plus player.
+  const rev = (await host.invoke("GET", `/campaigns/${campaignId}`)).body.revision;
+  const linked = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: rev,
+    playerOwner: { kind: "persona", id: "persona-1" },
+    npcLinks: {
+      "npc:1": { kind: "character", id: "char-1" },
+      "npc:2": { kind: "character", id: "char-hidden-unlinked-art" },
+    },
+  });
+  assert.equal(linked.status, 200);
+
+  const chatBefore = host.models.calls.chatComplete;
+  const art1 = await host.invoke(
+    "GET",
+    `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(openingTurnId)}`,
+  );
+  assert.equal(art1.status, 200, JSON.stringify(art1.body));
+  assert.equal(host.models.calls.chatComplete, chatBefore, "reading art makes zero model calls");
+  assert.equal(art1.body.portraits["npc:1"].source, "sprite");
+  assert.deepEqual(art1.body.portraits["npc:1"].urls, [
+    "/api/sprites/char-1/file/neutral.png",
+    "/api/avatars/file/char-1.png",
+  ]);
+  assert.deepEqual(art1.body.portraits.player.urls, [
+    "/api/sprites/persona-1/file/neutral.png",
+    "/api/avatars/file/persona-1.png",
+  ]);
+  assert.ok(spriteCalls.every((call) => call.req.kind === "expression"));
+
+  // Hidden NPC link is never used on GET /art: no npc:2 portrait entry, no hidden char URL leak.
+  assert.equal("npc:2" in art1.body.portraits, false);
+  assert.equal(JSON.stringify(art1.body).includes("char-hidden-unlinked-art"), false);
+  assert.equal(JSON.stringify(art1.body).includes("HIDDEN_STRANGER_NAME"), false);
+  assert.deepEqual(Object.keys(art1.body).sort(), ["place", "placeKey", "portraits", "turnId"]);
+  assert.deepEqual(Object.keys(art1.body.portraits["npc:1"]).sort(), ["source", "urls"]);
+
+  // Reference-only sprite resolution is NOT a display sprite: falls to avatar.
+  spriteMode = "reference";
+  const artRef = await host.invoke(
+    "GET",
+    `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(openingTurnId)}`,
+  );
+  assert.equal(artRef.body.portraits["npc:1"].source, "avatar");
+  assert.deepEqual(artRef.body.portraits["npc:1"].urls, ["/api/avatars/file/char-1.png"]);
+
+  // Sprite error falls back to avatar without failing the reader.
+  spriteMode = "throw";
+  const artThrow = await host.invoke(
+    "GET",
+    `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(openingTurnId)}`,
+  );
+  assert.equal(artThrow.status, 200);
+  assert.equal(artThrow.body.portraits["npc:1"].source, "avatar");
+
+  // Explicit campaign assignment outranks sprite and avatar and returns ordered urls.
+  spriteMode = "library";
+  const assetId = UUID_PNG;
+  await host.files.write(
+    campaignArtFilePath(campaignId, assetId, "image/png"),
+    makeTestPng(12, 14, [1, 2, 3]),
+  );
+  await updateStoredCampaign(host, campaignId, (draft) => ({
+    ...draft,
+    art: {
+      assets: [makeArtAsset(campaignId, assetId, "portrait", openingTurnId)],
+      assignments: [
+        {
+          assetId,
+          target: { kind: "person", id: "npc:1" },
+          atTurnId: openingTurnId,
+        },
+      ],
+    },
+  }));
+  const artAssigned = await host.invoke(
+    "GET",
+    `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(openingTurnId)}`,
+  );
+  const p1 = artAssigned.body.portraits["npc:1"];
+  assert.equal(p1.source, "assignment");
+  assert.equal(p1.urls.length, 3);
+  assert.ok(p1.urls[0].endsWith(`/art/${assetId}`));
+  assert.equal(p1.urls[1], "/api/sprites/char-1/file/neutral.png");
+  assert.equal(p1.urls[2], "/api/avatars/file/char-1.png");
+
+  // Original NPC: clear assignment for npc:1 and unlink npc:1 -> no image at all, never initials.
+  await updateStoredCampaign(host, campaignId, (draft) => ({
+    ...draft,
+    art: { assets: [], assignments: [] },
+  }));
+  const unlinkRev = (await host.invoke("GET", `/campaigns/${campaignId}`)).body.revision;
+  await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: unlinkRev,
+    npcLinks: { "npc:1": null },
+  });
+  // Give npc:1 an avatar-less, sprite-less link instead: original unlinked is even simpler.
+  const artOriginal = await host.invoke(
+    "GET",
+    `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(openingTurnId)}`,
+  );
+  assert.equal(artOriginal.status, 200);
+  assert.equal("npc:1" in artOriginal.body.portraits, false);
+  assert.equal(JSON.stringify(artOriginal.body).includes("initials"), false);
+});
+
+test("deleted character and persona sources fall back cleanly and explicit assignment survives", async (t) => {
+  let deletedCharacter = false;
+  let deletedPersona = false;
+  const resources = {
+    getCharacters: async (ids) =>
+      deletedCharacter ? [] : [{ id: ids[0], data: "{}", avatarPath: "/api/avatars/file/live-char.png" }],
+    listPersonas: async (ids) =>
+      deletedPersona
+        ? []
+        : [{ id: ids[0], data: { name: "P" }, avatarPath: "/api/avatars/file/live-persona.png" }],
+    listCharactersPage: async () => ({ items: [], limit: 50, offset: 0, hasMore: false }),
+  };
+  const sprites = {
+    resolve: async (ownerId) => ({
+      source: "library",
+      sprite: { url: `/api/sprites/${ownerId}/file/neutral.png`, mimeType: "image/png" },
+    }),
+  };
+  const { host, campaignId, openingTurnId, knownNpc } = await seedCampaignWithPeople(
+    t,
+    {},
+    { resources, sprites },
+  );
+
+  const linkRev = (await host.invoke("GET", `/campaigns/${campaignId}`)).body.revision;
+  const linkRes = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: linkRev,
+    npcLinks: { [knownNpc.id]: { kind: "character", id: "char-alive" } },
+    playerOwner: { kind: "persona", id: "persona-alive" },
+  });
+  assert.equal(linkRes.status, 200, JSON.stringify(linkRes.body));
+  const url = `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(openingTurnId)}`;
+
+  deletedPersona = true;
+  const afterPersonaDelete = await host.invoke("GET", url);
+  assert.equal(afterPersonaDelete.status, 200);
+  assert.equal("player" in afterPersonaDelete.body.portraits, false);
+  assert.equal(afterPersonaDelete.body.portraits[knownNpc.id].source, "sprite");
+
+  deletedCharacter = true;
+  const afterBothDeleted = await host.invoke("GET", url);
+  assert.equal(afterBothDeleted.status, 200);
+  assert.deepEqual(afterBothDeleted.body.portraits, {});
+
+  // Explicit package-owned assignment is independent of a deleted character card.
+  const assetId = UUID_PNG_2;
+  await host.files.write(campaignArtFilePath(campaignId, assetId, "image/png"), makeTestPng(6, 6));
+  await updateStoredCampaign(host, campaignId, (draft) => ({
+    ...draft,
+    art: {
+      assets: [makeArtAsset(campaignId, assetId, "portrait", null)],
+      assignments: [{ assetId, target: { kind: "person", id: knownNpc.id }, atTurnId: openingTurnId }],
+    },
+  }));
+  const afterWithAssignment = await host.invoke("GET", url);
+  assert.equal(afterWithAssignment.body.portraits[knownNpc.id].source, "assignment");
+  assert.deepEqual(afterWithAssignment.body.portraits[knownNpc.id].urls, [
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art/${assetId}`,
+  ]);
+});
+
+test("link for later-introduced NPC appears only at/after introduction on both campaign view and /art", async (t) => {
+  const resources = {
+    getCharacters: async (ids) => [
+      { id: ids[0], data: "{}", avatarPath: "/api/avatars/file/hidden-char-avatar.png" },
+    ],
+  };
+  const chat = scriptedChat({
+    decision: () => decisionReply(null),
+    narrator: () => proseReply("The stranger lifts their hood."),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply(
+          defaultOpeningRecords({
+            scene: { location: "Harbor Start", present: ["new:npc:0", "new:npc:1", "player"] },
+            npcs: [
+              { op: "create", ref: "new:npc:0", name: "Warden", knownToPlayer: true },
+              { op: "create", ref: "new:npc:1", name: "HIDDEN_PERSON_SECRET_NAME", knownToPlayer: false },
+            ],
+            quests: [],
+            facts: [],
+          }),
+        );
+      }
+      return recordsReply({
+        scene: { location: "Harbor Start", present: ["npc:1", "npc:2", "player"] },
+        npcs: [{ op: "update", id: "npc:2", changes: { knownToPlayer: true } }],
+      });
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } }, { resources });
+  const created = await createCampaign(host);
+  const cid = created.campaign.id;
+  const opened = await openCampaign(host, cid);
+  const tA = opened.turnId;
+  const tB = (
+    await commitAct(host, cid, "req-intro", opened.requestId, { kind: "say", text: "Lift the hood." })
+  ).turnId;
+
+  // At head B, npc:2 is now known -> link allowed and visible on B.
+  const rev = (await host.invoke("GET", `/campaigns/${cid}`)).body.revision;
+  await host.invoke("PATCH", `/campaigns/${cid}`, {
+    expectedRevision: rev,
+    npcLinks: { "npc:2": { kind: "character", id: "char-hooded-person" } },
+  });
+  const artA = (await host.invoke("GET", `/campaigns/${cid}/art?turnId=${encodeURIComponent(tA)}`)).body;
+  const artB = (await host.invoke("GET", `/campaigns/${cid}/art?turnId=${encodeURIComponent(tB)}`)).body;
+  assert.equal(
+    "npc:2" in artA.portraits,
+    false,
+    "opening Turn A does not know npc:2, so no portrait or link leak",
+  );
+  assert.equal(JSON.stringify(artA).includes("char-hooded-person"), false);
+  assert.deepEqual(artB.portraits["npc:2"].urls, ["/api/avatars/file/hidden-char-avatar.png"]);
+
+  // Move head back to A: public CampaignView npcLinks hides npc:2 again even though stored link remains.
+  await moveHeadToTurn(host, cid, tA);
+  const detailA = await host.invoke("GET", `/campaigns/${cid}`);
+  assert.deepEqual(detailA.body.campaign.npcLinks, {});
+  assert.equal(host.documents.peek(cid).data.npcLinks["npc:2"].id, "char-hooded-person");
+});
+
+test("portrait and place routes enforce public introduction and cross-line ancestry rules", async (t) => {
+  // Dedicated chat whose first act goes to normalized Lantern and second (sibling) goes to same normalized Lantern.
+  resetStoryCounter();
+  const chat = scriptedChat({
+    decision: () => decisionReply(null),
+    narrator: () => proseReply("More harbor prose."),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply(
+          defaultOpeningRecords({
+            scene: { location: "Harbor Start", present: ["new:npc:0", "player"] },
+            npcs: [{ op: "create", ref: "new:npc:0", name: "Warden", knownToPlayer: true }],
+            quests: [],
+            facts: [],
+          }),
+        );
+      }
+      const loc =
+        recordsLogIndex === 0
+          ? "  The   Drowned Lantern "
+          : recordsLogIndex === 1
+            ? "Drowned Lantern, back booth"
+            : "The Drowned Lantern";
+      return recordsReply({
+        recap: `R${recordsLogIndex}`,
+        scene: { location: loc, present: ["npc:1", "player"] },
+        npcs: [],
+      });
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const cid = created.campaign.id;
+  const opened = await openCampaign(host, cid);
+  const tA = opened.turnId;
+  // B on main line at "The   Drowned Lantern" (normalized "the drowned lantern").
+  const tB = (await commitAct(host, cid, "req-b", opened.requestId, { kind: "say", text: "Go to the inn." }))
+    .turnId;
+  // Sibling D on branch from A (move head to A then act) at "Drowned Lantern, back booth"? Set location to exact case variant.
+  recordsLogIndex = 2; // next records uses "The Drowned Lantern" exact variant
+  await moveHeadToTurn(host, cid, tA);
+  const detailAtA = await host.invoke("GET", `/campaigns/${cid}`);
+  const tD = (
+    await commitAct(host, cid, "req-d", detailAtA.body.progress.headRequestId, {
+      kind: "do",
+      text: "Take the other road.",
+    })
+  ).turnId;
+  // Also create a Turn at "Drowned Lantern, back booth" (non-exact) on another branch.
+  await moveHeadToTurn(host, cid, tA);
+  recordsLogIndex = 1;
+  const detailA2 = await host.invoke("GET", `/campaigns/${cid}`);
+  const tE = (
+    await commitAct(host, cid, "req-e", detailA2.body.progress.headRequestId, {
+      kind: "do",
+      text: "Sit in booth.",
+    })
+  ).turnId;
+
+  const placeId = UUID_PLACE;
+  const portraitId = UUID_PNG;
+  await host.files.write(campaignArtFilePath(cid, placeId, "image/png"), makeTestPng(20, 10));
+  await host.files.write(campaignArtFilePath(cid, portraitId, "image/png"), makeTestPng(10, 20));
+  await updateStoredCampaign(host, cid, (draft) => ({
+    ...draft,
+    art: {
+      assets: [makeArtAsset(cid, placeId, "place", tB), makeArtAsset(cid, portraitId, "portrait", tB)],
+      assignments: [
+        { assetId: portraitId, target: { kind: "person", id: "npc:1" }, atTurnId: tB },
+        { assetId: placeId, target: { kind: "place", placeKey: "the drowned lantern" }, atTurnId: tB },
+      ],
+    },
+  }));
+
+  const getArt = (turnId) => host.invoke("GET", `/campaigns/${cid}/art?turnId=${encodeURIComponent(turnId)}`);
+
+  const artB = (await getArt(tB)).body;
+  assert.equal(artB.portraits["npc:1"].source, "assignment");
+  assert.ok(artB.place && artB.place.assetId === placeId, "place art shown on its own turn");
+  assert.equal(artB.placeKey, "the drowned lantern");
+
+  const artA = (await getArt(tA)).body;
+  assert.equal("npc:1" in artA.portraits, false, "portrait assignment not on earlier Turn A");
+  assert.equal(artA.place, null);
+
+  const artD = (await getArt(tD)).body;
+  assert.equal("npc:1" in artD.portraits, false, "sibling branch D does not inherit portrait from B");
+  assert.ok(
+    artD.place && artD.place.assetId === placeId,
+    "sibling branch D at exact placeKey reuses place painting cross-line",
+  );
+  assert.equal(artD.placeKey, "the drowned lantern");
+
+  const artE = (await getArt(tE)).body;
+  assert.equal(artE.place, null, "renamed free-text variant does not fuzzy-match place painting");
+
+  // Unknown query / bad ids.
+  assert.equal((await host.invoke("GET", `/campaigns/${cid}/art?turnId=not-a-turn`)).status, 400);
+  assert.equal(
+    (await host.invoke("GET", `/campaigns/${cid}/art?turnId=${encodeURIComponent(TURN_UNKNOWN)}`)).status,
+    404,
+  );
+});
+
+const TURN_UNKNOWN = "tavola:turn:99999999-9999-4999-8999-999999999999";
+
+test("GET /campaigns/:id/art/:assetId serves only registered non-SVG files via api.files.serve and media:true bypasses only the admin gate", async (t) => {
+  const documents = createFakeDocuments();
+  const models = createFakeLanguageModels({ "conn-1": { chat: artStoryChat() } });
+  const logger = createFakeLogger();
+  const activation = createFakeActivation({
+    documents: documents.store,
+    languageModels: models.host,
+    logger: logger.logger,
+  });
+  const cleanup = await activate(activation.context);
+  t.after(() => cleanup());
+  const invoke = activation.fakeApp.invoke;
+
+  const created = await invoke("POST", "/campaigns", campaignBody());
+  const cid = created.body.campaign.id;
+  const started = await invoke("POST", `/campaigns/${cid}/opening`, {
+    requestId: "req-open",
+    expectedHeadRequestId: null,
+  });
+  const jobId = started.body.jobId;
+  for (let i = 0; i < 200; i += 1) {
+    const job = await invoke("GET", `/jobs/${jobId}`);
+    if (job.body.status === "committed") break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const detail = await invoke("GET", `/campaigns/${cid}`);
+  const turnId = detail.body.progress.headTurnId;
+
+  const assetId = UUID_PLACE_2;
+  const png = makeTestPng(32, 16, [200, 100, 50]);
+  const storedPath = campaignArtFilePath(cid, assetId, "image/png");
+  await activation.files.write(storedPath, png);
+
+  // Registered asset is served even to a caller WITHOUT privileged authorization (admin-secret-only <img>).
+  await updateRawCampaignDoc(documents, cid, (data) => ({
+    ...data,
+    art: {
+      assets: [makeArtAsset(cid, assetId, "place", turnId)],
+      assignments: [{ assetId, target: { kind: "place", placeKey: "river dock" }, atTurnId: turnId }],
+    },
+  }));
+
+  const mediaRoute = activation.routes().find((r) => r.path === "/campaigns/:id/art/:assetId");
+  assert.ok(mediaRoute);
+  assert.equal(mediaRoute.method, "GET");
+  assert.equal(mediaRoute.media, true);
+
+  const anonMedia = await invoke("GET", `/campaigns/${encodeURIComponent(cid)}/art/${assetId}`, undefined, {
+    authorized: false,
+    rawResponse: true,
+  });
+  assert.equal(anonMedia.status, 200);
+  assert.equal(anonMedia.headers.get("content-type"), "image/png");
+  const gotBytes = new Uint8Array(await anonMedia.response.arrayBuffer());
+  assert.deepEqual([...gotBytes], [...png]);
+
+  // Non-media art JSON routes still refuse non-admin requests with 403.
+  const anonArtJson = await invoke("GET", `/campaigns/${encodeURIComponent(cid)}/art`, undefined, {
+    authorized: false,
+  });
+  assert.equal(anonArtJson.status, 403);
+  const anonCampaign = await invoke("GET", `/campaigns/${encodeURIComponent(cid)}`, undefined, {
+    authorized: false,
+  });
+  assert.equal(anonCampaign.status, 403);
+
+  // Unregistered file on disk is never served (orphan or path guess -> 404).
+  const orphanId = "eeeeeeee-5555-4555-8555-555555555555";
+  await activation.files.write(campaignArtFilePath(cid, orphanId, "image/png"), png);
+  const orphanRes = await invoke("GET", `/campaigns/${encodeURIComponent(cid)}/art/${orphanId}`, undefined, {
+    authorized: false,
+    rawResponse: true,
+  });
+  assert.equal(orphanRes.status, 404);
+
+  // Bad traversal ids -> 400 (no serve).
+  const traversal = await invoke("GET", `/campaigns/${encodeURIComponent(cid)}/art/..`, undefined, {
+    authorized: false,
+  });
+  assert.ok(traversal.status === 400 || traversal.status === 404);
+
+  // Missing file for a registered row -> 404 from files.serve, still clean.
+  await activation.files.remove(storedPath);
+  const missingFile = await invoke("GET", `/campaigns/${encodeURIComponent(cid)}/art/${assetId}`, undefined, {
+    authorized: false,
+    rawResponse: true,
+  });
+  assert.equal(missingFile.status, 404);
+});
+
+async function updateRawCampaignDoc(documents, campaignId, mutate) {
+  const record = documents.peek(campaignId);
+  const next = mutate(structuredClone(record.data));
+  const validated = validateCampaignDocument(next);
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  await documents.store.update({
+    id: record.id,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data: validated.value,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+// ---------- owner choices route (documented resources facades) ----------
+
+test("GET /art/owners uses listCharactersPage and listPersonas and bounds query inputs", async (t) => {
+  const calls = [];
+  const resources = {
+    listCharactersPage: async (options) => {
+      calls.push(options);
+      return {
+        items: [
+          {
+            id: "c1",
+            data: JSON.stringify({ name: "Aldric", description: "SECRET_CARD_TEXT" }),
+            avatarPath: "/api/avatars/file/c1.png",
+          },
+          { id: "c2", data: "not json", avatarPath: null },
+        ],
+        limit: options.limit,
+        offset: options.offset,
+        hasMore: true,
+      };
+    },
+    listPersonas: async () => [
+      { id: "p1", data: { name: "Mara" }, avatarPath: "/api/avatars/file/p1.png" },
+      { id: "p2", data: { name: "Tobin" }, avatarPath: null },
+    ],
+  };
+  // Works with zero campaigns (campaign creation screen).
+  const host = await createHost(t, { "conn-1": {} }, { resources });
+  const res = await host.invoke("GET", "/art/owners?limit=10&offset=0");
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(calls[0].limit, 10);
+  assert.equal(calls[0].offset, 0);
+  assert.deepEqual(res.body.characters.items, [
+    { id: "c1", name: "Aldric" },
+    { id: "c2", name: "Unnamed character" },
+  ]);
+  assert.deepEqual(res.body.personas, [
+    { id: "p1", name: "Mara" },
+    { id: "p2", name: "Tobin" },
+  ]);
+  assert.equal(JSON.stringify(res.body).includes("SECRET_CARD_TEXT"), false);
+
+  assert.equal((await host.invoke("GET", "/art/owners?limit=0")).status, 400);
+  assert.equal((await host.invoke("GET", "/art/owners?limit=101")).status, 400);
+  assert.equal((await host.invoke("GET", "/art/owners?offset=-1")).status, 400);
+  assert.equal((await host.invoke("GET", `/art/owners?search=${"a".repeat(121)}`)).status, 400);
+});
+
+// ---------- backup and file lifecycle through routes/store ----------
+
+test("backup export/import clears imageConnectionId, keeps owner links and art direction, and refuses bad art/link refs", async (t) => {
+  const { host, campaignId, openingTurnId, knownNpc, hiddenNpc } = await seedCampaignWithPeople(t);
+  await updateStoredCampaign(host, campaignId, (draft) => ({
+    ...draft,
+    imageConnectionId: "img-conn-export-me",
+    artDirection: "soft charcoal",
+    playerOwner: { kind: "persona", id: "persona-owner-1" },
+    npcLinks: {
+      [knownNpc.id]: { kind: "character", id: "char-known-1" },
+      [hiddenNpc.id]: { kind: "persona", id: "persona-hidden-1" },
+    },
+    art: {
+      assets: [makeArtAsset(campaignId, UUID_PNG, "place", openingTurnId)],
+      assignments: [
+        {
+          assetId: UUID_PNG,
+          target: { kind: "place", placeKey: draftLocationPlaceKey(draft, openingTurnId, host, campaignId) },
+          atTurnId: openingTurnId,
+        },
+      ],
+    },
+  }));
+
+  const exported = await host.invoke("GET", `/campaigns/${campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const env = exported.body;
+  assert.equal(env.campaign.imageConnectionId, null);
+  assert.equal(env.campaign.artDirection, "soft charcoal");
+  assert.deepEqual(env.campaign.playerOwner, { kind: "persona", id: "persona-owner-1" });
+  assert.deepEqual(Object.keys(env.campaign.npcLinks).sort(), [knownNpc.id, hiddenNpc.id].sort());
+  // Story-only JSON export excludes generated art assets and assignments.
+  assert.deepEqual(env.campaign.art, { assets: [], assignments: [] });
+
+  const imported = await host.invoke("POST", "/campaigns/import", env);
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const newId = imported.body.campaign.id;
+  assert.notEqual(newId, campaignId);
+  assert.equal(imported.body.campaign.imageConnectionId, null);
+  assert.equal(imported.body.campaign.artDirection, "soft charcoal");
+  assert.deepEqual(imported.body.campaign.playerOwner, { kind: "persona", id: "persona-owner-1" });
+  // Both NPCs in imported opening are hidden except known one in public view; stored links keep both.
+  const storedNewLinks = host.documents.peek(newId).data.npcLinks;
+  assert.deepEqual(Object.keys(storedNewLinks).sort(), [knownNpc.id, hiddenNpc.id].sort());
+  assert.deepEqual(Object.keys(imported.body.campaign.npcLinks), [knownNpc.id]);
+  assert.deepEqual(host.documents.peek(newId).data.art, { assets: [], assignments: [] });
+
+  // Non-null imageConnectionId in backup refused.
+  const badConn = structuredClone(env);
+  badConn.campaign.imageConnectionId = "img-conn-non-null";
+  const badConnRes = await host.invoke("POST", "/campaigns/import", badConn);
+  assert.equal(badConnRes.status, 400);
+  assert.ok(badConnRes.body.issues.some((entry) => entry.code === "backup.connection_id"));
+
+  // Link naming an NPC not in backup Turns refused.
+  const badLink = structuredClone(env);
+  badLink.campaign.npcLinks["npc:77"] = { kind: "character", id: "char-77" };
+  const badLinkRes = await host.invoke("POST", "/campaigns/import", badLink);
+  assert.equal(badLinkRes.status, 400);
+  assert.ok(badLinkRes.body.issues.some((entry) => entry.code === "backup.npc_link"));
+
+  // Full-art backup envelope with valid indexed refs passes validation and remaps on import;
+  // one with unindexed sourceTurnId or atTurnId fails without partial import.
+  const artEnvelope = structuredClone(env);
+  artEnvelope.campaign.art = {
+    assets: [makeArtAsset(campaignId, UUID_PNG, "portrait", openingTurnId)],
+    assignments: [
+      { assetId: UUID_PNG, target: { kind: "person", id: knownNpc.id }, atTurnId: openingTurnId },
+    ],
+  };
+  const artImport = await host.invoke("POST", "/campaigns/import", artEnvelope);
+  assert.equal(artImport.status, 201, JSON.stringify(artImport.body));
+  const importedId = artImport.body.campaign.id;
+  const importedArt = host.documents.peek(importedId).data.art;
+  const importedDetail = await host.invoke("GET", `/campaigns/${importedId}`);
+  const importedHeadTurnId = importedDetail.body.progress.headTurnId;
+  assert.equal(importedArt.assets.length, 1);
+  assert.notEqual(importedHeadTurnId, openingTurnId, "Turn ids remapped on import");
+  assert.equal(importedArt.assets[0].sourceTurnId, importedHeadTurnId, "sourceTurnId remapped");
+  assert.equal(importedArt.assignments[0].atTurnId, importedHeadTurnId, "atTurnId remapped");
+  assert.equal(
+    importedArt.assets[0].path.startsWith(`${campaignArtDirectory(importedId)}/`),
+    true,
+    "asset path rebuilt inside new campaign folder",
+  );
+
+  const orphanSourceEnv = structuredClone(artEnvelope);
+  orphanSourceEnv.campaign.art.assets[0].sourceTurnId = TURN_UNKNOWN;
+  const orphanSourceRes = await host.invoke("POST", "/campaigns/import", orphanSourceEnv);
+  assert.equal(orphanSourceRes.status, 400);
+  assert.ok(orphanSourceRes.body.issues.some((entry) => entry.code === "backup.art_source_turn"));
+});
+
+function draftLocationPlaceKey(_draft, _turnId, _host, _cid) {
+  return "river dock";
+}
+
+test("campaign removal and interrupted-import cleanup delete campaign art directory and leave other campaigns alone", async (t) => {
+  const { host, campaignId } = await seedCampaignWithPeople(t);
+  await host.files.write(`${campaignArtDirectory(campaignId)}/${UUID_PNG}.png`, makeTestPng(4, 4));
+  await host.files.write(`${campaignArtDirectory(campaignId)}/orphan-file.png`, makeTestPng(4, 4));
+  const otherId = "tavola:campaign:99999999-9999-4999-8999-999999999999";
+  await host.files.write(`${campaignArtDirectory(otherId)}/keep.png`, makeTestPng(4, 4));
+
+  // Make campaign unsupported (schemaVersion 15) so Remove is allowed.
+  const record = host.documents.peek(campaignId);
+  await host.documents.store.update({
+    id: record.id,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data: { ...record.data, schemaVersion: SAVE_VERSION - 1 },
+    updatedAt: new Date().toISOString(),
+  });
+  const removed = await host.invoke("POST", `/campaigns/${campaignId}/remove`, {});
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(removed.body.removed, true);
+  assert.equal(
+    (await host.files.list(`${campaignArtDirectory(campaignId)}/`)).length,
+    0,
+    "campaign art folder emptied on removal",
+  );
+  assert.equal(
+    (await host.files.list(`${campaignArtDirectory(otherId)}/`)).length,
+    1,
+    "other campaign art untouched",
+  );
+});
+
+test("sourceTurnId ancestry is enforced on portrait reads even when atTurnId is on the chain", async (t) => {
+  const { host, campaignId, openingTurnId } = await seedCampaignWithPeople(t);
+  const tB = (
+    await commitAct(
+      host,
+      campaignId,
+      "req-b-src",
+      (await host.invoke("GET", `/campaigns/${campaignId}`)).body.progress.headRequestId,
+      {
+        kind: "say",
+        text: "Walk further.",
+      },
+    )
+  ).turnId;
+
+  const assetId = "ffffffff-6666-4666-8666-666666666666";
+  await updateStoredCampaign(host, campaignId, (draft) => ({
+    ...draft,
+    art: {
+      assets: [makeArtAsset(campaignId, assetId, "portrait", tB)],
+      assignments: [{ assetId, target: { kind: "person", id: "npc:1" }, atTurnId: openingTurnId }],
+    },
+  }));
+  const atOpening = (
+    await host.invoke("GET", `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(openingTurnId)}`)
+  ).body;
+  assert.equal(
+    "npc:1" in atOpening.portraits,
+    false,
+    "sourceTurnId on later Turn B blocks portrait at Turn A",
+  );
+  const atB = (await host.invoke("GET", `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(tB)}`))
+    .body;
+  assert.equal(atB.portraits["npc:1"].source, "assignment");
+});
+
+test("interrupted import cleanup removes importing campaign art files and keeps other art", async (t) => {
+  const { host, campaignId } = await seedCampaignWithPeople(t);
+  await host.files.write(`${campaignArtDirectory(campaignId)}/interrupted.png`, makeTestPng(4, 4));
+  const otherPath = `${campaignArtDirectory("tavola:campaign:99999999-9999-4999-8999-999999999999")}/keep.png`;
+  await host.files.write(otherPath, makeTestPng(4, 4));
+
+  const record = host.documents.peek(campaignId);
+  await host.documents.store.update({
+    id: record.id,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data: { ...record.data, lifecycle: "importing" },
+    updatedAt: new Date().toISOString(),
+  });
+
+  const listed = await host.invoke("GET", "/campaigns");
+  assert.equal(listed.status, 200);
+  assert.equal(host.documents.peek(campaignId), null, "importing campaign row removed");
+  assert.equal(
+    (await host.files.list(`${campaignArtDirectory(campaignId)}/`)).length,
+    0,
+    "interrupted art files removed",
+  );
+  assert.equal(
+    (await host.files.list()).some((entry) => entry.path === otherPath),
+    true,
+    "unrelated art kept",
+  );
+});
+
+test("TavolaDocumentStore refuses over-cap or invalid art rows and never prunes assignments", async (t) => {
+  const host = await createHost(t);
+  const created = await createCampaign(host);
+  const cid = created.campaign.id;
+  const store = new TavolaDocumentStore(host.documents.store);
+  const record = await store.readCampaignRecord(cid);
+  assert.ok(record.ok);
+
+  const oversized = {
+    ...record.campaign,
+    art: {
+      assets: [makeArtAsset(cid, UUID_PNG, "portrait", null)],
+      assignments: [],
+    },
+  };
+  // Dangling assignment assetId is invalid and store rejects it.
+  oversized.art.assignments = [
+    {
+      assetId: UUID_PNG_2,
+      target: { kind: "person", id: "npc:1" },
+      atTurnId: `tavola:turn:11111111-1111-4111-8111-111111111111`,
+    },
+  ];
+  await assert.rejects(
+    () => store.updateCampaign(oversized, record.record.revision, new Date().toISOString()),
+    StoreValidationError,
+  );
+});

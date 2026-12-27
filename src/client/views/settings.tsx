@@ -54,6 +54,7 @@ import {
   ExportBackupSection,
   useConnectionModel,
 } from "./shared.tsx";
+import { ArtFoundationSettingsCard } from "../art/art-foundation.tsx";
 
 function conflictMessage(
   part: "fields" | "connection" | "planning" | "records" | "speaker",
@@ -122,6 +123,7 @@ export function SettingsView({
   onDiscardSpeakerConnection,
   onDiscardStoreRawOutput,
   capabilityProps,
+  introducedNpcs = [],
   onCampaignUpdated,
   onRefreshCampaign,
   onAnnounce,
@@ -160,6 +162,7 @@ export function SettingsView({
   onDiscardSpeakerConnection: () => void;
   onDiscardStoreRawOutput: () => void;
   capabilityProps: TavolaCapabilityProps;
+  introducedNpcs?: readonly { id: string; label: string }[];
   onCampaignUpdated: (response: CampaignWriteResponse) => void;
   onRefreshCampaign: () => Promise<CampaignDetailResponse | null>;
   onAnnounce: (message: string) => void;
@@ -1412,6 +1415,16 @@ export function SettingsView({
           />
         ) : null}
       </section>
+
+      <ArtFoundationSettingsCard
+        campaign={campaign}
+        revision={revision}
+        introducedNpcs={introducedNpcs}
+        capabilityProps={capabilityProps}
+        onCampaignUpdated={onCampaignUpdated}
+        onRefreshCampaign={onRefreshCampaign}
+        onAnnounce={onAnnounce}
+      />
 
       <section className="tavola-card" aria-labelledby="tavola-settings-backup-heading">
         <h4 id="tavola-settings-backup-heading">Backup</h4>

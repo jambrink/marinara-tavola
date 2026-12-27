@@ -22,7 +22,13 @@ import { isPlainObject } from "../core/issues.ts";
 import type { CheckSha256 } from "../core/check.ts";
 import type { Progress } from "../core/progress.ts";
 import { readTurn, type TurnDocument } from "../core/turn.ts";
-import type { CapabilityDocumentRecord, CapabilityRuntimeLogger } from "./host-types.ts";
+import { knownNpcIdsIn } from "../core/art.ts";
+import type {
+  CapabilityDocumentRecord,
+  CapabilityPackageFiles,
+  CapabilityRuntimeLogger,
+} from "./host-types.ts";
+import { removeCampaignArtFiles } from "./art.ts";
 import { bodyTooLarge, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
 import type { CampaignQueue } from "./queue.ts";
 import { worstUnsupportedCampaignReason, type TavolaDocumentStore } from "./store.ts";
@@ -38,7 +44,14 @@ export interface BackupManagerDeps {
   logger: CapabilityRuntimeLogger;
   sha256: CheckSha256;
   maxBytes?: number;
+  files?: CapabilityPackageFiles;
   recoverFirstTouch: (campaign: Campaign) => Promise<{ ok: true } | { ok: false; result: RouteResult }>;
+}
+
+function introducedNpcIdsForHead(turns: readonly TurnDocument[], headTurnId: string | null): Set<string> {
+  if (headTurnId === null) return new Set();
+  const head = turns.find((turn) => turn.id === headTurnId);
+  return head ? knownNpcIdsIn(head.stateAfter.npcs) : new Set();
 }
 
 function isDuplicateError(error: unknown): boolean {
@@ -113,6 +126,7 @@ export class BackupManager {
   private readonly logger: CapabilityRuntimeLogger;
   private readonly sha256: CheckSha256;
   private readonly maxBytes: number;
+  private readonly files: CapabilityPackageFiles | undefined;
   private readonly recoverFirstTouch: (
     campaign: Campaign,
   ) => Promise<{ ok: true } | { ok: false; result: RouteResult }>;
@@ -127,6 +141,7 @@ export class BackupManager {
     this.logger = deps.logger;
     this.sha256 = deps.sha256;
     this.maxBytes = deps.maxBytes ?? BACKUP_MAX_BYTES;
+    this.files = deps.files;
     this.recoverFirstTouch = deps.recoverFirstTouch;
   }
 
@@ -353,7 +368,12 @@ export class BackupManager {
       }
       return {
         status: 201,
-        body: { campaign: campaignView(ready.value), revision: readyRecord.revision },
+        body: {
+          campaign: campaignView(ready.value, {
+            introducedNpcIds: introducedNpcIdsForHead(remapped.turns, remapped.progress?.headTurnId ?? null),
+          }),
+          revision: readyRecord.revision,
+        },
       };
     } catch {
       return await this.reconcileFailedImport(newCampaignId);
@@ -374,11 +394,30 @@ export class BackupManager {
     if (read?.ok === true && read.campaign.lifecycle === "ready") {
       return {
         status: 201,
-        body: { campaign: campaignView(read.campaign), revision: read.record.revision },
+        body: {
+          campaign: campaignView(read.campaign, {
+            introducedNpcIds: await this.introducedNpcIdsFromStore(newCampaignId),
+          }),
+          revision: read.record.revision,
+        },
       };
     }
     await this.safeCleanup(newCampaignId);
     return importFailed();
+  }
+
+  private async introducedNpcIdsFromStore(campaignId: string): Promise<Set<string>> {
+    try {
+      const progressRead = await this.store.readProgress(campaignId);
+      const headTurnId = progressRead.ok ? (progressRead.progress?.headTurnId ?? null) : null;
+      if (headTurnId === null) return new Set();
+      const turnRead = await this.store.readTurn(headTurnId);
+      return turnRead.ok && turnRead.turn.campaignId === campaignId
+        ? knownNpcIdsIn(turnRead.turn.stateAfter.npcs)
+        : new Set();
+    } catch {
+      return new Set();
+    }
   }
 
   private async safeCleanup(campaignId: string): Promise<void> {
@@ -448,6 +487,8 @@ export class BackupManager {
       if (!progressRemoved) return "kept";
     }
 
+    if (!(await removeCampaignArtFiles(this.files, campaignId))) return "kept";
+
     let campaignRemoved;
     try {
       campaignRemoved = await this.store.removeCampaign(campaignId);
@@ -483,7 +524,10 @@ export class BackupManager {
     } catch {
       return removeFailed();
     }
-    if (record === null) return { status: 200, body: { removed: true } };
+    if (record === null) {
+      if (!(await removeCampaignArtFiles(this.files, campaignId))) return removeFailed();
+      return { status: 200, body: { removed: true } };
+    }
     const parsed = this.store.parseCampaignRecord(record);
     const alreadyRemoving = isPlainObject(record.data) && record.data.removing === true;
     if (!parsed.ok && parsed.reason === "newer") {
@@ -566,6 +610,7 @@ export class BackupManager {
       return removeFailed();
     }
     if (!progressRemoved) return removeFailed();
+    if (!(await removeCampaignArtFiles(this.files, campaignId))) return removeFailed();
     let campaignRemoved;
     try {
       campaignRemoved = await this.store.removeCampaignIfPresent(campaignId);

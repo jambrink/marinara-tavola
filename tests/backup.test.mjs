@@ -98,6 +98,11 @@ function campaignDoc() {
     savePoints: [],
     chapterSavePointSkips: [],
     pitchHistory: [],
+    playerOwner: null,
+    npcLinks: {},
+    imageConnectionId: null,
+    artDirection: "",
+    art: { assets: [], assignments: [] },
     createdAt: NOW,
     updatedAt: NOW,
   };

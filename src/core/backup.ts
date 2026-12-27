@@ -12,6 +12,14 @@ import {
   type CampaignSavePoint,
 } from "./campaign.ts";
 import { canonicalJson } from "./canonical.ts";
+import {
+  campaignArtFilePath,
+  cloneNpcLinks,
+  cloneOwnerRef,
+  emptyCampaignArt,
+  isValidOwnerRef,
+} from "./art.ts";
+import { PLAYER_REF } from "./limits.ts";
 import { isInstantOffer, type CheckSha256 } from "./check.ts";
 import { applyCorrection, correctionOnlyClosesRecords } from "./correction.ts";
 import { targetCheckIdFor } from "./history.ts";
@@ -116,7 +124,23 @@ export function buildBackupEnvelope(input: BuildBackupInput): BackupEnvelope {
   campaign.recordsConnectionId = null;
   campaign.planConnectionId = null;
   campaign.speakerConnectionId = null;
+  campaign.imageConnectionId = null;
   campaign.lifecycle = "ready";
+  // Owner links and art direction travel with the story; links only name NPCs
+  // present in exported Turns. Story-only JSON excludes generated art assets
+  // and assignments (and their files); the ZIP export carries those separately.
+  const exportedNpcIds = new Set<string>();
+  for (const turn of input.turns) {
+    for (const npc of turn.stateAfter.npcs) exportedNpcIds.add(npc.id);
+  }
+  const keptLinks: typeof campaign.npcLinks = {};
+  for (const npcId of Object.keys(campaign.npcLinks).sort()) {
+    const owner = campaign.npcLinks[npcId];
+    if (exportedNpcIds.has(npcId) && isValidOwnerRef(owner)) keptLinks[npcId] = cloneOwnerRef(owner);
+  }
+  campaign.npcLinks = keptLinks;
+  campaign.playerOwner = campaign.playerOwner ? cloneOwnerRef(campaign.playerOwner) : null;
+  campaign.art = emptyCampaignArt();
   const nodes: ProgressNode[] = [];
   for (const node of input.progress?.nodes ?? []) {
     const { lost: _lost, ...rest } = node;
@@ -292,6 +316,13 @@ export function validateBackupEnvelope(
             "campaign.speakerConnectionId",
             "backup.connection_id",
             "A backup campaign cannot include a Speaker labels connection id.",
+          );
+        }
+        if (campaign.imageConnectionId !== null) {
+          add(
+            "campaign.imageConnectionId",
+            "backup.connection_id",
+            "A backup campaign cannot include an Image generation connection id.",
           );
         }
       }
@@ -528,6 +559,45 @@ export function validateBackupEnvelope(
         `progress.turnAnnotations[${index}].speaker`,
         "backup.annotation_speaker",
         "Ready speaker labels must match the Turn's quotes and people.",
+      );
+    }
+  });
+
+  // Rule 5d: NPC links, art source turns, and art assignment turns and people
+  // must reference NPCs and indexed Turns that exist inside this backup.
+  const indexedNpcIds = new Set<string>();
+  for (const node of nodes) {
+    const turn = turnsByTurnId.get(node.turnId);
+    if (!turn) continue;
+    for (const npc of turn.stateAfter.npcs) indexedNpcIds.add(npc.id);
+  }
+  for (const npcId of Object.keys(campaign.npcLinks)) {
+    if (errors.length >= BACKUP_ERROR_LIMIT) break;
+    if (!indexedNpcIds.has(npcId)) {
+      add("campaign.npcLinks", "backup.npc_link", "A linked NPC must appear in the backup turns.");
+    }
+  }
+  campaign.art.assets.forEach((asset) => {
+    if (errors.length >= BACKUP_ERROR_LIMIT) return;
+    if (asset.sourceTurnId !== null && !nodesByTurnId.has(asset.sourceTurnId)) {
+      add("campaign.art", "backup.art_source_turn", "An art source turn must be indexed.");
+    }
+  });
+  campaign.art.assignments.forEach((assignment) => {
+    if (errors.length >= BACKUP_ERROR_LIMIT) return;
+    if (!nodesByTurnId.has(assignment.atTurnId)) {
+      add("campaign.art", "backup.art_assignment_turn", "An art assignment turn must be indexed.");
+      return;
+    }
+    if (
+      assignment.target.kind === "person" &&
+      assignment.target.id !== PLAYER_REF &&
+      !indexedNpcIds.has(assignment.target.id)
+    ) {
+      add(
+        "campaign.art",
+        "backup.art_assignment_person",
+        "An art portrait target must appear in the backup turns.",
       );
     }
   });
@@ -1245,6 +1315,28 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
     ...cloneValue(savePoint),
     turnId: mapTurnId(savePoint.turnId) as string,
   }));
+  const importedNpcIds = new Set<string>();
+  for (const turn of value.turns) {
+    for (const npc of turn.stateAfter.npcs) importedNpcIds.add(npc.id);
+  }
+  const remappedLinks: Record<string, { kind: "character" | "persona"; id: string }> = {};
+  for (const npcId of Object.keys(value.campaign.npcLinks).sort()) {
+    if (!importedNpcIds.has(npcId)) continue;
+    const owner = value.campaign.npcLinks[npcId];
+    if (owner) remappedLinks[npcId] = cloneOwnerRef(owner);
+  }
+  const remappedArt = {
+    assets: value.campaign.art.assets.map((asset) => ({
+      ...cloneValue(asset),
+      path: campaignArtFilePath(options.newCampaignId, asset.id, asset.mime),
+      sourceTurnId: asset.sourceTurnId === null ? null : mapTurnId(asset.sourceTurnId),
+    })),
+    assignments: value.campaign.art.assignments.map((assignment) => ({
+      assetId: assignment.assetId,
+      target: cloneValue(assignment.target),
+      atTurnId: mapTurnId(assignment.atTurnId) as string,
+    })),
+  };
   const campaign: Campaign = {
     ...cloneValue(value.campaign),
     id: options.newCampaignId,
@@ -1252,6 +1344,9 @@ export function remapBackup(value: BackupEnvelope, options: RemapBackupOptions):
     recordsConnectionId: null,
     planConnectionId: null,
     speakerConnectionId: null,
+    imageConnectionId: null,
+    npcLinks: cloneNpcLinks(remappedLinks),
+    art: remappedArt,
     seed,
     lifecycle: "importing",
     savePoints,

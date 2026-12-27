@@ -97,6 +97,14 @@ import {
   PitchHistorySection,
   useConnectionModel,
 } from "./shared.tsx";
+import { ArtFoundationFields } from "../art/art-foundation.tsx";
+import {
+  artFoundationFromCampaign,
+  artFoundationOverLimit,
+  buildArtCreateFields,
+  buildArtSetupPatch,
+  type ArtFoundationDraft,
+} from "../art/owner-draft.ts";
 
 const SETUP_FIELD_TEST_IDS: Readonly<Record<CampaignTextField, string>> = Object.freeze({
   title: "setup-title",
@@ -157,6 +165,7 @@ export function SetupView({
   const [draft, setDraft] = useState<CampaignDraftState>(
     () => readStoredDraft(initialCampaignId) ?? emptyCampaignDraft(),
   );
+  const [artDraft, setArtDraft] = useState<ArtFoundationDraft>(() => artFoundationFromCampaign({}));
   const [scratch, setScratch] = useState<SetupScratch>(() => readStoredSetupScratch(initialCampaignId));
   const [guidedJob, setGuidedJob] = useState<SetupJobView | null>(null);
   const [pitchJob, setPitchJob] = useState<SetupJobView | null>(null);
@@ -224,6 +233,7 @@ export function SetupView({
         }
         const current = response.campaign;
         setCampaign(current);
+        setArtDraft(artFoundationFromCampaign(current));
         setRevision(response.revision);
         revisionRef.current = response.revision;
         setCampaignState(response.state);
@@ -477,7 +487,8 @@ export function SetupView({
   const pitchLength = codePointLength(scratch.pitchDraft);
   const pitchOver = pitchLength > CAMPAIGN_LIMITS.openingPlanMax;
   const pitchShowCounter = pitchLength > CAMPAIGN_LIMITS.openingPlanMax * 0.8;
-  const overLimit = campaignFieldsOverLimit(draft.fields).length > 0 || pitchOver;
+  const overLimit =
+    campaignFieldsOverLimit(draft.fields).length > 0 || pitchOver || artFoundationOverLimit(artDraft);
   const guidedRunning = guidedJob?.status === "running" || scratch.guidedJobId !== null;
   const pitchRunning = pitchJob?.status === "running" || scratch.pitchJobId !== null;
   const setupJobBusy = guidedRunning || pitchRunning || guidedStarting || pitchStarting;
@@ -525,13 +536,17 @@ export function SetupView({
       options.openingPlan !== undefined ? options.openingPlan : scratchRef.current.pitchDraft;
     try {
       if (!activeCampaignId) {
-        const response = await createCampaign(buildSetupCreateInput(draft, targetPitch));
+        const response = await createCampaign({
+          ...buildSetupCreateInput(draft, targetPitch),
+          ...buildArtCreateFields(artDraft),
+        });
         const current = response.campaign;
         const campaignId = current.id;
         const nextDraft = campaignToDraft(current);
         activeCampaignIdRef.current = campaignId;
         setActiveCampaignId(campaignId);
         setCampaign(current);
+        setArtDraft(artFoundationFromCampaign(current));
         setRevision(response.revision);
         revisionRef.current = response.revision;
         setCampaignState("draft");
@@ -549,17 +564,19 @@ export function SetupView({
       }
       if (!campaign || revision === null) return { ok: false };
       const { patch, changeCount } = buildSetupPatchInput(campaign, draft, revision, targetPitch);
-      if (changeCount === 0) {
+      const artChange = buildArtSetupPatch(campaign, artDraft);
+      if (changeCount + artChange.changeCount === 0) {
         if (notifySaved) {
           setSaveNotice("No changes to save.");
           announce("No changes to save.");
         }
         return { ok: true, campaignId: campaign.id, revision };
       }
-      const response = await patchCampaign(activeCampaignId, patch);
+      const response = await patchCampaign(activeCampaignId, { ...patch, ...artChange.fields });
       const current = response.campaign;
       const nextDraft = campaignToDraft(current);
       setCampaign(current);
+      setArtDraft(artFoundationFromCampaign(current));
       setRevision(response.revision);
       revisionRef.current = response.revision;
       setDraft(nextDraft);
@@ -2043,6 +2060,27 @@ export function SetupView({
                   To use a different reasoning level for one role, make a separate Engine connection with that
                   level and choose it here.
                 </p>
+              </div>
+
+              <div
+                className="tavola-section"
+                aria-labelledby="tavola-setup-art-heading"
+                data-testid="setup-art-foundation"
+              >
+                <h3 id="tavola-setup-art-heading">Art and portraits</h3>
+                <ArtFoundationFields
+                  idPrefix="tavola-setup-art"
+                  testIdPrefix="setup-art"
+                  value={artDraft}
+                  onChange={(next) => {
+                    setArtDraft(next);
+                    setErrorBox(null);
+                    setSaveNotice(null);
+                  }}
+                  disabled={busy || !canEdit}
+                  showNpcLinks={false}
+                  capabilityProps={capabilityProps}
+                />
               </div>
 
               <div

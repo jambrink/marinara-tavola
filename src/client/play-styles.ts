@@ -358,9 +358,10 @@ export const PLAY_STYLES = `
   .play-ui .scene-note-label { display: block; margin-bottom: 8px; color: var(--faint); font: 650 0.5294rem/1.3 var(--sans); letter-spacing: .16em; text-transform: uppercase; }
   .play-ui .scene-note-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .play-ui button.who-row {
-    display: flex; align-items: center; width: 100%; min-height: 30px; background: none; border: 0;
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 30px; background: none; border: 0;
     padding: 3px 2px; border-radius: 4px; text-align: left; min-width: 0;
   }
+  .play-ui .who-row .avatar { width: 40px; height: 50px; border-radius: 50%; }
   .play-ui .who-name { font: 400 0.8529rem/1.3 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
   .play-ui .who-row:hover .who-name { color: var(--amber-bright); text-decoration: underline; text-underline-offset: 3px; }
   .play-ui .alone-note { margin: 0; color: var(--muted); font: italic 0.8235rem/1.4 var(--serif); }
@@ -812,15 +813,35 @@ export const PLAY_STYLES = `
   .play-ui .is-figure-mode .art-lb-nav { display: none; }
   .play-ui .art-lb-missing { color: var(--muted); font: 0.8235rem/1.5 var(--sans); }
 
-  /* Speaker portrait area foundation (only shown when a real image URL exists) */
+  /* Speaker/person portraits (only rendered when a real image URL exists) */
   .play-ui .avatar {
     position: relative; display: inline-block; flex: 0 0 auto; width: 48px; height: 60px;
     border-radius: 6px; overflow: hidden; background: var(--raise-2); border: 1px solid var(--line-strong);
   }
   .play-ui .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .play-ui .avatar .mono { display: none !important; }
-  .play-ui[data-art="off"] .avatar { display: none !important; }
-  .play-ui button.figure-open { position: relative; padding: 0; border: 0; background: none; border-radius: 8px; cursor: zoom-in; min-width: 0; }
+  .play-ui button.figure-open { position: relative; padding: 0; border: 0; background: none; border-radius: 8px; cursor: zoom-in; min-width: 0; min-height: 0; }
+  .play-ui button.figure-open:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+  .play-ui .presence-chip .avatar { width: 48px; height: 60px; }
+  .play-ui .here-player-row { display: flex; align-items: center; gap: 12px; margin: 6px 0 12px; }
+
+  /* Featured people-free place painting in scene headings (opens lightbox; never covers prose) */
+  .play-ui .scene-art-feature {
+    display: block; width: 100%; margin: 16px 0 12px; padding: 0;
+    background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r);
+    overflow: hidden; cursor: pointer; position: relative;
+  }
+  .play-ui .scene-art-feature img {
+    display: block; width: 100%; height: 210px; object-fit: cover; object-position: center 55%;
+  }
+  .play-ui .scene-art-feature:hover img { filter: brightness(1.06); }
+  .play-ui .scene-art-feature:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+
+  /* Art Off: no pictures, no initials, and no empty or invisible triggers. */
+  .play-ui[data-art="off"] .avatar,
+  .play-ui[data-art="off"] button.figure-open,
+  .play-ui[data-art="off"] .scene-art-feature,
+  .play-ui[data-art="off"] .art-lightbox { display: none !important; }
   .play-ui .voice { display: flow-root; position: relative; margin: 1.3em 0; }
   .play-ui .voice > .speaker { display: block; margin: 0 0 3px; color: var(--muted); font: 650 0.5588rem/1.3 var(--sans); letter-spacing: .18em; text-transform: uppercase; }
 
@@ -861,6 +882,9 @@ export const PLAY_STYLES = `
     .play-ui button.camp-tab { min-height: 32px; padding: 3px 7px; font-size: 0.6765rem; }
     .play-ui .campaign-heading-static { justify-self: start; font-size: 0.8235rem; }
     .play-ui .scene-head { margin-top: 34px; padding-top: 16px; }
+    .play-ui .scene-art-feature { margin: 12px 0 10px; }
+    .play-ui .scene-art-feature img { height: 150px; }
+    .play-ui .presence-chip .avatar { width: 40px; height: 50px; }
     .play-ui .scene-title { font-size: 1.5294rem; }
     .play-ui .scene-head + .turn .turn-main { margin-top: 22px; }
     .play-ui .turn { margin-bottom: 36px; }
@@ -1073,6 +1097,7 @@ export const PLAY_STYLES = `
 
   @media (forced-colors: active) {
     .play-ui button, .play-ui .btn, .play-ui .check-inline, .play-ui .turn-main, .play-ui .scene-head,
+    .play-ui .scene-art-feature,
     .play-ui .drawer, .play-ui .art-lightbox, .play-ui .chip, .play-ui .seg, .play-ui .intent-switch,
     .play-ui summary.ideas-summary, .play-ui textarea.action-input, .play-ui .composer-region {
       border-color: ButtonText;

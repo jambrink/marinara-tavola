@@ -295,6 +295,11 @@ test("raw campaign reads classify current, older, newer, and invalid without mig
     savePoints: [],
     chapterSavePointSkips: [],
     pitchHistory: [],
+    playerOwner: null,
+    npcLinks: {},
+    imageConnectionId: null,
+    artDirection: "",
+    art: { assets: [], assignments: [] },
     createdAt: NOW,
     updatedAt: NOW,
   };

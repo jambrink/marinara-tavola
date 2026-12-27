@@ -1,18 +1,21 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ModalSurface } from "../ui/modal-surface.tsx";
+import { nextAvailableImageUrl, normalizeImageCandidates, recordFailedImageUrl } from "./image-candidates.ts";
 
 export interface ArtLightboxView {
   key: string;
   title: string;
   location: string;
   imageUrl: string;
+  imageUrls?: readonly string[];
   alt: string;
   figure: boolean;
 }
 
 // Scene/figure lightbox foundation. Opens only for a real image URL (never for
-// placeholder art). Supports figure mode over an open drawer and scene mode
-// with real Previous/Next navigation when more than one scene is supplied.
+// placeholder art). Tries imageUrls in order on load error before showing its
+// bounded unavailable line. Supports figure mode over an open drawer and scene
+// mode with real Previous/Next navigation when more than one scene is supplied.
 export function ArtLightbox({
   view,
   isTop,
@@ -30,13 +33,17 @@ export function ArtLightbox({
   nextLabel?: string;
   dialogRef?: (node: HTMLElement | null) => void;
 }) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  useEffect(() => {
-    setFailedUrl(null);
-  }, [view?.key, view?.imageUrl]);
+  const candidates = view ? normalizeImageCandidates(view.imageUrls ?? null, view.imageUrl) : [];
+  const signature = view ? `${view.key}\n${candidates.join("\n")}` : "";
+  const [failedState, setFailedState] = useState<{ key: string; failed: string[] }>({
+    key: signature,
+    failed: [],
+  });
+  const failed = failedState.key === signature ? failedState.failed : [];
 
-  if (!view || !view.imageUrl) return null;
-  const failed = failedUrl === view.imageUrl;
+  if (!view) return null;
+  const activeUrl = nextAvailableImageUrl(candidates, failed);
+  if (candidates.length === 0) return null;
   const figure = view.figure;
   const step =
     !figure && onStep
@@ -93,16 +100,26 @@ export function ArtLightbox({
           if (event.target === event.currentTarget && isTop) onClose();
         }}
       >
-        {failed ? (
-          <p className="art-lb-missing">Image unavailable.</p>
-        ) : (
+        {activeUrl ? (
           <img
-            src={view.imageUrl}
+            src={activeUrl}
             alt={view.alt}
             className={figure ? "is-figure" : undefined}
             data-testid="art-lightbox-img"
-            onError={() => setFailedUrl(view.imageUrl)}
+            onError={() => {
+              setFailedState((previous) => {
+                const base = previous.key === signature ? previous.failed : [];
+                return {
+                  key: signature,
+                  failed: recordFailedImageUrl(base, activeUrl, candidates.length),
+                };
+              });
+            }}
           />
+        ) : (
+          <p className="art-lb-missing" data-testid="art-lightbox-missing">
+            Image unavailable.
+          </p>
         )}
       </div>
     </ModalSurface>

@@ -7,6 +7,7 @@ import {
   type Campaign,
   type PitchHistoryEntry,
 } from "../core/campaign.ts";
+import { emptyCampaignArt } from "../core/art.ts";
 import { canonicalJsonLength, codePointsAtMost } from "../core/canonical.ts";
 import {
   isPlainObject,
@@ -493,6 +494,11 @@ function setupCampaign(fields: SetupFields, connectionId: string, now: string): 
     savePoints: [],
     chapterSavePointSkips: [],
     pitchHistory: [],
+    playerOwner: null,
+    npcLinks: {},
+    imageConnectionId: null,
+    artDirection: "",
+    art: emptyCampaignArt(),
     createdAt: now,
     updatedAt: now,
   };

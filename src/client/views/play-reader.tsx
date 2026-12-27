@@ -165,7 +165,11 @@ import {
   PinnedNotesForTurn,
   RailBook,
   SceneHeadingView,
+  type PortraitLightboxRequest,
 } from "./play-drawers.tsx";
+import { SpeakerPortrait } from "../art/portrait.tsx";
+import { useTurnArt } from "../art/use-turn-art.ts";
+import type { ArtPlaceView } from "../../core/art.ts";
 import { FindBar, StorySoFarDrawerBody } from "./story-so-far.tsx";
 import { WelcomeBackCard } from "./welcome-back.tsx";
 import { BranchDrawerBody, LinesDrawerBody, MarkedDrawerBody } from "./story-lines-drawer.tsx";
@@ -710,6 +714,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const drawerOpen = currentDrawer !== null;
   const [lightboxView, setLightboxView] = useState<ArtLightboxView | null>(null);
   const lightboxOpen = lightboxView !== null;
+  const lightboxShown = lightboxOpen && lookPrefs.art;
 
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const drawerNodeRef = useRef<HTMLElement | null>(null);
@@ -717,9 +722,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const lightboxTriggerRef = useRef<HTMLElement | null>(null);
   const hereBarRef = useRef<HTMLButtonElement | null>(null);
 
+  useEffect(() => {
+    if (!lookPrefs.art && lightboxView !== null) setLightboxView(null);
+  }, [lookPrefs.art, lightboxView]);
+
   const inertFlags = useOverlayInert({
     drawerOpen,
-    lightboxOpen,
+    lightboxOpen: lightboxShown,
     layoutRef,
     drawerRef: drawerNodeRef,
     drawerTriggerRef,
@@ -2124,6 +2133,58 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     [projectedDisplayPageTurns, readFlagByTurnId],
   );
 
+  const artEnabled = lookPrefs.art && campaignTab === "play";
+  const artTurnIds = useMemo(() => {
+    const ids = new Set<string>((currentPage?.turns ?? []).map((turn) => turn.id));
+    if (currentDrawer?.kind === "here") {
+      const hereTurn = resolveSafeHereDrawerTurn(currentDrawer.turnId);
+      if (hereTurn) ids.add(hereTurn.id);
+    } else if (currentDrawer?.kind === "person") {
+      const personTurn =
+        projectedSourceById.get(currentDrawer.turnId) ?? resolveDrawerTurn(currentDrawer.turnId);
+      if (personTurn) ids.add(personTurn.id);
+    }
+    return [...ids];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    currentPage,
+    currentDrawer,
+    projectedSourceById,
+    allTurns,
+    isLiveView,
+    liveCurrentTurn,
+    latestLiveTurnHidden,
+  ]);
+  const artByTurn = useTurnArt(campaignId, artTurnIds, artEnabled, detail.revision);
+
+  const openArtLightbox = (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => {
+    if (!lookPrefs.art || entry.urls.length === 0) return;
+    lightboxTriggerRef.current = trigger;
+    setLightboxView({
+      key: entry.key,
+      title: entry.title,
+      location: entry.location,
+      imageUrl: entry.urls[0]!,
+      imageUrls: entry.urls,
+      alt: entry.alt,
+      figure: entry.figure,
+    });
+  };
+
+  const onOpenSceneArt = (place: ArtPlaceView, location: string, trigger: HTMLButtonElement) => {
+    openArtLightbox(
+      {
+        key: `place:${place.assetId}`,
+        title: location,
+        location,
+        alt: `Scene painting of ${location}`,
+        urls: [place.url],
+        figure: false,
+      },
+      trigger,
+    );
+  };
+
   const lastReadIndex = useMemo(() => lastReadIndexOnChain(allTurns, readMark), [allTurns, readMark]);
   const canOpenWelcomeBack = latestReaderTurn !== null && lastReadIndex >= 0 && !isHeadInstantStaged;
 
@@ -2648,6 +2709,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         </span>
         {positions.map((pos, index) => {
           const herePerson = turn.hereNow.people.find((person) => person.id === pos.npcId);
+          const portraitUrls =
+            artEnabled && herePerson?.known
+              ? (artByTurn[turn.id]?.portraits?.[pos.npcId]?.urls ?? null)
+              : null;
+          const portrait =
+            portraitUrls && portraitUrls.length > 0 ? <SpeakerPortrait urls={portraitUrls} alt="" /> : null;
           return herePerson ? (
             <button
               type="button"
@@ -2656,10 +2723,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               aria-haspopup="dialog"
               onClick={(event) => openPersonFromHere(turn.id, pos.npcId, event.currentTarget)}
             >
+              {portrait}
               <span className="presence-name">{pos.label}</span>
             </button>
           ) : (
             <span className="presence-chip presence-static" key={`${pos.kind}:${pos.npcId}:${index}`}>
+              {portrait}
               <span className="presence-name">{pos.label}</span>
             </span>
           );
@@ -2707,7 +2776,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           />
         ) : null}
         {showSceneHead && !stagedInstant ? (
-          <SceneHeadingView turn={turn} onOpenHereThen={openHereThen} />
+          <SceneHeadingView
+            turn={turn}
+            onOpenHereThen={openHereThen}
+            artEnabled={artEnabled}
+            place={artEnabled ? (artByTurn[turn.id]?.place ?? null) : null}
+            onOpenSceneArt={(place, trigger) => onOpenSceneArt(place, turn.scene.location, trigger)}
+          />
         ) : null}
         <article
           className={`turn${isHeadTurn ? " is-current" : ""}`}
@@ -2946,6 +3021,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             aria-haspopup="dialog"
                             onClick={(event) => openPersonFromHere(turn.id, person.id, event.currentTarget)}
                           >
+                            {artEnabled && person.known ? (
+                              <SpeakerPortrait
+                                urls={artByTurn[turn.id]?.portraits?.[person.id]?.urls ?? null}
+                                alt=""
+                              />
+                            ) : null}
                             <span className="who-name">{person.label}</span>
                           </button>
                         </li>
@@ -2992,6 +3073,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             onBranchFromTurn={(turnId, btn) => openBranchDrawerForTurn(turnId, btn)}
             branchDisabled={branchButtonDisabled}
             branchDisabledReason={branchButtonReason}
+            artEnabled={artEnabled}
+            portraits={artByTurn[turn.id]?.portraits ?? {}}
+            onOpenPortrait={openArtLightbox}
           />
         </>
       );
@@ -3014,6 +3098,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             personId={currentDrawer.personId}
             playerName={playerName}
             onOpenPerson={(id, btn) => openDrawer({ kind: "person", turnId: turn.id, personId: id }, btn)}
+            artEnabled={artEnabled}
+            portraits={artByTurn[turn.id]?.portraits ?? {}}
+            onOpenPortrait={openArtLightbox}
           />
         </>
       );
@@ -4176,7 +4263,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         <ModalSurface
           kind="drawer"
           title={drawerTitle()}
-          isTop={!lightboxOpen}
+          isTop={!lightboxShown}
           onClose={closeDrawer}
           beforeBody={
             currentDrawer.kind === "story-so-far" ? (
@@ -4203,7 +4290,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         </ModalSurface>
       ) : null}
 
-      <ArtLightbox view={lightboxView} isTop={lightboxOpen} onClose={() => setLightboxView(null)} />
+      <ArtLightbox
+        view={lightboxShown ? lightboxView : null}
+        isTop={lightboxShown}
+        onClose={() => setLightboxView(null)}
+      />
     </div>
   );
 }

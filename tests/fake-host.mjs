@@ -550,10 +550,30 @@ export function createFakeLanguageModels(definitions = {}) {
 
 export function createFakeFiles() {
   const store = new Map();
-  const normalize = (path) =>
-    String(path)
-      .replace(/\\/gu, "/")
-      .replace(/^\/+|\/+$/gu, "");
+  // Mirrors the Engine package file facade path rules: relative "/" paths whose
+  // segments are non-empty, not "." or "..", and contain no ":" or "\".
+  const normalize = (path, { allowEmpty = false, keepTrailingSlash = false } = {}) => {
+    const raw = String(path);
+    if (raw.startsWith("/") || raw.includes("\\") || raw.includes("\0")) {
+      throw new Error(`Package file path ${JSON.stringify(raw)} is not valid`);
+    }
+    const hasTrailingSlash = raw.endsWith("/");
+    const body = hasTrailingSlash ? raw.slice(0, -1) : raw;
+    if (!body) {
+      if (allowEmpty) return "";
+      throw new Error(`Package file path ${JSON.stringify(raw)} is not valid`);
+    }
+    const parts = body.split("/");
+    for (const part of parts) {
+      if (!part || part === "." || part === ".." || part.includes(":") || part.includes("\\")) {
+        throw new Error(`Package file path ${JSON.stringify(raw)} is not valid`);
+      }
+    }
+    if (parts[0].toLowerCase() === ".marinara") {
+      throw new Error(`Package file path ${JSON.stringify(raw)} is not valid`);
+    }
+    return keepTrailingSlash && hasTrailingSlash ? `${body}/` : body;
+  };
   return {
     store,
     async read(path) {
@@ -588,10 +608,19 @@ export function createFakeFiles() {
       store.set(normalize(to), data);
     },
     async remove(path) {
-      return store.delete(normalize(path));
+      const key = normalize(path);
+      const prefix = `${key}/`;
+      let removed = false;
+      for (const existing of [...store.keys()]) {
+        if (existing === key || existing.startsWith(prefix)) {
+          store.delete(existing);
+          removed = true;
+        }
+      }
+      return removed;
     },
     async list(prefix) {
-      const p = prefix === undefined ? "" : normalize(prefix);
+      const p = prefix === undefined ? "" : normalize(prefix, { allowEmpty: true, keepTrailingSlash: true });
       return [...store.entries()]
         .filter(([path]) => path.startsWith(p))
         .map(([path, data]) => ({
@@ -702,6 +731,9 @@ export function createFakeWebHost(options = {}) {
       handlerCallCount += 1;
       const answer = await matched.handler(request, { params, query, body });
       if (answer instanceof Response) {
+        if (options.rawResponse) {
+          return { status: answer.status, headers: answer.headers, body: answer, response: answer };
+        }
         const text = await answer.text();
         let responseBody;
         try {
@@ -726,9 +758,16 @@ export function createFakeWebHost(options = {}) {
   };
 }
 
-export function createFakeActivation({ documents, languageModels, logger }) {
+export function createFakeActivation({
+  documents,
+  languageModels,
+  logger,
+  resources,
+  sprites,
+  files: customFiles,
+}) {
   const fakeHost = createFakeWebHost();
-  const files = createFakeFiles();
+  const files = customFiles ?? createFakeFiles();
   const context = {
     package: { id: "tavola", version: "0.1.0" },
     dataDir: ".scratch",
@@ -737,6 +776,8 @@ export function createFakeActivation({ documents, languageModels, logger }) {
         persistence: { documents },
         languageModels,
         logger,
+        ...(resources ? { resources } : {}),
+        ...(sprites ? { sprites } : {}),
       },
       registerRoutes: fakeHost.registerRoutes,
       files,

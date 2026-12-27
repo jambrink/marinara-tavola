@@ -39,8 +39,14 @@ import type {
   CapabilityDocumentRecord,
   CapabilityDocumentStore,
   CapabilityLanguageModelHost,
+  CapabilityPackageFiles,
+  CapabilityResourceHostLike,
   CapabilityRuntimeLogger,
+  CapabilitySpriteHostLike,
 } from "./host-types.ts";
+import type { OwnerRef } from "../core/art.ts";
+import { knownNpcIdsIn } from "../core/art.ts";
+import { getArtForTurn, getArtOwnerChoices, serveArtAssetFile, type ArtHost } from "./art.ts";
 import { BackupManager } from "./backup.ts";
 import { historyViewFor, type HistoryBusyView } from "./history.ts";
 import {
@@ -99,6 +105,9 @@ export interface TavolaServiceDeps {
   documents: CapabilityDocumentStore;
   languageModels: CapabilityLanguageModelHost;
   logger: CapabilityRuntimeLogger;
+  files?: CapabilityPackageFiles;
+  resources?: CapabilityResourceHostLike;
+  sprites?: CapabilitySpriteHostLike;
 }
 
 export interface TavolaServiceOptions {
@@ -393,11 +402,17 @@ export class TavolaService {
   private speakerLabelsModule: SpeakerLabelsModule | null = null;
   private readonly speakerModelTimeoutMs: number | undefined;
   private readonly readerPageByteCap: number | undefined;
+  private readonly files: CapabilityPackageFiles | undefined;
+  private readonly resources: CapabilityResourceHostLike | undefined;
+  private readonly sprites: CapabilitySpriteHostLike | undefined;
 
   constructor(deps: TavolaServiceDeps, options: TavolaServiceOptions = {}) {
     this.store = new TavolaDocumentStore(deps.documents);
     this.languageModels = deps.languageModels;
     this.logger = deps.logger;
+    this.files = deps.files;
+    this.resources = deps.resources;
+    this.sprites = deps.sprites;
     this.uuid = options.randomUUID ?? nodeRandomUUID;
     this.lineUuid = options.randomLineUuid ?? nodeRandomUUID;
     this.seed = options.randomSeed ?? (() => nodeRandomBytes(16).toString("hex"));
@@ -438,6 +453,7 @@ export class TavolaService {
       logger: this.logger,
       sha256: sha256Hex,
       maxBytes: options.backupMaxBytes ?? BACKUP_MAX_BYTES,
+      ...(deps.files !== undefined ? { files: deps.files } : {}),
       recoverFirstTouch: (campaign) => this.recoverFirstTouchWithCampaign(campaign),
     });
   }
@@ -735,6 +751,7 @@ export class TavolaService {
         : null;
       let headTurn: TurnView | null = null;
       let headRequestId: string | null = null;
+      let headKnownNpcIds = new Set<string>();
       if (progress && progress.headTurnId !== null) {
         const headNode = progress.nodes.find((entry) => entry.turnId === progress.headTurnId);
         if (headNode) headRequestId = headNode.requestId;
@@ -745,6 +762,7 @@ export class TavolaService {
           headTurn = turnView(turnRead.turn, await this.checkActionForTurn(progress, turnRead.turn), {
             chapterSavePointSkipped: this.chapterSavePointSkipped(read.campaign, turnRead.turn),
           });
+          headKnownNpcIds = knownNpcIdsIn(turnRead.turn.stateAfter.npcs);
         }
       }
       const state: CampaignState = activeJobId
@@ -779,7 +797,7 @@ export class TavolaService {
       return {
         status: 200,
         body: {
-          campaign: read.view,
+          campaign: campaignView(read.campaign, { introducedNpcIds: headKnownNpcIds }),
           revision: read.record.revision,
           state,
           progress: summary,
@@ -813,6 +831,13 @@ export class TavolaService {
           status: 409,
           body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: read.record.revision },
         };
+      }
+      if (validation.value.changes.npcLinks !== undefined) {
+        const linksCheck = await this.validateNpcLinksAgainstIndexedTurns(
+          id,
+          validation.value.changes.npcLinks,
+        );
+        if (!linksCheck.ok) return linksCheck.result;
       }
       if (validation.value.changes.openingPlan !== undefined) {
         const progressRead = await this.store.readProgress(id);
@@ -873,7 +898,12 @@ export class TavolaService {
       }
       return {
         status: 200,
-        body: { campaign: campaignView(updatedValidation.value), revision: saved.revision },
+        body: {
+          campaign: campaignView(updatedValidation.value, {
+            introducedNpcIds: await this.introducedNpcIdsFor(id),
+          }),
+          revision: saved.revision,
+        },
       };
     });
   }
@@ -1047,8 +1077,51 @@ export class TavolaService {
     }
     return {
       status: 200,
-      body: { campaign: campaignView(validated.value), revision: saved.revision },
+      body: {
+        campaign: campaignView(validated.value, {
+          introducedNpcIds: await this.introducedNpcIdsFor(current.id),
+        }),
+        revision: saved.revision,
+      },
     };
+  }
+
+  private async introducedNpcIdsFor(campaignId: string): Promise<Set<string>> {
+    try {
+      const progressRead = await this.store.readProgress(campaignId);
+      const headTurnId = progressRead.ok ? (progressRead.progress?.headTurnId ?? null) : null;
+      if (headTurnId === null) return new Set();
+      const turnRead = await this.store.readTurn(headTurnId);
+      return turnRead.ok && turnRead.turn.campaignId === campaignId
+        ? knownNpcIdsIn(turnRead.turn.stateAfter.npcs)
+        : new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  // Validates submitted NPC link keys against NPCs in readable indexed Turns
+  // without listing Turn documents. Links for NPCs absent from every indexed
+  // Turn are refused; immutable WorldNpc records are never modified.
+  private async validateNpcLinksAgainstIndexedTurns(
+    campaignId: string,
+    links: Record<string, OwnerRef | null>,
+  ): Promise<{ ok: true } | { ok: false; result: RouteResult }> {
+    const remaining = new Set(Object.keys(links));
+    if (remaining.size === 0) return { ok: true };
+    const progressRead = await this.store.readProgress(campaignId);
+    if (!progressRead.ok) return { ok: false, result: unsupportedCampaign(progressRead.reason) };
+    for (const node of progressRead.progress?.nodes ?? []) {
+      if (node.lost === true) continue;
+      const turnRead = await this.store.readTurn(node.turnId);
+      if (!turnRead.ok || turnRead.turn.campaignId !== campaignId) continue;
+      for (const npc of turnRead.turn.stateAfter.npcs) remaining.delete(npc.id);
+      if (remaining.size === 0) break;
+    }
+    if (remaining.size > 0) {
+      return { ok: false, result: invalidInput([issue("npcLinks", "npcLinks.invalid")]) };
+    }
+    return { ok: true };
   }
 
   async handleAddSavePoint(campaignId: unknown, body: unknown): Promise<RouteResult> {
@@ -2022,6 +2095,32 @@ export class TavolaService {
     query?: Record<string, string | string[] | undefined>,
   ): Promise<RouteResult> {
     return getReaderPage(this.readerHost(), campaignId, query ?? {});
+  }
+
+  private artHost(): ArtHost {
+    return {
+      store: this.store,
+      queue: this.queue,
+      files: this.files,
+      loadCampaign: (campaignId) => this.loadCampaignForRead(campaignId),
+      resources: this.resources,
+      sprites: this.sprites,
+    };
+  }
+
+  async handleGetArtOwners(query?: Record<string, string | string[] | undefined>): Promise<RouteResult> {
+    return getArtOwnerChoices(this.artHost(), query ?? {});
+  }
+
+  async handleGetCampaignArt(
+    campaignId: unknown,
+    query?: Record<string, string | string[] | undefined>,
+  ): Promise<RouteResult> {
+    return getArtForTurn(this.artHost(), campaignId, query ?? {});
+  }
+
+  async handleServeArtAsset(campaignId: unknown, assetId: unknown, request: Request): Promise<Response> {
+    return serveArtAssetFile(this.artHost(), campaignId, assetId, request);
   }
 
   private async loadCampaignForFeedback(

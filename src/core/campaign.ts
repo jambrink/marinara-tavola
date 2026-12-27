@@ -15,6 +15,19 @@ import { CAMPAIGN_ID_PATTERN, isValidTurnId } from "./ids.ts";
 import { SAVE_VERSION } from "./save-version.ts";
 import { cloneCampaignTraits, validateCampaignTraits, type CampaignTraits } from "./traits.ts";
 import { parseModelInfo, type TurnModelInfo } from "./turn.ts";
+import {
+  ART_LIMITS,
+  cloneCampaignArt,
+  cloneNpcLinks,
+  cloneOwnerRef,
+  emptyCampaignArt,
+  isValidOwnerRef,
+  validateCampaignArt,
+  validateNpcLinks,
+  type CampaignArt,
+  type OwnerRef,
+} from "./art.ts";
+import { NPC_ID_PATTERN } from "./limits.ts";
 
 export const CAMPAIGN_SCHEMA_VERSION = SAVE_VERSION;
 export const CAMPAIGN_DOCUMENT_KIND = "campaign";
@@ -26,6 +39,7 @@ export const CAMPAIGN_LIMITS = Object.freeze({
   titleMax: 120,
   premiseMax: 4000,
   toneMax: 1000,
+  artDirectionMax: ART_LIMITS.artDirectionMax,
   writingDirectionsMax: 4000,
   playerNameMax: 80,
   playerDescriptionMax: 2000,
@@ -81,11 +95,21 @@ export interface Campaign {
   savePoints: CampaignSavePoint[];
   chapterSavePointSkips: string[];
   pitchHistory: PitchHistoryEntry[];
+  playerOwner: OwnerRef | null;
+  npcLinks: Record<string, OwnerRef>;
+  imageConnectionId: string | null;
+  artDirection: string;
+  art: CampaignArt;
   createdAt: string;
   updatedAt: string;
 }
 
-export type CampaignView = Omit<Campaign, "seed" | "pitchHistory">;
+// Normal public campaign view: never carries seed, pitch history, raw art
+// assets/assignments, or unintroduced NPC links. `npcLinks` contains only links
+// for NPCs the caller listed in introducedNpcIds (empty by default).
+export type CampaignView = Omit<Campaign, "seed" | "pitchHistory" | "npcLinks" | "art"> & {
+  npcLinks: Record<string, OwnerRef>;
+};
 
 export interface CampaignCreateInput {
   title: string;
@@ -100,6 +124,9 @@ export interface CampaignCreateInput {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  playerOwner?: OwnerRef | null;
+  imageConnectionId?: string | null;
+  artDirection?: string;
 }
 
 export interface CampaignPatchInput {
@@ -122,6 +149,12 @@ export interface CampaignPatchChange {
   openingPlan?: string;
   storeRawModelOutput?: boolean;
   traits?: CampaignTraits | null;
+  playerOwner?: OwnerRef | null;
+  // Per-key merge: OwnerRef sets or replaces a link, null removes it. Other
+  // stored keys are untouched so hidden links never get clobbered by a view.
+  npcLinks?: Record<string, OwnerRef | null>;
+  imageConnectionId?: string | null;
+  artDirection?: string;
 }
 
 export type CampaignValidationResult<T> = { ok: true; value: T } | { ok: false; errors: ValidationIssue[] };
@@ -161,6 +194,11 @@ const CAMPAIGN_KEYS = [
   "savePoints",
   "chapterSavePointSkips",
   "pitchHistory",
+  "playerOwner",
+  "npcLinks",
+  "imageConnectionId",
+  "artDirection",
+  "art",
   "createdAt",
   "updatedAt",
 ] as const;
@@ -178,6 +216,9 @@ const CREATE_KEYS = [
   "narratorConnectionId",
   "recordsConnectionId",
   "planConnectionId",
+  "playerOwner",
+  "imageConnectionId",
+  "artDirection",
 ] as const;
 
 const PATCH_KEYS = [
@@ -196,6 +237,10 @@ const PATCH_KEYS = [
   "openingPlan",
   "storeRawModelOutput",
   "traits",
+  "playerOwner",
+  "npcLinks",
+  "imageConnectionId",
+  "artDirection",
 ] as const;
 
 const SAVE_POINT_KEYS = ["id", "name", "turnId", "createdAt"] as const;
@@ -327,6 +372,41 @@ function validateTimestamp(value: unknown, path: string, errors: ValidationIssue
     return false;
   }
   return true;
+}
+
+function validateOwnerRefOrNull(value: unknown, path: string, errors: ValidationIssue[]): void {
+  if (value === null) return;
+  if (!isValidOwnerRef(value)) {
+    errors.push(issue(path, `${path}.invalid`, "Owner link must name a character or persona, or be null."));
+  }
+}
+
+function isPlainMapPrototype(value: unknown): value is Record<string, unknown> {
+  if (!isPlainObject(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function validateNpcLinksPatchInput(value: unknown, errors: ValidationIssue[]): void {
+  if (!isPlainMapPrototype(value)) {
+    errors.push(issue("npcLinks", "npcLinks.type", "NPC links must be an object."));
+    return;
+  }
+  const keys = Object.keys(value);
+  if (keys.length > ART_LIMITS.npcLinksMax) {
+    errors.push(issue("npcLinks", "npcLinks.too_long", "Too many NPC links in one request."));
+    return;
+  }
+  for (const npcId of keys) {
+    if (!NPC_ID_PATTERN.test(npcId)) {
+      errors.push(issue("npcLinks", "npcLinks.invalid", "An NPC link key must be an NPC id."));
+      continue;
+    }
+    const owner = value[npcId];
+    if (owner !== null && !isValidOwnerRef(owner)) {
+      errors.push(issue("npcLinks", "npcLinks.invalid", "An NPC link must name a character or persona."));
+    }
+  }
 }
 
 export function isValidCampaignId(value: unknown): value is string {
@@ -622,6 +702,42 @@ export function validateCampaignDocument(
   if (bounded && errors.length >= errorLimit) {
     return { ok: false, errors: errors.slice(0, errorLimit) };
   }
+  if (!Object.prototype.hasOwnProperty.call(input, "playerOwner")) {
+    errors.push(issue("playerOwner", "playerOwner.required", "Player owner link must be present."));
+  } else {
+    validateOwnerRefOrNull(input.playerOwner, "playerOwner", errors);
+  }
+  if (!Object.prototype.hasOwnProperty.call(input, "npcLinks")) {
+    errors.push(issue("npcLinks", "npcLinks.required", "NPC links must be present."));
+  } else {
+    validateNpcLinks(input.npcLinks, "npcLinks", errors, options);
+  }
+  if (!Object.prototype.hasOwnProperty.call(input, "imageConnectionId")) {
+    errors.push(
+      issue("imageConnectionId", "imageConnectionId.required", "Image connection must be present."),
+    );
+  } else {
+    validateConnectionId(input.imageConnectionId, "imageConnectionId", errors, "imageConnectionId");
+  }
+  if (!Object.prototype.hasOwnProperty.call(input, "artDirection")) {
+    errors.push(issue("artDirection", "artDirection.required", "Art direction must be present."));
+  } else {
+    validateOptionalText(
+      input.artDirection,
+      "artDirection",
+      "artDirection",
+      CAMPAIGN_LIMITS.artDirectionMax,
+      errors,
+    );
+  }
+  if (!Object.prototype.hasOwnProperty.call(input, "art")) {
+    errors.push(issue("art", "art.required", "Campaign art must be present."));
+  } else {
+    validateCampaignArt(input.art, isValidCampaignId(input.id) ? input.id : null, "art", errors, options);
+  }
+  if (bounded && errors.length >= errorLimit) {
+    return { ok: false, errors: errors.slice(0, errorLimit) };
+  }
   validateTimestamp(input.createdAt, "createdAt", errors);
   validateTimestamp(input.updatedAt, "updatedAt", errors);
   if (errors.length > 0) return { ok: false, errors: errors.slice(0, errorLimit) };
@@ -650,6 +766,11 @@ export function validateCampaignDocument(
       savePoints: input.savePoints as CampaignSavePoint[],
       chapterSavePointSkips: input.chapterSavePointSkips as string[],
       pitchHistory: pitchHistory as PitchHistoryEntry[],
+      playerOwner: input.playerOwner === null ? null : cloneOwnerRef(input.playerOwner as OwnerRef),
+      npcLinks: cloneNpcLinks(input.npcLinks as Record<string, OwnerRef>),
+      imageConnectionId: input.imageConnectionId as string | null,
+      artDirection: input.artDirection as string,
+      art: cloneCampaignArt(input.art as CampaignArt),
       createdAt: input.createdAt as string,
       updatedAt: input.updatedAt as string,
     },
@@ -689,9 +810,19 @@ export function readCampaign(data: unknown, options: CampaignValidationOptions =
   };
 }
 
-export function campaignView(campaign: Campaign): CampaignView {
-  const { seed: _seed, pitchHistory: _pitchHistory, ...view } = campaign;
-  return view;
+export function campaignView(
+  campaign: Campaign,
+  options: { introducedNpcIds?: ReadonlySet<string> } = {},
+): CampaignView {
+  const { seed: _seed, pitchHistory: _pitchHistory, art: _art, npcLinks: storedLinks, ...rest } = campaign;
+  const allowed = options.introducedNpcIds;
+  const npcLinks: Record<string, OwnerRef> = {};
+  if (allowed) {
+    for (const npcId of Object.keys(storedLinks).sort()) {
+      if (allowed.has(npcId)) npcLinks[npcId] = cloneOwnerRef(storedLinks[npcId]!);
+    }
+  }
+  return { ...rest, npcLinks };
 }
 
 export function prepareCampaignFirstMutation(current: Campaign, seed: string, now: string): Campaign {
@@ -766,6 +897,25 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
   if (planConnectionPresent) {
     validateConnectionId(planConnectionId, "planConnectionId", errors, "planConnectionId");
   }
+  const playerOwnerPresent = Object.prototype.hasOwnProperty.call(input, "playerOwner");
+  if (playerOwnerPresent) {
+    validateOwnerRefOrNull(input.playerOwner, "playerOwner", errors);
+  }
+  const imageConnectionPresent = Object.prototype.hasOwnProperty.call(input, "imageConnectionId");
+  const imageConnectionId = imageConnectionPresent ? input.imageConnectionId : null;
+  if (imageConnectionPresent) {
+    validateConnectionId(imageConnectionId, "imageConnectionId", errors, "imageConnectionId");
+  }
+  const artDirection = input.artDirection === undefined ? "" : input.artDirection;
+  if (input.artDirection !== undefined) {
+    validateOptionalText(
+      artDirection,
+      "artDirection",
+      "artDirection",
+      CAMPAIGN_LIMITS.artDirectionMax,
+      errors,
+    );
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -782,6 +932,12 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
       narratorConnectionId: connectionId as string | null,
       recordsConnectionId: recordsConnectionId as string | null,
       planConnectionId: planConnectionId as string | null,
+      playerOwner:
+        input.playerOwner != null && isValidOwnerRef(input.playerOwner)
+          ? cloneOwnerRef(input.playerOwner)
+          : null,
+      imageConnectionId: imageConnectionId as string | null,
+      artDirection: artDirection as string,
     },
   };
 }
@@ -896,6 +1052,40 @@ export function validateCampaignPatchInput(input: unknown): CampaignValidationRe
       changeCount += 1;
     }
   }
+  if (Object.prototype.hasOwnProperty.call(input, "playerOwner")) {
+    validateOwnerRefOrNull(input.playerOwner, "playerOwner", errors);
+    if (input.playerOwner === null) changes.playerOwner = null;
+    else if (isValidOwnerRef(input.playerOwner)) changes.playerOwner = cloneOwnerRef(input.playerOwner);
+    changeCount += 1;
+  }
+  if (Object.prototype.hasOwnProperty.call(input, "npcLinks")) {
+    validateNpcLinksPatchInput(input.npcLinks, errors);
+    if (isPlainMapPrototype(input.npcLinks)) {
+      const links: Record<string, OwnerRef | null> = {};
+      for (const npcId of Object.keys(input.npcLinks)) {
+        const owner = input.npcLinks[npcId];
+        links[npcId] = owner === null ? null : isValidOwnerRef(owner) ? cloneOwnerRef(owner) : null;
+      }
+      changes.npcLinks = links;
+      changeCount += 1;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(input, "imageConnectionId")) {
+    validateConnectionId(input.imageConnectionId, "imageConnectionId", errors, "imageConnectionId");
+    changes.imageConnectionId = input.imageConnectionId as string | null;
+    changeCount += 1;
+  }
+  if (Object.prototype.hasOwnProperty.call(input, "artDirection")) {
+    validateOptionalText(
+      input.artDirection,
+      "artDirection",
+      "artDirection",
+      CAMPAIGN_LIMITS.artDirectionMax,
+      errors,
+    );
+    changes.artDirection = input.artDirection as string;
+    changeCount += 1;
+  }
   if (changeCount === 0) {
     errors.push(issue("changes", "changes.empty", "The request must change at least one field."));
   }
@@ -941,12 +1131,25 @@ export function createCampaignDocument(input: {
     savePoints: [],
     chapterSavePointSkips: [],
     pitchHistory: [],
+    playerOwner: input.data.playerOwner ? cloneOwnerRef(input.data.playerOwner) : null,
+    npcLinks: {},
+    imageConnectionId: input.data.imageConnectionId ?? null,
+    artDirection: input.data.artDirection ?? "",
+    art: emptyCampaignArt(),
     createdAt: input.now,
     updatedAt: input.now,
   };
 }
 
 export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChange, now: string): Campaign {
+  const npcLinks = cloneNpcLinks(current.npcLinks);
+  if (changes.npcLinks !== undefined) {
+    for (const npcId of Object.keys(changes.npcLinks).sort()) {
+      const owner = changes.npcLinks[npcId];
+      if (owner === null || owner === undefined) delete npcLinks[npcId];
+      else if (isValidOwnerRef(owner)) npcLinks[npcId] = cloneOwnerRef(owner);
+    }
+  }
   return {
     ...current,
     title: changes.title ?? current.title,
@@ -975,6 +1178,18 @@ export function applyCampaignPatch(current: Campaign, changes: CampaignPatchChan
           ? null
           : cloneCampaignTraits(changes.traits)
         : current.traits,
+    playerOwner:
+      changes.playerOwner !== undefined
+        ? changes.playerOwner === null
+          ? null
+          : cloneOwnerRef(changes.playerOwner)
+        : current.playerOwner === null
+          ? null
+          : cloneOwnerRef(current.playerOwner),
+    npcLinks,
+    imageConnectionId:
+      changes.imageConnectionId !== undefined ? changes.imageConnectionId : current.imageConnectionId,
+    artDirection: changes.artDirection ?? current.artDirection,
     updatedAt: now,
   };
 }
