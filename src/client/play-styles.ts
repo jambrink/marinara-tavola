@@ -1030,6 +1030,15 @@ export const PLAY_STYLES = `
     .play-ui .first-note { padding: 7px 10px 8px; gap: 2px; }
     .play-ui .first-note-text { font-size: 0.7059rem; line-height: 1.4; }
     .play-ui button.first-note-ok { min-height: 44px; }
+
+    /* Real tucked-phone dock budget: dock and hint-slot keep base rules at
+       normal text size; at large host text the card budget shrinks with rem so
+       Write strip, hint card, Got it touch target, and dock-foot all stay inside
+       the dock and viewport while the card itself scrolls internally. */
+    .play-ui .dock.tucked { max-height: 74%; }
+    .play-ui .dock.tucked .hint-slot > .first-note {
+      max-height: calc(166px - 2.5rem); overflow-y: auto; overscroll-behavior: contain;
+    }
   }
   @media (max-width: 860px) and (max-height: 760px) {
     .play-ui[data-text-size="large"] .check-inline .check-stake { font-size: 1.0588rem; }

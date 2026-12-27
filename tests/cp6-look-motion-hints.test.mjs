@@ -966,6 +966,36 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   const shortMediaAt = stylesSource.indexOf("@media (max-width: 860px) and (max-height: 760px)");
   assert.ok(shortMediaAt > phoneOk44, "short-phone compact overrides come after phone 44px rule and base");
   assert.ok(stylesSource.includes(".play-ui .first-note.in-stream + .check-inline"));
+  const baseHintSlotAt = stylesSource.indexOf(
+    ".play-ui .hint-slot { max-height: 30vh; overflow-y: auto; overscroll-behavior: contain;",
+  );
+  const budgetCardAt = stylesSource.indexOf(".play-ui .dock.tucked .hint-slot > .first-note");
+  assert.ok(
+    baseHintSlotAt > 0 && budgetCardAt > baseHintSlotAt,
+    "phone tucked hint-card budget rule follows r20 hint-slot base rule",
+  );
+  assert.ok(
+    stylesSource.includes(
+      "max-height: calc(166px - 2.5rem); overflow-y: auto; overscroll-behavior: contain;",
+    ),
+    "tucked hint card max-height budget scales down with larger root font and scrolls internally",
+  );
+
+  // 200% phone proof must measure real viewport intersection and never pass
+  // internal-scroll success when no overflow exists.
+  const cp6FlowSource = readSource("../scripts/platform/flows/cp6-look-hints.mjs");
+  assert.ok(cp6FlowSource.includes("dockFootAllButtonsAtOrAboveInnerHeight"));
+  assert.ok(cp6FlowSource.includes("hasInternalOverflow"));
+  assert.ok(cp6FlowSource.includes("if (hasInternalOverflow)"));
+  assert.ok(
+    cp6FlowSource.includes("internalScrollPassed = false"),
+    "internalScrollPassed stays false when no overflow exists",
+  );
+  assert.equal(
+    cp6FlowSource.includes("slotScrolledIndependently"),
+    false,
+    "vacuous unconditional inner-scroll flag removed",
+  );
   assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(stylesSource), false, "no px font sizes in play styles");
   assert.equal(/font:\s*[^;{}]*\dpx/u.test(stylesSource), false, "no px font shorthand in play styles");
 

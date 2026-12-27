@@ -2106,84 +2106,341 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await hereHint.waitFor({ state: "visible", timeout: 10_000 });
       await delay(250);
 
-      const zoomHintMeasure = await pElement.evaluate((host) => {
-        const root = host.shadowRoot;
-        const sc = root.querySelector('[data-testid="story-scroll"]');
-        const slot = root.querySelector(".hint-slot");
-        const hint = root.querySelector(".hint-slot [data-hint]");
-        if (!sc || !slot || !hint) return { missing: true };
-        const paras = [...root.querySelectorAll(".play-ui .prose p")];
-        const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
-        const proseSum = () => {
+      const measureZoomHintBudget = (doScrollProbe) =>
+        pElement.evaluate((host, doProbe) => {
+          const root = host.shadowRoot;
+          const sc = root.querySelector('[data-testid="story-scroll"]');
+          const slot = root.querySelector(".hint-slot");
+          const hint = root.querySelector(".hint-slot [data-hint]");
+          const dockFoot = root.querySelector(".dock-foot");
+          const dockInner = root.querySelector(".dock-inner");
+          const dock = root.querySelector(".play-ui .dock");
+          const strip = root.querySelector('[data-testid="dock-strip-write"]');
+          if (!sc || !slot || !hint || !dockFoot || !dockInner || !dock) return { missing: true };
+
+          const intersectRect = (a, b) => {
+            const top = Math.max(a.top, b.top);
+            const bottom = Math.min(a.bottom, b.bottom);
+            const left = Math.max(a.left, b.left);
+            const right = Math.min(a.right, b.right);
+            return {
+              top,
+              bottom,
+              left,
+              right,
+              height: Math.max(0, bottom - top),
+              width: Math.max(0, right - left),
+            };
+          };
+          // Real visible intersection: window viewport intersected with every
+          // ancestor overflow clip rect (dock-inner overflow hidden, layout, etc.).
+          const visibleRectFor = (el) => {
+            let r = el.getBoundingClientRect();
+            let acc = { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+            const vp = { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
+            acc = intersectRect(acc, vp);
+            let node = el.parentElement;
+            while (node) {
+              const cs = getComputedStyle(node);
+              if (cs.overflowY !== "visible" || cs.overflowX !== "visible" || node === sc || node === slot) {
+                const nr = node.getBoundingClientRect();
+                acc = intersectRect(acc, { top: nr.top, bottom: nr.bottom, left: nr.left, right: nr.right });
+              }
+              node = node.parentElement;
+            }
+            return acc;
+          };
+
+          const paras = [...root.querySelectorAll(".play-ui .prose p")];
+          const proseSum = () => {
+            const sr = sc.getBoundingClientRect();
+            const scClip = {
+              top: sr.top,
+              bottom: Math.min(sr.bottom, window.innerHeight),
+              left: sr.left,
+              right: sr.right,
+            };
+            let sum = 0;
+            for (const p of paras) {
+              const r = p.getBoundingClientRect();
+              const v = intersectRect(r, scClip);
+              sum += v.height;
+            }
+            return sum;
+          };
+
+          if (doProbe) {
+            const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+            let bestTop = sc.scrollTop;
+            let bestSum = proseSum();
+            for (let i = 0; i <= 32; i += 1) {
+              const t = Math.round((maxScroll * i) / 32);
+              sc.scrollTo({ top: t, behavior: "instant" });
+              const sum = proseSum();
+              if (sum > bestSum) {
+                bestSum = sum;
+                bestTop = t;
+              }
+            }
+            sc.scrollTo({ top: bestTop, behavior: "instant" });
+          }
+
+          const hr = hint.getBoundingClientRect();
+          const hv = visibleRectFor(hint);
           const sr = sc.getBoundingClientRect();
-          let sum = 0;
-          for (const p of paras) {
-            const r = p.getBoundingClientRect();
-            sum += Math.max(0, Math.min(r.bottom, sr.bottom) - Math.max(r.top, sr.top));
+          const ok = hint.querySelector("button.first-note-ok");
+          const okr = ok ? ok.getBoundingClientRect() : null;
+          const okv = ok ? visibleRectFor(ok) : null;
+          let gotItHitTestOk = false;
+          if (okr && okr.width > 0 && okr.height > 0) {
+            const hitEl = root.elementFromPoint(okr.left + okr.width / 2, okr.top + okr.height / 2);
+            gotItHitTestOk = Boolean(hitEl && (hitEl === ok || ok.contains(hitEl)));
           }
-          return sum;
-        };
-        let bestTop = 0;
-        let bestSum = -1;
-        for (let i = 0; i <= 48; i += 1) {
-          const t = Math.round((maxScroll * i) / 48);
-          sc.scrollTo({ top: t, behavior: "instant" });
-          const sum = proseSum();
-          if (sum > bestSum) {
-            bestSum = sum;
-            bestTop = t;
+
+          const buttons = [...dockFoot.querySelectorAll("button")].map((b) => {
+            const br = b.getBoundingClientRect();
+            const bv = visibleRectFor(b);
+            return {
+              testId: b.getAttribute("data-testid"),
+              text: (b.textContent ?? "").trim(),
+              top: br.top,
+              bottom: br.bottom,
+              height: br.height,
+              visibleHeight: bv.height,
+              atOrAboveInnerHeight: br.bottom <= window.innerHeight && br.height > 0,
+              fullyVisible:
+                br.width > 0 &&
+                br.height > 0 &&
+                br.top >= 0 &&
+                br.bottom <= window.innerHeight &&
+                bv.height >= br.height - 1 &&
+                bv.width >= br.width - 1,
+            };
+          });
+
+          const slotStyle = getComputedStyle(slot);
+          // Internal scroll probe: only valid when an inner scroll container has
+          // real overflow (scrollHeight > clientHeight). Never passes otherwise.
+          const cardScrollable = hint.scrollHeight > hint.clientHeight + 1;
+          const slotScrollable = slot.scrollHeight > slot.clientHeight + 1;
+          const scrollEl = cardScrollable ? hint : slotScrollable ? slot : null;
+          const hasInternalOverflow = Boolean(scrollEl);
+          const storyScrollBefore = sc.scrollTop;
+          let innerScrollDelta = 0;
+          let storyScrollDelta = 0;
+          let internalScrollPassed = false;
+          if (hasInternalOverflow) {
+            const beforeInner = scrollEl.scrollTop;
+            scrollEl.scrollTop = scrollEl.scrollHeight;
+            const afterInner = scrollEl.scrollTop;
+            const storyAfter = sc.scrollTop;
+            innerScrollDelta = afterInner - beforeInner;
+            storyScrollDelta = Math.abs(storyAfter - storyScrollBefore);
+            internalScrollPassed = innerScrollDelta > 1 && storyScrollDelta <= 1;
+            scrollEl.scrollTop = beforeInner;
           }
-        }
-        sc.scrollTo({ top: bestTop, behavior: "instant" });
-        sc.dispatchEvent(new Event("scroll"));
-        const sr = sc.getBoundingClientRect();
-        const hr = hint.getBoundingClientRect();
-        const slotStyle = getComputedStyle(slot);
-        const storyScrollBefore = sc.scrollTop;
-        slot.scrollTop = slot.scrollHeight;
-        const storyScrollAfterInnerScroll = sc.scrollTop;
-        slot.scrollTop = 0;
-        return {
-          missing: false,
-          rootFontPx: parseFloat(getComputedStyle(document.documentElement).fontSize),
-          innerHeight: window.innerHeight,
-          slotClientHeight: slot.clientHeight,
-          slotMaxHeightPx: parseFloat(slotStyle.maxHeight),
-          slotOverflowY: slotStyle.overflowY,
-          slotOverscroll: slotStyle.overscrollBehavior,
-          slotScrollHeight: slot.scrollHeight,
-          slotScrolledIndependently: Math.abs(storyScrollBefore - storyScrollAfterInnerScroll) <= 1,
-          scrollerHeight: sr.height,
-          hintVisibleHeight: hr.height,
-          visibleProsePx: Math.round(proseSum()),
-        };
-      });
+          // hasInternalOverflow is computed from scrollHeight > clientHeight only;
+          // internalScrollPassed stays false whenever hasInternalOverflow is false.
+
+          const stripR = strip ? strip.getBoundingClientRect() : null;
+          const dockR = dock.getBoundingClientRect();
+          const dockInnerR = dockInner.getBoundingClientRect();
+          const dockFootR = dockFoot.getBoundingClientRect();
+          return {
+            missing: false,
+            rootFontPx: parseFloat(getComputedStyle(document.documentElement).fontSize),
+            innerHeight: window.innerHeight,
+            hintId: hint.getAttribute("data-hint"),
+            hintCardTop: hr.top,
+            hintCardBottom: hr.bottom,
+            hintCardHeight: hr.height,
+            hintVisibleHeight: hv.height,
+            hintVisibleBottom: hv.bottom,
+            hintFullyInViewport: hr.top >= 0 && hr.bottom <= window.innerHeight && hv.height >= hr.height - 1,
+            hintCardBottomAtOrAboveInnerHeight: hr.bottom <= window.innerHeight,
+            slotClientHeight: slot.clientHeight,
+            slotMaxHeightPx: parseFloat(slotStyle.maxHeight),
+            slotOverflowY: slotStyle.overflowY,
+            slotOverscroll: slotStyle.overscrollBehavior,
+            slotScrollHeight: slot.scrollHeight,
+            cardScrollHeight: hint.scrollHeight,
+            cardClientHeight: hint.clientHeight,
+            hasInternalOverflow,
+            internalScrollRequired: hasInternalOverflow,
+            internalScrollPassed,
+            internalScrollDelta: innerScrollDelta,
+            storyScrollDelta,
+            dockInnerBottom: dockInnerR.bottom,
+            dockFootBottom: dockFootR.bottom,
+            dockBottom: dockR.bottom,
+            dockFootWithinDockInner: dockFootR.bottom <= dockInnerR.bottom + 0.5,
+            dockFootButtonCount: buttons.length,
+            dockFootButtons: buttons,
+            dockFootAllButtonsAtOrAboveInnerHeight:
+              buttons.length > 0 && buttons.every((b) => b.atOrAboveInnerHeight),
+            dockFootAllButtonsFullyVisible: buttons.length > 0 && buttons.every((b) => b.fullyVisible),
+            gotItHeight: okr ? okr.height : 0,
+            gotItBottom: okr ? okr.bottom : 0,
+            gotItVisibleHeight: okv ? okv.height : 0,
+            gotItFullyVisibleTouchTarget: Boolean(
+              okr &&
+              okr.height >= 44 &&
+              okr.top >= 0 &&
+              okr.bottom <= window.innerHeight &&
+              okv.height >= okr.height - 1,
+            ),
+            gotItHitTestOk,
+            stripVisible: Boolean(stripR && stripR.height > 0 && stripR.bottom <= window.innerHeight),
+            scrollerTop: sr.top,
+            scrollerBottom: sr.bottom,
+            scrollerHeight: sr.height,
+            scrollerVisibleHeight: Math.max(0, Math.min(sr.bottom, window.innerHeight) - Math.max(0, sr.top)),
+            visibleProsePx: Math.round(proseSum()),
+          };
+        }, doScrollProbe);
+
+      const zoomHintMeasure = await measureZoomHintBudget(true);
       assert.equal(zoomHintMeasure.missing, false);
       assert.equal(zoomHintMeasure.rootFontPx, 34, "200% host font active");
+      assert.equal(zoomHintMeasure.hintId, "here", "Here & Now hint still showing at 200% text");
       assert.ok(
-        zoomHintMeasure.slotClientHeight <= 0.3 * zoomHintMeasure.innerHeight + 1,
-        `hint-slot respects 30vh cap at 200% zoom: ${JSON.stringify(zoomHintMeasure)}`,
+        zoomHintMeasure.slotMaxHeightPx <= 0.3 * zoomHintMeasure.innerHeight + 1,
+        `hint-slot keeps max-height <= 30vh cap at 200% zoom: ${JSON.stringify(zoomHintMeasure.slotMaxHeightPx)}`,
       );
       assert.equal(zoomHintMeasure.slotOverflowY, "auto");
       assert.ok(zoomHintMeasure.slotOverscroll.includes("contain"));
+
+      // Core non-vacuous viewport requirements: real DOM bottoms AND clipped
+      // visible intersection for hint card and every dock-foot button.
       assert.equal(
-        zoomHintMeasure.slotScrolledIndependently,
+        zoomHintMeasure.hintCardBottomAtOrAboveInnerHeight,
         true,
-        "hint inner scroll does not scroll story",
+        `hint card bottom <= innerHeight: ${JSON.stringify(zoomHintMeasure)}`,
       );
-      assert.ok(zoomHintMeasure.scrollerHeight > 60, "story scroller keeps height at 200% with hint");
+      assert.equal(
+        zoomHintMeasure.hintFullyInViewport,
+        true,
+        `hint card fully inside viewport and not outer-clipped: ${JSON.stringify(zoomHintMeasure)}`,
+      );
+      assert.equal(
+        zoomHintMeasure.dockFootAllButtonsAtOrAboveInnerHeight,
+        true,
+        `every dock-foot button bottom <= innerHeight: ${JSON.stringify(zoomHintMeasure.dockFootButtons)}`,
+      );
+      assert.equal(
+        zoomHintMeasure.dockFootAllButtonsFullyVisible,
+        true,
+        `every dock-foot button fully visible (visible intersection): ${JSON.stringify(zoomHintMeasure.dockFootButtons)}`,
+      );
+      assert.equal(
+        zoomHintMeasure.dockFootWithinDockInner,
+        true,
+        "dock-foot sits inside dock-inner clip box (not clipped away)",
+      );
+      assert.ok(
+        zoomHintMeasure.dockBottom <= zoomHintMeasure.innerHeight + 0.5,
+        "dock bottom <= innerHeight",
+      );
+
+      // Touch target and first-turn strip remain visible and usable.
+      assert.equal(
+        zoomHintMeasure.gotItFullyVisibleTouchTarget,
+        true,
+        "Got it fully visible at >= 44px height",
+      );
+      assert.equal(zoomHintMeasure.gotItHitTestOk, true, "Got it center hit-test lands on Got it button");
+      assert.equal(zoomHintMeasure.stripVisible, true, "tucked Write strip remains visible inside viewport");
+
+      // Story scroller and prose remain visible via real intersection.
+      assert.ok(
+        zoomHintMeasure.scrollerVisibleHeight > 40,
+        `story scroller keeps visible height inside viewport at 200%: ${zoomHintMeasure.scrollerVisibleHeight}`,
+      );
       assert.ok(
         zoomHintMeasure.visibleProsePx > 0,
         `prose remains visible at 200% phone zoom with hint: ${JSON.stringify(zoomHintMeasure)}`,
       );
 
+      // Internal scrolling required ONLY when overflow exists, and never a pass otherwise.
+      assert.equal(
+        zoomHintMeasure.internalScrollRequired,
+        zoomHintMeasure.hasInternalOverflow,
+        "internal scroll required flag matches real overflow",
+      );
+      if (zoomHintMeasure.hasInternalOverflow) {
+        assert.equal(
+          zoomHintMeasure.internalScrollPassed,
+          true,
+          `overflowing hint scrolls internally without scrolling story: ${JSON.stringify(zoomHintMeasure)}`,
+        );
+        assert.ok(zoomHintMeasure.internalScrollDelta > 1, "inner element actually scrolled");
+        assert.ok(zoomHintMeasure.storyScrollDelta <= 1, "story scroller did not scroll during inner scroll");
+      } else {
+        assert.equal(
+          zoomHintMeasure.internalScrollPassed,
+          false,
+          "internalScrollPassed must never be true when no overflow exists",
+        );
+      }
+
+      // Prove layout holds after a settle window (rAF/scroll/ResizeObserver effects).
+      await delay(200);
+      const settledZoomMeasure = await measureZoomHintBudget(false);
+      assert.equal(
+        settledZoomMeasure.hintCardBottomAtOrAboveInnerHeight,
+        true,
+        "settled hint bottom <= innerHeight",
+      );
+      assert.equal(
+        settledZoomMeasure.dockFootAllButtonsAtOrAboveInnerHeight,
+        true,
+        "settled dock-foot <= innerHeight",
+      );
+      assert.equal(
+        settledZoomMeasure.dockFootAllButtonsFullyVisible,
+        true,
+        "settled dock-foot fully visible",
+      );
+
       await browserProof.dismissToasts(pPage);
-      await delay(250);
+      await delay(200);
       await pPage.screenshot({
         path: path.join(ctx.evidenceDir, "cp6-phone-200pct-hint-390x700.png"),
         fullPage: false,
       });
       screenshots.push("cp6-phone-200pct-hint-390x700.png");
+
+      // Optional companion screenshot with inner hint scroll moved to bottom to
+      // show internal scrolling leaves dock-foot fixed and visible.
+      let innerScrollScreenshot = null;
+      if (zoomHintMeasure.hasInternalOverflow) {
+        await pElement.evaluate((host) => {
+          const root = host.shadowRoot;
+          const hint = root.querySelector(".hint-slot [data-hint]");
+          if (hint && hint.scrollHeight > hint.clientHeight + 1) hint.scrollTop = hint.scrollHeight;
+        });
+        await delay(120);
+        const scrolledCheck = await measureZoomHintBudget(false);
+        assert.equal(
+          scrolledCheck.dockFootAllButtonsAtOrAboveInnerHeight,
+          true,
+          "dock-foot stays in viewport after inner scroll",
+        );
+        assert.equal(
+          scrolledCheck.dockFootAllButtonsFullyVisible,
+          true,
+          "dock-foot stays fully visible after inner scroll",
+        );
+        await browserProof.dismissToasts(pPage);
+        const name = "cp6-phone-200pct-hint-internal-scroll-390x700.png";
+        await pPage.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
+        screenshots.push(name);
+        innerScrollScreenshot = name;
+        await pElement.evaluate((host) => {
+          const hint = host.shadowRoot.querySelector(".hint-slot [data-hint]");
+          if (hint) hint.scrollTop = 0;
+        });
+      }
 
       // Restore host text size and test expanded-dock Got it dismiss -> story scroller, not keyboard.
       await pPage.evaluate(
@@ -2231,7 +2488,9 @@ export async function runCp6LookMotionHintsProof(ctx) {
           tuckedFocus.innerHeight === 700 &&
           expandedFocus.innerHeight === 700,
         zoom200HintAndProse: zoomHintMeasure,
+        zoom200SettledRecheck: settledZoomMeasure,
         screenshot200: "cp6-phone-200pct-hint-390x700.png",
+        screenshot200InternalScroll: innerScrollScreenshot,
       };
     } finally {
       try {
