@@ -44,8 +44,7 @@ import type {
   CapabilityRuntimeLogger,
   CapabilitySpriteHostLike,
 } from "./host-types.ts";
-import type { OwnerRef } from "../core/art.ts";
-import { knownNpcIdsIn } from "../core/art.ts";
+import { ART_LIMITS, knownNpcIdsIn, type OwnerRef } from "../core/art.ts";
 import { getArtForTurn, getArtOwnerChoices, serveArtAssetFile, type ArtHost } from "./art.ts";
 import { BackupManager } from "./backup.ts";
 import { historyViewFor, type HistoryBusyView } from "./history.ts";
@@ -90,8 +89,33 @@ export { REQUEST_ID_PATTERN };
 export type { RouteResult };
 
 export const PACKAGE_ROUTE_PREFIX = "/api/tavola";
-// Raised to cover worst-case UTF-8 of the field limits (4 bytes per character) plus JSON overhead.
-export const CAMPAIGN_BODY_MAX_BYTES = 32 * 1024;
+// Bounded cap derived from complete schema limits rather than a flat byte guess.
+// JSON.stringify encodes control characters as 6-byte \uXXXX escapes (wider than
+// 4-byte UTF-8 characters), so 6 bytes per code point covers every valid string.
+// It sums every Campaign text field limit plus 70 NPC links with 200-code-point
+// owner ids, then rounds up to a 4 KiB boundary with headroom for save-point names
+// and traits. Result stays well below Engine's request bodyLimit.
+const JSON_ESCAPED_BYTES_PER_CODE_POINT = 6;
+const CAMPAIGN_TEXT_CODE_POINT_BUDGET =
+  CAMPAIGN_LIMITS.titleMax +
+  CAMPAIGN_LIMITS.premiseMax +
+  CAMPAIGN_LIMITS.toneMax +
+  CAMPAIGN_LIMITS.writingDirectionsMax +
+  CAMPAIGN_LIMITS.playerNameMax +
+  CAMPAIGN_LIMITS.playerDescriptionMax +
+  CAMPAIGN_LIMITS.contentBoundariesMax +
+  CAMPAIGN_LIMITS.artDirectionMax +
+  CAMPAIGN_LIMITS.openingPlanMax * 4 +
+  CAMPAIGN_LIMITS.connectionIdMax * 16;
+const NPC_LINKS_MAX_JSON_BYTES =
+  ART_LIMITS.npcLinksMax * (ART_LIMITS.ownerIdMax * JSON_ESCAPED_BYTES_PER_CODE_POINT + 96 + 24) + 4 * 1024;
+export const CAMPAIGN_BODY_MAX_BYTES =
+  Math.ceil(
+    (CAMPAIGN_TEXT_CODE_POINT_BUDGET * JSON_ESCAPED_BYTES_PER_CODE_POINT +
+      NPC_LINKS_MAX_JSON_BYTES +
+      16 * 1024) /
+      4096,
+  ) * 4096;
 export const OPENING_BODY_MAX_BYTES = 16 * 1024;
 export const TURN_BODY_MAX_BYTES = 16 * 1024;
 export const CORRECTION_BODY_MAX_BYTES = 32 * 1024;

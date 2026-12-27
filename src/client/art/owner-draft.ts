@@ -94,6 +94,7 @@ export function buildArtSettingsPatch(
   campaign: CampaignArtFoundationSource,
   revision: number,
   draft: ArtFoundationDraft,
+  explicitIntent?: { npcLinkEdits?: Readonly<Record<string, OwnerRef | null>> },
 ): { patch: Record<string, unknown> & { expectedRevision: number }; changeCount: number } {
   const stored = artFoundationFromCampaign(campaign);
   const patch: Record<string, unknown> & { expectedRevision: number } = { expectedRevision: revision };
@@ -111,12 +112,25 @@ export function buildArtSettingsPatch(
     changeCount += 1;
   }
   const linkChanges: Record<string, OwnerRef | null> = {};
-  const keys = new Set([...Object.keys(stored.npcLinks), ...Object.keys(draft.npcLinks)]);
-  for (const npcId of [...keys].sort()) {
-    const before = stored.npcLinks[npcId] ?? null;
-    const after = draft.npcLinks[npcId] ?? null;
-    if (sameOwnerRef(before, after)) continue;
-    linkChanges[npcId] = after ? { kind: after.kind, id: after.id } : null;
+  if (explicitIntent) {
+    // Explicit per-key user intent only: null is an explicit unlink command from
+    // the player, never inferred from a key missing from a filtered public map.
+    // Untouched keys (including hidden NPC links) are never sent.
+    for (const [npcId, value] of Object.entries(explicitIntent.npcLinkEdits ?? {})) {
+      if (value === null) {
+        linkChanges[npcId] = null;
+      } else if (isValidOwnerRef(value)) {
+        linkChanges[npcId] = { kind: value.kind, id: value.id };
+      }
+    }
+  } else {
+    const keys = new Set([...Object.keys(stored.npcLinks), ...Object.keys(draft.npcLinks)]);
+    for (const npcId of [...keys].sort()) {
+      const before = stored.npcLinks[npcId] ?? null;
+      const after = draft.npcLinks[npcId] ?? null;
+      if (sameOwnerRef(before, after)) continue;
+      linkChanges[npcId] = after ? { kind: after.kind, id: after.id } : null;
+    }
   }
   if (Object.keys(linkChanges).length > 0) {
     patch.npcLinks = linkChanges;
@@ -150,6 +164,7 @@ export function ownerChoiceOptions(
   characters: readonly ArtOwnerChoice[],
   personas: readonly ArtOwnerChoice[],
   current: OwnerRef | null,
+  allLoaded: { characters?: boolean; personas?: boolean } = {},
 ): {
   characters: { value: string; label: string }[];
   personas: { value: string; label: string }[];
@@ -168,12 +183,14 @@ export function ownerChoiceOptions(
     const value = ownerOptionValue(current);
     const present = [...charOptions, ...personaOptions].some((option) => option.value === value);
     if (!present) {
+      const knownAllLoaded =
+        current.kind === "character" ? allLoaded.characters === true : allLoaded.personas === true;
+      const kindLabel = current.kind === "character" ? "Linked character" : "Linked persona";
       extra = {
         value,
-        label:
-          current.kind === "character"
-            ? "Linked character (not on loaded page)"
-            : "Linked persona (not on loaded list)",
+        label: knownAllLoaded
+          ? `${kindLabel} (no longer in your library)`
+          : `${kindLabel} (not in the current list)`,
       };
     }
   }

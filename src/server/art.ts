@@ -91,9 +91,37 @@ export function isEngineImageUrl(value: unknown): value is string {
     return false;
   }
   if (parsed.origin !== "http://tavola.internal") return false;
-  const path = parsed.pathname.toLowerCase();
-  if (path.endsWith(".svg")) return false;
-  return ENGINE_MEDIA_PATH_PATTERNS.some((pattern) => pattern.test(parsed.pathname));
+
+  // Reject encoded path separators outright so decoding once cannot create new
+  // segments after WHATWG dot-segment normalization has already run.
+  if (/%2f|%5c/iu.test(parsed.pathname)) return false;
+
+  // Canonicalize percent-encoding exactly once. Malformed escapes or invalid
+  // UTF-8 byte sequences throw URIError and are refused.
+  let canonicalPath: string;
+  try {
+    canonicalPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    return false;
+  }
+
+  // Policy checks run on the canonical path: no SVG anywhere, no backslash or
+  // control characters, and no empty, "." or ".." segments (encoded dot paths).
+  const lowerCanonical = canonicalPath.toLowerCase();
+  if (lowerCanonical.includes(".svg")) return false;
+  if (canonicalPath.includes("\\") || /[\u0000-\u001F\u007F]/u.test(canonicalPath)) return false;
+  const segments = canonicalPath.split("/");
+  if (
+    segments.some((segment, index) => segment === "." || segment === ".." || (segment === "" && index !== 0))
+  ) {
+    return false;
+  }
+
+  // Route allow-list must hold on both the parsed path and the canonical path.
+  return (
+    ENGINE_MEDIA_PATH_PATTERNS.some((pattern) => pattern.test(parsed.pathname)) &&
+    ENGINE_MEDIA_PATH_PATTERNS.some((pattern) => pattern.test(canonicalPath))
+  );
 }
 
 function avatarPathFromRecord(

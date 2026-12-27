@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ArtPlaceView } from "../../core/art.ts";
+import { OpenBadge } from "./portrait.tsx";
 
 // Featured people-free place painting in a scene heading (r20 wide banner).
 // Opens the clean painting in ArtLightbox on click. If the file fails to load,
@@ -40,6 +41,7 @@ export function SceneArtFeature({
         data-art-image="place"
         onError={() => setFailedState({ url: place.url, failed: true })}
       />
+      <OpenBadge />
     </button>
   );
 }

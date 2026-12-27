@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { ThemePreference, ResolvedTheme } from "../reader/tone.ts";
 import {
   PAINT_HINT_TEXT,
@@ -34,6 +34,8 @@ export interface PortraitLightboxRequest {
   location: string;
   alt: string;
   urls: string[];
+  startUrl?: string | null;
+  failedUrls?: readonly string[];
   figure: boolean;
 }
 
@@ -196,7 +198,7 @@ export function HereNowDrawerBody({
             ariaLabel="View your portrait"
             onOpen={
               onOpenPortrait
-                ? (trigger) =>
+                ? (trigger, shown) =>
                     onOpenPortrait(
                       {
                         key: `player:${turn.id}`,
@@ -204,6 +206,8 @@ export function HereNowDrawerBody({
                         location: turn.scene.location,
                         alt: "Your portrait",
                         urls: playerUrls,
+                        startUrl: shown.url,
+                        failedUrls: shown.failed,
                         figure: true,
                       },
                       trigger,
@@ -219,60 +223,17 @@ export function HereNowDrawerBody({
       {people.length === 0 ? (
         <p className="alone-note">Only you here.</p>
       ) : (
-        people.map((person) => {
-          const personUrls = artEnabled && person.known ? (portraits[person.id]?.urls ?? []) : [];
-          return (
-            <div className="person-block" key={person.id} data-person-id={person.id}>
-              <div className="person-big">
-                {person.known && personUrls.length > 0 ? (
-                  <SpeakerPortrait
-                    urls={personUrls}
-                    alt=""
-                    ariaLabel={`View portrait of ${person.label}`}
-                    onOpen={
-                      onOpenPortrait
-                        ? (trigger) =>
-                            onOpenPortrait(
-                              {
-                                key: `person:${person.id}:${turn.id}`,
-                                title: person.label,
-                                location: turn.scene.location,
-                                alt: `Portrait of ${person.label}`,
-                                urls: personUrls,
-                                figure: true,
-                              },
-                              trigger,
-                            )
-                        : undefined
-                    }
-                  />
-                ) : null}
-                <div>
-                  <h4>{person.label}</h4>
-                  {person.known && person.role ? <span className="person-role">{person.role}</span> : null}
-                  {!person.known ? <span className="not-known">{unknownNote}</span> : null}
-                </div>
-              </div>
-              {person.known && person.appearance ? (
-                <p className="person-summary">{person.appearance}</p>
-              ) : null}
-              {person.notes.length > 0 ? (
-                <ul className="plain-list">
-                  {person.notes.map((note, index) => (
-                    <li key={index}>{note}</li>
-                  ))}
-                </ul>
-              ) : null}
-              <button
-                type="button"
-                className="btn secondary small-btn drawer-inline-btn"
-                onClick={(event) => onOpenPerson(person.id, event.currentTarget)}
-              >
-                Notes about {person.label} →
-              </button>
-            </div>
-          );
-        })
+        people.map((person) => (
+          <HereNowPersonBlock
+            key={person.id}
+            turn={turn}
+            person={person}
+            unknownNote={unknownNote}
+            personUrls={artEnabled && person.known ? (portraits[person.id]?.urls ?? []) : []}
+            onOpenPerson={onOpenPerson}
+            onOpenPortrait={onOpenPortrait}
+          />
+        ))
       )}
 
       {turn.hereNow.quests.map((quest) => (
@@ -332,6 +293,78 @@ export function HereNowDrawerBody({
   );
 }
 
+function HereNowPersonBlock({
+  turn,
+  person,
+  unknownNote,
+  personUrls,
+  onOpenPerson,
+  onOpenPortrait,
+}: {
+  turn: ReaderTurnView;
+  person: PersonRow;
+  unknownNote: string;
+  personUrls: string[];
+  onOpenPerson: (personId: string, trigger: HTMLButtonElement) => void;
+  onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
+}) {
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  return (
+    <div className="person-block" data-person-id={person.id}>
+      <div className="person-big">
+        {person.known && personUrls.length > 0 ? (
+          <SpeakerPortrait
+            urls={personUrls}
+            alt=""
+            ariaLabel={`View portrait of ${person.label}`}
+            focusFallbackRef={headingRef}
+            onOpen={
+              onOpenPortrait
+                ? (trigger, shown) =>
+                    onOpenPortrait(
+                      {
+                        key: `person:${person.id}:${turn.id}`,
+                        title: person.label,
+                        location: turn.scene.location,
+                        alt: `Portrait of ${person.label}`,
+                        urls: personUrls,
+                        startUrl: shown.url,
+                        failedUrls: shown.failed,
+                        figure: true,
+                      },
+                      trigger,
+                    )
+                : undefined
+            }
+          />
+        ) : null}
+        <div>
+          <h4 ref={headingRef} tabIndex={-1}>
+            {person.label}
+          </h4>
+          {person.known && person.role ? <span className="person-role">{person.role}</span> : null}
+          {!person.known ? <span className="not-known">{unknownNote}</span> : null}
+        </div>
+      </div>
+      {person.known && person.appearance ? <p className="person-summary">{person.appearance}</p> : null}
+      {person.notes.length > 0 ? (
+        <ul className="plain-list">
+          {person.notes.map((note, index) => (
+            <li key={index}>{note}</li>
+          ))}
+        </ul>
+      ) : null}
+      <button
+        type="button"
+        className="btn secondary small-btn drawer-inline-btn"
+        onClick={(event) => onOpenPerson(person.id, event.currentTarget)}
+      >
+        Notes about {person.label} →
+      </button>
+    </div>
+  );
+}
+
 export function PersonDrawerBody({
   turn,
   person,
@@ -357,6 +390,7 @@ export function PersonDrawerBody({
   const othersHere = turn.hereNow.people.filter((entry) => entry.id !== personId);
   const notes = person?.notes ?? [];
   const personUrls = artEnabled && known ? (portraits[personId]?.urls ?? []) : [];
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   return (
     <div
@@ -377,9 +411,10 @@ export function PersonDrawerBody({
             urls={personUrls}
             alt=""
             ariaLabel={`View portrait of ${label}`}
+            focusFallbackRef={headingRef}
             onOpen={
               onOpenPortrait
-                ? (trigger) =>
+                ? (trigger, shown) =>
                     onOpenPortrait(
                       {
                         key: `person:${personId}:${turn.id}`,
@@ -387,6 +422,8 @@ export function PersonDrawerBody({
                         location: turn.scene.location,
                         alt: `Portrait of ${label}`,
                         urls: personUrls,
+                        startUrl: shown.url,
+                        failedUrls: shown.failed,
                         figure: true,
                       },
                       trigger,
@@ -396,7 +433,9 @@ export function PersonDrawerBody({
           />
         ) : null}
         <div>
-          <h4>{label}</h4>
+          <h4 ref={headingRef} tabIndex={-1}>
+            {label}
+          </h4>
           {known && person?.role ? <span className="person-role">{person.role}</span> : null}
           {!known ? <span className="not-known">{unknownNote}</span> : null}
         </div>

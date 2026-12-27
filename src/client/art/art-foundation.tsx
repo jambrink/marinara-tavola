@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   patchCampaign,
   getArtOwners,
@@ -128,6 +128,7 @@ function OwnerLinkSelect({
   disabled,
   characters,
   personas,
+  allLoaded,
 }: {
   id: string;
   label: string;
@@ -137,8 +138,9 @@ function OwnerLinkSelect({
   disabled?: boolean;
   characters: readonly ArtOwnerChoice[];
   personas: readonly ArtOwnerChoice[];
+  allLoaded?: { characters?: boolean; personas?: boolean };
 }) {
-  const options = ownerChoiceOptions(characters, personas, value);
+  const options = ownerChoiceOptions(characters, personas, value, allLoaded);
   return (
     <div className="tavola-field">
       <label htmlFor={id}>{label}</label>
@@ -178,6 +180,7 @@ export function ArtFoundationFields({
   disabled = false,
   showNpcLinks,
   introducedNpcs = [],
+  onNpcLinkIntent,
   capabilityProps,
 }: {
   idPrefix: string;
@@ -187,6 +190,7 @@ export function ArtFoundationFields({
   disabled?: boolean;
   showNpcLinks: boolean;
   introducedNpcs?: readonly { id: string; label: string }[];
+  onNpcLinkIntent?: (npcId: string, owner: OwnerRef | null) => void;
   capabilityProps: TavolaCapabilityProps;
 }) {
   const pickConnection = capabilityProps.ui?.pickConnection;
@@ -196,6 +200,11 @@ export function ArtFoundationFields({
   const directionLength = artDirectionLength(value);
   const directionOver = artFoundationOverLimit(value);
   const controlsDisabled = disabled || picking;
+  const choicesReady = !choices.loading && !choices.error;
+  const allOwnersLoaded = {
+    characters: choicesReady && !choices.charactersHasMore,
+    personas: choicesReady,
+  };
 
   const chooseImageConnection = async () => {
     if (typeof pickConnection !== "function" || controlsDisabled) return;
@@ -225,6 +234,7 @@ export function ArtFoundationFields({
     if (owner) npcLinks[npcId] = owner;
     else delete npcLinks[npcId];
     onChange({ ...value, npcLinks });
+    onNpcLinkIntent?.(npcId, owner);
   };
 
   return (
@@ -334,6 +344,7 @@ export function ArtFoundationFields({
         disabled={disabled || choices.loading}
         characters={choices.characters}
         personas={choices.personas}
+        allLoaded={allOwnersLoaded}
       />
 
       {showNpcLinks ? (
@@ -359,6 +370,7 @@ export function ArtFoundationFields({
                   disabled={disabled || choices.loading}
                   characters={choices.characters}
                   personas={choices.personas}
+                  allLoaded={allOwnersLoaded}
                 />
               </div>
             ))
@@ -405,14 +417,26 @@ export function ArtFoundationSettingsCard({
   onAnnounce: (message: string) => void;
 }) {
   const [draft, setDraft] = useState<ArtFoundationDraft>(() => artFoundationFromCampaign(campaign));
+  // Explicit per-key NPC link edits since last saved/discarded state. Survives a
+  // dirty head move or correction that changes which NPCs public links show.
+  const [npcLinkEdits, setNpcLinkEdits] = useState<Record<string, OwnerRef | null>>({});
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<MappedError | null>(null);
   const [conflictText, setConflictText] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Live refs and edit sequence keep async saves and passive effects from
+  // overwriting edits made after a request started or before an effect ran.
+  const dirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  const editSeqRef = useRef(0);
 
   useEffect(() => {
+    dirtyRef.current = false;
+    savingRef.current = false;
+    editSeqRef.current += 1;
     setDraft(artFoundationFromCampaign(campaign));
+    setNpcLinkEdits({});
     setDirty(false);
     setSaveError(null);
     setConflictText(null);
@@ -422,14 +446,17 @@ export function ArtFoundationSettingsCard({
   }, [campaign.id]);
 
   useEffect(() => {
-    if (!dirty && !saving) {
+    if (!dirtyRef.current && !savingRef.current) {
       setDraft(artFoundationFromCampaign(campaign));
+      setNpcLinkEdits({});
     }
     // Sync external updates only while the player has no unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [campaign]);
 
   const update = (next: ArtFoundationDraft) => {
+    dirtyRef.current = true;
+    editSeqRef.current += 1;
     setDraft(next);
     setDirty(true);
     setSaveError(null);
@@ -441,25 +468,37 @@ export function ArtFoundationSettingsCard({
   const busy = saving || overLimit;
 
   const save = async () => {
-    if (saving || overLimit) return;
+    if (savingRef.current || overLimit) return;
+    const seqAtStart = editSeqRef.current;
     setSaveError(null);
     setConflictText(null);
     setNotice(null);
-    const { patch, changeCount } = buildArtSettingsPatch(campaign, revision, draft);
+    const { patch, changeCount } = buildArtSettingsPatch(campaign, revision, draft, { npcLinkEdits });
     if (changeCount === 0) {
-      setDirty(false);
+      if (editSeqRef.current === seqAtStart) {
+        dirtyRef.current = false;
+        setDirty(false);
+      }
       setNotice("No changes to save.");
       onAnnounce("No art changes to save.");
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       const response = await patchCampaign(campaign.id, patch);
       onCampaignUpdated(response);
-      setDraft(artFoundationFromCampaign(response.campaign));
-      setDirty(false);
-      setNotice("Art settings and links saved.");
-      onAnnounce("Art settings and links saved.");
+      if (editSeqRef.current === seqAtStart) {
+        setDraft(artFoundationFromCampaign(response.campaign));
+        setNpcLinkEdits({});
+        dirtyRef.current = false;
+        setDirty(false);
+        setNotice("Art settings and links saved.");
+        onAnnounce("Art settings and links saved.");
+      } else {
+        setNotice("Saved earlier changes. Newer edits are still unsaved.");
+        onAnnounce("Earlier art changes saved. Newer art edits are still unsaved.");
+      }
     } catch (error: unknown) {
       const mapped = toMappedError(error);
       if (mapped.kind === "conflict") {
@@ -481,13 +520,17 @@ export function ArtFoundationSettingsCard({
         onAnnounce("Art settings were not saved.");
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   const discard = () => {
-    if (saving) return;
+    if (savingRef.current) return;
+    editSeqRef.current += 1;
+    dirtyRef.current = false;
     setDraft(artFoundationFromCampaign(campaign));
+    setNpcLinkEdits({});
     setDirty(false);
     setSaveError(null);
     setConflictText(null);
@@ -502,9 +545,9 @@ export function ArtFoundationSettingsCard({
       data-testid="settings-art-card"
     >
       <h4 id="tavola-settings-art-heading">Art and portraits</h4>
-      <p className="tavola-muted">
-        Portraits come from linked characters and personas, or from art you choose for a campaign. Settings
-        here apply to this campaign on every device.
+      <p className="tavola-muted" data-testid="settings-art-intro-copy">
+        Portraits come from linked characters and personas. Settings here apply to this campaign on every
+        device.
       </p>
       {conflictText ? (
         <div className="tavola-notice tavola-conflict" data-testid="settings-art-conflict">
@@ -528,6 +571,9 @@ export function ArtFoundationSettingsCard({
         disabled={saving}
         showNpcLinks
         introducedNpcs={introducedNpcs}
+        onNpcLinkIntent={(npcId, owner) => {
+          setNpcLinkEdits((previous) => ({ ...previous, [npcId]: owner }));
+        }}
         capabilityProps={capabilityProps}
       />
       <div className="tavola-actions">

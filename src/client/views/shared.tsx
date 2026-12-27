@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { SpeakerFace } from "../art/portrait.tsx";
 import { segmentParagraphQuotes } from "../reader/prose-segments.ts";
 import { exportCampaignBackup, getConnection, toMappedError, type ConnectionModelResponse } from "../api.ts";
 import {
@@ -290,19 +291,21 @@ export interface StoryProseSpeakerLabels {
   onCorrect: (q: number, speaker: string) => void;
 }
 
-// Story prose with optional quiet inline speaker labels. With no labels the
-// DOM is byte-for-byte the unlabelled structure. With labels, the prose text
-// and italics stay identical and only label and correction elements are added
+// Story prose with optional quiet inline speaker labels and optional
+// decorative speaker faces. With no labels and no faces the DOM is byte-for-byte
+// the unlabelled structure. With labels, the prose text and italics stay
+// identical and only label, optional face, and correction elements are added
 // immediately after each labelled quote's closing quote, inside the same
-// paragraph. Labels never split beats, never use cards, portraits, or
-// identifying colors, and the code-owned Say echo above this component stays
-// untouched.
+// paragraph. Labels never split beats or use cards or identifying colors, faces
+// are aria-hidden and render only for supplied candidate URLs, and the
+// code-owned Say echo above this component stays untouched.
 export function StoryProse({
   prose,
   testId,
   speakerLabels,
   colorQuotes = false,
   staticLabels = null,
+  speakerFaceUrls = null,
   afterParagraph,
 }: {
   prose: string;
@@ -310,6 +313,7 @@ export function StoryProse({
   speakerLabels?: StoryProseSpeakerLabels | null;
   colorQuotes?: boolean;
   staticLabels?: readonly { q: number; label: string }[] | null;
+  speakerFaceUrls?: Readonly<Record<number, readonly string[]>> | null;
   afterParagraph?: ((index: number) => ReactNode) | undefined;
 }) {
   const [openQ, setOpenQ] = useState<number | null>(null);
@@ -386,6 +390,9 @@ export function StoryProse({
                   {piece.labelAfterQ !== null && staticByQ.has(piece.labelAfterQ) ? (
                     <>
                       {" "}
+                      {speakerFaceUrls ? (
+                        <SpeakerFace urls={speakerFaceUrls[piece.labelAfterQ]} q={piece.labelAfterQ} />
+                      ) : null}
                       <span className="tavola-speaker-static">{staticByQ.get(piece.labelAfterQ)}</span>
                     </>
                   ) : null}
@@ -411,6 +418,7 @@ export function StoryProse({
     return (
       <span className="tavola-speaker-label-wrap">
         {" "}
+        {speakerFaceUrls ? <SpeakerFace urls={speakerFaceUrls[q]} q={q} /> : null}
         <button
           type="button"
           className="tavola-speaker-label"

@@ -40,10 +40,24 @@ import { canonicalJson } from "../src/core/canonical.ts";
 import { isEngineImageUrl, serveArtAssetFile } from "../src/server/art.ts";
 import { parseCampaignArtView, parseArtOwnersView } from "../src/client/api.ts";
 import {
+  artFetchTurnIds,
+  focusLostAfterTriggerUnmount,
+  lightboxStartingFailedUrls,
   nextAvailableImageUrl,
   normalizeImageCandidates,
+  portraitTriggerTabIndex,
   recordFailedImageUrl,
 } from "../src/client/art/image-candidates.ts";
+import { speakerFacePersonId, speakerFaceUrlsByQuote } from "../src/client/art/speaker-face.ts";
+import { publicSpeakerLabelText } from "../src/core/speaker-labels.ts";
+import {
+  aliasArtViewsToDisplayIds,
+  artSourceTurnIdForRow,
+  buildTurnArtPlan,
+  correctionArtBindingFor,
+} from "../src/client/art/turn-art-source.ts";
+import { CAMPAIGN_BODY_MAX_BYTES } from "../src/server/service.ts";
+import { jsonByteLength } from "../src/server/http.ts";
 import {
   artFoundationFromCampaign,
   artFoundationOverLimit,
@@ -61,7 +75,6 @@ import {
   previewEngineImage,
 } from "../src/client/art/engine-image.ts";
 import { makeTestPng } from "../scripts/lib/png-fixture.mjs";
-import { artFetchTurnIds } from "../src/client/art/image-candidates.ts";
 import { sha256 } from "./hash.mjs";
 
 const NOW = "2026-12-27T00:00:00.000Z";
@@ -710,6 +723,202 @@ test("artFetchTurnIds requests only stored Tavola Turn ids and deduplicates them
   assert.deepEqual(artFetchTurnIds([TURN_A, bareUuid, "npc:1", "", TURN_A, TURN_B]), [TURN_A, TURN_B]);
 });
 
+test("speakerFacePersonId and speakerFaceUrlsByQuote resolve known same-Turn people only and never unknown labels", () => {
+  const people = [
+    { id: "npc:1", known: true, name: "Nerissa Vale", label: "Nerissa Vale" },
+    { id: "npc:2", known: true, name: "Bram Ostrin", label: "Bram Ostrin" },
+    { id: "npc:3", known: false, label: "Unknown watcher" },
+    { id: "npc:4", known: true, name: "Twin", label: "Twin" },
+    { id: "npc:5", known: true, name: "Twin", label: "Twin" },
+  ];
+  assert.equal(speakerFacePersonId("Nerissa Vale", people), "npc:1");
+  assert.equal(speakerFacePersonId("You", people), "player");
+  assert.equal(speakerFacePersonId("Not sure", people), null);
+  assert.equal(speakerFacePersonId("Not spoken", people), null);
+  assert.equal(speakerFacePersonId("Unknown watcher", people), null, "unknown label never resolves a person");
+  assert.equal(speakerFacePersonId("Twin", people), null, "ambiguous duplicate names resolve no face");
+  assert.equal(speakerFacePersonId("", people), null);
+  assert.equal(speakerFacePersonId(null, people), null);
+
+  // Even if someone tried to pass a hidden id or raw token, it is not a label and resolves nothing.
+  assert.equal(speakerFacePersonId("npc:3", people), null);
+  // End-to-end label mask chain: raw hidden speaker token -> public "Not sure" label -> no face and no name leak.
+  const npcsForMask = [
+    { id: "npc:1", name: "Nerissa Vale", knownToPlayer: true },
+    { id: "npc:3", name: "Hooded Secret Name", knownToPlayer: false },
+  ];
+  const maskedHiddenLabel = publicSpeakerLabelText("npc:npc3", npcsForMask);
+  assert.equal(publicSpeakerLabelText("npc:3", npcsForMask), "Not sure");
+  assert.equal(maskedHiddenLabel, "Not sure");
+  const maskedPeople = [
+    { id: "npc:1", known: true, name: "Nerissa Vale", label: "Nerissa Vale" },
+    { id: "npc:3", known: false, label: "Unknown watcher" },
+  ];
+  assert.equal(speakerFacePersonId(maskedHiddenLabel, maskedPeople), null);
+  assert.deepEqual(
+    speakerFaceUrlsByQuote(
+      [{ q: 1, label: maskedHiddenLabel }],
+      maskedPeople,
+      { "npc:3": { urls: ["/api/avatars/file/secret.png"] } },
+      true,
+    ),
+    {},
+  );
+
+  const portraits = {
+    player: { urls: ["/api/avatars/file/player.png"] },
+    "npc:1": { urls: ["/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"] },
+    "npc:2": { urls: [] },
+    "npc:3": { urls: ["/api/avatars/file/should-never-be-used.png"] },
+  };
+  const quotes = [
+    { q: 1, label: "Nerissa Vale" },
+    { q: 2, label: "You" },
+    { q: 3, label: "Not sure" },
+    { q: 4, label: "Bram Ostrin" },
+    { q: 5, label: "Unknown watcher" },
+    { q: 6, label: "Not spoken" },
+  ];
+  assert.deepEqual(speakerFaceUrlsByQuote(quotes, people, portraits, true), {
+    1: ["/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"],
+    2: ["/api/avatars/file/player.png"],
+  });
+  assert.deepEqual(
+    speakerFaceUrlsByQuote(quotes, people, portraits, false),
+    {},
+    "Art Off produces zero speaker face URLs",
+  );
+  assert.deepEqual(speakerFaceUrlsByQuote(quotes, people, undefined, true), {});
+  // Only relative non-protocol-relative URLs pass normalization.
+  assert.deepEqual(
+    speakerFaceUrlsByQuote(
+      [{ q: 1, label: "Nerissa Vale" }],
+      people,
+      { "npc:1": { urls: ["https://evil.invalid/x.png", "//cdn.invalid/x.png", "/ok.png"] } },
+      true,
+    ),
+    { 1: ["/ok.png"] },
+  );
+});
+
+test("lightboxStartingFailedUrls starts lightbox on trigger active candidate and falls back honestly", () => {
+  const candidates = ["/art/sprite.png", "/art/avatar.png"];
+  // Trigger failed sprite and is showing avatar:
+  const failedOnTrigger = recordFailedImageUrl([], candidates[0], candidates.length);
+  const activeOnTrigger = nextAvailableImageUrl(candidates, failedOnTrigger);
+  assert.equal(activeOnTrigger, "/art/avatar.png");
+
+  const lbStartFailed = lightboxStartingFailedUrls(candidates, activeOnTrigger, failedOnTrigger);
+  assert.equal(
+    nextAvailableImageUrl(candidates, lbStartFailed),
+    "/art/avatar.png",
+    "lightbox starts on avatar, not dead sprite",
+  );
+  // If avatar also fails in the lightbox, remaining candidates reach no-image fallback (null -> Image unavailable line).
+  const lbAfterAvatarError = recordFailedImageUrl(lbStartFailed, "/art/avatar.png", candidates.length);
+  assert.equal(nextAvailableImageUrl(candidates, lbAfterAvatarError), null);
+
+  // Default start with no startUrl and no failed list uses first candidate.
+  assert.deepEqual(lightboxStartingFailedUrls(candidates, null, null), []);
+  assert.equal(nextAvailableImageUrl(candidates, lightboxStartingFailedUrls(candidates)), "/art/sprite.png");
+  // Unknown startUrl keeps explicit failed list.
+  assert.deepEqual(lightboxStartingFailedUrls(candidates, "/other.png", ["/art/sprite.png"]), [
+    "/art/sprite.png",
+  ]);
+});
+
+test("portrait trigger tab order and unmount focus fallback helpers keep focus inside the drawer", () => {
+  assert.equal(portraitTriggerTabIndex(false), -1);
+  assert.equal(portraitTriggerTabIndex(false, 0), -1, "never tabbable before image load");
+  assert.equal(portraitTriggerTabIndex(true), 0);
+  assert.equal(portraitTriggerTabIndex(true, -1), -1);
+
+  const host = { host: true };
+  const body = { body: true };
+  const other = { other: true };
+  assert.equal(focusLostAfterTriggerUnmount({ shadowActive: null, documentActive: body, body, host }), true);
+  assert.equal(focusLostAfterTriggerUnmount({ shadowActive: null, documentActive: null, body, host }), true);
+  assert.equal(
+    focusLostAfterTriggerUnmount({ shadowActive: other, documentActive: body, body, host }),
+    false,
+    "deliberate focus move to another element in shadow root never overridden",
+  );
+  assert.equal(
+    focusLostAfterTriggerUnmount({ shadowActive: null, documentActive: other, body, host }),
+    false,
+    "focus outside host never stolen",
+  );
+});
+
+test("honest copy, lightbox fallback wiring, non-tabbable portrait focus, and r20 badge/size source pins", () => {
+  const foundation = readFileSync(new URL("../src/client/art/art-foundation.tsx", import.meta.url), "utf8");
+  assert.equal(
+    foundation.includes("art you choose"),
+    false,
+    "Settings never promises an art picker that is absent",
+  );
+  assert.equal(foundation.includes('data-testid="settings-art-intro-copy"'), true);
+
+  const ownerDraftSource = readFileSync(new URL("../src/client/art/owner-draft.ts", import.meta.url), "utf8");
+  assert.equal(ownerDraftSource.includes("not on loaded page"), false);
+  assert.equal(ownerDraftSource.includes("not on loaded list"), false);
+
+  const lightboxSource = readFileSync(new URL("../src/client/art/art-lightbox.tsx", import.meta.url), "utf8");
+  assert.ok(lightboxSource.includes("lightboxStartingFailedUrls"));
+  assert.ok(lightboxSource.includes("art-lightbox-missing"), "lightbox keeps honest no-image fallback text");
+
+  const portraitSource = readFileSync(new URL("../src/client/art/portrait.tsx", import.meta.url), "utf8");
+  assert.ok(portraitSource.includes("portraitTriggerTabIndex(isLoaded, tabIndex)"));
+  assert.ok(portraitSource.includes("focusFallbackRef"));
+  assert.ok(portraitSource.includes('data-image-loaded={isLoaded ? "true" : "false"}'));
+  assert.ok(portraitSource.includes('<span className="voice-face" aria-hidden="true" tabIndex={-1}'));
+  assert.ok(portraitSource.includes('className="art-open-badge" aria-hidden="true"'));
+
+  const sceneSource = readFileSync(new URL("../src/client/art/scene-art.tsx", import.meta.url), "utf8");
+  assert.ok(sceneSource.includes("<OpenBadge />"), "scene painting carries open badge");
+
+  const stylesSource = readFileSync(new URL("../src/client/play-styles.ts", import.meta.url), "utf8");
+  assert.ok(
+    stylesSource.includes(".play-ui .who-row .avatar { width: 60px; height: 60px; border-radius: 50%; }"),
+  );
+  assert.equal(stylesSource.includes(".play-ui .who-row .avatar { width: 40px; height: 50px;"), false);
+  assert.ok(stylesSource.includes('.play-ui[data-art="off"] .art-open-badge'));
+  assert.ok(stylesSource.includes('.play-ui[data-art="off"] .voice-face'));
+
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.ok(readerSource.includes("speakerFaceUrlsByQuote("));
+  assert.ok(readerSource.includes("speakerFaceUrls={speakerFaceUrls}"));
+});
+
+test("component wiring pins separate art-source IDs and explicit NPC link intent map", () => {
+  const reader = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.ok(reader.includes("correctionArtBindingFor("));
+  assert.ok(reader.includes("buildTurnArtPlan("));
+  assert.ok(reader.includes("useTurnArt(campaignId, artPlan.fetchTurnIds, artEnabled, detail.revision)"));
+  assert.ok(reader.includes("aliasArtViewsToDisplayIds(artPlan.rows, fetchedArtBySource)"));
+  assert.ok(
+    reader.includes("portraits={drawerArtView(turn, true)?.portraits ?? {}}"),
+    "Person drawer reads drawerArtView art source",
+  );
+
+  const foundation = readFileSync(new URL("../src/client/art/art-foundation.tsx", import.meta.url), "utf8");
+  assert.ok(foundation.includes("const [npcLinkEdits, setNpcLinkEdits]"));
+  assert.ok(foundation.includes("buildArtSettingsPatch(campaign, revision, draft, { npcLinkEdits })"));
+  assert.ok(foundation.includes("onNpcLinkIntent={(npcId, owner) => {"));
+  assert.ok(foundation.includes("if (!dirtyRef.current && !savingRef.current) {"));
+  assert.ok(
+    foundation.includes("editSeqRef.current === seqAtStart"),
+    "in-flight save never clobbers newer edits",
+  );
+  const cleanEffectIdx = foundation.indexOf("if (!dirtyRef.current && !savingRef.current) {");
+  const cleanResetIdx = foundation.indexOf("setNpcLinkEdits({});", cleanEffectIdx);
+  const nextEffectIdx = foundation.indexOf("}, [campaign]);", cleanEffectIdx);
+  assert.ok(
+    cleanEffectIdx > 0 && cleanResetIdx > cleanEffectIdx && cleanResetIdx < nextEffectIdx,
+    "intent map cleared only when clean",
+  );
+});
+
 test("client image-error fallback walks ordered URLs then no image and never leaves failed URLs", () => {
   const urls = normalizeImageCandidates(
     ["/api/tavola/a", "/api/a", "/api/tavola/a", null, "//evil"],
@@ -823,10 +1032,222 @@ test("owner-draft helpers build clean create/setup/settings patches and owner op
   });
   assert.equal(opts.characters.length, 1);
   assert.equal(opts.personas.length, 1);
-  assert.ok(opts.extra && opts.extra.label.includes("not on loaded page"));
+  assert.equal(opts.extra?.label, "Linked character (not in the current list)");
+  assert.equal(opts.extra?.label.includes("not on loaded page"), false);
+
+  const partialChar = ownerChoiceOptions(
+    [],
+    [],
+    { kind: "character", id: "c-missing" },
+    { characters: false },
+  );
+  assert.equal(partialChar.extra?.label, "Linked character (not in the current list)");
+  const allChar = ownerChoiceOptions([], [], { kind: "character", id: "c-missing" }, { characters: true });
+  assert.equal(allChar.extra?.label, "Linked character (no longer in your library)");
+  const missingPersona = ownerChoiceOptions([], [], { kind: "persona", id: "p-missing" }, { personas: true });
+  assert.equal(missingPersona.extra?.label, "Linked persona (no longer in your library)");
+  const loadingPersona = ownerChoiceOptions(
+    [],
+    [],
+    { kind: "persona", id: "p-missing" },
+    { personas: false },
+  );
+  assert.equal(loadingPersona.extra?.label, "Linked persona (not in the current list)");
 });
 
 // ---------- deterministic engine-image gateway seam ----------
+
+test("buildArtSettingsPatch explicit NPC link intent survives filtered maps and never infers deletes", () => {
+  const storedOwner = { kind: "character", id: "char-warden" };
+  const npcOwnerB = { kind: "persona", id: "persona-b" };
+  // Edit started while npc:1 was introduced; user staged unlink of npc:1.
+  const draftAfterUnlink = {
+    imageConnectionId: null,
+    artDirection: "keep my art direction",
+    playerOwner: null,
+    npcLinks: {},
+  };
+  // While dirty, head moved or a correction hid npc:1: latest public campaign omits npc:1 too.
+  const latestFilteredCampaign = {
+    npcLinks: {},
+    imageConnectionId: null,
+    artDirection: "keep my art direction",
+    playerOwner: null,
+  };
+  const { patch, changeCount } = buildArtSettingsPatch(latestFilteredCampaign, 17, draftAfterUnlink, {
+    npcLinkEdits: { "npc:1": null },
+  });
+  assert.deepEqual(patch, { expectedRevision: 17, npcLinks: { "npc:1": null } });
+  assert.equal(changeCount, 1);
+  void storedOwner;
+
+  // Untouched link keys are never sent, even when draft.npcLinks differs from stored due to filtering:
+  // hidden NPC links are never inferred and never deleted.
+  const untouched = buildArtSettingsPatch(latestFilteredCampaign, 18, draftAfterUnlink, { npcLinkEdits: {} });
+  assert.equal("npcLinks" in untouched.patch, false, "no explicit link intent sends no npcLinks patch");
+  assert.equal(untouched.changeCount, 0);
+
+  // Explicit link addition for a key filtered out of latest public map still submits the chosen owner.
+  const addWhileDirty = buildArtSettingsPatch(latestFilteredCampaign, 19, draftAfterUnlink, {
+    npcLinkEdits: { "npc:3": npcOwnerB },
+  });
+  assert.deepEqual(addWhileDirty.patch.npcLinks, { "npc:3": { kind: "persona", id: npcOwnerB.id } });
+
+  // Explicit unlink + explicit link merge per key against latest revision, never touching other keys.
+  const mixed = buildArtSettingsPatch(
+    { ...latestFilteredCampaign, npcLinks: { "npc:1": { kind: "character", id: "char-other" } } },
+    20,
+    draftAfterUnlink,
+    { npcLinkEdits: { "npc:1": null, "npc:3": npcOwnerB } },
+  );
+  assert.deepEqual(mixed.patch.npcLinks, { "npc:1": null, "npc:3": npcOwnerB });
+  assert.equal("npc:2" in mixed.patch.npcLinks, false);
+});
+
+test("turn-art-source separates correction art-source Turn ID from base display Turn ID and aliases views", () => {
+  const baseScene = { location: "Dock" };
+  const baseHere = { people: [] };
+  const corrScene = { location: "Dock" };
+  const corrHere = { people: [{ id: "npc:2", known: true }] };
+  const baseTurn = { id: TURN_A, scene: baseScene, hereNow: baseHere };
+  const corrTurn = { id: TURN_B, scene: corrScene, hereNow: corrHere };
+
+  assert.equal(
+    correctionArtBindingFor({
+      isLiveView: true,
+      latestBaseTurn: baseTurn,
+      headKind: "act",
+      liveCurrentTurn: corrTurn,
+    }),
+    null,
+  );
+  assert.equal(
+    correctionArtBindingFor({
+      isLiveView: false,
+      latestBaseTurn: baseTurn,
+      headKind: "correction",
+      liveCurrentTurn: corrTurn,
+    }),
+    null,
+  );
+  assert.equal(
+    correctionArtBindingFor({
+      isLiveView: true,
+      latestBaseTurn: baseTurn,
+      headKind: "correction",
+      liveCurrentTurn: { ...baseTurn },
+    }),
+    null,
+    "no projection change -> no correction binding",
+  );
+
+  const binding = correctionArtBindingFor({
+    isLiveView: true,
+    latestBaseTurn: baseTurn,
+    headKind: "correction",
+    liveCurrentTurn: corrTurn,
+  });
+  assert.deepEqual(binding, { projectedBaseTurnId: TURN_A, correctionHeadTurnId: TURN_B });
+
+  // Stream raw base row uses its own Turn ID; projected row with base display ID uses correction head art source.
+  assert.equal(artSourceTurnIdForRow({ turnId: TURN_A, usesCorrectionProjection: false, binding }), TURN_A);
+  assert.equal(artSourceTurnIdForRow({ turnId: TURN_A, usesCorrectionProjection: true, binding }), TURN_B);
+  assert.equal(artSourceTurnIdForRow({ turnId: TURN_B, usesCorrectionProjection: true, binding }), TURN_B);
+
+  // Projected display row plan aliases correction art view under base display ID.
+  const projectedPlan = buildTurnArtPlan([{ turnId: TURN_A, usesCorrectionProjection: true }], binding);
+  assert.deepEqual(projectedPlan.fetchTurnIds, [TURN_B]);
+  const baseView = { turnId: TURN_A, placeKey: "dock", place: null, portraits: {} };
+  const corrView = {
+    turnId: TURN_B,
+    placeKey: "dock",
+    place: null,
+    portraits: { "npc:2": { source: "assignment", urls: ["/api/tavola/campaigns/c/art/a"] } },
+  };
+  const aliased = aliasArtViewsToDisplayIds(projectedPlan.rows, { [TURN_A]: baseView, [TURN_B]: corrView });
+  assert.equal(
+    aliased[TURN_A],
+    corrView,
+    "base display ID aliases to correction-head art view, never unprojected base view",
+  );
+  assert.equal(aliased[TURN_A].portraits["npc:2"].source, "assignment");
+  assert.equal(aliased[TURN_B], undefined);
+
+  // Mixed page plan fetches both base (for unprojected stream rows) and correction (for projected rows) once.
+  const mixedPlan = buildTurnArtPlan(
+    [
+      { turnId: TURN_A, usesCorrectionProjection: false },
+      { turnId: TURN_A, usesCorrectionProjection: true },
+      { turnId: TURN_B, usesCorrectionProjection: true },
+    ],
+    binding,
+  );
+  assert.deepEqual(mixedPlan.fetchTurnIds.sort(), [TURN_A, TURN_B].sort());
+});
+
+test("Campaign body byte cap covers complete schema Unicode worst case and stays bounded", () => {
+  assert.ok(CAMPAIGN_BODY_MAX_BYTES % 4096 === 0, "cap rounded to 4 KiB blocks");
+  assert.ok(CAMPAIGN_BODY_MAX_BYTES >= 160 * 1024, "cap fits max NPC link Unicode patch");
+  assert.ok(
+    CAMPAIGN_BODY_MAX_BYTES < 512 * 1024,
+    "cap remains bounded and small relative to Engine body limit",
+  );
+
+  const maxEmojiLinks = {};
+  for (let i = 1; i <= ART_LIMITS.npcLinksMax; i += 1) {
+    maxEmojiLinks[`npc:${i}`] = { kind: "character", id: "\u{1F600}".repeat(ART_LIMITS.ownerIdMax) };
+  }
+  const emojiBody = {
+    expectedRevision: 7,
+    npcLinks: maxEmojiLinks,
+    artDirection: "\u0001".repeat(ART_LIMITS.artDirectionMax),
+  };
+  const emojiBytes = jsonByteLength(emojiBody);
+  assert.ok(emojiBytes > 32 * 1024, "worst-case UTF-8 NPC links exceed old 32 KiB cap");
+  assert.ok(emojiBytes <= CAMPAIGN_BODY_MAX_BYTES, "worst-case UTF-8 NPC links fit new cap");
+
+  const maxEscapedLinks = {};
+  for (let i = 1; i <= ART_LIMITS.npcLinksMax; i += 1) {
+    maxEscapedLinks[`npc:${i}`] = { kind: "persona", id: "\u0001".repeat(ART_LIMITS.ownerIdMax) };
+  }
+  const escapedBytes = jsonByteLength({ expectedRevision: 7, npcLinks: maxEscapedLinks });
+  assert.ok(escapedBytes > 80 * 1024 && escapedBytes <= CAMPAIGN_BODY_MAX_BYTES);
+});
+
+test("isEngineImageUrl canonicalizes once and rejects encoded SVG, dot, slash, backslash, and malformed escapes", () => {
+  for (const ok of [
+    "/api/avatars/file/char.png",
+    "/api/sprites/owner/file/neutral.webp?v=2",
+    "/api/avatars/npc/npc1/neutral.png",
+    "/api/global-gallery/file/pic.jpg",
+  ]) {
+    assert.equal(isEngineImageUrl(ok), true, ok);
+  }
+  for (const bad of [
+    "/api/avatars/file/pic%2esvg",
+    "/api/avatars/file/pic%2ESVG",
+    "/api/avatars/file/pic.svg%3F1",
+    "/api/avatars/file/%2e%2e%2fsecret.png",
+    "/api/avatars/file/%2E%2E%2Fsecret.png",
+    "/sprites/owner/file/%2e%2e%2fother.png",
+    "/api/avatars/file/%2e%2e%5csecret.png",
+    "/api/avatars/file/..%5csecret.png",
+    "/api/avatars/file/a%5cb.png",
+    "/api/avatars/file/%2e%2finside.png",
+    "/api/avatars/file/%252e%252e%2f.png",
+    "/api/avatars/file/bad%zz.png",
+    "/api/avatars/file/bad%.png",
+    "/api/avatars/file/bad%2.png",
+    "/api/avatars/file/bad%FF.png",
+    "/api/avatars/file/bad%E0%A0.png",
+    "/api/avatars/file/a%00b.png",
+    "/api/avatars/file/a%0Ab.png",
+    "/api/avatars/file/a%1Fb.png",
+    "/api/avatars/file//double.png",
+  ]) {
+    assert.equal(isEngineImageUrl(bad), false, bad);
+  }
+});
 
 test("engine-image seam calls avatar-generation with purpose avatar/background and no provider branches", async () => {
   const calls = [];

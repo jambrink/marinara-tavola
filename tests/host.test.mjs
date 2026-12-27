@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { activate } from "../src/server/index.ts";
 import { recoverCampaignProgress } from "../src/server/recovery.ts";
-import { createTavolaService } from "../src/server/service.ts";
+import { CAMPAIGN_BODY_MAX_BYTES, createTavolaService } from "../src/server/service.ts";
 import { tavolaWebRoutes } from "../src/server/routes.ts";
 import {
   campaignBody,
@@ -246,13 +246,23 @@ test("invalid and oversized inputs fail before document writes or model calls", 
   assert.ok(unknownKey.body.issues.some((entry) => entry.code === "unknown_key"));
   assert.equal(host.documents.calls.create, 0);
 
-  const huge = await host.invoke("POST", "/campaigns", campaignBody({ premise: "x".repeat(40000) }));
+  const huge = await host.invoke(
+    "POST",
+    "/campaigns",
+    campaignBody({ premise: "x".repeat(CAMPAIGN_BODY_MAX_BYTES + 100) }),
+  );
   assert.equal(huge.status, 413);
   assert.equal(huge.body.error, "body_too_large");
   assert.equal(host.documents.calls.create, 0);
 
   const created = await createCampaign(host.invoke);
   const id = created.campaign.id;
+  const hugePatch = await host.invoke("PATCH", `/campaigns/${id}`, {
+    expectedRevision: 1,
+    premise: "x".repeat(CAMPAIGN_BODY_MAX_BYTES + 100),
+  });
+  assert.equal(hugePatch.status, 413);
+  assert.equal(hugePatch.body.error, "body_too_large");
   const writesBefore = { ...host.documents.calls };
   const modelBefore = { ...host.models.calls };
   const storedBefore = JSON.stringify(host.documents.records);

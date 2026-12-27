@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { ModalSurface } from "../ui/modal-surface.tsx";
-import { nextAvailableImageUrl, normalizeImageCandidates, recordFailedImageUrl } from "./image-candidates.ts";
+import {
+  lightboxStartingFailedUrls,
+  nextAvailableImageUrl,
+  normalizeImageCandidates,
+  recordFailedImageUrl,
+} from "./image-candidates.ts";
 
 export interface ArtLightboxView {
   key: string;
@@ -8,6 +13,10 @@ export interface ArtLightboxView {
   location: string;
   imageUrl: string;
   imageUrls?: readonly string[];
+  // Candidate the opening trigger was already showing (after its own failures).
+  startUrl?: string | null;
+  // Candidate URLs the opening trigger had already seen fail.
+  failedUrls?: readonly string[];
   alt: string;
   figure: boolean;
 }
@@ -34,12 +43,15 @@ export function ArtLightbox({
   dialogRef?: (node: HTMLElement | null) => void;
 }) {
   const candidates = view ? normalizeImageCandidates(view.imageUrls ?? null, view.imageUrl) : [];
-  const signature = view ? `${view.key}\n${candidates.join("\n")}` : "";
+  const signature = view ? `${view.key}\n${view.startUrl ?? ""}\n${candidates.join("\n")}` : "";
+  const initialFailed = view
+    ? lightboxStartingFailedUrls(candidates, view.startUrl ?? view.imageUrl, view.failedUrls)
+    : [];
   const [failedState, setFailedState] = useState<{ key: string; failed: string[] }>({
     key: signature,
-    failed: [],
+    failed: initialFailed,
   });
-  const failed = failedState.key === signature ? failedState.failed : [];
+  const failed = failedState.key === signature ? failedState.failed : initialFailed;
 
   if (!view) return null;
   const activeUrl = nextAvailableImageUrl(candidates, failed);

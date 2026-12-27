@@ -168,6 +168,13 @@ import {
   type PortraitLightboxRequest,
 } from "./play-drawers.tsx";
 import { SpeakerPortrait } from "../art/portrait.tsx";
+import { speakerFaceUrlsByQuote } from "../art/speaker-face.ts";
+import {
+  aliasArtViewsToDisplayIds,
+  artSourceTurnIdForRow,
+  buildTurnArtPlan,
+  correctionArtBindingFor,
+} from "../art/turn-art-source.ts";
 import { useTurnArt } from "../art/use-turn-art.ts";
 import type { ArtPlaceView } from "../../core/art.ts";
 import { FindBar, StorySoFarDrawerBody } from "./story-so-far.tsx";
@@ -2134,28 +2141,74 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   );
 
   const artEnabled = lookPrefs.art && campaignTab === "play";
-  const artTurnIds = useMemo(() => {
-    const ids = new Set<string>((currentPage?.turns ?? []).map((turn) => turn.id));
-    if (currentDrawer?.kind === "here") {
-      const hereTurn = resolveSafeHereDrawerTurn(currentDrawer.turnId);
-      if (hereTurn) ids.add(hereTurn.id);
-    } else if (currentDrawer?.kind === "person") {
-      const personTurn =
-        projectedSourceById.get(currentDrawer.turnId) ?? resolveDrawerTurn(currentDrawer.turnId);
-      if (personTurn) ids.add(personTurn.id);
+  // Separate display Turn IDs from art-source Turn IDs. A correction-projected
+  // row keeps base display ID but fetches art with the correction head ID and
+  // aliases the result back to the display ID for lookups.
+  const correctionArtBinding = useMemo(
+    () =>
+      correctionArtBindingFor({
+        isLiveView,
+        latestBaseTurn: latestReaderTurn,
+        headKind: headTurnView?.kind ?? null,
+        liveCurrentTurn,
+      }),
+    [isLiveView, latestReaderTurn, headTurnView, liveCurrentTurn],
+  );
+  const hereDrawerArtSource =
+    currentDrawer?.kind === "here" ? resolveSafeHereDrawerTurn(currentDrawer.turnId) : undefined;
+  const personDrawerArtSource =
+    currentDrawer?.kind === "person"
+      ? (projectedSourceById.get(currentDrawer.turnId) ?? resolveDrawerTurn(currentDrawer.turnId))
+      : undefined;
+  const hereDrawerUsesCorrectionProjection = Boolean(
+    hereDrawerArtSource && liveCurrentTurn && hereDrawerArtSource === liveCurrentTurn,
+  );
+  const artPlan = useMemo(() => {
+    const rows: { turnId: string; usesCorrectionProjection: boolean }[] = (currentPage?.turns ?? []).map(
+      (turn) => ({ turnId: turn.id, usesCorrectionProjection: false }),
+    );
+    if (correctionArtBinding) {
+      rows.push({
+        turnId: correctionArtBinding.correctionHeadTurnId,
+        usesCorrectionProjection: true,
+      });
     }
-    return [...ids];
+    if (hereDrawerArtSource) {
+      rows.push({
+        turnId: hereDrawerArtSource.id,
+        usesCorrectionProjection: hereDrawerArtSource === liveCurrentTurn,
+      });
+    }
+    if (personDrawerArtSource) {
+      rows.push({ turnId: personDrawerArtSource.id, usesCorrectionProjection: true });
+    }
+    return buildTurnArtPlan(rows, correctionArtBinding);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     currentPage,
-    currentDrawer,
+    hereDrawerArtSource,
+    hereDrawerUsesCorrectionProjection,
+    personDrawerArtSource,
+    correctionArtBinding,
+    liveCurrentTurn,
     projectedSourceById,
     allTurns,
     isLiveView,
-    liveCurrentTurn,
     latestLiveTurnHidden,
   ]);
-  const artByTurn = useTurnArt(campaignId, artTurnIds, artEnabled, detail.revision);
+  const fetchedArtBySource = useTurnArt(campaignId, artPlan.fetchTurnIds, artEnabled, detail.revision);
+  const artByTurn = useMemo(
+    () => aliasArtViewsToDisplayIds(artPlan.rows, fetchedArtBySource),
+    [artPlan, fetchedArtBySource],
+  );
+  const drawerArtView = (turn: { id: string }, usesCorrectionProjection: boolean) => {
+    const sourceId = artSourceTurnIdForRow({
+      turnId: turn.id,
+      usesCorrectionProjection,
+      binding: correctionArtBinding,
+    });
+    return fetchedArtBySource[sourceId];
+  };
 
   const openArtLightbox = (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => {
     if (!lookPrefs.art || entry.urls.length === 0) return;
@@ -2164,8 +2217,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       key: entry.key,
       title: entry.title,
       location: entry.location,
-      imageUrl: entry.urls[0]!,
+      imageUrl: entry.startUrl ?? entry.urls[0]!,
       imageUrls: entry.urls,
+      startUrl: entry.startUrl ?? entry.urls[0] ?? null,
+      failedUrls: entry.failedUrls ?? [],
       alt: entry.alt,
       figure: entry.figure,
     });
@@ -2746,6 +2801,23 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       headTurnView !== null &&
       turn.id === headTurnView.id &&
       headTurnView.kind !== "correction";
+    const speakerFaceQuotes =
+      !artEnabled || stagedInstant
+        ? []
+        : useInteractiveSpeaker && speakerProseLabels
+          ? speakerProseLabels.quotes
+          : speakerEnabled
+            ? turn.speakerLabels
+            : [];
+    const speakerFaceUrls =
+      speakerFaceQuotes.length > 0
+        ? speakerFaceUrlsByQuote(
+            speakerFaceQuotes,
+            turn.hereNow.people,
+            artByTurn[turn.id]?.portraits,
+            artEnabled,
+          )
+        : null;
     const previous = index > 0 ? currentPage?.turns[index - 1] : undefined;
     const showSceneHead = index === 0 || !previous || previous.scene.location !== turn.scene.location;
     const time = timeLabel(turn.scene.time);
@@ -2939,6 +3011,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   staticLabels={
                     !useInteractiveSpeaker && turn.speakerLabels.length > 0 ? turn.speakerLabels : null
                   }
+                  speakerFaceUrls={speakerFaceUrls}
                   afterParagraph={(pIndex) => renderAfterParagraph(turn, pIndex)}
                 />
               </div>
@@ -3074,7 +3147,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             branchDisabled={branchButtonDisabled}
             branchDisabledReason={branchButtonReason}
             artEnabled={artEnabled}
-            portraits={artByTurn[turn.id]?.portraits ?? {}}
+            portraits={drawerArtView(turn, hereDrawerUsesCorrectionProjection)?.portraits ?? {}}
             onOpenPortrait={openArtLightbox}
           />
         </>
@@ -3099,7 +3172,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             playerName={playerName}
             onOpenPerson={(id, btn) => openDrawer({ kind: "person", turnId: turn.id, personId: id }, btn)}
             artEnabled={artEnabled}
-            portraits={artByTurn[turn.id]?.portraits ?? {}}
+            portraits={drawerArtView(turn, true)?.portraits ?? {}}
             onOpenPortrait={openArtLightbox}
           />
         </>
@@ -4291,6 +4364,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       ) : null}
 
       <ArtLightbox
+        key={
+          lightboxView
+            ? `${lightboxView.key}|${lightboxView.imageUrl}|${lightboxView.startUrl ?? ""}`
+            : "closed"
+        }
         view={lightboxShown ? lightboxView : null}
         isTop={lightboxShown}
         onClose={() => setLightboxView(null)}

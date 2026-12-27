@@ -6,12 +6,15 @@ import path from "node:path";
 import { ART_REQUEST_COST_COPY, campaignArtFilePath, placeKeyForLocation } from "../../../src/core/art.ts";
 import { validateCampaignDocument } from "../../../src/core/campaign.ts";
 import { makeTestPng, makeTestPngDataUrl } from "../../lib/png-fixture.mjs";
+import { ownerOptionValue } from "../../../src/client/art/owner-draft.ts";
 import * as browserProof from "../browser-proof.mjs";
 import { createEngineProcess, delay, randomCredential, stopEngine, waitForHealth } from "../support.mjs";
 import {
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
+  parseStoredData,
   readCampaignDetail,
+  readStoredDocument,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -190,6 +193,30 @@ async function closeModalIfOpen(page, testId, closeTestId) {
   }
 }
 
+async function waitModalSettled(element, testId, timeoutMs = 10_000) {
+  const selector = `[data-testid="${testId}"]`;
+  const loc = element.locator(selector).first();
+  if ((await loc.count()) === 0) return false;
+  const visible = await loc.isVisible().catch(() => false);
+  if (!visible) return false;
+  await delay(400);
+  await waitForCondition(
+    async () =>
+      element.evaluate((host, sel) => {
+        const node = host.shadowRoot?.querySelector(sel);
+        if (!node) return false;
+        const cs = getComputedStyle(node);
+        if (cs.display === "none" || cs.visibility === "hidden") return false;
+        if (Number(cs.opacity) < 0.999) return false;
+        const r = node.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.left >= -2 && r.right <= window.innerWidth + 2;
+      }, selector),
+    timeoutMs,
+    `${testId} transition settled without half-fade or offscreen offset`,
+  );
+  return true;
+}
+
 async function openHereDrawer(page, element, expectedTurnId = null) {
   await closeModalIfOpen(page, "art-lightbox", "art-lightbox-close");
   await closeModalIfOpen(page, "play-drawer", "drawer-close");
@@ -256,6 +283,7 @@ async function openHereDrawer(page, element, expectedTurnId = null) {
       `Here & Now panel turn matches ${expectedTurnId}`,
     );
   }
+  await waitModalSettled(element, "play-drawer");
 }
 
 async function openLook(page, element) {
@@ -264,6 +292,7 @@ async function openLook(page, element) {
   await lookButton.waitFor({ state: "visible", timeout: 10_000 });
   await lookButton.click();
   await element.locator('[data-testid="look-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await waitModalSettled(element, "play-drawer");
 }
 
 async function selectImageConnectionInPicker(page, element, connectionName, buttonTestId) {
@@ -284,10 +313,12 @@ async function selectNarratorViaSetupPicker(page, element) {
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
   let row = dialog.locator('button[aria-label="tavola-scripted"]').first();
-  if ((await row.count()) === 0) {
-    row = dialog.getByRole("button", { name: /Tavola scripted provider/u }).first();
+  try {
+    await row.waitFor({ state: "visible", timeout: 15_000 });
+  } catch {
+    row = dialog.getByRole("button", { name: /tavola-scripted|Tavola scripted provider/u }).first();
+    await row.waitFor({ state: "visible", timeout: 10_000 });
   }
-  await row.waitFor({ state: "visible", timeout: 20_000 });
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 30_000 });
   await element
@@ -356,6 +387,10 @@ export async function runCp7ArtProof(ctx) {
     library: "persona",
     rgb: [128, 74, 176],
   });
+  const charTemp = await createCardWithAvatar(ctx, {
+    name: "CP7 Temporary Owner Card",
+    rgb: [70, 150, 160],
+  });
   await writeCharacterSprite(ctx, charA.id);
 
   const cp7Context = await ctx.browser.newContext({
@@ -375,6 +410,15 @@ export async function runCp7ArtProof(ctx) {
   const screenshots = [];
   const capture = async (name) => {
     await browserProof.dismissToasts(page).catch(() => undefined);
+    await waitModalSettled(element, "art-lightbox");
+    if (
+      (await element
+        .locator('[data-testid="art-lightbox"]')
+        .isVisible()
+        .catch(() => false)) === false
+    ) {
+      await waitModalSettled(element, "play-drawer");
+    }
     await page.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
     screenshots.push(name);
   };
@@ -403,6 +447,27 @@ export async function runCp7ArtProof(ctx) {
       "No image connection selected",
     );
     assert.equal(await element.locator('[data-testid="setup-art-player-owner"]').count(), 1);
+    assert.equal(await element.locator('[data-testid="setup-art-npc-creation-note"]').count(), 1);
+    assert.equal(await element.locator('[data-testid="setup-art-npc-links"]').count(), 0);
+    await waitForCondition(
+      async () =>
+        element.evaluate((host, personaName) => {
+          const select = host.shadowRoot?.querySelector('[data-testid="setup-art-player-owner"]');
+          return [...(select?.querySelectorAll("option") ?? [])].some(
+            (opt) => opt.textContent === personaName,
+          );
+        }, persona.name),
+      15_000,
+      "persona choice loaded into Setup player owner select",
+    );
+    await element.locator('[data-testid="setup-art-player-owner"]').selectOption({ label: persona.name });
+    assert.equal(
+      await element.locator('[data-testid="setup-art-player-owner"]').inputValue(),
+      ownerOptionValue({ kind: "persona", id: persona.id }),
+    );
+    await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
+    await delay(250);
+    await capture("cp7-setup-art-card-1440.png");
 
     await selectImageConnectionInPicker(
       page,
@@ -429,12 +494,44 @@ export async function runCp7ArtProof(ctx) {
     });
     await selectNarratorViaSetupPicker(page, element);
 
+    await waitForCondition(
+      async () => !(await element.locator('[data-testid="setup-start"]').isDisabled()),
+      20_000,
+      "Setup Start enabled before Art direction over-limit check",
+    );
+    await element.locator('[data-testid="setup-art-direction"]').fill("x".repeat(1001));
+    await element
+      .locator('[data-testid="setup-art-direction-over"]')
+      .waitFor({ state: "visible", timeout: 5_000 });
+    assert.equal(
+      await element.locator('[data-testid="setup-art-direction"]').getAttribute("aria-invalid"),
+      "true",
+    );
+    await waitForCondition(
+      async () => await element.locator('[data-testid="setup-start"]').isDisabled(),
+      5_000,
+      "Setup Start disabled when Art direction is over limit",
+    );
+    await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
+    await delay(200);
+    await capture("cp7-setup-art-over-limit-1440.png");
+    await element
+      .locator('[data-testid="setup-art-direction"]')
+      .fill("Soft lantern light and weathered wood.");
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="setup-art-direction-over"]').count()) === 0,
+      5_000,
+      "Setup Art direction error clears when within limit",
+    );
+
     const started = await browserProof.startTypedCampaignViaUi(page);
     const campaignId = started.createBody.campaign.id;
     assert.equal(started.createBody.revision, 1, "campaign created in one write with art foundation");
     assert.equal(started.createRequest.imageConnectionId, imageRowId);
     assert.equal(started.createRequest.artDirection, "Soft lantern light and weathered wood.");
     assert.equal(started.createBody.campaign.imageConnectionId, imageRowId);
+    assert.deepEqual(started.createRequest.playerOwner, { kind: "persona", id: persona.id });
+    assert.deepEqual(started.createBody.campaign.playerOwner, { kind: "persona", id: persona.id });
     const openingTurnId = started.openingBody.turnId;
     await waitForCampaignDetail(
       ctx,
@@ -532,6 +629,58 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(bram.id in detail.campaign.npcLinks, false);
     assert.equal("art" in detail.campaign, false);
 
+    const settingsIntro = (
+      (await element.locator('[data-testid="settings-art-intro-copy"]').textContent()) ?? ""
+    ).trim();
+    assert.equal(
+      settingsIntro.includes("art you choose"),
+      false,
+      "Settings copy makes no art-choice promise",
+    );
+    assert.ok(settingsIntro.includes("Portraits come from linked characters and personas."));
+    assert.equal(
+      await element.locator('[data-testid="settings-art-player-owner"]').inputValue(),
+      ownerOptionValue({ kind: "persona", id: persona.id }),
+    );
+    assert.equal(
+      await element
+        .locator(`[data-testid="settings-art-npc-row"][data-npc-id="${nerissaId}"]`)
+        .locator('[data-testid="settings-art-npc-select"]')
+        .inputValue(),
+      ownerOptionValue({ kind: "character", id: charA.id }),
+    );
+    await element.locator('[data-testid="settings-art-card"]').evaluate((node) => {
+      node.scrollIntoView({ block: "start", behavior: "instant" });
+    });
+    await delay(250);
+    await capture("cp7-settings-art-links-1440.png");
+
+    await element.locator('[data-testid="settings-art-direction"]').fill("y".repeat(1001));
+    await element
+      .locator('[data-testid="settings-art-direction-over"]')
+      .waitFor({ state: "visible", timeout: 5_000 });
+    assert.equal(
+      ((await element.locator('[data-testid="settings-art-direction-count"]').textContent()) ?? "").trim(),
+      "1001 / 1000",
+    );
+    await waitForCondition(
+      async () => await element.locator('[data-testid="settings-art-save"]').isDisabled(),
+      5_000,
+      "Settings Save art settings disabled while Art direction over limit",
+    );
+    await element.locator('[data-testid="settings-art-direction-over"]').scrollIntoViewIfNeeded();
+    await delay(200);
+    await capture("cp7-settings-art-over-limit-1440.png");
+    await element.locator('[data-testid="settings-art-discard"]').click();
+    await waitForCondition(
+      async () =>
+        (await element.locator('[data-testid="settings-art-direction"]').inputValue()) ===
+          "Muted harbor dusk, teal and amber." &&
+        (await element.locator('[data-testid="settings-art-direction-over"]').count()) === 0,
+      5_000,
+      "Discard art edits restores saved Art direction and clears over-limit error",
+    );
+
     // Clear image connection via Settings and verify linked art needs no image connection.
     await element.locator('[data-testid="settings-art-connection-clear"]').click();
     await element.locator('[data-testid="settings-art-save"]').click();
@@ -551,13 +700,322 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(detail.campaign.imageConnectionId, null, "imageConnectionId cleared to null");
     assert.deepEqual(detail.campaign.npcLinks, { [nerissaId]: { kind: "character", id: charA.id } });
 
-    // Back to Play: linked sprite/avatar art appears with imageConnectionId null and no model calls.
-    watchConsole = true;
-    await browserProof.openCampaignTab(page, "play");
+    // Settings deleted owner state: link Bram to a card, delete the library card, reload Settings.
+    const openSettingsFresh = async () => {
+      await browserProof.reloadTavola(page);
+      await openActiveCampaign(page, CAMPAIGN_TITLE);
+      await browserProof.openCampaignTab(page, "settings");
+      await element.locator('[data-testid="settings-art-card"]').scrollIntoViewIfNeeded();
+      await element.locator('[data-testid="settings-art-player-owner"]:not([disabled])').waitFor({
+        state: "attached",
+        timeout: 15_000,
+      });
+      await waitForCondition(
+        async () =>
+          element.evaluate((host, cardName) => {
+            const selects =
+              host.shadowRoot?.querySelectorAll('[data-testid="settings-art-npc-select"]') ?? [];
+            return [...selects].some((sel) =>
+              [...sel.querySelectorAll("option")].some((o) => o.textContent === cardName),
+            );
+          }, charA.name),
+        15_000,
+        "owner choices refreshed in Settings",
+      );
+    };
+
+    await openSettingsFresh();
+    const bramRow = () => element.locator(`[data-testid="settings-art-npc-row"][data-npc-id="${bram.id}"]`);
+    await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charTemp.name });
+    await element.locator('[data-testid="settings-art-save"]').click();
     await waitForCondition(
-      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+      async () => {
+        const d = await readCampaignDetail(ctx, campaignId);
+        return d.campaign.npcLinks?.[bram.id]?.id === charTemp.id && d.campaign.imageConnectionId === null;
+      },
       15_000,
-      "Play reader ready after linking",
+      "server saved Bram link to temporary card",
+    );
+
+    const delCard = await ctx.api(`/api/characters/${encodeURIComponent(charTemp.id)}`, { method: "DELETE" });
+    assert.ok(
+      delCard.status === 200 || delCard.status === 204,
+      `delete temporary card HTTP ${delCard.status}`,
+    );
+
+    await openSettingsFresh();
+    const expectedDeletedValue = ownerOptionValue({ kind: "character", id: charTemp.id });
+    await waitForCondition(
+      async () =>
+        (await bramRow().locator('[data-testid="settings-art-npc-select"]').inputValue()) ===
+        expectedDeletedValue,
+      10_000,
+      "deleted owner value still selected in Bram link select",
+    );
+    const deletedSelectedLabel = await bramRow()
+      .locator('[data-testid="settings-art-npc-select"]')
+      .evaluate((sel) => sel.selectedOptions[0]?.textContent ?? "");
+    assert.equal(deletedSelectedLabel, "Linked character (no longer in your library)");
+    assert.equal(deletedSelectedLabel.includes("not on loaded page"), false);
+    await bramRow().scrollIntoViewIfNeeded();
+    await delay(200);
+    await capture("cp7-settings-art-deleted-owner-1440.png");
+
+    // Restore Bram to unlinked and save cleanly.
+    await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption("");
+    await element.locator('[data-testid="settings-art-save"]').click();
+    await waitForCondition(
+      async () => {
+        const d = await readCampaignDetail(ctx, campaignId);
+        const links = d.campaign.npcLinks ?? {};
+        return !(bram.id in links) && links[nerissaId]?.id === charA.id && Object.keys(links).length === 1;
+      },
+      15_000,
+      "Bram unlinked after deleted-owner check",
+    );
+
+    // Dirty NPC unlink survives a correction head change that filters NPC out of public map while dirty.
+    // Link Bram first and save so Bram is linked and introduced on current head.
+    await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charB.name });
+    await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charB.name });
+    const expectedBramValue = ownerOptionValue({ kind: "character", id: charB.id });
+    await waitForCondition(
+      async () =>
+        (await bramRow().locator('[data-testid="settings-art-npc-select"]').inputValue()) ===
+        expectedBramValue,
+      5_000,
+      "Bram select holds staged link value before save",
+    );
+    await element.locator('[data-testid="settings-art-save"]').click();
+    await waitForCondition(
+      async () => {
+        const d = await readCampaignDetail(ctx, campaignId);
+        return d.campaign.npcLinks?.[bram.id]?.id === charB.id;
+      },
+      15_000,
+      "Bram linked to character card before dirty-unlink check",
+    );
+    // Let save settle fully in UI before staging next draft edits.
+    await waitForCondition(
+      async () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const btn = root?.querySelector('[data-testid="settings-art-save"]');
+          return Boolean(
+            btn &&
+            !btn.disabled &&
+            root
+              ?.querySelector('[data-testid="settings-art-notice"]')
+              ?.textContent?.includes("Art settings and links saved."),
+          );
+        }),
+      10_000,
+      "Bram link save notice shown and Save re-enabled",
+    );
+
+    // Stage explicit unlink of Bram and an Art direction edit in the mounted Settings card (dirty).
+    await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption("");
+    await element
+      .locator('[data-testid="settings-art-direction"]')
+      .fill("Staged direction during head change.");
+    assert.equal(
+      await element.locator('[data-testid="settings-art-direction"]').inputValue(),
+      "Staged direction during head change.",
+      "staged direction filled",
+    );
+    assert.equal(
+      await element.locator('[data-testid="settings-art-discard"]').isVisible(),
+      true,
+      "art draft dirty before head change",
+    );
+
+    // External no-model correction makes Bram unintroduced at head while draft stays mounted and dirty.
+    const beforeDirtyHead = await readCampaignDetail(ctx, campaignId);
+    const dirtyCorr = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/corrections`, {
+      method: "POST",
+      body: {
+        requestId: randomUUID(),
+        expectedHeadRequestId: beforeDirtyHead.progress.headRequestId,
+        edits: [{ kind: "npc", id: bram.id, changes: { knownToPlayer: false } }],
+      },
+    });
+    assert.equal(dirtyCorr.status, 200, `dirty head correction HTTP ${dirtyCorr.status}`);
+    assert.equal(dirtyCorr.json?.status, "committed");
+
+    // Refresh campaign prop in-place via sibling debug save (keeps Art card mounted and dirty).
+    await element.locator('[data-testid="settings-store-raw-output"]').click();
+    await element.locator('[data-testid="settings-save-store-raw-output"]').click();
+    await element
+      .locator('[data-testid="settings-store-raw-output-notice"]')
+      .filter({ hasText: "Debug setting saved." })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await waitForCondition(
+      async () =>
+        element.evaluate((host, bramNpcId) => {
+          const root = host.shadowRoot;
+          const dir = root?.querySelector('[data-testid="settings-art-direction"]');
+          const bramSelect = root?.querySelector(
+            `[data-testid="settings-art-npc-row"][data-npc-id="${bramNpcId}"] [data-testid="settings-art-npc-select"]`,
+          );
+          return Boolean(
+            dir &&
+            dir.value === "Staged direction during head change." &&
+            (bramSelect ? bramSelect.value === "" : true) &&
+            root?.querySelector('[data-testid="settings-art-discard"]'),
+          );
+        }, bram.id),
+      10_000,
+      "Art card staged draft and explicit unlink kept after campaign prop refresh while dirty",
+    );
+
+    // Save: must submit explicit per-key null for Bram against latest revision, never infer others from filtered absence.
+    await element.locator('[data-testid="settings-art-save"]').click();
+    await element
+      .locator('[data-testid="settings-art-notice"]')
+      .filter({ hasText: "Art settings and links saved." })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await waitForCondition(
+      async () => {
+        const row = await readStoredDocument(ctx, "campaign", campaignId);
+        if (!row) return false;
+        const stored = parseStoredData(row);
+        const links = stored?.npcLinks ?? {};
+        return (
+          !(bram.id in links) &&
+          links[nerissaId]?.id === charA.id &&
+          Object.keys(links).length === 1 &&
+          stored.artDirection === "Staged direction during head change."
+        );
+      },
+      15_000,
+      "stored npcLinks dropped explicit Bram unlink and kept Nerissa link, staged direction saved",
+    );
+
+    // Restore main head to opening Turn and restore Debug flag and Art direction for clean continuation.
+    const detailBeforeHeadRestore = await readCampaignDetail(ctx, campaignId);
+    const headRestore = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/head`, {
+      method: "POST",
+      body: {
+        expectedHeadRequestId: detailBeforeHeadRestore.progress.headRequestId,
+        mode: "branch",
+        turnId: openingTurnId,
+      },
+    });
+    assert.equal(headRestore.status, 200, `head restore HTTP ${headRestore.status}`);
+    await openSettingsFresh();
+    await element.locator('[data-testid="settings-store-raw-output"]').click();
+    await element.locator('[data-testid="settings-save-store-raw-output"]').click();
+    await element
+      .locator('[data-testid="settings-store-raw-output-notice"]')
+      .filter({ hasText: "Debug setting saved." })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await element
+      .locator('[data-testid="settings-art-direction"]')
+      .fill("Muted harbor dusk, teal and amber.");
+    await element.locator('[data-testid="settings-art-save"]').click();
+    await waitForCondition(
+      async () => {
+        const d = await readCampaignDetail(ctx, campaignId);
+        return (
+          d.progress?.headTurnId === openingTurnId &&
+          d.campaign.artDirection === "Muted harbor dusk, teal and amber."
+        );
+      },
+      15_000,
+      "main campaign head and Art direction restored after dirty-unlink check",
+    );
+
+    // Settings with no introduced people (head NPCs all knownToPlayer false).
+    provider.setReplyOverride(({ callKind, scenario, marker }) => {
+      if (marker !== "cp7-solo-quay") return undefined;
+      if (callKind === "records" && scenario === "opening") {
+        return JSON.stringify({
+          recap: "Fog sits over a quiet mooring where no name is known.",
+          usedComplication: false,
+          scene: { location: "Quiet Mooring", present: ["player", "new:npc:0"] },
+          npcs: [
+            {
+              op: "create",
+              ref: "new:npc:0",
+              name: "Solo Watcher",
+              knownToPlayer: false,
+              role: "Watcher",
+              summary: "A silent figure by the lock.",
+              want: "Watch the quay.",
+              nextAction: "Keep still.",
+            },
+          ],
+          quests: [],
+          facts: [],
+          pressures: [],
+          suggestions: [{ kind: "do", text: "Look at the quay." }],
+        });
+      }
+      if (callKind === "narrator" && scenario === "opening") {
+        return "Fog hangs over a quiet mooring. One lantern burns low beside an empty bollard.";
+      }
+      return undefined;
+    });
+
+    await browserProof.backToCampaigns(page);
+    await browserProof.newCampaignViaUi(page);
+    await browserProof.fillSetupFields(page, {
+      title: "The Solo Quay Watch",
+      premise: "A quiet mooring under fog.",
+      tone: "watchful quiet",
+      writingDirections: "Keep prose plain.",
+      playerName: "Mara",
+      playerDescription: "A ferry pilot.",
+      contentBoundaries: "No graphic harm.",
+      storyPitch: "A lone mooring story. [tavola-scripted:cp7-solo-quay]",
+    });
+    await selectNarratorViaSetupPicker(page, element);
+    await waitForCondition(
+      async () => !(await element.locator('[data-testid="setup-start"]').isDisabled()),
+      20_000,
+      "Solo campaign Setup Start enabled",
+    );
+    const soloStarted = await browserProof.startTypedCampaignViaUi(page);
+    const soloCampaignId = soloStarted.createBody.campaign.id;
+    const soloOpeningTurnId = soloStarted.openingBody.turnId;
+    const soloDetail = await waitForCampaignDetail(
+      ctx,
+      soloCampaignId,
+      (d) => d.progress?.headTurnId === soloOpeningTurnId && d.progress?.inflightJobId === null,
+      "Solo opening committed",
+      45_000,
+    );
+    provider.clearReplyOverride();
+    assert.ok(
+      (soloDetail.headTurn?.stateAfter?.npcs ?? []).every((npc) => npc.knownToPlayer === false),
+      "solo campaign head has no introduced people",
+    );
+
+    await browserProof.openCampaignTab(page, "settings");
+    await element.locator('[data-testid="settings-art-card"]').scrollIntoViewIfNeeded();
+    await element
+      .locator('[data-testid="settings-art-npc-empty"]')
+      .waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(
+      ((await element.locator('[data-testid="settings-art-npc-empty"]').textContent()) ?? "").trim(),
+      "No people have been introduced yet.",
+    );
+    assert.equal(await element.locator('[data-testid="settings-art-npc-row"]').count(), 0);
+    assert.equal(
+      (await element.locator('[data-testid="settings-art-card"]').textContent())?.includes("Solo Watcher"),
+      false,
+    );
+    await delay(250);
+    await capture("cp7-settings-art-no-introduced-people-1440.png");
+
+    // Back to main campaign Play: linked sprite/avatar art appears with imageConnectionId null and no model calls.
+    watchConsole = true;
+    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await waitForCondition(
+      async () =>
+        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
+      15_000,
+      "Play reader ready after linking and Settings state checks",
     );
     const callsBeforeArtReads = provider.totalCalls();
     const artRouteResponse = await ctx.api(
@@ -591,7 +1049,14 @@ export async function runCp7ArtProof(ctx) {
       async () =>
         nerissaBlock.evaluate((block) => {
           const img = block.querySelector(".avatar img");
-          return Boolean(img && img.complete && img.naturalWidth > 0);
+          const btn = block.querySelector("button.figure-open");
+          return Boolean(
+            img &&
+            img.complete &&
+            img.naturalWidth > 0 &&
+            btn &&
+            btn.getAttribute("data-image-loaded") === "true",
+          );
         }),
       15_000,
       "linked NPC portrait loaded in Here & Now",
@@ -654,12 +1119,72 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(focusBackOnTrigger, true, "focus restored to portrait trigger after lightbox Escape");
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
 
+    // Non-vacuous baseline: presence chips and margin In this scene render linked portraits before failures,
+    // margin avatars are 60x60 round, figure triggers carry aria-hidden open badges.
+    await waitForCondition(
+      async () =>
+        element.evaluate((host, name) => {
+          const root = host.shadowRoot;
+          const chips = [...(root?.querySelectorAll(".presence-chip") ?? [])].filter((c) =>
+            c.textContent?.includes(name),
+          );
+          const rows = [...(root?.querySelectorAll(".who-row") ?? [])].filter((r) =>
+            r.textContent?.includes(name),
+          );
+          return (
+            chips.length >= 1 &&
+            chips.every((c) => {
+              const img = c.querySelector("img");
+              return Boolean(img && img.complete && img.naturalWidth > 0);
+            }) &&
+            rows.length >= 1 &&
+            rows.every((r) => {
+              const img = r.querySelector("img");
+              const av = r.querySelector(".avatar");
+              if (!img || !av || !img.complete || img.naturalWidth <= 0) return false;
+              const rect = av.getBoundingClientRect();
+              return rect.width === 60 && rect.height === 60;
+            })
+          );
+        }, nerissa.name),
+      15_000,
+      "baseline presence chip and margin portraits loaded before image-error phases",
+    );
+    const marginBaseline = await element.evaluate((host, name) => {
+      const root = host.shadowRoot;
+      const rows = [...(root?.querySelectorAll(".who-row") ?? [])].filter((r) =>
+        r.textContent?.includes(name),
+      );
+      const first = rows[0];
+      const av = first?.querySelector(".avatar");
+      const rect = av?.getBoundingClientRect();
+      return {
+        marginRowCount: rows.length,
+        chipCount: [...(root?.querySelectorAll(".presence-chip") ?? [])].filter((c) =>
+          c.textContent?.includes(name),
+        ).length,
+        avatarWidth: rect?.width ?? 0,
+        avatarHeight: rect?.height ?? 0,
+        avatarRadius: av ? getComputedStyle(av).borderRadius : "",
+        marginBadges: rows.reduce((n, r) => n + r.querySelectorAll(".art-open-badge").length, 0),
+      };
+    }, nerissa.name);
+    assert.equal(marginBaseline.avatarWidth, 60, "margin face width 60px");
+    assert.equal(marginBaseline.avatarHeight, 60, "margin face height 60px");
+    assert.equal(marginBaseline.avatarRadius, "50%", "margin face border-radius 50% (circle not oval)");
+    assert.equal(
+      marginBaseline.marginBadges,
+      0,
+      "margin who-row is not an art lightbox trigger and has no open badge",
+    );
+
     // Part 3: Image-error fallback (sprite fails -> avatar; both fail -> no image and no button).
     // Disable browser HTTP cache so phase 1/2 cached image successes are not replayed from cache.
     const cdpSession = await cp7Context.newCDPSession(page);
     await cdpSession.send("Network.setCacheDisabled", { cacheDisabled: true });
     let blockSprite = false;
     let blockAvatar = false;
+    let slowSpriteAbortMs = 0;
     const spritePrefix = `/api/sprites/${charA.id}/`;
     const imageReqLog = [];
     await page.route("**/*", async (route) => {
@@ -671,6 +1196,7 @@ export async function runCp7ArtProof(ctx) {
         imageReqLog.push(`${blocked ? "ABORT" : "PASS"}:${pathname.slice(0, 80)}`);
       }
       if (blockSprite && pathname.startsWith(spritePrefix)) {
+        if (slowSpriteAbortMs > 0) await delay(slowSpriteAbortMs);
         await route.abort("failed");
         return;
       }
@@ -709,9 +1235,101 @@ export async function runCp7ArtProof(ctx) {
       15_000,
       "image error on sprite URL falls back to avatar URL",
     );
+    assert.equal(
+      await nerissaFresh.locator("button.figure-open").getAttribute("tabindex"),
+      "0",
+      "loaded portrait trigger is tabbable (tabIndex 0)",
+    );
     await capture("cp7-image-error-fallback-avatar-1440.png");
 
+    // Fallback-trigger lightbox: starts on currently shown avatar (never dead sprite), and still shows
+    // honest no-image fallback when its remaining candidate also fails.
+    await nerissaFresh.locator("button.figure-open").click();
+    await lightbox.waitFor({ state: "attached", timeout: 10_000 });
+    assert.equal(
+      await lightbox.locator('[data-testid="art-lightbox-img"]').getAttribute("src"),
+      charA.avatarPath,
+      "lightbox opens directly on trigger active avatar URL rather than failed sprite",
+    );
+    await waitForCondition(
+      async () =>
+        lightbox
+          .locator('[data-testid="art-lightbox-img"]')
+          .evaluate((img) => img.complete && img.naturalWidth > 0),
+      10_000,
+      "fallback lightbox avatar image loaded",
+    );
+    await capture("cp7-fallback-trigger-lightbox-avatar-1440.png");
+
     blockAvatar = true;
+    // Cache-busting query forces a real network request past Blink's in-memory image cache; route matches pathname.
+    await lightbox.locator('[data-testid="art-lightbox-img"]').evaluate((img) => {
+      const base = (img.getAttribute("src") || "").split("?")[0];
+      img.src = `${base}?cp7-reload=${Date.now()}`;
+    });
+    await element
+      .locator('[data-testid="art-lightbox-missing"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(
+      await lightbox.locator("img").count(),
+      0,
+      "lightbox renders no <img> once all candidates failed",
+    );
+    assert.equal(
+      ((await element.locator('[data-testid="art-lightbox-missing"]').textContent()) ?? "").trim(),
+      "Image unavailable.",
+    );
+    await capture("cp7-lightbox-honest-missing-1440.png");
+    await page.keyboard.press("Escape");
+    await lightbox.waitFor({ state: "detached", timeout: 10_000 });
+    blockAvatar = false;
+    await delay(200);
+
+    // Focused-trigger failure phase: slow sprite abort keeps button present so it can be focused before load;
+    // trigger is non-tabbable before load, and when focused trigger unmounts focus moves to person heading.
+    blockAvatar = true;
+    slowSpriteAbortMs = 4_000;
+    await freshPlay();
+    await openHereDrawer(page, element, openingTurnId);
+    const slowFocusBtn = element
+      .locator('[data-testid="here-now-panel"]')
+      .locator(`[data-person-id="${nerissaId}"]`)
+      .locator("button.figure-open")
+      .first();
+    await slowFocusBtn.waitFor({ state: "attached", timeout: 6_000 });
+    assert.equal(await slowFocusBtn.getAttribute("tabindex"), "-1", "trigger non-tabbable before image load");
+    assert.equal(await slowFocusBtn.getAttribute("data-image-loaded"), "false");
+    await slowFocusBtn.evaluate((node) => node.focus({ preventScroll: true }));
+    assert.equal(
+      await element.evaluate((host) =>
+        Boolean(host.shadowRoot?.activeElement?.classList.contains("figure-open")),
+      ),
+      true,
+      "trigger received programmatic focus while loading",
+    );
+    await waitForCondition(
+      async () =>
+        element.evaluate((host, npcId) => {
+          const root = host.shadowRoot;
+          const block = root?.querySelector(`[data-testid="here-now-panel"] [data-person-id="${npcId}"]`);
+          if (!block) return false;
+          const gone = block.querySelectorAll("button.figure-open, .avatar, img").length === 0;
+          const h4 = block.querySelector("h4");
+          return gone && Boolean(h4 && root.activeElement === h4);
+        }, nerissaId),
+      15_000,
+      "focused failing portrait trigger unmounted and focus moved deliberately to person heading",
+    );
+    assert.equal(
+      await element.evaluate((host) => {
+        const drawer = host.shadowRoot?.querySelector('[data-testid="play-drawer"]');
+        return Boolean(drawer && !drawer.inert);
+      }),
+      true,
+      "focus after trigger unmount stays in live non-inert drawer",
+    );
+
+    slowSpriteAbortMs = 0;
     await freshPlay();
     await openHereDrawer(page, element, openingTurnId);
     const nerissaFailed = element
@@ -754,6 +1372,52 @@ export async function runCp7ArtProof(ctx) {
     });
     assert.deepEqual(fallbackNoButtonCheck, { personFigureOpen: 0, personImgs: 0, monoCount: 0 });
     await capture("cp7-image-error-fallback-none-1440.png");
+
+    // All-URLs-fail across chips and margin too: no image or avatar box remains anywhere in stream or margin.
+    await closeModalIfOpen(page, "play-drawer", "drawer-close");
+    await element
+      .locator(".presence-chip")
+      .filter({ hasText: nerissa.name })
+      .first()
+      .scrollIntoViewIfNeeded()
+      .catch(() => undefined);
+    await waitForCondition(
+      async () =>
+        element.evaluate((host, name) => {
+          const root = host.shadowRoot;
+          const ui = root?.querySelector(".play-ui");
+          if (!ui) return false;
+          const chips = [...ui.querySelectorAll(".presence-chip")].filter((c) =>
+            c.textContent?.includes(name),
+          );
+          const rows = [...ui.querySelectorAll(".who-row")].filter((r) => r.textContent?.includes(name));
+          const chipsClean =
+            chips.length >= 1 && chips.every((c) => c.querySelectorAll("img, .avatar").length === 0);
+          const rowsClean =
+            rows.length >= 1 && rows.every((r) => r.querySelectorAll("img, .avatar").length === 0);
+          return chipsClean && rowsClean && ui.querySelectorAll("img").length === 0;
+        }, nerissa.name),
+      15_000,
+      "presence chips, margin rows, and main stream all drop failed portraits and keep names",
+    );
+    const allFailStreamSnapshot = await element.evaluate((host, name) => {
+      const ui = host.shadowRoot?.querySelector(".play-ui");
+      const rows = [...(ui?.querySelectorAll(".who-row") ?? [])].filter((r) => r.textContent?.includes(name));
+      return {
+        totalImgsInPlayUi: ui?.querySelectorAll("img").length ?? -1,
+        marginRowCount: rows.length,
+        marginRowImgs: rows.reduce((n, r) => n + r.querySelectorAll("img").length, 0),
+        textKept: rows.every((r) => r.textContent?.includes(name)),
+      };
+    }, nerissa.name);
+    assert.deepEqual(allFailStreamSnapshot, {
+      totalImgsInPlayUi: 0,
+      marginRowCount: marginBaseline.marginRowCount,
+      marginRowImgs: 0,
+      textKept: true,
+    });
+    await capture("cp7-image-error-fallback-none-chips-margin-1440.png");
+
     blockSprite = false;
     blockAvatar = false;
     await page.unroute("**/*");
@@ -787,6 +1451,8 @@ export async function runCp7ArtProof(ctx) {
         figureOpenCount: ui.querySelectorAll("button.figure-open").length,
         avatarCount: ui.querySelectorAll(".avatar").length,
         monoCount: ui.querySelectorAll(".mono").length,
+        badgeCount: ui.querySelectorAll(".art-open-badge").length,
+        voiceFaceCount: ui.querySelectorAll(".voice-face").length,
         hereText: root.querySelector('[data-testid="here-now-panel"]')?.textContent ?? "",
         invisiblePortraitFocusables: allPortraitTriggers.length,
       };
@@ -797,6 +1463,8 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(artOffSnapshot.avatarCount, 0, "Art Off has no avatar boxes");
     assert.equal(artOffSnapshot.monoCount, 0, "Art Off has no initials boxes");
     assert.equal(artOffSnapshot.invisiblePortraitFocusables, 0, "no invisible portrait trigger in tab order");
+    assert.equal(artOffSnapshot.badgeCount, 0, "Art Off removes every open badge");
+    assert.equal(artOffSnapshot.voiceFaceCount, 0, "Art Off removes every speaker face");
     assert.ok(artOffSnapshot.hereText.includes(nerissa.name), "words-only Here & Now keeps names");
     assert.ok(artOffSnapshot.hereText.includes(bram.name));
     // Tab walk never focuses a figure-open or zero-rect image trigger under Art Off.
@@ -833,7 +1501,7 @@ export async function runCp7ArtProof(ctx) {
       if (marker !== "cp7-lantern-line-a" && marker !== "cp7-lantern-line-b") return undefined;
       if (callKind === "decision") return JSON.stringify({ check: null });
       if (callKind === "narrator") {
-        return 'Lantern light pools on wet boards as you cross the hall.\n\nNerissa Vale turns from the brass lantern and nods. "This room remembers every bargain," she says.';
+        return 'Lantern light pools on wet boards as you cross the hall.\n\nNerissa Vale turns from the brass lantern. "This room remembers every bargain," she says. A voice by the door answers, "Keep your lantern low." You murmur under your breath, "We sail at dawn."';
       }
       if (callKind === "records") {
         return JSON.stringify({
@@ -844,7 +1512,7 @@ export async function runCp7ArtProof(ctx) {
           usedComplication: false,
           scene: {
             location: marker === "cp7-lantern-line-a" ? PLACE_LOCATION_A : PLACE_LOCATION_B,
-            present: [nerissaId, "player"],
+            present: [nerissaId, hiddenNpcId, "player"],
           },
           npcs: [],
           quests: [],
@@ -898,8 +1566,10 @@ export async function runCp7ArtProof(ctx) {
     // plus a stored raw link on hidden NPC (to prove server public view and /art still hide it).
     const portraitAssetId = randomUUID();
     const placeAssetId = randomUUID();
+    const hiddenPortraitAssetId = randomUUID();
     const portraitAssetPath = campaignArtFilePath(campaignId, portraitAssetId, "image/png");
     const placeAssetPath = campaignArtFilePath(campaignId, placeAssetId, "image/png");
+    const hiddenPortraitAssetPath = campaignArtFilePath(campaignId, hiddenPortraitAssetId, "image/png");
 
     // Engine file-table writes are debounced in memory before reaching shard files.
     // Confirm the on-disk Progress and Campaign rows include the line create and
@@ -932,6 +1602,7 @@ export async function runCp7ArtProof(ctx) {
     for (const [relPath, png] of [
       [portraitAssetPath, makeTestPng(100, 140, [160, 60, 80])],
       [placeAssetPath, makeTestPng(320, 180, [120, 88, 42])],
+      [hiddenPortraitAssetPath, makeTestPng(110, 150, [90, 120, 200])],
     ]) {
       const full = path.join(ctx.workDir, "data", "package-data", "tavola", ...relPath.split("/"));
       await mkdir(path.dirname(full), { recursive: true });
@@ -959,6 +1630,15 @@ export async function runCp7ArtProof(ctx) {
             height: 180,
             sourceTurnId: lineATurnId,
           },
+          {
+            id: hiddenPortraitAssetId,
+            kind: "portrait",
+            path: hiddenPortraitAssetPath,
+            mime: "image/png",
+            width: 110,
+            height: 150,
+            sourceTurnId: openingTurnId,
+          },
         ],
         assignments: [
           {
@@ -970,6 +1650,11 @@ export async function runCp7ArtProof(ctx) {
             assetId: placeAssetId,
             target: { kind: "place", placeKey: PLACE_KEY },
             atTurnId: lineATurnId,
+          },
+          {
+            assetId: hiddenPortraitAssetId,
+            target: { kind: "person", id: hiddenNpcId },
+            atTurnId: openingTurnId,
           },
         ],
       },
@@ -1085,6 +1770,11 @@ export async function runCp7ArtProof(ctx) {
       );
     });
     assert.equal(nonOverlap, true, "scene painting banner never covers prose");
+    assert.equal(
+      await banner.locator('.art-open-badge[aria-hidden="true"]').count(),
+      1,
+      "scene painting carries aria-hidden open badge",
+    );
 
     // Portrait for npc:1 on line B uses sprite (not line A assignment) because line A assignment is on another branch.
     const artLineBCheck = await ctx.api(
@@ -1102,10 +1792,229 @@ export async function runCp7ArtProof(ctx) {
       10_000,
       "scene lightbox painting loaded",
     );
+    await waitModalSettled(element, "art-lightbox");
+    await capture("cp7-scene-lightbox-desktop-1440.png");
     await page.keyboard.press("Escape");
     await lightbox.waitFor({ state: "detached", timeout: 10_000 });
+    await waitForCondition(
+      async () =>
+        element.evaluate(
+          (host) => host.shadowRoot?.activeElement?.getAttribute("data-testid") === "scene-art-feature",
+        ),
+      5_000,
+      "scene lightbox Escape restores focus to scene painting banner",
+    );
 
-    // Phone 390x700: scene painting + no-prose-cover + overflow check, then Art Off on phone.
+    // Speaker faces beside attributed ready speaker labels (desktop): real ensured labels from speaker model.
+    const lineBStorySelector = `article[data-turn-id="${lineBTurnId}"] .prose .tavola-story`;
+    const plainBaseline = await element.evaluate((host, sel) => {
+      const story = host.shadowRoot?.querySelector(sel);
+      if (!story) return null;
+      const ps = [...story.querySelectorAll("p")];
+      return {
+        html: story.innerHTML,
+        texts: ps.map((p) => p.textContent ?? ""),
+        italics: ps.map((p) => [...p.querySelectorAll("em")].map((e) => e.textContent ?? "")),
+      };
+    }, lineBStorySelector);
+    assert.ok(plainBaseline && plainBaseline.texts.length > 0, "line B plain prose baseline captured");
+
+    const detailForSpeakerOn = await readCampaignDetail(ctx, campaignId);
+    const speakerOnPatch = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`, {
+      method: "PATCH",
+      body: {
+        speakerConnectionId: ctx.scriptedConnection.id,
+        expectedRevision: detailForSpeakerOn.revision,
+      },
+    });
+    assert.equal(speakerOnPatch.status, 200, `enable speaker labels HTTP ${speakerOnPatch.status}`);
+
+    provider.setSpeakerReply((messages) => {
+      const list = Array.isArray(messages) ? messages : [];
+      const userMsg = [...list].reverse().find((m) => m?.role === "user");
+      const raw = userMsg?.content;
+      const text =
+        typeof raw === "string"
+          ? raw
+          : Array.isArray(raw)
+            ? raw.map((part) => (typeof part === "string" ? part : (part?.text ?? ""))).join("\n")
+            : "";
+      const qs = [...new Set([...text.matchAll(/\u27E6q(\d+)\u27E7/gu)].map((m) => Number(m[1])))].sort(
+        (a, b) => a - b,
+      );
+      return qs
+        .map((q) => {
+          const token = q === 1 ? nerissaId : q === 3 ? "you" : "unknown";
+          return `q${q}: ${token}, neutral`;
+        })
+        .join("\n");
+    });
+
+    await browserProof.reloadTavola(page);
+    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await waitForCondition(
+      async () =>
+        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
+      20_000,
+      "Play reader ready for speaker face proof",
+    );
+    await waitForCondition(
+      async () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const text = (sel) => root?.querySelector(sel)?.textContent?.trim() ?? "";
+          return (
+            text('[data-testid="speaker-label-q1"]') === "Nerissa Vale" &&
+            text('[data-testid="speaker-label-q2"]') === "Not sure" &&
+            text('[data-testid="speaker-label-q3"]') === "You"
+          );
+        }),
+      30_000,
+      "ready speaker labels q1 Nerissa Vale, q2 Not sure, q3 You rendered",
+    );
+
+    const artForSpeakerFace = await ctx.api(
+      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
+    );
+    assert.equal(artForSpeakerFace.status, 200);
+    const expectedNerissaFaceUrl = artForSpeakerFace.json.portraits[nerissaId].urls[0];
+    const expectedPlayerFaceUrl = artForSpeakerFace.json.portraits.player.urls[0];
+
+    const faceChecks = await element.evaluate(
+      (host, args) => {
+        const root = host.shadowRoot;
+        const wrapFor = (q) =>
+          root?.querySelector(`[data-testid="speaker-label-q${q}"]`)?.closest(".tavola-speaker-label-wrap");
+        const inspect = (q) => {
+          const wrap = wrapFor(q);
+          const faces = wrap ? [...wrap.querySelectorAll(".voice-face")] : [];
+          const face = faces[0] ?? null;
+          const img = face?.querySelector("img") ?? null;
+          return {
+            wrapFound: Boolean(wrap),
+            faceCount: faces.length,
+            ariaHidden: face?.getAttribute("aria-hidden") ?? null,
+            tabIndex: face ? face.getAttribute("tabindex") : null,
+            imgTabIndex: img ? img.getAttribute("tabindex") : null,
+            imgAlt: img ? img.getAttribute("alt") : null,
+            imgSrc: img?.getAttribute("src") ?? null,
+            imgLoaded: Boolean(img && img.complete && img.naturalWidth > 0),
+            focusableInside: face
+              ? face.querySelectorAll(
+                  'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])',
+                ).length
+              : 0,
+          };
+        };
+        const story = root?.querySelector(args.storySel);
+        const clone = story?.cloneNode(true);
+        if (clone) {
+          for (const w of clone.querySelectorAll(".tavola-speaker-label-wrap")) w.remove();
+        }
+        const strippedP = clone ? [...clone.querySelectorAll("p")] : [];
+        const storyText = story?.textContent ?? "";
+        return {
+          q1: inspect(1),
+          q2: inspect(2),
+          q3: inspect(3),
+          strippedTexts: strippedP.map((p) => p.textContent ?? ""),
+          italics: story
+            ? [...story.querySelectorAll("p")].map((p) =>
+                [...p.querySelectorAll("em")].map((e) => e.textContent ?? ""),
+              )
+            : [],
+          storyHasHiddenName: storyText.includes(args.hiddenName),
+          storyHasHiddenId: storyText.includes(args.hiddenId),
+          totalProseFaces:
+            root?.querySelectorAll(`article[data-turn-id="${args.turnId}"] .prose .voice-face`).length ?? 0,
+        };
+      },
+      {
+        storySel: lineBStorySelector,
+        hiddenName: hiddenNpc.name,
+        hiddenId: hiddenNpcId,
+        turnId: lineBTurnId,
+      },
+    );
+    assert.equal(faceChecks.q1.wrapFound && faceChecks.q1.faceCount, 1, "q1 known speaker has one face");
+    assert.equal(faceChecks.q1.ariaHidden, "true");
+    assert.equal(faceChecks.q1.tabIndex, "-1");
+    assert.equal(faceChecks.q1.imgTabIndex, "-1");
+    assert.equal(faceChecks.q1.imgAlt, "");
+    assert.equal(
+      faceChecks.q1.imgSrc,
+      expectedNerissaFaceUrl,
+      "q1 face uses same Turn's Nerissa portrait URL",
+    );
+    assert.equal(faceChecks.q1.imgLoaded, true);
+    assert.equal(faceChecks.q1.focusableInside, 0, "speaker face contains no focusable element");
+    assert.equal(faceChecks.q2.faceCount, 0, "q2 Not sure quote has no face");
+    assert.equal(faceChecks.q3.faceCount, 1, "q3 You quote has one player face");
+    assert.equal(faceChecks.q3.ariaHidden, "true");
+    assert.equal(faceChecks.q3.imgSrc, expectedPlayerFaceUrl, "q3 face uses same Turn's player portrait URL");
+    assert.equal(faceChecks.q3.imgLoaded, true);
+    assert.equal(faceChecks.totalProseFaces, 2, "exactly two attributed faces in Turn prose");
+    assert.equal(faceChecks.storyHasHiddenName, false, "hidden NPC name never leaks in speaker prose");
+    assert.equal(faceChecks.storyHasHiddenId, false, "hidden NPC id never leaks in speaker prose");
+    assert.deepEqual(
+      faceChecks.strippedTexts,
+      plainBaseline.texts,
+      "labelled prose characters equal plain prose after labels removed",
+    );
+    assert.deepEqual(
+      faceChecks.italics,
+      plainBaseline.italics,
+      "prose italics identical with speaker faces and labels",
+    );
+
+    await element.locator('[data-testid="speaker-label-q1"]').evaluate((btn) => {
+      btn.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    await delay(250);
+    await capture("cp7-speaker-faces-desktop-1440.png");
+
+    // Speaker corrections keep working beside faces and update the face with zero model calls.
+    const callsBeforeFaceCorr = provider.totalCalls();
+    await element.locator('[data-testid="speaker-label-q1"]').click();
+    await element.locator('[data-testid="speaker-choices-q1"]').waitFor({ state: "visible", timeout: 5_000 });
+    await element.locator('[data-testid="speaker-choice-q1-unknown"]').click();
+    await waitForCondition(
+      async () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const btn = root?.querySelector('[data-testid="speaker-label-q1"]');
+          const wrap = btn?.closest(".tavola-speaker-label-wrap");
+          return (
+            btn?.textContent?.trim() === "Not sure" && wrap?.querySelectorAll(".voice-face").length === 0
+          );
+        }),
+      15_000,
+      "correcting q1 to Not sure removes its face and updates label",
+    );
+    await element.locator('[data-testid="speaker-label-q1"]').click();
+    await element.locator('[data-testid="speaker-choices-q1"]').waitFor({ state: "visible", timeout: 5_000 });
+    await element.locator(`[data-testid="speaker-choice-q1-${nerissaId}"]`).click();
+    await waitForCondition(
+      async () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const btn = root?.querySelector('[data-testid="speaker-label-q1"]');
+          const img = btn?.closest(".tavola-speaker-label-wrap")?.querySelector(".voice-face img");
+          return (
+            btn?.textContent?.trim() === "Nerissa Vale" &&
+            Boolean(img && img.complete && img.naturalWidth > 0)
+          );
+        }),
+      15_000,
+      "correcting q1 back to Nerissa restores its face",
+    );
+    assert.equal(
+      provider.totalCalls(),
+      callsBeforeFaceCorr,
+      "speaker corrections beside faces make zero model calls",
+    );
+
+    // Phone 390x700: scene painting + speaker faces + Art Off + phone art-on Here & Now/presence/lightbox.
     await page.setViewportSize({ width: 390, height: 700 });
     await delay(400);
     await browserProof.closeMobileSidebar(page).catch(() => undefined);
@@ -1125,7 +2034,35 @@ export async function runCp7ArtProof(ctx) {
       phoneBannerHeight >= 100 && phoneBannerHeight <= 200,
       `phone banner height ${phoneBannerHeight}`,
     );
+    assert.equal(await banner.locator('.art-open-badge[aria-hidden="true"]').count(), 1);
     await capture("cp7-cross-line-place-phone-390x700.png");
+
+    // Phone speaker faces beside attributed labels while speaker labels and Art are On.
+    await element.locator('[data-testid="speaker-label-q1"]').evaluate((btn) => {
+      btn.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    await delay(300);
+    await waitForCondition(
+      async () =>
+        element.evaluate((host, turnId) => {
+          const faces = [
+            ...(host.shadowRoot?.querySelectorAll(`article[data-turn-id="${turnId}"] .prose .voice-face`) ??
+              []),
+          ];
+          return (
+            faces.length === 2 &&
+            faces.every(
+              (f) =>
+                f.getAttribute("aria-hidden") === "true" &&
+                f.querySelector("img")?.complete &&
+                f.querySelector("img").naturalWidth > 0,
+            )
+          );
+        }, lineBTurnId),
+      15_000,
+      "phone speaker faces loaded and decorative",
+    );
+    await capture("cp7-speaker-faces-phone-390x700.png");
 
     await openLook(page, element);
     await element.locator('[data-testid="art-off"]').click();
@@ -1142,15 +2079,244 @@ export async function runCp7ArtProof(ctx) {
         imgs: ui.querySelectorAll("img").length,
         sceneFeatures: ui.querySelectorAll('[data-testid="scene-art-feature"]').length,
         figureOpen: ui.querySelectorAll("button.figure-open").length,
+        badges: ui.querySelectorAll(".art-open-badge").length,
+        voiceFaces: ui.querySelectorAll(".voice-face").length,
       };
     });
-    assert.deepEqual(phoneArtOff, { imgs: 0, sceneFeatures: 0, figureOpen: 0 });
+    assert.deepEqual(phoneArtOff, { imgs: 0, sceneFeatures: 0, figureOpen: 0, badges: 0, voiceFaces: 0 });
     await capture("cp7-art-off-phone-390x700.png");
     await openLook(page, element);
     await element.locator('[data-testid="art-on"]').click();
     await element.locator('[data-testid="drawer-close"]').click();
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+    await waitForCondition(
+      async () => (await element.locator(".play-ui").getAttribute("data-art")) === "on",
+      5_000,
+      "Art turned back on phone after Art Off check",
+    );
+
+    // Phone Art On: Here & Now portrait, figure lightbox and focus restore, presence chip portrait.
+    await openHereDrawer(page, element, lineBTurnId);
+    const phoneNerissa = element
+      .locator(`[data-testid="here-now-panel"] [data-person-id="${nerissaId}"]`)
+      .first();
+    await waitForCondition(
+      async () =>
+        phoneNerissa.evaluate((block) => {
+          const img = block.querySelector(".avatar img");
+          return Boolean(img && img.complete && img.naturalWidth > 0);
+        }),
+      15_000,
+      "phone Here & Now linked portrait loaded with Art On",
+    );
+    assert.equal(await phoneNerissa.locator("button.figure-open").getAttribute("tabindex"), "0");
+    assert.equal(await phoneNerissa.locator('.art-open-badge[aria-hidden="true"]').count(), 1);
+    await capture("cp7-phone-art-on-here-now-390x700.png");
+
+    await phoneNerissa.locator("button.figure-open").click();
+    await lightbox.waitFor({ state: "visible", timeout: 10_000 });
+    await waitModalSettled(element, "art-lightbox");
+    await waitForCondition(
+      async () => lightbox.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0),
+      10_000,
+      "phone figure lightbox portrait loaded",
+    );
+    assert.equal(
+      await element.evaluate((host) => {
+        const drawer = host.shadowRoot?.querySelector('[data-testid="play-drawer"]');
+        return Boolean(drawer && drawer.inert);
+      }),
+      true,
+      "phone drawer inert behind figure lightbox",
+    );
+    await capture("cp7-phone-figure-lightbox-390x700.png");
+    await page.keyboard.press("Escape");
+    await lightbox.waitFor({ state: "detached", timeout: 10_000 });
+    await waitForCondition(
+      async () =>
+        element.evaluate((host) =>
+          Boolean(host.shadowRoot?.activeElement?.classList.contains("figure-open")),
+        ),
+      5_000,
+      "phone figure lightbox Escape restores focus to portrait trigger",
+    );
+    await closeModalIfOpen(page, "play-drawer", "drawer-close");
+
+    await element
+      .locator(".presence-chip")
+      .filter({ hasText: nerissa.name })
+      .first()
+      .scrollIntoViewIfNeeded();
+    await waitForCondition(
+      async () =>
+        element.evaluate((host, name) => {
+          const chips = [...(host.shadowRoot?.querySelectorAll(".presence-chip") ?? [])].filter((c) =>
+            c.textContent?.includes(name),
+          );
+          return (
+            chips.length >= 1 &&
+            chips.some((c) => {
+              const img = c.querySelector("img");
+              return Boolean(img && img.complete && img.naturalWidth > 0 && img.getClientRects().length > 0);
+            })
+          );
+        }, nerissa.name),
+      15_000,
+      "phone presence chip portrait visible and loaded with Art On",
+    );
+    await capture("cp7-phone-art-on-presence-390x700.png");
+    const phoneArtOnOverflow = await browserProof.measureTavolaOverflow(page);
+    assert.equal(phoneArtOnOverflow.ok, true, "phone Art On presence view has no horizontal overflow");
+
+    // Turn speaker labels Off again and prove unlabelled prose DOM is byte-for-byte the baseline.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await delay(300);
+    await delay(400);
+    const detailForSpeakerOff = await readCampaignDetail(ctx, campaignId);
+    const speakerOffPatch = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`, {
+      method: "PATCH",
+      body: {
+        speakerConnectionId: null,
+        expectedRevision: detailForSpeakerOff.revision,
+      },
+    });
+    assert.equal(speakerOffPatch.status, 200, `disable speaker labels HTTP ${speakerOffPatch.status}`);
+    provider.clearSpeakerReply();
+
+    await browserProof.reloadTavola(page);
+    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await waitForCondition(
+      async () =>
+        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
+      20_000,
+      "Play reader ready after speaker labels Off",
+    );
+    const unlabelledAfterOff = await element.evaluate(
+      (host, args) => {
+        const root = host.shadowRoot;
+        const story = root?.querySelector(args.sel);
+        return {
+          storyHtml: story?.innerHTML ?? null,
+          facesInPlayUi: root?.querySelectorAll(".play-ui .voice-face").length ?? -1,
+        };
+      },
+      { sel: lineBStorySelector },
+    );
+    assert.equal(unlabelledAfterOff.facesInPlayUi, 0, "no speaker faces remain when speaker labels Off");
+    assert.equal(
+      unlabelledAfterOff.storyHtml,
+      plainBaseline.html,
+      "unlabelled prose DOM byte-for-byte unchanged",
+    );
+
+    // Correction-head art: base display Turn ID aliases to correction head art source (explicit assignment + linked art).
+    watchConsole = true;
+    const artAtBaseBeforeIntro = await ctx.api(
+      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
+    );
+    assert.equal(
+      hiddenNpcId in artAtBaseBeforeIntro.json.portraits,
+      false,
+      "before introduction correction base Turn has no hidden NPC portrait or explicit assignment leak",
+    );
+
+    const detailBeforeCorrIntro = await readCampaignDetail(ctx, campaignId);
+    const callsBeforeCorrIntro = provider.totalCalls();
+    const corrIntro = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/corrections`, {
+      method: "POST",
+      body: {
+        requestId: randomUUID(),
+        expectedHeadRequestId: detailBeforeCorrIntro.progress.headRequestId,
+        edits: [{ kind: "npc", id: hiddenNpcId, changes: { knownToPlayer: true } }],
+      },
+    });
+    assert.equal(
+      corrIntro.status,
+      200,
+      `introducing correction HTTP ${corrIntro.status}: ${corrIntro.text.slice(0, 200)}`,
+    );
+    assert.equal(corrIntro.json?.status, "committed");
+    const correctionIntroTurnId = corrIntro.json.turnId;
+    assert.ok(typeof correctionIntroTurnId === "string" && correctionIntroTurnId !== lineBTurnId);
+    assert.equal(provider.totalCalls(), callsBeforeCorrIntro, "correction commits with zero model calls");
+
+    const artAtCorrHead = await ctx.api(
+      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(correctionIntroTurnId)}`,
+    );
+    assert.equal(artAtCorrHead.status, 200);
+    assert.equal(artAtCorrHead.json.portraits[hiddenNpcId]?.source, "assignment");
+    assert.equal(
+      artAtCorrHead.json.portraits[hiddenNpcId]?.urls?.[0],
+      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art/${hiddenPortraitAssetId}`,
+      "correction head portrait uses explicit assignment",
+    );
+    assert.equal(
+      artAtCorrHead.json.portraits[hiddenNpcId]?.urls?.includes(charB.avatarPath),
+      true,
+      "correction head portrait candidate list also carries linked character avatar",
+    );
+
+    await browserProof.reloadTavola(page);
+    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await waitForCondition(
+      async () =>
+        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
+      20_000,
+      "Play reader ready after correction introducing hidden NPC",
+    );
+
+    // Find hidden NPC index in base story Turn's own hereNow list, then open Person drawer from base stream margin
+    // (Person drawer projects correction hereNow onto base display Turn id -> must fetch art under correction head id).
+    const readerPage = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
+    assert.equal(readerPage.status, 200);
+    const baseTurnInReader = (readerPage.json.turns ?? []).find((entry) => entry.id === lineBTurnId);
+    assert.ok(baseTurnInReader, "base story Turn still present in reader page turns");
+    const personIndex = baseTurnInReader.hereNow.people.findIndex((entry) => entry.id === hiddenNpcId);
+    assert.ok(personIndex >= 0, "hidden NPC index found in base story Turn hereNow");
+
+    const clickedMarginRow = await element.evaluate(
+      (host, args) => {
+        const art = host.shadowRoot?.querySelector(`article[data-turn-id="${args.turnId}"]`);
+        const rows = art?.querySelectorAll(".scene-note-list .who-row");
+        if (!art || !rows || args.index < 0 || args.index >= rows.length) return false;
+        art.scrollIntoView({ block: "start", behavior: "instant" });
+        rows[args.index].click();
+        return true;
+      },
+      { turnId: lineBTurnId, index: personIndex },
+    );
+    assert.equal(
+      clickedMarginRow,
+      true,
+      "margin row for base Turn clicked to open Person drawer by base display id",
+    );
+
+    const personDrawer = element.locator('[data-testid="person-drawer-panel"]');
+    await personDrawer.waitFor({ state: "visible", timeout: 10_000 });
+    await waitForCondition(
+      async () =>
+        (await personDrawer.getAttribute("data-person-id")) === hiddenNpcId &&
+        (await personDrawer.getAttribute("data-turn-id")) === lineBTurnId,
+      5_000,
+      "Person drawer keeps base display Turn id while showing corrected person",
+    );
+    assert.ok(
+      ((await personDrawer.locator("h4").textContent()) ?? "").includes(hiddenNpc.name),
+      "Person drawer shows correction-introduced name",
+    );
+    await waitForCondition(
+      async () =>
+        personDrawer.evaluate((panel, expectedSrc) => {
+          const img = panel.querySelector(".avatar img");
+          return Boolean(
+            img && img.complete && img.naturalWidth > 0 && img.getAttribute("src") === expectedSrc,
+          );
+        }, artAtCorrHead.json.portraits[hiddenNpcId].urls[0]),
+      15_000,
+      "Person drawer loads correction-head explicit assignment portrait despite base display Turn id",
+    );
+    await waitModalSettled(element, "play-drawer");
+    await capture("cp7-correction-head-art-person-drawer-1440.png");
+    await closeModalIfOpen(page, "play-drawer", "drawer-close");
 
     // Part 6: Admin-secret-only device proof. Restart Engine with ADMIN_SECRET and loopback admin requirement.
     watchConsole = false;
@@ -1258,7 +2424,7 @@ export async function runCp7ArtProof(ctx) {
       15_000,
       "admin place painting <img> loaded",
     );
-    await openHereDrawer(adminPage, adminElement, lineBTurnId);
+    await openHereDrawer(adminPage, adminElement, correctionIntroTurnId);
     await adminElement.locator('[data-testid="scene-art-feature"]').first().scrollIntoViewIfNeeded();
     await waitForCondition(
       async () =>
@@ -1272,7 +2438,8 @@ export async function runCp7ArtProof(ctx) {
       20_000,
       "all Tavola <img> images load on admin-secret-only device (media route and Engine media URLs)",
     );
-    await delay(800);
+    await waitModalSettled(adminElement, "play-drawer");
+    await delay(300);
     await adminPage.screenshot({
       path: path.join(ctx.evidenceDir, "cp7-admin-secret-img-loads-1440.png"),
       fullPage: false,
@@ -1294,7 +2461,7 @@ export async function runCp7ArtProof(ctx) {
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
 
     results.summary =
-      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art generation with image picker, bounded art direction, and exact request/fallback cost copy; owner links use listCharactersPage/listPersonas with player and NPC selects; linked sprite and avatar portraits load with imageConnectionId null and zero model calls; priority is explicit assignment > sprite > avatar > no image; client <img> errors fall back to next URL then unmount image and whole figure trigger; original unlinked NPC and unintroduced linked NPC never show portraits or links; Art Off has zero images, initials, or figure-open buttons on desktop and 390x700 phone; people-free place painting reuses across lines on exact normalized placeKey without covering prose and opens lightbox with focus restore; admin-secret-only <img> loads media:true and linked Engine images while refusing non-media routes without CSRF.";
+      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; source priority assignment > sprite > avatar > no image; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; speaker faces appear beside attributed ready labels for known people only (unknown and hidden have none and leak no name/ID), are aria-hidden and non-tabbable, preserve prose text/italics and byte-for-byte unlabelled DOM, and stay live through speaker corrections with zero model calls; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
     results.campaignId = campaignId;
     results.lineATurnId = lineATurnId;
     results.lineBTurnId = lineBTurnId;
@@ -1303,6 +2470,34 @@ export async function runCp7ArtProof(ctx) {
     results.imageErrorFallbackToAvatar = true;
     results.imageErrorFallbackToNoneUnmountedTrigger = true;
     results.originalNpcNoImage = true;
+    results.marginBaseline = marginBaseline;
+    results.allFailStreamSnapshot = allFailStreamSnapshot;
+    results.speakerFaceUrlsObserved = {
+      q1: faceChecks.q1.imgSrc,
+      q3: faceChecks.q3.imgSrc,
+      q2FaceCount: faceChecks.q2.faceCount,
+    };
+    results.speakerFacesProseAndCorrectionVerified = true;
+    results.unlabelledDomUnchangedAfterSpeakerOff = true;
+    results.lightboxStartsOnTriggerActiveUrl = true;
+    results.lightboxHonestMissingFallback = true;
+    results.focusedTriggerUnmountRestoresHeadingFocus = true;
+    results.sceneLightboxEscapeRestoresBannerFocus = true;
+    results.settingsStatesVerified = [
+      "links",
+      "no-introduced-people",
+      "deleted-owner-all-pages",
+      "over-limit",
+    ];
+    results.setupStatesVerified = ["player-link-and-no-npc-links", "over-limit"];
+    results.phoneArtOnHereNowPresenceLightboxVerified = true;
+    results.dirtyNpcUnlinkSurvivedFilteredHeadChange = true;
+    results.correctionHeadArtSourceVerified = {
+      baseDisplayTurnId: lineBTurnId,
+      artSourceTurnId: correctionIntroTurnId,
+      assignmentUrl: artAtCorrHead.json.portraits[hiddenNpcId].urls[0],
+      baseBeforeIntroHadPortrait: hiddenNpcId in artAtBaseBeforeIntro.json.portraits,
+    };
     results.artOffDesktopAndPhoneNoImages = true;
     results.crossLinePlaceReuse = true;
     results.adminSecretOnlyImgProof = adminRouteChecks;
@@ -1311,6 +2506,7 @@ export async function runCp7ArtProof(ctx) {
     return results;
   } finally {
     provider.clearReplyOverride();
+    provider.clearSpeakerReply();
     if (adminContext) await adminContext.close().catch(() => undefined);
     await cp7Context.close().catch(() => undefined);
     watchConsole = false;
