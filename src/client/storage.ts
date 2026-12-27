@@ -1,5 +1,19 @@
 import { isValidCampaignId } from "../core/campaign.ts";
 import {
+  LOOK_PREFS_STORAGE_KEY,
+  parseLookPreferences,
+  runtimePackageVersion,
+  serializeLookPreferences,
+  type LookPreferences,
+} from "./preferences.ts";
+import {
+  HINTS_STORAGE_KEY,
+  parseHintBrowserState,
+  serializeHintBrowserState,
+  type HintBrowserState,
+} from "./hints.ts";
+import { THEME_STORAGE_KEY } from "./reader/tone.ts";
+import {
   INSTANT_REVEAL_STORAGE_KEY,
   draftsStorageKey,
   draftMapGet,
@@ -305,4 +319,44 @@ export function readInstantReveals(): string[] {
 export function writeInstantReveals(ids: readonly string[]): void {
   const clean = parseRevealedInstantTurnIds(JSON.stringify(ids));
   writeMirroredLocalValue(INSTANT_REVEAL_STORAGE_KEY, JSON.stringify(clean));
+}
+
+// CP6 device-local Look preferences over the mirrored local seam. Corrupt JSON
+// or throwing localStorage falls back to whitelist defaults (and CP3's theme
+// key) and keeps a per-tab in-memory mirror when writes fail. The theme value is
+// also written to CP3's THEME_STORAGE_KEY so the two keys stay in sync.
+export function readLookPreferences(packageVersion: string = runtimePackageVersion()): LookPreferences {
+  return parseLookPreferences(
+    readMirroredLocalValue(LOOK_PREFS_STORAGE_KEY),
+    readMirroredLocalValue(THEME_STORAGE_KEY),
+    packageVersion,
+  );
+}
+
+export function writeLookPreferences(
+  prefs: LookPreferences,
+  packageVersion: string = runtimePackageVersion(),
+): LookPreferences {
+  const nextRaw = serializeLookPreferences(prefs, packageVersion);
+  const normalized = parseLookPreferences(nextRaw, null, packageVersion);
+  writeMirroredLocalValue(LOOK_PREFS_STORAGE_KEY, nextRaw);
+  writeMirroredLocalValue(THEME_STORAGE_KEY, normalized.theme);
+  return normalized;
+}
+
+export function patchLookPreferences(
+  patch: Partial<LookPreferences>,
+  packageVersion: string = runtimePackageVersion(),
+): LookPreferences {
+  const current = readLookPreferences(packageVersion);
+  return writeLookPreferences({ ...current, ...patch }, packageVersion);
+}
+
+// CP6 first-time hint state: only { retiredIds, turnId, hintId } is stored.
+export function readHintBrowserState(): HintBrowserState {
+  return parseHintBrowserState(readMirroredLocalValue(HINTS_STORAGE_KEY));
+}
+
+export function writeHintBrowserState(state: HintBrowserState): void {
+  writeMirroredLocalValue(HINTS_STORAGE_KEY, serializeHintBrowserState(state));
 }

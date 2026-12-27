@@ -992,6 +992,51 @@ export const PLAY_STYLES = `
     .play-ui .return-recaps .recap-btn { padding: 6px 2px; }
   }
 
+  /* CP6 Look preferences: scoped to shadow root, rem units follow host root text */
+  .play-ui .look-intro { margin: 0 0 16px; color: var(--muted); font: 0.7353rem/1.5 var(--sans); }
+  .play-ui .look-sample { margin: 10px 0 0; color: var(--ink); font: 400 1.12rem/1.5 var(--serif); }
+  .play-ui .look-hint.dim { color: var(--faint); margin-top: 4px; }
+  .play-ui[data-text-size="large"] .prose { font-size: 1.2353rem; line-height: 1.76; }
+  .play-ui[data-text-size="large"] .say-line { font-size: 1.2353rem; }
+  .play-ui[data-text-size="large"] .check-inline .check-stake { font-size: 1.4706rem; }
+  .play-ui[data-text-size="large"] .look-sample { font-size: 1.2353rem; }
+  @media (max-width: 860px) {
+    .play-ui[data-text-size="large"] .prose { font-size: 1.1765rem; line-height: 1.72; }
+    .play-ui[data-text-size="large"] .say-line { font-size: 1.1176rem; }
+    .play-ui .first-note { padding: 7px 10px 8px; gap: 2px; }
+    .play-ui .first-note-text { font-size: 0.7059rem; line-height: 1.4; }
+  }
+  @media (max-width: 860px) and (max-height: 760px) {
+    .play-ui[data-text-size="large"] .check-inline .check-stake { font-size: 1.0588rem; }
+    .play-ui .first-note { padding: 6px 10px 7px; }
+    .play-ui .first-note-text { font-size: 0.6765rem; line-height: 1.38; }
+    .play-ui button.first-note-ok { min-height: 30px; padding: 2px; }
+    .play-ui .first-note.in-stream { margin-bottom: 6px; }
+  }
+
+  /* CP6 first-time hints: check hint rides inside hinge-zone (z-index 31) above
+     the quiet-table scrim (z-index 30). Opaque raised background, full opacity. */
+  .play-ui .hint-slot { margin: 0 0 6px; }
+  .play-ui .first-note {
+    position: relative; z-index: 31;
+    display: grid; gap: 4px;
+    padding: 8px 12px 10px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong); border-radius: var(--r);
+    color: var(--ink); box-shadow: 0 8px 22px rgba(0, 0, 0, .16);
+  }
+  .play-ui .first-note.in-stream { margin: 0 0 10px; width: 100%; }
+  .play-ui .first-note-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .play-ui .first-note-kicker { margin: 0; color: var(--amber); font: 650 0.5882rem/1.3 var(--sans); letter-spacing: .14em; text-transform: uppercase; }
+  .play-ui .first-note-text { margin: 0; color: var(--ink); font: 0.7353rem/1.45 var(--sans); overflow-wrap: anywhere; }
+  .play-ui button.first-note-ok {
+    flex: 0 0 auto; background: none; border: 0; padding: 4px 2px; min-height: 32px;
+    color: var(--amber-bright); font: 600 0.7059rem/1.4 var(--sans);
+    text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+  }
+  .play-ui button.first-note-ok:hover { color: var(--ink); }
+  .play-ui .hint-point { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: var(--r); }
+
   /* Reduced motion: instant changes, no glides */
   @media (prefers-reduced-motion: reduce) {
     .play-ui *, .play-ui *::before, .play-ui *::after {
@@ -1026,5 +1071,9 @@ export const PLAY_STYLES = `
     .play-ui .find-input:focus { outline-color: Highlight; }
     .play-ui .find-mark { background: Highlight; color: HighlightText; }
     .play-ui .prev-fold, .play-ui .prev-recap { border-color: CanvasText; }
+    .play-ui .first-note { border-color: CanvasText; background: Canvas; color: CanvasText; }
+    .play-ui .first-note-kicker, .play-ui button.first-note-ok { color: LinkText; }
+    .play-ui .first-note-text { color: CanvasText; }
+    .play-ui .hint-point { outline-color: Highlight; }
   }
 `;

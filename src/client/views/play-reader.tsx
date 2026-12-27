@@ -85,14 +85,32 @@ import type { MappedError } from "../pure.ts";
 import type { PublicCheckView } from "../../core/check.ts";
 import {
   getSessionToken,
+  patchLookPreferences,
   readComposerDraftForSlot,
+  readHintBrowserState,
   readInstantReveals,
   readLineReadMark,
+  readLookPreferences,
   readVisitStateForCampaign,
+  writeHintBrowserState,
   writeInstantReveals,
   writeLineReadMark,
   writeVisitStateForCampaign,
 } from "../storage.ts";
+import { LOOK_PREFS_STORAGE_KEY, ideasToggleResult, type LookPreferences } from "../preferences.ts";
+import { useReducedMotion } from "../use-motion.ts";
+import {
+  evaluateHintState,
+  hintTargetKeys,
+  hintViewFor,
+  retireHintInState,
+  sameHintState,
+  type HintBrowserState,
+  type HintContext,
+  type HintId,
+  type HintTargetKey,
+  type HintViewModel,
+} from "../hints.ts";
 import { ArtLightbox, type ArtLightboxView } from "../art/art-lightbox.tsx";
 import { SlimCheckBar, PendingCheckPanel, StagedInstantCheckCard } from "../checks/pending-check.tsx";
 import { RollResultBand, RollStamp } from "../checks/roll-result.tsx";
@@ -129,13 +147,8 @@ import {
 } from "../reader/model.ts";
 import type { ReaderPage, ReaderTurnView } from "../reader/types.ts";
 import { copyTextToClipboard, downloadMarkdownFile } from "../reader/export-file.ts";
-import {
-  deriveHourTone,
-  parseThemePreference,
-  resolveThemeMode,
-  THEME_STORAGE_KEY,
-  type ThemePreference,
-} from "../reader/tone.ts";
+import { deriveHourTone, resolveThemeMode, THEME_STORAGE_KEY } from "../reader/tone.ts";
+import { HintCard } from "./hints.tsx";
 import { TurnNotesControl } from "./turn-notes.tsx";
 import { SpeakerLabelStatus, StoryProse, type StoryProseSpeakerLabels } from "./shared.tsx";
 import { WaitingDetails } from "./waiting-details.tsx";
@@ -268,14 +281,6 @@ function canReceiveFocus(el: HTMLElement | null | undefined): el is HTMLElement 
   return el.getClientRects().length > 0;
 }
 
-function readStoredTheme(): ThemePreference {
-  try {
-    return parseThemePreference(window.localStorage.getItem(THEME_STORAGE_KEY));
-  } catch {
-    return "dark";
-  }
-}
-
 function CopyIcon() {
   return (
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
@@ -374,54 +379,61 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const stripWriteRef = useRef<HTMLButtonElement | null>(null);
 
-  const [themePref, setThemePref] = useState<ThemePreference>(readStoredTheme);
+  const [lookPrefs, setLookPrefs] = useState<LookPreferences>(() => readLookPreferences());
+  const themePref = lookPrefs.theme;
   const [systemLight, setSystemLight] = useState<boolean>(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: light)").matches
       : false,
   );
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false,
-  );
+  const { reducedMotion, hostReduce, deviceReduce } = useReducedMotion(lookPrefs.motion);
   const resolvedTheme = resolveThemeMode(themePref, systemLight);
+  const [isWideRail, setIsWideRail] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(min-width: 1024px)").matches,
+  );
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     const lightMq = window.matchMedia("(prefers-color-scheme: light)");
-    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const onLight = () => setSystemLight(lightMq.matches);
-    const onMotion = () => setReducedMotion(motionMq.matches);
     lightMq.addEventListener?.("change", onLight);
-    motionMq.addEventListener?.("change", onMotion);
     return () => {
       lightMq.removeEventListener?.("change", onLight);
-      motionMq.removeEventListener?.("change", onMotion);
     };
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== LOOK_PREFS_STORAGE_KEY && event.key !== THEME_STORAGE_KEY) {
+        return;
+      }
+      setLookPrefs(readLookPreferences());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(max-width: 860px)");
-    const update = () => setIsPhoneLayout(mq.matches);
+    const railMq = window.matchMedia("(min-width: 1024px)");
+    const update = () => {
+      setIsPhoneLayout(mq.matches);
+      setIsWideRail(railMq.matches);
+    };
     update();
     mq.addEventListener?.("change", update);
+    railMq.addEventListener?.("change", update);
     window.addEventListener("resize", update);
     return () => {
       mq.removeEventListener?.("change", update);
+      railMq.removeEventListener?.("change", update);
       window.removeEventListener("resize", update);
     };
   }, []);
-
-  const chooseTheme = (pref: ThemePreference) => {
-    setThemePref(pref);
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, pref);
-    } catch {
-      // Device storage can be blocked; the in-memory theme still applies.
-    }
-  };
 
   // Reader fetch: pinned to head Turn id without moving head. Speaker connection
   // changes refetch every already-loaded page so cached non-head labels refresh.
@@ -610,41 +622,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     return () => clearInstantRollTimer();
   }, [latestInstantHeadTurnId, campaignId, clearInstantRollTimer]);
 
-  useEffect(() => {
-    const targetId = pendingInstantRevealRef.current;
-    if (!targetId || !revealedInstantIds.has(targetId)) return;
-    pendingInstantRevealRef.current = null;
-
-    const rootNode = layoutRef.current?.getRootNode();
-    const shadowActive = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
-    const shadowHost = rootNode instanceof ShadowRoot ? rootNode.host : null;
-    const docActive = document.activeElement;
-    const focusInsideRoot =
-      shadowActive !== null && shadowActive !== shadowHost && shadowActive !== document.body;
-    const focusElsewhereInDocument =
-      docActive !== null &&
-      docActive !== document.body &&
-      docActive !== document.documentElement &&
-      docActive !== shadowHost;
-    const focusLost = !focusInsideRoot && !focusElsewhereInDocument;
-    if (focusLost) {
-      const article = scrollRef.current?.querySelector<HTMLElement>(
-        `article[data-turn-id="${CSS.escape(targetId)}"]`,
-      );
-      const focusTarget =
-        article?.querySelector<HTMLElement>('[data-testid="roll-result"]') ??
-        article?.querySelector<HTMLElement>(".roll-instant") ??
-        article ??
-        null;
-      focusTarget?.focus({ preventScroll: true });
-    }
-
-    const turn = allTurns.find((entry) => entry.id === targetId);
-    if (!turn) return;
-    const result = resultAnnouncementForTurn(turn, allTurns);
-    if (result) onAnnounce(result);
-  }, [revealedInstantIds, allTurns, onAnnounce]);
-
   if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
   useEffect(() => {
     if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
@@ -736,6 +713,45 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     fallbackRef: hereBarRef,
   });
 
+  // Runs after useOverlayInert so a modal's own focus restore always wins when
+  // a drawer or lightbox closed on the same commit as an instant reveal.
+  useEffect(() => {
+    const targetId = pendingInstantRevealRef.current;
+    if (!targetId || !revealedInstantIds.has(targetId)) return;
+    pendingInstantRevealRef.current = null;
+
+    const rootNode = layoutRef.current?.getRootNode();
+    const shadowActive = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
+    const shadowHost = rootNode instanceof ShadowRoot ? rootNode.host : null;
+    const docActive = document.activeElement;
+    const focusInsideRoot =
+      shadowActive !== null && shadowActive !== shadowHost && shadowActive !== document.body;
+    const focusElsewhereInDocument =
+      docActive !== null &&
+      docActive !== document.body &&
+      docActive !== document.documentElement &&
+      docActive !== shadowHost;
+    // While a drawer or lightbox modal owns focus (and layout is inert), the
+    // reveal still announces below but never moves focus out of the modal.
+    const focusLost = !drawerOpen && !lightboxOpen && !focusInsideRoot && !focusElsewhereInDocument;
+    if (focusLost) {
+      const article = scrollRef.current?.querySelector<HTMLElement>(
+        `article[data-turn-id="${CSS.escape(targetId)}"]`,
+      );
+      const focusTarget =
+        article?.querySelector<HTMLElement>('[data-testid="roll-result"]') ??
+        article?.querySelector<HTMLElement>(".roll-instant") ??
+        article ??
+        null;
+      if (canReceiveFocus(focusTarget)) focusTarget.focus({ preventScroll: true });
+    }
+
+    const turn = allTurns.find((entry) => entry.id === targetId);
+    if (!turn) return;
+    const result = resultAnnouncementForTurn(turn, allTurns);
+    if (result) onAnnounce(result);
+  }, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen]);
+
   // Keep focus inside the drawer when navigating its internal stack. A child
   // view that focused its own input on mount keeps that focus.
   const drawerDepthRef = useRef(0);
@@ -777,6 +793,22 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const notesInDrawer = currentDrawer?.kind === "notes";
 
+  useEffect(() => {
+    if (!lookPrefs.playNotes && currentDrawer?.kind === "notes") setDrawerStack([]);
+  }, [lookPrefs.playNotes, currentDrawer]);
+
+  // Device-local first-time hint state ({ retiredIds, turnId, hintId }). Retire
+  // persists synchronously in the event handler so no second hint appears.
+  const [hintState, setHintState] = useState<HintBrowserState>(() => readHintBrowserState());
+  const hintStateRef = useRef<HintBrowserState>(hintState);
+  const retireHint = useCallback((id: HintId) => {
+    const next = retireHintInState(hintStateRef.current, id);
+    if (sameHintState(next, hintStateRef.current)) return;
+    hintStateRef.current = next;
+    writeHintBrowserState(next);
+    setHintState(next);
+  }, []);
+
   // Refs for scroll/slim bar/check placement.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
@@ -784,6 +816,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const checkRollButtonRef = useRef<HTMLButtonElement | null>(null);
   const [slimState, setSlimState] = useState({ visible: false, compact: false, quiet: false });
   const [shellHeight, setShellHeight] = useState<number | null>(null);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const stickBottomRef = useRef(true);
 
   // Monotonic device-local read state for this campaign and durable line.
   // Story so far, Find, and Welcome back all read from this one state.
@@ -970,6 +1004,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       setActiveTurnId((previous) => (previous === nextId ? previous : nextId));
     }
 
+    const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    stickBottomRef.current = distFromBottom < READ_AT_BOTTOM_PX;
+    const away = distFromBottom > READ_AT_BOTTOM_PX;
+    setAwayFromBottom((previous) => (previous === away ? previous : away));
+
     if (!pendingCheck || !isLiveView || !liveActionReady || campaignTab !== "play") {
       setSlimState((previous) =>
         previous.visible || previous.quiet ? { visible: false, compact: false, quiet: false } : previous,
@@ -1004,6 +1043,30 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         : { visible, compact, quiet },
     );
   }, [campaignTab, isLiveView, liveActionReady, pendingCheck, resolutionJobActive]);
+
+  // Pin to the bottom while the reader is within the read-at-bottom zone of a
+  // live page when the dock grows (for example a hint card appearing), so the
+  // last lines move up with the bar instead of going under it.
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const dock = dockRef.current;
+    if (!dock) return;
+    let prevHeight = dock.getBoundingClientRect().height;
+    const pinToEnd = () => {
+      const nextHeight = dock.getBoundingClientRect().height;
+      const grew = nextHeight > prevHeight + 1;
+      prevHeight = nextHeight;
+      if (!grew) return;
+      const scroller = scrollRef.current;
+      if (!scroller || !stickBottomRef.current || !isLiveView || campaignTab !== "play") return;
+      const dist = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+      if (dist <= 1 || dist > 240) return;
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+    };
+    const observer = new ResizeObserver(pinToEnd);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, [campaignTab, isLiveView]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -1221,6 +1284,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   };
 
   const openHereThen = (turnId: string, trigger: HTMLButtonElement) => {
+    retireHint("here");
     openDrawer({ kind: "here", turnId }, trigger);
   };
 
@@ -1228,7 +1292,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     openDrawer({ kind: "person", turnId, personId }, trigger);
   };
 
+  // Ideas open state is per-head React state starting collapsed (CP4/CP5
+  // semantics). Only an explicit Ideas summary click or the Look Ideas control
+  // changes ideasHidden. Scroll never opens/closes Ideas or writes ideasHidden.
   const [ideasOpen, setIdeasOpen] = useState(false);
+  const [ideasHeadTurnId, setIdeasHeadTurnId] = useState<string | null>(headTurnId);
+  if (ideasHeadTurnId !== headTurnId) {
+    setIdeasHeadTurnId(headTurnId);
+    setIdeasOpen(false);
+  }
   const showIdeas =
     isLiveView &&
     liveActionReady &&
@@ -1236,6 +1308,18 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     headTurnView !== null &&
     ideasControlVisible({ turnKind: headTurnView.kind, pendingCheckPresent: pendingCheck !== null });
   const headIdeas = headTurnView ? ideaChips(headTurnView.suggestions) : [];
+
+  const patchLookPrefs = useCallback((patch: Partial<LookPreferences>) => {
+    const next = patchLookPreferences(patch);
+    setLookPrefs(next);
+    if (patch.ideasHidden === true) setIdeasOpen(false);
+  }, []);
+
+  const handleIdeasToggleClick = () => {
+    const result = ideasToggleResult(ideasOpen);
+    setIdeasOpen(result.open);
+    patchLookPrefs({ ideasHidden: result.ideasHidden });
+  };
   const recordsFailure = headTurnView ? recordsFailureNotice(headTurnView.notices) : null;
   const recordsCorrectionTab = recordsCorrectionTarget(headTurnView?.stateAfter);
   const planOutputExhausted = planOutputExhaustedNotice(headTurnView?.stateAfter);
@@ -1454,6 +1538,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, [campaignId]);
 
   const openMarked = (trigger: HTMLButtonElement) => {
+    retireHint("records");
     setMarkedError(null);
     openDrawer({ kind: "marked" }, trigger);
     void loadMarkedOlderPages();
@@ -1598,6 +1683,128 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   });
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
   const railPlaces = currentPage ? placeRunsForTurns(currentPage.turns) : [];
+
+  // Hints evaluate over obvious React state only (no getClientRects, no DOM
+  // queries). slotTurnId is only set on the live Play tab so an earlier page
+  // hides hints without claiming a new Turn. Hints also hide under modals and
+  // the inline Welcome back card without consuming the Turn's hint slot.
+  const playerActCount = useMemo(
+    () => allTurns.reduce((count, turn) => count + (turn.kind === "act" ? 1 : 0), 0),
+    [allTurns],
+  );
+  const hintContext = useMemo<HintContext>(() => {
+    const isPlayTabNow = campaignTab === "play";
+    const isLiveNow = isLiveView;
+    const composerBarVisible = Boolean(
+      isLiveNow && liveActionReady && !dockChapterClosed && !(isPhoneLayout && !phoneDockOpen),
+    );
+    return {
+      enabled: lookPrefs.hints,
+      isPlayTab: isPlayTabNow,
+      isLiveView: isLiveNow,
+      slotTurnId:
+        isPlayTabNow && isLiveNow && liveActionReady && !readerLoading && headTurnId !== null
+          ? headTurnId
+          : null,
+      overlayOpen: drawerOpen || lightboxOpen || returnCardOpen,
+      pendingCheck: pendingCheck !== null,
+      checkResolving: resolutionJobActive,
+      backOffAllowed: pendingCheck ? pendingCheckBackOffAllowed(pendingCheck) : false,
+      canWriteNow: Boolean(liveActionReady && !composerLocked && !sending && !actJobActive),
+      composerBarVisible,
+      composerInputVisible: composerBarVisible && pendingCheck === null,
+      hereBarVisible: composerBarVisible,
+      ideasControlAvailable: showIdeas,
+      playerActCount,
+      sceneRunCount: railPlaces.length,
+      chapterCount: Math.max(pages.length + (hasOlderUnloaded ? 1 : 0), livePage?.chapter ?? 1),
+      ideasOpen,
+      ideasAuto: false,
+      awayFromBottom,
+      readingEarlierTurn: Boolean(
+        isLiveNow &&
+        activeTurnId !== null &&
+        latestReaderTurn !== null &&
+        activeTurnId !== latestReaderTurn.id,
+      ),
+      wideRail: isWideRail,
+    };
+  }, [
+    actJobActive,
+    activeTurnId,
+    awayFromBottom,
+    campaignTab,
+    composerLocked,
+    dockChapterClosed,
+    drawerOpen,
+    hasOlderUnloaded,
+    headTurnId,
+    ideasOpen,
+    latestReaderTurn,
+    isLiveView,
+    isPhoneLayout,
+    isWideRail,
+    lightboxOpen,
+    liveActionReady,
+    livePage?.chapter,
+    lookPrefs.hints,
+    pages.length,
+    pendingCheck,
+    phoneDockOpen,
+    playerActCount,
+    railPlaces.length,
+    readerLoading,
+    resolutionJobActive,
+    returnCardOpen,
+    sending,
+    showIdeas,
+  ]);
+  const hintEval = useMemo(() => evaluateHintState(hintState, hintContext), [hintContext, hintState]);
+  useEffect(() => {
+    if (sameHintState(hintEval.state, hintState)) return;
+    hintStateRef.current = hintEval.state;
+    writeHintBrowserState(hintEval.state);
+    setHintState(hintEval.state);
+  }, [hintEval.state, hintState]);
+
+  const visibleHintId = hintEval.visibleHintId;
+  const activeHintView: HintViewModel | null = visibleHintId ? hintViewFor(visibleHintId, hintContext) : null;
+  const dockHintView = activeHintView && activeHintView.where === "dock" ? activeHintView : null;
+  const streamHintView = activeHintView && activeHintView.where === "stream" ? activeHintView : null;
+  const hintTargets = useMemo(
+    () => new Set<HintTargetKey>(visibleHintId ? hintTargetKeys(visibleHintId, hintContext) : []),
+    [hintContext, visibleHintId],
+  );
+
+  const dismissHint = (id: HintId) => {
+    retireHint(id);
+    requestAnimationFrame(() => {
+      const fallback =
+        id === "check"
+          ? checkRollButtonRef.current
+          : id === "turn" || id === "ideas"
+            ? textareaRef.current
+            : id === "here"
+              ? hereBarRef.current
+              : null;
+      if (canReceiveFocus(fallback)) {
+        (fallback as HTMLElement).focus({ preventScroll: true });
+        return;
+      }
+      if (canReceiveFocus(scrollRef.current)) scrollRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  const handleSendAction = () => {
+    if (canSend && liveActionReady) {
+      retireHint("turn");
+      onSend();
+    }
+  };
+  const handleResolveAction = (kind: "roll" | "back_off", checkId: string) => {
+    retireHint("check");
+    onResolve(kind, checkId);
+  };
   // Rail Due line follows the same safe scene context Turn as masthead/dock so
   // an unread latest Turn's due records never surface before the Turn is read.
   const currentDueLine = isLiveView ? readerDueLine(sceneBarTurn) : null;
@@ -1840,12 +2047,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const openStorySoFar = useCallback(
     (trigger: HTMLButtonElement) => {
+      retireHint("records");
       measureReadMarks();
       setFindQuery("");
       setJumpError(null);
       openDrawer({ kind: "story-so-far" }, trigger);
     },
-    [measureReadMarks],
+    [measureReadMarks, retireHint],
   );
 
   const runJumpToTurnFromDrawer = async (turnId: string): Promise<void> => {
@@ -2537,11 +2745,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               </ul>
             ) : null}
 
-            {!isHeadTurn ? (
+            {!isHeadTurn && lookPrefs.playNotes ? (
               <div className="turn-notes-foot">
                 <button
                   type="button"
                   className="turn-notes-link"
+                  data-testid="turn-notes-link"
                   aria-haspopup="dialog"
                   onClick={(event) => openDrawer({ kind: "notes", turnId: turn.id }, event.currentTarget)}
                 >
@@ -2686,10 +2895,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           pageTurns={readPageTurnsForRail}
           activeTurnId={activeTurnId}
           onSelectChapter={(key) => {
+            retireHint("chapters");
             closeDrawer();
             selectPage(key);
           }}
-          onJumpTurn={onJumpPlaceFromDrawer}
+          onJumpTurn={(turnId, trigger) => {
+            retireHint("scenes");
+            onJumpPlaceFromDrawer(turnId, trigger);
+          }}
           otherLines={otherRailLines}
           labelTurns={allTurns}
           onSelectLine={(lineId) => {
@@ -2761,10 +2974,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
     if (currentDrawer.kind === "look") {
       return (
-        <LookDrawerBody themePref={themePref} resolvedTheme={resolvedTheme} onThemeChange={chooseTheme} />
+        <LookDrawerBody
+          prefs={lookPrefs}
+          resolvedTheme={resolvedTheme}
+          hostReduce={hostReduce}
+          deviceReduce={deviceReduce}
+          onChange={patchLookPrefs}
+        />
       );
     }
     if (currentDrawer.kind === "notes") {
+      if (!lookPrefs.playNotes) return null;
       return (
         <div className="drawer-notes-slot">
           <p className="drawer-meta">Notes for this turn. Saved on this Turn only.</p>
@@ -2854,7 +3074,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       style={themeVars}
       data-mode={resolvedTheme}
       data-hour={currentHourPart}
-      data-art="off"
+      data-art={lookPrefs.art ? "on" : "off"}
+      data-paint={lookPrefs.art ? lookPrefs.paint : "off"}
+      data-text-size={lookPrefs.textSize}
     >
       <div
         className="play-ui-layout"
@@ -2923,7 +3145,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               aria-haspopup="dialog"
               title="Open Here & Now"
               data-testid="masthead-here-button"
-              onClick={(event) => openDrawer({ kind: "here", turnId: sceneBarTurn.id }, event.currentTarget)}
+              onClick={(event) => {
+                retireHint("here");
+                openDrawer({ kind: "here", turnId: sceneBarTurn.id }, event.currentTarget);
+              }}
             >
               <strong>{campaignTitle}</strong>
               <span className="mast-sub">
@@ -2987,14 +3212,23 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           >
             <div className="quiet-scrim" aria-hidden="true" />
             <div className="main">
-              <nav className="recap" aria-label="Stories, chapters and places">
+              <nav
+                className={`recap${hintTargets.has("rail") ? " hint-point" : ""}`}
+                aria-label="Stories, chapters and places"
+              >
                 <p className="rail-title">Your story</p>
                 <RailBook
                   rail={rail}
                   pageTurns={readPageTurnsForRail}
                   activeTurnId={activeTurnId}
-                  onSelectChapter={(key) => selectPage(key)}
-                  onJumpTurn={(turnId) => jumpToTurnOnScreen(turnId)}
+                  onSelectChapter={(key) => {
+                    retireHint("chapters");
+                    selectPage(key);
+                  }}
+                  onJumpTurn={(turnId) => {
+                    retireHint("scenes");
+                    jumpToTurnOnScreen(turnId);
+                  }}
                   otherLines={otherRailLines}
                   labelTurns={allTurns}
                   onSelectLine={(lineId) => void runSelectLineById(lineId)}
@@ -3242,6 +3476,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
                           {pendingCheck && liveActionReady ? (
                             <div className="hinge-zone" data-testid="hinge-zone">
+                              {streamHintView ? (
+                                <HintCard
+                                  view={streamHintView}
+                                  onGotIt={() => dismissHint(streamHintView.id)}
+                                />
+                              ) : null}
                               <PendingCheckPanel
                                 check={pendingCheck}
                                 actionText={publicCheckActionText(headTurnView)}
@@ -3255,11 +3495,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 cancelling={cancelling}
                                 cancelBlocked={cancelBlocked}
                                 pollError={pollError}
+                                highlightHint={visibleHintId === "check"}
                                 onRoll={() => {
-                                  if (liveActionReady) onResolve("roll", pendingCheck.id);
+                                  if (liveActionReady) handleResolveAction("roll", pendingCheck.id);
                                 }}
                                 onBackOff={() => {
-                                  if (liveActionReady) onResolve("back_off", pendingCheck.id);
+                                  if (liveActionReady) handleResolveAction("back_off", pendingCheck.id);
                                 }}
                                 onCancel={onCancelJob}
                                 onPollRetry={onPollRetry}
@@ -3292,10 +3533,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                     canCancel={false}
                     canResolve={canResolve}
                     onRoll={() => {
-                      if (liveActionReady) onResolve("roll", pendingCheck.id);
+                      if (liveActionReady) handleResolveAction("roll", pendingCheck.id);
                     }}
                     onBackOff={() => {
-                      if (liveActionReady) onResolve("back_off", pendingCheck.id);
+                      if (liveActionReady) handleResolveAction("back_off", pendingCheck.id);
                     }}
                     onCancel={onCancelJob}
                   />
@@ -3351,6 +3592,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   data-testid="composer"
                   data-reader-ready={liveActionReady ? "true" : "false"}
                 >
+                  {dockHintView ? (
+                    <div className="hint-slot" data-testid="hint-slot">
+                      <HintCard view={dockHintView} onGotIt={() => dismissHint(dockHintView.id)} />
+                    </div>
+                  ) : null}
                   {isEarlierPageView ? (
                     <div className="page-bar" data-testid="page-bar">
                       <p className="page-bar-where" data-testid="page-bar-where">
@@ -3447,7 +3693,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         </button>
                         <button
                           type="button"
-                          className="hn"
+                          className={`hn${hintTargets.has("here-bar") ? " hint-point" : ""}`}
                           aria-haspopup="dialog"
                           aria-label={
                             sceneBarTurn
@@ -3456,10 +3702,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           }
                           data-testid="here-now-bar"
                           ref={hereBarRef}
-                          onClick={(event) =>
-                            sceneBarTurn &&
-                            openDrawer({ kind: "here", turnId: sceneBarTurn.id }, event.currentTarget)
-                          }
+                          onClick={(event) => {
+                            if (sceneBarTurn) {
+                              retireHint("here");
+                              openDrawer({ kind: "here", turnId: sceneBarTurn.id }, event.currentTarget);
+                            }
+                          }}
                         >
                           <span className="hn-txt">
                             <b>Here &amp; Now</b>
@@ -3487,12 +3735,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             <details className="ideas-box" data-testid="ideas" open={ideasOpen}>
                               <summary
                                 data-testid="ideas-toggle"
-                                className="ideas-summary"
+                                className={`ideas-summary${hintTargets.has("ideas-toggle") ? " hint-point" : ""}`}
                                 aria-controls="tavola-ideas-panel"
                                 title="Ideas from the GM fill the box; nothing is sent"
                                 onClick={(event) => {
                                   event.preventDefault();
-                                  setIdeasOpen((value) => !value);
+                                  handleIdeasToggleClick();
                                 }}
                               >
                                 Ideas
@@ -3551,7 +3799,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         aria-labelledby="tavola-compose-title"
                         onSubmit={(event) => {
                           event.preventDefault();
-                          if (canSend && liveActionReady) onSend();
+                          handleSendAction();
                         }}
                       >
                         <span className="sr-only" id="tavola-compose-title">
@@ -3573,7 +3821,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                       data-testid={`idea-${index}`}
                                       data-choice-kind={suggestion.kind}
                                       disabled={composerLocked || !liveActionReady}
-                                      onClick={() => onFillChoice(suggestion)}
+                                      onClick={() => {
+                                        retireHint("ideas");
+                                        onFillChoice(suggestion);
+                                      }}
                                     >
                                       <span className="idea-kind">{choiceKindLabel(suggestion.kind)}</span>
                                       <span>{suggestion.text}</span>
@@ -3597,7 +3848,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           </label>
                           <textarea
                             ref={textareaRef}
-                            className="action-input"
+                            className={`action-input${hintTargets.has("composer-input") ? " hint-point" : ""}`}
                             id="tavola-composer-text"
                             data-testid="composer-text"
                             value={composer.text}
@@ -3622,13 +3873,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 liveActionReady
                               ) {
                                 event.preventDefault();
-                                onSend();
+                                handleSendAction();
                               }
                             }}
                           />
                           <button
                             type="submit"
-                            className="btn primary compose-send"
+                            className={`btn primary compose-send${hintTargets.has("composer-send") ? " hint-point" : ""}`}
                             data-testid="composer-send"
                             disabled={!canSend || !liveActionReady}
                           >
@@ -3658,7 +3909,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   ) : null}
                 </section>
 
-                {!isPhoneLayout && !notesInDrawer && headTurnView ? (
+                {!isPhoneLayout && !notesInDrawer && lookPrefs.playNotes && headTurnView ? (
                   <div className="play-notes-slot">
                     <TurnNotesControl
                       key={headTurnView.id}
@@ -3672,7 +3923,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 <div className="dock-foot">
                   <button
                     type="button"
-                    className="rail-link rail-your-story-btn"
+                    className={`rail-link rail-your-story-btn${hintTargets.has("your-story") ? " hint-point" : ""}`}
                     aria-haspopup="dialog"
                     data-testid="your-story-button"
                     onClick={(event) => openDrawer({ kind: "rail" }, event.currentTarget)}
@@ -3681,7 +3932,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   </button>
                   <button
                     type="button"
-                    className="rail-link"
+                    className={`rail-link${hintTargets.has("story-so-far") ? " hint-point" : ""}`}
                     aria-haspopup="dialog"
                     data-testid="story-so-far-button"
                     onClick={(event) => openStorySoFar(event.currentTarget)}
@@ -3699,14 +3950,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   </button>
                   <button
                     type="button"
-                    className="rail-link"
+                    className={`rail-link${hintTargets.has("marked") ? " hint-point" : ""}`}
                     aria-haspopup="dialog"
                     data-testid="marked-button"
                     onClick={(event) => openMarked(event.currentTarget)}
                   >
                     {markedTurns.length > 0 ? `Marked (${markedTurns.length})` : "Marked"}
                   </button>
-                  {isPhoneLayout && headTurnView ? (
+                  {isPhoneLayout && lookPrefs.playNotes && headTurnView ? (
                     <button
                       type="button"
                       className="rail-link phone-notes-link"
@@ -3722,9 +3973,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   {isLiveView ? (
                     <button
                       type="button"
-                      className="rail-link"
+                      className={`rail-link${hintTargets.has("latest-turn") ? " hint-point" : ""}`}
                       data-testid="latest-turn-button"
                       onClick={() => {
+                        retireHint("reading");
                         const scroller = scrollRef.current;
                         if (!scroller) return;
                         scroller.scrollTo({

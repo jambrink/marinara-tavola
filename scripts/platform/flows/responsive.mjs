@@ -16,6 +16,7 @@ import {
   waitForCondition,
 } from "./shared.mjs";
 import { runInShellBandProof } from "./cp3-bands.mjs";
+import { runCp6LookMotionHintsProof } from "./cp6-look-hints.mjs";
 
 async function closeReleaseAnnouncement(page) {
   const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
@@ -1738,15 +1739,18 @@ export async function runResponsiveStep(ctx) {
   screenshots.push(...bandProof.screenshots);
 
   const cp4LinesBookmarks = await runCp4StoryLinesProof(ctx, page, captureOn);
+  const cp6Proof = await runCp6LookMotionHintsProof(ctx);
+  screenshots.push(...cp6Proof.screenshots);
 
   return {
     summary:
-      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls.",
+      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls. CP6 checks verified Look preferences and Play notes defaults/overrides, host/device reduced motion, click-only Ideas preference with collapsed-by-default semantics, staged instant reveal in both motion modes, first-time hint rules, check hint above the veil at 390x700, modal focus/inert containment, and no console errors.",
     viewport: { width: 390, height: 844 },
     normal,
     zoom,
     cp3: { ...cp3Evidence, inShellBands: bandProof },
     cp4: { linesBookmarks: cp4LinesBookmarks },
+    cp6: cp6Proof,
     screenshotChecks,
     inShellCaptures: bandProof.captures,
     screenshots,

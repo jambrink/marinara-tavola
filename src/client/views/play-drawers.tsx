@@ -1,6 +1,14 @@
 import type { ReactNode } from "react";
 import type { ThemePreference, ResolvedTheme } from "../reader/tone.ts";
 import {
+  PAINT_HINT_TEXT,
+  type LookPreferences,
+  type PaintPreference,
+  type TextSizePreference,
+  type MotionPreference,
+} from "../preferences.ts";
+import { motionHintStatusText } from "../motion.ts";
+import {
   chapterCombinedTitle,
   factKindLabel,
   learnedOnlyFacts,
@@ -316,40 +324,202 @@ export function PersonDrawerBody({
   );
 }
 
-export function LookDrawerBody({
-  themePref,
-  resolvedTheme,
-  onThemeChange,
+function LookSegmentGroup<T extends string>({
+  label,
+  testId,
+  value,
+  options,
+  onSelect,
 }: {
-  themePref: ThemePreference;
-  resolvedTheme: ResolvedTheme;
-  onThemeChange: (pref: ThemePreference) => void;
+  label: string;
+  testId: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string; testId: string }>;
+  onSelect: (value: T) => void;
 }) {
-  const options: { id: ThemePreference; label: string; testId: string }[] = [
-    { id: "dark", label: "Dark", testId: "theme-dark" },
-    { id: "light", label: "Light", testId: "theme-light" },
-    { id: "auto", label: "Auto", testId: "theme-auto" },
+  return (
+    <div className="seg" role="group" aria-label={label} data-testid={testId}>
+      {options.map((option) => (
+        <button
+          type="button"
+          key={option.value}
+          data-testid={option.testId}
+          aria-pressed={option.value === value}
+          onClick={() => onSelect(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function LookDrawerBody({
+  prefs,
+  resolvedTheme,
+  hostReduce,
+  deviceReduce,
+  onChange,
+}: {
+  prefs: LookPreferences;
+  resolvedTheme: ResolvedTheme;
+  hostReduce: boolean | null;
+  deviceReduce: boolean;
+  onChange: (patch: Partial<LookPreferences>) => void;
+}) {
+  const themeOptions: { value: ThemePreference; label: string; testId: string }[] = [
+    { value: "dark", label: "Dark", testId: "theme-dark" },
+    { value: "light", label: "Light", testId: "theme-light" },
+    { value: "auto", label: "Auto", testId: "theme-auto" },
   ];
+  const motionOptions: { value: MotionPreference; label: string; testId: string }[] = [
+    { value: "match", label: "Match Marinara", testId: "motion-match" },
+    { value: "on", label: "On", testId: "motion-on" },
+  ];
+  const paintOptions: { value: PaintPreference; label: string; testId: string }[] = [
+    { value: "off", label: "Off", testId: "paint-off" },
+    { value: "sharp", label: "Sharp", testId: "paint-sharp" },
+    { value: "light", label: "Soft", testId: "paint-light" },
+    { value: "medium", label: "Blurred", testId: "paint-medium" },
+    { value: "heavy", label: "Haze", testId: "paint-heavy" },
+  ];
+  const textSizeOptions: { value: TextSizePreference; label: string; testId: string }[] = [
+    { value: "standard", label: "Standard", testId: "size-standard" },
+    { value: "large", label: "Larger", testId: "size-large" },
+  ];
+
   return (
     <div data-testid="look-panel">
+      <p className="look-intro">How the story looks on this device.</p>
       <fieldset className="look-group">
         <legend>Theme</legend>
-        <div className="seg" role="group" aria-label="Theme">
-          {options.map((option) => (
-            <button
-              type="button"
-              key={option.id}
-              data-testid={option.testId}
-              aria-pressed={themePref === option.id}
-              onClick={() => onThemeChange(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
+        <LookSegmentGroup
+          label="Theme"
+          testId="theme-seg"
+          value={prefs.theme}
+          options={themeOptions}
+          onSelect={(theme) => onChange({ theme })}
+        />
         <p className="look-hint">
           Auto follows your system light or dark setting. Currently{" "}
           {resolvedTheme === "dark" ? "Dark" : "Light"}.
+        </p>
+      </fieldset>
+
+      <fieldset className="look-group">
+        <legend>Pictures</legend>
+        <LookSegmentGroup
+          label="Pictures"
+          testId="art-seg"
+          value={prefs.art ? "on" : "off"}
+          options={[
+            { value: "on", label: "Show", testId: "art-on" },
+            { value: "off", label: "Hide", testId: "art-off" },
+          ]}
+          onSelect={(value) => onChange({ art: value === "on" })}
+        />
+        <p className="look-hint">
+          Portraits and scene paintings. Hidden, the story is words only. A story without art looks the same.
+        </p>
+      </fieldset>
+
+      {prefs.art ? (
+        <fieldset className="look-group" data-testid="paint-group">
+          <legend>Painting behind the words</legend>
+          <LookSegmentGroup
+            label="Painting behind the words"
+            testId="paint-seg"
+            value={prefs.paint}
+            options={paintOptions}
+            onSelect={(paint) => onChange({ paint })}
+          />
+          <p className="look-hint" data-testid="paint-hint">
+            {PAINT_HINT_TEXT[prefs.paint]}
+          </p>
+        </fieldset>
+      ) : null}
+
+      <fieldset className="look-group">
+        <legend>Story text</legend>
+        <LookSegmentGroup
+          label="Story text size"
+          testId="size-seg"
+          value={prefs.textSize}
+          options={textSizeOptions}
+          onSelect={(textSize) => onChange({ textSize })}
+        />
+        <p className="look-sample" data-testid="look-sample">
+          “Lamp one was tonight, and it went out quiet.”
+        </p>
+      </fieldset>
+
+      <fieldset className="look-group">
+        <legend>Ideas</legend>
+        <LookSegmentGroup
+          label="Ideas hidden preference"
+          testId="ideas-pref-seg"
+          value={prefs.ideasHidden ? "hidden" : "show"}
+          options={[
+            { value: "show", label: "Shown", testId: "ideas-shown" },
+            { value: "hidden", label: "Hidden", testId: "ideas-hidden" },
+          ]}
+          onSelect={(value) => onChange({ ideasHidden: value === "hidden" })}
+        />
+        <p className="look-hint">
+          Saved when you click Ideas above the box. Ideas start collapsed on each new turn, and scrolling
+          never changes this setting.
+        </p>
+      </fieldset>
+
+      <fieldset className="look-group">
+        <legend>Play notes</legend>
+        <LookSegmentGroup
+          label="Play notes"
+          testId="playnotes-seg"
+          value={prefs.playNotes ? "on" : "off"}
+          options={[
+            { value: "on", label: "On", testId: "playnotes-on" },
+            { value: "off", label: "Off", testId: "playnotes-off" },
+          ]}
+          onSelect={(value) => onChange({ playNotes: value === "on" })}
+        />
+        <p className="look-hint">
+          Show rating and note controls on Play. Notes and ratings stay saved by turn while hidden.
+        </p>
+      </fieldset>
+
+      <fieldset className="look-group">
+        <legend>First-time hints</legend>
+        <LookSegmentGroup
+          label="First-time hints"
+          testId="hints-seg"
+          value={prefs.hints ? "on" : "off"}
+          options={[
+            { value: "on", label: "On", testId: "hints-on" },
+            { value: "off", label: "Off", testId: "hints-off" },
+          ]}
+          onSelect={(value) => onChange({ hints: value === "on" })}
+        />
+        <p className="look-hint">
+          Show short tips when a feature is on screen. Using the feature or pressing Got it hides that tip for
+          good.
+        </p>
+      </fieldset>
+
+      <fieldset className="look-group">
+        <legend>Reduce motion and effects</legend>
+        <LookSegmentGroup
+          label="Reduce motion and effects"
+          testId="motion-seg"
+          value={prefs.motion}
+          options={motionOptions}
+          onSelect={(motion) => onChange({ motion })}
+        />
+        <p className="look-hint" data-testid="motion-hint">
+          {motionHintStatusText(prefs.motion, hostReduce, deviceReduce)}
+        </p>
+        <p className="look-hint dim">
+          On: places and pages change at once, and Ideas and dice do not animate.
         </p>
       </fieldset>
     </div>

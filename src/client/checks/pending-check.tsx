@@ -26,6 +26,7 @@ export interface PendingCheckPanelProps {
   onPollRetry: () => void;
   panelRef?: (node: HTMLElement | null) => void;
   rollButtonRef?: (node: HTMLButtonElement | null) => void;
+  highlightHint?: boolean;
 }
 
 export function PendingCheckPanel({
@@ -47,12 +48,13 @@ export function PendingCheckPanel({
   onPollRetry,
   panelRef,
   rollButtonRef,
+  highlightHint = false,
 }: PendingCheckPanelProps) {
   const p = pendingCheckPresentation(check);
   const titleId = `check-title-${p.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   return (
     <section
-      className={`check-inline ${resolutionRunning ? "is-rolling" : "is-offered"}${resolutionRunning ? "" : " arrive"}`}
+      className={`check-inline ${resolutionRunning ? "is-rolling" : "is-offered"}${resolutionRunning ? "" : " arrive"}${highlightHint ? " hint-point" : ""}`}
       aria-labelledby={titleId}
       data-testid="pending-check"
       ref={panelRef}

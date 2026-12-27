@@ -96,6 +96,9 @@ async function bundleClient(packageDir) {
     jsx: "automatic",
     jsxImportSource: "react",
     outfile: path.join(packageDir, "client.js"),
+    define: {
+      __TAVOLA_PACKAGE_VERSION__: JSON.stringify(manifestMeta.version),
+    },
     plugins: [hostModuleShimPlugin()],
     legalComments: "none",
     minify: false,
