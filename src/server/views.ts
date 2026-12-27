@@ -769,6 +769,9 @@ export interface ReaderTurnView {
   story: PublicStoryView;
   hereNow: ReaderHereNowView;
   introductions: ReaderPersonPositionView[];
+  // Public display labels for stored ready speaker rows when speaker labels
+  // are enabled for the campaign. Already masked; never raw speaker tokens.
+  speakerLabels: { q: number; label: string }[];
 }
 
 // Projects one Turn for the reader. The check is the Turn's own offered check,
@@ -779,6 +782,7 @@ export function readerTurnView(
   options: {
     offeringCheck?: PublicCheckView | null;
     introductions?: ReaderPersonPositionView[];
+    speakerLabels?: { q: number; label: string }[];
   } = {},
 ): ReaderTurnView {
   const action: TurnActionView | null =
@@ -818,6 +822,7 @@ export function readerTurnView(
       facts: snapshot.facts,
     }),
     introductions: options.introductions ?? [],
+    speakerLabels: (options.speakerLabels ?? []).map((entry) => ({ q: entry.q, label: entry.label })),
   };
 }
 

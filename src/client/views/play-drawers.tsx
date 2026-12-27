@@ -1,0 +1,474 @@
+import type { ReactNode } from "react";
+import type { ThemePreference, ResolvedTheme } from "../reader/tone.ts";
+import {
+  chapterCombinedTitle,
+  factKindLabel,
+  learnedOnlyFacts,
+  newlyLearnedFacts,
+  owedFacts,
+  partLabel,
+  placeRunsForTurns,
+  readerDueLine,
+  timeLabel,
+  turnChapterRef,
+  type RailModel,
+  type ReaderChapterPage,
+} from "../reader/model.ts";
+import type { ReaderTurnView } from "../reader/types.ts";
+import { SpeakerPortrait } from "../art/portrait.tsx";
+
+type PersonRow = ReaderTurnView["hereNow"]["people"][number];
+
+const QUEST_STATUS_LABEL: Record<string, string> = {
+  offered: "Offered",
+  active: "Active",
+  resolved: "Resolved",
+  closed: "Closed",
+};
+
+function TextList({ items, empty }: { items: readonly string[]; empty: string }) {
+  if (items.length === 0) return <p className="drawer-meta">{empty}</p>;
+  return (
+    <ul className="plain-list">
+      {items.map((item, index) => (
+        <li key={`${index}:${item.slice(0, 24)}`}>{item}</li>
+      ))}
+    </ul>
+  );
+}
+
+export function RailBook({
+  rail,
+  pageTurns,
+  activeTurnId,
+  onSelectChapter,
+  onJumpTurn,
+  idPrefix = "rail",
+}: {
+  rail: RailModel;
+  pageTurns: readonly ReaderTurnView[];
+  activeTurnId: string | null;
+  onSelectChapter: (key: string, trigger: HTMLButtonElement) => void;
+  onJumpTurn: (turnId: string, trigger: HTMLButtonElement | null) => void;
+  idPrefix?: string;
+}) {
+  const runs = placeRunsForTurns(pageTurns);
+  return (
+    <div className="rail-book" data-testid={idPrefix === "rail" ? "rail-book" : undefined}>
+      {rail.stories.map((story) => (
+        <section className="rail-story" key={story.story} data-story={story.story}>
+          <span className="rail-story-title">{story.label}</span>
+          <span className="rail-story-sub">
+            {story.chapters.length === 1 ? "1 chapter" : `${story.chapters.length} chapters`} loaded
+          </span>
+          <ol className="rail-chapters">
+            {story.chapters.map((chapter) => (
+              <li key={chapter.key}>
+                <button
+                  type="button"
+                  className="chap-btn"
+                  data-chapter-key={chapter.key}
+                  aria-current={chapter.current ? "page" : undefined}
+                  onClick={(event) => onSelectChapter(chapter.key, event.currentTarget)}
+                >
+                  <small>{chapter.current ? `${chapter.label} · reading` : chapter.label}</small>
+                </button>
+                {chapter.current ? (
+                  <ol className="path" data-testid={idPrefix === "rail" ? "place-path" : undefined}>
+                    {runs.map((run) => {
+                      const active = activeTurnId !== null && run.turnIds.includes(activeTurnId);
+                      return (
+                        <li key={run.key}>
+                          <button
+                            type="button"
+                            className="place-btn"
+                            aria-current={active ? "true" : undefined}
+                            onClick={(event) => onJumpTurn(run.firstTurnId, event.currentTarget)}
+                          >
+                            <span>{run.location}</span>
+                            <small>{run.sub}</small>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </section>
+      ))}
+      {rail.onEarlierPage ? (
+        <p className="rail-hidden-note">Later pages stay hidden while you read here.</p>
+      ) : null}
+    </div>
+  );
+}
+
+export function HereNowDrawerBody({
+  turn,
+  isNow,
+  playerName,
+  onOpenPerson,
+}: {
+  turn: ReaderTurnView;
+  isNow: boolean;
+  playerName: string;
+  onOpenPerson: (personId: string, trigger: HTMLButtonElement) => void;
+}) {
+  const people = turn.hereNow.people;
+  const learned = learnedOnlyFacts(turn);
+  const owed = owedFacts(turn);
+  const dueLine = readerDueLine(turn);
+  const ref = turnChapterRef(turn);
+  const unknownNote = playerName.trim() ? `Name not known to ${playerName}` : "Name not known";
+
+  return (
+    <div className="here-now-panel" data-turn-id={turn.id} data-testid="here-now-panel">
+      <p className="drawer-loc">{turn.scene.location}</p>
+      <p className="drawer-meta">
+        {timeLabel(turn.scene.time)} · {chapterCombinedTitle(ref.story, ref.chapter)}
+      </p>
+
+      <h3>{isNow ? "With you" : `With you at ${timeLabel(turn.scene.time)}`}</h3>
+      {people.length === 0 ? (
+        <p className="alone-note">Only you here.</p>
+      ) : (
+        people.map((person) => (
+          <div className="person-block" key={person.id} data-person-id={person.id}>
+            <div className="person-big">
+              <SpeakerPortrait url={null} alt="" />
+              <div>
+                <h4>{person.label}</h4>
+                {person.known && person.role ? <span className="person-role">{person.role}</span> : null}
+                {!person.known ? <span className="not-known">{unknownNote}</span> : null}
+              </div>
+            </div>
+            {person.known && person.appearance ? <p className="person-summary">{person.appearance}</p> : null}
+            {person.notes.length > 0 ? (
+              <ul className="plain-list">
+                {person.notes.map((note, index) => (
+                  <li key={index}>{note}</li>
+                ))}
+              </ul>
+            ) : null}
+            <button
+              type="button"
+              className="btn secondary small-btn drawer-inline-btn"
+              onClick={(event) => onOpenPerson(person.id, event.currentTarget)}
+            >
+              Notes about {person.label} →
+            </button>
+          </div>
+        ))
+      )}
+
+      {turn.hereNow.quests.map((quest) => (
+        <div key={quest.id} className="quest-drawer-block">
+          <h3>Quest · {QUEST_STATUS_LABEL[quest.status] ?? quest.status}</h3>
+          <p className="person-summary">
+            <strong>{quest.title}.</strong> {quest.objective}
+          </p>
+          {quest.stakes ? <p className="drawer-meta">{quest.stakes}</p> : null}
+          {quest.due ? <p className="drawer-meta">Due: {timeLabel(quest.due)}</p> : null}
+        </div>
+      ))}
+
+      {dueLine ? (
+        <>
+          <h3>Due</h3>
+          <p className="person-summary" data-testid="here-due-line">
+            {dueLine.replace(/^Due:\s*/, "")}
+          </p>
+        </>
+      ) : null}
+
+      <h3>Learned</h3>
+      <TextList items={learned.map((fact) => fact.text)} empty="Nothing new learned is noted here." />
+
+      <h3>Promised and owed</h3>
+      <TextList
+        items={owed.map(
+          (fact) =>
+            `${fact.kind === "promise" ? "Promise: " : "Owed: "}${fact.text}${fact.due ? ` (due ${timeLabel(fact.due)})` : ""}`,
+        )}
+        empty="Nothing promised or owed is noted here."
+      />
+
+      <h3>Carrying</h3>
+      <TextList items={turn.hereNow.carrying} empty="Nothing noted." />
+      <p className="sr-only">{chapterCombinedTitle(ref.story, ref.chapter)}</p>
+    </div>
+  );
+}
+
+export function PersonDrawerBody({
+  turn,
+  person,
+  personId,
+  playerName,
+  onOpenPerson,
+}: {
+  turn: ReaderTurnView;
+  person: PersonRow | null;
+  personId: string;
+  playerName: string;
+  onOpenPerson: (id: string, trigger: HTMLButtonElement) => void;
+}) {
+  const label = person?.label ?? turn.introductions.find((p) => p.npcId === personId)?.label ?? "Person";
+  const known = person?.known === true;
+  const unknownNote = playerName.trim() ? `Name not known to ${playerName}` : "Name not known";
+  const othersHere = turn.hereNow.people.filter((entry) => entry.id !== personId);
+  const notes = person?.notes ?? [];
+
+  return (
+    <div
+      className="person-drawer-panel"
+      data-turn-id={turn.id}
+      data-person-id={personId}
+      data-testid="person-drawer-panel"
+    >
+      <p className="drawer-meta">
+        {turn.hereNow.people.some((entry) => entry.id === personId)
+          ? "Here at this turn"
+          : "Not listed as here"}{" "}
+        · {timeLabel(turn.scene.time)}
+      </p>
+      <div className="person-big">
+        <SpeakerPortrait url={null} alt="" />
+        <div>
+          <h4>{label}</h4>
+          {known && person?.role ? <span className="person-role">{person.role}</span> : null}
+          {!known ? <span className="not-known">{unknownNote}</span> : null}
+        </div>
+      </div>
+      {known && person?.appearance ? <p className="person-summary">{person.appearance}</p> : null}
+      <h3>Notes from public facts</h3>
+      <TextList items={notes} empty="No public notes about this person at this turn." />
+      {othersHere.length > 0 ? (
+        <>
+          <h3>Also here at this turn</h3>
+          <div className="here-chips">
+            {othersHere.map((other) => (
+              <button
+                type="button"
+                className="chip"
+                key={other.id}
+                onClick={(event) => onOpenPerson(other.id, event.currentTarget)}
+              >
+                <span>{other.label}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function StorySoFarDrawerBody({
+  page,
+  pagesUpToCurrent,
+  allTurns,
+  campaignTitle,
+  onJumpTurn,
+  onCopyChapter,
+  onDownloadChapter,
+  onDownloadLoaded,
+}: {
+  page: ReaderChapterPage;
+  pagesUpToCurrent: readonly ReaderChapterPage[];
+  allTurns: readonly ReaderTurnView[];
+  campaignTitle: string;
+  onJumpTurn: (turnId: string, trigger: HTMLButtonElement | null) => void;
+  onCopyChapter: () => void;
+  onDownloadChapter: () => void;
+  onDownloadLoaded: () => void;
+}) {
+  void pagesUpToCurrent;
+  void allTurns;
+  void campaignTitle;
+  const runs = placeRunsForTurns(page.turns);
+  const activeTurnId = page.turns[page.turns.length - 1]?.id ?? null;
+  return (
+    <div data-testid="story-so-far-panel">
+      <p className="standing-note">
+        Recaps of the turns on this page. Turn notes stay private and are left out of copy and saved text.
+      </p>
+      {runs.length > 0 ? (
+        <>
+          <h3>Places</h3>
+          <div className="place-row">
+            {runs.map((run) => (
+              <button
+                type="button"
+                className="btn secondary small-btn"
+                key={run.key}
+                onClick={(event) => onJumpTurn(run.firstTurnId, event.currentTarget)}
+              >
+                {run.location}
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+      <h3>Turn recaps</h3>
+      {page.turns.length === 0 ? (
+        <p className="drawer-meta">No turns on this page yet.</p>
+      ) : (
+        <ul className="recap-list">
+          {page.turns.map((turn) => (
+            <li key={turn.id}>
+              <button
+                type="button"
+                className="recap-btn"
+                aria-current={turn.id === activeTurnId ? "true" : undefined}
+                onClick={(event) => onJumpTurn(turn.id, event.currentTarget)}
+              >
+                <span className="recap-meta">
+                  {timeLabel(turn.scene.time)} · {turn.scene.location}
+                </span>
+                <span className="recap-text">{turn.recap}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3>Save as text</h3>
+      <p className="look-hint">
+        Markdown with your lines, stored roll lines, and story prose. Notes and hidden GM data are not
+        included.
+      </p>
+      <div className="export-row">
+        <button
+          type="button"
+          className="btn secondary"
+          data-testid="copy-chapter-button"
+          onClick={onCopyChapter}
+        >
+          Copy this chapter
+        </button>
+        <button
+          type="button"
+          className="btn secondary"
+          data-testid="export-chapter-button"
+          onClick={onDownloadChapter}
+        >
+          This chapter (.md)
+        </button>
+        <button
+          type="button"
+          className="btn secondary"
+          data-testid="export-loaded-button"
+          onClick={onDownloadLoaded}
+        >
+          Loaded pages (.md)
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function LookDrawerBody({
+  themePref,
+  resolvedTheme,
+  onThemeChange,
+}: {
+  themePref: ThemePreference;
+  resolvedTheme: ResolvedTheme;
+  onThemeChange: (pref: ThemePreference) => void;
+}) {
+  const options: { id: ThemePreference; label: string; testId: string }[] = [
+    { id: "dark", label: "Dark", testId: "theme-dark" },
+    { id: "light", label: "Light", testId: "theme-light" },
+    { id: "auto", label: "Auto", testId: "theme-auto" },
+  ];
+  return (
+    <div data-testid="look-panel">
+      <fieldset className="look-group">
+        <legend>Theme</legend>
+        <div className="seg" role="group" aria-label="Theme">
+          {options.map((option) => (
+            <button
+              type="button"
+              key={option.id}
+              data-testid={option.testId}
+              aria-pressed={themePref === option.id}
+              onClick={() => onThemeChange(option.id)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p className="look-hint">
+          Auto follows your system light or dark setting. Currently{" "}
+          {resolvedTheme === "dark" ? "Dark" : "Light"}.
+        </p>
+      </fieldset>
+    </div>
+  );
+}
+
+export function DrawerScaffoldNote({ children }: { children: ReactNode }) {
+  return <p className="drawer-meta">{children}</p>;
+}
+
+export function PinnedNotesForTurn({
+  turn,
+  allTurns,
+  hasOlderUnloaded,
+}: {
+  turn: ReaderTurnView;
+  allTurns: readonly ReaderTurnView[];
+  hasOlderUnloaded: boolean;
+}) {
+  const facts = newlyLearnedFacts(turn, allTurns, hasOlderUnloaded).filter(
+    (fact) => fact.kind !== "promise" && fact.kind !== "debt",
+  );
+  const body: ReactNode = facts.map((fact) => (
+    <div className="note" key={fact.id}>
+      <span className="note-kicker">{factKindLabel(fact.kind)}</span>
+      <p>{fact.text}</p>
+    </div>
+  ));
+  return (
+    <>
+      <div className="turn-notes-margin">{body}</div>
+      {facts.length > 0 ? (
+        <details className="notes-fold">
+          <summary>+ {facts.length} noted here</summary>
+          {body}
+        </details>
+      ) : null}
+    </>
+  );
+}
+
+export function SceneHeadingView({
+  turn,
+  onOpenHereThen,
+}: {
+  turn: ReaderTurnView;
+  onOpenHereThen: (turnId: string, trigger: HTMLButtonElement) => void;
+}) {
+  const ref = turnChapterRef(turn);
+  return (
+    <header className="scene-head" data-turn-id={turn.id}>
+      <p className="scene-time">
+        <button
+          type="button"
+          className="scene-time-link"
+          tabIndex={-1}
+          aria-hidden="true"
+          title="Here & Now as it was then"
+          data-testid="scene-time-target"
+          onClick={(event) => onOpenHereThen(turn.id, event.currentTarget)}
+        >
+          Day {turn.scene.time.day} · {partLabel(turn.scene.time.part)}
+        </button>
+      </p>
+      <h2 className="scene-title">{turn.scene.location}</h2>
+      <p className="scene-loc">{chapterCombinedTitle(ref.story, ref.chapter)}</p>
+    </header>
+  );
+}

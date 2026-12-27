@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PROBE_LIMITS, type ActActionKind } from "../../core/limits.ts";
-import { CHAPTER_CARD_STORY_CONTINUE_TEXT, CHAPTER_CARD_STORY_END_LABEL } from "../../core/arcs.ts";
+import { PROBE_LIMITS } from "../../core/limits.ts";
 import {
   cancelJob,
   getCampaign,
@@ -19,7 +18,6 @@ import {
 import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
   acquirePendingLock,
-  actActionVerb,
   actStorageKey,
   actSubmissionAvailable,
   applyChoiceToComposer,
@@ -31,11 +29,6 @@ import {
   applyPendingStoreRawOutputChange,
   campaignStateLabel,
   cancelBlockedError,
-  CHECK_NATURAL_LINE,
-  checkEdgeShiftLine,
-  checkTargetText,
-  checkTierLabel,
-  choiceKindLabel,
   clearPendingConnectionEdits,
   clearPendingFieldEdits,
   clearPendingPlanConnectionEdits,
@@ -70,8 +63,6 @@ import {
   elapsedMsForJob,
   gmNotesStorageKey,
   historyErrorMessage,
-  ideaChips,
-  ideasControlVisible,
   isOrdinaryActAction,
   isResolvingAction,
   jobCancelAvailable,
@@ -92,15 +83,7 @@ import {
   parseStoredComposer,
   parseStoredOpeningState,
   parseStoredRegenerateState,
-  pendingCheckBackOffAllowed,
-  pendingCheckBackOffNotice,
-  planOutputExhaustedNotice,
-  playerSayLine,
-  publicCheckActionText,
-  publicCheckRows,
-  RECORDS_FAILURE_NOTICE_CODE,
   recordsCorrectionTarget,
-  recordsFailureNotice,
   regenerateErrorOffersCheckAgain,
   regenerateRequestLocked,
   regenerateRequestPayload,
@@ -108,15 +91,12 @@ import {
   releasePendingLock,
   resolutionActionAvailable,
   retryRegenerateState,
-  rollLineText,
   serializeActState,
   serializeComposerDraft,
   serializeGmNotesFlag,
   serializeOpeningState,
   serializeRegenerateState,
   turnJobKindForAction,
-  turnResolutionDisplay,
-  waitingDisplay,
   type ActStartDecision,
   type ActStorageState,
   type ComposerDraftState,
@@ -128,76 +108,19 @@ import {
   type TurnJobKind,
 } from "../pure.ts";
 import type { TavolaCapabilityProps } from "../props.ts";
-import { CampaignView, type CampaignTab } from "./campaign.tsx";
+import { CampaignView } from "./campaign.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { SettingsView } from "./settings.tsx";
-import { TurnNotesControl } from "./turn-notes.tsx";
-import { ErrorBox, SpeakerLabelStatus, StoryProse, useConnectionModel } from "./shared.tsx";
+import { ErrorBox, useConnectionModel } from "./shared.tsx";
 import type { StoryProseSpeakerLabels } from "./shared.tsx";
 import { useSpeakerLabels } from "./use-speaker-labels.ts";
+import { WaitingDetails } from "./waiting-details.tsx";
+import { PlayReaderView, type PlaySectionTab } from "./play-reader.tsx";
 import { ROUTE_ERROR_CODES } from "../../core/codes.ts";
-
-function WaitingDetails({
-  elapsedMs,
-  narratorLabel,
-  testIdPrefix,
-  canCancel = true,
-  phase = null,
-  status = "running",
-  cancelBlocked = null,
-  roll = null,
-}: {
-  elapsedMs: number;
-  narratorLabel: string | null;
-  testIdPrefix: string;
-  canCancel?: boolean;
-  phase?: string | null;
-  status?: string | null;
-  cancelBlocked?: string | null;
-  roll?: OpeningJobView["roll"] | null;
-}) {
-  const waiting = waitingDisplay(elapsedMs, narratorLabel, canCancel, { phase, status });
-  const jobPhase = phase ?? (status === "committing" ? "finishing" : "writing");
-  return (
-    <>
-      <p className="tavola-label" data-testid={`${testIdPrefix}-phase`} data-phase={jobPhase}>
-        {waiting.phaseLabel}
-      </p>
-      {roll ? (
-        <p data-testid="job-roll">
-          {rollLineText({
-            tier: roll.tier,
-            baseTier: roll.baseTier,
-            edge: roll.edge ?? null,
-            dice: roll.dice,
-            total: roll.total,
-            band: roll.band,
-          })}
-        </p>
-      ) : null}
-      <p>
-        Elapsed time: <span data-testid={`${testIdPrefix}-elapsed`}>{waiting.elapsedText}</span>
-      </p>
-      {waiting.narratorLabel ? (
-        <p data-testid={`${testIdPrefix}-narrator`}>Narrator: {waiting.narratorLabel}</p>
-      ) : null}
-      {waiting.hint ? (
-        <p className="tavola-muted" data-testid={`${testIdPrefix}-waiting-hint`}>
-          {waiting.hint}
-        </p>
-      ) : null}
-      {cancelBlocked ? (
-        <p className="tavola-muted" data-testid={`${testIdPrefix}-cancel-blocked`}>
-          {cancelBlocked}
-        </p>
-      ) : null}
-    </>
-  );
-}
 
 type ActiveJobKind = "opening" | TurnJobKind | "regenerate";
 
-type PlayTab = CampaignTab | "play" | "history" | "settings";
+type PlayTab = PlaySectionTab;
 
 const TABS: ReadonlyArray<{ id: PlayTab; label: string }> = [
   { id: "play", label: "Play" },
@@ -1961,12 +1884,6 @@ export function PlayView({
         }
       : null;
   const pendingCheck = turn?.stateAfter.pendingCheck ?? null;
-  const showIdeas = turn
-    ? ideasControlVisible({ turnKind: turn.kind, pendingCheckPresent: pendingCheck !== null })
-    : false;
-  const turnIdeas = turn ? ideaChips(turn.suggestions) : [];
-  const recordsFailure = turn ? recordsFailureNotice(turn.notices) : null;
-  const planOutputExhausted = turn ? planOutputExhaustedNotice(turn.stateAfter) : null;
   const recordsCorrectionTab = recordsCorrectionTarget(turn?.stateAfter);
   const turnLost = detail?.progress?.turnLost ?? null;
   const headMissingActive = detail?.state === "active" && detail.headTurn === null;
@@ -2066,139 +1983,6 @@ export function PlayView({
     );
   };
 
-  const renderPendingCheck = () => {
-    if (!pendingCheck) return null;
-    const rows = publicCheckRows(pendingCheck);
-    const actionText = publicCheckActionText(turn);
-    const tierLabel = checkTierLabel(pendingCheck.tier);
-    const targetText = checkTargetText(pendingCheck.tier, pendingCheck.baseTier, pendingCheck.edge);
-    const edgeLine = checkEdgeShiftLine(pendingCheck.baseTier, pendingCheck.edge);
-    const backOffAllowed = pendingCheckBackOffAllowed(pendingCheck);
-    const backOffNotice = pendingCheckBackOffNotice(pendingCheck);
-    return (
-      <section
-        className="tavola-notice"
-        aria-labelledby="tavola-pending-check-heading"
-        data-testid="pending-check"
-      >
-        <h3 id="tavola-pending-check-heading">The GM calls for a roll</h3>
-        {actionText ? <p data-testid="check-action">Your action: {actionText}</p> : null}
-        <dl className="tavola-dl">
-          {tierLabel ? (
-            <div>
-              <dt>Tier</dt>
-              <dd data-testid="check-tier">{tierLabel}</dd>
-            </div>
-          ) : null}
-          {targetText ? (
-            <div>
-              <dt>Roll</dt>
-              <dd data-testid="check-target">{targetText}</dd>
-            </div>
-          ) : null}
-          <div>
-            <dt>Stake</dt>
-            <dd data-testid="check-stake">{pendingCheck.stake}</dd>
-          </div>
-        </dl>
-        {edgeLine ? (
-          <p className="tavola-muted" data-testid="check-edge">
-            {edgeLine}
-          </p>
-        ) : null}
-        <ul className="tavola-notice-list" data-testid="check-bands">
-          {rows.map((row) => (
-            <li key={row.key} data-testid={`check-band-${row.key}`}>
-              <span data-testid={`check-label-${row.key}`}>{row.label}</span>:{" "}
-              <span data-testid={`check-percent-${row.key}`}>{row.percentText}</span>
-              {row.detail ? (
-                <>
-                  {" "}
-                  <span data-testid={`check-detail-${row.key}`}>{row.detail}</span>
-                </>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-        <p className="tavola-muted" data-testid="check-natural-note">
-          {CHECK_NATURAL_LINE}
-        </p>
-        {resolutionJobActive ? (
-          <div className="tavola-notice" data-testid="check-running">
-            {job ? (
-              <WaitingDetails
-                elapsedMs={elapsedMs}
-                narratorLabel={narratorLabel}
-                testIdPrefix="check"
-                canCancel={jobCancelAvailable(job)}
-                phase={job.phase}
-                status={job.status}
-                cancelBlocked={cancelBlocked}
-                roll={job.roll ?? null}
-              />
-            ) : (
-              <p data-testid="check-starting">Starting the check resolution.</p>
-            )}
-            {jobCancelAvailable(job) ? (
-              <div className="tavola-actions">
-                <button
-                  type="button"
-                  data-testid="check-cancel"
-                  onClick={() => void cancelRunning()}
-                  disabled={cancelling}
-                >
-                  {cancelling ? "Cancelling..." : "Cancel"}
-                </button>
-              </div>
-            ) : null}
-            {pollError ? (
-              <ErrorBox title="Could not get the turn status" error={pollError} testId="check-poll-error">
-                <div className="tavola-actions">
-                  <button
-                    type="button"
-                    data-testid="check-poll-retry"
-                    onClick={() => {
-                      setPollError(null);
-                      setPollAttempt((value) => value + 1);
-                    }}
-                  >
-                    Retry
-                  </button>
-                </div>
-              </ErrorBox>
-            ) : null}
-          </div>
-        ) : null}
-        <div className="tavola-actions">
-          <button
-            type="button"
-            className="tavola-primary"
-            data-testid="check-roll"
-            disabled={!canResolve}
-            onClick={() => void startResolutionRequest("roll", pendingCheck.id)}
-          >
-            Roll
-          </button>
-          {backOffAllowed ? (
-            <button
-              type="button"
-              data-testid="check-back-off"
-              disabled={!canResolve}
-              onClick={() => void startResolutionRequest("back_off", pendingCheck.id)}
-            >
-              Back off
-            </button>
-          ) : null}
-        </div>
-        {backOffNotice ? (
-          <p className="tavola-muted" data-testid="check-back-off-notice">
-            {backOffNotice}
-          </p>
-        ) : null}
-      </section>
-    );
-  };
-
   const renderRegenerateProgress = () => {
     if (activeJobKind !== "regenerate" && !regeneratePending) return null;
     if (regeneratePending && activeJobKind !== "regenerate") {
@@ -2263,128 +2047,6 @@ export function PlayView({
     );
   };
 
-  const renderComposer = () => (
-    <section className="tavola-section" aria-labelledby="tavola-composer-heading" data-testid="composer">
-      <h3 id="tavola-composer-heading">Your action</h3>
-      {renderActOutcome()}
-      {actJobActive ? (
-        <div className="tavola-notice" data-testid="act-running">
-          {job ? (
-            <WaitingDetails
-              elapsedMs={elapsedMs}
-              narratorLabel={narratorLabel}
-              testIdPrefix="act"
-              canCancel={jobCancelAvailable(job)}
-              phase={job.phase}
-              status={job.status}
-              cancelBlocked={cancelBlocked}
-              roll={job.roll ?? null}
-            />
-          ) : (
-            <p data-testid="act-starting">Starting the turn.</p>
-          )}
-          {jobCancelAvailable(job) ? (
-            <div className="tavola-actions">
-              <button
-                type="button"
-                data-testid="act-cancel"
-                onClick={() => void cancelRunning()}
-                disabled={cancelling}
-              >
-                {cancelling ? "Cancelling..." : "Cancel"}
-              </button>
-            </div>
-          ) : null}
-          {pollError ? (
-            <ErrorBox title="Could not get the turn status" error={pollError} testId="act-poll-error">
-              <div className="tavola-actions">
-                <button
-                  type="button"
-                  data-testid="act-poll-retry"
-                  onClick={() => {
-                    setPollError(null);
-                    setPollAttempt((value) => value + 1);
-                  }}
-                >
-                  Retry
-                </button>
-              </div>
-            </ErrorBox>
-          ) : null}
-        </div>
-      ) : null}
-      {pendingCheck && !turnJobActive ? (
-        <p className="tavola-muted" data-testid="composer-blocked">
-          Resolve the pending check before sending another action.
-        </p>
-      ) : null}
-      <fieldset className="tavola-fieldset">
-        <legend>Action type</legend>
-        <div className="tavola-radio-row">
-          <label className="tavola-radio">
-            <input
-              type="radio"
-              name="tavola-act-kind"
-              value="say"
-              data-testid="composer-kind-say"
-              checked={composer.kind === "say"}
-              disabled={composerLocked}
-              onChange={() => setComposer((previous) => ({ ...previous, kind: "say" as ActActionKind }))}
-            />
-            Say
-          </label>
-          <label className="tavola-radio">
-            <input
-              type="radio"
-              name="tavola-act-kind"
-              value="do"
-              data-testid="composer-kind-do"
-              checked={composer.kind === "do"}
-              disabled={composerLocked}
-              onChange={() => setComposer((previous) => ({ ...previous, kind: "do" as ActActionKind }))}
-            />
-            Do
-          </label>
-        </div>
-      </fieldset>
-      <div className="tavola-field">
-        <label htmlFor="tavola-composer-text">Action text</label>
-        <textarea
-          id="tavola-composer-text"
-          data-testid="composer-text"
-          value={composer.text}
-          maxLength={PROBE_LIMITS.actionTextMax}
-          disabled={composerLocked}
-          onChange={(event) =>
-            setComposer((previous) => ({
-              ...previous,
-              text: event.target.value.slice(0, PROBE_LIMITS.actionTextMax),
-            }))
-          }
-        />
-      </div>
-      <div className="tavola-actions">
-        <button
-          type="button"
-          className="tavola-primary"
-          data-testid="composer-send"
-          disabled={!canSend}
-          onClick={() => void startActRequest()}
-        >
-          {sending ? "Sending..." : "Send"}
-        </button>
-      </div>
-    </section>
-  );
-
-  const resolutionDisplay = turn
-    ? turnResolutionDisplay({
-        kind: turn.kind,
-        roll: turn.roll,
-        backOff: turn.backOff,
-        check: turn.check,
-      })
-    : null;
   const regenerateWaiting = regeneratePending || regeneratePendingLock.current.pending;
   const regenerateProgressElement =
     activeJobKind === "regenerate" || regenerateWaiting ? renderRegenerateProgress() : null;
@@ -2497,20 +2159,35 @@ export function PlayView({
     />
   ) : null;
 
+  const usePlayShell =
+    detailStatus === "ready" &&
+    detail !== null &&
+    turn !== null &&
+    outcome === null &&
+    !openingActive &&
+    !isUnsupportedCampaignState(detail.state);
   return (
-    <section className="tavola-section" aria-labelledby="tavola-play-heading" data-testid="play-screen">
-      <div className="tavola-actions">
-        <button type="button" data-testid="play-back" onClick={onBack}>
-          Back to Campaigns
-        </button>
-      </div>
-      <h2 id="tavola-play-heading" data-testid="play-heading">
-        Play
-      </h2>
-      {detail?.campaign ? <p className="tavola-muted">{detail.campaign.title}</p> : null}
+    <section
+      className={usePlayShell ? "play-shell-root" : "tavola-section"}
+      aria-labelledby={usePlayShell ? undefined : "tavola-play-heading"}
+      data-testid="play-screen"
+    >
+      {!usePlayShell ? (
+        <>
+          <div className="tavola-actions">
+            <button type="button" data-testid="play-back" onClick={onBack}>
+              Back to Campaigns
+            </button>
+          </div>
+          <h2 id="tavola-play-heading" data-testid="play-heading">
+            Play
+          </h2>
+          {detail?.campaign ? <p className="tavola-muted">{detail.campaign.title}</p> : null}
+        </>
+      ) : null}
 
       {detailStatus === "loading" ? <p>Loading campaign.</p> : null}
-      {checking ? <p data-testid="play-checking">Checking the campaign.</p> : null}
+      {checking && !usePlayShell ? <p data-testid="play-checking">Checking the campaign.</p> : null}
 
       {detailStatus === "error" && loadError ? (
         <ErrorBox title="Could not load the campaign" error={loadError} testId="play-load-error">
@@ -2526,7 +2203,7 @@ export function PlayView({
         </ErrorBox>
       ) : null}
 
-      {detailStatus === "ready" && detail && !checking ? (
+      {detailStatus === "ready" && detail && (usePlayShell || !checking) ? (
         <>
           {turnLost ? (
             <div className="tavola-notice" data-testid="turn-lost-notice">
@@ -2627,249 +2304,77 @@ export function PlayView({
               <p>Tavola cannot play this campaign.</p>
             </div>
           ) : turn ? (
-            <div className="tavola-stack" data-testid="play-turn">
-              <div
-                className="tavola-tabs"
-                role="group"
-                aria-label="Campaign sections"
-                data-testid="campaign-tabs"
-              >
-                {TABS.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    data-testid={`tab-${entry.id}`}
-                    aria-pressed={campaignTab === entry.id}
-                    onClick={() => setCampaignTab(entry.id)}
-                  >
-                    {entry.label}
-                  </button>
-                ))}
-              </div>
-              {campaignTab === "play" ? (
-                <>
-                  {connectionMissing ? (
-                    <div className="tavola-notice" data-testid="play-no-connection">
-                      <p className="tavola-label">No Narrator connection</p>
-                      <p>
-                        Choose a Narrator connection in Settings before you play turns, Roll, or Regenerate.
-                      </p>
-                      <div className="tavola-actions">
-                        <button
-                          type="button"
-                          data-testid="play-open-settings"
-                          onClick={() => setCampaignTab("settings")}
-                        >
-                          Open Settings
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {turn.action && turn.action.kind !== "say" ? (
-                    <p className="tavola-label" data-testid="turn-action">
-                      You {actActionVerb(turn.action.kind)}: {turn.action.text}
-                    </p>
-                  ) : null}
-                  {resolutionDisplay?.kind === "roll" ? (
-                    <section aria-labelledby="tavola-roll-heading" data-testid="roll-result">
-                      <h3 id="tavola-roll-heading">Roll</h3>
-                      <p data-testid="roll-line">
-                        {rollLineText({
-                          tier: turn.check?.tier ?? null,
-                          baseTier: turn.check?.baseTier ?? null,
-                          edge: turn.check?.edge ?? null,
-                          dice: resolutionDisplay.roll.dice,
-                          total: resolutionDisplay.roll.total,
-                          band: resolutionDisplay.roll.band,
-                        })}
-                      </p>
-                      <dl className="tavola-dl">
-                        <div>
-                          <dt>Dice</dt>
-                          <dd data-testid="roll-dice">{resolutionDisplay.roll.diceText}</dd>
-                        </div>
-                        {resolutionDisplay.roll.bonusText ? (
-                          <div>
-                            <dt>Bonus</dt>
-                            <dd data-testid="roll-bonus">{resolutionDisplay.roll.bonusText}</dd>
-                          </div>
-                        ) : null}
-                        <div>
-                          <dt>{resolutionDisplay.roll.totalLabel}</dt>
-                          <dd data-testid="roll-total">{resolutionDisplay.roll.displayTotalText}</dd>
-                        </div>
-                        <div>
-                          <dt>Result</dt>
-                          <dd data-testid="roll-band">{resolutionDisplay.roll.bandLabel}</dd>
-                        </div>
-                      </dl>
-                    </section>
-                  ) : resolutionDisplay?.kind === "back_off" ? (
-                    <section aria-labelledby="tavola-back-off-heading" data-testid="back-off-result">
-                      <h3 id="tavola-back-off-heading">Backed off</h3>
-                      <p>You withdrew from the check. No dice were revealed.</p>
-                    </section>
-                  ) : null}
-                  {turn.kind === "correction" ? (
-                    <section aria-labelledby="tavola-correction-heading" data-testid="correction-turn">
-                      <h3 id="tavola-correction-heading">Records corrected</h3>
-                      <p>This turn corrects stored records. It adds no story text.</p>
-                      {turn.correction && turn.correction.edits.length > 0 ? (
-                        <ul className="tavola-notice-list" data-testid="correction-edits">
-                          {turn.correction.edits.map((edit, index) => (
-                            <li key={`${edit.kind}:${edit.id ?? ""}:${index}`}>
-                              {edit.recordLabel}:{" "}
-                              {edit.values.map((value) => `${value.label}: ${value.text}`).join("; ")}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : turn.correction?.summary ? (
-                        <p data-testid="correction-summary">{turn.correction.summary}</p>
-                      ) : null}
-                    </section>
-                  ) : (
-                    <section aria-labelledby="tavola-story-heading">
-                      <h3 id="tavola-story-heading">Story</h3>
-                      {playerSayLine(turn) ? (
-                        <p className="tavola-say" data-testid="turn-say">
-                          {playerSayLine(turn)}
-                        </p>
-                      ) : null}
-                      <StoryProse prose={turn.prose} testId="story" speakerLabels={speakerProseLabels} />
-                      <SpeakerLabelStatus
-                        note={speakerLabels.note}
-                        offersRetry={speakerLabels.offersRetry}
-                        offersCheckAgain={speakerLabels.offersCheckAgain}
-                        onRetry={speakerLabels.retry}
-                        onCheckAgain={speakerLabels.checkAgain}
-                        testIdPrefix="play"
-                      />
-                    </section>
-                  )}
-                  <section aria-labelledby="tavola-recap-heading">
-                    <h3 id="tavola-recap-heading">Recap</h3>
-                    <p data-testid="play-recap">{turn.recap}</p>
-                  </section>
-                  {planOutputExhausted ? (
-                    <p className="tavola-muted" data-testid="plan-output-exhausted-notice">
-                      {planOutputExhausted.message}
-                    </p>
-                  ) : null}
-                  {turn.chapterCard ? (
-                    <section
-                      className="tavola-notice"
-                      aria-labelledby="tavola-chapter-card-heading"
-                      data-testid="chapter-card"
-                    >
-                      <h3 id="tavola-chapter-card-heading" data-testid="chapter-card-title">
-                        {turn.chapterCard.title}
-                      </h3>
-                      {turn.chapterCard.storyEnd ? (
-                        <>
-                          <p data-testid="chapter-card-story-end">{CHAPTER_CARD_STORY_END_LABEL}</p>
-                          <p data-testid="chapter-card-story-continue">{CHAPTER_CARD_STORY_CONTINUE_TEXT}</p>
-                        </>
-                      ) : null}
-                      {turn.chapterCard.choice ? (
-                        <p data-testid="chapter-card-choice">You chose: {turn.chapterCard.choice}</p>
-                      ) : null}
-                      {turn.chapterCard.recaps.length > 0 ? (
-                        <ul className="tavola-notice-list" data-testid="chapter-card-recap">
-                          {turn.chapterCard.recaps.map((recap, index) => (
-                            <li key={index}>{recap}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </section>
-                  ) : null}
-                  {showIdeas ? (
-                    <details className="tavola-details" data-testid="ideas">
-                      <summary data-testid="ideas-toggle">Ideas</summary>
-                      {turnIdeas.length > 0 ? (
-                        <ul className="tavola-choice-list" data-testid="ideas-list">
-                          {turnIdeas.map((suggestion, index) => (
-                            <li key={index}>
-                              <button
-                                type="button"
-                                data-testid={`idea-${index}`}
-                                data-choice-kind={suggestion.kind}
-                                onClick={() => fillChoice(suggestion)}
-                                disabled={composerLocked}
-                              >
-                                <span className="tavola-label">{choiceKindLabel(suggestion.kind)}</span>{" "}
-                                {suggestion.text}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="tavola-muted" data-testid="ideas-empty">
-                          No ideas were offered.
-                        </p>
-                      )}
-                    </details>
-                  ) : null}
-                  {turn.notices.length > 0 ? (
-                    <section aria-labelledby="tavola-turn-notices-heading">
-                      <h3 id="tavola-turn-notices-heading">Notices</h3>
-                      <ul className="tavola-notice-list" data-testid="notices">
-                        {turn.notices.map((notice, index) => (
-                          <li key={`${notice.code}:${index}`} data-testid="notice">
-                            {notice.message}
-                            {recordsFailure && notice.code === RECORDS_FAILURE_NOTICE_CODE ? (
-                              <div className="tavola-actions" data-testid="records-failed-actions">
-                                <button
-                                  type="button"
-                                  data-testid="records-failed-history"
-                                  onClick={() => setCampaignTab("history")}
-                                >
-                                  History
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="records-failed-correct"
-                                  onClick={() => setCampaignTab(recordsCorrectionTab)}
-                                >
-                                  Correct
-                                </button>
-                              </div>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  ) : null}
-                  {renderPendingCheck()}
-                  {regenerateProgressElement}
-                  {renderComposer()}
-                  <TurnNotesControl
-                    key={turn.id}
+            <PlayReaderView
+              campaignId={campaignId}
+              detail={detail}
+              campaignTab={campaignTab}
+              onCampaignTabChange={setCampaignTab}
+              onBack={onBack}
+              onAnnounce={onAnnounce}
+              nonPlayContent={
+                campaignTab === "history" ? (
+                  historyView
+                ) : campaignTab === "settings" ? (
+                  settingsView
+                ) : campaignTab === "play" ? null : (
+                  <CampaignView
                     campaignId={campaignId}
-                    turnId={turn.id}
+                    tab={campaignTab}
+                    headTurn={turn}
+                    headRequestId={headRequestId}
+                    gmNotesOn={gmNotesOn}
+                    onGmNotesChange={setGmNotesOn}
+                    openingPlan={detail.campaign?.openingPlan ?? null}
+                    playerName={detail.campaign?.playerName ?? null}
+                    traits={detail.campaign?.traits ?? null}
+                    locked={correctionFormsLocked({
+                      turnJobActive,
+                      regeneratePending: regenerateWaiting,
+                    })}
+                    onRefreshHead={refreshDetail}
                     onAnnounce={onAnnounce}
                   />
-                </>
-              ) : campaignTab === "history" ? (
-                historyView
-              ) : campaignTab === "settings" ? (
-                settingsView
-              ) : (
-                <CampaignView
-                  campaignId={campaignId}
-                  tab={campaignTab}
-                  headTurn={turn}
-                  headRequestId={headRequestId}
-                  gmNotesOn={gmNotesOn}
-                  onGmNotesChange={setGmNotesOn}
-                  openingPlan={detail.campaign?.openingPlan ?? null}
-                  playerName={detail.campaign?.playerName ?? null}
-                  traits={detail.campaign?.traits ?? null}
-                  locked={correctionFormsLocked({ turnJobActive, regeneratePending: regenerateWaiting })}
-                  onRefreshHead={refreshDetail}
-                  onAnnounce={onAnnounce}
-                />
-              )}
-            </div>
+                )
+              }
+              historyEpoch={historyEpoch}
+              speakerProseLabels={speakerProseLabels}
+              speakerStatus={{
+                note: speakerLabels.note,
+                offersRetry: speakerLabels.offersRetry,
+                offersCheckAgain: speakerLabels.offersCheckAgain,
+                onRetry: speakerLabels.retry,
+                onCheckAgain: speakerLabels.checkAgain,
+              }}
+              pendingCheck={pendingCheck}
+              canResolve={canResolve}
+              resolutionBusy={resolutionBusy}
+              connectionMissing={connectionMissing}
+              sending={sending}
+              turnJobActive={turnJobActive}
+              actJobActive={actJobActive}
+              resolutionJobActive={resolutionJobActive}
+              composerLocked={composerLocked}
+              canSend={canSend}
+              job={job}
+              elapsedMs={elapsedMs}
+              narratorLabel={narratorLabel}
+              cancelling={cancelling}
+              cancelBlocked={cancelBlocked}
+              pollError={pollError}
+              composer={composer}
+              onComposerChange={setComposer}
+              onSend={() => void startActRequest()}
+              onResolve={(kind, checkId) => void startResolutionRequest(kind, checkId)}
+              onCancelJob={() => void cancelRunning()}
+              onPollRetry={() => {
+                setPollError(null);
+                setPollAttempt((value) => value + 1);
+              }}
+              onFillChoice={fillChoice}
+              actOutcomeElement={renderActOutcome()}
+              regenerateProgressElement={regenerateProgressElement}
+              playChecking={checking}
+            />
           ) : (turnLost || headMissingActive) && (detail.progress?.nodeCount ?? 0) > 0 ? (
             <div className="tavola-stack" data-testid="play-turn">
               <div

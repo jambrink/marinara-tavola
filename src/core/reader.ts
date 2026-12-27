@@ -399,6 +399,7 @@ export interface ReaderHereNowQuest {
   objective: string;
   stakes?: string;
   due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export interface ReaderHereNowFact {
@@ -407,6 +408,7 @@ export interface ReaderHereNowFact {
   kind: FactKind;
   aboutId?: string;
   due: WorldTime | null;
+  dueShownStoryPoint: number | null;
 }
 
 export interface ReaderHereNowView {
@@ -427,6 +429,7 @@ export interface ReaderHereNowInput {
     objective: string;
     stakes?: string;
     due: WorldTime | null;
+    dueShownStoryPoint?: number | null;
   }[];
   facts: readonly {
     id: string;
@@ -435,6 +438,7 @@ export interface ReaderHereNowInput {
     aboutId?: string;
     status: string;
     due: WorldTime | null;
+    dueShownStoryPoint?: number | null;
   }[];
 }
 
@@ -491,6 +495,7 @@ export function readerHereNow(input: ReaderHereNowInput): ReaderHereNowView {
       objective: quest.objective,
       ...(quest.stakes !== undefined ? { stakes: quest.stakes } : {}),
       due: quest.due,
+      dueShownStoryPoint: quest.dueShownStoryPoint ?? null,
     }));
   const learned: ReaderHereNowFact[] = input.facts
     .filter((fact) => fact.status === "active" && LEARNED_FACT_KINDS.includes(fact.kind))
@@ -500,6 +505,7 @@ export function readerHereNow(input: ReaderHereNowInput): ReaderHereNowView {
       kind: fact.kind,
       ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
       due: fact.due,
+      dueShownStoryPoint: fact.dueShownStoryPoint ?? null,
     }));
   const carrying = input.facts
     .filter((fact) => fact.status === "active" && fact.kind === "possession")

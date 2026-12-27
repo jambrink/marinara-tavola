@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import {
   SCRIPTED_DECISIONS,
@@ -20,6 +21,7 @@ import {
   rollCheck,
 } from "../../../src/core/check.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
+import { formatStoredRoll } from "../../../src/core/roll-format.ts";
 import { delay, restartEngine, sha256Hex } from "../support.mjs";
 import {
   HIDDEN_CHECK_KEYS,
@@ -40,6 +42,31 @@ import {
 
 function d20FaceText(die) {
   return die === 1 || die === 20 ? `natural ${die} on d20` : `${die} on d20`;
+}
+
+function sharedRollLine(check, result, instant = false) {
+  return formatStoredRoll({
+    dice: result.dice,
+    total: result.total,
+    band: result.band,
+    tier: check.tier,
+    baseTier: check.baseTier,
+    edge: check.edge ?? null,
+    backOff: check.backOff,
+    instant,
+  }).line;
+}
+
+async function setShellTheme(page, element, themeTestId) {
+  await element.locator('[data-testid="look-button"]').click();
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator(`[data-testid="${themeTestId}"]`).click();
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+}
+
+async function liveRegionText(element) {
+  return ((await element.locator('.tavola-sr[role="status"]').textContent()) ?? "").trim();
 }
 
 // Normal turn views in Story hide both turn metadata and world snapshot internals.
@@ -116,6 +143,9 @@ export async function runStoryStep(ctx) {
   const { element } = ui;
   const connection = await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
+  const pageErrors = [];
+  const onPageError = (err) => pageErrors.push(String(err?.stack ?? err));
+  page.on("pageerror", onPageError);
 
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
@@ -1436,7 +1466,7 @@ export async function runStoryStep(ctx) {
   assertNoHiddenKeys(check1View, HIDDEN_CHECK_KEYS, "check 1 turn view");
 
   assert.equal(
-    ((await element.locator('[data-testid="pending-check"] h3').textContent()) ?? "").trim(),
+    ((await element.locator('[data-testid="check-kicker"]').textContent()) ?? "").trim(),
     "The GM calls for a roll",
     "check panel heading",
   );
@@ -1490,15 +1520,104 @@ export async function runStoryStep(ctx) {
   for (const pressureName of ["The Rising Tide", "The Dark Tower", "The Missing Ferry"]) {
     assert.equal(checkPanelText.includes(pressureName), false, "check panel hides pressure names");
   }
+  const pendingCheckPanel1 = element.locator('[data-testid="pending-check"]');
   assert.equal(
-    await element.getByRole("button", { name: "Roll", exact: true }).count(),
-    1,
-    "one labeled Roll control",
+    checkPanelText.includes(check1Offer.onMiss),
+    false,
+    "miss outcome stays hidden before dice land",
   );
   assert.equal(
-    await element.getByRole("button", { name: "Back off", exact: true }).count(),
+    await pendingCheckPanel1.getByRole("button", { name: "Roll", exact: true }).count(),
     1,
-    "one labeled Back off control",
+    "one labeled inline Roll control",
+  );
+  assert.equal(
+    await pendingCheckPanel1.getByRole("button", { name: "Back off", exact: true }).count(),
+    1,
+    "one labeled inline Back off control",
+  );
+  const shellStructure = await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const q = (selector) => root.querySelector(selector);
+    const sceneTime = q(".play-ui .scene-time-link");
+    const thenLink = q(".play-ui .then-link");
+    return {
+      masthead: Boolean(q(".play-ui .masthead")),
+      rail: Boolean(q(".play-ui .recap")),
+      actionBar: Boolean(q(".play-ui .dock")),
+      hereNowBar: Boolean(q('[data-testid="here-now-bar"]')),
+      slimBarComponent: Boolean(q('[data-testid="slim-check-bar"]')),
+      images: root.querySelectorAll(".play-ui img").length,
+      monoTiles: root.querySelectorAll(".play-ui .mono").length,
+      sceneTimeTabIndex: sceneTime ? sceneTime.tabIndex : null,
+      turnThenLinkTabIndex: thenLink ? thenLink.tabIndex : null,
+      mastheadText: q(".play-ui .masthead")?.textContent ?? "",
+    };
+  });
+  assert.ok(shellStructure.masthead, "r20 masthead mounted");
+  assert.ok(shellStructure.rail, "r20 rail mounted");
+  assert.ok(shellStructure.actionBar, "r20 action bar mounted");
+  assert.ok(shellStructure.hereNowBar, "Here & Now bar button mounted");
+  assert.equal(shellStructure.images, 0, "art-off check view has zero images");
+  assert.equal(shellStructure.monoTiles, 0, "art-off check view has zero initials tiles");
+  assert.equal(shellStructure.sceneTimeTabIndex, -1, "scene-heading time is a mouse target out of tab order");
+  assert.equal(shellStructure.turnThenLinkTabIndex, 0, "turn time link is the keyboard target");
+  assert.equal(shellStructure.mastheadText.includes("History"), false, "masthead has no History entry");
+  assert.equal(
+    await element.locator('[data-testid="tab-history"]').count(),
+    1,
+    "separate History tab retained",
+  );
+  assert.equal(
+    await element.getByRole("button", { name: /reset|return to the check|revisit the check/iu }).count(),
+    0,
+    "no prototype reset or return-to-check controls",
+  );
+
+  // Drawer focus trap, inert background, theme switch, and Escape focus restore.
+  const lookButton = element.locator('[data-testid="look-button"]');
+  await lookButton.click();
+  const lookDrawer = element.locator('[data-testid="play-drawer"]');
+  await lookDrawer.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.evaluate((host) => {
+      const layout = host.shadowRoot.querySelector(".play-ui-layout");
+      return Boolean(layout && layout.inert);
+    }),
+    true,
+    "opening a drawer makes the shell background inert",
+  );
+  for (let press = 0; press < 30; press += 1) {
+    await page.keyboard.press("Tab");
+    const contained = await element.evaluate((host) => {
+      const root = host.shadowRoot;
+      const dialog = root.querySelector('[data-testid="play-drawer"]');
+      const active = root.activeElement;
+      if (!dialog || !active || !dialog.contains(active)) return false;
+      return active.getClientRects().length > 0;
+    });
+    assert.equal(contained, true, `Tab press ${press + 1} stays on a visible drawer control`);
+  }
+  await element.locator('[data-testid="theme-light"]').click();
+  await waitForCondition(
+    async () => (await element.locator(".play-ui").first().getAttribute("data-mode")) === "light",
+    5_000,
+    "Light theme applies inside shadow root",
+  );
+  assert.equal(shellStructure.mastheadText.includes("History"), false);
+  await element.locator('[data-testid="theme-dark"]').click();
+  await page.keyboard.press("Escape");
+  await lookDrawer.waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal(
+    await element.evaluate((host) => {
+      const root = host.shadowRoot;
+      const layout = root.querySelector(".play-ui-layout");
+      return (
+        Boolean(layout && !layout.inert) && root.activeElement?.getAttribute("data-testid") === "look-button"
+      );
+    }),
+    true,
+    "Escape closes drawer, lifts inert, and restores focus to its trigger",
   );
   assert.equal(await element.locator('[data-testid="check-roll"]').isEnabled(), true, "Roll is enabled");
   assert.equal(
@@ -1601,6 +1720,26 @@ export async function runStoryStep(ctx) {
     CHECK_BAND_LABELS[expectedCheck1Result.band],
     "UI Roll band label",
   );
+  const expectedCheck1CanonicalLine = sharedRollLine(expectedCheck1Public, expectedCheck1Result, false);
+  assert.equal(
+    await ui.textOf("roll-line"),
+    expectedCheck1CanonicalLine,
+    "screen roll line is shared formatter line",
+  );
+  assert.equal(
+    await element.locator('[data-testid="roll-result"] .die-mini svg').getAttribute("data-die-face"),
+    String(expectedCheck1Result.dice[0]),
+    "die face shows the stored raw die",
+  );
+  await waitForCondition(
+    async () => (await liveRegionText(element)).includes(expectedCheck1CanonicalLine),
+    10_000,
+    "polite live region announces the stored roll result line",
+  );
+  await ui.capture("cp3-roll-result-1440-dark.png", '[data-testid="roll-result"]', { block: "center" });
+  await setShellTheme(page, element, "theme-light");
+  await ui.capture("cp3-roll-result-1440-light.png", '[data-testid="roll-result"]', { block: "center" });
+  await setShellTheme(page, element, "theme-dark");
   assert.equal(
     await element.locator('[data-testid="pending-check"]').count(),
     0,
@@ -1774,6 +1913,7 @@ export async function runStoryStep(ctx) {
     "composer text enabled after Back off",
   );
   assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "Back off turn shows Ideas");
+  await ui.capture("cp3-back-off-1440-dark.png", '[data-testid="back-off-result"]', { block: "center" });
   const backOffCalls = provider.callsSince(callsBeforeBackOff);
   assertScriptedCallKinds(backOffCalls, ["narrator", "records"], "Back off");
   assert.deepEqual(
@@ -1869,14 +2009,25 @@ export async function runStoryStep(ctx) {
     "forced check has no Back off control",
   );
   assert.equal(
-    await element.getByRole("button", { name: "Roll", exact: true }).count(),
+    await element
+      .locator('[data-testid="pending-check"]')
+      .getByRole("button", { name: "Roll", exact: true })
+      .count(),
     1,
-    "forced check has one Roll control",
+    "forced check has one inline Roll control",
   );
   assert.equal(
     await ui.textOf("check-back-off-notice"),
-    "No backing off: this is already happening.",
-    "forced check explains why only Roll is shown",
+    "No backing off. This roll cannot be avoided; the story goes on from whatever the dice say.",
+    "forced check explains why only Roll is shown with r20 cost copy",
+  );
+  assert.equal(
+    await element
+      .locator('[data-testid="pending-check"]')
+      .textContent()
+      .then((text) => (text ?? "").includes(check3Offer.onMiss)),
+    false,
+    "forced check hides miss outcome before roll",
   );
   assert.equal(
     await ui.textOf("composer-blocked"),
@@ -1888,6 +2039,99 @@ export async function runStoryStep(ctx) {
     0,
     "forced pending check has no Ideas",
   );
+  await ui.capture("cp3-forced-pending-1440-dark.png", '[data-testid="pending-check"]', { block: "center" });
+  await setShellTheme(page, element, "theme-light");
+  await ui.capture("cp3-forced-pending-1440-light.png", '[data-testid="pending-check"]', { block: "center" });
+  await setShellTheme(page, element, "theme-dark");
+
+  await page.setViewportSize({ width: 390, height: 700 });
+  await delay(400);
+  await browserProof.closeMobileSidebar(page);
+  await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const sc = root.querySelector(".play-ui .scroll");
+    const cb = root.querySelector('[data-testid="pending-check"]');
+    if (sc && cb) {
+      sc.scrollTop = Math.max(
+        0,
+        sc.scrollTop + (cb.getBoundingClientRect().top - sc.getBoundingClientRect().top) - 6,
+      );
+      sc.dispatchEvent(new Event("scroll"));
+    }
+  });
+  await delay(400);
+  const measureForcedShort = () =>
+    element.evaluate((host) => {
+      const root = host.shadowRoot;
+      const scroller = root.querySelector(".play-ui .scroll");
+      const sr = scroller?.getBoundingClientRect();
+      const rect = (selector) => {
+        const el = root.querySelector(selector);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const inViewport = (r) =>
+        Boolean(r && r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight + 1);
+      const inScroller = (r) =>
+        inViewport(r) && Boolean(sr && r.top >= sr.top - 1 && r.bottom <= sr.bottom + 1);
+      const odds = rect(".play-ui .check-odds");
+      const stake = rect('[data-testid="check-stake"]');
+      const rule = rect(".play-ui .check-rule");
+      const cost = rect('[data-testid="check-back-off-notice"]');
+      const inlineRoll = rect('[data-testid="check-roll"]');
+      const slimRoll = rect('[data-testid="slim-check-roll"]');
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        scroller: sr ? { top: sr.top, bottom: sr.bottom } : null,
+        oddsInView: inScroller(odds),
+        stakeInView: inScroller(stake),
+        ruleInView: inScroller(rule),
+        costInView: inScroller(cost),
+        inlineRollInView: inScroller(inlineRoll),
+        slimRollInView: inViewport(slimRoll),
+        backOffButtons: root.querySelectorAll(
+          '[data-testid="check-back-off"], [data-testid="slim-check-back-off"]',
+        ).length,
+      };
+    });
+  const forcedShortDark = await measureForcedShort();
+  assert.equal(forcedShortDark.oddsInView, true, "390x700 forced odds on screen");
+  assert.equal(forcedShortDark.stakeInView, true, "390x700 forced stake on screen");
+  assert.equal(forcedShortDark.ruleInView, true, "390x700 forced rule on screen");
+  assert.equal(forcedShortDark.costInView, true, "390x700 forced cost on screen");
+  assert.equal(
+    forcedShortDark.inlineRollInView || forcedShortDark.slimRollInView,
+    true,
+    "390x700 forced Roll reachable on screen (inline or compact slim bar)",
+  );
+  assert.equal(forcedShortDark.backOffButtons, 0, "no Back off in forced inline or slim bar at 390x700");
+  const overflowForced390 = await browserProof.measureTavolaOverflow(page);
+  assert.equal(
+    overflowForced390.ok,
+    true,
+    `forced 390x700 no overflow: ${JSON.stringify(overflowForced390)}`,
+  );
+  const saveShortShot = async (name) => {
+    await page.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
+    ui.screenshots.push(name);
+  };
+  await saveShortShot("cp3-forced-pending-390x700-dark.png");
+  await setShellTheme(page, element, "theme-light");
+  const forcedShortLight = await measureForcedShort();
+  assert.equal(forcedShortLight.stakeInView, true, "390x700 Light forced stake on screen");
+  assert.equal(forcedShortLight.costInView, true, "390x700 Light forced cost on screen");
+  assert.equal(
+    forcedShortLight.inlineRollInView || forcedShortLight.slimRollInView,
+    true,
+    "390x700 Light forced Roll reachable on screen",
+  );
+  await saveShortShot("cp3-forced-pending-390x700-light.png");
+  await setShellTheme(page, element, "theme-dark");
+  await ui.setWide();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await delay(150);
   const callsBeforeForcedRoll = provider.totalCalls();
   const forcedRollResponsePromise = page.waitForResponse(
     (candidate) =>
@@ -1939,6 +2183,24 @@ export async function runStoryStep(ctx) {
     CHECK_BAND_LABELS[expectedCheck3Result.band],
     "forced Roll band label",
   );
+  const expectedForcedCanonicalLine = sharedRollLine(expectedCheck3Public, expectedCheck3Result, false);
+  assert.equal(
+    await ui.textOf("roll-line"),
+    expectedForcedCanonicalLine,
+    "forced screen roll line uses shared formatter",
+  );
+  await waitForCondition(
+    async () => (await liveRegionText(element)).includes(expectedForcedCanonicalLine),
+    10_000,
+    "reduced-motion device still announces the stored roll result line",
+  );
+  assert.equal(
+    await element.locator(".play-stage-wrap").evaluate((node) => node.classList.contains("reduce-motion")),
+    true,
+    "device prefers-reduced-motion marks play shell reduce-motion",
+  );
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await ui.capture("cp3-forced-roll-1440-dark.png", '[data-testid="roll-result"]', { block: "center" });
   const forcedRollCalls = provider.callsSince(callsBeforeForcedRoll);
   assertScriptedCallKinds(forcedRollCalls, ["narrator", "records"], "forced Roll");
   assert.deepEqual(
@@ -2053,18 +2315,32 @@ export async function runStoryStep(ctx) {
   assert.equal(await element.locator('[data-testid="roll-result"]').count(), 1, "instant act shows its roll");
   assert.equal(await ui.textOf("roll-line"), expectedCheck4RollLine, "instant act roll line");
   assert.equal(
-    await ui.textOf("roll-dice"),
-    expectedCheck4Result.dice.join(", "),
-    "instant act dice match the stored dice",
+    await element.locator('[data-testid="roll-result"]').getAttribute("data-die"),
+    String(expectedCheck4Result.dice[0]),
+    "instant act tiny die shows the stored raw die",
   );
-  assert.equal(await ui.textOf("roll-total"), String(expectedCheck4Result.total), "instant act total");
-  assert.equal(await ui.textOf("roll-band"), expectedCheck4BandLabel, "instant act band label");
+  assert.equal(
+    await element.locator('[data-testid="roll-result"]').getAttribute("data-band"),
+    expectedCheck4Result.band,
+    "instant act carries the stored band",
+  );
+  assert.equal(
+    await ui.textOf("roll-line"),
+    sharedRollLine(expectedCheck4Public, expectedCheck4Result, true),
+    "instant act line equals shared stored-roll formatter line",
+  );
+  await ui.capture("cp3-instant-roll-1440-dark.png", '[data-testid="play-turn"]', {
+    block: "start",
+    mustBeVisible: ['[data-testid="roll-result"]'],
+  });
   assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "instant act can show Ideas");
 
   // CP-9 speaker labels browser proof. A separate campaign keeps the speaker
   // call expectations isolated from the main story campaign.
   const speakerEvidence = await runSpeakerProofSegment(ctx, page, ui, element, provider, connection);
 
+  assert.deepEqual(pageErrors, [], "no uncaught page errors during story and speaker flows");
+  page.off("pageerror", onPageError);
   const providerCalls = provider.getCalls();
   const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided", "speaker"];
   assert.deepEqual(
@@ -2279,6 +2555,7 @@ export async function runStoryStep(ctx) {
       rollOnly: true,
       noBackOffControl: true,
       admissionText: "Resolve the pending check before sending another action.",
+      shortPhone390x700: forcedShortDark,
       publicCheck: expectedCheck3Public,
       providerCalls: check3Calls.map((call) => ({
         callKind: call.callKind,

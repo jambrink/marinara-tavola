@@ -1,4 +1,8 @@
-export const STYLES = `
+import { PLAY_STYLES } from "./play-styles.ts";
+
+export const STYLES =
+  `
+
   :host { display: block; color: inherit; font: inherit; height: auto !important; min-height: 100% !important; }
   .tavola { padding: 16px; display: grid; gap: 16px; max-width: 960px; }
   .tavola, .tavola * { box-sizing: border-box; }
@@ -210,4 +214,4 @@ export const STYLES = `
     .tavola-history-entry.tavola-history-selected { border-color: Highlight; }
     .tavola-history-select { border-color: ButtonText; }
   }
-`;
+` + PLAY_STYLES;

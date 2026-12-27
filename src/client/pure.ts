@@ -52,6 +52,7 @@ import {
 } from "../core/setup.ts";
 import {
   buildSpeakerCandidates,
+  publicSpeakerLabelText,
   scanQuoteSpans,
   type QuoteSpan,
   type SpeakerCandidateSnapshotInput,
@@ -1526,14 +1527,7 @@ export function speakerLabelText(
   speaker: string,
   npcs: readonly { id: string; name: string; knownToPlayer: boolean }[],
 ): string {
-  if (speaker === "you") return SPEAKER_LABEL_YOU;
-  if (speaker === "narration") return SPEAKER_LABEL_NOT_SPOKEN;
-  if (speaker.startsWith("npc:")) {
-    const npc = npcs.find((entry) => entry.id === speaker);
-    if (npc !== undefined && npc.knownToPlayer === true) return npc.name;
-    return SPEAKER_LABEL_NOT_SURE;
-  }
-  return SPEAKER_LABEL_NOT_SURE;
+  return publicSpeakerLabelText(speaker, npcs);
 }
 
 export interface SpeakerQuoteDisplay {

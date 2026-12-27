@@ -1037,7 +1037,11 @@ export async function measureTavolaOverflow(page) {
       const element = node;
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
+      // SVG text and shapes report paint metrics in clientWidth/scrollWidth,
+      // not HTML box overflow; their viewport rect is still checked below.
+      const isHtmlBox = element.namespaceURI === "http://www.w3.org/1999/xhtml";
       const scrolls =
+        isHtmlBox &&
         element.clientWidth > 0 &&
         element.scrollWidth > element.clientWidth + 1 &&
         style.overflowX !== "hidden" &&
@@ -1046,6 +1050,9 @@ export async function measureTavolaOverflow(page) {
         offenders.push({
           tag: element.tagName.toLowerCase(),
           testId: element.getAttribute("data-testid"),
+          className: (element.getAttribute("class") ?? "").slice(0, 80),
+          text: (element.textContent ?? "").replace(/\s+/gu, " ").slice(0, 60),
+          left: Math.round(rect.left),
           right: Math.round(rect.right),
           scrollWidth: element.scrollWidth,
           clientWidth: element.clientWidth,

@@ -171,6 +171,27 @@ export function findNameMatchStarts(name: string, text: string): number[] {
   return starts;
 }
 
+export const SPEAKER_PUBLIC_LABEL_YOU = "You";
+export const SPEAKER_PUBLIC_LABEL_NOT_SURE = "Not sure";
+export const SPEAKER_PUBLIC_LABEL_NOT_SPOKEN = "Not spoken";
+
+// Public display text for an already-masked speaker token. A known NPC id maps
+// to its name in that Turn's projection; hidden, unknown, and non-NPC tokens
+// never expose an id or an unlearned name.
+export function publicSpeakerLabelText(
+  speaker: string,
+  npcs: readonly { id: string; name: string; knownToPlayer: boolean }[],
+): string {
+  if (speaker === "you") return SPEAKER_PUBLIC_LABEL_YOU;
+  if (speaker === "narration") return SPEAKER_PUBLIC_LABEL_NOT_SPOKEN;
+  if (speaker.startsWith("npc:")) {
+    const npc = npcs.find((entry) => entry.id === speaker);
+    if (npc !== undefined && npc.knownToPlayer === true) return npc.name;
+    return SPEAKER_PUBLIC_LABEL_NOT_SURE;
+  }
+  return SPEAKER_PUBLIC_LABEL_NOT_SURE;
+}
+
 function compareNpcIds(left: string, right: string): number {
   // Deterministic ascending NPC id order, numeric within the npc:N space.
   const leftNumber = Number(left.slice(4));

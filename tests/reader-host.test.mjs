@@ -1267,3 +1267,85 @@ test("reader roll Turns carry the stored roll with the resolved public check and
     }),
   );
 });
+
+test("reader speakerLabels carry masked public labels only when speaker connection is on", async (t) => {
+  const chat = scriptedChat({
+    plan: () => planReply(),
+    narrator: (() => {
+      let count = 0;
+      return () => {
+        count += 1;
+        return proseReply(
+          count === 2
+            ? '"Steady now," Mara says.\n\n"Turn back," the stranger says.'
+            : `Prose turn ${count}.`,
+        );
+      };
+    })(),
+    records: (messages) => {
+      const user = messages.at(-1)?.content ?? "";
+      if (/Turn type:\s*opening/u.test(user)) {
+        return openingRecordsReply({
+          npcs: [
+            { op: "create", ref: "new:npc:0", name: "Mara Quell", knownToPlayer: true, role: "Ferry pilot" },
+            {
+              op: "create",
+              ref: "new:npc:1",
+              name: "Hidden Speaker Sentinel",
+              knownToPlayer: false,
+              role: "Stranger",
+            },
+          ],
+          scene: { location: "River dock", present: ["new:npc:0", "new:npc:1"] },
+        });
+      }
+      return recordsReply({ scene: { location: "River dock", present: ["npc:1", "npc:2"] } });
+    },
+    decision: () => decisionReply(null),
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act2 = await commitAct(host, campaignId, "req-spk-act", opened.requestId, {
+    kind: "do",
+    text: "Listen at the gate.",
+  });
+  await setSpeakerRows(host, campaignId, act2.turnId, [
+    { q: 1, speaker: "npc:1", origin: "model" },
+    { q: 2, speaker: "npc:2", origin: "model" },
+  ]);
+
+  // Off by default: stored ready rows never show while the speaker connection is Off.
+  const offPage = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
+  assert.equal(offPage.status, 200);
+  const offView = offPage.body.turns.find((entry) => entry.id === act2.turnId);
+  assert.deepEqual(offView.speakerLabels, []);
+
+  // Enable speaker connection without running any ensure.
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  const patched = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: detail.body.revision,
+    speakerConnectionId: "conn-1",
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+
+  const onPage = await host.invoke("GET", `/campaigns/${campaignId}/reader`);
+  assert.equal(onPage.status, 200);
+  const onView = onPage.body.turns.find((entry) => entry.id === act2.turnId);
+  assert.deepEqual(onView.speakerLabels, [
+    { q: 1, label: "Mara Quell" },
+    { q: 2, label: "Not sure" },
+  ]);
+  const serialized = JSON.stringify(onPage.body);
+  assert.equal(serialized.includes("Hidden Speaker Sentinel"), false, "hidden speaker name never leaks");
+  assert.equal(serialized.includes('"speaker"'), false, "raw speaker key never present");
+  assert.equal(serialized.includes('"quotes"'), false, "raw quotes key never present");
+  const parsed = parseReaderPage(onPage.body);
+  assert.ok(parsed, "client parser accepts projected speakerLabels");
+  for (const turn of parsed.turns) {
+    for (const label of turn.speakerLabels) {
+      assert.deepEqual(Object.keys(label).sort(), ["label", "q"]);
+    }
+  }
+});

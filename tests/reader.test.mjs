@@ -14,10 +14,38 @@ import {
   readerPersonPositions,
 } from "../src/core/reader.ts";
 import { formatStoredRoll, storedRollLine } from "../src/core/roll-format.ts";
-import { rollLineText } from "../src/client/pure.ts";
+import { labelledStoryParagraphs, rollLineText } from "../src/client/pure.ts";
 import { getReader, TavolaApiError } from "../src/client/api.ts";
 import { formatReaderTurnRoll, rollFormatInputFor } from "../src/client/reader/page.ts";
 import { parseReaderPage } from "../src/client/reader/types.ts";
+import {
+  contrastRatio,
+  deriveHourTone,
+  hexToRgb,
+  parseThemePreference,
+  resolveThemeMode,
+} from "../src/client/reader/tone.ts";
+import {
+  buildChapterPages,
+  buildRailModel,
+  chapterAdvanceAnnouncement,
+  flattenReaderChunks,
+  pageNavigationAnnouncement,
+  pagesMarkdown,
+  chapterMarkdown,
+  readerDueLine,
+  resultAnnouncementForTurn,
+  turnPlainText,
+} from "../src/client/reader/model.ts";
+import { segmentParagraphQuotes } from "../src/client/reader/prose-segments.ts";
+import {
+  FORCED_BACK_OFF_COST_TEXT,
+  FORCED_ROLL_RULE_TEXT,
+  pendingCheckPresentation,
+  rollBandClass,
+} from "../src/client/checks/model.ts";
+import { d20FaceLabels, idleDieModel, settledDieModel, spinDieModel } from "../src/client/checks/d20.ts";
+import { overlayInertFlags, tabWrapTarget } from "../src/client/ui/modal.ts";
 
 function turn(overrides = {}) {
   return {
@@ -1150,4 +1178,389 @@ test("getReader raises a clean TavolaApiError on a malformed payload", async (t)
     assert.equal(error.message, "The reader response was not valid.");
     return true;
   });
+});
+
+function rt(overrides = {}) {
+  return {
+    ...wellFormedTurn(),
+    speakerLabels: [],
+    ...overrides,
+  };
+}
+
+function pageChunk(turns, overrides = {}) {
+  return {
+    tipTurnId: turns.at(-1)?.id ?? null,
+    headTurnId: turns.at(-1)?.id ?? null,
+    turns,
+    before: null,
+    skippedUnreadable: 0,
+    ...overrides,
+  };
+}
+
+test("hour tone solves AA contrast for every hour in Dark and Light and theme preferences parse", () => {
+  for (const mode of ["dark", "light"]) {
+    const bgs = new Set();
+    for (const hour of ["morning", "afternoon", "evening", "night"]) {
+      const tone = deriveHourTone(mode, hour);
+      assert.equal(tone.hour, hour);
+      assert.ok(tone.audit.ink >= 7, `${mode} ${hour} ink ${tone.audit.ink}`);
+      assert.ok(tone.audit.soft >= 5, `${mode} ${hour} soft ${tone.audit.soft}`);
+      assert.ok(tone.audit.faint >= 4.5, `${mode} ${hour} faint ${tone.audit.faint}`);
+      assert.ok(tone.audit.accent >= 4.6, `${mode} ${hour} accent ${tone.audit.accent}`);
+      assert.ok(tone.audit.voices >= 5.3, `${mode} ${hour} voices ${tone.audit.voices}`);
+      bgs.add(tone.vars["--bg"]);
+      const onAmber = contrastRatio(hexToRgb(tone.vars["--on-amber"]), hexToRgb(tone.vars["--amber"]));
+      assert.ok(onAmber >= 4.5, `on-amber contrast ${onAmber} for ${mode} ${hour}`);
+      assert.ok(tone.vars["--wash-a"].startsWith("rgba("), "hour cloud wash present");
+    }
+    assert.ok(bgs.size >= 4, `${mode} page tone moves across all four hours`);
+  }
+  assert.equal(parseThemePreference("light"), "light");
+  assert.equal(parseThemePreference("auto"), "auto");
+  assert.equal(parseThemePreference("sepia"), "dark");
+  assert.equal(parseThemePreference(null), "dark");
+  assert.equal(resolveThemeMode("auto", true), "light");
+  assert.equal(resolveThemeMode("auto", false), "dark");
+  assert.equal(resolveThemeMode("light", false), "light");
+});
+
+test("chapter pages and rail follow loaded reader chapters and never show later chapters", () => {
+  const t1 = rt({ id: "t1", storyPoint: 1 });
+  const t2 = rt({
+    id: "t2",
+    storyPoint: 2,
+    chapterEnd: 1,
+    chapterCard: {
+      chapter: 1,
+      story: 1,
+      storyChapter: 1,
+      storyEnd: false,
+      title: "Story 1 ? Chapter 1",
+      recaps: ["Ended one."],
+      choice: null,
+    },
+    story: { number: 1, chapter: 2, chapters: 3, ended: false },
+  });
+  const t3 = rt({ id: "t3", storyPoint: 3, story: { number: 1, chapter: 2, chapters: 3, ended: false } });
+  const t4 = rt({
+    id: "t4",
+    storyPoint: 4,
+    chapterEnd: 2,
+    chapterCard: {
+      chapter: 2,
+      story: 1,
+      storyChapter: 2,
+      storyEnd: true,
+      title: "Story 1 ? Chapter 2",
+      recaps: ["Story ended."],
+      choice: "Go east",
+    },
+    story: { number: 1, chapter: 2, chapters: 2, ended: true },
+  });
+  const t5 = rt({ id: "t5", storyPoint: 5, story: { number: 2, chapter: 1, chapters: 2, ended: false } });
+  // chunks are stored newest-first; the first chunk holds t5..t3 and an older chunk t2..t1.
+  const chunks = [
+    pageChunk([t3, t4, t5], { tipTurnId: "t5", headTurnId: "t5", before: "t3" }),
+    pageChunk([t1, t2], { tipTurnId: "t5", before: null }),
+  ];
+  assert.deepEqual(
+    flattenReaderChunks(chunks).map((t) => t.id),
+    ["t1", "t2", "t3", "t4", "t5"],
+  );
+  const pages = buildChapterPages(chunks);
+  assert.deepEqual(
+    pages.map((p) => p.key),
+    ["1:1", "1:2", "2:1"],
+  );
+  assert.deepEqual(
+    pages[0].turns.map((t) => t.id),
+    ["t1", "t2"],
+    "chapter-ending turn belongs to the chapter it ends",
+  );
+  assert.equal(pages[0].chapterCard.title, "Story 1 ? Chapter 1");
+  assert.equal(pages[1].storyEnd, true);
+
+  const liveRail = buildRailModel(pages, null);
+  assert.deepEqual(
+    liveRail.stories.map((s) => s.label),
+    ["Story 1", "Story 2"],
+  );
+  assert.deepEqual(
+    liveRail.stories[0].chapters.map((c) => c.label),
+    ["Chapter 1", "Chapter 2"],
+  );
+  assert.equal(liveRail.onEarlierPage, false);
+
+  const earlyRail = buildRailModel(pages, "1:1");
+  assert.deepEqual(
+    earlyRail.stories.map((s) => s.label),
+    ["Story 1"],
+  );
+  assert.deepEqual(
+    earlyRail.stories[0].chapters.map((c) => c.label),
+    ["Chapter 1"],
+  );
+  assert.equal(earlyRail.onEarlierPage, true);
+
+  assert.equal(
+    chapterAdvanceAnnouncement({ story: 1, chapter: 2, key: "1:2" }, { story: 1, chapter: 1, key: "1:1" }),
+    "Chapter 2.",
+  );
+  assert.equal(
+    chapterAdvanceAnnouncement({ story: 2, chapter: 1, key: "2:1" }, { story: 1, chapter: 2, key: "1:2" }),
+    "Story 2, Chapter 1.",
+  );
+  assert.equal(
+    chapterAdvanceAnnouncement({ story: 1, chapter: 1, key: "1:1" }, { story: 1, chapter: 1, key: "1:1" }),
+    null,
+  );
+  assert.equal(pageNavigationAnnouncement(pages[1], { reducedMotion: true }), "Story 1, Chapter 2.");
+  assert.match(pageNavigationAnnouncement(pages[0], { toLive: true, reducedMotion: true }), /Chapter 1/);
+});
+
+test("Due line derives from current reader data and clears once shown", () => {
+  const fact = {
+    id: "fact:1",
+    text: "Pay the ferryman",
+    kind: "debt",
+    due: { day: 2, part: "morning" },
+    dueShownStoryPoint: null,
+  };
+  const withDue = rt({ hereNow: { people: [], quests: [], learned: [fact], carrying: [] } });
+  assert.match(readerDueLine(withDue), /Pay the ferryman/);
+  const shown = rt({
+    hereNow: {
+      people: [],
+      quests: [],
+      learned: [{ ...fact, dueShownStoryPoint: 8 }],
+      carrying: [],
+    },
+  });
+  assert.equal(readerDueLine(shown), null);
+});
+
+test("check presentations and band classes cover every band, forced rules, and hide onMiss before dice land", () => {
+  assert.equal(rollBandClass("critical_success"), "is-success is-crit");
+  assert.equal(rollBandClass("success"), "is-success");
+  assert.equal(rollBandClass("miss"), "is-miss");
+  assert.equal(rollBandClass("critical_miss"), "is-miss is-critmiss");
+
+  const baseOffer = {
+    id: "check:1",
+    tier: "risky",
+    baseTier: "risky",
+    edge: null,
+    stake: "Cross the chain.",
+    onMiss: "MISS_OUTCOME_SENTINEL_DO_NOT_SHOW",
+    backOff: "allowed",
+    onBackOff: "Lose the mooring rope.",
+    percent: { success: 50, miss: 50 },
+  };
+  const pending = pendingCheckPresentation(baseOffer);
+  assert.equal(pending.backOffAllowed, true);
+  assert.equal(pending.backOffCostText, "Lose the mooring rope.");
+  assert.equal(
+    JSON.stringify(pending).includes("MISS_OUTCOME_SENTINEL_DO_NOT_SHOW"),
+    false,
+    "onMiss never enters pending model",
+  );
+
+  const forced = pendingCheckPresentation({ ...baseOffer, backOff: "none", onBackOff: undefined });
+  assert.equal(forced.backOffAllowed, false);
+  assert.equal(forced.backOffCostText, null);
+  assert.equal(forced.backOffNoticeText, FORCED_BACK_OFF_COST_TEXT);
+  assert.equal(forced.forcedHint, FORCED_ROLL_RULE_TEXT);
+  assert.equal(forced.forcedHint.includes("Back off"), false);
+});
+
+test("screen, copy, Markdown, and result announcements share the exact stored roll line across all bands", () => {
+  const cases = [
+    { band: "critical_success", dice: [20], total: 20 },
+    { band: "success", dice: [14], total: 14 },
+    { band: "miss", dice: [4], total: 4 },
+    { band: "critical_miss", dice: [1], total: 1 },
+  ];
+  for (const item of cases) {
+    const offering = rt({
+      id: `offer-${item.band}`,
+      kind: "act",
+      action: { kind: "do", text: "Leap the gap." },
+      check: {
+        id: `check-${item.band}`,
+        tier: "risky",
+        baseTier: "risky",
+        edge: null,
+        stake: "Leap.",
+        onMiss: "SECRET_MISS_TEXT",
+        backOff: "allowed",
+        percent: { success: 50, miss: 50 },
+      },
+    });
+    const rollTurn = rt({
+      id: `roll-${item.band}`,
+      kind: "roll",
+      check: offering.check,
+      roll: { checkId: offering.check.id, dice: item.dice, total: item.total, band: item.band },
+      prose: `Stored prose after ${item.band}.`,
+      speakerLabels: [{ q: 1, label: "Mara" }],
+    });
+    const all = [offering, rollTurn];
+    const formatted = formatReaderTurnRoll(rollTurn, all);
+    assert.equal(formatted.band, item.band);
+    assert.equal(formatted.dieFace, String(item.dice[0]));
+
+    const plain = turnPlainText(rollTurn, all);
+    const md = chapterMarkdown(
+      {
+        key: "1:1",
+        story: 1,
+        chapter: 1,
+        chapters: 3,
+        storyEnd: false,
+        turns: [rollTurn],
+        chapterCard: null,
+      },
+      all,
+    );
+    assert.ok(plain.includes(formatted.line), `plain copy contains exact line for ${item.band}`);
+    assert.ok(
+      md.split(/\n/u).includes(formatted.line),
+      `Markdown has canonical line on its own line for ${item.band}`,
+    );
+    assert.ok(!plain.includes("SECRET_MISS_TEXT"), "onMiss not in copy");
+    assert.ok(!md.includes("SECRET_MISS_TEXT"), "onMiss not in Markdown");
+    assert.equal(
+      resultAnnouncementForTurn(rollTurn, all),
+      formatted.line,
+      "announcement uses canonical line",
+    );
+    assert.ok(plain.includes("Stored prose after"), "real stored prose kept");
+
+    const fullMd = pagesMarkdown(
+      [
+        {
+          key: "1:1",
+          story: 1,
+          chapter: 1,
+          chapters: 3,
+          storyEnd: false,
+          turns: [rollTurn],
+          chapterCard: null,
+        },
+      ],
+      all,
+    );
+    assert.ok(fullMd.includes(formatted.line));
+  }
+
+  const instantOffer = rt({
+    id: "inst",
+    kind: "act",
+    action: { kind: "say", text: "Quick word." },
+    check: {
+      id: "ci",
+      tier: "easy",
+      baseTier: "easy",
+      edge: null,
+      stake: "Quick.",
+      onMiss: "HIDDEN_INSTANT_MISS",
+      backOff: "allowed",
+      percent: { success: 80, miss: 20 },
+    },
+    roll: { checkId: "ci", dice: [3], total: 3, band: "miss" },
+    prose: "The word falls flat.",
+  });
+  const instPlain = turnPlainText(instantOffer, [instantOffer]);
+  const instFormat = formatReaderTurnRoll(instantOffer, [instantOffer]);
+  assert.ok(instPlain.includes(instFormat.line));
+  assert.ok(instPlain.includes("The word falls flat."));
+  assert.ok(!instPlain.includes("HIDDEN_INSTANT_MISS"), "instant miss prose only, never onMiss");
+
+  const forcedInstant = rt({
+    ...instantOffer,
+    check: { ...instantOffer.check, backOff: "none" },
+  });
+  assert.equal(formatReaderTurnRoll(forcedInstant, [forcedInstant]).backOffAllowed, false);
+});
+
+test("speaker paragraph segmentation preserves text, italics, and label position", () => {
+  const prose = 'She said, "Stay *put* now," then left. Later, “Two words” followed.';
+  const paragraphs = labelledStoryParagraphs(prose, [1]).map((p) => p.pieces);
+  const out = segmentParagraphQuotes(paragraphs)[0];
+  assert.equal(
+    out.map((p) => p.text).join(""),
+    'She said, "Stay put now," then left. Later, “Two words” followed.',
+  );
+  const labelPiece = out.find((p) => p.labelAfterQ === 1);
+  assert.ok(labelPiece);
+  assert.ok(labelPiece.text.endsWith('"'), "label stays right after closing quote");
+  assert.equal(labelPiece.quoted, true);
+  const afterLabelIndex = out.indexOf(labelPiece) + 1;
+  assert.equal(out[afterLabelIndex].quoted, false, "text after closing quote is unquoted");
+  assert.ok(out.some((p) => p.italic && p.quoted && p.text === "put"));
+  assert.ok(
+    out.some((p) => p.text.includes("Two words") && p.quoted),
+    "curly quotes coloured too",
+  );
+});
+
+test("tab wrap and inert flags cover drawer alone and lightbox above drawer", () => {
+  const c = { tag: "container", getClientRects: () => [1] };
+  const a = { tag: "a", getClientRects: () => [1] };
+  const b = { tag: "b", getClientRects: () => [1] };
+  const d = { tag: "d", getClientRects: () => [1] };
+  const focusables = [a, b, d];
+  assert.equal(tabWrapTarget(focusables, d, true, false, c), a);
+  assert.equal(tabWrapTarget(focusables, a, true, true, c), d);
+  assert.equal(tabWrapTarget(focusables, b, true, false, c), null);
+  assert.equal(tabWrapTarget(focusables, null, false, false, c), a);
+  assert.equal(tabWrapTarget(focusables, null, false, true, c), d);
+  assert.equal(tabWrapTarget([], null, false, false, c), c);
+
+  assert.deepEqual(overlayInertFlags([]), { backgroundInert: false, drawerInert: false, top: null });
+  assert.deepEqual(overlayInertFlags(["drawer"]), {
+    backgroundInert: true,
+    drawerInert: false,
+    top: "drawer",
+  });
+  assert.deepEqual(overlayInertFlags(["drawer", "lightbox"]), {
+    backgroundInert: true,
+    drawerInert: true,
+    top: "lightbox",
+  });
+});
+
+test("d20 models show stored die on settled results and never show a number before rolling", () => {
+  const labels = d20FaceLabels();
+  assert.equal(labels.length, 20);
+  assert.deepEqual(
+    [...labels].sort((a, b) => a - b),
+    Array.from({ length: 20 }, (_, i) => i + 1),
+  );
+  const settled = settledDieModel("14");
+  assert.equal(settled.polygons.length, 20);
+  assert.equal(settled.text.label, "14");
+  assert.equal(idleDieModel().text, null, "pre-roll die has no invented number");
+  assert.equal(spinDieModel(0.5).polygons.length, 20);
+});
+
+test("parseReaderPage validates speakerLabels and defaults them when omitted", () => {
+  const without = parseReaderPage(wellFormedPage());
+  assert.ok(without);
+  assert.deepEqual(without.turns[0].speakerLabels, []);
+
+  const withLabels = parseReaderPage(
+    wellFormedPage({
+      turns: [wellFormedTurn({ speakerLabels: [{ q: 1, label: "Mara" }] })],
+    }),
+  );
+  assert.ok(withLabels);
+  assert.deepEqual(withLabels.turns[0].speakerLabels, [{ q: 1, label: "Mara" }]);
+
+  const bad = parseReaderPage(
+    wellFormedPage({ turns: [wellFormedTurn({ speakerLabels: [{ q: 0, label: "" }] })] }),
+  );
+  assert.equal(bad, null);
 });

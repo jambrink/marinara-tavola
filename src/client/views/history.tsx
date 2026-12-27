@@ -678,6 +678,7 @@ export function HistoryView({
               prose={selectedTurn.prose}
               testId="history-turn-story"
               speakerLabels={speakerProseLabels}
+              colorQuotes
             />
             <SpeakerLabelStatus
               note={speakerLabels.note}

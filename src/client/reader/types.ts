@@ -63,6 +63,7 @@ export interface ReaderTurnView {
   story: ReaderStoryView;
   hereNow: ReaderHereNowView;
   introductions: ReaderPersonPositionView[];
+  speakerLabels: { q: number; label: string }[];
 }
 
 export interface ReaderPage {
@@ -230,7 +231,18 @@ function parseHereNowQuest(value: unknown): ReaderHereNowView["quests"][number] 
   if (value.stakes !== undefined && typeof value.stakes !== "string") return undefined;
   const due = parseNullableWorldTime(value.due ?? null);
   if (due === undefined) return undefined;
-  return value as unknown as ReaderHereNowView["quests"][number];
+  const dueShown = value.dueShownStoryPoint === undefined ? null : value.dueShownStoryPoint;
+  if (dueShown !== null && (!isInteger(dueShown) || dueShown < 1)) return undefined;
+  return {
+    id: value.id,
+    title: value.title,
+    kind: value.kind as ReaderHereNowView["quests"][number]["kind"],
+    status: value.status as ReaderHereNowView["quests"][number]["status"],
+    objective: value.objective,
+    ...(value.stakes !== undefined ? { stakes: value.stakes as string } : {}),
+    due,
+    dueShownStoryPoint: dueShown,
+  };
 }
 
 function parseHereNowFact(value: unknown): ReaderHereNowView["learned"][number] | undefined {
@@ -241,7 +253,16 @@ function parseHereNowFact(value: unknown): ReaderHereNowView["learned"][number] 
   if (value.aboutId !== undefined && typeof value.aboutId !== "string") return undefined;
   const due = parseNullableWorldTime(value.due ?? null);
   if (due === undefined) return undefined;
-  return value as unknown as ReaderHereNowView["learned"][number];
+  const dueShown = value.dueShownStoryPoint === undefined ? null : value.dueShownStoryPoint;
+  if (dueShown !== null && (!isInteger(dueShown) || dueShown < 1)) return undefined;
+  return {
+    id: value.id,
+    text: value.text,
+    kind: value.kind as ReaderHereNowView["learned"][number]["kind"],
+    ...(value.aboutId !== undefined ? { aboutId: value.aboutId } : {}),
+    due,
+    dueShownStoryPoint: dueShown,
+  };
 }
 
 function parseHereNow(value: unknown): ReaderHereNowView | undefined {
@@ -317,6 +338,22 @@ function parseTurn(value: unknown): ReaderTurnView | undefined {
     if (position === null) return undefined;
     introductions.push(position);
   }
+  const speakerLabels: { q: number; label: string }[] = [];
+  if (value.speakerLabels !== undefined) {
+    if (!Array.isArray(value.speakerLabels)) return undefined;
+    for (const raw of value.speakerLabels) {
+      if (
+        !isRecord(raw) ||
+        !isInteger(raw.q) ||
+        raw.q < 1 ||
+        typeof raw.label !== "string" ||
+        raw.label.length === 0
+      ) {
+        return undefined;
+      }
+      speakerLabels.push({ q: raw.q, label: raw.label });
+    }
+  }
   return {
     id: value.id,
     parentId: value.parentId,
@@ -335,6 +372,7 @@ function parseTurn(value: unknown): ReaderTurnView | undefined {
     story,
     hereNow,
     introductions,
+    speakerLabels,
   };
 }
 

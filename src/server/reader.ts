@@ -10,11 +10,13 @@ import {
   readerPersonPositions,
   type ReaderChainContext,
 } from "../core/reader.ts";
+import { publicSpeakerLabelText } from "../core/speaker-labels.ts";
 import type { TurnDocument } from "../core/turn.ts";
 import { invalidInput, issue, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
 import type { CampaignQueue } from "./queue.ts";
 import type { TavolaDocumentStore } from "./store.ts";
 import {
+  maskSpeakerQuotes,
   publicTurnCheckView,
   readerTurnDerivationInput,
   readerTurnView,
@@ -285,6 +287,15 @@ export async function getReaderPage(
       }
       for (const entry of members) {
         entry.view.introductions = positionsByTurn.get(entry.turn.id) ?? [];
+        const speaker = annotationsByTurn.get(entry.turn.id)?.speaker;
+        const labels =
+          loaded.campaign.speakerConnectionId !== null && speaker !== undefined && speaker.status === "ready"
+            ? maskSpeakerQuotes(entry.turn, speaker.quotes).map((row) => ({
+                q: row.q,
+                label: publicSpeakerLabelText(row.speaker, entry.turn.stateAfter.npcs),
+              }))
+            : [];
+        entry.view.speakerLabels = labels;
       }
       let bytes = 0;
       let count = 0;

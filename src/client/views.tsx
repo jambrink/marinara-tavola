@@ -61,11 +61,21 @@ export function TavolaView({
     setRoute(next);
   }, []);
 
+  const isPlay = route.screen === "play";
   return (
-    <section className="tavola" lang={locale} dir={direction} aria-label="Tavola">
-      <header className="tavola-header">
-        <h1>Tavola</h1>
-      </header>
+    <section
+      className={isPlay ? "tavola tavola-play-host" : "tavola"}
+      lang={locale}
+      dir={direction}
+      aria-label="Tavola"
+    >
+      {!isPlay ? (
+        <header className="tavola-header">
+          <h1>Tavola</h1>
+        </header>
+      ) : (
+        <h1 className="tavola-sr">Tavola</h1>
+      )}
       <p className="tavola-sr" role="status" aria-live="polite" aria-atomic="true">
         {announcement}
       </p>

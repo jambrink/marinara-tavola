@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { segmentParagraphQuotes } from "../reader/prose-segments.ts";
 import { exportCampaignBackup, getConnection, toMappedError, type ConnectionModelResponse } from "../api.ts";
 import {
   backupFileName,
@@ -299,14 +300,22 @@ export function StoryProse({
   prose,
   testId,
   speakerLabels,
+  colorQuotes = false,
+  staticLabels = null,
+  afterParagraph,
 }: {
   prose: string;
   testId?: string;
   speakerLabels?: StoryProseSpeakerLabels | null;
+  colorQuotes?: boolean;
+  staticLabels?: readonly { q: number; label: string }[] | null;
+  afterParagraph?: ((index: number) => ReactNode) | undefined;
 }) {
   const [openQ, setOpenQ] = useState<number | null>(null);
   const labels = speakerLabels ?? null;
   const active = labels !== null && labels.quotes.length > 0 ? labels : null;
+  const staticRows =
+    active === null && staticLabels !== null && staticLabels.length > 0 ? staticLabels : null;
   // Focus restore for corrections. Choosing a choice removes the focused
   // choice button, and saving disables the label button, so focus can drop to
   // the document body. When that correction settles, focus returns to the
@@ -336,7 +345,7 @@ export function StoryProse({
       (documentActive === null || documentActive === document.body || documentActive === host);
     if (focusLost) label.focus();
   });
-  if (active === null) {
+  if (active === null && staticRows === null && !colorQuotes && !afterParagraph) {
     const paragraphs = storyParagraphs(prose);
     return (
       <div className="tavola-story" data-testid={testId}>
@@ -350,6 +359,40 @@ export function StoryProse({
               ),
             )}
           </p>
+        ))}
+      </div>
+    );
+  }
+  if (active === null) {
+    const rawLists = labelledStoryParagraphs(
+      prose,
+      staticRows === null ? [] : staticRows.map((row) => row.q),
+    ).map((paragraph) => paragraph.pieces);
+    const segmented = segmentParagraphQuotes(rawLists);
+    const staticByQ = new Map((staticRows ?? []).map((row) => [row.q, row.label]));
+    return (
+      <div className="tavola-story" data-testid={testId}>
+        {segmented.map((pieces, index) => (
+          <Fragment key={index}>
+            <p>
+              {pieces.map((piece, pieceIndex) => (
+                <Fragment key={pieceIndex}>
+                  {piece.italic ? (
+                    <em className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</em>
+                  ) : (
+                    <span className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</span>
+                  )}
+                  {piece.labelAfterQ !== null && staticByQ.has(piece.labelAfterQ) ? (
+                    <>
+                      {" "}
+                      <span className="tavola-speaker-static">{staticByQ.get(piece.labelAfterQ)}</span>
+                    </>
+                  ) : null}
+                </Fragment>
+              ))}
+            </p>
+            {afterParagraph ? afterParagraph(index) : null}
+          </Fragment>
         ))}
       </div>
     );
@@ -416,17 +459,34 @@ export function StoryProse({
       </span>
     );
   };
+  const interactiveLists = colorQuotes
+    ? segmentParagraphQuotes(paragraphs.map((paragraph) => paragraph.pieces)).map((pieces) =>
+        pieces.map((piece) => ({
+          text: piece.text,
+          italic: piece.italic,
+          labelAfterQ: piece.labelAfterQ,
+          quoted: piece.quoted,
+        })),
+      )
+    : paragraphs.map((paragraph) => paragraph.pieces.map((piece) => ({ ...piece, quoted: false })));
   return (
     <div className="tavola-story" data-testid={testId}>
-      {paragraphs.map((paragraph, index) => (
-        <p key={index}>
-          {paragraph.pieces.map((piece, pieceIndex) => (
-            <Fragment key={pieceIndex}>
-              {piece.italic ? <em>{piece.text}</em> : <span>{piece.text}</span>}
-              {piece.labelAfterQ !== null ? renderLabel(piece.labelAfterQ) : null}
-            </Fragment>
-          ))}
-        </p>
+      {interactiveLists.map((pieces, index) => (
+        <Fragment key={index}>
+          <p>
+            {pieces.map((piece, pieceIndex) => (
+              <Fragment key={pieceIndex}>
+                {piece.italic ? (
+                  <em className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</em>
+                ) : (
+                  <span className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</span>
+                )}
+                {piece.labelAfterQ !== null ? renderLabel(piece.labelAfterQ) : null}
+              </Fragment>
+            ))}
+          </p>
+          {afterParagraph ? afterParagraph(index) : null}
+        </Fragment>
       ))}
     </div>
   );
