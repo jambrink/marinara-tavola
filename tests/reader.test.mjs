@@ -26,17 +26,24 @@ import {
   resolveThemeMode,
 } from "../src/client/reader/tone.ts";
 import {
+  appendEarlierChunk,
   buildChapterPages,
   buildRailModel,
+  canAppendEarlierChunk,
   chapterAdvanceAnnouncement,
+  chunksWithSpeakerLabels,
   flattenReaderChunks,
+  liveCurrentReaderProjection,
   pageNavigationAnnouncement,
   pagesMarkdown,
   chapterMarkdown,
   readerDueLine,
+  readerHeadTipReady,
   resultAnnouncementForTurn,
+  showPageReturnBar,
   turnPlainText,
 } from "../src/client/reader/model.ts";
+import { PLAY_STYLES } from "../src/client/play-styles.ts";
 import { segmentParagraphQuotes } from "../src/client/reader/prose-segments.ts";
 import {
   FORCED_BACK_OFF_COST_TEXT,
@@ -1563,4 +1570,309 @@ test("parseReaderPage validates speakerLabels and defaults them when omitted", (
     wellFormedPage({ turns: [wellFormedTurn({ speakerLabels: [{ q: 0, label: "" }] })] }),
   );
   assert.equal(bad, null);
+});
+
+test("play styles scale font sizes with root rem and never dim turn opacity", () => {
+  assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(PLAY_STYLES), false, "no fixed px font-size in play styles");
+  assert.equal(/font:\s*[^;{}]*\dpx/u.test(PLAY_STYLES), false, "no fixed px font shorthand in play styles");
+  assert.equal(
+    /\.play-ui \.turn\s*\{[^}]*opacity/u.test(PLAY_STYLES),
+    false,
+    "turn blocks never set opacity",
+  );
+  assert.equal(PLAY_STYLES.includes("opacity: .84"), false, "no .84 opacity dimming anywhere");
+  assert.ok(PLAY_STYLES.includes("min-height: 0;"), "layout uses min-height 0");
+  assert.equal(PLAY_STYLES.includes("min-height: 540px"), false, "fixed 540px layout floor removed");
+  assert.equal(PLAY_STYLES.includes(".check-action-line"), false, "removed check action CSS gone");
+  assert.equal(PLAY_STYLES.includes(".check-meta-row"), false, "removed check meta row CSS gone");
+  assert.ok(
+    PLAY_STYLES.includes(".play-ui .check-actions-row.is-forced .roll-cta { flex: 0 1 19rem;"),
+    "desktop forced Roll CTA has bounded rem width",
+  );
+  assert.ok(
+    PLAY_STYLES.includes(".play-ui .dock.tucked form#tavola-action-form"),
+    "phone tucked dock CSS hides form deliberately",
+  );
+});
+
+test("reader head currency tracks loaded tip separately from current head", () => {
+  const ready = readerHeadTipReady({
+    loadedTipTurnId: "turn:5",
+    headTurnId: "turn:5",
+    loadedTurnCount: 5,
+    loading: false,
+    errorPresent: false,
+  });
+  assert.equal(ready, true);
+  // Head advanced (or correction committed) before reader GET completes.
+  assert.equal(
+    readerHeadTipReady({
+      loadedTipTurnId: "turn:5",
+      headTurnId: "turn:6",
+      loadedTurnCount: 5,
+      loading: false,
+      errorPresent: false,
+    }),
+    false,
+    "old chunks tip mismatch blocks live actions even when head refresh flag is false",
+  );
+  assert.equal(
+    readerHeadTipReady({
+      loadedTipTurnId: "turn:5",
+      headTurnId: "turn:5",
+      loadedTurnCount: 5,
+      loading: true,
+      errorPresent: false,
+    }),
+    false,
+    "loading refresh blocks live actions",
+  );
+  assert.equal(
+    readerHeadTipReady({
+      loadedTipTurnId: "turn:5",
+      headTurnId: "turn:5",
+      loadedTurnCount: 5,
+      loading: false,
+      errorPresent: true,
+    }),
+    false,
+    "failed refresh blocks live actions on cached chunks",
+  );
+  assert.equal(
+    readerHeadTipReady({
+      loadedTipTurnId: null,
+      headTurnId: "turn:5",
+      loadedTurnCount: 0,
+      loading: false,
+      errorPresent: true,
+    }),
+    false,
+    "initial failure has no live tip",
+  );
+});
+
+test("earlier-page append requires current epoch tip identity and matching before cursor", () => {
+  const newest = rt({ id: "turn:9" });
+  const second = rt({ id: "turn:8" });
+  const oldestLoaded = rt({ id: "turn:7" });
+  const current = [
+    wellFormedPage({ tipTurnId: "turn:9", headTurnId: "turn:9", before: "turn:7", turns: [newest, second] }),
+  ];
+  const goodPage = wellFormedPage({
+    tipTurnId: "turn:9",
+    headTurnId: "turn:9",
+    before: null,
+    turns: [oldestLoaded],
+  });
+  const appended = appendEarlierChunk(current, goodPage, "turn:7", "turn:9");
+  assert.equal(appended.length, 2);
+  assert.equal(current.length, 1, "input chunk array not mutated");
+  assert.equal(appendEarlierChunk(appended, goodPage, null, "turn:9"), appended, "null cursor never appends");
+
+  // Tip mismatch rejected.
+  assert.equal(
+    canAppendEarlierChunk(current, { ...goodPage, tipTurnId: "turn:4" }, "turn:7", "turn:9"),
+    false,
+    "wrong response tip rejected",
+  );
+  // Head refresh replaced chunks with a new chain while earlier request was in flight:
+  // previous oldest cursor changed (or head tip changed), so old response cannot append.
+  const replacedChain = [
+    wellFormedPage({
+      tipTurnId: "turn:12",
+      headTurnId: "turn:12",
+      before: "turn:11",
+      turns: [rt({ id: "turn:12" })],
+    }),
+  ];
+  assert.equal(
+    canAppendEarlierChunk(replacedChain, goodPage, "turn:7", "turn:9"),
+    false,
+    "stale before cursor no longer matches replaced chunks",
+  );
+  assert.equal(
+    canAppendEarlierChunk(replacedChain, { ...goodPage, before: null }, "turn:7", "turn:12"),
+    false,
+    "old response tip also rejected against new expected tip",
+  );
+  // Duplicate page already loaded rejected.
+  assert.equal(
+    canAppendEarlierChunk(appended, goodPage, "turn:7", "turn:9"),
+    false,
+    "already-loaded page rejected",
+  );
+});
+
+test("correction head live-current projection updates current UI fields and leaves base turn immutable", () => {
+  const base = rt({
+    id: "turn:story",
+    kind: "act",
+    action: { kind: "do", text: "Cross to the quay." },
+    prose: 'Mara said, "Stay on the quay." Rain fell.',
+    scene: { location: "Old quay", presentIds: ["npc:1"], time: { day: 1, part: "morning" } },
+    hereNow: {
+      people: [{ id: "npc:1", known: true, name: "Mara Quell", label: "Mara Quell", notes: [] }],
+      quests: [],
+      learned: [],
+      carrying: [],
+    },
+    speakerLabels: [{ q: 1, label: "Mara Quell" }],
+  });
+  const snapshotBase = {
+    id: "turn:correction",
+    kind: "correction",
+    storyPoint: 4,
+    stateAfter: {
+      npcs: [
+        {
+          id: "npc:2",
+          name: "Bram Ostrin",
+          knownToPlayer: true,
+          status: "active",
+          role: "Ferryman",
+          appearance: "Oilskin coat",
+        },
+        { id: "npc:1", name: "Mara Quell", knownToPlayer: true, status: "active" },
+      ],
+      presentIdsUnused: undefined,
+      quests: [
+        {
+          id: "quest:1",
+          title: "Hold the lantern",
+          kind: "main",
+          status: "active",
+          objective: "Keep the light burning.",
+          due: { day: 2, part: "evening" },
+          dueShownStoryPoint: null,
+        },
+      ],
+      facts: [
+        {
+          id: "fact:1",
+          text: "The lamp oil is low",
+          kind: "clue",
+          status: "active",
+          due: null,
+          dueShownStoryPoint: null,
+        },
+      ],
+      scene: {
+        location: "Lantern pier",
+        presentIds: ["npc:2"],
+        time: { day: 2, part: "night" },
+      },
+      story: { number: 1, chapter: 2, chapters: 3, ended: false },
+    },
+  };
+  const projected = liveCurrentReaderProjection(base, snapshotBase);
+  assert.ok(projected);
+  assert.equal(projected.id, "turn:correction");
+  assert.equal(projected.scene.location, "Lantern pier");
+  assert.equal(projected.scene.time.part, "night");
+  assert.equal(projected.story.chapter, 2);
+  assert.deepEqual(
+    projected.hereNow.people.map((p) => p.label),
+    ["Bram Ostrin"],
+  );
+  assert.ok(readerDueLine(projected).includes("Hold the lantern"), "due line reflects corrected quest due");
+  assert.equal(base.scene.location, "Old quay", "base historical turn scene untouched");
+  assert.deepEqual(
+    base.hereNow.people.map((p) => p.id),
+    ["npc:1"],
+    "base historical hereNow untouched",
+  );
+
+  // Historical copy still uses its own immutable turn data, not the projection.
+  const baseCopy = turnPlainText(base, [base]);
+  assert.ok(baseCopy.includes("Old quay"));
+  assert.ok(!baseCopy.includes("Lantern pier"));
+
+  // Non-correction head equal to base returns base unchanged.
+  const sameHead = liveCurrentReaderProjection(base, {
+    ...snapshotBase,
+    id: base.id,
+    kind: "act",
+  });
+  assert.equal(sameHead, base);
+
+  // Unknown present person stays name-free in projected Here & Now.
+  const unknownProjected = liveCurrentReaderProjection(base, {
+    ...snapshotBase,
+    stateAfter: {
+      ...snapshotBase.stateAfter,
+      npcs: [{ id: "npc:9", name: "Secret Name", knownToPlayer: false, status: "active", role: "Stranger" }],
+      scene: { location: "Lantern pier", presentIds: ["npc:9"], time: { day: 2, part: "night" } },
+    },
+  });
+  assert.equal(unknownProjected.hereNow.people[0].known, false);
+  assert.equal(unknownProjected.hereNow.people[0].label, "Stranger");
+  assert.ok(!JSON.stringify(unknownProjected.hereNow.people[0]).includes("Secret Name"));
+});
+
+test("cached non-head speaker labels gate static rendering and copy/Markdown on current enabled state", () => {
+  const quoted = 'Mara said, "Hold the lamp." Then the wind rose.';
+  const cachedOlder = rt({
+    id: "turn:older",
+    prose: quoted,
+    speakerLabels: [{ q: 1, label: "Mara Quell" }],
+  });
+  const cachedHead = rt({
+    id: "turn:head",
+    kind: "act",
+    action: { kind: "do", text: "Bar the door." },
+    prose: 'Bram answered, "Aye."',
+    speakerLabels: [{ q: 1, label: "Bram Ostrin" }],
+  });
+  const cachedChunks = [wellFormedPage({ turns: [cachedOlder, cachedHead] })];
+
+  const onChunks = chunksWithSpeakerLabels(cachedChunks, true);
+  const offChunks = chunksWithSpeakerLabels(cachedChunks, false);
+  assert.equal(onChunks[0].turns[0], cachedOlder, "On keeps cached turn objects untouched");
+  assert.equal(offChunks[0].turns[0].speakerLabels.length, 0);
+  assert.equal(cachedChunks[0].turns[0].speakerLabels.length, 1, "original cache never mutated by Off gate");
+
+  const onOlder = onChunks[0].turns[0];
+  const offOlder = offChunks[0].turns[0];
+  assert.ok(turnPlainText(onOlder, onChunks[0].turns).includes("(Mara Quell)"), "On copy includes label");
+  assert.equal(offOlder.speakerLabels.length, 0);
+  assert.ok(
+    !turnPlainText(offOlder, offChunks[0].turns).includes("(Mara Quell)"),
+    "Off copy drops cached label",
+  );
+
+  const plainBaseline = rt({ id: "turn:older", prose: quoted, speakerLabels: [] });
+  assert.equal(
+    turnPlainText(offOlder, offChunks[0].turns),
+    turnPlainText(plainBaseline, [plainBaseline]),
+    "Off copy is byte-identical to unlabelled copy",
+  );
+
+  const onPage = buildChapterPages(onChunks)[0];
+  const offPage = buildChapterPages(offChunks)[0];
+  assert.ok(chapterMarkdown(onPage, onChunks[0].turns).includes("(Mara Quell)"));
+  assert.ok(!chapterMarkdown(offPage, offChunks[0].turns).includes("(Mara Quell)"));
+  assert.ok(pagesMarkdown([onPage], onChunks[0].turns).includes("(Bram Ostrin)"));
+  assert.ok(!pagesMarkdown([offPage], offChunks[0].turns).includes("(Bram Ostrin)"));
+
+  // Switching back On on the SAME cache shows labels again without losing cache rows.
+  const backOn = chunksWithSpeakerLabels(cachedChunks, true);
+  assert.equal(backOn[0].turns[0].speakerLabels[0].label, "Mara Quell");
+});
+
+test("page return bar renders only for a real earlier page with a live page present", () => {
+  const live = buildChapterPages([
+    wellFormedPage({
+      turns: [rt({ id: "turn:5", story: { number: 1, chapter: 2, chapters: 3, ended: false } })],
+    }),
+  ])[0];
+  const earlier = buildChapterPages([
+    wellFormedPage({
+      tipTurnId: "turn:2",
+      turns: [rt({ id: "turn:2", story: { number: 1, chapter: 1, chapters: 3, ended: false } })],
+    }),
+  ])[0];
+  assert.equal(showPageReturnBar(null, live), false, "no page while loading or failed");
+  assert.equal(showPageReturnBar(earlier, null), false, "no live page present");
+  assert.equal(showPageReturnBar(live, live), false, "live page selected is not an earlier page");
+  assert.equal(showPageReturnBar(earlier, live), true, "real earlier page with live page shows return bar");
 });

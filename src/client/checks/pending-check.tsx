@@ -81,23 +81,6 @@ export function PendingCheckPanel({
         {p.strengthText ? <span className="check-strength">{p.strengthText}</span> : null}
         <span data-testid="check-target">{p.targetText}</span>
       </p>
-      <div className="check-meta-row">
-        {p.tierLabel ? (
-          <span className="check-tier-inline">
-            <span className="check-fact-k">Tier</span> <span data-testid="check-tier">{p.tierLabel}</span>
-          </span>
-        ) : null}
-        <ul className="check-bands" data-testid="check-bands">
-          <li data-testid="check-band-success">
-            <span data-testid="check-label-success">Success</span>:{" "}
-            <span data-testid="check-percent-success">{p.successPercentText}</span>
-          </li>
-          <li data-testid="check-band-miss">
-            <span data-testid="check-label-miss">Miss</span>:{" "}
-            <span data-testid="check-percent-miss">{p.missPercentText}</span>
-          </li>
-        </ul>
-      </div>
       {p.edgeLineText ? (
         <p className="check-edge-line" data-testid="check-edge">
           {p.edgeLineText}

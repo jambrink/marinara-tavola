@@ -22,7 +22,11 @@ import {
   ideaChips,
   ideasControlVisible,
   jobCancelAvailable,
+  clientError,
+  pendingCheckBackOffAllowed,
   planOutputExhaustedNotice,
+  playerSayLine,
+  publicCheckActionText,
   recordsCorrectionTarget,
   recordsFailureNotice,
   RECORDS_FAILURE_NOTICE_CODE,
@@ -36,8 +40,11 @@ import { RollResultBand, RollStamp } from "../checks/roll-result.tsx";
 import { ModalSurface } from "../ui/modal-surface.tsx";
 import { useOverlayInert } from "../ui/use-overlay-inert.ts";
 import {
+  appendEarlierChunk,
   buildChapterPages,
   buildRailModel,
+  chunksWithSpeakerLabels,
+  liveCurrentReaderProjection,
   flattenReaderChunks,
   pageNavigationAnnouncement,
   chapterAdvanceAnnouncement,
@@ -45,6 +52,8 @@ import {
   pagesMarkdown,
   chapterMarkdown,
   readerDueLine,
+  readerHeadTipReady,
+  showPageReturnBar,
   resultAnnouncementForTurn,
   slugForFile,
   timeLabel,
@@ -116,6 +125,8 @@ export interface PlayReaderViewProps {
   nonPlayContent: ReactNode;
   historyEpoch: number;
   speakerProseLabels: StoryProseSpeakerLabels | null;
+  speakerConnectionId: string | null;
+  liveActionReadyRef?: { current: boolean };
   speakerStatus: SpeakerStatusProps;
   pendingCheck: PublicCheckView | null;
   canResolve: boolean;
@@ -147,6 +158,34 @@ export interface PlayReaderViewProps {
 
 function turnDomId(id: string): string {
   return `turn-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+}
+
+function isScrollableY(node: HTMLElement): boolean {
+  const style = window.getComputedStyle(node);
+  return style.overflowY === "auto" || style.overflowY === "scroll";
+}
+
+function hostAndScrollParent(node: HTMLElement | null): {
+  host: HTMLElement | null;
+  scroller: HTMLElement;
+} {
+  const root = node?.getRootNode();
+  const host =
+    (root && root instanceof ShadowRoot ? (root.host as HTMLElement) : null) ??
+    document.querySelector<HTMLElement>("marinara-capability-tavola");
+  let scroller: HTMLElement | null = null;
+  let cursor = host?.parentElement ?? null;
+  while (cursor && cursor !== document.body) {
+    if (isScrollableY(cursor)) {
+      scroller = cursor;
+      break;
+    }
+    cursor = cursor.parentElement;
+  }
+  if (!scroller) {
+    scroller = (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
+  }
+  return { host, scroller };
 }
 
 function canReceiveFocus(el: HTMLElement | null | undefined): el is HTMLElement {
@@ -197,6 +236,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     nonPlayContent,
     historyEpoch,
     speakerProseLabels,
+    speakerConnectionId,
+    liveActionReadyRef: liveActionReadyPropRef,
     speakerStatus,
     pendingCheck,
     canResolve,
@@ -235,10 +276,26 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [readerLoading, setReaderLoading] = useState(true);
   const [readerLoadingEarlier, setReaderLoadingEarlier] = useState(false);
   const [readerError, setReaderError] = useState<MappedError | null>(null);
+  const [readerEarlierError, setReaderEarlierError] = useState<MappedError | null>(null);
+  const [loadedTipTurnId, setLoadedTipTurnId] = useState<string | null>(null);
   const [readerAttempt, setReaderAttempt] = useState(0);
   const [selectedPageKey, setSelectedPageKey] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const requestedCursorsRef = useRef<Set<string>>(new Set());
+  const [isPhoneLayout, setIsPhoneLayout] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 860px)").matches,
+  );
+  const [phoneDockOpen, setPhoneDockOpen] = useState(false);
+  const readerEpochRef = useRef(0);
+  const earlierAbortRef = useRef<AbortController | null>(null);
+  const readerLoadingEarlierRef = useRef(false);
+  const chunksRef = useRef<ReaderPage[]>([]);
+  const previousSpeakerConnectionRef = useRef<string | null>(speakerConnectionId);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const stripWriteRef = useRef<HTMLButtonElement | null>(null);
 
   const [themePref, setThemePref] = useState<ThemePreference>(readStoredTheme);
   const [systemLight, setSystemLight] = useState<boolean>(() =>
@@ -267,6 +324,19 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 860px)");
+    const update = () => setIsPhoneLayout(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    window.addEventListener("resize", update);
+    return () => {
+      mq.removeEventListener?.("change", update);
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+
   const chooseTheme = (pref: ThemePreference) => {
     setThemePref(pref);
     try {
@@ -276,34 +346,84 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
   };
 
-  // Reader fetch: pinned to head Turn id without moving head.
+  // Reader fetch: pinned to head Turn id without moving head. Speaker connection
+  // changes refetch every already-loaded page so cached non-head labels refresh.
   useEffect(() => {
+    const epoch = ++readerEpochRef.current;
     let cancelled = false;
     const controller = new AbortController();
+    earlierAbortRef.current?.abort();
+    earlierAbortRef.current = null;
+    readerLoadingEarlierRef.current = false;
+    requestedCursorsRef.current.clear();
+
+    const speakerChanged = previousSpeakerConnectionRef.current !== speakerConnectionId;
+    previousSpeakerConnectionRef.current = speakerConnectionId;
+    const previousNewestTip = chunksRef.current[0]?.tipTurnId ?? null;
+    const preservePages = speakerChanged && previousNewestTip !== null && previousNewestTip === headTurnId;
+    const requestedPageCount = preservePages ? Math.max(1, chunksRef.current.length) : 1;
+
     setReaderLoading(true);
     setReaderError(null);
-    const params = headTurnId ? { tipTurnId: headTurnId } : {};
-    getReader(campaignId, params, controller.signal)
-      .then((page) => {
-        if (cancelled || controller.signal.aborted) return;
-        setChunks([page]);
-        setSelectedPageKey(null);
+    setReaderLoadingEarlier(false);
+    setReaderEarlierError(null);
+
+    const run = async (): Promise<void> => {
+      try {
+        const collected: ReaderPage[] = [];
+        const first = await getReader(
+          campaignId,
+          headTurnId ? { tipTurnId: headTurnId } : {},
+          controller.signal,
+        );
+        if (cancelled || controller.signal.aborted || epoch !== readerEpochRef.current) return;
+        collected.push(first);
+        const tipForPages = first.tipTurnId;
+        for (let i = 1; i < requestedPageCount; i += 1) {
+          const prev = collected[i - 1];
+          if (!prev || prev.before === null) break;
+          const params: { tipTurnId?: string; before: string } = { before: prev.before };
+          if (tipForPages) params.tipTurnId = tipForPages;
+          const next = await getReader(campaignId, params, controller.signal);
+          if (cancelled || controller.signal.aborted || epoch !== readerEpochRef.current) return;
+          if (next.tipTurnId !== tipForPages) break;
+          collected.push(next);
+        }
+        if (cancelled || controller.signal.aborted || epoch !== readerEpochRef.current) return;
+        chunksRef.current = collected;
+        setChunks(collected);
+        setLoadedTipTurnId(headTurnId);
+        if (!preservePages) setSelectedPageKey(null);
         setReaderLoading(false);
-        requestedCursorsRef.current = new Set();
-      })
-      .catch((error: unknown) => {
-        if (cancelled || controller.signal.aborted) return;
+        setReaderError(null);
+      } catch (error: unknown) {
+        if (cancelled || controller.signal.aborted || epoch !== readerEpochRef.current) return;
         setReaderError(toMappedError(error));
         setReaderLoading(false);
-      });
+      }
+    };
+    void run();
     return () => {
       cancelled = true;
       controller.abort();
+      earlierAbortRef.current?.abort();
+      earlierAbortRef.current = null;
+      readerLoadingEarlierRef.current = false;
+      readerEpochRef.current += 1;
     };
-  }, [campaignId, headTurnId, headRequestId, historyEpoch, readerAttempt]);
+  }, [campaignId, headTurnId, headRequestId, historyEpoch, readerAttempt, speakerConnectionId]);
 
-  const allTurns = useMemo(() => flattenReaderChunks(chunks), [chunks]);
-  const pages = useMemo(() => buildChapterPages(chunks), [chunks]);
+  useEffect(() => {
+    chunksRef.current = chunks;
+  }, [chunks]);
+
+  const speakerEnabled = speakerConnectionId !== null;
+  const visibleChunks = useMemo(
+    () => chunksWithSpeakerLabels(chunks, speakerEnabled),
+    [chunks, speakerEnabled],
+  );
+  const allTurns = useMemo(() => flattenReaderChunks(visibleChunks), [visibleChunks]);
+  const pages = useMemo(() => buildChapterPages(visibleChunks), [visibleChunks]);
   const livePage: ReaderChapterPage | null = pages[pages.length - 1] ?? null;
   const foundPageIndex = selectedPageKey === null ? -1 : pages.findIndex((p) => p.key === selectedPageKey);
   const currentPageIndex =
@@ -314,34 +434,75 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         : Math.max(0, pages.length - 1);
   const currentPage: ReaderChapterPage | null = pages[currentPageIndex] ?? null;
   const isLiveView = Boolean(livePage && currentPage && livePage.key === currentPage.key);
+  const isEarlierPageView = showPageReturnBar(currentPage, livePage);
   const latestReaderTurn = livePage?.turns[livePage.turns.length - 1] ?? null;
   const oldestCursor = chunks[chunks.length - 1]?.before ?? null;
   const hasOlderUnloaded = oldestCursor !== null;
 
+  const liveActionReady = readerHeadTipReady({
+    loadedTipTurnId,
+    headTurnId,
+    loadedTurnCount: allTurns.length,
+    loading: readerLoading,
+    errorPresent: readerError !== null,
+  });
+
+  if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
+  useEffect(() => {
+    if (liveActionReadyPropRef) liveActionReadyPropRef.current = liveActionReady;
+  }, [liveActionReady, liveActionReadyPropRef]);
+  useEffect(
+    () => () => {
+      if (liveActionReadyPropRef) liveActionReadyPropRef.current = false;
+    },
+    [liveActionReadyPropRef],
+  );
+
+  const latestTurnIdForPhone = latestReaderTurn?.id ?? null;
+  const pageKeyForPhone = currentPage?.key ?? null;
+  useEffect(() => {
+    setPhoneDockOpen(false);
+  }, [latestTurnIdForPhone, pageKeyForPhone]);
+
   const loadEarlier = useCallback(async (): Promise<void> => {
-    if (oldestCursor === null || readerLoadingEarlier) return;
-    if (requestedCursorsRef.current.has(oldestCursor)) return;
-    requestedCursorsRef.current.add(oldestCursor);
-    const tip = chunks[0]?.tipTurnId ?? headTurnId;
+    const beforeCursor = oldestCursor;
+    if (beforeCursor === null || readerLoadingEarlierRef.current) return;
+    if (requestedCursorsRef.current.has(beforeCursor)) return;
+    requestedCursorsRef.current.add(beforeCursor);
+    const epoch = readerEpochRef.current;
+    const expectedTip = chunksRef.current[0]?.tipTurnId ?? headTurnId;
+    readerLoadingEarlierRef.current = true;
+    const controller = new AbortController();
+    earlierAbortRef.current?.abort();
+    earlierAbortRef.current = controller;
     setReaderLoadingEarlier(true);
-    setReaderError(null);
+    setReaderEarlierError(null);
     try {
-      const params: { tipTurnId?: string; before: string } = { before: oldestCursor };
-      if (tip) params.tipTurnId = tip;
-      const page = await getReader(campaignId, params);
-      setChunks((previous) => {
-        const exists = previous.some(
-          (entry) => entry.before === page.before && entry.turns[0]?.id === page.turns[0]?.id,
+      const params: { tipTurnId?: string; before: string } = { before: beforeCursor };
+      if (expectedTip) params.tipTurnId = expectedTip;
+      const page = await getReader(campaignId, params, controller.signal);
+      if (controller.signal.aborted || epoch !== readerEpochRef.current) return;
+      if (expectedTip !== null && page.tipTurnId !== expectedTip) {
+        requestedCursorsRef.current.delete(beforeCursor);
+        setReaderEarlierError(
+          clientError("The earlier story page did not match the current story. Retry to load it again."),
         );
-        return exists ? previous : [...previous, page];
-      });
+        return;
+      }
+      setChunks((previous) => appendEarlierChunk(previous, page, beforeCursor, expectedTip));
+      setReaderEarlierError(null);
     } catch (error: unknown) {
-      requestedCursorsRef.current.delete(oldestCursor);
-      setReaderError(toMappedError(error));
+      if (controller.signal.aborted || epoch !== readerEpochRef.current) return;
+      requestedCursorsRef.current.delete(beforeCursor);
+      setReaderEarlierError(toMappedError(error));
     } finally {
-      setReaderLoadingEarlier(false);
+      if (earlierAbortRef.current === controller) earlierAbortRef.current = null;
+      if (epoch === readerEpochRef.current) {
+        readerLoadingEarlierRef.current = false;
+        setReaderLoadingEarlier(false);
+      }
     }
-  }, [campaignId, chunks, headTurnId, oldestCursor, readerLoadingEarlier]);
+  }, [campaignId, oldestCursor, headTurnId]);
 
   // Drawers, lightbox, and focus/inert stack.
   const [drawerStack, setDrawerStack] = useState<DrawerEntry[]>([]);
@@ -349,7 +510,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const drawerOpen = currentDrawer !== null;
   const [lightboxView, setLightboxView] = useState<ArtLightboxView | null>(null);
   const lightboxOpen = lightboxView !== null;
-  const [notesDrawerTurnId, setNotesDrawerTurnId] = useState<string | null>(null);
 
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const drawerNodeRef = useRef<HTMLElement | null>(null);
@@ -389,19 +549,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     setDrawerStack((previous) => [...previous, entry]);
   };
   const closeDrawer = () => {
-    setNotesDrawerTurnId(null);
     setDrawerStack([]);
   };
   const popDrawer = () => {
     setDrawerStack((previous) => previous.slice(0, -1));
   };
 
-  // Close stale per-Turn drawers if a head update removes their Turn from view.
-  useEffect(() => {
-    if (currentDrawer?.kind === "notes" && notesDrawerTurnId !== currentDrawer.turnId) {
-      setNotesDrawerTurnId(currentDrawer.turnId);
-    }
-  }, [currentDrawer, notesDrawerTurnId]);
+  const notesInDrawer = currentDrawer?.kind === "notes";
 
   // Refs for scroll/slim bar/check placement.
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -412,17 +566,59 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [shellHeight, setShellHeight] = useState<number | null>(null);
 
   const measureViewportHeight = useCallback(() => {
-    const host = document.querySelector("marinara-capability-tavola");
-    const rect = host?.getBoundingClientRect();
-    const top = rect && rect.height > 0 ? Math.max(0, Math.min(window.innerHeight, rect.top)) : 0;
-    setShellHeight(Math.max(420, Math.round(window.innerHeight - top - 12)));
-  }, []);
+    if (campaignTab !== "play") return;
+    const { host, scroller } = hostAndScrollParent(layoutRef.current);
+    const vv = window.visualViewport;
+    const viewTop = Math.max(0, vv ? vv.offsetTop : 0);
+    const viewBottom = Math.min(window.innerHeight, vv ? vv.offsetTop + vv.height : window.innerHeight);
+    const spRect = scroller.getBoundingClientRect();
+    const innerTop = spRect.top + scroller.clientTop;
+    const innerBottom = innerTop + scroller.clientHeight;
+    const visibleTop = Math.max(viewTop, innerTop);
+    const visibleBottom = Math.min(viewBottom, innerBottom);
+
+    if (host && visibleBottom > visibleTop) {
+      const hostTopNow = host.getBoundingClientRect().top;
+      const delta = hostTopNow - visibleTop;
+      if (Math.abs(delta) > 1) {
+        const nextScrollTop = Math.max(0, Math.round(scroller.scrollTop + delta));
+        if (nextScrollTop !== scroller.scrollTop) scroller.scrollTop = nextScrollTop;
+      }
+    }
+    const hostTop = host ? host.getBoundingClientRect().top : visibleTop;
+    const top = Math.min(Math.max(hostTop, visibleTop), visibleBottom);
+    const height = Math.max(240, Math.round(visibleBottom - top));
+    setShellHeight((previous) => (previous === height ? previous : height));
+  }, [campaignTab]);
 
   useEffect(() => {
+    if (campaignTab !== "play") return;
+    let raf = 0;
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measureViewportHeight();
+      });
+    };
     measureViewportHeight();
-    window.addEventListener("resize", measureViewportHeight);
-    return () => window.removeEventListener("resize", measureViewportHeight);
-  }, [measureViewportHeight, campaignTab]);
+    const { scroller } = hostAndScrollParent(layoutRef.current);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("focusin", schedule);
+    window.visualViewport?.addEventListener("resize", schedule);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    observer?.observe(scroller);
+    if (layoutRef.current) observer?.observe(layoutRef.current);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("focusin", schedule);
+      window.visualViewport?.removeEventListener("resize", schedule);
+      observer?.disconnect();
+    };
+  }, [measureViewportHeight, campaignTab, isPhoneLayout]);
 
   const measureScrollState = useCallback(() => {
     const scroller = scrollRef.current;
@@ -442,7 +638,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       setActiveTurnId((previous) => (previous === nextId ? previous : nextId));
     }
 
-    if (!pendingCheck || !isLiveView || campaignTab !== "play") {
+    if (!pendingCheck || !isLiveView || !liveActionReady || campaignTab !== "play") {
       setSlimState((previous) =>
         previous.visible || previous.quiet ? { visible: false, compact: false, quiet: false } : previous,
       );
@@ -450,20 +646,32 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
     const cb = checkPanelRef.current;
     const dockTop = dockRef.current?.getBoundingClientRect().top ?? sr.bottom;
-    const r = cb?.getBoundingClientRect();
-    const visiblePx = r ? Math.min(r.bottom, sr.bottom) - Math.max(r.top, sr.top) : 0;
-    const outOfView = !r || !(visiblePx >= Math.min(r.height, sr.height) * 0.55 && r.bottom > sr.top + 40);
-    const rowHidden = checkRollButtonRef.current
-      ? checkRollButtonRef.current.getBoundingClientRect().bottom > Math.min(sr.bottom, dockTop) - 2
-      : false;
-    const visible = Boolean(r) && (outOfView || rowHidden);
-    const quiet = r !== undefined && visiblePx >= Math.min(r.height, sr.height) * 0.3;
+    const limitBottom = Math.min(sr.bottom, dockTop);
+    const r = cb?.getBoundingClientRect() ?? null;
+    const visiblePx = r ? Math.min(r.bottom, limitBottom) - Math.max(r.top, sr.top) : 0;
+    const btnVisibleInScroller = (el: Element | null | undefined) => {
+      if (!el) return false;
+      const br = el.getBoundingClientRect();
+      return br.height > 0 && br.top >= sr.top - 0.5 && br.bottom <= limitBottom + 0.5;
+    };
+    const rollBtn = checkRollButtonRef.current ?? cb?.querySelector('[data-testid="check-roll"]') ?? null;
+    const backOffBtn = pendingCheckBackOffAllowed(pendingCheck)
+      ? (cb?.querySelector('[data-testid="check-back-off"]') ?? null)
+      : null;
+    const inlineButtonsVisible =
+      !resolutionJobActive &&
+      btnVisibleInScroller(rollBtn) &&
+      (pendingCheckBackOffAllowed(pendingCheck) ? btnVisibleInScroller(backOffBtn) : true);
+    const visible = !resolutionJobActive && r !== null && !inlineButtonsVisible;
+    const compact =
+      r !== null && limitBottom > sr.top && visiblePx >= Math.min(r.height, limitBottom - sr.top) * 0.55;
+    const quiet = r !== null && visiblePx >= Math.min(r.height, sr.height) * 0.3;
     setSlimState((previous) =>
-      previous.visible === visible && previous.compact === !outOfView && previous.quiet === quiet
+      previous.visible === visible && previous.compact === compact && previous.quiet === quiet
         ? previous
-        : { visible, compact: !outOfView, quiet },
+        : { visible, compact, quiet },
     );
-  }, [campaignTab, isLiveView, pendingCheck]);
+  }, [campaignTab, isLiveView, liveActionReady, pendingCheck, resolutionJobActive]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -484,7 +692,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       scroller.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
     };
-  }, [campaignTab, currentPage?.key, isLiveView, measureScrollState, chunks.length]);
+  }, [
+    campaignTab,
+    currentPage?.key,
+    isLiveView,
+    liveActionReady,
+    measureScrollState,
+    chunks.length,
+    slimState.visible,
+  ]);
 
   // Initial placement and new-turn framing.
   const initialFramedRef = useRef<string | null>(null);
@@ -627,6 +843,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [ideasOpen, setIdeasOpen] = useState(false);
   const showIdeas =
     isLiveView &&
+    liveActionReady &&
     headTurnView !== null &&
     ideasControlVisible({ turnKind: headTurnView.kind, pendingCheckPresent: pendingCheck !== null });
   const headIdeas = headTurnView ? ideaChips(headTurnView.suggestions) : [];
@@ -639,16 +856,27 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     (isLiveView
       ? (currentPage?.turns[currentPage.turns.length - 1] ?? null)
       : (currentPage?.turns[0] ?? null));
+  const liveCurrentTurn = useMemo(
+    () => liveCurrentReaderProjection(latestReaderTurn, headTurnView),
+    [latestReaderTurn, headTurnView],
+  );
+  const currentLiveForUi = isLiveView ? (liveCurrentTurn ?? latestReaderTurn) : null;
+  const currentHourPart = currentLiveForUi?.scene.time.part ?? ambientTurn?.scene.time.part ?? "evening";
   const tone = useMemo(
-    () => deriveHourTone(resolvedTheme, ambientTurn?.scene.time.part ?? "evening"),
-    [resolvedTheme, ambientTurn?.scene.time.part],
+    () => deriveHourTone(resolvedTheme, currentHourPart),
+    [resolvedTheme, currentHourPart],
   );
   const themeVars = tone.vars as unknown as CSSProperties;
   const rail = useMemo(() => buildRailModel(pages, currentPage?.key ?? null), [pages, currentPage?.key]);
 
-  const sceneBarTurn = ambientTurn ?? latestReaderTurn;
+  const sceneBarTurn = currentLiveForUi ?? ambientTurn ?? latestReaderTurn;
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
   const railPlaces = currentPage ? placeRunsForTurns(currentPage.turns) : [];
+  const currentDueLine = isLiveView ? readerDueLine(currentLiveForUi ?? latestReaderTurn) : null;
+  const resolveDrawerTurn = (turnId: string): ReaderTurnView | undefined => {
+    if (isLiveView && liveCurrentTurn && liveCurrentTurn.id === turnId) return liveCurrentTurn;
+    return allTurns.find((entry) => entry.id === turnId);
+  };
 
   const runCopyTurn = async (turn: ReaderTurnView) => {
     const ok = await copyTextToClipboard(turnPlainText(turn, allTurns));
@@ -716,6 +944,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const renderTurn = (turn: ReaderTurnView, index: number) => {
     const isHeadTurn = Boolean(isLiveView && latestReaderTurn && turn.id === latestReaderTurn.id);
     const useInteractiveSpeaker =
+      speakerEnabled &&
       isHeadTurn &&
       headTurnView !== null &&
       turn.id === headTurnView.id &&
@@ -774,17 +1003,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               <>
                 {turn.action.kind === "say" ? (
                   <p className="say-line">
-                    <span className="say-k">You said</span>{" "}
-                    <span className="say-text" data-testid={isHeadTurn ? "turn-say" : undefined}>
-                      {`"${turn.action.text}"`}
-                    </span>
+                    {playerSayLine(turn) ? (
+                      <>
+                        <span className="say-k">You said</span>{" "}
+                        <span className="say-text" data-testid={isHeadTurn ? "turn-say" : undefined}>
+                          {playerSayLine(turn)}
+                        </span>
+                      </>
+                    ) : null}
                     <RollStamp turn={turn} allTurns={allTurns} />
                   </p>
                 ) : (
                   <p className="do-line">
                     <span data-testid={isHeadTurn ? "turn-action" : undefined}>
-                      <span className="do-k">You do</span>
-                      {`: ${turn.action.text}`}
+                      <span className="do-k">You did</span>{" "}
+                      <span className="do-text">{turn.action.text}</span>
                     </span>
                     <RollStamp turn={turn} allTurns={allTurns} />
                   </p>
@@ -922,9 +1155,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const renderDrawerContent = () => {
     if (!currentDrawer) return null;
     if (currentDrawer.kind === "here") {
-      const turn = allTurns.find((entry) => entry.id === currentDrawer.turnId);
+      const turn = resolveDrawerTurn(currentDrawer.turnId);
       if (!turn) return <p className="drawer-meta">That turn is not loaded on this page.</p>;
-      const isNow = Boolean(latestReaderTurn && turn.id === latestReaderTurn.id);
+      const isNow = Boolean(isLiveView && liveCurrentTurn && turn.id === liveCurrentTurn.id);
       return (
         <>
           {drawerStack.length > 1 ? (
@@ -944,7 +1177,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       );
     }
     if (currentDrawer.kind === "person") {
-      const turn = allTurns.find((entry) => entry.id === currentDrawer.turnId);
+      const turn = resolveDrawerTurn(currentDrawer.turnId);
       if (!turn) return <p className="drawer-meta">That turn is not loaded on this page.</p>;
       const person = turn.hereNow.people.find((entry) => entry.id === currentDrawer.personId) ?? null;
       return (
@@ -1004,14 +1237,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       return (
         <div className="drawer-notes-slot">
           <p className="drawer-meta">Notes for this turn. Saved on this Turn only.</p>
-          {notesDrawerTurnId === currentDrawer.turnId ? (
-            <TurnNotesControl
-              key={currentDrawer.turnId}
-              campaignId={campaignId}
-              turnId={currentDrawer.turnId}
-              onAnnounce={onAnnounce}
-            />
-          ) : null}
+          <TurnNotesControl
+            key={currentDrawer.turnId}
+            campaignId={campaignId}
+            turnId={currentDrawer.turnId}
+            onAnnounce={onAnnounce}
+          />
         </div>
       );
     }
@@ -1021,12 +1252,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const drawerTitle = () => {
     if (!currentDrawer) return "";
     if (currentDrawer.kind === "here") {
-      const turn = allTurns.find((entry) => entry.id === currentDrawer.turnId);
-      const isNow = Boolean(turn && latestReaderTurn && turn.id === latestReaderTurn.id);
+      const turn = resolveDrawerTurn(currentDrawer.turnId);
+      const isNow = Boolean(isLiveView && turn && liveCurrentTurn && turn.id === liveCurrentTurn.id);
       return isNow ? "Here & Now" : "Here & Now then";
     }
     if (currentDrawer.kind === "person") {
-      const turn = allTurns.find((entry) => entry.id === currentDrawer.turnId);
+      const turn = resolveDrawerTurn(currentDrawer.turnId);
       const person = turn?.hereNow.people.find((entry) => entry.id === currentDrawer.personId);
       return person?.label ?? "Person";
     }
@@ -1048,51 +1279,58 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   return (
     <div
-      className={`play-ui themed ${inertFlags.top ? "has-overlay" : ""}${reducedMotion ? " reduce-motion" : ""}`}
+      className={`play-ui themed ${inertFlags.top ? "has-overlay" : ""}${reducedMotion ? " reduce-motion" : ""}${isPhoneLayout ? " is-phone" : ""}`}
       style={themeVars}
       data-mode={resolvedTheme}
-      data-hour={ambientTurn?.scene.time.part ?? "evening"}
+      data-hour={currentHourPart}
       data-art="off"
     >
-      {isPlayTab ? (
-        <a
-          className="skip-link"
-          href="#tavola-story-scroll"
-          onClick={(event) => {
-            event.preventDefault();
-            scrollRef.current?.focus({ preventScroll: false });
-          }}
-        >
-          Skip to story
-        </a>
-      ) : null}
-      {isPlayTab ? (
-        <a
-          className="skip-link"
-          href="#tavola-composer-text"
-          onClick={(event) => {
-            event.preventDefault();
-            const root = event.currentTarget.getRootNode();
-            const target =
-              (pendingCheck && root instanceof ShadowRoot
-                ? root.querySelector<HTMLElement>('[data-testid="check-roll"]')
-                : null) ??
-              (root instanceof ShadowRoot
-                ? root.querySelector<HTMLElement>('[data-testid="composer-text"]:not([disabled])')
-                : null);
-            if (target) target.focus();
-            else scrollRef.current?.focus();
-          }}
-        >
-          Skip to your turn
-        </a>
-      ) : null}
-
       <div
         className="play-ui-layout"
         ref={layoutRef}
         style={isPlayTab && shellHeight ? { height: shellHeight } : undefined}
       >
+        {isPlayTab ? (
+          <a
+            className="skip-link"
+            href="#tavola-story-scroll"
+            onClick={(event) => {
+              event.preventDefault();
+              scrollRef.current?.focus({ preventScroll: false });
+            }}
+          >
+            Skip to story
+          </a>
+        ) : null}
+        {isPlayTab ? (
+          <a
+            className="skip-link"
+            href="#tavola-composer-text"
+            onClick={(event) => {
+              event.preventDefault();
+              const rootNode = event.currentTarget.getRootNode();
+              const focusTarget = () => {
+                const target =
+                  (pendingCheck && liveActionReady && rootNode instanceof ShadowRoot
+                    ? rootNode.querySelector<HTMLElement>('[data-testid="check-roll"]')
+                    : null) ??
+                  (rootNode instanceof ShadowRoot
+                    ? rootNode.querySelector<HTMLElement>('[data-testid="composer-text"]:not([disabled])')
+                    : null);
+                if (target) target.focus();
+                else scrollRef.current?.focus();
+              };
+              if (!pendingCheck && isPhoneLayout) {
+                setPhoneDockOpen(true);
+                requestAnimationFrame(focusTarget);
+              } else {
+                focusTarget();
+              }
+            }}
+          >
+            Skip to your turn
+          </a>
+        ) : null}
         <div className={`bgwrap tone-bg`} aria-hidden="true">
           <div className="bg-veil" />
         </div>
@@ -1182,9 +1420,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   onSelectChapter={(key) => selectPage(key)}
                   onJumpTurn={(turnId) => jumpToTurnOnScreen(turnId)}
                 />
-                {readerDueLine(latestReaderTurn) && isLiveView ? (
+                {currentDueLine ? (
                   <p className="recap-note rail-due-note" data-testid="rail-due-line">
-                    {readerDueLine(latestReaderTurn)}
+                    {currentDueLine}
                   </p>
                 ) : null}
               </nav>
@@ -1243,6 +1481,20 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             onClick={() => void loadEarlier()}
                           >
                             {readerLoadingEarlier ? "Loading earlier turns…" : "Load earlier turns"}
+                          </button>
+                        </div>
+                      ) : null}
+
+                      {readerEarlierError ? (
+                        <div className="stream-error" data-testid="reader-earlier-error">
+                          <p>{readerEarlierError.message}</p>
+                          <button
+                            type="button"
+                            className="btn secondary"
+                            data-testid="reader-earlier-retry"
+                            onClick={() => void loadEarlier()}
+                          >
+                            Retry
                           </button>
                         </div>
                       ) : null}
@@ -1357,18 +1609,41 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             </div>
                           ) : null}
 
-                          {pendingCheck ? (
+                          {!liveActionReady ? (
+                            <div
+                              className="status-block reader-stale-box"
+                              data-testid="reader-stale-notice"
+                              data-has-error={readerError ? "true" : "false"}
+                            >
+                              <p className="status-phase">
+                                {readerError ? "Latest turn not loaded" : "Loading the latest turn"}
+                              </p>
+                              <p className="status-hint">
+                                {readerError
+                                  ? "You are reading a cached page. Sending and checks are paused until the latest turn loads."
+                                  : "Sending and checks wait until the latest turn arrives. Your draft is kept."}
+                              </p>
+                              {readerError ? (
+                                <div className="stream-error" data-testid="reader-error">
+                                  <p>{readerError.message}</p>
+                                  <button
+                                    type="button"
+                                    className="btn secondary"
+                                    data-testid="reader-retry"
+                                    onClick={() => setReaderAttempt((value) => value + 1)}
+                                  >
+                                    Retry
+                                  </button>
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {pendingCheck && liveActionReady ? (
                             <div className="hinge-zone" data-testid="hinge-zone">
                               <PendingCheckPanel
                                 check={pendingCheck}
-                                actionText={
-                                  isLiveView && headTurnView
-                                    ? (headTurnView.action?.text ??
-                                      (typeof headTurnView.checkAction === "string"
-                                        ? headTurnView.checkAction
-                                        : null))
-                                    : null
-                                }
+                                actionText={publicCheckActionText(headTurnView)}
                                 canResolve={canResolve}
                                 resolutionRunning={resolutionJobActive}
                                 disabledReason={disabledCheckReason}
@@ -1379,8 +1654,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 cancelling={cancelling}
                                 cancelBlocked={cancelBlocked}
                                 pollError={pollError}
-                                onRoll={() => onResolve("roll", pendingCheck.id)}
-                                onBackOff={() => onResolve("back_off", pendingCheck.id)}
+                                onRoll={() => {
+                                  if (liveActionReady) onResolve("roll", pendingCheck.id);
+                                }}
+                                onBackOff={() => {
+                                  if (liveActionReady) onResolve("back_off", pendingCheck.id);
+                                }}
                                 onCancel={onCancelJob}
                                 onPollRetry={onPollRetry}
                                 panelRef={(node) => {
@@ -1402,17 +1681,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   ) : null}
                 </div>
 
-                {pendingCheck && isLiveView ? (
+                {pendingCheck && isLiveView && liveActionReady && !resolutionJobActive ? (
                   <SlimCheckBar
                     visible={slimState.visible}
                     compact={slimState.compact}
                     check={pendingCheck}
-                    running={resolutionJobActive}
-                    phaseLabel={job?.phase ? `Writing · ${job.phase}` : "Rolling…"}
-                    canCancel={jobCancelAvailable(job)}
+                    running={false}
+                    phaseLabel={null}
+                    canCancel={false}
                     canResolve={canResolve}
-                    onRoll={() => onResolve("roll", pendingCheck.id)}
-                    onBackOff={() => onResolve("back_off", pendingCheck.id)}
+                    onRoll={() => {
+                      if (liveActionReady) onResolve("roll", pendingCheck.id);
+                    }}
+                    onBackOff={() => {
+                      if (liveActionReady) onResolve("back_off", pendingCheck.id);
+                    }}
                     onCancel={onCancelJob}
                   />
                 ) : null}
@@ -1420,14 +1703,53 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             </div>
 
             <div
-              className={`dock${!isLiveView ? " is-page" : ""}${pendingCheck && isLiveView ? " is-check-pending" : ""}`}
+              className={`dock${!isLiveView ? " is-page" : ""}${pendingCheck && isLiveView && liveActionReady ? " is-check-pending" : ""}${isPhoneLayout && isLiveView && liveActionReady && !pendingCheck && !phoneDockOpen ? " tucked" : ""}`}
               ref={dockRef}
               role="region"
               aria-label="Write your turn"
+              data-reader-ready={liveActionReady ? "true" : "false"}
+              onFocus={(event) => {
+                if (!isPhoneLayout) return;
+                const target = event.target;
+                if (!(target instanceof HTMLElement) || target.closest(".dock-strip")) return;
+                if (target.closest(".composer-region")) setPhoneDockOpen(true);
+              }}
             >
               <div className="dock-inner">
-                <section className="composer-region" aria-label="Your action" data-testid="composer">
-                  {!isLiveView ? (
+                {isPhoneLayout ? (
+                  <div className="dock-strip">
+                    <button
+                      type="button"
+                      className="strip-write"
+                      data-testid="dock-strip-write"
+                      ref={stripWriteRef}
+                      onClick={() => {
+                        setPhoneDockOpen(true);
+                        requestAnimationFrame(() => {
+                          if (textareaRef.current && !textareaRef.current.disabled) {
+                            textareaRef.current.focus({ preventScroll: true });
+                          }
+                        });
+                      }}
+                    >
+                      <span className="strip-where">
+                        {sceneBarTurn
+                          ? `${sceneBarTurn.scene.location} · ${partLabel(sceneBarTurn.scene.time.part)}`
+                          : campaignTitle}
+                      </span>
+                      <span className="strip-cta" data-testid="strip-cta">
+                        {composer.text.trim() ? "Continue" : "Write"}
+                      </span>
+                    </button>
+                  </div>
+                ) : null}
+                <section
+                  className="composer-region"
+                  aria-label="Your action"
+                  data-testid="composer"
+                  data-reader-ready={liveActionReady ? "true" : "false"}
+                >
+                  {isEarlierPageView ? (
                     <div className="page-bar" data-testid="page-bar">
                       <p className="page-bar-where" data-testid="page-bar-where">
                         An earlier page · <b>Story {currentPage?.story}</b> · Chapter {currentPage?.chapter}
@@ -1465,13 +1787,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           type="button"
                           className="btn primary"
                           data-testid="page-present"
+                          disabled={!livePage}
                           onClick={backToLive}
                         >
                           Back to where I was
                         </button>
                       </div>
                     </div>
-                  ) : (
+                  ) : isLiveView ? (
                     <>
                       <div className="now-line">
                         <button
@@ -1486,8 +1809,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           data-testid="here-now-bar"
                           ref={hereBarRef}
                           onClick={(event) =>
-                            latestReaderTurn &&
-                            openDrawer({ kind: "here", turnId: latestReaderTurn.id }, event.currentTarget)
+                            sceneBarTurn &&
+                            openDrawer({ kind: "here", turnId: sceneBarTurn.id }, event.currentTarget)
                           }
                         >
                           <span className="hn-txt">
@@ -1520,7 +1843,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 value="say"
                                 data-testid="composer-kind-say"
                                 checked={composer.kind === "say"}
-                                disabled={composerLocked}
+                                disabled={composerLocked || !liveActionReady}
                                 onChange={() => onComposerChange({ ...composer, kind: "say" })}
                               />
                               Say
@@ -1532,12 +1855,29 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 value="do"
                                 data-testid="composer-kind-do"
                                 checked={composer.kind === "do"}
-                                disabled={composerLocked}
+                                disabled={composerLocked || !liveActionReady}
                                 onChange={() => onComposerChange({ ...composer, kind: "do" })}
                               />
                               Do
                             </label>
                           </div>
+                          {isPhoneLayout && !pendingCheck ? (
+                            <button
+                              type="button"
+                              className="dock-collapse mast-btn"
+                              data-testid="dock-collapse"
+                              aria-label="Collapse writing bar"
+                              title="Collapse writing bar"
+                              onClick={() => {
+                                setPhoneDockOpen(false);
+                                requestAnimationFrame(() => {
+                                  stripWriteRef.current?.focus({ preventScroll: true });
+                                });
+                              }}
+                            >
+                              Hide
+                            </button>
+                          ) : null}
                         </div>
                       </div>
 
@@ -1547,7 +1887,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         aria-labelledby="tavola-compose-title"
                         onSubmit={(event) => {
                           event.preventDefault();
-                          if (canSend) onSend();
+                          if (canSend && liveActionReady) onSend();
                         }}
                       >
                         <span className="sr-only" id="tavola-compose-title">
@@ -1579,7 +1919,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                         className="idea-btn"
                                         data-testid={`idea-${index}`}
                                         data-choice-kind={suggestion.kind}
-                                        disabled={composerLocked}
+                                        disabled={composerLocked || !liveActionReady}
                                         onClick={() => onFillChoice(suggestion)}
                                       >
                                         <span className="idea-kind">{choiceKindLabel(suggestion.kind)}</span>{" "}
@@ -1597,19 +1937,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           </details>
                         ) : null}
 
-                        {actOutcomeElement}
+                        {liveActionReady ? actOutcomeElement : null}
 
                         <div className="compose-line">
                           <label className="sr-only" htmlFor="tavola-composer-text">
                             Action text
                           </label>
                           <textarea
+                            ref={textareaRef}
                             className="action-input"
                             id="tavola-composer-text"
                             data-testid="composer-text"
                             value={composer.text}
+                            readOnly={!liveActionReady}
                             maxLength={PROBE_LIMITS.actionTextMax}
-                            disabled={composerLocked}
+                            disabled={composerLocked || !liveActionReady}
                             spellCheck={true}
                             placeholder={
                               composer.kind === "say"
@@ -1623,7 +1965,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                               })
                             }
                             onKeyDown={(event) => {
-                              if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && canSend) {
+                              if (
+                                event.key === "Enter" &&
+                                (event.ctrlKey || event.metaKey) &&
+                                canSend &&
+                                liveActionReady
+                              ) {
                                 event.preventDefault();
                                 onSend();
                               }
@@ -1633,13 +1980,18 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             type="submit"
                             className="btn primary compose-send"
                             data-testid="composer-send"
-                            disabled={!canSend}
+                            disabled={!canSend || !liveActionReady}
                           >
                             {sending ? "Sending..." : "Send"}
                           </button>
                         </div>
                         <div className="compose-foot">
                           <span className="key-hint">Ctrl+Enter to send</span>
+                          {!liveActionReady ? (
+                            <p className="composer-blocked-line" data-testid="composer-stale-line">
+                              Latest turn not loaded yet. Your draft is kept.
+                            </p>
+                          ) : null}
                           {pendingCheck && !turnJobActive ? (
                             <p className="composer-blocked-line" data-testid="composer-blocked">
                               Resolve the pending check before sending another action.
@@ -1653,19 +2005,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         </div>
                       </form>
                     </>
-                  )}
+                  ) : null}
                 </section>
 
-                {notesDrawerTurnId === null ? (
+                {!isPhoneLayout && !notesInDrawer && headTurnView ? (
                   <div className="play-notes-slot">
-                    {headTurnView ? (
-                      <TurnNotesControl
-                        key={headTurnView.id}
-                        campaignId={campaignId}
-                        turnId={headTurnView.id}
-                        onAnnounce={onAnnounce}
-                      />
-                    ) : null}
+                    <TurnNotesControl
+                      key={headTurnView.id}
+                      campaignId={campaignId}
+                      turnId={headTurnView.id}
+                      onAnnounce={onAnnounce}
+                    />
                   </div>
                 ) : null}
 
@@ -1688,6 +2038,19 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   >
                     Story so far
                   </button>
+                  {isPhoneLayout && headTurnView ? (
+                    <button
+                      type="button"
+                      className="rail-link phone-notes-link"
+                      aria-haspopup="dialog"
+                      data-testid="phone-notes-button"
+                      onClick={(event) =>
+                        openDrawer({ kind: "notes", turnId: headTurnView.id }, event.currentTarget)
+                      }
+                    >
+                      Notes
+                    </button>
+                  ) : null}
                   {isLiveView ? (
                     <button
                       type="button"

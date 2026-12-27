@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import {
@@ -22,18 +23,28 @@ import {
 } from "../../../src/core/check.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { formatStoredRoll } from "../../../src/core/roll-format.ts";
+import {
+  buildChapterPages,
+  chapterMarkdown,
+  pagesMarkdown,
+  turnPlainText,
+} from "../../../src/client/reader/model.ts";
 import { delay, restartEngine, sha256Hex } from "../support.mjs";
 import {
   HIDDEN_CHECK_KEYS,
   assertIso,
   assertNoHiddenKeys,
+  assertInlineChecksReachable,
   assertScriptedCallKinds,
+  assertSlimCheckRequired,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
+  grantClipboardPermissions,
   offerForScriptedDecision,
   openActiveCampaign,
   readCampaignDetail,
+  readClipboardText,
   readGmTurn,
   readRawCampaignSeed,
   waitForCampaignDetail,
@@ -141,6 +152,7 @@ export async function runStoryStep(ctx) {
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const { element } = ui;
+  await grantClipboardPermissions(ctx);
   const connection = await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
   const pageErrors = [];
@@ -877,7 +889,7 @@ export async function runStoryStep(ctx) {
   );
   assert.equal(
     ((await element.locator('[data-testid="turn-action"]').textContent()) ?? "").trim(),
-    `You do: ${act2Text}`,
+    `You did ${act2Text}`,
     "Act 2 UI action line",
   );
   assert.equal(await element.locator('[data-testid="notice"]').count(), 0, "Act 2 UI has no notices");
@@ -1471,7 +1483,23 @@ export async function runStoryStep(ctx) {
     "check panel heading",
   );
   assert.equal(await ui.textOf("check-action"), `Your action: ${check1Text}`, "check panel action line");
-  assert.equal(await ui.textOf("check-tier"), "Risky", "check panel tier");
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-title').textContent()) ?? "").trim(),
+    "Risky roll",
+    "check panel tier title",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-odds strong').textContent()) ?? "").trim(),
+    `${expectedCheck1Public.percent.success}%`,
+    "check panel success odds",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-odds').textContent()) ?? "")
+      .replace(/\s+/gu, " ")
+      .trim(),
+    `${expectedCheck1Public.percent.success}% success`,
+    "check panel odds copy",
+  );
   assert.equal(
     await ui.textOf("check-target"),
     `d20, needs ${CHECK_TIER_TABLE.risky.successAt}+`,
@@ -1479,28 +1507,13 @@ export async function runStoryStep(ctx) {
   );
   assert.equal(await ui.textOf("check-stake"), check1Offer.stake, "UI stake");
   assert.equal(await ui.textOf("check-natural-note"), CHECK_NATURAL_NOTE, "check panel natural note");
-  const bandExpectations = [
-    { key: "success", label: "Success", detail: null },
-    { key: "miss", label: "Miss", detail: null },
-  ];
-  for (const entry of bandExpectations) {
-    assert.equal(await ui.textOf(`check-label-${entry.key}`), entry.label, `UI band label ${entry.key}`);
-    assert.equal(
-      await ui.textOf(`check-percent-${entry.key}`),
-      `${expectedCheck1Public.percent[entry.key]}%`,
-      `UI band percent ${entry.key}`,
-    );
-    if (entry.detail) {
-      assert.equal(await ui.textOf(`check-detail-${entry.key}`), entry.detail, `UI band detail ${entry.key}`);
-    } else {
-      assert.equal(
-        await element.locator(`[data-testid="check-detail-${entry.key}"]`).count(),
-        0,
-        "UI success band has no detail",
-      );
-    }
-  }
   for (const removedTestId of [
+    "check-tier",
+    "check-bands",
+    "check-label-success",
+    "check-label-miss",
+    "check-percent-success",
+    "check-percent-miss",
     "check-formula",
     "check-success-at",
     "check-cost-at",
@@ -1536,6 +1549,7 @@ export async function runStoryStep(ctx) {
     1,
     "one labeled inline Back off control",
   );
+  await assertInlineChecksReachable(page, { backOffAllowed: true, label: "check 1 inline reachable" });
   const shellStructure = await element.evaluate((host) => {
     const root = host.shadowRoot;
     const q = (selector) => root.querySelector(selector);
@@ -1558,6 +1572,7 @@ export async function runStoryStep(ctx) {
   assert.ok(shellStructure.rail, "r20 rail mounted");
   assert.ok(shellStructure.actionBar, "r20 action bar mounted");
   assert.ok(shellStructure.hereNowBar, "Here & Now bar button mounted");
+  assert.equal(shellStructure.slimBarComponent, false, "slim bar not mounted while inline buttons reachable");
   assert.equal(shellStructure.images, 0, "art-off check view has zero images");
   assert.equal(shellStructure.monoTiles, 0, "art-off check view has zero initials tiles");
   assert.equal(shellStructure.sceneTimeTabIndex, -1, "scene-heading time is a mouse target out of tab order");
@@ -1649,17 +1664,20 @@ export async function runStoryStep(ctx) {
     "Resolve the pending check before sending another action.",
     "composer blocked notice is shown",
   );
+  await assertInlineChecksReachable(page, { backOffAllowed: true, label: "check 1 before capture" });
   await ui.capture("platform-story-check-pending.png", '[data-testid="pending-check"]', {
     block: "center",
     mustBeVisible: [
       '[data-testid="check-action"]',
-      '[data-testid="check-bands"]',
+      '[data-testid="check-stake"]',
+      '[data-testid="pending-check"] .check-odds',
       '[data-testid="check-target"]',
       '[data-testid="check-natural-note"]',
       '[data-testid="check-roll"]',
       '[data-testid="check-back-off"]',
     ],
   });
+  await assertInlineChecksReachable(page, { backOffAllowed: true, label: "check 1 before inline Roll" });
 
   const rollButton = element.locator('[data-testid="check-roll"]');
   const callsBeforeRoll = provider.totalCalls();
@@ -1766,6 +1784,16 @@ export async function runStoryStep(ctx) {
       '[data-testid="roll-band"]',
     ],
   });
+  {
+    const callsBeforeCopy = provider.totalCalls();
+    await element.locator('[data-testid="copy-turn-button"]').click();
+    await waitForCondition(
+      async () => (await readClipboardText(page)).includes(expectedCheck1CanonicalLine),
+      5_000,
+      "check 1 Copy button writes stored roll line to clipboard",
+    );
+    assert.equal(provider.totalCalls(), callsBeforeCopy, "Copy check 1 Roll made zero provider calls");
+  }
 
   // Second check flow: a decided check resolved by Back off with no dice reveal.
   const check2StoryPoint = 7;
@@ -1815,7 +1843,16 @@ export async function runStoryStep(ctx) {
     callsBeforeCheck2 + 3,
     "paused Say card and Say line checks made no extra provider calls",
   );
-  assert.equal(await ui.textOf("check-tier"), "Desperate", "second check tier");
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-title').textContent()) ?? "").trim(),
+    "Desperate roll",
+    "second check tier title",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-odds strong').textContent()) ?? "").trim(),
+    `${expectedCheck2Public.percent.success}%`,
+    "second check success odds",
+  );
   assert.equal(await ui.textOf("check-stake"), check2Offer.stake, "second check stake");
   assert.equal(check2Offer.backOff, "allowed", "second check allows Back off");
   assert.equal(
@@ -1829,9 +1866,11 @@ export async function runStoryStep(ctx) {
     "second check shows the back off cost",
   );
   assert.equal(
-    await ui.textOf("check-percent-miss"),
-    `${expectedCheck2Public.percent.miss}%`,
-    "second check miss percent",
+    await element
+      .locator('[data-testid="check-tier"], [data-testid="check-bands"]')
+      .count(),
+    0,
+    "second check has no duplicated tier/percent rows",
   );
   assert.equal(
     await ui.textOf("check-target"),
@@ -1849,7 +1888,9 @@ export async function runStoryStep(ctx) {
     "second pending check has no Ideas",
   );
 
-  const backOffButton = element.locator('[data-testid="check-back-off"]');
+  await assertInlineChecksReachable(page, { backOffAllowed: true, label: "check 2 inline reachable" });
+  await assertSlimCheckRequired(page, { backOffAllowed: true, label: "check 2 slim required" });
+  const backOffButton = element.locator('[data-testid="slim-check-back-off"]');
   const callsBeforeBackOff = provider.totalCalls();
   const backOffResponsePromise = page.waitForResponse(
     (candidate) =>
@@ -1895,6 +1936,16 @@ export async function runStoryStep(ctx) {
   assert.equal(await element.locator('[data-testid="pending-check"]').count(), 0, "pending panel gone");
   assert.equal(await element.locator('[data-testid="roll-result"]').count(), 0, "no roll reveal");
   assert.equal(await element.locator('[data-testid="roll-dice"]').count(), 0, "no dice rows");
+  assert.equal(
+    await element.locator('[data-testid="slim-check-bar"]').count(),
+    0,
+    "slim bar gone after Back off",
+  );
+  assert.equal(
+    await element.locator('[data-testid="check-roll"]').count(),
+    0,
+    "inline Roll gone after Back off",
+  );
   const backOffText = ((await element.locator('[data-testid="back-off-result"]').textContent()) ?? "").trim();
   assert.ok(backOffText.includes("Backed off"), "UI Back off heading");
   assert.ok(
@@ -1914,6 +1965,22 @@ export async function runStoryStep(ctx) {
   );
   assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "Back off turn shows Ideas");
   await ui.capture("cp3-back-off-1440-dark.png", '[data-testid="back-off-result"]', { block: "center" });
+  {
+    const callsBeforeCopy = provider.totalCalls();
+    await element.locator('[data-testid="copy-turn-button"]').click();
+    await waitForCondition(
+      async () => {
+        const text = await readClipboardText(page);
+        return (
+          text.includes("You withdrew from the check. No dice were revealed.") &&
+          text.includes(`Backing off: ${SCRIPTED_DECISIONS.checkBackOff.onBackOff}`)
+        );
+      },
+      5_000,
+      "Back off Copy button writes withdrawal text and cost to clipboard",
+    );
+    assert.equal(provider.totalCalls(), callsBeforeCopy, "Back off Copy made zero provider calls");
+  }
   const backOffCalls = provider.callsSince(callsBeforeBackOff);
   assertScriptedCallKinds(backOffCalls, ["narrator", "records"], "Back off");
   assert.deepEqual(
@@ -1992,7 +2059,29 @@ export async function runStoryStep(ctx) {
   assertNoHiddenKeys(check3View, HIDDEN_TURN_KEYS, "check 3 turn view");
   assertNoHiddenKeys(check3View, HIDDEN_CHECK_KEYS, "check 3 turn view");
   assert.equal(await ui.textOf("check-action"), `Your action: ${check3Text}`, "forced check action line");
-  assert.equal(await ui.textOf("check-tier"), "Hard", "forced check tier");
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-title').textContent()) ?? "").trim(),
+    "Hard roll",
+    "forced check tier title",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-odds strong').textContent()) ?? "").trim(),
+    `${expectedCheck3Public.percent.success}%`,
+    "forced check odds percent",
+  );
+  assert.equal(await ui.textOf("check-stake"), check3Offer.stake, "forced check stake");
+  assert.equal(
+    ((await element.locator(".play-ui .check-roll-hint").textContent()) ?? "").trim(),
+    "This roll cannot be avoided: press Roll when you are ready.",
+    "forced check hint",
+  );
+  assert.equal(
+    await element
+      .locator('[data-testid="check-tier"], [data-testid="check-bands"]')
+      .count(),
+    0,
+    "forced check has no duplicated tier/percent rows",
+  );
   assert.equal(
     await ui.textOf("check-target"),
     `d20, needs ${CHECK_TIER_TABLE.hard.successAt}+`,
@@ -2039,6 +2128,40 @@ export async function runStoryStep(ctx) {
     0,
     "forced pending check has no Ideas",
   );
+  await assertInlineChecksReachable(page, {
+    backOffAllowed: false,
+    label: "forced desktop inline reachable",
+  });
+  await assertSlimCheckRequired(page, { backOffAllowed: false, label: "forced desktop slim required" });
+  await assertInlineChecksReachable(page, { backOffAllowed: false, label: "forced desktop before capture" });
+  const forcedDesktopGeometry = await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const row = root.querySelector(".check-actions-row");
+    const cta = root.querySelector(".check-actions-row .roll-cta");
+    const panel = root.querySelector('[data-testid="pending-check"]');
+    const box = (el) => {
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    };
+    return {
+      isForcedClass: row?.classList.contains("is-forced") ?? false,
+      cta: cta ? box(cta) : null,
+      panel: panel ? box(panel) : null,
+      backOffMounted: root.querySelectorAll('[data-testid="check-back-off"]').length,
+    };
+  });
+  assert.equal(forcedDesktopGeometry.isForcedClass, true, "forced actions row has is-forced class");
+  assert.ok(
+    forcedDesktopGeometry.cta &&
+      forcedDesktopGeometry.cta.width >= 200 &&
+      forcedDesktopGeometry.cta.width <= 360,
+    `desktop forced Roll CTA compact width: ${JSON.stringify(forcedDesktopGeometry.cta)}`,
+  );
+  assert.ok(
+    forcedDesktopGeometry.panel && forcedDesktopGeometry.cta.width < forcedDesktopGeometry.panel.width * 0.5,
+    "desktop forced Roll CTA is not a full-width slab",
+  );
+  assert.equal(forcedDesktopGeometry.backOffMounted, 0, "desktop forced has zero inline Back off buttons");
   await ui.capture("cp3-forced-pending-1440-dark.png", '[data-testid="pending-check"]', { block: "center" });
   await setShellTheme(page, element, "theme-light");
   await ui.capture("cp3-forced-pending-1440-light.png", '[data-testid="pending-check"]', { block: "center" });
@@ -2090,6 +2213,7 @@ export async function runStoryStep(ctx) {
         costInView: inScroller(cost),
         inlineRollInView: inScroller(inlineRoll),
         slimRollInView: inViewport(slimRoll),
+        slimBarCount: root.querySelectorAll('[data-testid="slim-check-bar"]').length,
         backOffButtons: root.querySelectorAll(
           '[data-testid="check-back-off"], [data-testid="slim-check-back-off"]',
         ).length,
@@ -2100,6 +2224,11 @@ export async function runStoryStep(ctx) {
   assert.equal(forcedShortDark.stakeInView, true, "390x700 forced stake on screen");
   assert.equal(forcedShortDark.ruleInView, true, "390x700 forced rule on screen");
   assert.equal(forcedShortDark.costInView, true, "390x700 forced cost on screen");
+  assert.equal(
+    forcedShortDark.slimBarCount,
+    forcedShortDark.inlineRollInView ? 0 : 1,
+    "390x700 Dark slim bar present iff inline Roll buttons not fully visible",
+  );
   assert.equal(
     forcedShortDark.inlineRollInView || forcedShortDark.slimRollInView,
     true,
@@ -2121,6 +2250,11 @@ export async function runStoryStep(ctx) {
   const forcedShortLight = await measureForcedShort();
   assert.equal(forcedShortLight.stakeInView, true, "390x700 Light forced stake on screen");
   assert.equal(forcedShortLight.costInView, true, "390x700 Light forced cost on screen");
+  assert.equal(
+    forcedShortLight.slimBarCount,
+    forcedShortLight.inlineRollInView ? 0 : 1,
+    "390x700 Light slim bar present iff inline Roll buttons not fully visible",
+  );
   assert.equal(
     forcedShortLight.inlineRollInView || forcedShortLight.slimRollInView,
     true,
@@ -2201,6 +2335,64 @@ export async function runStoryStep(ctx) {
   );
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await ui.capture("cp3-forced-roll-1440-dark.png", '[data-testid="roll-result"]', { block: "center" });
+  assert.equal(
+    await element.locator('[data-testid="slim-check-bar"]').count(),
+    0,
+    "no slim bar after forced Roll resolves",
+  );
+  {
+    const callsBeforeForcedCopy = provider.totalCalls();
+    await element.locator('[data-testid="copy-turn-button"]').click();
+    await waitForCondition(
+      async () => (await readClipboardText(page)).includes(expectedForcedCanonicalLine),
+      5_000,
+      "forced Roll Copy button puts canonical stored roll line on clipboard",
+    );
+    assert.equal(provider.totalCalls(), callsBeforeForcedCopy, "forced Roll Copy made zero provider calls");
+
+    await element.locator('[data-testid="story-so-far-button"]').click();
+    const savePanel = element.locator('[data-testid="story-so-far-panel"]');
+    await savePanel.waitFor({ state: "visible", timeout: 10_000 });
+    await element.locator('[data-testid="copy-chapter-button"]').click();
+    await waitForCondition(
+      async () => {
+        const lines = (await readClipboardText(page)).split("\n");
+        return lines.includes(expectedForcedCanonicalLine);
+      },
+      5_000,
+      "Save as text Copy this chapter includes forced canonical roll line",
+    );
+
+    const dlChapterPromise = page.waitForEvent("download", { timeout: 10_000 });
+    await element.locator('[data-testid="export-chapter-button"]').click();
+    const dlChapter = await dlChapterPromise;
+    const chapterPath = await dlChapter.path();
+    assert.ok(chapterPath, "chapter .md download has a file path");
+    const chapterFileText = await readFile(chapterPath, "utf8");
+    assert.ok(
+      chapterFileText.split("\n").includes(expectedForcedCanonicalLine),
+      "downloaded chapter .md contains exact forced canonical roll line on its own line",
+    );
+    assert.ok(dlChapter.suggestedFilename().endsWith(".md"), "chapter save file uses .md extension");
+
+    const dlLoadedPromise = page.waitForEvent("download", { timeout: 10_000 });
+    await element.locator('[data-testid="export-loaded-button"]').click();
+    const dlLoaded = await dlLoadedPromise;
+    const loadedPath = await dlLoaded.path();
+    assert.ok(loadedPath, "loaded pages .md download has a file path");
+    const loadedFileText = await readFile(loadedPath, "utf8");
+    assert.ok(
+      loadedFileText.split("\n").includes(expectedForcedCanonicalLine),
+      "downloaded loaded pages .md contains exact forced canonical roll line on its own line",
+    );
+    assert.equal(
+      provider.totalCalls(),
+      callsBeforeForcedCopy,
+      "chapter copy and downloads made zero provider calls",
+    );
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+  }
   const forcedRollCalls = provider.callsSince(callsBeforeForcedRoll);
   assertScriptedCallKinds(forcedRollCalls, ["narrator", "records"], "forced Roll");
   assert.deepEqual(
@@ -2334,6 +2526,25 @@ export async function runStoryStep(ctx) {
     mustBeVisible: ['[data-testid="roll-result"]'],
   });
   assert.ok(await element.locator('[data-testid="ideas"]').isVisible(), "instant act can show Ideas");
+  {
+    const callsBeforeInstantCopy = provider.totalCalls();
+    await element.locator('[data-testid="copy-turn-button"]').click();
+    await waitForCondition(
+      async () => {
+        const text = await readClipboardText(page);
+        return text.includes(expectedCheck4RollLine) && text.includes(`You did: ${check4Text}`);
+      },
+      5_000,
+      "instant check Copy writes action and canonical instant roll line",
+    );
+    const copiedInstant = await readClipboardText(page);
+    assert.ok(copiedInstant.includes(sharedRollLine(expectedCheck4Public, expectedCheck4Result, true)));
+    assert.equal(
+      provider.totalCalls(),
+      callsBeforeInstantCopy,
+      "instant check Copy made zero provider calls",
+    );
+  }
 
   // CP-9 speaker labels browser proof. A separate campaign keeps the speaker
   // call expectations isolated from the main story campaign.
@@ -3320,6 +3531,191 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
     0,
     "Off display made no speaker call",
   );
+
+  // Cached non-head reader speaker labels: Off cached pages, then On refetches
+  // loaded reader pages so non-head static labels load with zero model calls;
+  // turning Off again hides cached static labels and labels in Copy/Save as text.
+  {
+    const callsBeforeCachedLabels = provider.totalCalls();
+    await browserProof.openCampaignTab(page, "play");
+    const headAtBlock = await readCampaignDetail(ctx, campaignId);
+    assert.equal(
+      headAtBlock.progress?.headTurnId,
+      offActTurnId,
+      "cached label block head stays offActTurnId",
+    );
+    assert.equal(
+      await element.locator(".play-ui .tavola-speaker-static").count(),
+      0,
+      "Off shows zero non-head static speaker labels before refetch",
+    );
+
+    await enableSpeakerConnectionViaUi(page, element, connection);
+    await browserProof.openCampaignTab(page, "play");
+    const nonHeadLabelIds = [openingTurnId, heldActTurnId];
+    for (const turnId of nonHeadLabelIds) {
+      await waitForCondition(
+        async () => {
+          const article = element.locator(`article[data-turn-id="${turnId}"]`);
+          if ((await article.count()) === 0) return false;
+          return (await article.locator(".tavola-speaker-static").count()) > 0;
+        },
+        15_000,
+        `On eventually loads cached non-head speaker labels for ${turnId}`,
+      );
+    }
+
+    const onReaderResp = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
+    assert.equal(onReaderResp.status, 200, "On reader API status");
+    const onTurns = onReaderResp.json.turns;
+    const readerPageShape = (turns) => ({
+      tipTurnId: onReaderResp.json.tipTurnId,
+      headTurnId: onReaderResp.json.headTurnId,
+      turns,
+      before: onReaderResp.json.before,
+      skippedUnreadable: onReaderResp.json.skippedUnreadable,
+    });
+    const onPageModel = buildChapterPages([readerPageShape(onTurns)]).at(-1);
+    assert.ok(onPageModel, "On live chapter page model built");
+
+    for (const turnId of nonHeadLabelIds) {
+      const apiTurn = onTurns.find((t) => t.id === turnId);
+      assert.ok(
+        apiTurn && apiTurn.speakerLabels.length > 0,
+        `non-head turn ${turnId} has server speakerLabels when On`,
+      );
+      const domLabels = (
+        await element.locator(`article[data-turn-id="${turnId}"] .tavola-speaker-static`).allTextContents()
+      ).map((t) => t.trim());
+      assert.deepEqual(
+        domLabels,
+        apiTurn.speakerLabels.map((row) => row.label),
+        `DOM static labels match reader labels for ${turnId}`,
+      );
+
+      const expectedPlain = turnPlainText(apiTurn, onTurns);
+      await element.locator(`article[data-turn-id="${turnId}"] button[title="Copy turn as text"]`).click();
+      await waitForCondition(
+        async () => (await readClipboardText(page)) === expectedPlain,
+        5_000,
+        `On non-head Copy includes speaker labels for ${turnId}`,
+      );
+    }
+
+    const sampleLabel = onTurns
+      .flatMap((t) => t.speakerLabels)
+      .find((row) => row.label !== "Not spoken" && row.label !== "Not sure")?.label;
+    assert.ok(sampleLabel, "sample named speaker label exists");
+
+    await element.locator('[data-testid="story-so-far-button"]').click();
+    await element
+      .locator('[data-testid="story-so-far-panel"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const expectedChapterOn = chapterMarkdown(onPageModel, onTurns);
+    const expectedLoadedOn = pagesMarkdown([onPageModel], onTurns);
+    assert.ok(expectedChapterOn.includes(`(${sampleLabel})`), "On chapter Markdown has parenthesized label");
+    assert.ok(expectedLoadedOn.includes(`(${sampleLabel})`), "On loaded Markdown has parenthesized label");
+    await page.evaluate(() => navigator.clipboard.writeText("STALE_SENTINEL"));
+    await element.locator('[data-testid="copy-chapter-button"]').click();
+    await waitForCondition(
+      async () => (await readClipboardText(page)) === expectedChapterOn,
+      5_000,
+      "On Copy chapter has labels",
+    );
+
+    const onDl = page.waitForEvent("download", { timeout: 10_000 });
+    await element.locator('[data-testid="export-loaded-button"]').click();
+    const onDownload = await onDl;
+    const onDownloadPath = await onDownload.path();
+    assert.ok(onDownloadPath, "On loaded .md download path");
+    assert.equal(
+      await readFile(onDownloadPath, "utf8"),
+      expectedLoadedOn,
+      "On loaded pages .md matches labelled Markdown",
+    );
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+    await disableSpeakerConnectionViaUi(page, element);
+    await browserProof.openCampaignTab(page, "play");
+    assert.equal(
+      await element.locator(".play-ui .tavola-speaker-static").count(),
+      0,
+      "Off immediately hides cached non-head static labels without waiting for reader GET",
+    );
+    await delay(1_200);
+    assert.equal(
+      await element.locator(".play-ui .tavola-speaker-static").count(),
+      0,
+      "Off keeps cached non-head static labels hidden after reader refetch settles",
+    );
+    assert.equal(
+      await element.locator('.play-ui [data-testid^="speaker-label-q"]').count(),
+      0,
+      "Off hides head interactive speaker labels too",
+    );
+
+    const offTurns = onTurns.map((t) => ({ ...t, speakerLabels: [] }));
+    const offPageModel = buildChapterPages([readerPageShape(offTurns)]).at(-1);
+    assert.ok(offPageModel, "Off live chapter page model built");
+    const expectedChapterOff = chapterMarkdown(offPageModel, offTurns);
+    const expectedLoadedOff = pagesMarkdown([offPageModel], offTurns);
+    assert.ok(!expectedChapterOff.includes(`(${sampleLabel})`), "Off chapter Markdown omits label suffix");
+    assert.ok(!expectedLoadedOff.includes(`(${sampleLabel})`), "Off loaded Markdown omits label suffix");
+
+    for (const turnId of nonHeadLabelIds) {
+      const offApiTurn = offTurns.find((t) => t.id === turnId);
+      const expectedOffPlain = turnPlainText(offApiTurn, offTurns);
+      await page.evaluate(() => navigator.clipboard.writeText("STALE_LABELLED_SENTINEL"));
+      await element.locator(`article[data-turn-id="${turnId}"] button[title="Copy turn as text"]`).click();
+      await waitForCondition(
+        async () => (await readClipboardText(page)) === expectedOffPlain,
+        5_000,
+        `Off non-head Copy excludes cached speaker labels for ${turnId}`,
+      );
+    }
+
+    await element.locator('[data-testid="story-so-far-button"]').click();
+    await element
+      .locator('[data-testid="story-so-far-panel"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    await page.evaluate(() => navigator.clipboard.writeText("STALE_CHAPTER_SENTINEL"));
+    await element.locator('[data-testid="copy-chapter-button"]').click();
+    await waitForCondition(
+      async () => (await readClipboardText(page)) === expectedChapterOff,
+      5_000,
+      "Off Copy chapter excludes labels",
+    );
+    const offDl = page.waitForEvent("download", { timeout: 10_000 });
+    await element.locator('[data-testid="export-chapter-button"]').click();
+    const offDownload = await offDl;
+    const offDownloadPath = await offDownload.path();
+    assert.ok(offDownloadPath, "Off chapter .md download path");
+    assert.equal(
+      await readFile(offDownloadPath, "utf8"),
+      `${expectedChapterOff}\n`,
+      "Off chapter .md matches unlabelled Markdown",
+    );
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+    assert.equal(
+      headAtBlock.progress?.headTurnId,
+      (await readCampaignDetail(ctx, campaignId)).progress?.headTurnId,
+      "speaker On/Off reader refetch never moves head",
+    );
+    assert.equal(
+      speakerCallsSince(provider, callsBeforeCachedLabels).length,
+      0,
+      "speaker connection refetch, cached On/Off display, and copy/export made zero speaker model calls",
+    );
+    evidence.cachedNonHeadOnOff = {
+      turnIds: nonHeadLabelIds,
+      staticLabelsMatchedReaderOn: true,
+      offHidImmediately: true,
+      copyAndDownloadsVerified: true,
+    };
+  }
 
   // A persisted invalid response needs a manual Retry. The reply script
   // returns invalid lines once, then a valid reply for the explicit Retry.

@@ -1759,7 +1759,10 @@ export function PlayView({
     }
   };
 
+  const liveReaderReadyRef = useRef(false);
+
   const startActRequest = async () => {
+    if (!liveReaderReadyRef.current) return;
     if (sending || regeneratePendingLock.current.pending) return;
     if (detail?.campaign && detail.campaign.narratorConnectionId === null) {
       setActOutcome({
@@ -1808,6 +1811,7 @@ export function PlayView({
   };
 
   const startResolutionRequest = async (kind: "roll" | "back_off", checkId: string) => {
+    if (!liveReaderReadyRef.current) return;
     if (sending || activeJobId !== null || regeneratePendingLock.current.pending) return;
     if (detail?.campaign && detail.campaign.narratorConnectionId === null) {
       setActOutcome({
@@ -2338,6 +2342,8 @@ export function PlayView({
               }
               historyEpoch={historyEpoch}
               speakerProseLabels={speakerProseLabels}
+              speakerConnectionId={detail.campaign?.speakerConnectionId ?? null}
+              liveActionReadyRef={liveReaderReadyRef}
               speakerStatus={{
                 note: speakerLabels.note,
                 offersRetry: speakerLabels.offersRetry,

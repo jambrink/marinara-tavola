@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import { delay } from "../support.mjs";
 import {
   createUiHelpers,
   ensureBrowserPage,
+  grantClipboardPermissions,
   openActiveCampaign,
+  phoneProseVisibility,
   readCampaignDetail,
+  readClipboardText,
+  shellFitSnapshot,
   waitForCondition,
 } from "./shared.mjs";
+import { runInShellBandProof } from "./cp3-bands.mjs";
 
 async function closeReleaseAnnouncement(page) {
   const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
@@ -22,11 +27,157 @@ async function closeReleaseAnnouncement(page) {
   return true;
 }
 
+async function ensurePhoneDockExpanded(page) {
+  const tucked = await page.evaluate(() => {
+    const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+    return Boolean(root?.querySelector(".play-ui .dock")?.classList.contains("tucked"));
+  });
+  if (tucked) {
+    await page
+      .locator("marinara-capability-tavola")
+      .first()
+      .locator('[data-testid="dock-strip-write"]')
+      .click();
+  }
+  await waitForCondition(
+    async () =>
+      page.evaluate(() => {
+        const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+        const send = root?.querySelector('[data-testid="composer-send"]');
+        const dock = root?.querySelector(".play-ui .dock");
+        return Boolean(
+          send && dock && !dock.classList.contains("tucked") && send.getBoundingClientRect().height > 0,
+        );
+      }),
+    8_000,
+    "phone dock expanded deliberately with visible Send control",
+  );
+  await delay(120);
+}
+
+async function frameRichProse(page) {
+  await page.evaluate(() => {
+    const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+    const sc = root?.querySelector('[data-testid="story-scroll"]');
+    if (!sc) return;
+    const sr = sc.getBoundingClientRect();
+    const paras = [...root.querySelectorAll(".play-ui .prose p")];
+    const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    const visibleProseAt = (top) => {
+      sc.scrollTo({ top, behavior: "instant" });
+      const rTop = sc.getBoundingClientRect().top;
+      const rBottom = sc.getBoundingClientRect().bottom;
+      let sum = 0;
+      for (const p of paras) {
+        const pr = p.getBoundingClientRect();
+        sum += Math.max(0, Math.min(pr.bottom, rBottom) - Math.max(pr.top, rTop));
+      }
+      return sum;
+    };
+    let bestTop = 0;
+    let bestSum = -1;
+    const samples = 48;
+    for (let i = 0; i <= samples; i += 1) {
+      const candidate = Math.round((maxScroll * i) / samples);
+      const sum = visibleProseAt(candidate);
+      if (sum > bestSum) {
+        bestSum = sum;
+        bestTop = candidate;
+      }
+    }
+    sc.scrollTo({ top: bestTop, behavior: "instant" });
+    sc.dispatchEvent(new Event("scroll"));
+    void sr;
+  });
+  await delay(200);
+}
+
+async function ensureIdeasClosed(page) {
+  const element = page.locator("marinara-capability-tavola").first();
+  const details = element.locator('[data-testid="ideas"]');
+  if ((await details.count()) === 0) return;
+  const isOpen = await details.evaluate((node) => Boolean(node.open));
+  if (!isOpen) return;
+  await element.locator('[data-testid="ideas-toggle"]').click();
+  await waitForCondition(
+    async () =>
+      page.evaluate(() => {
+        const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+        const d = root?.querySelector('[data-testid="ideas"]');
+        return d ? !d.open : true;
+      }),
+    5_000,
+    "Ideas closed before reading prose measurement",
+  );
+}
+
+async function readComputedFonts(page) {
+  return page.evaluate(() => {
+    const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+    const sizeOf = (sel) => {
+      const el = root?.querySelector(sel);
+      return el ? Math.round(parseFloat(getComputedStyle(el).fontSize) * 100) / 100 : null;
+    };
+    return {
+      rootPx: Math.round(parseFloat(getComputedStyle(document.documentElement).fontSize) * 100) / 100,
+      prosePx: sizeOf(".play-ui .prose p") ?? sizeOf(".play-ui .prose"),
+      sendPx: sizeOf('[data-testid="composer-send"]'),
+      inputPx: sizeOf('[data-testid="composer-text"]'),
+      lookBtnPx: sizeOf('[data-testid="look-button"]'),
+    };
+  });
+}
+
+async function assertShellFit(page, label) {
+  const fit = await shellFitSnapshot(page);
+  assert.ok(fit, `${label}: shell fit snapshot present`);
+  assert.equal(
+    fit.mastheadInVisibleHost,
+    true,
+    `${label}: masthead inside visible host area: ${JSON.stringify(fit)}`,
+  );
+  assert.equal(
+    fit.dockFootInVisibleHost,
+    true,
+    `${label}: dock footer inside visible host area: ${JSON.stringify(fit)}`,
+  );
+  assert.equal(fit.mastheadTopInViewport, true, `${label}: masthead top inside viewport`);
+  assert.equal(fit.dockFootBottomInViewport, true, `${label}: dock footer bottom inside viewport`);
+  return fit;
+}
+
+async function readSkipInertState(element, { tryFocus = true } = {}) {
+  return element.evaluate((host, shouldTryFocus) => {
+    const root = host.shadowRoot;
+    const layout = root.querySelector(".play-ui-layout");
+    const links = [...root.querySelectorAll(".skip-link")];
+    if (shouldTryFocus) for (const link of links) link.focus();
+    const activeNow = root.activeElement;
+    return {
+      count: links.length,
+      layoutInert: Boolean(layout?.inert),
+      allInsideLayout: links.length > 0 && links.every((l) => layout && layout.contains(l)),
+      allHaveInertAncestor: links.every((l) => Boolean(l.closest("[inert]"))),
+      focusLeftOutsideSkipLinks: !shouldTryFocus || links.every((l) => activeNow !== l),
+      activeInsideDrawer: Boolean(activeNow?.closest?.('[data-testid="play-drawer"]')),
+    };
+  }, tryFocus);
+}
+
 async function inspectPlayScreen(page, label) {
   const element = page.locator("marinara-capability-tavola").first();
   await browserProof.waitForPlay(page);
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 30_000 });
+  await ensurePhoneDockExpanded(page);
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () => {
+      const ready = await element.locator(".play-ui .dock").getAttribute("data-reader-ready");
+      return ready === "true";
+    },
+    10_000,
+    `${label}: live reader tip ready`,
+  );
 
   const overflow = await browserProof.measureTavolaOverflow(page);
   assert.equal(overflow.ok, true, `${label}: Play has no horizontal overflow: ${JSON.stringify(overflow)}`);
@@ -106,9 +257,11 @@ async function inspectPlayScreen(page, label) {
   await page.keyboard.press("Control+A");
   await page.keyboard.type(keyboardText);
   assert.equal(await composer.inputValue(), keyboardText, `${label}: keyboard text entry works`);
+  const fonts = await readComputedFonts(page);
   return {
     overflow,
     controls,
+    fonts,
     keyboard: {
       ideaCollapsed: true,
       ideaActivated: ideaFilledComposer,
@@ -128,6 +281,8 @@ export async function runResponsiveStep(ctx) {
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const element = ui.element;
+  await grantClipboardPermissions(ctx);
+  await page.mouse.move(2, 2);
   const screenshotChecks = [];
   const screenshots = [];
   const captureOn = async (targetPage, name, selector, options = {}) => {
@@ -165,6 +320,7 @@ export async function runResponsiveStep(ctx) {
     .locator(".play-ui .recap")
     .evaluate((node) => getComputedStyle(node).display);
   assert.equal(railDisplay390, "none", "rail hides at phone width in favor of Your story drawer");
+  await ensurePhoneDockExpanded(page);
 
   // Rail drawer from Your story: Tab containment, background inert, Escape restore.
   const yourStoryBtn = element.locator('[data-testid="your-story-button"]');
@@ -181,6 +337,22 @@ export async function runResponsiveStep(ctx) {
     });
     assert.equal(ok, true, `rail drawer Tab press ${press + 1} stays on visible controls`);
   }
+  const skipInDrawer = await readSkipInertState(element);
+  assert.equal(skipInDrawer.count, 2, "two skip links mounted in shell");
+  assert.equal(skipInDrawer.layoutInert, true, "background layout inert during rail drawer");
+  assert.equal(skipInDrawer.allInsideLayout, true, "skip links live inside inert layout container");
+  assert.equal(skipInDrawer.allHaveInertAncestor, true, "skip links have inert ancestor during drawer");
+  assert.equal(
+    skipInDrawer.focusLeftOutsideSkipLinks,
+    true,
+    "skip links refuse programmatic focus during drawer",
+  );
+  assert.equal(
+    skipInDrawer.activeInsideDrawer,
+    true,
+    "focus stays inside drawer after skip-link focus attempts",
+  );
+
   await page.keyboard.press("Escape");
   await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
   assert.equal(
@@ -194,6 +366,9 @@ export async function runResponsiveStep(ctx) {
     true,
     "Escape from rail drawer restores focus to Your story and removes inert",
   );
+  const skipAfterDrawer = await readSkipInertState(element, { tryFocus: false });
+  assert.equal(skipAfterDrawer.layoutInert, false, "layout inert lifted after drawer close");
+  assert.equal(skipAfterDrawer.allHaveInertAncestor, false, "skip links not inert after drawer close");
 
   // Here & Now opens from current reader data with no fake art/initials.
   const storyCampaignId = ctx.flowResults.story?.campaignId;
@@ -241,32 +416,351 @@ export async function runResponsiveStep(ctx) {
   await page.keyboard.press("Escape");
   await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
 
+  // Phone Notes control opens head turn notes in drawer with one mounted control.
+  await element.locator('[data-testid="phone-notes-button"]').click();
+  await element
+    .locator('[data-testid="play-drawer"] [data-testid="turn-notes"]')
+    .waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator('[data-testid="turn-notes"]').count(),
+    1,
+    "one Turn notes control on phone while notes drawer open",
+  );
+  const skipInNotes = await readSkipInertState(element);
+  assert.equal(
+    skipInNotes.allHaveInertAncestor && skipInNotes.activeInsideDrawer,
+    true,
+    "skip links inert during phone notes drawer",
+  );
+  await page.keyboard.press("Escape");
+  await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal(
+    await element.evaluate((host) => host.shadowRoot.activeElement?.getAttribute("data-testid")),
+    "phone-notes-button",
+    "closing phone notes drawer restores focus to Notes trigger",
+  );
+
   const setTheme = async (themeTestId) => {
     await element.locator('[data-testid="look-button"]').click();
     await playDrawer.waitFor({ state: "visible", timeout: 10_000 });
     await element.locator(`[data-testid="${themeTestId}"]`).click();
     await page.keyboard.press("Escape");
     await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+    await page.mouse.move(2, 2);
+    await delay(120);
   };
 
-  // r20 parity shell captures of the live campaign at 1440 and 390x700, Dark and Light, art off.
+  // Desktop 1440x900 shell fit in visible host area after focus and inner/outer scroll.
   await page.setViewportSize({ width: 1440, height: 900 });
   await delay(350);
   await setTheme("theme-dark");
+  const desktopFitInitial = await assertShellFit(page, "1440x900 Dark initial");
+  await element.locator('[data-testid="here-now-bar"]').focus();
+  await delay(200);
+  const fitAfterHereFocus = await assertShellFit(page, "1440x900 after here-now focus");
+  await element.locator('[data-testid="composer-text"]').focus();
+  await delay(200);
+  const fitAfterTextareaFocus = await assertShellFit(page, "1440x900 after composer focus");
+  await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const sc = root.querySelector('[data-testid="story-scroll"]');
+    sc.scrollTop = sc.scrollHeight;
+    sc.dispatchEvent(new Event("scroll"));
+  });
+  await delay(250);
+  const fitAfterInnerScrollBottom = await assertShellFit(page, "1440x900 after inner scroll to bottom");
+  await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const sc = root.querySelector('[data-testid="story-scroll"]');
+    sc.scrollTop = 0;
+    sc.dispatchEvent(new Event("scroll"));
+    let outer = host.parentElement;
+    while (outer && outer !== document.body) {
+      const st = getComputedStyle(outer);
+      if (st.overflowY === "auto" || st.overflowY === "scroll") {
+        outer.scrollTop = Math.max(0, outer.scrollTop + 24);
+        break;
+      }
+      outer = outer.parentElement;
+    }
+  });
+  await delay(300);
+  const fitAfterInnerAndOuterScroll = await assertShellFit(page, "1440x900 after inner and outer scroll");
   await captureOn(page, "cp3-live-1440-dark.png", ".play-ui", { block: "center" });
+  const desktopFitAfterCapture = await assertShellFit(page, "1440x900 Dark after screenshot scroll");
+
   await setTheme("theme-light");
+  const desktopFitLight = await assertShellFit(page, "1440x900 Light initial");
+  // Light masthead hover check with pointer moved away: no stale grey box after leave.
+  await page.mouse.move(2, 2);
+  await delay(200);
+  const mastBtnLoc = element.locator('[data-testid="masthead-here-button"]');
+  const baseCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
+    bg: getComputedStyle(btn).backgroundColor,
+    color: getComputedStyle(btn).color,
+    hovered: btn.matches(":hover"),
+  }));
+  assert.equal(baseCampaignStyle.hovered, false, "campaign masthead button not hovered at (2,2)");
+  assert.ok(
+    baseCampaignStyle.bg === "rgba(0, 0, 0, 0)" || baseCampaignStyle.bg === "transparent",
+    `campaign masthead button base background transparent in Light: ${baseCampaignStyle.bg}`,
+  );
+  await mastBtnLoc.hover();
+  await delay(150);
+  const hoverCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
+    bg: getComputedStyle(btn).backgroundColor,
+    hovered: btn.matches(":hover"),
+  }));
+  assert.equal(hoverCampaignStyle.hovered, true, "campaign button hover state active while pointer over it");
+  await page.mouse.move(2, 2);
+  await delay(250);
+  const afterLeaveCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
+    bg: getComputedStyle(btn).backgroundColor,
+    color: getComputedStyle(btn).color,
+    hovered: btn.matches(":hover"),
+  }));
+  assert.equal(afterLeaveCampaignStyle.hovered, false, "campaign button :hover cleared after pointer left");
+  assert.equal(
+    afterLeaveCampaignStyle.bg,
+    baseCampaignStyle.bg,
+    "campaign button background returns to exact base after pointer leave (no stale grey box)",
+  );
+  assert.equal(
+    afterLeaveCampaignStyle.color,
+    baseCampaignStyle.color,
+    "campaign button text color returns to base after leave",
+  );
+
+  const lookBtnLoc = element.locator('[data-testid="look-button"]');
+  await page.mouse.move(2, 2);
+  await delay(150);
+  const baseLookStyle = await lookBtnLoc.evaluate((btn) => ({
+    bg: getComputedStyle(btn).backgroundColor,
+    borderColor: getComputedStyle(btn).borderColor,
+    color: getComputedStyle(btn).color,
+  }));
+  await lookBtnLoc.hover();
+  await delay(120);
+  await page.mouse.move(2, 2);
+  await delay(250);
+  const afterLeaveLookStyle = await lookBtnLoc.evaluate((btn) => ({
+    bg: getComputedStyle(btn).backgroundColor,
+    borderColor: getComputedStyle(btn).borderColor,
+    color: getComputedStyle(btn).color,
+    hovered: btn.matches(":hover"),
+  }));
+  assert.equal(afterLeaveLookStyle.hovered, false, "Look button :hover cleared after leave");
+  assert.equal(
+    afterLeaveLookStyle.bg,
+    baseLookStyle.bg,
+    "Look button background returns to base after leave",
+  );
+  assert.equal(
+    afterLeaveLookStyle.borderColor,
+    baseLookStyle.borderColor,
+    "Look button border returns to base after leave",
+  );
+  assert.equal(
+    afterLeaveLookStyle.color,
+    baseLookStyle.color,
+    "Look button color returns to base after leave",
+  );
+
   await captureOn(page, "cp3-live-1440-light.png", ".play-ui", { block: "center" });
+  const desktopFitLightAfterCapture = await assertShellFit(page, "1440x900 Light after capture");
   await setTheme("theme-dark");
+
+  // Phone 390x700 live reading prose proof: Ideas closed (tucked) and Ideas open.
   await page.setViewportSize({ width: 390, height: 700 });
   await delay(400);
   await browserProof.closeMobileSidebar(page);
-  await captureOn(page, "cp3-live-390x700-dark.png", ".play-ui", { block: "center" });
+  await ensurePhoneDockExpanded(page);
+  assert.equal(
+    await element.locator('[data-testid="page-bar"]').count(),
+    0,
+    "phone live view has no earlier page bar",
+  );
+
+  // Draft survives deliberate collapse and strip expansion; strip CTA reflects draft.
+  await ensureIdeasClosed(page);
+  const draftMarker = "Draft kept while reading the harbor.";
+  const composerLoc = element.locator('[data-testid="composer-text"]');
+  await composerLoc.fill(draftMarker);
+  await element.locator('[data-testid="dock-collapse"]').click();
+  await waitForCondition(
+    async () => {
+      const v = await phoneProseVisibility(page);
+      return Boolean(v && v.tucked);
+    },
+    5_000,
+    "Hide button tucks phone writing bar",
+  );
+  assert.equal(await composerLoc.inputValue(), draftMarker, "draft text preserved after phone dock collapse");
+  assert.equal(
+    (await element.locator('[data-testid="strip-cta"]').textContent()).trim(),
+    "Continue",
+    "strip CTA shows Continue for non-empty draft",
+  );
+
+  // Frame the story prose inside the scroller (the richest prose viewport of the chapter).
+  const scrollToProse = () => frameRichProse(page);
+  await scrollToProse();
+  const ideasClosedTucked = await phoneProseVisibility(page);
+  assert.equal(ideasClosedTucked.tucked, true, "tucked reading state has tucked class");
+  assert.equal(ideasClosedTucked.ideasOpen, false, "Ideas closed in tucked reading state");
+  assert.equal(ideasClosedTucked.composerSendVisible, false, "expanded Send hidden while tucked reading");
+  assert.equal(
+    ideasClosedTucked.dockStripWriteVisible,
+    true,
+    "dock strip Write/Continue bar visible while tucked",
+  );
+  assert.equal(ideasClosedTucked.scrollAboveDock, true, "story scroller sits above dock with no overlap");
+  assert.equal(ideasClosedTucked.mastheadInVisibleHost, true, "masthead inside visible host while tucked");
+  assert.equal(ideasClosedTucked.dockFootInVisibleHost, true, "dock footer inside visible host while tucked");
+  assert.ok(
+    ideasClosedTucked.visibleProsePx >= 220 &&
+      ideasClosedTucked.visibleProsePx / ideasClosedTucked.lineHeightPx >= 6,
+    `tucked phone shows useful minimum prose at 390x700: ${JSON.stringify(ideasClosedTucked)}`,
+  );
+  assert.equal(
+    (await browserProof.measureTavolaOverflow(page)).ok,
+    true,
+    "tucked phone 390x700 has no horizontal overflow",
+  );
+
+  // Re-expand via strip Write/Continue: draft preserved and real composer usable.
+  await element.locator('[data-testid="dock-strip-write"]').click();
+  await waitForCondition(
+    async () => {
+      const v = await phoneProseVisibility(page);
+      return Boolean(v && !v.tucked);
+    },
+    5_000,
+    "strip click expands phone dock",
+  );
+  assert.equal(await composerLoc.inputValue(), draftMarker, "draft text preserved after strip re-expansion");
+  await waitForCondition(
+    async () =>
+      (await element.evaluate((host) => host.shadowRoot?.activeElement?.getAttribute("data-testid"))) ===
+      "composer-text",
+    5_000,
+    "strip click focuses composer textarea deliberately",
+  );
+  await composerLoc.fill("");
+
+  // Open Ideas deliberately in expanded phone dock and measure visible prose.
+  await element.locator('[data-testid="ideas-toggle"]').click();
+  await waitForCondition(
+    async () => {
+      const v = await phoneProseVisibility(page);
+      return Boolean(v && v.ideasOpen === true && !v.tucked);
+    },
+    5_000,
+    "Ideas open in expanded phone dock",
+  );
+  await scrollToProse();
+  const ideasOpenExpanded = await phoneProseVisibility(page);
+  assert.equal(ideasOpenExpanded.ideasOpen, true, "Ideas open flag measured true");
+  assert.equal(ideasOpenExpanded.tucked, false, "Ideas open state is expanded not tucked");
+  assert.equal(ideasOpenExpanded.scrollAboveDock, true, "story scroller above dock with Ideas open");
+  assert.equal(ideasOpenExpanded.mastheadInVisibleHost, true, "masthead inside visible host with Ideas open");
+  assert.equal(
+    ideasOpenExpanded.dockFootInVisibleHost,
+    true,
+    "dock footer inside visible host with Ideas open",
+  );
+  assert.ok(
+    ideasOpenExpanded.visibleProsePx >= 110 &&
+      ideasOpenExpanded.visibleProsePx / ideasOpenExpanded.lineHeightPx >= 3.5,
+    `Ideas-open phone still shows useful minimum prose at 390x700: ${JSON.stringify(ideasOpenExpanded)}`,
+  );
+  assert.equal(
+    (await browserProof.measureTavolaOverflow(page)).ok,
+    true,
+    "Ideas-open phone 390x700 has no horizontal overflow",
+  );
+  await captureOn(page, "cp3-live-390x700-ideas-open-dark.png", ".play-ui", {
+    block: "nearest",
+    mustBeVisible: ['[data-testid="ideas"]'],
+  });
+  assert.equal(
+    (await phoneProseVisibility(page)).scrollAboveDock,
+    true,
+    "scroller still above dock after ideas capture",
+  );
+
+  // Close Ideas and collapse dock back to tucked reading for Dark/Light live screenshots.
+  await element.locator('[data-testid="ideas-toggle"]').click();
+  await waitForCondition(
+    async () => !(await element.locator('[data-testid="ideas"]').evaluate((n) => n.open)),
+    5_000,
+    "Ideas closed again",
+  );
+  if (!(await phoneProseVisibility(page)).tucked) {
+    await element.locator('[data-testid="dock-collapse"]').click();
+    await waitForCondition(
+      async () => (await phoneProseVisibility(page)).tucked,
+      5_000,
+      "dock tucked again after Ideas closed",
+    );
+  }
+  await scrollToProse();
+  await page.mouse.move(2, 2);
+  const ideasClosedFinal = await phoneProseVisibility(page);
+  assert.ok(
+    ideasClosedFinal.visibleProsePx >= 220,
+    "final tucked live view keeps generous visible prose before captures",
+  );
+  await captureOn(page, "cp3-live-390x700-dark.png", ".play-ui", { block: "nearest" });
+  const tuckedAtDarkCapture = await phoneProseVisibility(page);
+  assert.ok(
+    tuckedAtDarkCapture.visibleProsePx >= 220,
+    "390x700 Dark live capture frame has visible story prose",
+  );
+
   await setTheme("theme-light");
-  await captureOn(page, "cp3-live-390x700-light.png", ".play-ui", { block: "center" });
+  await scrollToProse();
+  const tuckedLightState = await phoneProseVisibility(page);
+  assert.ok(
+    tuckedLightState.visibleProsePx >= 220 && tuckedLightState.tucked,
+    "390x700 Light live view has visible prose with tucked dock",
+  );
+  await captureOn(page, "cp3-live-390x700-light.png", ".play-ui", { block: "nearest" });
+  const tuckedAtLightCapture = await phoneProseVisibility(page);
+  assert.ok(
+    tuckedAtLightCapture.visibleProsePx >= 220,
+    "390x700 Light live capture frame has visible story prose",
+  );
   await setTheme("theme-dark");
   await page.setViewportSize({ width: 390, height: 844 });
   await delay(300);
   await browserProof.closeMobileSidebar(page);
+
+  const shortPhoneProse = {
+    ideasClosedTucked: ideasClosedFinal,
+    ideasClosedMeasuredEarlier: ideasClosedTucked,
+    ideasOpenExpanded,
+    tuckedAtDarkCapture,
+    tuckedAtLightCapture,
+    phoneNotesSingleControl: true,
+    skipLinksInertInDrawer: true,
+  };
+  const desktopShellFit = {
+    initial: desktopFitInitial,
+    afterHereFocus: fitAfterHereFocus,
+    afterTextareaFocus: fitAfterTextareaFocus,
+    afterInnerScrollBottom: fitAfterInnerScrollBottom,
+    afterInnerAndOuterScroll: fitAfterInnerAndOuterScroll,
+    afterDarkCapture: desktopFitAfterCapture,
+    lightInitial: desktopFitLight,
+    lightAfterCapture: desktopFitLightAfterCapture,
+    mastheadHoverClear: {
+      baseCampaignBg: baseCampaignStyle.bg,
+      hoverCampaignBg: hoverCampaignStyle.bg,
+      afterLeaveCampaignBg: afterLeaveCampaignStyle.bg,
+      afterLeaveLookMatchesBase: afterLeaveLookStyle.bg === baseLookStyle.bg,
+    },
+  };
 
   // Earlier chapter page navigation, computed chapter announcement in reduced motion,
   // per-turn Here & Now on earlier pages, and head preservation.
@@ -357,6 +851,65 @@ export async function runResponsiveStep(ctx) {
   await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
   assert.equal(await element.locator('[data-testid="turn-notes"]').count(), 1, "head notes control restored");
 
+  // F6: real earlier page shows An earlier page with enabled Back to where I was.
+  assert.equal(
+    await element.locator('[data-testid="page-bar"]').count(),
+    1,
+    "earlier page bar present on selected earlier page",
+  );
+  assert.ok(
+    ((await element.locator('[data-testid="page-bar-where"]').textContent()) ?? "").includes(
+      "An earlier page",
+    ),
+    "page bar labels An earlier page",
+  );
+  assert.equal(
+    await element.locator('[data-testid="page-present"]').isEnabled(),
+    true,
+    "Back to where I was enabled on real earlier page",
+  );
+
+  // F7: browser Copy and Save as text on an earlier page.
+  const earlierTurnResponse = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(finiteResult.campaignId)}/turns/${encodeURIComponent(earlierTurnId)}`,
+  );
+  assert.equal(earlierTurnResponse.status, 200, "earlier turn GET status for copy verification");
+  const earlierTurnData = earlierTurnResponse.json?.turn;
+  assert.ok(earlierTurnData?.prose && earlierTurnData.prose.length > 20, "earlier turn has stored prose");
+  const proseSnippet = earlierTurnData.prose.slice(0, 32);
+  await earlierArticle.locator('button[title="Copy turn as text"]').click();
+  await waitForCondition(
+    async () => (await readClipboardText(page)).includes(proseSnippet),
+    5_000,
+    "browser Copy on earlier page turn copies that turn's stored prose",
+  );
+  assert.ok(
+    (await readClipboardText(page)).includes(earlierTurnData.stateAfter.scene.location),
+    "earlier copy has its own location",
+  );
+
+  await element.locator('[data-testid="story-so-far-button"]').click();
+  await element.locator('[data-testid="story-so-far-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.evaluate(() => navigator.clipboard.writeText("STALE_EARLIER_SENTINEL"));
+  await element.locator('[data-testid="copy-chapter-button"]').click();
+  await waitForCondition(
+    async () => (await readClipboardText(page)).includes(proseSnippet),
+    5_000,
+    "Save as text Copy this chapter on earlier page copies earlier chapter prose",
+  );
+  const earlierDlPromise = page.waitForEvent("download", { timeout: 10_000 });
+  await element.locator('[data-testid="export-chapter-button"]').click();
+  const earlierDl = await earlierDlPromise;
+  const earlierDlPath = await earlierDl.path();
+  assert.ok(earlierDlPath, "earlier chapter download path present");
+  assert.ok(
+    (await readFile(earlierDlPath, "utf8")).includes(proseSnippet),
+    "earlier page saved .md file contains that earlier chapter's prose",
+  );
+  await page.keyboard.press("Escape");
+  await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+  const earlierExportVerified = true;
+
   await captureOn(page, "cp3-earlier-page-1440-dark.png", ".play-ui", { block: "center" });
   await page.setViewportSize({ width: 390, height: 700 });
   await delay(400);
@@ -409,6 +962,9 @@ export async function runResponsiveStep(ctx) {
 
   const cp3Evidence = {
     shortPhone390x700: { overflow: overflow390x700, railDisplay: railDisplay390 },
+    shortPhoneProse,
+    desktopShellFit,
+    earlierExportVerified,
     earlierPage: {
       firstChapterKey,
       expectedFirstChapter,
@@ -446,6 +1002,19 @@ export async function runResponsiveStep(ctx) {
       }
     });
     assert.equal(hostFontSizeBefore, 17, "default host text size is 17");
+    const openedBaselineZoom = await browserProof.openCampaignViaUi(zoomPage, storyTitle);
+    assert.equal(openedBaselineZoom.screen, "play", "baseline story campaign opens in Play at 100%");
+    await browserProof.closeMobileSidebar(zoomPage);
+    await zoomPage.setViewportSize({ width: 390, height: 844 });
+    await delay(400);
+    await browserProof.closeMobileSidebar(zoomPage);
+    await ensurePhoneDockExpanded(zoomPage);
+    const baselineFonts = await readComputedFonts(zoomPage);
+    assert.ok(
+      baselineFonts.prosePx && baselineFonts.prosePx > 0,
+      "baseline computed prose font size measured",
+    );
+    assert.ok(baselineFonts.sendPx && baselineFonts.sendPx > 0, "baseline computed Send font size measured");
     await zoomContext.addInitScript(() => {
       try {
         for (const key of ["marinara-engine-ui", "marinara-engine-ui:host"]) {
@@ -463,6 +1032,15 @@ export async function runResponsiveStep(ctx) {
     });
     await zoomPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(zoomPage);
+    const zoomShellElement = zoomPage.locator("marinara-capability-tavola").first();
+    if (
+      await zoomShellElement
+        .locator('[data-testid="play-back"]')
+        .isVisible()
+        .catch(() => false)
+    ) {
+      await zoomShellElement.locator('[data-testid="play-back"]').click();
+    }
     await browserProof.waitForList(zoomPage);
     await browserProof.closeMobileSidebar(zoomPage);
     const rootFontSize = await zoomPage.evaluate(() => getComputedStyle(document.documentElement).fontSize);
@@ -473,14 +1051,89 @@ export async function runResponsiveStep(ctx) {
     await zoomPage.setViewportSize({ width: 390, height: 844 });
     await delay(400);
     await browserProof.closeMobileSidebar(zoomPage);
+    await ensurePhoneDockExpanded(zoomPage);
+    const zoomFonts = await readComputedFonts(zoomPage);
+    const ratioOf = (after, before) => Math.round((after / before) * 1000) / 1000;
+    const fontScaleRatios = {
+      prose: ratioOf(zoomFonts.prosePx, baselineFonts.prosePx),
+      send: ratioOf(zoomFonts.sendPx, baselineFonts.sendPx),
+      input: ratioOf(zoomFonts.inputPx, baselineFonts.inputPx),
+      lookBtn: ratioOf(zoomFonts.lookBtnPx, baselineFonts.lookBtnPx),
+    };
+    for (const [key, ratio] of Object.entries(fontScaleRatios)) {
+      const beforePx = {
+        prose: baselineFonts.prosePx,
+        send: baselineFonts.sendPx,
+        input: baselineFonts.inputPx,
+        lookBtn: baselineFonts.lookBtnPx,
+      }[key];
+      const afterPx = {
+        prose: zoomFonts.prosePx,
+        send: zoomFonts.sendPx,
+        input: zoomFonts.inputPx,
+        lookBtn: zoomFonts.lookBtnPx,
+      }[key];
+      assert.ok(
+        ratio >= 1.95 && ratio <= 2.05,
+        `200% root font scales ${key} ~2x: ratio ${ratio} (${beforePx}px -> ${afterPx}px)`,
+      );
+    }
+    const overflowAt200Expanded = await browserProof.measureTavolaOverflow(zoomPage);
+    assert.equal(
+      overflowAt200Expanded.ok,
+      true,
+      `200% expanded no overflow: ${JSON.stringify(overflowAt200Expanded)}`,
+    );
+
     const zoomCheck = await inspectPlayScreen(zoomPage, "Play at 200% text and 390 CSS px");
     await captureOn(zoomPage, "final-390-zoom200-play.png", '[data-testid="composer"]', {
       block: "end",
       mustBeVisible: ['[data-testid="composer-send"]'],
     });
+
+    // Tucked phone reading state at 200% also scales prose and has no overflow.
+    if (!(await phoneProseVisibility(zoomPage)).tucked) {
+      await zoomPage
+        .locator("marinara-capability-tavola")
+        .first()
+        .locator('[data-testid="dock-collapse"]')
+        .click();
+      await waitForCondition(
+        async () => (await phoneProseVisibility(zoomPage)).tucked,
+        5_000,
+        "200% dock tucked for reading capture",
+      );
+    }
+    await frameRichProse(zoomPage);
+    const readingAt200 = await phoneProseVisibility(zoomPage);
+    const overflowAt200Tucked = await browserProof.measureTavolaOverflow(zoomPage);
+    assert.equal(
+      overflowAt200Tucked.ok,
+      true,
+      `200% tucked no overflow: ${JSON.stringify(overflowAt200Tucked)}`,
+    );
+    assert.ok(
+      readingAt200.visibleProsePx >= 90,
+      `200% tucked reading still shows story prose: ${JSON.stringify(readingAt200)}`,
+    );
+    const tuckedFonts200 = await readComputedFonts(zoomPage);
+    assert.ok(
+      tuckedFonts200.prosePx / baselineFonts.prosePx >= 1.95 &&
+        tuckedFonts200.prosePx / baselineFonts.prosePx <= 2.05,
+      `200% tucked prose computed font size is ~2x baseline: ${tuckedFonts200.prosePx} vs ${baselineFonts.prosePx}`,
+    );
+    await captureOn(zoomPage, "cp3-zoom200-reading-390.png", ".play-ui", { block: "nearest" });
+
     zoom = {
       hostFontSizeBefore,
       rootFontSize,
+      baselineFonts,
+      zoomFonts,
+      tuckedFonts200,
+      fontScaleRatios,
+      overflowAt200Expanded,
+      overflowAt200Tucked,
+      readingAt200,
       ...zoomCheck,
     };
   } finally {
@@ -488,14 +1141,18 @@ export async function runResponsiveStep(ctx) {
     await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
+  const bandProof = await runInShellBandProof(ctx, page);
+  screenshots.push(...bandProof.screenshots);
+
   return {
     summary:
-      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states.",
+      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell.",
     viewport: { width: 390, height: 844 },
     normal,
     zoom,
-    cp3: cp3Evidence,
+    cp3: { ...cp3Evidence, inShellBands: bandProof },
     screenshotChecks,
+    inShellCaptures: bandProof.captures,
     screenshots,
   };
 }

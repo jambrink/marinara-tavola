@@ -701,6 +701,9 @@ export function buildEngineEnv({
     MARINARA_ENV_WATCH: "0",
     LOG_LEVEL: "info",
     LOG_DISABLE_REQUEST_LOGGING: "true",
+    // Browser E2E runs share one loopback IP across browser polling and test API
+    // reads; Engine's own browser E2E disables the shared 600/min bucket for them.
+    MARINARA_E2E_DISABLE_RATE_LIMIT: "true",
     NODE_USE_ENV_PROXY: "1",
     HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
     NO_PROXY: buildNoProxy({ lanIp, modelHost }),

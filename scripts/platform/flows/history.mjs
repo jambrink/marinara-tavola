@@ -304,13 +304,33 @@ export async function runHistoryStep(ctx) {
   assert.deepEqual(targetView?.check, expectedPublicCheck, "target public turn check matches");
   assertNoHiddenKeys(targetView, HIDDEN_CHECK_KEYS, "target turn view");
   assertNoHiddenKeys(targetView, HIDDEN_TURN_KEYS, "target turn view");
-  assert.equal(await ui.textOf("check-tier"), "Hard", "target check tier");
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-title').textContent()) ?? "").trim(),
+    "Hard roll",
+    "target check title carries tier",
+  );
+  assert.equal(
+    ((await element.locator('[data-testid="pending-check"] .check-odds strong').textContent()) ?? "").trim(),
+    `${expectedPublicCheck.percent.success}%`,
+    "target check odds percent",
+  );
   assert.equal(
     await ui.textOf("check-target"),
     `d20, needs ${targetOffer.successAt}+`,
     "target check d20 target",
   );
-  assert.equal(await ui.textOf("check-action"), `Your action: ${targetText}`, "target check action line");
+  assert.equal(
+    await element
+      .locator('[data-testid="check-action"], [data-testid="check-tier"], [data-testid="check-bands"]')
+      .count(),
+    0,
+    "target pending card has no duplicated action or tier/percent rows",
+  );
+  assert.equal(
+    (await element.locator('[data-testid="pending-check"]').textContent()).includes(targetText),
+    false,
+    "target pending card does not repeat player action",
+  );
 
   // A no-model correction at the target head. It copies the pending check.
   const correctionSummary = "Keeps the harbor log and watches the rising stair.";

@@ -1,4 +1,6 @@
 import { formatWorldTime, type WorldTime } from "../../core/world.ts";
+import { readerHereNow } from "../../core/reader.ts";
+import type { FactKind } from "../../core/limits.ts";
 import {
   SPEAKER_LABEL_NOT_SPOKEN,
   SPEAKER_LABEL_NOT_SURE,
@@ -6,7 +8,13 @@ import {
   worldDueLine,
 } from "../pure.ts";
 import { formatReaderTurnRoll } from "./page.ts";
-import type { ReaderChapterCardView, ReaderPage, ReaderTurnView } from "./types.ts";
+import type {
+  ReaderChapterCardView,
+  ReaderPage,
+  ReaderSceneView,
+  ReaderStoryView,
+  ReaderTurnView,
+} from "./types.ts";
 
 // Pure reader view-model derivations. Everything here reads only the current
 // reader page data (and the already-public head Turn fields passed explicitly
@@ -407,4 +415,144 @@ export function pageNavigationAnnouncement(
   void options.reducedMotion;
   const label = `Story ${page.story}, Chapter ${page.chapter}.`;
   return options.toLive ? `Back to where you were. ${label}` : label;
+}
+
+// True only when the loaded reader chunks represent the current head tip and no
+// head refresh or refresh failure is pending. Play uses this to keep Send and
+// check resolution read-only while cached chunks lag behind headTurn.
+export interface ReaderHeadCurrencyInput {
+  loadedTipTurnId: string | null;
+  headTurnId: string | null;
+  loadedTurnCount: number;
+  loading: boolean;
+  errorPresent: boolean;
+}
+
+export function readerHeadTipReady(input: ReaderHeadCurrencyInput): boolean {
+  return (
+    !input.loading &&
+    !input.errorPresent &&
+    input.loadedTurnCount > 0 &&
+    input.headTurnId !== null &&
+    input.loadedTipTurnId === input.headTurnId
+  );
+}
+
+// Earlier-page append guard. The response must still match the tip pinned by
+// the newest loaded chunk and follow the oldest chunk's exact before cursor;
+// already-loaded pages are never appended twice.
+export function canAppendEarlierChunk(
+  previous: readonly ReaderPage[],
+  page: ReaderPage,
+  expectedBeforeCursor: string,
+  expectedTipTurnId: string | null,
+): boolean {
+  if (previous.length === 0) return false;
+  if (previous[previous.length - 1]?.before !== expectedBeforeCursor) return false;
+  if (expectedTipTurnId !== null && page.tipTurnId !== expectedTipTurnId) return false;
+  return !previous.some(
+    (entry) => entry.before === page.before && (entry.turns[0]?.id ?? null) === (page.turns[0]?.id ?? null),
+  );
+}
+
+export function appendEarlierChunk(
+  previous: ReaderPage[],
+  page: ReaderPage,
+  expectedBeforeCursor: string,
+  expectedTipTurnId: string | null,
+): ReaderPage[] {
+  return canAppendEarlierChunk(previous, page, expectedBeforeCursor, expectedTipTurnId)
+    ? [...previous, page]
+    : previous;
+}
+
+// Returns reader chunks with speaker labels present only when labels are
+// currently enabled. Never mutates the cached chunks, so switching Off and back
+// On cannot corrupt the cache and copy/export reads the same gated turns.
+export function chunksWithSpeakerLabels(chunks: readonly ReaderPage[], enabled: boolean): ReaderPage[] {
+  if (enabled) return chunks.slice();
+  return chunks.map((chunk) => ({
+    ...chunk,
+    turns: chunk.turns.map((turn) =>
+      turn.speakerLabels.length === 0 ? turn : { ...turn, speakerLabels: [] },
+    ),
+  }));
+}
+
+export interface LiveCurrentHeadInput {
+  id: string;
+  kind: string;
+  storyPoint: number;
+  stateAfter: {
+    npcs: Parameters<typeof readerHereNow>[0]["npcs"];
+    quests: Parameters<typeof readerHereNow>[0]["quests"];
+    facts: readonly {
+      id: string;
+      text: string;
+      kind?: FactKind | undefined;
+      aboutId?: string | undefined;
+      status: string;
+      due: WorldTime | null;
+      dueShownStoryPoint?: number | null | undefined;
+    }[];
+    scene: ReaderSceneView;
+    story?: ReaderStoryView | undefined;
+  };
+}
+
+// Current live UI projection for a correction head. The reader walk skips
+// correction Turns, so the latest story row on screen can precede the corrected
+// scene. This builds only the current scene/hereNow projection from the head
+// Turn's public stateAfter; historical rows and prose stay untouched.
+export function liveCurrentReaderProjection(
+  base: ReaderTurnView | null,
+  head: LiveCurrentHeadInput | null,
+): ReaderTurnView | null {
+  if (head === null || base === null) return base;
+  if (head.kind !== "correction" && base.id === head.id) return base;
+  const facts = head.stateAfter.facts.flatMap((fact) =>
+    fact.kind === undefined
+      ? []
+      : [
+          {
+            id: fact.id,
+            text: fact.text,
+            kind: fact.kind,
+            ...(fact.aboutId !== undefined ? { aboutId: fact.aboutId } : {}),
+            status: fact.status,
+            due: fact.due,
+            ...(fact.dueShownStoryPoint !== undefined ? { dueShownStoryPoint: fact.dueShownStoryPoint } : {}),
+          },
+        ],
+  );
+  const scene: ReaderSceneView = {
+    location: head.stateAfter.scene.location,
+    presentIds: [...head.stateAfter.scene.presentIds],
+    time: { day: head.stateAfter.scene.time.day, part: head.stateAfter.scene.time.part },
+  };
+  const hereNow = readerHereNow({
+    npcs: head.stateAfter.npcs,
+    presentIds: scene.presentIds,
+    quests: head.stateAfter.quests,
+    facts,
+  });
+  return {
+    ...base,
+    id: head.id,
+    storyPoint: head.storyPoint,
+    chapterCard: null,
+    scene,
+    story: head.stateAfter.story ? { ...head.stateAfter.story } : base.story,
+    hereNow,
+  };
+}
+
+// The page-return bar belongs only to a real selected earlier page while a
+// live page exists. Initial loading or an empty/failed reader shows loading or
+// error state instead, never a no-op return control.
+export function showPageReturnBar(
+  currentPage: ReaderChapterPage | null,
+  livePage: ReaderChapterPage | null,
+): boolean {
+  return currentPage !== null && livePage !== null && currentPage.key !== livePage.key;
 }

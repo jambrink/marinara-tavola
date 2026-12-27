@@ -232,3 +232,339 @@ export async function ensureScriptedProviderAndConnection(ctx) {
   }
   return ctx.scriptedConnection;
 }
+
+// --- CP3 corrective browser geometry and check-control helpers ---
+
+export async function grantClipboardPermissions(ctx) {
+  if (ctx.browserContext) {
+    await ctx.browserContext.grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: ctx.engineBase,
+    });
+  }
+}
+
+export async function readClipboardText(page) {
+  // Windows system clipboard normalizes newlines to CRLF; compare logical LF lines.
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  return text.replace(/\r\n/gu, "\n");
+}
+
+export async function checkControlsSnapshot(page) {
+  return page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    if (!root) return null;
+    const scroller = root.querySelector('[data-testid="story-scroll"]');
+    const sr = scroller?.getBoundingClientRect() ?? null;
+    const rectOf = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+    };
+    const clippedBox = (el) => {
+      const r = el.getBoundingClientRect();
+      let left = Math.max(r.left, 0);
+      let top = Math.max(r.top, 0);
+      let right = Math.min(r.right, window.innerWidth);
+      let bottom = Math.min(r.bottom, window.innerHeight);
+      let node = el.parentElement;
+      while (node) {
+        const st = getComputedStyle(node);
+        if (
+          ["auto", "scroll", "hidden", "clip"].includes(st.overflowY) ||
+          ["hidden", "clip"].includes(st.overflowX)
+        ) {
+          const nr = node.getBoundingClientRect();
+          left = Math.max(left, nr.left);
+          right = Math.min(right, nr.right);
+          top = Math.max(top, nr.top);
+          bottom = Math.min(bottom, nr.bottom);
+        }
+        node = node.parentElement;
+      }
+      return {
+        left,
+        top,
+        right,
+        bottom,
+        width: Math.max(0, right - left),
+        height: Math.max(0, bottom - top),
+      };
+    };
+    const buttonOnScreen = (el) => {
+      if (!el) return false;
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden") return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const c = clippedBox(el);
+      if (c.width < Math.min(r.width, 24) || c.height < r.height * 0.8) return false;
+      const cx = (c.left + c.right) / 2;
+      const cy = (c.top + c.bottom) / 2;
+      if (cx < 0 || cx >= window.innerWidth || cy < 0 || cy >= window.innerHeight) return false;
+      const hit = root.elementFromPoint(cx, cy);
+      return Boolean(hit && (hit === el || el.contains(hit)));
+    };
+    const inScroller = (el) => {
+      if (!el || !sr) return false;
+      const r = el.getBoundingClientRect();
+      if (r.height <= 0 || r.width <= 0) return false;
+      return (
+        r.top >= sr.top - 1 &&
+        r.bottom <= sr.bottom + 1 &&
+        r.top >= -0.5 &&
+        r.bottom <= window.innerHeight + 1
+      );
+    };
+
+    const inlineRoll = root.querySelector('[data-testid="check-roll"]');
+    const inlineBackOff = root.querySelector('[data-testid="check-back-off"]');
+    const slimRoll = root.querySelector('[data-testid="slim-check-roll"]');
+    const slimBackOff = root.querySelector('[data-testid="slim-check-back-off"]');
+    const slimBars = root.querySelectorAll('[data-testid="slim-check-bar"]');
+    const backOffAllowed = inlineBackOff !== null || slimBackOff !== null;
+    const inlineButtonsInScroller =
+      inScroller(inlineRoll) && (!inlineBackOff ? true : inScroller(inlineBackOff));
+
+    const allRollButtons = [
+      ...root.querySelectorAll('[data-testid="check-roll"], [data-testid="slim-check-roll"]'),
+    ];
+    const allBackOffButtons = [
+      ...root.querySelectorAll('[data-testid="check-back-off"], [data-testid="slim-check-back-off"]'),
+    ];
+    const visibleRollButtons = allRollButtons.filter(buttonOnScreen).length;
+    const visibleBackOffButtons = allBackOffButtons.filter(buttonOnScreen).length;
+
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      scroller: sr ? { top: sr.top, bottom: sr.bottom, height: sr.height } : null,
+      inlineRollRect: rectOf(inlineRoll),
+      inlineBackOffRect: rectOf(inlineBackOff),
+      slimRollRect: rectOf(slimRoll),
+      inlineRollMounted: inlineRoll !== null,
+      inlineRollCount: root.querySelectorAll('[data-testid="check-roll"]').length,
+      inlineBackOffCount: root.querySelectorAll('[data-testid="check-back-off"]').length,
+      slimBarCount: slimBars.length,
+      slimRollCount: slimRoll ? 1 : 0,
+      slimBackOffCount: slimBackOff ? 1 : 0,
+      backOffAllowed,
+      inlineButtonsInScroller,
+      slimRollOnScreen: buttonOnScreen(slimRoll),
+      visibleRollButtons,
+      visibleBackOffButtons,
+      readerReady: root.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
+      pendingCheckMounted: Boolean(root.querySelector('[data-testid="pending-check"]')),
+    };
+  });
+}
+
+export async function assertInlineChecksReachable(page, { backOffAllowed, label }) {
+  await page.evaluate(() => {
+    const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+    const sc = root?.querySelector('[data-testid="story-scroll"]');
+    const roll = root?.querySelector('[data-testid="check-roll"]');
+    const backOff = root?.querySelector('[data-testid="check-back-off"]');
+    if (!sc || !roll) throw new Error("story scroller or inline Roll missing");
+    const sr = sc.getBoundingClientRect();
+    const rr = roll.getBoundingClientRect();
+    const br = backOff?.getBoundingClientRect() ?? null;
+    const lowestBottom = Math.max(rr.bottom, br?.bottom ?? 0);
+    let delta = 0;
+    if (lowestBottom > sr.bottom - 16) delta = lowestBottom - (sr.bottom - 16);
+    else if (rr.top < sr.top + 8) delta = rr.top - (sr.top + 8);
+    if (delta !== 0) {
+      sc.scrollTop = Math.max(0, sc.scrollTop + delta);
+      sc.dispatchEvent(new Event("scroll"));
+    }
+  });
+  await waitForCondition(
+    async () => {
+      const snap = await checkControlsSnapshot(page);
+      return Boolean(snap && snap.inlineButtonsInScroller && snap.slimBarCount === 0);
+    },
+    8_000,
+    `${label}: inline buttons reach scroller and slim bar hides`,
+  );
+
+  const snap = await checkControlsSnapshot(page);
+  assert.equal(snap.inlineRollCount, 1, `${label}: exactly one inline Roll mounted`);
+  assert.equal(snap.inlineBackOffCount, backOffAllowed ? 1 : 0, `${label}: inline Back off mounted count`);
+  assert.equal(snap.slimBarCount, 0, `${label}: slim bar not mounted while inline buttons reachable`);
+  assert.equal(snap.slimRollCount, 0, `${label}: no slim Roll while inline buttons reachable`);
+  assert.equal(snap.visibleRollButtons, 1, `${label}: exactly one visible Roll globally (inline)`);
+  assert.equal(
+    snap.visibleBackOffButtons,
+    backOffAllowed ? 1 : 0,
+    `${label}: exactly expected visible Back off globally (inline only)`,
+  );
+  assert.equal(snap.readerReady, "true", `${label}: reader live tip ready`);
+  return snap;
+}
+
+export async function assertSlimCheckRequired(page, { backOffAllowed, label }) {
+  await page.evaluate(() => {
+    const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+    const sc = root?.querySelector('[data-testid="story-scroll"]');
+    if (!sc) throw new Error("story scroller missing");
+    sc.scrollTop = 0;
+    sc.dispatchEvent(new Event("scroll"));
+  });
+  await waitForCondition(
+    async () => {
+      const snap = await checkControlsSnapshot(page);
+      return Boolean(
+        snap && !snap.inlineButtonsInScroller && snap.slimBarCount === 1 && snap.slimRollOnScreen,
+      );
+    },
+    8_000,
+    `${label}: slim bar appears when inline buttons hidden`,
+  );
+
+  const snap = await checkControlsSnapshot(page);
+  assert.equal(snap.inlineButtonsInScroller, false, `${label}: inline buttons out of scroller view`);
+  assert.equal(snap.slimBarCount, 1, `${label}: exactly one slim bar mounted`);
+  assert.equal(snap.slimRollCount, 1, `${label}: slim Roll mounted`);
+  assert.equal(snap.slimBackOffCount, backOffAllowed ? 1 : 0, `${label}: slim Back off mounted count`);
+  assert.equal(snap.slimRollOnScreen, true, `${label}: slim Roll visible on screen`);
+  assert.equal(snap.visibleRollButtons, 1, `${label}: exactly one visible Roll globally (slim)`);
+  assert.equal(
+    snap.visibleBackOffButtons,
+    backOffAllowed ? 1 : 0,
+    `${label}: exactly expected visible Back off globally (slim only)`,
+  );
+  return snap;
+}
+
+export async function shellFitSnapshot(page) {
+  return page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    if (!host || !root) return null;
+    const hr = host.getBoundingClientRect();
+    let scroller = null;
+    let cursor = host.parentElement;
+    while (cursor && cursor !== document.body) {
+      const st = getComputedStyle(cursor);
+      if (st.overflowY === "auto" || st.overflowY === "scroll") {
+        scroller = cursor;
+        break;
+      }
+      cursor = cursor.parentElement;
+    }
+    let scInnerTop = 0;
+    let scInnerBottom = window.innerHeight;
+    if (scroller) {
+      const sp = scroller.getBoundingClientRect();
+      scInnerTop = sp.top + scroller.clientTop;
+      scInnerBottom = scInnerTop + scroller.clientHeight;
+    } else {
+      scInnerTop = 0;
+      scInnerBottom = document.documentElement.clientHeight || window.innerHeight;
+    }
+    const vv = window.visualViewport;
+    const viewTop = Math.max(0, vv ? vv.offsetTop : 0);
+    const viewBottom = Math.min(window.innerHeight, vv ? vv.offsetTop + vv.height : window.innerHeight);
+    const visibleHost = {
+      top: Math.max(hr.top, scInnerTop, viewTop),
+      bottom: Math.min(hr.bottom, scInnerBottom, viewBottom),
+    };
+    const r = (selector) => {
+      const el = root.querySelector(selector);
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, width: b.width, height: b.height };
+    };
+    const masthead = r(".play-ui .masthead");
+    const dockFoot = r(".play-ui .dock-foot");
+    const playUi = r(".play-ui");
+    const layout = r(".play-ui-layout");
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      hostRect: { top: hr.top, bottom: hr.bottom, height: hr.height },
+      visibleHost,
+      masthead,
+      dockFoot,
+      dock: r(".play-ui .dock"),
+      storyScroll: r('[data-testid="story-scroll"]'),
+      layout,
+      playUi,
+      mastheadInVisibleHost: Boolean(
+        masthead &&
+        masthead.height > 0 &&
+        masthead.top >= visibleHost.top - 1.5 &&
+        masthead.top < visibleHost.bottom &&
+        masthead.bottom <= visibleHost.bottom + 1,
+      ),
+      dockFootInVisibleHost: Boolean(
+        dockFoot &&
+        dockFoot.height > 0 &&
+        dockFoot.bottom <= visibleHost.bottom + 1.5 &&
+        dockFoot.top >= visibleHost.top &&
+        dockFoot.bottom <= window.innerHeight + 1.5,
+      ),
+      mastheadTopInViewport: Boolean(masthead && masthead.top >= -1 && masthead.top < window.innerHeight),
+      dockFootBottomInViewport: Boolean(
+        dockFoot && dockFoot.bottom <= window.innerHeight + 1.5 && dockFoot.bottom > 0,
+      ),
+    };
+  });
+}
+
+export async function phoneProseVisibility(page) {
+  return page.evaluate(() => {
+    const host = document.querySelector("marinara-capability-tavola");
+    const root = host?.shadowRoot;
+    if (!host || !root) return null;
+    const dock = root.querySelector(".play-ui .dock");
+    const scroller = root.querySelector('[data-testid="story-scroll"]');
+    const dockFoot = root.querySelector(".play-ui .dock-foot");
+    const masthead = root.querySelector(".play-ui .masthead");
+    if (!dock || !scroller || !dockFoot || !masthead) return null;
+    const sr = scroller.getBoundingClientRect();
+    const dr = dock.getBoundingClientRect();
+    const dfr = dockFoot.getBoundingClientRect();
+    const mr = masthead.getBoundingClientRect();
+    const hr = host.getBoundingClientRect();
+    const hostVisibleTop = Math.max(hr.top, 0);
+    const hostVisibleBottom = Math.min(hr.bottom, window.innerHeight);
+
+    let visibleProsePx = 0;
+    let visibleFullLineParagraphs = 0;
+    const firstProse = root.querySelector(".play-ui .prose p");
+    const lineHeightPx = firstProse ? parseFloat(getComputedStyle(firstProse).lineHeight) || 30 : 30;
+    for (const p of root.querySelectorAll(".play-ui .prose p")) {
+      const pr = p.getBoundingClientRect();
+      const top = Math.max(pr.top, sr.top, hostVisibleTop);
+      const bottom = Math.min(pr.bottom, sr.bottom, hostVisibleBottom);
+      const h = Math.max(0, bottom - top);
+      visibleProsePx += h;
+      if (h >= lineHeightPx * 0.8) visibleFullLineParagraphs += 1;
+    }
+    const ideas = root.querySelector('[data-testid="ideas"]');
+    return {
+      tucked: dock.classList.contains("tucked"),
+      ideasPresent: Boolean(ideas),
+      ideasOpen: ideas ? Boolean(ideas.open) : null,
+      dockStripWriteVisible: Boolean(
+        root.querySelector('[data-testid="dock-strip-write"]')?.getClientRects().length,
+      ),
+      composerSendVisible: Boolean(
+        root.querySelector('[data-testid="composer-send"]')?.getClientRects().length &&
+        root.querySelector('[data-testid="composer-send"]').getBoundingClientRect().height > 0,
+      ),
+      scrollRect: { top: sr.top, bottom: sr.bottom, height: sr.height },
+      dockRect: { top: dr.top, bottom: dr.bottom, height: dr.height },
+      dockFootRect: { top: dfr.top, bottom: dfr.bottom, height: dfr.height },
+      mastheadRect: { top: mr.top, bottom: mr.bottom, height: mr.height },
+      hostVisibleTop,
+      hostVisibleBottom,
+      scrollAboveDock: sr.bottom <= dr.top + 1,
+      mastheadInVisibleHost: mr.top >= hostVisibleTop - 1 && mr.top < hostVisibleBottom,
+      dockFootInVisibleHost:
+        dfr.height > 0 && dfr.bottom <= hostVisibleBottom + 1.5 && dfr.bottom <= window.innerHeight + 1.5,
+      visibleProsePx: Math.round(visibleProsePx),
+      lineHeightPx: Math.round(lineHeightPx * 10) / 10,
+      visibleFullLineParagraphs,
+    };
+  });
+}
