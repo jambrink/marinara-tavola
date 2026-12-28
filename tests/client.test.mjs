@@ -4527,6 +4527,25 @@ test("Records recovery control sits in the Ideas panel with a confirmation step"
   assert.ok(playSource.includes("startRegenerateRequest"));
 });
 
+test("quest Correct form status options use the shared player-facing label", () => {
+  const campaignSource = readFileSync(new URL("../src/client/views/campaign.tsx", import.meta.url), "utf8");
+  // The questStatus option branch must use playerQuestStatusLabel for the
+  // option label, not capitalize. The option value stays the raw stored status.
+  const questStatusBranch = campaignSource.match(/optionSource === "questStatus"[\s\S]*?\)\);/u);
+  assert.ok(questStatusBranch, "questStatus option branch exists");
+  assert.ok(
+    questStatusBranch[0].includes("playerQuestStatusLabel"),
+    "questStatus options use playerQuestStatusLabel for labels",
+  );
+  assert.ok(
+    !questStatusBranch[0].includes("capitalize"),
+    "questStatus options never use capitalize for labels",
+  );
+  // The shared label maps every stored abandoned status to Left unfinished.
+  assert.equal(playerQuestStatusLabel("abandoned"), "Left unfinished");
+  assert.notEqual(playerQuestStatusLabel("abandoned"), "Abandoned");
+});
+
 test("raw model output setting stays pending on its own and builds a boolean patch", () => {
   const stored = { ...fullFields(), narratorConnectionId: "conn-narrator", storeRawModelOutput: true };
   assert.equal(STORE_RAW_MODEL_OUTPUT_LABEL, "Store raw model output");

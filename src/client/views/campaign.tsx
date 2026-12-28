@@ -434,7 +434,7 @@ export function CampaignView({
     if (descriptor.optionSource === "questStatus") {
       return correctionStatusOptions("quest", baseValues.status ?? "").map((value) => ({
         value,
-        label: capitalize(value),
+        label: playerQuestStatusLabel(value),
       }));
     }
     if (descriptor.optionSource === "pressureStatus") {
